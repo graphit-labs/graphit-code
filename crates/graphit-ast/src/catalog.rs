@@ -1366,6 +1366,18 @@ impl Materialize for ComplexityPlan<'_> {
     }
 }
 
+/// Native semantic model family selected by a profile.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ModelKind {
+    /// Rust, Go, Python, JavaScript, TypeScript and TSX.
+    TreeSitter,
+    Json,
+    GenericTreeSitter,
+    /// Oracle PL/SQL and DB2.
+    Antlr,
+    GenericAntlr,
+}
+
 pub struct EffectiveProfile {
     language: Effective<String>,
     extensions: Effective<EffectiveList<EffectiveText>>,
@@ -1393,6 +1405,22 @@ pub struct EffectiveProfile {
 }
 
 impl EffectiveProfile {
+    pub fn model_kind(&self) -> ModelKind {
+        let language = self.language.value().as_str();
+        match self.parser.value() {
+            ProfileParser::TreeSitter => match language {
+                "rust" | "go" | "javascript" | "typescript" | "tsx" | "python" => {
+                    ModelKind::TreeSitter
+                }
+                "json" => ModelKind::Json,
+                _ => ModelKind::GenericTreeSitter,
+            },
+            ProfileParser::Antlr4 => match (language, self.grammar.value().as_str()) {
+                ("db2", "antlr-db2") | ("plsql", "antlr-plsql") => ModelKind::Antlr,
+                _ => ModelKind::GenericAntlr,
+            },
+        }
+    }
     pub fn language(&self) -> &Effective<String> {
         &self.language
     }

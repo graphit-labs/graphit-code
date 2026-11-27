@@ -98,9 +98,19 @@ struct NodeOrigin<'o, 'v> {
     recovery: ContextRecovery,
 }
 
+/// Language family resolved once from the validated profile.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TsLanguage {
+    Rust,
+    Go,
+    Python,
+    Ecma,
+}
+
 /// The sole factory binds a real input, its Original, and its retained native tree.
 pub struct ParsedTreeSitterDocument<'profile, 'o, 'v, 'request> {
     context: ContextualTreeSitterDocument<'profile, 'o, 'v, 'request>,
+    language: TsLanguage,
     identity: IdentityDocument<'o, 'request>,
     source: SourceText<'o>,
     original: &'request SnapshotContext,
@@ -124,20 +134,18 @@ impl<'profile: 'o, 'o, 'v, 'request> ParsedTreeSitterDocument<'profile, 'o, 'v, 
             let context = factory.collect(input)?;
             let observations = context.observations()?;
             let profile = observations.profile;
-            if !matches!(
-                (
-                    profile.language().value().as_str(),
-                    profile.grammar().value().as_str()
-                ),
-                ("rust", "tree-sitter-rust")
-                    | ("go", "tree-sitter-go")
-                    | ("javascript", "tree-sitter-javascript")
-                    | ("typescript", "tree-sitter-typescript")
-                    | ("tsx", "tree-sitter-tsx")
-                    | ("python", "tree-sitter-python")
+            let language = match (
+                profile.language().value().as_str(),
+                profile.grammar().value().as_str(),
             ) {
-                return Err(TreeSitterModelError::UnsupportedProfile);
-            }
+                ("rust", "tree-sitter-rust") => TsLanguage::Rust,
+                ("go", "tree-sitter-go") => TsLanguage::Go,
+                ("python", "tree-sitter-python") => TsLanguage::Python,
+                ("javascript", "tree-sitter-javascript")
+                | ("typescript", "tree-sitter-typescript")
+                | ("tsx", "tree-sitter-tsx") => TsLanguage::Ecma,
+                _ => return Err(TreeSitterModelError::UnsupportedProfile),
+            };
             let source = SourceText::new(input.original_text().as_bytes(), limits.source_bytes())?;
             let identity = IdentityDocument::new(
                 IdentityDocumentInput {
@@ -213,7 +221,7 @@ impl<'profile: 'o, 'o, 'v, 'request> ParsedTreeSitterDocument<'profile, 'o, 'v, 
                     wanted.insert(index);
                 }
             }
-            if profile.language().value() == "go" {
+            if language == TsLanguage::Go {
                 for (index, node) in nodes.iter().enumerate() {
                     original.check()?;
                     if matches!(
@@ -269,7 +277,7 @@ impl<'profile: 'o, 'o, 'v, 'request> ParsedTreeSitterDocument<'profile, 'o, 'v, 
                     }
                 }
             }
-            if profile.language().value() == "rust" {
+            if language == TsLanguage::Rust {
                 for group in &observations.groups {
                     for matched in &group.matches {
                         for capture in &matched.captures {
@@ -282,7 +290,7 @@ impl<'profile: 'o, 'o, 'v, 'request> ParsedTreeSitterDocument<'profile, 'o, 'v, 
                 }
             }
             // A Go comment's predecessor is also needed to validate Original attachment boundaries.
-            if profile.language().value() == "go" {
+            if language == TsLanguage::Go {
                 for siblings in &children {
                     for pair in siblings.windows(2) {
                         original.check()?;
@@ -292,9 +300,7 @@ impl<'profile: 'o, 'o, 'v, 'request> ParsedTreeSitterDocument<'profile, 'o, 'v, 
                     }
                 }
             }
-            if profile.language().value() == "python"
-                || ecma::is_ecma_language(profile.language().value())
-            {
+            if language == TsLanguage::Python || language == TsLanguage::Ecma {
                 for index in 0..nodes.len() {
                     original.check()?;
                     wanted.insert(index);
@@ -357,18 +363,15 @@ impl<'profile: 'o, 'o, 'v, 'request> ParsedTreeSitterDocument<'profile, 'o, 'v, 
                 let last = children[index]
                     .iter()
                     .find(|&&c| nodes[c].field.as_deref() == Some("body") || nodes[c].kind == ";");
-                let first = if profile.language().value() == "python"
-                    || ecma::is_ecma_language(profile.language().value())
-                {
+                let first = if language == TsLanguage::Python || language == TsLanguage::Ecma {
                     children[index].first()
                 } else {
                     first
                 };
                 if let Some(&first) = first
                     && (last.is_some()
-                        || profile.language().value() == "go"
-                        || (profile.language().value() == "python"
-                            || ecma::is_ecma_language(profile.language().value())))
+                        || language == TsLanguage::Go
+                        || (language == TsLanguage::Python || language == TsLanguage::Ecma))
                 {
                     let start = nodes[first].range.start as u64;
                     let end = last.map_or(node.range.end, |&last| nodes[last].range.start) as u64;
@@ -415,6 +418,7 @@ impl<'profile: 'o, 'o, 'v, 'request> ParsedTreeSitterDocument<'profile, 'o, 'v, 
             }
             Ok(Self {
                 context,
+                language,
                 identity,
                 source,
                 original,
@@ -1273,9 +1277,7 @@ impl<'profile: 'o, 'o, 'v, 'request> ParsedTreeSitterDocument<'profile, 'o, 'v, 
                 functions: HashMap::new(),
                 name_reject: HashMap::new(),
             };
-            if obs.profile.language().value() == "python"
-                || ecma::is_ecma_language(obs.profile.language().value())
-            {
+            if self.language == TsLanguage::Python || self.language == TsLanguage::Ecma {
                 for (node_index, node) in obs.nodes.iter().enumerate() {
                     self.original.check()?;
                     if node.error || node.missing {
@@ -1308,9 +1310,9 @@ impl<'profile: 'o, 'o, 'v, 'request> ParsedTreeSitterDocument<'profile, 'o, 'v, 
                 } else {
                     query_capability(
                         group.query.value(),
-                        obs.profile.language().value() == "go"
-                            || obs.profile.language().value() == "python"
-                            || ecma::is_ecma_language(obs.profile.language().value()),
+                        self.language == TsLanguage::Go
+                            || self.language == TsLanguage::Python
+                            || self.language == TsLanguage::Ecma,
                     )
                 };
                 if group.matches.is_empty()
@@ -1321,9 +1323,9 @@ impl<'profile: 'o, 'o, 'v, 'request> ParsedTreeSitterDocument<'profile, 'o, 'v, 
                         TsIssue::UnsupportedConfiguration(fields.clone()),
                     );
                 }
-                if (obs.profile.language().value() == "go"
-                    || obs.profile.language().value() == "python"
-                    || ecma::is_ecma_language(obs.profile.language().value()))
+                if (self.language == TsLanguage::Go
+                    || self.language == TsLanguage::Python
+                    || self.language == TsLanguage::Ecma)
                     && !group.query.value().name_reject().value().is_empty()
                 {
                     assembly.name_reject.insert(
@@ -1363,11 +1365,11 @@ impl<'profile: 'o, 'o, 'v, 'request> ParsedTreeSitterDocument<'profile, 'o, 'v, 
                 }
             }
             let relations = assembly.relations()?;
-            let local_relations = if obs.profile.language().value() == "python" {
+            let local_relations = if self.language == TsLanguage::Python {
                 assembly.python_local_relations(&relations)?
-            } else if ecma::is_ecma_language(obs.profile.language().value()) {
+            } else if self.language == TsLanguage::Ecma {
                 assembly.ecma_local_relations(&relations)?
-            } else if obs.profile.language().value() == "go" {
+            } else if self.language == TsLanguage::Go {
                 assembly.go_local_relations(&relations)?
             } else {
                 Vec::new()
@@ -1413,6 +1415,64 @@ struct EntitySeed<'doc, 'o, 'request> {
     excluded_context_indices: Vec<usize>,
 }
 impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'request> {
+    fn is_go(&self) -> bool {
+        self.parsed.language == TsLanguage::Go
+    }
+    fn is_python(&self) -> bool {
+        self.parsed.language == TsLanguage::Python
+    }
+    fn is_ecma(&self) -> bool {
+        self.parsed.language == TsLanguage::Ecma
+    }
+
+    fn native(&self, index: usize) -> Result<TsNativeSyntax<'doc, 'o, 'v>, TreeSitterModelError> {
+        self.parsed.original.check()?;
+        let origin = self.parsed.origin(index)?;
+        Ok(TsNativeSyntax {
+            node_index: index,
+            kind: self.parsed.node(index)?.kind.as_str(),
+            prepared: origin.prepared,
+            original: &origin.original,
+            raw: exact_range(&origin.original),
+        })
+    }
+
+    /// One callable signature field, reporting recovery and non-exact origins.
+    fn signature_field(
+        &self,
+        declaration: usize,
+        role: &'static str,
+        required: bool,
+        issues: &mut Vec<TsCallableIssue<'doc, 'o>>,
+    ) -> Result<Option<TsNativeSyntax<'doc, 'o, 'v>>, TreeSitterModelError> {
+        let Some(index) = self.parsed.field(declaration, role)? else {
+            if required {
+                issues.push(TsCallableIssue {
+                    node_index: declaration,
+                    original: None,
+                    kind: TsCallableIssueKind::MissingField { role },
+                });
+            }
+            return Ok(None);
+        };
+        let syntax = self.native(index)?;
+        if recovered(self.parsed.origin(index)?.recovery) {
+            issues.push(TsCallableIssue {
+                node_index: index,
+                original: Some(syntax.original),
+                kind: TsCallableIssueKind::Recovery { role },
+            });
+        }
+        if syntax.raw.is_none() {
+            issues.push(TsCallableIssue {
+                node_index: index,
+                original: Some(syntax.original),
+                kind: TsCallableIssueKind::NonExact { role },
+            });
+        }
+        Ok(Some(syntax))
+    }
+
     fn finalize_identities(&mut self) -> Result<(), TreeSitterModelError> {
         // Keep native conflict/merge semantics independent of the identity seed.
         // Data-key views of the same declaration share one type consensus.
@@ -1537,13 +1597,13 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
         name: usize,
         label: &str,
     ) -> Result<Option<(usize, Option<usize>)>, TreeSitterModelError> {
-        if self.is_python()? {
+        if self.is_python() {
             return self.python_declaration(name, label);
         }
-        if self.is_ecma()? {
+        if self.is_ecma() {
             return self.ecma_declaration(name, label);
         }
-        if self.is_go()? {
+        if self.is_go() {
             return self.go_declaration(name, label);
         }
         let node = self.parsed.node(name)?;
@@ -1659,13 +1719,13 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
         raw: SourceRange<'o>,
     ) -> Result<Option<EntitySeed<'doc, 'o, 'request>>, TreeSitterModelError> {
         self.parsed.original.check()?;
-        if self.is_python()? {
+        if self.is_python() {
             return self.python_seed(target, name_node, raw);
         }
-        if self.is_ecma()? {
+        if self.is_ecma() {
             return self.ecma_seed(target, name_node, raw);
         }
-        let name = if self.is_go()? {
+        let name = if self.is_go() {
             Ok(raw.text().to_owned())
         } else {
             syn::Ident::parse_any
@@ -1715,7 +1775,7 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
         for &context_index in scope.contexts.iter().rev() {
             self.parsed.original.check()?;
             let context = &contexts[context_index];
-            if self.is_go()?
+            if self.is_go()
                 && context
                     .owner
                     .as_ref()
@@ -1768,7 +1828,7 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
                 return Ok(None);
             }
             let node = self.parsed.node(selected.node_index)?;
-            let (owner_name, selection) = if self.is_go()?
+            let (owner_name, selection) = if self.is_go()
                 && matches!(
                     node.kind.as_str(),
                     "identifier" | "type_identifier" | "field_identifier"
@@ -1875,7 +1935,7 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
             identity,
             name,
             raw,
-            name_representation: if self.is_go()?
+            name_representation: if self.is_go()
                 && matches!(
                     self.parsed.node(name_node)?.kind.as_str(),
                     "interpreted_string_literal" | "raw_string_literal"
@@ -1895,13 +1955,13 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
         target: Target<'doc>,
         declaration: usize,
     ) -> Result<TsDeclaredType<'doc, 'o, 'v>, TreeSitterModelError> {
-        if self.is_python()? {
+        if self.is_python() {
             return self.python_declared_type(target, declaration);
         }
-        if self.is_ecma()? {
+        if self.is_ecma() {
             return self.ecma_declared_type(target, declaration);
         }
-        if self.is_go()? {
+        if self.is_go() {
             return self.go_declared_type(target, declaration);
         }
         if target.label != "Field" {
@@ -1934,8 +1994,8 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
             );
             return Ok(TsDeclaredType::Unavailable);
         };
-        if self.is_go()? {
-            return Ok(TsDeclaredType::Native(self.go_native(node_index)?));
+        if self.is_go() {
+            return Ok(TsDeclaredType::Native(self.native(node_index)?));
         }
         self.parsed.original.check()?;
         let syntax = syn::parse_str::<syn::Type>(raw.text());
@@ -1968,13 +2028,13 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
         declaration: usize,
     ) -> Result<Option<TsCallableKind>, TreeSitterModelError> {
         let node = self.parsed.node(declaration)?;
-        if self.is_python()? {
+        if self.is_python() {
             return self.python_callable_kind(declaration);
         }
-        if self.is_ecma()? {
+        if self.is_ecma() {
             return self.ecma_callable_kind(declaration);
         }
-        if self.is_go()? {
+        if self.is_go() {
             return Ok(match node.kind.as_str() {
                 "function_declaration" => Some(TsCallableKind::Function),
                 "method_declaration" => Some(TsCallableKind::MethodGo),
@@ -2036,13 +2096,13 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
         kind: TsCallableKind,
     ) -> Result<TsFunctionDetails<'doc, 'o, 'v>, TreeSitterModelError> {
         self.parsed.original.check()?;
-        if self.is_python()? {
+        if self.is_python() {
             return self.python_function_details(declaration, kind);
         }
-        if self.is_ecma()? {
+        if self.is_ecma() {
             return self.ecma_function_details(declaration, kind);
         }
-        if self.is_go()? {
+        if self.is_go() {
             return self.go_function_details(declaration, kind);
         }
         let header = self.parsed.signatures.get(&declaration).ok_or(
@@ -2497,7 +2557,7 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
             let node = self.parsed.node(index)?;
             if index != body
                 && (is_callable_node(node)
-                    || (self.is_go()? && node.kind == "func_literal")
+                    || (self.is_go() && node.kind == "func_literal")
                     || profile
                         .declaration_types()
                         .value()
@@ -2537,10 +2597,10 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
         })
     }
     fn relation_container(&self, name: usize) -> Result<Option<usize>, TreeSitterModelError> {
-        if self.is_python()? {
+        if self.is_python() {
             return self.python_relation_container(name);
         }
-        if self.is_ecma()? {
+        if self.is_ecma() {
             return self.ecma_relation_container(name);
         }
         let mut cursor = Some(name);
@@ -2552,16 +2612,8 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
                 attribute = Some(index);
                 break;
             }
-            if (self.is_go()? && node.kind == "func_literal")
-                || (self
-                    .parsed
-                    .context
-                    .observations()?
-                    .profile
-                    .language()
-                    .value()
-                    == "rust"
-                    && node.kind == "closure_expression")
+            if (self.is_go() && node.kind == "func_literal")
+                || (self.parsed.language == TsLanguage::Rust && node.kind == "closure_expression")
             {
                 return Ok(Some(index));
             }
@@ -2941,13 +2993,13 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
             let Some(mut seed) = self.seed(target, name_node, *raw)? else {
                 continue;
             };
-            if self.is_python()? {
+            if self.is_python() {
                 self.python_explicit_parent(target, declaration, matched, &mut seed)?;
             }
-            if self.is_ecma()? {
+            if self.is_ecma() {
                 self.ecma_explicit_parent(target, declaration, matched, &mut seed)?;
             }
-            if self.is_go()? {
+            if self.is_go() {
                 self.go_explicit_parent(target, declaration, matched, &mut seed)?;
             }
             let mut span_slots = Vec::new();
@@ -3011,17 +3063,17 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
 
             let declared_type = self.declared_type(target, declaration)?;
             let callable = self.callable(target, declaration)?;
-            let declared_value = if self.is_python()? {
+            let declared_value = if self.is_python() {
                 self.python_value(target, declaration, name_node, matched)?
-            } else if self.is_ecma()? {
+            } else if self.is_ecma() {
                 self.ecma_value(target, declaration, name_node, matched)?
-            } else if self.is_go()? {
+            } else if self.is_go() {
                 self.go_value(target, declaration, name_node, matched)?
             } else {
                 TsDeclaredValue::NotConfigured
             };
             let go_declaration =
-                if self.is_go()? && !is_callable_node(self.parsed.node(declaration)?) {
+                if self.is_go() && !is_callable_node(self.parsed.node(declaration)?) {
                     let details = self.go_declaration_details(declaration, name_node)?;
                     for (issue_index, issue) in details.issues.iter().enumerate() {
                         self.issue(
@@ -3034,7 +3086,7 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
                 } else {
                     None
                 };
-            let ecma_declaration = if self.is_ecma()? {
+            let ecma_declaration = if self.is_ecma() {
                 let details = self.ecma_declaration_details(declaration)?;
                 for (issue_index, issue) in details.issues.iter().enumerate() {
                     self.issue(
@@ -3047,7 +3099,7 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
             } else {
                 None
             };
-            let python_declaration = if self.is_python()? {
+            let python_declaration = if self.is_python() {
                 let details = self.python_declaration_details(declaration, name_node)?;
                 for (issue_index, issue) in details.issues.iter().enumerate() {
                     self.issue(
