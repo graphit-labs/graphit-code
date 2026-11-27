@@ -1,313 +1,151 @@
----
-title: Storage Layout
-type: architecture
-updated: 2026-11-08
-tags: [architecture, storage, ast, knowledge, memory, hub]
-references:
-  - target: {type: task, id: 01M5C6B85MCWH5HX932YVEKN3Z}
-    relation: implements
----
+# Storage layout
 
-# Storage Layout
+All authoritative data lives under the private global directory (default `~/.graphit`, see
+[Core](core-and-filesystem.md#paths)), keyed by project ULID — never by checkout path. A checkout
+only holds identity, shareable configuration and the sources being indexed.
 
-This reference describes local storage ownership, version isolation and maintenance.
-Use Graphit consumers to read and modify records; a filesystem path, project ID or
-cached artifact never grants authorization.
-
-## Where the root is
-
-`InstallationPaths::resolve` captures the global directory once at bootstrap.
-The default is `~/.graphit`; a private brand uses its own brand directory. An
-explicit `--global-dir` or brand-specific `GLOBAL_DIR` environment override is
-resolved against the captured process start directory. The installation cannot
-also be a project checkout. Missing home or invalid Unicode paths fail explicitly.
-
-Hooks, MCP declarations and shared configuration use the executable from PATH and
-project-relative inputs. Private installation records can retain runtime-resolved
-absolute paths. Moving a checkout does not change its storage identity.
-
-## Authoritative local data
+## Global directory
 
 ```text
 <global>/
-├── config.json
-├── auth.json
-├── project-inventory.json
-├── projects/<project-id>/
-│   ├── ast/
-│   │   ├── source.lance
-│   │   ├── corpus.lance
-│   │   └── live/<version-key>/
-│   │       ├── graph/icebug.json         current FILE/shard publication
-│   │       ├── graph/shards/             on-demand fan-out of immutable node/fact/CSR files
-│   │       └── ...                       text/NN publication state
-│   ├── knowledge/index.lance
-│   ├── memory/index.lance
-│   ├── task/index.lance
-│   ├── hub.json
-│   ├── artifact-store.json
-│   ├── cache/
-│   └── logs/
-├── users/<principal-key>/runtime/memory/index.lance
-├── cache/scip/<family>/                shared compiler package caches
-├── models/
-├── tmp/                               private, active verified model snapshots
+├── config.json, .config.json.lock         global settings and githooks
+├── auth.json, .auth.json.lock             providers, profiles, credentials (private, 0600)
+├── project-inventory.json                 known projects, versions, checkouts
+├── daemon.pid, daemon-start.lock          daemon singleton / launcher serialization
+├── service-install.lock                   OS service install/uninstall
+├── services/                              generated systemd/launchd/Task Scheduler definitions
 ├── daemon/
-├── logs/
-└── broker/                             when running a local Broker
+│   ├── mcp.key, mcp.owner.lock            runtime bearer secret and its owner lock
+│   └── mcp.json                           discovery: {pid, address} of the listener
+├── projects/<project-id>/
+│   ├── ast/source.lance                   one row per file: path, full source text
+│   ├── ast/corpus.lance                   searchable entities + nullable embeddings
+│   ├── ast/live/<version-key>/graph/      Icebug graph: icebug.json + shards/ (per version)
+│   ├── knowledge/index.lance              compiled documents + nullable embeddings
+│   ├── memory/index.lance                 PROJECT memory records and history
+│   ├── task/index.lance                   sessions, tasks, comments, history
+│   ├── hub.json, .hub.json.lock           installed Hub artifacts for this project
+│   └── artifact-store.json                files Graphit wrote into the checkout
+├── users/<namespace>/runtime/memory/index.lance   USER memory (per verified identity)
+├── runtime/                               installation artifacts (installed contexts, native
+│   ├── native-instructions/               instructions, model artifacts) with their own
+│   ├── models/                            artifact-store.json
+│   └── <distribution-version>/            per-version runtime assets (e.g. ast/queries)
+├── ast/queries/                           user-level AST profile overrides
+├── rules/                                 user-level instruction overrides
+├── models/                                downloaded GGUF model files
+├── cache/scip/<family>/, cache/scip/images/<sha256>/   SCIP indexer caches
+└── tmp/                                   verified model snapshots held by the model server
 ```
 
-The immutable project ID comes from `.graphit/project.json`. `ProjectPaths`
-retains the installation root; `project_runtime(project_id, parts)` resolves
-only validated components below that project's global directory. It does not
-hash a checkout path to create an identity. Different projects have different
-namespaces even when their names or source files match.
+`<version-key>` is the hex SHA-256 of `("ast-icebug-file-1", project_id, version)`. The live
+graph is the only per-version directory; every Lance dataset is a single dataset per
+project/module with one native branch per version.
 
-The inventory retains identities, versions and checkout locations. These locations
-select Source and Git context; they are not alternative authoritative stores.
-The USER namespace derives from the verified issuer/subject pair and retains its
-installation binding. PROJECT permission does not confer USER access.
-
-### Versions and worktrees
-
-Memory, Task, Knowledge and AST corpus datasets use the existing native Lance
-branch selection. The configured default version uses the default Lance branch;
-other versions use Core's collision-free `lance_branch_name` encoding. New
-branches share the existing fragments until writes diverge. A readonly inherited
-view does not materialize a branch or copy its rows.
-
-For Task and PROJECT Memory, [Git record hooks](../specs/git_records.md) retain
-immutable native tags for commits, restore commit state and merge record changes.
-These references share fragments and protect snapshots used by Git history;
-they must not be treated as disposable unreferenced internal versions.
-
-AST graph publication remains under `ast/live/<version-key>`.
-The graph directory persists Icebug Parquet and its manifest, with stable sparse
-node ranges and FILE-sized CSR members. Ladybug reads those captured local or
-remote ranges through the same in-memory query engine. It does not persist a
-local `.lbug` file. Rebuildable lookup indexes use a temporary directory outside
-the authoritative graph; closing the owner removes them. A FILE edit retains
-unrelated node/CSR files and replaces the manifest atomically without walking
-the global shard tree for pruning.
-
-Icebug maintenance consolidates records in batches. Logical node ranges and
-CSR endpoints are independent of physical paths and Parquet row offsets;
-several disjoint complete row-group slices may share a compatible physical
-file. Fan-out directories are created on demand. The manifest publishes the
-new references atomically. Active `with_graph` operations retain their publication
-guard until the callback ends; maintenance waits for that guard before collecting
-residue. Collection retains every current FILE, external and manifest reference
-and the ancestors of shared files. An escaped captured handle does not extend
-that operation guard; completed exported bundles have independent files.
-Neither operation rebuilds Source,
-FTS or unchanged compatible embeddings. See the
-[FILE publication contract](../specs/rust_ast_live_graph.md#file-publication)
-and [physical slice rules](../specs/rust_icebug_storage.md#local-file-publications-and-the-shared-reader).
-
-Report consolidation savings separately from residue collection. Count actual
-files and directories, then measure allocated blocks with hardlinked inodes
-deduplicated; adding logical file lengths or counting filenames alone does not
-measure reclaimed disk space. The maintenance API reports the committed revision,
-active FILE count, FILEs consolidated in this call, remaining work and actual
-collection counters. It does not scan storage before and after a batch to populate
-metrics. Collection walks the shard tree only when the final batch reports
-`more=false`; its `reclaimed_bytes` is the logical length of removed files, not
-an allocated-space measurement. Batch membership follows physical facts files
-so a new path cannot shift all existing bundles by lexical position.
-
-
-Each PROJECT/corpus has exactly one authoritative dataset at its canonical
-module path. Core `local_corpus::resolve` validates that fixed relative path;
-it does not read a per-version directory map. Project versions select native
-Lance branches in that same dataset. Source and the entity corpus are distinct
-AST corpora because a complete source file is not duplicated into each entity.
-
-Remote storage is selected before local path resolution. S3 operations open the
-authorized remote dataset directly and do not create an authoritative local
-copy. USER Memory keeps its separate verified-principal namespace.
-
-Fragment compaction, index maintenance and obsolete-version cleanup use Lance's
-native APIs, never filesystem globs over active dataset contents. Native branch
-heads, retained Git tags and still-used snapshots constrain reclamation. Do not
-remove fragments or index files merely because another branch no longer refers
-to them. Maintenance does not re-embed unchanged records or create a parallel
-search corpus.
-
-Two checkouts with the same project identity and selected version read the same
-local corpus. Read selectors may pair a retained checkout path with an explicit
-version retained in another checkout of the same project, brand and global root.
-The selected checkout still requires fresh authorization; a path or version is
-not an access grant. Publication keeps its exact checkout/version selection.
-Different versions remain isolated. Graph and file Source have
-their own granularities and captured version/generation contracts; storing the
-whole file in every search entity is unnecessary. The Ladybug/Icebug format is
-independent of this directory organization.
-
-Task's single dataset includes sessions, checks, comments, claims, history and
-associated records. Memory's current rows, revision history, references and
-nullable embeddings remain together. Moving these datasets must preserve their
-records and revisions, not replace them with rebuilt databases.
-
-## Text and vectors share a corpus
-
-AST entities and Knowledge documents publish text before inference completes.
-Their FTS and vector indexes belong to the same Lance dataset as the searchable
-rows. There is no second corpus for pending work or an authoritative local mirror
-of an inference result. Pending work is derived from current persisted rows.
-
-A corpus can exist before a model has been admitted. The first actual model adds
-nullable semantic fields and a `FixedSizeList<Float32>` vector of its real width
-using native Lance schema evolution. This metadata operation does not rewrite
-all text. An incompatible model change invalidates only incompatible semantic
-state and follows normal background reindexing.
-
-Each embedding carries its model identity, dimensions, recipe and input fingerprint.
-Publication verifies the current entity/document identity and fingerprint before
-attaching the result. Updating or deleting content cannot resurrect an old vector.
-Unchanged compatible inputs retain their embeddings during incremental processing.
-Semantic queries select only compatible, valid vectors; records without embeddings
-remain covered by lexical search. Source per file and graph relationships can stay
-separate because they do not duplicate the searchable corpus's purpose.
-
-Index preparation uses the SDK's native FTS/vector APIs. Queries retain coverage of
-new fragments even before an index maintenance pass has folded them in. Merely
-opening a query does not rebuild an index or create a publication. A small corpus
-may use the SDK's exact vector scan until a usable native index is available;
-this does not suppress valid vectors or postpone textual availability.
-
-### AST search maintenance
-
-A FILE publication replaces only that path's corpus rows. The Source and graph
-publish independently, and embeddings are filled in by background checkpoints.
-The existing indexes and Lance's scan of uncovered fragments both participate in
-queries while new fragments await maintenance. The lexical query still uses the
-code tokenizer, including for the first files of a new corpus. A small edit
-does not create separate commits for the three lookup and two text indexes.
-
-The AST producer checks for accumulated uncovered fragments, small index
-segments and deletion work between batches. It uses Lance compaction and
-grouped index optimization after the FILEs are visible. Native branches select
-the current state for each project version. Git checkout and merge reconcile
-the current files and retain compatible embeddings for unchanged inputs.
-The structural producer releases its corpus snapshot at EOF rather than retaining
-it while all pending embeddings finish. Each completed NN FILE also checks the
-same batched index and history maintenance, after releasing its reuse snapshot.
-Maintenance therefore does not wait for the project's entire embedding backlog.
-
-Obsolete internal history in local `ast/corpus.lance` is reclaimed in batches
-through Lance. The cleanup runs only when it can acquire exclusive access to
-the corpus; live queries, writers and exports retain shared access for their
-captured snapshots. Lance retains the current state of each branch, native
-tags and files still referenced by shallow descendants. Source revisions used
-by graph export and the functional histories of Memory and Task have their
-own retention rules.
-
-## Remote storage
-
-When authorized Broker discovery enables S3, Memory and Task obtain scoped
-short-lived credentials and open Lance tables directly at the authorized remote
-URI. The module, project or USER identity and selected version remain part of
-resolution. The Broker authorizes access; it does not proxy record data.
-
-Valid discovery explicitly disabling remote storage can select the local backend.
-Authentication, STS or S3 failures are errors, not permission to write a local
-replacement. Credential lifetime and SDK snapshot freshness are independent:
-new operations observe committed heads while an already captured reader may
-retain its snapshot. See [S3 and UI networking](../guides/s3-and-ui-network.md).
-
-## What stays in the project
+## Checkout
 
 ```text
 <checkout>/
 ├── .graphit/
-│   ├── project.json                   ID, root metadata/githooks and ordinary settings
-│   ├── rules/                         maintained instruction overrides
-│   └── ast/queries/                   maintained extraction overrides
-├── .astignore
-├── .wikiignore
-└── agent-specific files               at their host's required destinations
+│   ├── project.json          identity, settings, githooks (committed)
+│   ├── .project.json.lock    generated, ignored
+│   ├── rules/                project instruction overrides
+│   └── ast/queries/          project AST profile overrides (config ast.queries_dir)
+├── .astignore                AST exclusions (gitignore syntax)
+├── .wikiignore               Knowledge exclusions
+└── .claude/, .codex/, .agents/, ...   host files installed by `graphit sync` / Hub
 ```
 
-Identity and Project configuration writers share `.graphit/.project.json.lock` and
-preserve each other's sections during atomic updates. The lock is generated state,
-not repository content. Identity creation needs no preexisting project ID
-and creates no project runtime directory. Locks remain stable while holders or
-contenders exist; removing a lock is not a contention recovery mechanism.
+## Lance datasets
 
-Shared `.gitignore` rules exclude generated state, temporary output and execution
-evidence. The policy cannot rely on one engineer's global ignore or `.git/info/exclude`.
-Files already tracked require explicit removal; ignoring them alone is insufficient.
-Installed agent files may remain at their required project destinations and keep
-user-authored modifications under the existing publication ownership rules.
+`graphit-data` wraps Lance 14 (`lance_module_store.rs`, `lance_branch_store.rs`).
 
-## Growth and cleanup
+| Dataset | Rows | Defined in |
+|---|---|---|
+| `ast/source.lance` | `path`, `source` (BTree index `path_source`) | `graphit-ast/src/indexed_source.rs` |
+| `ast/corpus.lance` | one row per entity: identity, name, kind, path, language, line/byte extent, content, NN projection, vector | `graphit-ast/src/corpus.rs`, `entity_search.rs`, `native_nn.rs` |
+| `knowledge/index.lance` | one row per document (18 columns + vector columns) | `graphit-data/src/knowledge_index.rs` |
+| `memory/index.lance` | heads, creations, revisions, references, embeddings (`kind` discriminator) | `graphit-records/src/memory_store/rows.rs` |
+| `task/index.lance` | tasks, sessions, events, comments, embeddings (`kind` discriminator) | `graphit-records/src/task_store/rows.rs` |
 
-Lance commits preserve reader snapshots and native branches. Compaction, index
-optimization and removal of unreferenced files must use SDK maintenance APIs and
-account for retained snapshots and branches. A request does not trigger corpus
-reconstruction, forced allocator purges or a new auxiliary commit merely to read.
-Physical SDK versions are distinct from the record revision/history stored in rows.
+Schemas carry identifying metadata (`graphit.module`, format strings such as
+`graphit.ast.corpus.format=ast-corpus-1`). Column details are in [AST](ast-pipeline.md),
+[Knowledge](knowledge.md) and [Records](records.md).
 
-The installed Graphit package is the canonical source of bundled skills, agents
-and templates. Their rendered files at the host's effective destinations (for
-example `.agents/skills/`) are the installation, not a cache projection backed by
-another full tree. `artifact-store.json` retains package origin, package version,
-configured source/destination paths and the published content hash. Updates and
-removals compare the current content with that hash; user modifications cause a
-conflict and are preserved. Byte-identical atomic
-editor saves remain acceptable. Rendering uses transient staging only; there is
-no `owned-payloads/`, retained render cache, pin inventory or payload GC.
+### Versions are Lance branches
 
-The catalogue stores the logical owner once in `scope`. Each artifact entry keeps
-its logical key, configured publication slot, source/destination paths, generated
-origin, kind, mode and content hash. Writers serialize catalogue updates with a
-file lock and persist the replacement atomically. Local files use ordinary OS
-paths and permissions; authorization remains with the calling Graphit operation.
+`LanceBranchStore` opens one dataset and selects the branch for the current project version
+(`VersionContext::lance_branch()`):
 
-`hub.json` records artifact origin/version, target, alias, display data and the
-backend necessary to find or update the installation. A source directory is
-derived from its origin/root and artifact identity rather than stored twice.
-A distinct artifact ID is recorded only for a real alias. Rendered
-metadata retains the original selection, source policy and source fingerprint;
-the output hash belongs to the Core artifact entry. Transient renderer context,
-output staging selections and duplicated output fingerprints are not persisted.
+- The default version uses the default branch.
+- A version with no branch yet reads the default head as an **inherited, read-only snapshot**;
+  the first write materializes the branch (`materialize()`), sharing existing fragments.
+- Writes are `MergeInsert` (`prepare_merge`) or path-scoped replace
+  (`prepare_replace_paths_stream`), committed with a base-version compare-and-swap and no
+  automatic retry.
+- Git commits become immutable Lance tags `git-<oid>` on the Task and Memory datasets (see
+  [Records](records.md#git-records)).
 
-External Hub packages retain their genuine source cache and upstream identity;
-this is distinct from duplicating a generated installation. Generated artifacts
-are copied to their effective destination. Explicit Link mode is rejected for
-rendered artifacts; genuine local source links remain supported. Forget removes
-ownership metadata and leaves effective files in place.
+`LanceModuleStore` handles whole-dataset create/replace with a serializable `RecoveryKey`
+(dataset URI, base version, transaction id) so an interrupted commit can be resolved as applied
+or conflicted; it also provides snapshots and native deep clone for export.
 
-Agent and skill installations in different checkouts have publication slots
-selected by the configured checkout location. The logical artifact key and PROJECT
-catalogue stay shared; an update or removal selects that consumer's installation.
-Hub selects the consumer before artifact version, target or pagination. This
-selection is data, not an authorization grant: the operation retains its real
-Original and caller authority. Native context imports, their cache and remote S3
-releases retain their existing shared scope and artifact versions.
+### Text first, vectors later
 
-Model weights are cached once per selected artifact and shared by projects.
-An active native worker retains its verified GGUF snapshot under `<global>/tmp`,
-on the installation filesystem rather than the operating system's temporary
-directory, which may be RAM-backed. The snapshot is removed after the native
-model is dropped, including idle unload; it is not a second permanent model
-cache. CPU and accelerator selection do not change this lifetime.
-Temporary test copies, completed release staging, old validation output, historical
-exports and already-used recovery scripts have no role as permanent product data.
-The maintained documentation sources belong at their normal source paths; recovery
-metadata and duplicate recovered copies are not another Knowledge source.
+Searchable rows (AST entities, Knowledge documents, Task/Memory records) are published with
+their text immediately; embeddings are attached afterwards by background jobs.
 
-This layout introduces no old-layout discovery, symlink redirection, dual readers
-or permanent importer. An installation relocation is a coordinated, one-time
-operation over current stores. Its validation must distinguish source changes,
-installed behavior and actually measured allocated bytes; directory counts and
-logical file sizes alone do not establish disk savings.
+- A dataset starts with no vector column. When the first real model is admitted, nullable
+  columns (fingerprint, vector id, recipe, role, `vector FixedSizeList<Float32, dims>`) are added
+  through Lance schema evolution (`lance_branch_store/vector.rs`) without rewriting data.
+- Each vector carries its model identity (vector id, dimensions, model id/revision) and an
+  input fingerprint. A vector is attached only if the row's identity and fingerprint still
+  match, so an edit can never resurrect a stale vector. Unchanged inputs keep their vectors.
+- Semantic queries only use compatible vectors; rows without vectors remain covered by
+  full-text search. Changing the model invalidates only incompatible vectors.
 
-## Related contracts
+### Indexes and maintenance
 
-- [Filesystem, state and watchers](../guides/filesystem_contract.md)
-- [Project identity](../specs/project_identity.md)
-- [Memory embeddings](../specs/native_memory_embeddings.md)
-- [Native packages](../development/native-packages.md)
-- [Rust Knowledge semantic data](rust-knowledge-semantic-data.md)
-- [Native runtime packaging](../development/native-runtime-packaging.md)
+| Dataset | Indexes |
+|---|---|
+| AST corpus | inverted FTS `name_code_fts`, `content_code_fts` (code tokenizer); BTree `path_entity`, `uid_entity`, `data_key_entity`; vector `entity_vector` (IVF_FLAT, 1 partition, cosine) |
+| Knowledge | FTS on `title`, `body`; vector `knowledge_document_vector` (IVF_FLAT, cosine) |
+| Task | JSON FTS over the derived `public_search` column |
+| Memory | JSON FTS `memory-json-content-v1` over `payload` |
+
+New fragments are searched by Lance's scan of unindexed data until maintenance folds them in.
+The AST producer runs compaction and grouped index optimization in batches
+(`AST_INDEX_BATCH = 32`, `SEGMENT_ROWS = 65 536`) under an exclusive `.graphit-corpus.lock`,
+and reclaims old versions only through Lance APIs — never by deleting files directly. Branch
+heads, `git-*` tags and snapshots held by readers constrain reclamation.
+
+## Remote storage (S3)
+
+When the active provider enables S3 (Broker discovery or a Local provider with an `s3` location),
+Task, Memory and installed/published contexts open Lance datasets directly at an `s3://` URI
+with short-lived credentials. There is no local mirror and no upload queue; an S3 or STS failure
+is an error, not a fallback to local storage.
+
+`graphit-data/src/native_storage_uri.rs` builds `s3://<bucket>/[<prefix>/]<root>`:
+
+| Root | Content |
+|---|---|
+| `v1/projects/<id>/corpora/{task,memory,knowledge,ast}` | project datasets |
+| `v1/installations/<inst>/users/<ns>/corpora/memory` | USER memory |
+| `v1/projects/<id>/hub/{metadata,events}` | project Hub metadata |
+| `v1/projects/<id>/registry/...`, `v1/projects/<id>/artifacts/...` | published artifacts (see [Hub](hub.md#remote-layout)) |
+| `v1/hub/global/{registry,rules}` | installation-wide registry and rules |
+
+Credentials come from the Broker STS endpoint (`scope: project|user`, see
+[Auth](auth-and-broker.md)) or from local/AWS-chain credentials. Credential lifetime and snapshot
+freshness are independent: a new read sees the latest commit, an open reader keeps its snapshot.
+
+## Lifecycle
+
+- `graphit init` creates `.graphit/project.json`; the first daemon pass creates the project's
+  global directory lazily.
+- `graphit remove` removes the project document and its integrations from a checkout (or
+  withdraws one agent host). `graphit uninstall` removes the user installation; it only deletes
+  data directories it recorded as its own in `installation-data-ownership.json`
+  (`ast cache daemon models projects runtime services users`, see `graphit-app/src/lifecycle.rs`).
+- There is no migration layer for older layouts; a layout change is a one-time relocation.
