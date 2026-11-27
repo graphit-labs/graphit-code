@@ -434,7 +434,6 @@ async fn seed_project(
                 original.snapshot(),
                 &write,
                 CreateMemory {
-                    idempotency_key: format!("seed-{index}"),
                     title: format!("fixture-{index}"),
                     body: format!("confirmed fact {index}"),
                     attributes: MemoryAttributes {

@@ -709,7 +709,7 @@ async fn assert_indexed(foreground: &ForegroundSource, index: usize, memory: &Me
     found.expect("foreground initial rescan did not publish actual Memory vectors");
 }
 
-async fn create_memory(foreground: &ForegroundSource, index: usize, key: &str) -> Memory {
+async fn create_memory(foreground: &ForegroundSource, index: usize, _key: &str) -> Memory {
     let cancellation = Cancellation::default();
     let request = foreground
         .policy
@@ -746,7 +746,6 @@ async fn create_memory(foreground: &ForegroundSource, index: usize, key: &str) -
         request.snapshot(),
         &admission,
         CreateMemory {
-            idempotency_key: key.into(),
             title: format!("new memory on project {index}"),
             body: "Tokyo is the capital of Japan.".into(),
             attributes: MemoryAttributes {
@@ -1969,7 +1968,6 @@ impl Fixture {
                 request.snapshot(),
                 &admission,
                 CreateMemory {
-                    idempotency_key: format!("initial-{i}"),
                     title: format!("captured project {i}"),
                     body: "Paris is the capital of France.".into(),
                     attributes: MemoryAttributes {

@@ -67,13 +67,30 @@ pub struct MemoryReference {
 /// Owned authored library input. Host JSON omission/null/shape parsing is separate.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct CreateMemory {
-    pub idempotency_key: String,
     pub title: String,
     pub body: String,
     #[serde(with = "attributes_codec")]
     pub attributes: MemoryAttributes,
     pub tags: Vec<String>,
     pub references: Option<Vec<MemoryReference>>,
+}
+/// Dream's (fenced) create: the authored input plus its attempt key, so a
+/// repeated attempt returns the original record instead of a duplicate.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FencedCreateMemory {
+    pub idempotency_key: String,
+    pub input: CreateMemory,
+}
+impl std::ops::Deref for FencedCreateMemory {
+    type Target = CreateMemory;
+    fn deref(&self) -> &CreateMemory {
+        &self.input
+    }
+}
+impl std::ops::DerefMut for FencedCreateMemory {
+    fn deref_mut(&mut self) -> &mut CreateMemory {
+        &mut self.input
+    }
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -97,6 +114,9 @@ pub struct CreationMemory {
     pub project_id: ProjectId,
     pub operation_version: String,
     pub actor: String,
+    /// Persisted attempt key: the Memory ID for ordinary creates, Dream's key for fenced ones.
+    #[serde(skip)]
+    pub idempotency_key: String,
     pub input: CreateMemory,
     pub memory: Memory,
 }
@@ -140,11 +160,9 @@ pub enum MemoryHeadRead {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+/// Present fields replace the current values; last write wins.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct UpdateMemory {
-    pub expected_revision: u64,
-    pub idempotency_key: String,
-    pub reason: String,
     pub title: Option<String>,
     pub body: Option<String>,
     #[serde(with = "optional_class_codec")]
@@ -154,17 +172,37 @@ pub struct UpdateMemory {
     pub tags: Option<Vec<String>>,
     pub references: Option<Vec<MemoryReference>>,
 }
+/// A persisted update operation. The attempt fields are a Dream (fenced) precondition and
+/// key; ordinary user updates get them filled by the store from the current revision.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct DeleteMemory {
+pub struct MemoryUpdate {
+    #[serde(skip)]
     pub expected_revision: u64,
+    #[serde(skip)]
     pub idempotency_key: String,
+    #[serde(skip)]
+    pub reason: String,
+    #[serde(flatten)]
+    pub change: UpdateMemory,
+}
+/// Dream (fenced/automatic) deletion attempt; ordinary deletes take only an ID.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+pub struct DeleteMemory {
+    #[serde(skip)]
+    pub expected_revision: u64,
+    #[serde(skip)]
+    pub idempotency_key: String,
+    #[serde(skip)]
     pub reason: String,
 }
-/// A direct importance transition, with its own durable operation identity.
+/// Dream (fenced) importance transition; ordinary callers update `important` instead.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ChangeMemoryImportance {
+    #[serde(skip)]
     pub expected_revision: u64,
+    #[serde(skip)]
     pub idempotency_key: String,
+    #[serde(skip)]
     pub reason: String,
 }
 /// An observed member and its own explicit attempt key; none of these fields is authority.
@@ -237,7 +275,7 @@ pub struct MemoryFoldDelete {
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub enum MemoryMutation {
-    Update(UpdateMemory),
+    Update(MemoryUpdate),
     Delete(DeleteMemory),
     Promote(ChangeMemoryImportance),
     Demote(ChangeMemoryImportance),
@@ -274,6 +312,21 @@ impl MemoryMutation {
             Self::AutomaticDelete(v) => v.expected_revision,
             Self::FoldSurvivor(v) => v.input.survivor.expected_revision,
             Self::FoldDelete(v) => v.member.expected_revision,
+        }
+    }
+    /// Ordinary (user) writes: precondition is the observed revision, key is `<id>/<revision>`.
+    pub(crate) fn fill_attempt(&mut self, id: MemoryId, current: u64) {
+        let key = format!("{id}/{}", current.saturating_add(1));
+        match self {
+            Self::Update(v) => {
+                v.expected_revision = current;
+                v.idempotency_key = key;
+            }
+            Self::Delete(v) => {
+                v.expected_revision = current;
+                v.idempotency_key = key;
+            }
+            _ => {}
         }
     }
     pub(crate) fn deleted(&self) -> bool {
@@ -358,7 +411,7 @@ pub enum MemoryLexicalSearchRead {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StoredInput {
-    idempotency_key: String,
+    pub(crate) idempotency_key: String,
     title: String,
     body: String,
     #[serde(with = "attributes_codec")]
@@ -366,10 +419,10 @@ pub(crate) struct StoredInput {
     tags: Vec<String>,
     references: Option<Vec<MemoryReference>>,
 }
-impl From<CreateMemory> for StoredInput {
-    fn from(v: CreateMemory) -> Self {
+impl StoredInput {
+    pub(crate) fn new(idempotency_key: String, v: CreateMemory) -> Self {
         Self {
-            idempotency_key: v.idempotency_key,
+            idempotency_key,
             title: v.title,
             body: v.body,
             attributes: v.attributes,
@@ -381,7 +434,6 @@ impl From<CreateMemory> for StoredInput {
 impl From<StoredInput> for CreateMemory {
     fn from(v: StoredInput) -> Self {
         Self {
-            idempotency_key: v.idempotency_key,
             title: v.title,
             body: v.body,
             attributes: v.attributes,
@@ -405,7 +457,7 @@ impl From<CreationMemory> for StoredCreation {
             project_id: v.project_id,
             operation_version: v.operation_version,
             actor: v.actor,
-            input: v.input.into(),
+            input: StoredInput::new(v.idempotency_key, v.input),
             memory: v.memory,
         }
     }
@@ -416,6 +468,7 @@ impl From<StoredCreation> for CreationMemory {
             project_id: v.project_id,
             operation_version: v.operation_version,
             actor: v.actor,
+            idempotency_key: v.input.idempotency_key.clone(),
             input: v.input.into(),
             memory: v.memory,
         }
@@ -426,6 +479,7 @@ impl From<StoredCreation> for CreationMemory {
 pub(crate) struct StoredUpdate {
     expected_revision: u64,
     idempotency_key: String,
+    #[serde(default)]
     reason: String,
     title: Option<String>,
     body: Option<String>,
@@ -436,35 +490,38 @@ pub(crate) struct StoredUpdate {
     tags: Option<Vec<String>>,
     references: Option<Vec<MemoryReference>>,
 }
-impl From<UpdateMemory> for StoredUpdate {
-    fn from(v: UpdateMemory) -> Self {
+impl From<MemoryUpdate> for StoredUpdate {
+    fn from(v: MemoryUpdate) -> Self {
+        let c = v.change;
         Self {
             expected_revision: v.expected_revision,
             idempotency_key: v.idempotency_key,
             reason: v.reason,
-            title: v.title,
-            body: v.body,
-            classification: v.classification,
-            mandatory: v.mandatory,
-            important: v.important,
-            tags: v.tags,
-            references: v.references,
+            title: c.title,
+            body: c.body,
+            classification: c.classification,
+            mandatory: c.mandatory,
+            important: c.important,
+            tags: c.tags,
+            references: c.references,
         }
     }
 }
-impl From<StoredUpdate> for UpdateMemory {
+impl From<StoredUpdate> for MemoryUpdate {
     fn from(v: StoredUpdate) -> Self {
         Self {
             expected_revision: v.expected_revision,
             idempotency_key: v.idempotency_key,
             reason: v.reason,
-            title: v.title,
-            body: v.body,
-            classification: v.classification,
-            mandatory: v.mandatory,
-            important: v.important,
-            tags: v.tags,
-            references: v.references,
+            change: UpdateMemory {
+                title: v.title,
+                body: v.body,
+                classification: v.classification,
+                mandatory: v.mandatory,
+                important: v.important,
+                tags: v.tags,
+                references: v.references,
+            },
         }
     }
 }
@@ -473,6 +530,7 @@ impl From<StoredUpdate> for UpdateMemory {
 pub(crate) struct StoredDelete {
     expected_revision: u64,
     idempotency_key: String,
+    #[serde(default)]
     reason: String,
 }
 impl From<DeleteMemory> for StoredDelete {
@@ -890,8 +948,8 @@ mod browser_serialization {
             project_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
             operation_version: "main".into(),
             actor: "actor".into(),
+            idempotency_key: "create".into(),
             input: CreateMemory {
-                idempotency_key: "create".into(),
                 title: initial.title.clone(),
                 body: initial.body.clone(),
                 attributes: initial.attributes,
@@ -900,10 +958,17 @@ mod browser_serialization {
             },
             memory: initial,
         };
+        // The public shape is the persisted shape without the attempt key.
+        let public = serde_json::to_value(&creation).unwrap();
+        let mut stored = serde_json::to_value(StoredCreation::from(creation)).unwrap();
         assert_eq!(
-            serde_json::to_value(&creation).unwrap(),
-            serde_json::to_value(StoredCreation::from(creation)).unwrap()
+            stored["input"]
+                .as_object_mut()
+                .unwrap()
+                .remove("idempotency_key"),
+            Some("create".into())
         );
+        assert_eq!(public, stored);
     }
     #[test]
     fn all_seven_history_operations_preserve_private_fold_data_and_native_codecs() {
@@ -939,17 +1004,19 @@ mod browser_serialization {
             }],
         };
         let operations = [
-            MemoryMutation::Update(UpdateMemory {
+            MemoryMutation::Update(MemoryUpdate {
                 expected_revision: 1,
                 idempotency_key: "update".into(),
                 reason: "Selected".into(),
-                title: None,
-                body: None,
-                classification: Some(MemoryClass::Correction),
-                mandatory: None,
-                important: None,
-                tags: None,
-                references: None,
+                change: UpdateMemory {
+                    title: None,
+                    body: None,
+                    classification: Some(MemoryClass::Correction),
+                    mandatory: None,
+                    important: None,
+                    tags: None,
+                    references: None,
+                },
             }),
             MemoryMutation::Delete(delete.clone()),
             MemoryMutation::Promote(importance.clone()),
@@ -964,11 +1031,132 @@ mod browser_serialization {
                 reason: "Observed".into(),
             }),
         ];
+        // The public shape is the persisted shape without the attempt metadata
+        // of ordinary writes; Dream's fold data stays visible.
         for operation in operations {
-            assert_eq!(
-                serde_json::to_value(&operation).unwrap(),
-                serde_json::to_value(StoredMutation::from(operation)).unwrap()
-            );
+            let public = serde_json::to_value(&operation).unwrap();
+            let mut stored = serde_json::to_value(StoredMutation::from(operation)).unwrap();
+            let (kind, fields) = stored.as_object_mut().unwrap().iter_mut().next().unwrap();
+            if !kind.starts_with("Fold") {
+                for key in ["expected_revision", "idempotency_key", "reason"] {
+                    if public[kind.as_str()].get(key).is_none() {
+                        fields.as_object_mut().unwrap().remove(key);
+                    }
+                }
+            }
+            assert_eq!(public, stored);
+        }
+    }
+}
+
+/// Rows written before the lean write API carried a caller-chosen key, a
+/// required reason and an expected revision; they must keep decoding.
+#[cfg(test)]
+mod legacy_rows {
+    use super::*;
+    use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+
+    fn memory() -> Memory {
+        let actor = ulid::Ulid::from(10u128).to_string();
+        Memory {
+            id: MemoryId::new(NonZeroU128::new(1).unwrap()),
+            revision: 1,
+            title: "Initial".into(),
+            body: "Native body".into(),
+            attributes: MemoryAttributes {
+                classification: MemoryClass::Fact,
+                mandatory: false,
+                important: true,
+            },
+            tags: vec!["literal".into()],
+            references: vec![],
+            reference_generation: 1,
+            created_by: actor.clone(),
+            updated_by: actor,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn legacy_creation_and_revision_payloads_decode_and_validate() {
+        let cancel = Cancellation::default();
+        let original = SnapshotContext::new(Instant::now() + Duration::from_secs(30), cancel);
+        let initial = memory();
+        let attributes = serde_json::to_value(&initial).unwrap()["attributes"].clone();
+        let creation = json!({
+            "project_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "operation_version": "main",
+            "actor": initial.created_by,
+            "input": {
+                "idempotency_key": "legacy-create",
+                "title": "Initial",
+                "body": "Native body",
+                "attributes": attributes,
+                "tags": ["literal"],
+                "references": null
+            },
+            "memory": initial,
+        });
+        let creation: CreationMemory = serde_json::from_value::<StoredCreation>(creation)
+            .unwrap()
+            .into();
+        assert_eq!(creation.idempotency_key, "legacy-create");
+        assert_eq!(creation.input.body, "Native body");
+        assert!(
+            serde_json::to_value(&creation).unwrap()["input"]
+                .get("idempotency_key")
+                .is_none()
+        );
+        let update = json!({
+            "expected_revision": 1,
+            "idempotency_key": "legacy-update",
+            "reason": "Legacy reason",
+            "title": null,
+            "body": "Legacy body",
+            "classification": null,
+            "mandatory": null,
+            "important": null,
+            "tags": null,
+            "references": null
+        });
+        let delete = json!({
+            "expected_revision": 1,
+            "idempotency_key": "legacy-delete",
+            "reason": "Legacy deletion"
+        });
+        for (kind, body) in [("Update", update), ("Delete", delete)] {
+            let mut after = initial.clone();
+            after.revision = 2;
+            after.updated_at = 2;
+            if kind == "Update" {
+                after.body = "Legacy body".into();
+            } else {
+                after.reference_generation = 2;
+            }
+            let mut operation = serde_json::Map::new();
+            operation.insert(kind.into(), body);
+            let revision = json!({
+                "project_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                "operation_version": "main",
+                "actor": initial.updated_by,
+                "operation": operation,
+                "before": initial,
+                "after": after,
+            });
+            let event: MemoryRevision = serde_json::from_value::<StoredRevision>(revision)
+                .unwrap()
+                .into();
+            assert_eq!(event.operation.expected(), 1);
+            assert!(event.operation.reason().starts_with("Legacy"));
+            assert!(event.operation.key().starts_with("legacy-"));
+            super::super::revision::validate_event(&original, &event).unwrap();
+            // The public shape no longer exposes the attempt metadata.
+            let public = serde_json::to_value(&event).unwrap();
+            assert!(public["operation"][kind].get("idempotency_key").is_none());
+            assert!(public["operation"][kind].get("expected_revision").is_none());
         }
     }
 }

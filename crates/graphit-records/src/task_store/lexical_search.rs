@@ -1,8 +1,10 @@
 //! Same-pin public Task discovery; SDK scores survive unique selection and paging.
 use super::{
     NativeTaskStore, TaskLexicalHit, TaskLexicalMatchLocation, TaskLexicalQuery,
-    TaskLexicalSearchRead, TaskSearchCursor, TaskStoreError, TaskStoreReadLimits, comments,
-    lexical_model::SearchBinding, model::*, native, public_search, read, rows,
+    TaskLexicalSearchRead, TaskSearchCursor, TaskStoreError, TaskStoreReadLimits,
+    lexical_model::{SearchBinding, TaskSearchKey},
+    model::*,
+    native, public_search, read, rows,
 };
 use crate::task_spec::TaskId;
 use arrow_array::{Float32Array, RecordBatch, StringArray};
@@ -268,9 +270,11 @@ pub(super) fn page(
         .ok_or(TaskStoreError::InvalidCursor)?
         .min(hits.len());
     let generation = binding.generation.clone();
-    let next_cursor = (end < hits.len()).then(|| TaskSearchCursor {
-        binding: Box::new(binding),
-        offset: end,
+    let next_cursor = (end < hits.len()).then(|| {
+        TaskSearchCursor::new(TaskSearchKey {
+            binding: Box::new(binding),
+            offset: end,
+        })
     });
     let results = hits.into_iter().skip(offset).take(end - offset).collect();
     before()?;
@@ -449,7 +453,6 @@ async fn candidate_sources(
     let source = batch.project(&(0..rows::schema().fields().len()).collect::<Vec<_>>())?;
     let mut locations = HashMap::new();
     let mut sessions = HashSet::new();
-    let mut comment_events = HashMap::new();
     for row in 0..batch.num_rows() {
         original.check()?;
         let key = rows::required(batch, "row_key", row)?.to_owned();
@@ -466,7 +469,7 @@ async fn candidate_sources(
                 (
                     task_id,
                     TaskLexicalMatchLocation::Specification {
-                        revision: summary.revision,
+                        revision: t.record.specification.revision,
                     },
                 )
             }
@@ -475,7 +478,6 @@ async fn candidate_sources(
                     .get(&c.task_id)
                     .ok_or(TaskStoreError::MissingTask)?;
                 if c.session_id != summary.session_id
-                    || c.revision > summary.revision
                     || c.at < summary.created_at
                     || c.at > summary.updated_at
                 {
@@ -486,12 +488,7 @@ async fn candidate_sources(
                     comment_id: c.id,
                     sequence: c.sequence.get(),
                 };
-                let task_id = c.task_id;
-                let event_key = format!("task_event/{}/{}", id(task_id.get()), c.revision);
-                if comment_events.insert(event_key, c).is_some() {
-                    return Err(TaskStoreError::Invalid("duplicate Task comment revision"));
-                }
-                (task_id, location)
+                (c.task_id, location)
             }
             _ => return Err(TaskStoreError::Invalid("Task FTS source family")),
         };
@@ -502,7 +499,7 @@ async fn candidate_sources(
     if locations.is_empty() {
         return Ok(locations);
     }
-    let mut filter = format!(
+    let filter = format!(
         "kind = 'session' AND record_id IN ({})",
         sessions
             .iter()
@@ -510,39 +507,15 @@ async fn candidate_sources(
             .collect::<Vec<_>>()
             .join(",")
     );
-    if !comment_events.is_empty() {
-        filter = format!(
-            "({filter}) OR (kind = 'task_event' AND row_key IN ({}))",
-            comment_events
-                .keys()
-                .map(|key| format!("'{key}'"))
-                .collect::<Vec<_>>()
-                .join(",")
-        );
-    }
     for source in read::exact_rows(pin, &filter, original, limits, &before).await? {
         original.check()?;
         match source {
             rows::Row::Session(s) if sessions.remove(&s.record.id) => (),
-            rows::Row::TaskEvent(e) => {
-                let key = format!(
-                    "task_event/{}/{}",
-                    id(e.record.specification.id.get()),
-                    e.record.specification.revision
-                );
-                let comment = comment_events
-                    .remove(&key)
-                    .ok_or(TaskStoreError::Invalid("duplicate Task comment event"))?;
-                comments::validate_binding(&e, &comment)?;
-            }
             _ => return Err(TaskStoreError::Invalid("Task FTS source binding")),
         }
     }
     if !sessions.is_empty() {
         return Err(TaskStoreError::MissingSession);
-    }
-    if !comment_events.is_empty() {
-        return Err(TaskStoreError::Invalid("missing comment event"));
     }
     before()?;
     Ok(locations)
@@ -596,11 +569,9 @@ mod tests {
             parent_id: None,
             depends_on: vec![],
             schedule: None,
-            ownership: Ownership::default(),
-            progress: None,
+            owner: None,
             flagged: false,
             ready: true,
-            revision: 4,
             created_at: 1,
             updated_at: 4,
         }
@@ -626,9 +597,7 @@ mod tests {
         let task = summary();
         let encoded = id(task.id.get());
         let key = format!("task/{encoded}");
-        let location = TaskLexicalMatchLocation::Specification {
-            revision: task.revision,
-        };
+        let location = TaskLexicalMatchLocation::Specification { revision: 4 };
         let expected = HashMap::from([(key.clone(), (task.id, location))]);
         let summaries = HashMap::from([(task.id, task)]);
         let q = query();

@@ -60,12 +60,26 @@ pub(super) struct SearchBinding {
     pub page_size: NonZeroUsize,
     pub top_k: NonZeroUsize,
 }
-/// Opaque continuation data, bound to one query and generation; it grants no authority.
+/// Opaque continuation text, bound to one query and generation; it grants no authority.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TaskSearchCursor(#[serde(with = "graphit_core::opaque_cursor")] Box<TaskSearchKey>);
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct TaskSearchCursor {
+pub struct TaskSearchKey {
     pub(super) binding: Box<SearchBinding>,
     pub(super) offset: usize,
+}
+impl std::ops::Deref for TaskSearchCursor {
+    type Target = TaskSearchKey;
+    fn deref(&self) -> &TaskSearchKey {
+        &self.0
+    }
+}
+impl TaskSearchCursor {
+    pub(super) fn new(key: TaskSearchKey) -> Self {
+        Self(Box::new(key))
+    }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

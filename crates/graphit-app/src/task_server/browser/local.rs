@@ -197,7 +197,6 @@ impl TaskServer {
                     original.snapshot(),
                     &admission,
                     &self.0.policy,
-                    selection,
                     *input,
                 ))
                 .await;
@@ -327,7 +326,7 @@ impl TaskServer {
             else {
                 unreachable!()
             };
-            let semantic = matches!(&query,graphit_records::task_protocol::ReadRequest::Search(input) if input.mode != graphit_records::task_store::TaskSearchMode::Fts);
+            let semantic = query.semantic();
             let service = if semantic {
                 Some(
                     self.0
@@ -339,14 +338,14 @@ impl TaskServer {
             } else {
                 None
             };
-            let mut value = bounded_value(
+            let value = bounded_value(
                 execute_task_read(&self.0, paths, query, original, &admission, service)
                     .await
                     .map_err(ReadFailure::task)?,
                 self.0.policy.content.max_output_bytes,
             )
             .map_err(|_| fail("response_limit"))?;
-            BrowserReadOutput::Json(value["result"].take())
+            BrowserReadOutput::Json(value)
         };
         admission
             .recheck()

@@ -30,17 +30,6 @@ async fn concurrent_create_and_reopen_use_actual_user_schema_default_pin_and_ori
         UserMemoryHeadRead::NoCorpus
     );
     assert_eq!(
-        NativeUserMemoryStore::reobserve_create(
-            ctx.snapshot(),
-            &write,
-            input("same '\nβ"),
-            write_limits()
-        )
-        .await
-        .unwrap(),
-        MemoryCreateObservation::Unresolved
-    );
-    assert_eq!(
         NativeUserMemoryStore::maintain_lexical_index(
             ctx.snapshot(),
             &write,
@@ -56,8 +45,9 @@ async fn concurrent_create_and_reopen_use_actual_user_schema_default_pin_and_ori
         NativeUserMemoryStore::create(ctx.snapshot(), &write, input("same '\nβ"), write_limits()),
         NativeUserMemoryStore::create(ctx.snapshot(), &write, input("same '\nβ"), write_limits())
     );
+    // Without idempotency keys, two creates are two records.
     let a = a.unwrap();
-    assert_eq!(a, b.unwrap());
+    assert_ne!(a.id, b.unwrap().id);
     assert_eq!(a.revision, 1);
     assert_eq!(a.reference_generation, 1);
     assert_eq!(a.title, input("x").title);
@@ -92,29 +82,6 @@ async fn concurrent_create_and_reopen_use_actual_user_schema_default_pin_and_ori
     .await
     .unwrap();
     assert_eq!(changed.revision, 2);
-    assert_eq!(
-        NativeUserMemoryStore::create(ctx.snapshot(), &write, input("same '\nβ"), write_limits())
-            .await
-            .unwrap(),
-        a
-    );
-    assert_eq!(
-        NativeUserMemoryStore::reobserve_create(
-            ctx.snapshot(),
-            &write,
-            input("same '\nβ"),
-            write_limits()
-        )
-        .await
-        .unwrap(),
-        MemoryCreateObservation::Found(a.clone())
-    );
-    let mut conflict = input("same '\nβ");
-    conflict.references = Some(vec![]);
-    assert!(matches!(
-        NativeUserMemoryStore::create(ctx.snapshot(), &write, conflict, write_limits()).await,
-        Err(MemoryStoreError::IdempotencyConflict)
-    ));
     let after = NativeUserMemoryStore::get(ctx.snapshot(), &read, a.id, read_limits())
         .await
         .unwrap()

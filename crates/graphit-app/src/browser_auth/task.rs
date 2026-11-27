@@ -26,7 +26,6 @@ pub(super) fn router(
         .route("/api/tasks/search", post(search))
         .route("/api/tasks/get", post(get_task))
         .route("/api/tasks/session", post(get_session))
-        .route("/api/tasks/view", post(view))
         .route("/api/tasks/session-heads", post(session_heads))
         .route("/api/tasks/references", post(references))
         .route("/api/memory/contexts", post(memory_contexts))
@@ -141,11 +140,10 @@ async fn execute(
             )
             .await
             .map_err(ReadError::Task)?;
-        if let Err(error) = original.snapshot().check() {
+        if original.snapshot().check().is_err() {
             match &mut value {
-                BrowserReadOutput::MemoryWrite(output) => output.completion_failure(
-                    graphit_records::memory_store::MemoryStoreError::Request(error),
-                ),
+                // A committed Memory write is reported as done.
+                BrowserReadOutput::MemoryWrite(_) => {}
                 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
                 BrowserReadOutput::KnowledgeAsk(output) => {
                     *output = crate::source_server::knowledge_ask::delivery_denied(
@@ -161,11 +159,7 @@ async fn execute(
             || shared.stop.is_cancelled()
         {
             match &mut value {
-                BrowserReadOutput::MemoryWrite(output) => output.completion_failure(
-                    graphit_records::memory_store::MemoryStoreError::Auth(
-                        graphit_auth::AuthError::Denied,
-                    ),
-                ),
+                BrowserReadOutput::MemoryWrite(_) => {}
                 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
                 BrowserReadOutput::KnowledgeAsk(output) => {
                     *output = crate::source_server::knowledge_ask::delivery_denied(
@@ -397,11 +391,10 @@ macro_rules! route {
 }
 route!(context, "context");
 route!(contexts, "contexts");
-route!(catalogue, "catalogue");
-route!(search, "search");
-route!(get_task, "get_task");
-route!(get_session, "get_session");
-route!(view, "read_view");
+route!(catalogue, "find");
+route!(search, "find");
+route!(get_task, "get");
+route!(get_session, "get");
 route!(session_heads, "session_heads");
 
 async fn references(

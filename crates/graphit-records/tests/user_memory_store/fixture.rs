@@ -115,9 +115,18 @@ pub fn write_limits() -> MemoryStoreWriteLimits {
         read: read_limits(),
     }
 }
-pub fn input(key: &str) -> CreateMemory {
-    CreateMemory {
+#[allow(
+    dead_code,
+    reason = "Only the fenced USER suites create through Dream."
+)]
+pub fn fenced(key: &str) -> FencedCreateMemory {
+    FencedCreateMemory {
         idempotency_key: key.into(),
+        input: input(key),
+    }
+}
+pub fn input(_key: &str) -> CreateMemory {
+    CreateMemory {
         title: " Literal title β \n".into(),
         body: "quartz initial body".into(),
         attributes: MemoryAttributes {
@@ -129,11 +138,8 @@ pub fn input(key: &str) -> CreateMemory {
         references: None,
     }
 }
-pub fn update(key: &str, revision: u64) -> UpdateMemory {
+pub fn update(_key: &str, _revision: u64) -> UpdateMemory {
     UpdateMemory {
-        expected_revision: revision,
-        idempotency_key: key.into(),
-        reason: "literal edit reason".into(),
         title: None,
         body: Some("topaz revised body".into()),
         classification: None,

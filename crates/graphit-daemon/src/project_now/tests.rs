@@ -1,9 +1,9 @@
 //! Native consumer tests use public SDK operations and temporary private storage.
 use super::*;
 use graphit_auth::{
-    AdminSessionPolicy, IssuerAuthorityPolicy, IssuerLimits, Permission, ProjectWriteOperation,
-    RoleDefinition, RoleIssuer, ServiceAdmissionLimits, ServiceAuthorityInput,
-    SourceAuthorityPolicy, TtlPolicy,
+    AdminSessionPolicy, IssuerAuthorityPolicy, IssuerLimits, Permission, ProjectWriteAdmission,
+    ProjectWriteOperation, RoleDefinition, RoleIssuer, ServiceAdmissionLimits,
+    ServiceAuthorityInput, SourceAuthorityPolicy, TtlPolicy,
     profile::{
         AiService, LocalCredentials, ProfileCredentials, ProfileData, ProfileExpectation,
         ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
@@ -34,11 +34,10 @@ use graphit_hub::{
 };
 use graphit_records::{
     memory_attributes::{MemoryAttributes, MemoryClass},
-    memory_store::{CreateMemory, DeleteMemory, MemoryStoreReadLimits, MemoryStoreWriteLimits},
-    task_spec::CheckKind,
+    memory_store::{CreateMemory, MemoryStoreReadLimits, MemoryStoreWriteLimits},
     task_store::{
-        CheckUpdate, ClaimUpdate, CreateCheck, CreateSession, CreateTask, TaskCancellation,
-        TaskGeneration, TaskStoreWriteLimits,
+        NewSession, NewTask, Session, SessionPatch, Task, TaskGeneration, TaskPatch,
+        TaskStoreWriteLimits,
     },
 };
 use secrecy::SecretString;
@@ -354,18 +353,16 @@ impl Fixture {
         assert_eq!(outcome.unwrap(), RuntimeKeyEffect::Applied);
     }
 }
-fn session_input(key: &str) -> CreateSession {
-    CreateSession {
-        idempotency_key: key.into(),
+fn session_input(key: &str) -> NewSession {
+    NewSession {
         title: key.into(),
         description: "Native Now fixture demand".into(),
         strategy: "Read actual heads".into(),
     }
 }
-fn task_input(session_id: SessionId, key: &str) -> CreateTask {
-    CreateTask {
+fn task_input(session_id: SessionId, key: &str) -> NewTask {
+    NewTask {
         commit: None,
-        idempotency_key: key.into(),
         session_id,
         parent_id: None,
         depends_on: vec![],
@@ -374,21 +371,50 @@ fn task_input(session_id: SessionId, key: &str) -> CreateTask {
         task_type: "task".into(),
         priority: 2,
         schedule: None,
-        checks: vec![
-            CreateCheck {
-                kind: CheckKind::Acceptance,
-                text: "Produce fixture outcome".into(),
-            },
-            CreateCheck {
-                kind: CheckKind::Test,
-                text: "Verify fixture outcome".into(),
-            },
-        ],
+        acceptance: vec!["Produce fixture outcome".into()],
     }
+}
+async fn set_task(
+    ctx: &RequestContext<'_>,
+    write: &ProjectWriteAdmission<'_>,
+    id: TaskId,
+    status: TaskStatus,
+) -> Task {
+    NativeTaskStore::update_task(
+        ctx.snapshot(),
+        write,
+        id,
+        TaskPatch {
+            status: Some(status),
+            ..TaskPatch::default()
+        },
+        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
+        task_write(),
+    )
+    .await
+    .unwrap()
+}
+async fn start_session(
+    ctx: &RequestContext<'_>,
+    write: &ProjectWriteAdmission<'_>,
+    id: SessionId,
+) -> Session {
+    NativeTaskStore::update_session(
+        ctx.snapshot(),
+        write,
+        id,
+        SessionPatch {
+            status: Some(TaskStatus::InProgress),
+            ..SessionPatch::default()
+        },
+        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
+        task_write(),
+    )
+    .await
+    .unwrap()
 }
 fn memory_input(key: &str) -> CreateMemory {
     CreateMemory {
-        idempotency_key: key.into(),
         title: key.into(),
         body: "PRIVATE_BODY_MUST_NOT_BE_WIRE".into(),
         attributes: MemoryAttributes {
@@ -491,27 +517,8 @@ async fn seed_scope<'a>(
         )
         .await
         .unwrap();
-        NativeTaskStore::claim_task(
-            ctx.snapshot(),
-            &write,
-            task.specification.id,
-            Duration::from_secs(90),
-            task_write(),
-        )
-        .await
-        .unwrap();
-        let coordinate = authority
-            .admit_authenticated_write(caller, ctx, scope, ProjectWriteOperation::CoordinateTask)
-            .unwrap();
-        NativeTaskStore::claim_session(
-            ctx.snapshot(),
-            &coordinate,
-            session.id,
-            Duration::from_secs(90),
-            task_write(),
-        )
-        .await
-        .unwrap();
+        set_task(ctx, &write, task.specification.id, TaskStatus::InProgress).await;
+        start_session(ctx, &write, session.id).await;
     }
     let memory = authority
         .admit_authenticated_write(caller, ctx, scope, ProjectWriteOperation::Memory)
@@ -748,50 +755,13 @@ async fn native_populated_sdk_lifecycle_counts_metadata_and_allowlist() {
     )
     .await
     .unwrap();
-    let claimed = NativeTaskStore::claim_task(
-        ctx.snapshot(),
+    set_task(
+        &ctx,
         &write,
         completed.specification.id,
-        Duration::from_secs(60),
-        task_write(),
+        TaskStatus::Completed,
     )
-    .await
-    .unwrap();
-    let mut record = claimed.record;
-    for check in record.specification.checks.clone() {
-        record = NativeTaskStore::verify_task_check(
-            ctx.snapshot(),
-            &write,
-            record.specification.id,
-            CheckUpdate {
-                claim: ClaimUpdate {
-                    token: &claimed.token,
-                    expected_revision: record.specification.revision,
-                },
-                lease: Duration::from_secs(60),
-                check_id: check.id,
-                passed: true,
-                evidence: "Native fixture validation",
-            },
-            graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-            task_write(),
-        )
-        .await
-        .unwrap();
-    }
-    NativeTaskStore::complete_task(
-        ctx.snapshot(),
-        &write,
-        record.specification.id,
-        ClaimUpdate {
-            token: &claimed.token,
-            expected_revision: record.specification.revision,
-        },
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        task_write(),
-    )
-    .await
-    .unwrap();
+    .await;
     let cancelled = NativeTaskStore::create_task(
         ctx.snapshot(),
         &write,
@@ -801,19 +771,13 @@ async fn native_populated_sdk_lifecycle_counts_metadata_and_allowlist() {
     )
     .await
     .unwrap();
-    NativeTaskStore::cancel_task(
-        ctx.snapshot(),
+    set_task(
+        &ctx,
         &write,
         cancelled.specification.id,
-        TaskCancellation {
-            claim: None,
-            reason: "Native fixture cancelled",
-        },
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        task_write(),
+        TaskStatus::Cancelled,
     )
-    .await
-    .unwrap();
+    .await;
     let active_task = NativeTaskStore::create_task(
         ctx.snapshot(),
         &write,
@@ -823,32 +787,14 @@ async fn native_populated_sdk_lifecycle_counts_metadata_and_allowlist() {
     )
     .await
     .unwrap();
-    let owned = NativeTaskStore::claim_task(
-        ctx.snapshot(),
+    let owned = set_task(
+        &ctx,
         &write,
         active_task.specification.id,
-        Duration::from_secs(60),
-        task_write(),
+        TaskStatus::InProgress,
     )
-    .await
-    .unwrap();
-    let coordinate = authority
-        .admit_authenticated_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            ProjectWriteOperation::CoordinateTask,
-        )
-        .unwrap();
-    let active_session = NativeTaskStore::claim_session(
-        ctx.snapshot(),
-        &coordinate,
-        session.id,
-        Duration::from_secs(60),
-        task_write(),
-    )
-    .await
-    .unwrap();
+    .await;
+    let active_session = start_session(&ctx, &write, session.id).await;
     let memory_write_admission = authority
         .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Memory)
         .unwrap();
@@ -886,14 +832,11 @@ async fn native_populated_sdk_lifecycle_counts_metadata_and_allowlist() {
         .unwrap();
     let tasks = now.sections().tasks();
     assert_eq!(tasks.total(), Some(1));
-    assert_eq!(tasks.items()[0].id, owned.record.specification.id);
-    assert_eq!(
-        tasks.items()[0].owner,
-        owned.record.ownership.owner.unwrap()
-    );
+    assert_eq!(tasks.items()[0].id, owned.specification.id);
+    assert_eq!(tasks.items()[0].owner, owned.ownership.owner.unwrap());
     let sessions = now.sections().sessions();
     assert_eq!(sessions.total(), Some(1));
-    assert_eq!(sessions.items()[0].id, active_session.record.id);
+    assert_eq!(sessions.items()[0].id, active_session.id);
     assert_eq!(sessions.items()[0].completed_tasks, 1);
     assert_eq!(sessions.items()[0].total_tasks, 2);
     let memories = now.sections().memories();
@@ -1021,19 +964,9 @@ async fn native_published_empty_sections_are_available() {
     )
     .await
     .unwrap();
-    NativeMemoryStore::delete(
-        ctx.snapshot(),
-        &memory,
-        saved.id,
-        DeleteMemory {
-            expected_revision: saved.revision,
-            idempotency_key: "delete-memory".into(),
-            reason: "Native tombstone fixture".into(),
-        },
-        memory_write(),
-    )
-    .await
-    .unwrap();
+    NativeMemoryStore::delete(ctx.snapshot(), &memory, saved.id, memory_write())
+        .await
+        .unwrap();
     let knowledge = authority
         .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)
         .unwrap();
@@ -1067,25 +1000,14 @@ fn keys(value: &serde_json::Value, expected: &[&str]) {
 fn id(value: u128) -> NonZeroU128 {
     NonZeroU128::new(value).unwrap()
 }
-fn ownership(lease: u64) -> Ownership {
-    Ownership {
-        owner: Some("a".repeat(64)),
-        claim_epoch: 1,
-        claimed_at: Some(1),
-        heartbeat_at: Some(2),
-        lease_expires_at: Some(lease),
-    }
-}
 fn task_head(value: u128, updated_at: u64) -> TaskActivityHead {
     TaskActivityHead {
         id: TaskId::new(id(value)),
         session_id: SessionId::new(id(1)),
         title: format!("task-{value}"),
         status: TaskStatus::InProgress,
-        ownership: ownership(1000),
-        progress: None,
-        revision: 1,
-        created_at: 1,
+        owner: Some("a".repeat(64)),
+        claimed_at: Some(1),
         updated_at,
     }
 }
@@ -1094,9 +1016,7 @@ fn session_head(value: u128) -> SessionHead {
         id: SessionId::new(id(value)),
         title: format!("session-{value}"),
         status: TaskStatus::InProgress,
-        revision: 1,
-        ownership: ownership(1000),
-        progress: None,
+        owner: Some("a".repeat(64)),
         completed_tasks: 1,
         total_tasks: 3,
         updated_at: 7,
@@ -1106,29 +1026,28 @@ fn session_head(value: u128) -> SessionHead {
 #[test]
 fn projection_activity_totals_top20_numeric_order_and_all_contributors() {
     let mut heads: Vec<_> = (1..=24).rev().map(|i| task_head(i, 7)).collect();
-    heads[0].ownership.owner = Some("b".repeat(64));
-    let mut expired = task_head(30, u64::MAX);
-    expired.ownership.lease_expires_at = Some(10);
+    heads[0].owner = Some("b".repeat(64));
     let mut absent = task_head(31, 8);
-    absent.ownership = Ownership::default();
+    absent.owner = None;
     let mut completed = task_head(32, 8);
     completed.status = TaskStatus::Completed;
-    heads.extend([expired, absent, completed]);
-    let section = tasks_section(heads, 10);
+    heads.extend([absent, completed]);
+    let section = tasks_section(heads);
     assert_eq!(section.total(), Some(24));
     assert_eq!(section.items().len(), 20);
     assert_eq!(section.has_more(), Some(true));
     assert_eq!(section.items()[0].id.get().get(), 1);
     assert_eq!(section.items()[19].id.get().get(), 20);
-    assert!(!active(TaskStatus::InProgress, &ownership(10), 10));
-    assert!(!active(TaskStatus::InProgress, &ownership(9), 10));
-    assert!(active(TaskStatus::InProgress, &ownership(11), 10));
+    let owner = "a".repeat(64);
+    assert!(active(TaskStatus::InProgress, Some(&owner)));
+    assert!(!active(TaskStatus::InProgress, None));
+    assert!(!active(TaskStatus::Open, Some(&owner)));
     let mut contributors = vec![task_head(1, 9), task_head(2, 10)];
-    contributors[1].ownership.owner = Some("b".repeat(64));
-    let section = tasks_section(contributors, 10);
+    contributors[1].owner = Some("b".repeat(64));
+    let section = tasks_section(contributors);
     assert_eq!(section.items()[0].owner, "b".repeat(64));
     assert_eq!(section.items()[1].owner, "a".repeat(64));
-    let section = sessions_section((1..=24).rev().map(session_head).collect(), 10);
+    let section = sessions_section((1..=24).rev().map(session_head).collect());
     assert_eq!(section.total(), Some(24));
     assert_eq!(section.items()[0].id.get().get(), 1);
     assert_eq!(section.items()[19].total_tasks, 3);
@@ -1165,7 +1084,6 @@ fn projection_times_are_lossless_strings_and_unknown_last() {
     assert!(Observation::at(UNIX_EPOCH - Duration::from_nanos(100)).is_err());
     let at = Observation::at(UNIX_EPOCH + Duration::from_nanos(1_234_500)).unwrap();
     assert_eq!(at.generated_at, "1234500");
-    assert_eq!(at.milliseconds, 1);
     let heads = vec![
         KnowledgeHead {
             slug: "unknown".into(),
@@ -1214,11 +1132,11 @@ fn projection_safe_counts_validate_all_active_sessions_before_top20() {
     assert_eq!(safe_count(max + 1), Err(NowErrorCode::LimitExceeded));
     let mut heads: Vec<_> = (1..=24).map(session_head).collect();
     heads[23].total_tasks = max + 1;
-    failed(&sessions_section(heads, 10), NowErrorCode::LimitExceeded);
+    failed(&sessions_section(heads), NowErrorCode::LimitExceeded);
     let mut head = session_head(1);
     head.completed_tasks = max;
     head.total_tasks = max;
-    let wire = serde_json::to_value(sessions_section(vec![head], 10)).unwrap();
+    let wire = serde_json::to_value(sessions_section(vec![head])).unwrap();
     assert_eq!(
         wire["items"][0]["total_tasks"].as_u64(),
         Some(SAFE_COUNT_MAX)
@@ -1236,7 +1154,7 @@ fn projection_task_session_errors_and_finite_error_privacy() {
         tasks: Ok(vec![task_head(1, 7)]),
         sessions: Err(Box::new(TaskStoreError::Invalid("PRIVATE_ERROR_CAUSE"))),
     };
-    let (tasks, sessions) = task_sections(observation, 10);
+    let (tasks, sessions) = task_sections(observation);
     assert_eq!(tasks.total(), Some(1));
     failed(&sessions, NowErrorCode::InvalidData);
     let observation = TaskHeadObservation::Published {
@@ -1248,7 +1166,7 @@ fn projection_task_session_errors_and_finite_error_privacy() {
         tasks: Err(Box::new(TaskStoreError::Invalid("PRIVATE_ERROR_CAUSE"))),
         sessions: Err(Box::new(TaskStoreError::CountsUnavailable)),
     };
-    let (tasks, sessions) = task_sections(observation, 10);
+    let (tasks, sessions) = task_sections(observation);
     failed(&tasks, NowErrorCode::InvalidData);
     failed(&sessions, NowErrorCode::CountsUnavailable);
     assert!(
@@ -1264,7 +1182,7 @@ fn projection_task_session_errors_and_finite_error_privacy() {
         NowErrorCode::Forbidden
     );
     assert_eq!(
-        task_code(&TaskStoreError::RevisionConflict),
+        task_code(&TaskStoreError::MissingTask),
         NowErrorCode::Unavailable
     );
     assert_eq!(
@@ -1283,18 +1201,15 @@ fn projection_task_session_errors_and_finite_error_privacy() {
         knowledge_code(&KnowledgeIndexError::Overflow("private")),
         NowErrorCode::LimitExceeded
     );
-    let empty = task_sections(
-        TaskHeadObservation::Published {
-            generation: TaskGeneration {
-                version: 1,
-                physical_branch: None,
-                inherited_target: None,
-            },
-            tasks: Ok(vec![]),
-            sessions: Ok(vec![]),
+    let empty = task_sections(TaskHeadObservation::Published {
+        generation: TaskGeneration {
+            version: 1,
+            physical_branch: None,
+            inherited_target: None,
         },
-        10,
-    );
+        tasks: Ok(vec![]),
+        sessions: Ok(vec![]),
+    });
     super::tests::empty(&empty.0, SectionAvailability::Available);
     super::tests::empty(&empty.1, SectionAvailability::Available);
 }

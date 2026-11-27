@@ -447,20 +447,16 @@ impl Seed {
                 .await
                 .unwrap(),
         )
-        .unwrap()["result"]
-            .clone()
+        .unwrap()
     }
     async fn prepare(self) -> Prepared {
-        let session=self.write("create_session",json!({"idempotency_key":"foreground-session","title":"Foreground session","description":"Persisted native corpus","strategy":"native"})).await;
-        let task=self.write("create_task",json!({"idempotency_key":"foreground-task","session_id":session["id"],"title":"Foreground calendar","description":"Persisted scheduled task","task_type":"TASK","priority":1,"schedule":{"start_date":"2028-02-28","end_date":"2028-03-01","due_date":"2028-03-02"},"checks":[{"kind":"acceptance","text":"Native browser read"},{"kind":"test","text":"Validate native browser read"}]})).await;
-        let dependent=self.write("create_task",json!({"idempotency_key":"foreground-dependent","session_id":session["id"],"depends_on":[task["specification"]["id"]],"title":"Foreground dependent","description":"Persisted dependency","task_type":"TASK","priority":2,"checks":[{"kind":"acceptance","text":"Native dependency"},{"kind":"test","text":"Validate native dependency"}]})).await;
-        let claim = self
-            .write(
-                "claim_task",
-                json!({"id":task["specification"]["id"],"lease_ms":60000}),
-            )
+        let session=self.write("save",json!({"kind":"session","title":"Foreground session","description":"Persisted native corpus","strategy":"native"})).await;
+        let task=self.write("save",json!({"kind":"task","session_id":session["id"],"title":"Foreground calendar","description":"Persisted scheduled task","task_type":"TASK","priority":1,"schedule":{"start_date":"2028-02-28","end_date":"2028-03-01","due_date":"2028-03-02"},"acceptance":["Native browser read"]})).await;
+        let dependent=self.write("save",json!({"kind":"task","session_id":session["id"],"depends_on":[task["id"]],"title":"Foreground dependent","description":"Persisted dependency","task_type":"TASK","priority":2,"acceptance":["Native dependency"]})).await;
+        let started = self
+            .write("save", json!({"id":task["id"],"status":"in_progress"}))
             .await;
-        let fence = claim["token"].as_str().unwrap().to_owned();
+        assert_eq!(started["status"], "in_progress");
         let cancel = Cancellation::default();
         let original = RequestContext::new(
             self.policy.content,
@@ -479,9 +475,8 @@ impl Seed {
             paths: self.paths,
             project: self.project,
             session: session["id"].clone(),
-            task: task["specification"]["id"].clone(),
-            dependent: dependent["specification"]["id"].clone(),
-            fence,
+            task: task["id"].clone(),
+            dependent: dependent["id"].clone(),
         }
     }
 }
@@ -492,7 +487,6 @@ struct Prepared {
     session: Value,
     task: Value,
     dependent: Value,
-    fence: String,
 }
 fn broker_kind(endpoint: &str) -> ProviderKind {
     ProviderKind::Broker(BrokerService {
@@ -1166,7 +1160,6 @@ async fn compiled_foreground_signed_cookie_reads_schedule_dependencies_and_sourc
             && task_text.contains("2028-03-01")
             && task_text.contains("2028-03-02")
     );
-    assert!(!task_text.contains(&fixture.fence));
     {
         let issued_access_token = broker.issuer.issued.lock().unwrap();
         assert!(!issued_access_token.is_empty());
@@ -1188,15 +1181,12 @@ async fn compiled_foreground_signed_cookie_reads_schedule_dependencies_and_sourc
     .json::<Value>()
     .await
     .unwrap();
-    assert_eq!(dependent["task"]["depends_on"][0], fixture.task);
+    assert_eq!(dependent["depends_on"][0], fixture.task);
     for (route, input) in [
         ("session", json!({"id":fixture.session})),
         ("session-heads", json!(null)),
-        ("view", json!(null)),
-        (
-            "catalogue",
-            json!({"filter":{},"page_size":1,"cursor":null}),
-        ),
+        ("catalogue", json!({"limit":1})),
+        ("search", json!({"text":"Foreground"})),
     ] {
         let response = read(
             &client,
@@ -1225,7 +1215,7 @@ async fn compiled_foreground_signed_cookie_reads_schedule_dependencies_and_sourc
         &origin,
         &cookie,
         "catalogue",
-        json!({"selection":selection,"input":{"filter":{},"page_size":0,"cursor":null}}),
+        json!({"selection":selection,"input":{"limit":0}}),
     )
     .await;
     assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);

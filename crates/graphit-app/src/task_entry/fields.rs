@@ -17,10 +17,17 @@ pub fn identifier(text: &str) -> Result<String, String> {
         .map(|_| text.to_owned())
         .map_err(|e| e.to_string())
 }
+// The native wire no longer has claim tokens; WP3 removes this CLI field.
 fn claim_token(text: &str) -> Result<String, String> {
-    serde_json::from_value::<graphit_records::task_protocol::TransportToken>(json!(text))
-        .map(|_| text.to_owned())
-        .map_err(|e| e.to_string())
+    if text.len() == 43
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        Ok(text.to_owned())
+    } else {
+        Err("invalid claim token".into())
+    }
 }
 fn commit(text: &str) -> Result<String, String> {
     if matches!(text.len(), 40 | 64)

@@ -37,7 +37,7 @@ use graphit_records::{
     },
     task_spec::TaskId,
     task_store::{
-        NativeTaskStore, Ownership, SessionHead, SessionId, TaskActivityHead, TaskHeadObservation,
+        NativeTaskStore, SessionHead, SessionId, TaskActivityHead, TaskHeadObservation,
         TaskStoreError, TaskStoreReadLimits,
     },
 };
@@ -140,7 +140,6 @@ pub struct NowTask {
     pub session_id: SessionId,
     pub title: String,
     pub owner: String,
-    pub lease_expires_at: String,
     pub updated_at: String,
 }
 #[derive(Clone, Debug, Serialize)]
@@ -148,7 +147,6 @@ pub struct NowSession {
     pub id: SessionId,
     pub title: String,
     pub owner: String,
-    pub lease_expires_at: String,
     pub updated_at: String,
     pub completed_tasks: u64,
     pub total_tasks: u64,
@@ -234,18 +232,11 @@ impl Error for ProjectNowError {
 
 struct Observation {
     generated_at: String,
-    milliseconds: u64,
 }
 impl Observation {
     fn at(time: SystemTime) -> io::Result<Self> {
-        let elapsed = time
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let milliseconds = u64::try_from(elapsed.as_millis())
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         Ok(Self {
             generated_at: system_time_ns(time)?,
-            milliseconds,
         })
     }
 }
@@ -276,12 +267,9 @@ fn safe_count(value: usize) -> Result<u64, NowErrorCode> {
         .filter(|n| *n <= SAFE_COUNT_MAX)
         .ok_or(NowErrorCode::LimitExceeded)
 }
-fn active(status: TaskStatus, ownership: &Ownership, observation: u64) -> bool {
-    status == TaskStatus::InProgress
-        && ownership.owner.is_some()
-        && ownership
-            .lease_expires_at
-            .is_some_and(|end| end > observation)
+/// In progress with a recorded starter. Nothing expires; starting is not exclusive.
+fn active(status: TaskStatus, owner: Option<&String>) -> bool {
+    status == TaskStatus::InProgress && owner.is_some()
 }
 
 fn auth_code(error: &AuthError) -> NowErrorCode {
@@ -317,13 +305,8 @@ fn task_code(error: &TaskStoreError) -> NowErrorCode {
         | TaskStoreError::Branch(_)
         | TaskStoreError::Commit(_)
         | TaskStoreError::WriterAcquisition(_)
-        | TaskStoreError::IdempotencyConflict
         | TaskStoreError::MissingTask
         | TaskStoreError::InvalidCursor
-        | TaskStoreError::AlreadyClaimed
-        | TaskStoreError::LeaseExpired
-        | TaskStoreError::FenceMismatch
-        | TaskStoreError::RevisionConflict
         | TaskStoreError::Random(_)
         | TaskStoreError::Confirmed { .. }
         | TaskStoreError::LexicalIndexConfirmed { .. } => NowErrorCode::Unavailable,
@@ -436,8 +419,8 @@ fn check_admission(
     Ok(())
 }
 
-fn tasks_section(mut heads: Vec<TaskActivityHead>, observation: u64) -> NowSection<NowTask> {
-    heads.retain(|h| active(h.status, &h.ownership, observation));
+fn tasks_section(mut heads: Vec<TaskActivityHead>) -> NowSection<NowTask> {
+    heads.retain(|h| active(h.status, h.owner.as_ref()));
     let total = match safe_count(heads.len()) {
         Ok(n) => n,
         Err(e) => return NowSection::failed(e),
@@ -454,15 +437,14 @@ fn tasks_section(mut heads: Vec<TaskActivityHead>, observation: u64) -> NowSecti
             id: h.id,
             session_id: h.session_id,
             title: h.title,
-            owner: h.ownership.owner.expect("active owner"),
-            lease_expires_at: milliseconds_ns(h.ownership.lease_expires_at.expect("active lease")),
+            owner: h.owner.expect("active owner"),
             updated_at: milliseconds_ns(h.updated_at),
         })
         .collect();
     NowSection::available(items, total)
 }
-fn sessions_section(mut heads: Vec<SessionHead>, observation: u64) -> NowSection<NowSession> {
-    heads.retain(|h| active(h.status, &h.ownership, observation));
+fn sessions_section(mut heads: Vec<SessionHead>) -> NowSection<NowSession> {
+    heads.retain(|h| active(h.status, h.owner.as_ref()));
     let total = match safe_count(heads.len()) {
         Ok(n) => n,
         Err(e) => return NowSection::failed(e),
@@ -485,8 +467,7 @@ fn sessions_section(mut heads: Vec<SessionHead>, observation: u64) -> NowSection
         .map(|h| NowSession {
             id: h.id,
             title: h.title,
-            owner: h.ownership.owner.expect("active owner"),
-            lease_expires_at: milliseconds_ns(h.ownership.lease_expires_at.expect("active lease")),
+            owner: h.owner.expect("active owner"),
             updated_at: milliseconds_ns(h.updated_at),
             completed_tasks: safe_count(h.completed_tasks).expect("checked count"),
             total_tasks: safe_count(h.total_tasks).expect("checked count"),
@@ -545,7 +526,6 @@ fn knowledge_section(mut heads: Vec<KnowledgeHead>) -> NowSection<NowKnowledge> 
 }
 fn task_sections(
     observation: TaskHeadObservation,
-    at: u64,
 ) -> (NowSection<NowTask>, NowSection<NowSession>) {
     match observation {
         TaskHeadObservation::NoCorpus => (NowSection::absent(), NowSection::absent()),
@@ -553,11 +533,11 @@ fn task_sections(
             tasks, sessions, ..
         } => (
             match tasks {
-                Ok(heads) => tasks_section(heads, at),
+                Ok(heads) => tasks_section(heads),
                 Err(e) => NowSection::failed(task_code(&e)),
             },
             match sessions {
-                Ok(heads) => sessions_section(heads, at),
+                Ok(heads) => sessions_section(heads),
                 Err(e) => NowSection::failed(task_code(&e)),
             },
         ),
@@ -752,7 +732,7 @@ async fn read_admitted_now(
                         NativeTaskStore::observe_heads(original, admission, limits.task).await;
                     check_original(original)?;
                     match result {
-                        Ok(heads) => task_sections(heads, observation.milliseconds),
+                        Ok(heads) => task_sections(heads),
                         Err(error) => (
                             NowSection::failed(task_code(&error)),
                             NowSection::failed(task_code(&error)),

@@ -41,11 +41,8 @@ pub(super) fn query(
         incoming_cursor: None,
     }
 }
-fn patch(key: &str, revision: u64) -> UpdateMemory {
+fn patch(_key: &str, _revision: u64) -> UpdateMemory {
     UpdateMemory {
-        expected_revision: revision,
-        idempotency_key: key.into(),
-        reason: "reference lifecycle".into(),
         title: None,
         body: None,
         classification: None,
@@ -230,14 +227,6 @@ async fn reference_publications_preserve_domain_generation_replay_and_delete_his
         NativeMemoryStore::create(ctx.snapshot(), &write, authored.clone(), write_limits())
             .await
             .unwrap();
-    let version = sdk::pin(&f).await.version();
-    assert_eq!(
-        NativeMemoryStore::create(ctx.snapshot(), &write, authored, write_limits())
-            .await
-            .unwrap(),
-        initial
-    );
-    assert_eq!(sdk::pin(&f).await.version(), version);
     let mut p = patch("body", 1);
     p.body = Some("new body".into());
     let body = NativeMemoryStore::update(
@@ -277,7 +266,7 @@ async fn reference_publications_preserve_domain_generation_replay_and_delete_his
     assert_eq!(out.unwrap().total, 0);
     assert_eq!(incoming.unwrap().total, 0);
     let version = sdk::pin(&f).await.version();
-    assert!(matches!(
+    assert!(
         NativeMemoryStore::update(
             ctx.snapshot(),
             &write,
@@ -285,23 +274,13 @@ async fn reference_publications_preserve_domain_generation_replay_and_delete_his
             patch("no-change", 3),
             write_limits()
         )
-        .await,
-        Err(MemoryStoreError::NoChange)
-    ));
+        .await
+        .is_ok()
+    );
     assert_eq!(sdk::pin(&f).await.version(), version);
-    let deleted = NativeMemoryStore::delete(
-        ctx.snapshot(),
-        &write,
-        initial.id,
-        DeleteMemory {
-            expected_revision: 3,
-            idempotency_key: "delete".into(),
-            reason: "explicit".into(),
-        },
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    let deleted = NativeMemoryStore::delete(ctx.snapshot(), &write, initial.id, write_limits())
+        .await
+        .unwrap();
     assert_eq!(deleted.reference_generation, 3);
     assert!(matches!(
         NativeMemoryStore::references(
@@ -397,9 +376,16 @@ async fn reference_closed_cursor_bindings_pagination_and_cumulative_caps() {
         vec![1, 2]
     );
     assert_eq!(incoming.unwrap().results.len(), 2);
-    let mut encoded = serde_json::to_value(&cursor).unwrap();
+    let fields = |cursor: &MemoryReferencesCursor| -> serde_json::Value {
+        let text = serde_json::to_value(cursor).unwrap();
+        graphit_core::opaque_cursor::decode(text.as_str().unwrap()).unwrap()
+    };
+    let opaque = |fields: &serde_json::Value| {
+        serde_json::Value::String(graphit_core::opaque_cursor::encode(fields))
+    };
+    let mut encoded = fields(&cursor);
     encoded["extra"] = true.into();
-    assert!(serde_json::from_value::<MemoryReferencesCursor>(encoded).is_err());
+    assert!(serde_json::from_value::<MemoryReferencesCursor>(opaque(&encoded)).is_err());
     let mut changed_policy = limits();
     changed_policy.batch_rows = NonZeroU32::MIN;
     changed_policy.max_query_bytes = NonZeroUsize::MIN;
@@ -410,10 +396,10 @@ async fn reference_closed_cursor_bindings_pagination_and_cumulative_caps() {
             .await
             .is_ok()
     );
-    let mut encoded = serde_json::to_value(&cursor).unwrap();
+    let mut encoded = fields(&cursor);
     encoded["offset"] = 3.into();
     let mut at_end = q.clone();
-    at_end.outgoing_cursor = Some(serde_json::from_value(encoded.clone()).unwrap());
+    at_end.outgoing_cursor = Some(serde_json::from_value(opaque(&encoded)).unwrap());
     assert!(
         pages(
             NativeMemoryStore::references(ctx.snapshot(), &read, at_end, limits())
@@ -427,7 +413,7 @@ async fn reference_closed_cursor_bindings_pagination_and_cumulative_caps() {
     );
     encoded["offset"] = 4.into();
     let mut beyond = q.clone();
-    beyond.outgoing_cursor = Some(serde_json::from_value(encoded).unwrap());
+    beyond.outgoing_cursor = Some(serde_json::from_value(opaque(&encoded)).unwrap());
     assert!(
         NativeMemoryStore::references(ctx.snapshot(), &read, beyond, limits())
             .await

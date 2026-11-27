@@ -96,19 +96,9 @@ async fn actual_index_fts_archive_and_current_filters_use_user_generations() {
         panic!("published list")
     };
     assert_eq!(memories, vec![second.clone()]);
-    let deleted = NativeUserMemoryStore::delete(
-        ctx.snapshot(),
-        &write,
-        first.id,
-        DeleteMemory {
-            expected_revision: 2,
-            idempotency_key: "delete-search".into(),
-            reason: "archive only".into(),
-        },
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    let deleted = NativeUserMemoryStore::delete(ctx.snapshot(), &write, first.id, write_limits())
+        .await
+        .unwrap();
     assert!(matches!(
         NativeUserMemoryStore::search_lexical(
             ctx.snapshot(),

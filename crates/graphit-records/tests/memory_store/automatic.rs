@@ -101,7 +101,7 @@ async fn automatic_fold_one_manifest_derives_attributes_and_archives_every_membe
     .into_iter()
     .enumerate()
     {
-        let mut authored = input(&format!("source-{i}"));
+        let mut authored = fenced(&format!("source-{i}"));
         authored.attributes = MemoryAttributes {
             classification: class,
             important: i == 1,
@@ -263,10 +263,10 @@ async fn automatic_fold_validates_all_before_commit_and_replays_unchanged_anchor
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
     dream!(f, ctx, issuer, authority, grant, read, write);
-    let a = NativeMemoryStore::fenced_create(ctx.snapshot(), &write, input("a"), write_limits())
+    let a = NativeMemoryStore::fenced_create(ctx.snapshot(), &write, fenced("a"), write_limits())
         .await
         .unwrap();
-    let b = NativeMemoryStore::fenced_create(ctx.snapshot(), &write, input("b"), write_limits())
+    let b = NativeMemoryStore::fenced_create(ctx.snapshot(), &write, fenced("b"), write_limits())
         .await
         .unwrap();
     let proposal = fold(&a, &b, "same");
@@ -372,13 +372,13 @@ async fn automatic_delete_protection_refusal_key_and_concurrent_last_record() {
     dream!(
         f, ctx, issuer, authority, grant, read, write, _bearer, credential, run, admin
     );
-    let mut authored = input("a");
+    let mut authored = fenced("a");
     authored.attributes.mandatory = false;
     authored.attributes.important = true;
     let a = NativeMemoryStore::fenced_create(ctx.snapshot(), &write, authored, write_limits())
         .await
         .unwrap();
-    let mut authored = input("b");
+    let mut authored = fenced("b");
     authored.attributes.mandatory = false;
     let b = NativeMemoryStore::fenced_create(ctx.snapshot(), &write, authored, write_limits())
         .await
@@ -560,7 +560,7 @@ async fn automatic_observation_no_birth_wrong_admission_and_cancel() {
         .is_none()
     );
     assert!(!f.project.runtime_root().join("memory").exists());
-    let mut authored = input("a");
+    let mut authored = fenced("a");
     authored.attributes.mandatory = false;
     let a = NativeMemoryStore::fenced_create(ctx.snapshot(), &write, authored, write_limits())
         .await
@@ -625,10 +625,10 @@ async fn automatic_group_rejects_local_corruption_and_missing_other_member_witho
     dream!(
         f, ctx, issuer, authority, grant, read, write, bearer, credential, _run, _admin
     );
-    let a = NativeMemoryStore::fenced_create(ctx.snapshot(), &write, input("a"), write_limits())
+    let a = NativeMemoryStore::fenced_create(ctx.snapshot(), &write, fenced("a"), write_limits())
         .await
         .unwrap();
-    let b = NativeMemoryStore::fenced_create(ctx.snapshot(), &write, input("b"), write_limits())
+    let b = NativeMemoryStore::fenced_create(ctx.snapshot(), &write, fenced("b"), write_limits())
         .await
         .unwrap();
     let proposal = fold(&a, &b, "corruption");
@@ -800,7 +800,7 @@ async fn automatic_delete_metadata_eof_rejects_foreign_duplicate_and_malformed()
     dream!(
         f, ctx, issuer, authority, grant, read, write, bearer, credential, _run, _admin
     );
-    let mut authored = input("a");
+    let mut authored = fenced("a");
     authored.attributes.mandatory = false;
     let a =
         NativeMemoryStore::fenced_create(ctx.snapshot(), &write, authored.clone(), write_limits())
@@ -810,7 +810,7 @@ async fn automatic_delete_metadata_eof_rejects_foreign_duplicate_and_malformed()
     let b = NativeMemoryStore::fenced_create(ctx.snapshot(), &write, authored, write_limits())
         .await
         .unwrap();
-    let mut third = input("c");
+    let mut third = fenced("c");
     third.attributes.mandatory = false;
     let c = NativeMemoryStore::fenced_create(ctx.snapshot(), &write, third, write_limits())
         .await
@@ -928,7 +928,7 @@ async fn automatic_named_inheritance_isolation_last_record_and_direct_protected_
         let write = authority
             .admit_write(&grant, &ctx, ProjectWriteOperation::FencedMemory)
             .unwrap();
-        let mut authored = input("a");
+        let mut authored = fenced("a");
         authored.attributes.mandatory = false;
         let a = NativeMemoryStore::fenced_create(
             ctx.snapshot(),
@@ -945,7 +945,7 @@ async fn automatic_named_inheritance_isolation_last_record_and_direct_protected_
         let c = NativeMemoryStore::fenced_create(
             ctx.snapshot(),
             &write,
-            input("protected"),
+            fenced("protected"),
             write_limits(),
         )
         .await
@@ -1147,10 +1147,10 @@ async fn automatic_authority_other_module_project_actor_deadline_and_fold_no_bir
         Err(MemoryStoreError::NotFound)
     ));
     assert!(!f.project.runtime_root().join("memory").exists());
-    let a = NativeMemoryStore::fenced_create(ctx.snapshot(), &write, input("a"), write_limits())
+    let a = NativeMemoryStore::fenced_create(ctx.snapshot(), &write, fenced("a"), write_limits())
         .await
         .unwrap();
-    let b = NativeMemoryStore::fenced_create(ctx.snapshot(), &write, input("b"), write_limits())
+    let b = NativeMemoryStore::fenced_create(ctx.snapshot(), &write, fenced("b"), write_limits())
         .await
         .unwrap();
     let proposal = fold(&a, &b, "actor");

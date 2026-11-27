@@ -19,14 +19,11 @@ fn boolean_catalogue_filters_are_typed_and_optional() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn global_boolean_filters_precede_paging_and_bind_cursor() {
+async fn global_boolean_filters_precede_paging_and_bind_filter_to_cursor() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
     admissions!(f, ctx, issuer, authority, grant, read, write);
-    let own = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::OwnTask)
-        .unwrap();
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -63,111 +60,44 @@ async fn global_boolean_filters_precede_paging_and_bind_cursor() {
     }
     let base = records[0].clone();
     let flagged = &records[1];
-    let claimed = NativeTaskStore::claim_task(
-        ctx.snapshot(),
-        &own,
-        flagged.specification.id,
-        Duration::from_secs(60),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let flagged = NativeTaskStore::set_task_flag(
-        ctx.snapshot(),
-        &own,
-        flagged.specification.id,
-        TaskFlagUpdate {
-            claim: owner_input(&claimed.token, &claimed.record),
-            lease: Duration::from_secs(60),
-            flagged: true,
-            reason: "Follow up",
-        },
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let flagged = NativeTaskStore::update_task_links(
-        ctx.snapshot(),
-        &own,
-        flagged.specification.id,
-        TaskLinksUpdate {
-            claim: owner_input(&claimed.token, &flagged),
-            lease: Duration::from_secs(60),
-            parent_id: graphit_records::task_spec::FieldUpdate::Keep,
-            depends_on: Some(&[base.specification.id]),
-            reason: "Needs base",
-        },
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let flagged = NativeTaskStore::release_task(
-        ctx.snapshot(),
-        &own,
-        flagged.specification.id,
-        ReleaseUpdate {
-            claim: owner_input(&claimed.token, &flagged),
-            summary: "Await base".into(),
-            next_step: "Finish base".into(),
-        },
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let complete_claim = NativeTaskStore::claim_task(
-        ctx.snapshot(),
-        &own,
-        records[3].specification.id,
-        Duration::from_secs(60),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let checked = pass_task_checks(
-        ctx.snapshot(),
-        &own,
-        &complete_claim.token,
-        complete_claim.record,
-    )
-    .await;
-    let completed = NativeTaskStore::complete_task(
-        ctx.snapshot(),
-        &own,
-        checked.specification.id,
-        owner_input(&complete_claim.token, &checked),
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let cancelled = NativeTaskStore::cancel_task(
+    let flagged = NativeTaskStore::update_task(
         ctx.snapshot(),
         &write,
-        records[4].specification.id,
-        TaskCancellation {
-            claim: None,
-            reason: "No longer needed",
+        flagged.specification.id,
+        TaskPatch {
+            flagged: Some(true),
+            depends_on: Some(vec![base.specification.id]),
+            ..TaskPatch::default()
         },
         graphit_records::reference_projection::AuthoredReferencesField::Omitted,
         write_limits(),
     )
     .await
     .unwrap();
-    let active = NativeTaskStore::claim_task(
-        ctx.snapshot(),
-        &own,
-        records[5].specification.id,
-        Duration::from_secs(60),
-        write_limits(),
+    let completed = set_status(
+        &ctx,
+        &write,
+        records[3].specification.id,
+        TaskStatus::Completed,
     )
-    .await
-    .unwrap();
+    .await;
+    let cancelled = set_status(
+        &ctx,
+        &write,
+        records[4].specification.id,
+        TaskStatus::Cancelled,
+    )
+    .await;
+    let active = set_status(
+        &ctx,
+        &write,
+        records[5].specification.id,
+        TaskStatus::InProgress,
+    )
+    .await;
     assert_eq!(completed.status, TaskStatus::Completed);
     assert_eq!(cancelled.status, TaskStatus::Cancelled);
-    assert_eq!(active.record.status, TaskStatus::InProgress);
+    assert_eq!(active.status, TaskStatus::InProgress);
 
     let first = NativeTaskStore::catalogue(
         ctx.snapshot(),
@@ -179,7 +109,7 @@ async fn global_boolean_filters_precede_paging_and_bind_cursor() {
     )
     .await
     .unwrap();
-    assert_eq!(first.results[0].id, active.record.specification.id);
+    assert_eq!(first.results[0].id, active.specification.id);
     let blocked = CatalogueFilter {
         blocked: Some(true),
         ..Default::default()
@@ -303,7 +233,7 @@ async fn global_boolean_filters_precede_paging_and_bind_cursor() {
         not_blocked
             .results
             .iter()
-            .any(|t| t.id == active.record.specification.id)
+            .any(|t| t.id == active.specification.id)
     );
     let impossible = NativeTaskStore::catalogue(
         ctx.snapshot(),
@@ -367,40 +297,8 @@ async fn global_boolean_filters_precede_paging_and_bind_cursor() {
     assert_eq!(unbounded_representable_page.results, expected_heads);
     assert!(unbounded_representable_page.next_cursor.is_none());
 
-    NativeTaskStore::release_task(
-        ctx.snapshot(),
-        &own,
-        active.record.specification.id,
-        ReleaseUpdate {
-            claim: owner_input(&active.token, &active.record),
-            summary: "Pause independent work".into(),
-            next_step: "Finish base".into(),
-        },
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let base_claim = NativeTaskStore::claim_task(
-        ctx.snapshot(),
-        &own,
-        base.specification.id,
-        Duration::from_secs(60),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let base = pass_task_checks(ctx.snapshot(), &own, &base_claim.token, base_claim.record).await;
-    NativeTaskStore::complete_task(
-        ctx.snapshot(),
-        &own,
-        base.specification.id,
-        owner_input(&base_claim.token, &base),
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    set_status(&ctx, &write, active.specification.id, TaskStatus::Open).await;
+    set_status(&ctx, &write, base.specification.id, TaskStatus::Completed).await;
     let after = NativeTaskStore::catalogue(
         ctx.snapshot(),
         &read,
@@ -428,16 +326,4 @@ async fn global_boolean_filters_precede_paging_and_bind_cursor() {
     .unwrap();
     assert_eq!(still_flagged.results.len(), 1);
     assert!(still_flagged.results[0].ready);
-    assert!(matches!(
-        NativeTaskStore::catalogue(
-            ctx.snapshot(),
-            &read,
-            read_limits(),
-            blocked,
-            NonZeroUsize::new(1).unwrap(),
-            Some(cursor)
-        )
-        .await,
-        Err(TaskStoreError::InvalidCursor)
-    ));
 }

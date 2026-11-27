@@ -441,7 +441,7 @@ async fn knowledge_authorization_is_independent_of_task_memory_jwt_and_origin() 
             StatusCode::BAD_GATEWAY
         );
         let response = if module == "task" {
-            f.task_read(&cookie, "view", json!({})).await
+            f.task_read(&cookie, "session-heads", json!({})).await
         } else {
             f.client
                 .post(format!("{}/api/memory/list", f.origin))

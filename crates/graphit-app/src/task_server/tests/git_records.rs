@@ -84,7 +84,6 @@ async fn memory(
         original.snapshot(),
         &write,
         CreateMemory {
-            idempotency_key: key.into(),
             title: key.into(),
             body: format!("memory {key}"),
             attributes: graphit_records::memory_attributes::MemoryAttributes {
@@ -110,10 +109,10 @@ async fn memory(
 async fn session(server: &TaskServer, raw: &str, key: &str) -> Value {
     server
         .call(
-            serde_json::from_value(json!({"input":{"idempotency_key":key,
+            serde_json::from_value(json!({"input":{"kind":"session",
         "title":key,"description":"Git record fixture","strategy":"Actual native consumers"}}))
             .unwrap(),
-            "create_session",
+            "save",
             true,
             Credential {
                 role_binding: None,
@@ -123,7 +122,7 @@ async fn session(server: &TaskServer, raw: &str, key: &str) -> Value {
             CancellationToken::new(),
         )
         .await
-        .unwrap_or_else(|error| panic!("{}", error.code))["result"]["id"]
+        .unwrap_or_else(|error| panic!("{}", error.code))["id"]
         .clone()
 }
 async fn event(
@@ -298,27 +297,26 @@ async fn git_records_http_commit_detached_checkout_merge_and_permissions() {
         server
             .call(
                 read(a.clone()),
-                "get_session",
+                "get",
                 false,
                 credential(),
                 CancellationToken::new()
             )
             .await
-            .unwrap_or_else(|error| panic!("{}", error.code))["result"]["session"]["id"],
+            .unwrap_or_else(|error| panic!("{}", error.code))["id"],
         a
     );
     assert!(
         server
             .call(
                 read(b.clone()),
-                "get_session",
+                "get",
                 false,
                 credential(),
                 CancellationToken::new()
             )
             .await
-            .unwrap_or_else(|error| panic!("{}", error.code))["result"]
-            .is_null()
+            .is_err_and(|error| error.code == "task_not_found")
     );
     git(&root, &["checkout", "-b", "feature", &a_commit]);
     event(
@@ -383,13 +381,13 @@ async fn git_records_http_commit_detached_checkout_merge_and_permissions() {
             server
                 .call(
                     read(id.clone()),
-                    "get_session",
+                    "get",
                     false,
                     credential(),
                     CancellationToken::new()
                 )
                 .await
-                .unwrap_or_else(|error| panic!("{}", error.code))["result"]["session"]["id"],
+                .unwrap_or_else(|error| panic!("{}", error.code))["id"],
             id
         );
     }
@@ -402,14 +400,13 @@ async fn git_records_http_commit_detached_checkout_merge_and_permissions() {
         server
             .call(
                 read(b.clone()),
-                "get_session",
+                "get",
                 false,
                 credential(),
                 CancellationToken::new()
             )
             .await
-            .unwrap_or_else(|error| panic!("{}", error.code))["result"]
-            .is_null()
+            .is_err_and(|error| error.code == "task_not_found")
     );
     git(&root, &["reset", "--hard", &merge_commit]);
     event(&http, &base, &root, &raw,
@@ -419,13 +416,13 @@ async fn git_records_http_commit_detached_checkout_merge_and_permissions() {
         server
             .call(
                 read(b.clone()),
-                "get_session",
+                "get",
                 false,
                 credential(),
                 CancellationToken::new()
             )
             .await
-            .unwrap_or_else(|error| panic!("{}", error.code))["result"]["session"]["id"],
+            .unwrap_or_else(|error| panic!("{}", error.code))["id"],
         b
     );
     let selected = server.0.live_projects.snapshot().unwrap();
@@ -690,7 +687,7 @@ async fn rewrite_record(
     let session = server
         .call(
             serde_json::from_value(json!({"input":{"id":id}})).unwrap(),
-            "get_session",
+            "get",
             false,
             Credential {
                 role_binding: None,
@@ -700,8 +697,7 @@ async fn rewrite_record(
             CancellationToken::new(),
         )
         .await
-        .unwrap_or_else(|error| panic!("{}", error.code))["result"]["session"]
-        .clone();
+        .unwrap_or_else(|error| panic!("{}", error.code));
     assert_eq!(session["id"], id);
     (memory, session)
 }
@@ -763,7 +759,7 @@ async fn assert_rewrite_records(
         let read = server
             .call(
                 serde_json::from_value(json!({"input":{"id":session["id"]}})).unwrap(),
-                "get_session",
+                "get",
                 false,
                 Credential {
                     role_binding: None,
@@ -772,12 +768,13 @@ async fn assert_rewrite_records(
                 },
                 CancellationToken::new(),
             )
-            .await
-            .unwrap_or_else(|error| panic!("{}", error.code));
+            .await;
         if present.contains(&index) {
-            assert_eq!(read["result"]["session"], *session);
+            let read = read.unwrap_or_else(|error| panic!("{}", error.code));
+            assert_eq!(read["id"], session["id"]);
+            assert_eq!(read["title"], session["title"]);
         } else {
-            assert!(read["result"].is_null(), "{read}");
+            assert!(read.is_err_and(|error| error.code == "task_not_found"));
         }
     }
 }

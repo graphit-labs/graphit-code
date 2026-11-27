@@ -8,7 +8,7 @@ use graphit_data::{
 };
 use graphit_records::{
     memory_attributes::{MemoryAttributes, MemoryClass},
-    memory_store::{CreateMemory, Memory, MemoryId, MemoryMutation, UpdateMemory},
+    memory_store::{CreateMemory, Memory, MemoryId, MemoryMutation, MemoryUpdate, UpdateMemory},
     user_memory_store::*,
 };
 use serde_json::{Value, json};
@@ -196,8 +196,8 @@ fn audit_and_history_serialize_shared_canonical_domain_without_project_fields() 
     let creation = UserCreationMemory {
         owner: owner.clone(),
         actor: initial.created_by.clone(),
+        idempotency_key: "create".into(),
         input: CreateMemory {
-            idempotency_key: "create".into(),
             title: initial.title.clone(),
             body: initial.body.clone(),
             attributes: initial.attributes,
@@ -209,17 +209,19 @@ fn audit_and_history_serialize_shared_canonical_domain_without_project_fields() 
     let revision = UserMemoryRevision {
         owner: owner.clone(),
         actor: initial.updated_by.clone(),
-        operation: MemoryMutation::Update(UpdateMemory {
+        operation: MemoryMutation::Update(MemoryUpdate {
             expected_revision: 1,
             idempotency_key: "update".into(),
             reason: "Literal reason".into(),
-            title: None,
-            body: Some(after.body.clone()),
-            classification: None,
-            mandatory: None,
-            important: None,
-            tags: None,
-            references: Some(vec![]),
+            change: UpdateMemory {
+                title: None,
+                body: Some(after.body.clone()),
+                classification: None,
+                mandatory: None,
+                important: None,
+                tags: None,
+                references: Some(vec![]),
+            },
         }),
         before: initial.clone(),
         after: after.clone(),

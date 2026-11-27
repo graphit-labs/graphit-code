@@ -141,9 +141,6 @@ async fn lexical_index_publication_preserves_history_rows_and_real_key_reobserva
         &write,
         a.id,
         UpdateMemory {
-            expected_revision: a.revision,
-            idempotency_key: "update-before-index".into(),
-            reason: "fixture history".into(),
             title: Some("Updated title".into()),
             body: None,
             classification: None,

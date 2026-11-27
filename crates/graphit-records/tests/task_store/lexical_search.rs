@@ -2,7 +2,7 @@ use super::*;
 use arrow_array::{Float32Array, RecordBatch, StringArray};
 use futures::TryStreamExt;
 use graphit_data::lance_branch_store::{BranchSnapshot, JsonFtsIndexState, LanceBranchStore};
-use graphit_records::{gates::TaskStatus, task_spec::FieldUpdate};
+use graphit_records::gates::TaskStatus;
 use lance_index::scalar::{
     FullTextSearchQuery,
     inverted::query::{FtsQuery, MatchQuery, Operator},
@@ -135,50 +135,35 @@ async fn scores(pin: &BranchSnapshot, term: &str) -> (Vec<(String, String, f32)>
     (rows, sizes)
 }
 async fn release(
-    original: &Arc<SnapshotContext>,
+    ctx: &RequestContext<'_>,
     write: &graphit_auth::ProjectWriteAdmission<'_>,
-    token: &ClaimToken,
     task: &Task,
 ) {
-    NativeTaskStore::release_task(
-        original,
+    NativeTaskStore::add_note(
+        ctx.snapshot(),
         write,
-        task.specification.id,
-        ReleaseUpdate {
-            claim: owner_input(token, task),
-            summary: "privateprogressword".into(),
-            next_step: "privatenextword".into(),
+        task.specification.id.into(),
+        Note {
+            kind: NoteKind::Progress,
+            body: "privateprogressword".into(),
+            next_step: Some("privatenextword".into()),
         },
         graphit_records::reference_projection::AuthoredReferencesField::Omitted,
         write_limits(),
     )
     .await
     .unwrap();
+    set_status(ctx, write, task.specification.id, TaskStatus::Open).await;
 }
 async fn add_comment(
-    original: &Arc<SnapshotContext>,
+    ctx: &RequestContext<'_>,
     write: &graphit_auth::ProjectWriteAdmission<'_>,
-    token: &ClaimToken,
     task: &Task,
-    key: &str,
     body: &str,
 ) -> (Task, TaskComment) {
-    let TaskCommentOutcome::Created { task, comment } = NativeTaskStore::add_task_comment(
-        original,
-        write,
-        task.specification.id,
-        TaskCommentUpdate {
-            claim: owner_input(token, task),
-            lease: Duration::from_secs(120),
-            idempotency_key: key.into(),
-            kind: TaskCommentKind::Decision,
-            body: body.into(),
-        },
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap() else {
+    let NoteTarget::Comment { task, comment } =
+        note(ctx, write, task.specification.id, NoteKind::Decision, body).await
+    else {
         panic!("new comment")
     };
     (task, comment)
@@ -212,41 +197,17 @@ async fn task_lexical_search_public_paths_max_sdk_score_collapse_and_filters() {
     )
     .await
     .unwrap();
+    let mut ei = task_input(session.id, "evidence");
+    ei.acceptance = vec!["needle evidenceword".into()];
     let evidence = NativeTaskStore::create_task(
         ctx.snapshot(),
         &write,
-        task_input(session.id, "evidence"),
+        ei,
         graphit_records::reference_projection::AuthoredReferencesField::Omitted,
         write_limits(),
     )
     .await
     .unwrap();
-    let claim = NativeTaskStore::claim_task(
-        ctx.snapshot(),
-        &write,
-        evidence.specification.id,
-        Duration::from_secs(120),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let evidence = NativeTaskStore::verify_task_check(
-        ctx.snapshot(),
-        &write,
-        evidence.specification.id,
-        CheckUpdate {
-            claim: owner_input(&claim.token, &claim.record),
-            lease: Duration::from_secs(120),
-            check_id: claim.record.specification.checks[0].id,
-            passed: true,
-            evidence: "needle evidenceword",
-        },
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    release(ctx.snapshot(), &write, &claim.token, &evidence).await;
     let mut ci = task_input(session.id, "comment");
     ci.depends_on.push(spec.specification.id);
     ci.title = "needle blockedword".into();
@@ -259,16 +220,6 @@ async fn task_lexical_search_public_paths_max_sdk_score_collapse_and_filters() {
     )
     .await
     .unwrap();
-    // A blocked head can be coordinated by the broad Task write operation for the fixture.
-    let claim = NativeTaskStore::claim_task(
-        ctx.snapshot(),
-        &write,
-        blocked.specification.id,
-        Duration::from_secs(120),
-        write_limits(),
-    )
-    .await;
-    assert!(claim.is_err(), "blocked task not ready to claim");
     // Comment-only task remains ready; blocked Task is an independent current-head filter fixture.
     let comment = NativeTaskStore::create_task(
         ctx.snapshot(),
@@ -279,77 +230,34 @@ async fn task_lexical_search_public_paths_max_sdk_score_collapse_and_filters() {
     )
     .await
     .unwrap();
-    let claim = NativeTaskStore::claim_task(
+    let claim = set_status(
+        &ctx,
+        &write,
+        comment.specification.id,
+        TaskStatus::InProgress,
+    )
+    .await;
+    let (comment, c1) =
+        add_comment(&ctx, &write, &claim, "needle commentword, literal\ntext").await;
+    let (comment, _) = add_comment(&ctx, &write, &comment, "needle needle").await;
+    let comment = NativeTaskStore::update_task(
         ctx.snapshot(),
         &write,
         comment.specification.id,
-        Duration::from_secs(120),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let (comment, c1) = add_comment(
-        ctx.snapshot(),
-        &write,
-        &claim.token,
-        &claim.record,
-        "comment1",
-        "needle commentword, literal\ntext",
-    )
-    .await;
-    let (comment, _) = add_comment(
-        ctx.snapshot(),
-        &write,
-        &claim.token,
-        &comment,
-        "comment2",
-        "needle needle",
-    )
-    .await;
-    let comment = NativeTaskStore::set_task_flag(
-        ctx.snapshot(),
-        &write,
-        comment.specification.id,
-        TaskFlagUpdate {
-            claim: owner_input(&claim.token, &comment),
-            lease: Duration::from_secs(120),
-            flagged: true,
-            reason: "privateflagword",
+        TaskPatch {
+            flagged: Some(true),
+            ..TaskPatch::default()
         },
         graphit_records::reference_projection::AuthoredReferencesField::Omitted,
         write_limits(),
     )
     .await
     .unwrap();
-    release(ctx.snapshot(), &write, &claim.token, &comment).await;
-    let claim = NativeTaskStore::claim_task(
-        ctx.snapshot(),
-        &write,
-        spec.specification.id,
-        Duration::from_secs(120),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let (spec, _) = add_comment(
-        ctx.snapshot(),
-        &write,
-        &claim.token,
-        &claim.record,
-        "spec-comment1",
-        "needle",
-    )
-    .await;
-    let (spec, _) = add_comment(
-        ctx.snapshot(),
-        &write,
-        &claim.token,
-        &spec,
-        "spec-comment2",
-        "needle needle needle",
-    )
-    .await;
-    release(ctx.snapshot(), &write, &claim.token, &spec).await;
+    release(&ctx, &write, &comment).await;
+    let claim = set_status(&ctx, &write, spec.specification.id, TaskStatus::InProgress).await;
+    let (spec, _) = add_comment(&ctx, &write, &claim, "needle").await;
+    let (spec, _) = add_comment(&ctx, &write, &spec, "needle needle needle").await;
+    release(&ctx, &write, &spec).await;
     let current = pin(&f).await;
     let (physical, sizes) = scores(&current, "needle").await;
     assert_eq!(physical.len(), 7);
@@ -579,25 +487,25 @@ async fn task_lexical_search_cursor_pages_fresh_original_and_closed_binding() {
             "changed {changed}"
         );
     }
-    let encoded = serde_json::to_value(&cursor).unwrap();
+    let encoded = fields(&cursor);
     assert_eq!(
-        serde_json::from_value::<TaskSearchCursor>(encoded.clone()).unwrap(),
+        serde_json::from_value::<TaskSearchCursor>(opaque(&encoded)).unwrap(),
         cursor
     );
     for nested in ["generation", "filter"] {
         let mut extra = encoded.clone();
         extra["binding"][nested]["unknown"] = serde_json::json!(true);
-        assert!(serde_json::from_value::<TaskSearchCursor>(extra).is_err());
+        assert!(serde_json::from_value::<TaskSearchCursor>(opaque(&extra)).is_err());
     }
     let mut extra = encoded.clone();
     extra["binding"]["unknown"] = serde_json::json!(true);
-    assert!(serde_json::from_value::<TaskSearchCursor>(extra).is_err());
+    assert!(serde_json::from_value::<TaskSearchCursor>(opaque(&extra)).is_err());
 
     for offset in [0usize, 1, 5, 6, usize::MAX] {
         let mut value = encoded.clone();
         value["offset"] = serde_json::json!(offset);
         let mut forged = q.clone();
-        forged.cursor = Some(serde_json::from_value(value).unwrap());
+        forged.cursor = Some(serde_json::from_value(opaque(&value)).unwrap());
         assert!(
             matches!(
                 NativeTaskStore::search_lexical(
@@ -629,7 +537,7 @@ async fn task_lexical_search_cursor_pages_fresh_original_and_closed_binding() {
             }
         }
         let mut forged = q.clone();
-        forged.cursor = Some(serde_json::from_value(value).unwrap());
+        forged.cursor = Some(serde_json::from_value(opaque(&value)).unwrap());
         assert!(
             matches!(
                 NativeTaskStore::search_lexical(
@@ -817,168 +725,6 @@ async fn task_lexical_search_absence_empty_missing_incompatible_and_limits() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn task_lexical_search_current_revision_reset_superseded_evidence_and_authoritative_history()
-{
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
-    let session = NativeTaskStore::create_session(
-        ctx.snapshot(),
-        &write,
-        session_input("revision"),
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let mut ti = task_input(session.id, "privateattemptword");
-    ti.title = "oldtitleword".into();
-    let task = NativeTaskStore::create_task(
-        ctx.snapshot(),
-        &write,
-        ti,
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let claim = NativeTaskStore::claim_task(
-        ctx.snapshot(),
-        &write,
-        task.specification.id,
-        Duration::from_secs(120),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let mut task = claim.record;
-    for n in 0..2 {
-        task = NativeTaskStore::verify_task_check(
-            ctx.snapshot(),
-            &write,
-            task.specification.id,
-            CheckUpdate {
-                claim: owner_input(&claim.token, &task),
-                lease: Duration::from_secs(120),
-                check_id: task.specification.checks[n].id,
-                passed: true,
-                evidence: if n == 0 {
-                    "retainedevidenceword"
-                } else {
-                    "resetevidenceword"
-                },
-            },
-            graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-            write_limits(),
-        )
-        .await
-        .unwrap();
-    }
-    task = NativeTaskStore::supersede_task_check(
-        ctx.snapshot(),
-        &write,
-        task.specification.id,
-        SupersessionUpdate {
-            claim: owner_input(&claim.token, &task),
-            lease: Duration::from_secs(120),
-            check_id: task.specification.checks[0].id,
-            reason: "privatereasonword",
-            replacement: Some(ReplacementInput {
-                text: "newcheckword",
-                kind: None,
-            }),
-        },
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let mut update = revision_input(&claim.token, &task, "privaterevisionword");
-    update.title = FieldUpdate::Set("newtitleword");
-    task = NativeTaskStore::revise_task(
-        ctx.snapshot(),
-        &write,
-        task.specification.id,
-        update,
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let (task, comment) = add_comment(
-        ctx.snapshot(),
-        &write,
-        &claim.token,
-        &task,
-        "privatecommentattemptword",
-        "literalcommentword, keep\nnewlines",
-    )
-    .await;
-    let (_, total, hits, _) =
-        published(search(ctx.snapshot(), &read, query("retainedevidenceword")).await);
-    assert_eq!(total, 1);
-    assert_eq!(hits[0].task.revision, task.specification.revision);
-    assert_eq!(
-        hits[0].location,
-        TaskLexicalMatchLocation::Specification {
-            revision: task.specification.revision
-        }
-    );
-    for term in [
-        "oldtitleword",
-        "resetevidenceword",
-        "privatereasonword",
-        "privaterevisionword",
-        "privatecommentattemptword",
-        "privateattemptword",
-    ] {
-        assert_eq!(
-            published(search(ctx.snapshot(), &read, query(term)).await).1,
-            0,
-            "{term}"
-        );
-    }
-    for term in [
-        "newtitleword",
-        "newcheckword",
-        "literalcommentword",
-        "literalcommentword, keep\nnewlines",
-    ] {
-        assert_eq!(
-            published(search(ctx.snapshot(), &read, query(term)).await).1,
-            1,
-            "{term}"
-        );
-    }
-    let detail = NativeTaskStore::read_task(
-        ctx.snapshot(),
-        &read,
-        graphit_records::task_store::TaskGetInput {
-            id: task.specification.id,
-            history: Some(graphit_records::task_store::TaskDetailPageInput {
-                page_size: std::num::NonZeroUsize::new(64).unwrap(),
-                cursor: None,
-            }),
-            comments: Some(graphit_records::task_store::TaskDetailPageInput {
-                page_size: std::num::NonZeroUsize::new(64).unwrap(),
-                cursor: None,
-            }),
-        },
-        read_limits(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(detail.history.as_ref().unwrap().next_cursor.is_none());
-    assert!(detail.comments.as_ref().unwrap().next_cursor.is_none());
-    assert_eq!(detail.creation.record.specification.title, "oldtitleword");
-    assert_eq!(detail.task, task);
-    assert_eq!(detail.comments.as_ref().unwrap().comments, vec![comment]);
-    assert!(!detail.history.as_ref().unwrap().events.is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn task_lexical_search_inherited_read_isolation_and_branch_cursor() {
     use graphit_core::{
         project_paths::{InstallationPaths, ProjectPaths},
@@ -1159,19 +905,7 @@ async fn task_lexical_search_late_typed_and_projection_corruption_invalidates_wh
             }
         }
     }
-    let current = NativeTaskStore::read_task(
-        ctx.snapshot(),
-        &read,
-        TaskGetInput {
-            id: task_id,
-            history: None,
-            comments: None,
-        },
-        read_limits(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let current = task_read(get(&ctx, &read, task_id).await);
     assert!(current.task.commit.is_none());
     assert!(
         serde_json::to_value(&current.task)
@@ -1195,13 +929,13 @@ async fn task_lexical_search_late_typed_and_projection_corruption_invalidates_wh
         12
     );
     assert!(matches!(
-        NativeTaskStore::read_task(
+        NativeTaskStore::read_record(
             ctx.snapshot(),
             &read,
-            TaskGetInput {
-                id: task_id,
-                history: None,
-                comments: None
+            RecordGet {
+                id: task_id.into(),
+                history: true,
+                comments: false,
             },
             read_limits(),
         )
@@ -1409,92 +1143,4 @@ async fn task_lexical_search_current_admission_revoke_deadline_cancel_and_partia
             .join("task/index.lance")
             .exists()
     );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn task_lexical_search_consulted_comment_event_attribution_is_checked() {
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
-    let session = NativeTaskStore::create_session(
-        ctx.snapshot(),
-        &write,
-        session_input("attribution"),
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let task = NativeTaskStore::create_task(
-        ctx.snapshot(),
-        &write,
-        task_input(session.id, "attribution"),
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let claim = NativeTaskStore::claim_task(
-        ctx.snapshot(),
-        &write,
-        task.specification.id,
-        Duration::from_secs(120),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let (_, comment) = add_comment(
-        ctx.snapshot(),
-        &write,
-        &claim.token,
-        &claim.record,
-        "comment",
-        "attributionword",
-    )
-    .await;
-    assert_eq!(
-        published(search(ctx.snapshot(), &read, query("attributionword")).await).1,
-        1
-    );
-    let key = format!(
-        "task_event/{}/{}",
-        ulid::Ulid::from(task.specification.id.get().get()),
-        comment.revision
-    );
-    let captured = pin(&f).await;
-    let mut changed = false;
-    for batch in all(&captured).await {
-        for row in 0..batch.num_rows() {
-            if text(&batch, "row_key", row) == key {
-                let mut payload: serde_json::Value =
-                    serde_json::from_str(text(&batch, "payload", row)).unwrap();
-                let actor = if comment.actor == ulid::Ulid::from(10u128).to_string() {
-                    ulid::Ulid::from(11u128).to_string()
-                } else {
-                    ulid::Ulid::from(10u128).to_string()
-                };
-                payload["record"]["actor"] = serde_json::json!(actor);
-                replace_current_text(
-                    &f,
-                    &key,
-                    &[("payload", &serde_json::to_string(&payload).unwrap())],
-                )
-                .await;
-                changed = true;
-            }
-        }
-    }
-    assert!(changed);
-    assert!(matches!(
-        NativeTaskStore::search_lexical(
-            ctx.snapshot(),
-            &read,
-            query("attributionword"),
-            read_limits(),
-            query_max_bytes(),
-        )
-        .await,
-        Err(TaskStoreError::Invalid("comment event attribution"))
-    ));
 }

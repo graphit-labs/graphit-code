@@ -92,6 +92,7 @@ async fn lookup_create(
     owner: &UserMemoryOwner,
     actor: &str,
     original: &Arc<SnapshotContext>,
+    key: &str,
     input: &CreateMemory,
     limits: MemoryStoreWriteLimits,
     before: impl Fn() -> Result<(), MemoryStoreError>,
@@ -100,7 +101,7 @@ async fn lookup_create(
         pin,
         original,
         owner,
-        &attempt_filter(owner, actor, &input.idempotency_key),
+        &attempt_filter(owner, actor, key),
         limits.read,
         &before,
     )
@@ -328,29 +329,15 @@ impl NativeUserMemoryStore {
         create_with_policy(
             original,
             admission,
+            None,
             input,
             limits,
             native::UserWritePolicy::Ordinary,
         )
         .await
     }
-
-    pub async fn reobserve_create(
-        original: &Arc<SnapshotContext>,
-        admission: &UserWriteAdmission<'_>,
-        input: CreateMemory,
-        limits: MemoryStoreWriteLimits,
-    ) -> Result<MemoryCreateObservation, MemoryStoreError> {
-        reobserve_create_with_policy(
-            original,
-            admission,
-            input,
-            limits,
-            native::UserWritePolicy::Ordinary,
-        )
-        .await
-    }
-
+    /// Apply the present fields to the current revision. Last write wins; an
+    /// unchanged update returns the current Memory without writing.
     pub async fn update(
         original: &Arc<SnapshotContext>,
         admission: &UserWriteAdmission<'_>,
@@ -362,7 +349,12 @@ impl NativeUserMemoryStore {
             original,
             admission,
             id,
-            MemoryMutation::Update(input),
+            MemoryMutation::Update(MemoryUpdate {
+                expected_revision: 0,
+                idempotency_key: String::new(),
+                reason: String::new(),
+                change: input,
+            }),
             limits,
         )
         .await
@@ -371,72 +363,16 @@ impl NativeUserMemoryStore {
         original: &Arc<SnapshotContext>,
         admission: &UserWriteAdmission<'_>,
         id: MemoryId,
-        input: DeleteMemory,
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
         mutate(
             original,
             admission,
             id,
-            MemoryMutation::Delete(input),
+            MemoryMutation::Delete(DeleteMemory::default()),
             limits,
         )
         .await
-    }
-    pub async fn promote(
-        original: &Arc<SnapshotContext>,
-        admission: &UserWriteAdmission<'_>,
-        id: MemoryId,
-        input: ChangeMemoryImportance,
-        limits: MemoryStoreWriteLimits,
-    ) -> Result<Memory, MemoryStoreError> {
-        mutate(
-            original,
-            admission,
-            id,
-            MemoryMutation::Promote(input),
-            limits,
-        )
-        .await
-    }
-    pub async fn demote(
-        original: &Arc<SnapshotContext>,
-        admission: &UserWriteAdmission<'_>,
-        id: MemoryId,
-        input: ChangeMemoryImportance,
-        limits: MemoryStoreWriteLimits,
-    ) -> Result<Memory, MemoryStoreError> {
-        mutate(
-            original,
-            admission,
-            id,
-            MemoryMutation::Demote(input),
-            limits,
-        )
-        .await
-    }
-    pub async fn reobserve_mutation(
-        original: &Arc<SnapshotContext>,
-        admission: &UserWriteAdmission<'_>,
-        id: MemoryId,
-        operation: MemoryMutation,
-        limits: MemoryStoreWriteLimits,
-    ) -> Result<Option<UserMemoryRevision>, MemoryStoreError> {
-        native::check_write(original, admission)?;
-        ordinary(&operation)?;
-        let owner = native::owner(admission.user()?)?;
-        let sid = UserMemoryScopeId::from_owner(&owner)?;
-        revision::validate_in_scope(
-            original,
-            LogicalScope::User(sid.as_str()),
-            &operation,
-            limits.max_input_bytes.get(),
-        )?;
-        let Some(capture) = native::acquire(original, admission, false).await? else {
-            native::check_write(original, admission)?;
-            return Ok(None);
-        };
-        lookup_mutation(&capture, original, admission, id, &operation, limits).await
     }
     pub async fn get(
         original: &Arc<SnapshotContext>,
@@ -709,7 +645,7 @@ pub(super) async fn mutate_with_policy(
     original: &Arc<SnapshotContext>,
     admission: &UserWriteAdmission<'_>,
     id: MemoryId,
-    operation: MemoryMutation,
+    mut operation: MemoryMutation,
     limits: MemoryStoreWriteLimits,
     policy: native::UserWritePolicy,
 ) -> Result<Memory, MemoryStoreError> {
@@ -718,12 +654,17 @@ pub(super) async fn mutate_with_policy(
     let owner = native::owner(admission.user()?)?;
     let sid = UserMemoryScopeId::from_owner(&owner)?;
     let scope = LogicalScope::User(sid.as_str());
-    revision::validate_in_scope(original, scope, &operation, limits.max_input_bytes.get())?;
+    let plain = policy == native::UserWritePolicy::Ordinary;
+    if !plain {
+        revision::validate_in_scope(original, scope, &operation, limits.max_input_bytes.get())?;
+    }
     let mut capture = native::acquire_with_check(original, admission, false, policy, || Ok(()))
         .await?
         .ok_or(MemoryStoreError::NotFound)?;
-    if let Some(event) =
-        lookup_mutation(&capture, original, admission, id, &operation, limits).await?
+    // Fenced (Dream) attempts are idempotent and revision-checked; ordinary writes are not.
+    if !plain
+        && let Some(event) =
+            lookup_mutation(&capture, original, admission, id, &operation, limits).await?
     {
         return Ok(event.after);
     }
@@ -732,6 +673,10 @@ pub(super) async fn mutate_with_policy(
         .await?
         .filter(|c| !c.deleted)
         .ok_or(MemoryStoreError::NotFound)?;
+    if plain {
+        operation.fill_attempt(id, c.current.revision);
+        revision::validate_in_scope(original, scope, &operation, limits.max_input_bytes.get())?;
+    }
     if operation.expected() != c.current.revision {
         return Err(MemoryStoreError::RevisionConflict {
             expected: operation.expected(),
@@ -744,14 +689,20 @@ pub(super) async fn mutate_with_policy(
         before()?;
         return Ok(c.current);
     }
-    let after = revision::derive_in_scope(
+    let after = match revision::derive_in_scope(
         original,
         scope,
         &c.current,
         &operation,
         &native::actor(admission)?,
         now()?,
-    )?;
+    ) {
+        Err(MemoryStoreError::NoChange) if plain => {
+            before()?;
+            return Ok(c.current);
+        }
+        result => result?,
+    };
     let event = UserMemoryRevision {
         owner,
         actor: native::actor(admission)?,
@@ -772,23 +723,36 @@ pub(super) async fn mutate_with_policy(
         publish(pending, &capture.owner, before).await
     }
     .await;
-    preserve_index_publication(result, index)?;
+    committed(preserve_index_publication(result, index), plain)?;
     Ok(after)
+}
+/// Ordinary writes that committed before a later check failed are reported as done.
+fn committed<T>(result: Result<T, MemoryStoreError>, plain: bool) -> Result<(), MemoryStoreError> {
+    match result {
+        Ok(_) => Ok(()),
+        Err(MemoryStoreError::UserConfirmed { .. }) if plain => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]
 #[path = "../../tests/user_memory_store/publication.rs"]
 mod publication_tests;
 
+/// `key` is Dream's (fenced) attempt key; a repeated attempt returns the original record.
 pub(super) async fn create_with_policy(
     original: &Arc<SnapshotContext>,
     admission: &UserWriteAdmission<'_>,
+    key: Option<String>,
     input: CreateMemory,
     limits: MemoryStoreWriteLimits,
     policy: native::UserWritePolicy,
 ) -> Result<Memory, MemoryStoreError> {
     policy.check(original, admission)?;
     write::input_budget(original, &input, limits.max_input_bytes.get())?;
+    if let Some(key) = &key {
+        domain::nonblank(key)?;
+    }
     let owner = native::owner(admission.user()?)?;
     let scope_id = UserMemoryScopeId::from_owner(&owner)?;
     let references =
@@ -796,16 +760,18 @@ pub(super) async fn create_with_policy(
     let mut capture = native::acquire_with_check(original, admission, true, policy, || Ok(()))
         .await?
         .ok_or(MemoryStoreError::IncompleteCorpus)?;
-    if let Some(existing) = lookup_create(
-        &capture.pin,
-        &capture.owner,
-        &native::actor(admission)?,
-        original,
-        &input,
-        limits,
-        || capture.check(original, admission),
-    )
-    .await?
+    if let Some(key) = &key
+        && let Some(existing) = lookup_create(
+            &capture.pin,
+            &capture.owner,
+            &native::actor(admission)?,
+            original,
+            key,
+            &input,
+            limits,
+            || capture.check(original, admission),
+        )
+        .await?
     {
         return Ok(existing);
     }
@@ -846,6 +812,7 @@ pub(super) async fn create_with_policy(
     let event = UserCreationMemory {
         owner,
         actor,
+        idempotency_key: key.clone().unwrap_or_else(|| id.to_string()),
         input,
         memory: memory.clone(),
     };
@@ -862,13 +829,14 @@ pub(super) async fn create_with_policy(
         publish(pending, &capture.owner, before).await
     }
     .await;
-    preserve_index_publication(result, index)?;
+    committed(preserve_index_publication(result, index), key.is_none())?;
     Ok(memory)
 }
 
 pub(super) async fn reobserve_create_with_policy(
     original: &Arc<SnapshotContext>,
     admission: &UserWriteAdmission<'_>,
+    key: &str,
     input: CreateMemory,
     limits: MemoryStoreWriteLimits,
     policy: native::UserWritePolicy,
@@ -888,6 +856,7 @@ pub(super) async fn reobserve_create_with_policy(
             &capture.owner,
             &native::actor(admission)?,
             original,
+            key,
             &input,
             limits,
             || {

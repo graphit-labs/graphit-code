@@ -17,11 +17,7 @@ const HEAD_COLUMNS: &[&str] = &[
     "title",
     "status",
     "owner",
-    "claim_epoch",
     "claimed_at",
-    "heartbeat_at",
-    "lease_expires_at",
-    "progress",
     "revision",
     "created_at",
     "updated_at",
@@ -46,16 +42,15 @@ fn task_head(
 ) -> Result<TaskActivityHead, TaskStoreError> {
     let title = rows::required(batch, "title", row)?;
     super::canonical(title)?;
-    let (revision, created_at, updated_at) = timestamps(batch, row)?;
+    let (_, _, updated_at) = timestamps(batch, row)?;
+    let ownership = rows::ownership(batch, row)?;
     Ok(TaskActivityHead {
         id,
         session_id,
         title: title.into(),
         status: identifier(rows::required(batch, "status", row)?)?,
-        ownership: rows::ownership(batch, row)?,
-        progress: progress_at(batch, row, ProgressKind::Progress, created_at, updated_at)?,
-        revision,
-        created_at,
+        owner: ownership.owner,
+        claimed_at: ownership.claimed_at,
         updated_at,
     })
 }
@@ -66,14 +61,12 @@ fn session_head(
 ) -> Result<SessionHead, TaskStoreError> {
     let title = rows::required(batch, "title", row)?;
     super::canonical(title)?;
-    let (revision, created_at, updated_at) = timestamps(batch, row)?;
+    let (_, _, updated_at) = timestamps(batch, row)?;
     Ok(SessionHead {
         id,
         title: title.into(),
         status: identifier(rows::required(batch, "status", row)?)?,
-        ownership: rows::ownership(batch, row)?,
-        progress: progress_at(batch, row, ProgressKind::Checkpoint, created_at, updated_at)?,
-        revision,
+        owner: rows::ownership(batch, row)?.owner,
         completed_tasks: 0,
         total_tasks: 0,
         updated_at,
@@ -196,20 +189,4 @@ impl NativeTaskStore {
             sessions,
         })
     }
-}
-
-fn progress_at(
-    batch: &arrow_array::RecordBatch,
-    row: usize,
-    kind: ProgressKind,
-    created: u64,
-    updated: u64,
-) -> Result<Option<ProgressObservation>, TaskStoreError> {
-    let p = rows::progress(batch, row)?;
-    if p.as_ref()
-        .is_some_and(|p| p.kind != kind || p.observed_at < created || p.observed_at > updated)
-    {
-        return Err(TaskStoreError::Invalid("progress observation"));
-    }
-    Ok(p)
 }

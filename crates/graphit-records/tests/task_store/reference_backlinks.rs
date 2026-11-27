@@ -1,7 +1,7 @@
 use super::*;
 use graphit_records::{
+    gates::TaskStatus,
     reference_projection::{AuthoredReferenceEntry, AuthoredReferencesField, ReferenceCandidate},
-    task_spec::FieldUpdate,
 };
 
 fn project_id() -> graphit_core::project_identity::ProjectId {
@@ -345,9 +345,6 @@ async fn reference_backlinks_current_generation_clear_and_history_never_adopt_ol
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
     admissions!(f, ctx, issuer, authority, grant, read, write);
-    let own = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::OwnTask)
-        .unwrap();
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -373,16 +370,7 @@ async fn reference_backlinks_current_generation_clear_and_history_never_adopt_ol
     )
     .await
     .unwrap();
-    let claim = NativeTaskStore::claim_task(
-        ctx.snapshot(),
-        &own,
-        task.specification.id,
-        Duration::from_secs(120),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let task = claim.record;
+    let task = set_status(&ctx, &write, task.specification.id, TaskStatus::InProgress).await;
     let mut q = query(target(TaskReferenceKind::Memory, "old"), 1);
     let (_, page, _, _) = pages(
         NativeTaskStore::reference_backlinks(ctx.snapshot(), &read, q.clone(), limits())
@@ -392,24 +380,11 @@ async fn reference_backlinks_current_generation_clear_and_history_never_adopt_ol
     assert_eq!(page.total, 2);
     assert_eq!(page.results[0].source_revision, task.specification.revision);
     q.cursor = page.next_cursor;
-    let changed = NativeTaskStore::revise_task(
+    let changed = NativeTaskStore::update_task(
         ctx.snapshot(),
-        &own,
+        &write,
         task.specification.id,
-        RevisionUpdate {
-            claim: ClaimUpdate {
-                token: &claim.token,
-                expected_revision: task.specification.revision,
-            },
-            lease: Duration::from_secs(120),
-            reason: "clear refs",
-            title: FieldUpdate::Keep,
-            description: FieldUpdate::Keep,
-            task_type: FieldUpdate::Keep,
-            priority: None,
-            schedule: FieldUpdate::Keep,
-            add_checks: &[],
-        },
+        TaskPatch::default(),
         AuthoredReferencesField::Sequence(&[]),
         write_limits(),
     )
@@ -431,44 +406,11 @@ async fn reference_backlinks_current_generation_clear_and_history_never_adopt_ol
     );
     assert_eq!(page.total, 0);
     assert!(page.complete && warnings.is_empty());
-    let detail = NativeTaskStore::read_task(
-        ctx.snapshot(),
-        &read,
-        graphit_records::task_store::TaskGetInput {
-            id: changed.specification.id,
-            history: Some(graphit_records::task_store::TaskDetailPageInput {
-                page_size: std::num::NonZeroUsize::new(64).unwrap(),
-                cursor: None,
-            }),
-            comments: None,
-        },
-        read_limits(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(detail.history.as_ref().unwrap().next_cursor.is_none());
-    assert_eq!(detail.creation.record.references.len(), 2);
-    assert_eq!(
-        detail.history.as_ref().unwrap().events[0]
-            .record
-            .references
-            .len(),
-        2
-    );
+    let detail = task_read(get(&ctx, &read, changed.specification.id).await);
     assert!(detail.task.references.is_empty());
-    assert!(
-        detail
-            .history
-            .as_ref()
-            .unwrap()
-            .events
-            .last()
-            .unwrap()
-            .record
-            .references
-            .is_empty()
-    );
+    let history = detail.history.unwrap();
+    assert_eq!(history.len(), 3);
+    assert_eq!(history[2].fields_changed, ["references"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

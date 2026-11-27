@@ -686,19 +686,9 @@ async fn actual_user_gemma_rpc_index_query_identity_and_partial_effects() {
         UserMemorySemanticSearchRead::Published { total_hits: 0, .. }
     ));
     task.await.unwrap().unwrap();
-    let deleted = NativeUserMemoryStore::delete(
-        ctx.snapshot(),
-        &write,
-        second.id,
-        DeleteMemory {
-            expected_revision: second.revision,
-            idempotency_key: "consumer-delete".into(),
-            reason: "explicit deleted history".into(),
-        },
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    let deleted = NativeUserMemoryStore::delete(ctx.snapshot(), &write, second.id, write_limits())
+        .await
+        .unwrap();
     for include_deleted_history in [false, true] {
         let mut query = options();
         query.include_deleted_history = include_deleted_history;

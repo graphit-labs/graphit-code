@@ -690,7 +690,7 @@ impl NativeTaskStore {
         if rows.is_empty() {
             return Ok(publication);
         }
-        let mut capture = write::materialize(capture, original, admission, None).await?;
+        let mut capture = write::materialize(capture, original, admission).await?;
         capture.pin = capture
             .pin
             .add_nullable_columns(rows::vector_schema(), original)
@@ -892,7 +892,7 @@ impl NativeTaskStore {
 
 #[cfg(all(test, target_os = "linux"))]
 mod stream_boundary_tests {
-    use super::super::{CreateCheck, CreateSession, CreateTask, test_fixture};
+    use super::super::{NewSession, NewTask, test_fixture};
     use super::*;
     use crate::reference_projection::AuthoredReferencesField;
     use graphit_auth::{ProjectReadModule, ProjectRecordAuthority};
@@ -949,8 +949,7 @@ mod stream_boundary_tests {
             let session = NativeTaskStore::create_session(
                 original,
                 &write,
-                CreateSession {
-                    idempotency_key: "stream-boundary".into(),
+                NewSession {
                     title: "Session".into(),
                     description: "Boundary validation".into(),
                     strategy: "Read actual records".into(),
@@ -963,9 +962,8 @@ mod stream_boundary_tests {
             NativeTaskStore::create_task(
                 original,
                 &write,
-                CreateTask {
+                NewTask {
                     commit: None,
-                    idempotency_key: "stream-boundary".into(),
                     session_id: session.id,
                     parent_id: None,
                     depends_on: vec![],
@@ -974,16 +972,7 @@ mod stream_boundary_tests {
                     task_type: "feature".into(),
                     priority: 2,
                     schedule: None,
-                    checks: vec![
-                        CreateCheck {
-                            kind: crate::task_spec::CheckKind::Acceptance,
-                            text: "Read the actual persisted document".into(),
-                        },
-                        CreateCheck {
-                            kind: crate::task_spec::CheckKind::Test,
-                            text: "Reject revoked authorization after CPU callbacks".into(),
-                        },
-                    ],
+                    acceptance: vec!["Read the actual persisted document".into()],
                 },
                 AuthoredReferencesField::Omitted,
                 test_fixture::write_limits(),

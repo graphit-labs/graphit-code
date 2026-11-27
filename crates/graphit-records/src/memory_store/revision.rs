@@ -31,8 +31,8 @@ pub(crate) fn validate_in_scope(
         return Err(MemoryStoreError::Invalid("zero expected revision"));
     }
     let mut bytes = 0;
+    nonblank(operation.key())?;
     for text in [operation.key(), operation.reason()] {
-        nonblank(text)?;
         charge(&mut bytes, text.len(), maximum, "mutation input bytes")?;
     }
     charge(&mut bytes, 8, maximum, "mutation input bytes")?;
@@ -42,6 +42,7 @@ pub(crate) fn validate_in_scope(
         _ => {}
     }
     if let MemoryMutation::Update(v) = operation {
+        let v = &v.change;
         for text in v
             .title
             .iter()
@@ -112,6 +113,7 @@ pub(crate) fn derive_in_scope(
     let mut after = before.clone();
     match operation {
         MemoryMutation::Update(v) => {
+            let v = &v.change;
             if let Some(value) = &v.title {
                 after.title.clone_from(value);
             }
@@ -291,6 +293,8 @@ pub(super) async fn lookup_attempt(
 }
 
 impl NativeMemoryStore {
+    /// Apply the present fields to the current revision. Last write wins; an
+    /// unchanged update returns the current Memory without writing.
     pub async fn update(
         original: &Arc<SnapshotContext>,
         admission: &ProjectWriteAdmission<'_>,
@@ -302,41 +306,29 @@ impl NativeMemoryStore {
             original,
             admission,
             id,
-            MemoryMutation::Update(input),
+            MemoryMutation::Update(MemoryUpdate {
+                expected_revision: 0,
+                idempotency_key: String::new(),
+                reason: String::new(),
+                change: input,
+            }),
             limits,
             native::WritePolicy::Ordinary,
         )
         .await
     }
+    /// Archive the current state and tombstone it.
     pub async fn delete(
         original: &Arc<SnapshotContext>,
         admission: &ProjectWriteAdmission<'_>,
         id: MemoryId,
-        input: DeleteMemory,
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
         mutate(
             original,
             admission,
             id,
-            MemoryMutation::Delete(input),
-            limits,
-            native::WritePolicy::Ordinary,
-        )
-        .await
-    }
-    pub async fn reobserve_mutation(
-        original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
-        id: MemoryId,
-        operation: MemoryMutation,
-        limits: MemoryStoreWriteLimits,
-    ) -> Result<Option<MemoryRevision>, MemoryStoreError> {
-        Self::reobserve_mutation_with_policy(
-            original,
-            admission,
-            id,
-            operation,
+            MemoryMutation::Delete(DeleteMemory::default()),
             limits,
             native::WritePolicy::Ordinary,
         )
@@ -369,25 +361,31 @@ pub(super) async fn mutate(
     original: &Arc<SnapshotContext>,
     admission: &ProjectWriteAdmission<'_>,
     id: MemoryId,
-    operation: MemoryMutation,
+    mut operation: MemoryMutation,
     limits: MemoryStoreWriteLimits,
     policy: native::WritePolicy,
 ) -> Result<Memory, MemoryStoreError> {
     policy.check(original, admission)?;
     let project = admission.project()?;
     let project_id = native::project_id(project.scope)?;
-    validate(
-        original,
-        project_id,
-        &operation,
-        limits.max_input_bytes.get(),
-    )?;
+    let ordinary = policy == native::WritePolicy::Ordinary;
+    if !ordinary {
+        validate(
+            original,
+            project_id,
+            &operation,
+            limits.max_input_bytes.get(),
+        )?;
+    }
     let Some(mut capture) = write::acquire_with_policy(original, admission, false, policy).await?
     else {
         policy.check(original, admission)?;
         return Err(MemoryStoreError::NotFound);
     };
-    if let Some(event) = lookup(&capture, original, admission, id, &operation, limits).await? {
+    // Fenced (Dream) attempts are idempotent and revision-checked; ordinary writes are not.
+    if !ordinary
+        && let Some(event) = lookup(&capture, original, admission, id, &operation, limits).await?
+    {
         return Ok(event.after);
     }
     let before = || {
@@ -398,6 +396,15 @@ pub(super) async fn mutate(
         .await?
         .filter(|v| !v.deleted)
         .ok_or(MemoryStoreError::NotFound)?;
+    if ordinary {
+        operation.fill_attempt(id, chain.current.revision);
+        validate(
+            original,
+            project_id,
+            &operation,
+            limits.max_input_bytes.get(),
+        )?;
+    }
     if operation.expected() != chain.current.revision {
         return Err(MemoryStoreError::RevisionConflict {
             expected: operation.expected(),
@@ -418,7 +425,13 @@ pub(super) async fn mutate(
     )
     .map_err(|_| MemoryStoreError::Invalid("timestamp overflow"))?;
     let actor = write::actor(admission)?;
-    let after = derive(original, project_id, &chain.current, &operation, &actor, at)?;
+    let after = match derive(original, project_id, &chain.current, &operation, &actor, at) {
+        Err(MemoryStoreError::NoChange) if ordinary => {
+            before()?;
+            return Ok(chain.current);
+        }
+        result => result?,
+    };
     let event = MemoryRevision {
         project_id,
         operation_version: project.version.version().to_owned(),
@@ -441,6 +454,9 @@ pub(super) async fn mutate(
         write::publish(pending, before).await
     }
     .await;
-    super::lexical_index::preserve_publication(result, index)?;
+    write::committed(
+        super::lexical_index::preserve_publication(result, index),
+        ordinary,
+    )?;
     Ok(after)
 }

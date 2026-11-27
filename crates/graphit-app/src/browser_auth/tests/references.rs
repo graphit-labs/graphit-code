@@ -305,7 +305,7 @@ async fn strict_shapes_methods_auth_and_exact_context_cursors_reject_without_pro
             request(&selection, "task", &missing_id),
         )
         .await;
-    assert!(missing.status().is_server_error());
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     let missing: Value = missing.json().await.unwrap();
     assert!(missing.get("error").is_some());
     assert!(missing.get("native").is_none());

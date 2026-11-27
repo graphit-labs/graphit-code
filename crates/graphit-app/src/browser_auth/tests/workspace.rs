@@ -70,14 +70,14 @@ async fn contexts_admit_each_retained_native_scope_and_echo_exact_path_and_curre
         .task_read(
             &cookie,
             "catalogue",
-            json!({"selection":contexts["current"],"input":{"filter":{},"page_size":20}}),
+            json!({"selection":contexts["current"],"input":{"limit":20}}),
         )
         .await;
     assert_eq!(catalogue.status(), StatusCode::OK);
     let catalogue = catalogue.json::<Value>().await.unwrap();
-    assert_eq!(catalogue["results"][0]["id"], task["specification"]["id"]);
+    assert_eq!(catalogue["items"][0]["id"], task["specification"]["id"]);
     assert_eq!(
-        catalogue["results"][0]["schedule"]["start_date"],
+        catalogue["items"][0]["schedule"]["start_date"],
         "2024-02-28"
     );
     assert_eq!(fixture.issuer.userinfo.load(Ordering::SeqCst), 0);

@@ -45,14 +45,7 @@ impl IntoResponse for BrowserReadOutput {
                 bytes,
             )
                 .into_response(),
-            Self::MemoryWrite(output) => match output.encode() {
-                Ok(bytes) => (
-                    [(axum::http::header::CONTENT_TYPE, "application/json")],
-                    bytes,
-                )
-                    .into_response(),
-                Err(error) => output.encoding_failure(error),
-            },
+            Self::MemoryWrite(output) => Json(output).into_response(),
         }
     }
 }
@@ -168,22 +161,8 @@ impl IntoResponse for ReadFailure {
                     )
                         .into_response();
                 }
-                if let E::RevisionConflict { expected, actual } = error.as_ref() {
-                    return (
-                        StatusCode::CONFLICT,
-                        Json(json!({"error":{
-                            "code":"revision_conflict","expected":expected,"actual":actual
-                        }})),
-                    )
-                        .into_response();
-                }
-                let status = match error.as_ref() {
-                    E::IdempotencyConflict | E::RevisionConflict { .. } | E::NoChange => {
-                        Some(StatusCode::CONFLICT)
-                    }
-                    E::NotFound => Some(StatusCode::NOT_FOUND),
-                    _ => None,
-                };
+                let message = crate::foreground_memory::mutation::error_message(&error);
+                let not_found = matches!(*error, E::NotFound);
                 let code = match *error {
                     E::Auth(_) => "authentication_or_permission_denied",
                     E::Request(_) => "request_cancelled_or_expired",
@@ -191,10 +170,7 @@ impl IntoResponse for ReadFailure {
                         graphit_records::reference_projection::ReferenceProjectionError::Request(_),
                     ) => "request_cancelled_or_expired",
                     E::WrongAdmission => "wrong_admission",
-                    E::IdempotencyConflict => "idempotency_conflict",
-                    E::RevisionConflict { .. } => "revision_conflict",
                     E::NotFound => "memory_not_found",
-                    E::NoChange => "no_change",
                     E::DifferentRequest => "different_original_request",
                     E::IncompleteCorpus => "incomplete_corpus",
                     E::Limit(_) => "memory_read_limit",
@@ -212,8 +188,16 @@ impl IntoResponse for ReadFailure {
                     E::Branch(_) => "branch_failure",
                     _ => "memory_store_failure",
                 };
-                let error = Failure::new(code);
-                (status.unwrap_or_else(|| error.status()), error)
+                let status = if not_found {
+                    StatusCode::NOT_FOUND
+                } else {
+                    Failure::new(code).status()
+                };
+                return (
+                    status,
+                    Json(json!({"error":{"code":code,"message":message}})),
+                )
+                    .into_response();
             }
             Kind::Knowledge(error) => {
                 use crate::foreground_knowledge::Failure as E;
@@ -761,7 +745,6 @@ impl TaskServer {
                             original.snapshot(),
                             &admission,
                             &self.0.policy,
-                            selection()?,
                             *input,
                         ))
                         .await;
@@ -998,8 +981,7 @@ impl TaskServer {
                 unreachable!("Memory was handled before Task adaptation")
             }
             Some(BrowserReadInput::Protocol(input)) => {
-                let semantic = matches!(input.as_ref(), graphit_records::task_protocol::ReadRequest::Search(query)
-                    if query.mode != graphit_records::task_store::TaskSearchMode::Fts);
+                let semantic = input.semantic();
                 let service = if semantic {
                     Some(
                         self.0
@@ -1015,17 +997,18 @@ impl TaskServer {
                     super::execute_task_read(&self.0, paths, *input, original, &admission, service)
                         .await
                         .map_err(ReadFailure::task)?;
-                super::bounded_value(output, self.0.policy.content.max_output_bytes).map_err(
-                    |error| {
-                        failure(
-                            if error.io_error_kind() == Some(std::io::ErrorKind::FileTooLarge) {
-                                "response_limit"
-                            } else {
-                                "response_encoding_failed"
-                            },
-                        )
-                    },
-                )?
+                let output = super::bounded_value(output, self.0.policy.content.max_output_bytes)
+                    .map_err(|error| {
+                    failure(
+                        if error.io_error_kind() == Some(std::io::ErrorKind::FileTooLarge) {
+                            "response_limit"
+                        } else {
+                            "response_encoding_failed"
+                        },
+                    )
+                })?;
+                // Lean task reads are the whole response body.
+                json!({ "result": output })
             }
             Some(BrowserReadInput::References(query)) => crate::foreground_task_references::read(
                 original.snapshot(),
@@ -1156,7 +1139,7 @@ mod response_tests {
             .unwrap();
         assert_eq!(
             serde_json::from_slice::<Value>(&body).unwrap(),
-            json!({"error":{"code":"incomplete_corpus"}})
+            json!({"error":{"code":"incomplete_corpus","message":"memory store failure"}})
         );
     }
 }

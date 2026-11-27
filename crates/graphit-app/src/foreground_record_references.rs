@@ -52,7 +52,7 @@ use graphit_records::{
     reference_projection::{LogicalScope, ReferenceTargetKind},
     task_spec::TaskId,
     task_store::{
-        NativeTaskStore, SessionGetInput, SessionId, TaskGetInput, TaskReferenceBacklinksCursor,
+        NativeTaskStore, RecordGet, RecordId, RecordRead, SessionId, TaskReferenceBacklinksCursor,
         TaskReferenceBacklinksQuery, TaskReferenceBacklinksRead, TaskReferenceKind,
         TaskReferenceRecord, TaskReferenceScope, TaskReferenceTarget, TaskReferencesCursor,
         TaskReferencesQuery, TaskReferencesRead,
@@ -1135,28 +1135,46 @@ pub(crate) async fn read<'a>(
             match focus.kind {
                 Kind::Task => {
                     if let Some(admission) = &task {
-                        NativeTaskStore::read_task(
+                        match NativeTaskStore::read_record(
                             original.snapshot(),
                             admission,
-                            TaskGetInput::current(id(&focus.id).map_err(Failure::Invalid)?),
+                            RecordGet {
+                                id: id::<RecordId>(&focus.id).map_err(Failure::Invalid)?,
+                                history: false,
+                                comments: false,
+                            },
                             resources.policy.read,
                         )
                         .await?
-                        .map(|d| (d.task.specification.title, None, SourceKey::ProjectTask))
+                        {
+                            Some(RecordRead::Task(d)) => {
+                                Some((d.task.specification.title, None, SourceKey::ProjectTask))
+                            }
+                            _ => None,
+                        }
                     } else {
                         None
                     }
                 }
                 Kind::Session => {
                     if let Some(admission) = &task {
-                        NativeTaskStore::read_session(
+                        match NativeTaskStore::read_record(
                             original.snapshot(),
                             admission,
-                            SessionGetInput::current(id(&focus.id).map_err(Failure::Invalid)?),
+                            RecordGet {
+                                id: id::<RecordId>(&focus.id).map_err(Failure::Invalid)?,
+                                history: false,
+                                comments: false,
+                            },
                             resources.policy.read,
                         )
                         .await?
-                        .map(|d| (d.session.input.title, None, SourceKey::ProjectTask))
+                        {
+                            Some(RecordRead::Session(d)) => {
+                                Some((d.session.input.title, None, SourceKey::ProjectTask))
+                            }
+                            _ => None,
+                        }
                     } else {
                         None
                     }

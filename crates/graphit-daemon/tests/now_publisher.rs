@@ -633,7 +633,6 @@ async fn seed<'a>(
         original.snapshot(),
         &task,
         CreateSession {
-            idempotency_key: format!("{name}-session"),
             title: name.into(),
             description: "PRIVATE_SESSION_BODY".into(),
             strategy: "actual native".into(),
@@ -765,7 +764,6 @@ async fn add_memory<'a>(
         original.snapshot(),
         &memory,
         CreateMemory {
-            idempotency_key: format!("{name}-memory"),
             title: name.into(),
             body: "PRIVATE_MEMORY_BODY".into(),
             attributes: MemoryAttributes {
@@ -828,7 +826,6 @@ async fn seed_empty<'a>(
         original.snapshot(),
         &task,
         CreateSession {
-            idempotency_key: "open-empty-session".into(),
             title: "empty".into(),
             description: "actual empty native".into(),
             strategy: "EOF".into(),
@@ -845,7 +842,6 @@ async fn seed_empty<'a>(
         original.snapshot(),
         &memory,
         CreateMemory {
-            idempotency_key: "empty-memory".into(),
             title: "empty".into(),
             body: "PRIVATE_EMPTY_BODY".into(),
             attributes: MemoryAttributes {
@@ -864,11 +860,7 @@ async fn seed_empty<'a>(
         original.snapshot(),
         &memory,
         saved.id,
-        graphit_records::memory_store::DeleteMemory {
-            expected_revision: saved.revision,
-            idempotency_key: "tombstone-empty-memory".into(),
-            reason: "native EOF test".into(),
-        },
+        graphit_records::memory_store::DeleteMemory {},
         memory_write(),
     )
     .await

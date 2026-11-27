@@ -11,21 +11,30 @@ impl NativeUserMemoryStore {
     pub async fn fenced_create(
         original: &Arc<SnapshotContext>,
         admission: &UserWriteAdmission<'_>,
-        input: CreateMemory,
+        input: FencedCreateMemory,
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
-        store::create_with_policy(original, admission, input, limits, UserWritePolicy::Fenced).await
+        store::create_with_policy(
+            original,
+            admission,
+            Some(input.idempotency_key),
+            input.input,
+            limits,
+            UserWritePolicy::Fenced,
+        )
+        .await
     }
     pub async fn reobserve_fenced_create(
         original: &Arc<SnapshotContext>,
         admission: &UserWriteAdmission<'_>,
-        input: CreateMemory,
+        input: FencedCreateMemory,
         limits: MemoryStoreWriteLimits,
     ) -> Result<MemoryCreateObservation, MemoryStoreError> {
         store::reobserve_create_with_policy(
             original,
             admission,
-            input,
+            &input.idempotency_key,
+            input.input,
             limits,
             UserWritePolicy::Fenced,
         )

@@ -37,7 +37,6 @@ use zeroize::Zeroizing;
 
 fn input(key: &str) -> CreateMemory {
     CreateMemory {
-        idempotency_key: key.into(),
         title: key.into(),
         body: "Paris is the capital of France.".into(),
         attributes: MemoryAttributes {

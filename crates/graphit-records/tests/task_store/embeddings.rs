@@ -263,23 +263,22 @@ async fn task_embeddings_progressive_reuse_freshness_hybrid_and_paging() {
     .unwrap();
     assert_eq!(hits(hybrid).0.len(), 1);
     // Claims and metadata revisions preserve the content fingerprint and its vector.
-    let claim = NativeTaskStore::claim_task(
-        ctx.snapshot(),
+    set_status(
+        &ctx,
         &write,
         first_id,
-        Duration::from_secs(120),
-        write_limits(),
+        graphit_records::gates::TaskStatus::InProgress,
     )
-    .await
-    .unwrap();
+    .await;
     assert!(pending(&ctx, &read, &model).await.is_empty());
-    let mut update = revision_input(&claim.token, &claim.record, "change public content");
-    update.description = graphit_records::task_spec::FieldUpdate::Set("Changed source");
-    NativeTaskStore::revise_task(
+    NativeTaskStore::update_task(
         ctx.snapshot(),
         &write,
         first_id,
-        update,
+        TaskPatch {
+            description: Some("Changed source".into()),
+            ..TaskPatch::default()
+        },
         AuthoredReferencesField::Omitted,
         write_limits(),
     )
@@ -361,32 +360,15 @@ async fn task_embeddings_typed_storage_comments_branch_and_cancel() {
     )
     .await
     .unwrap();
-    let claim = NativeTaskStore::claim_task(
-        ctx.snapshot(),
+    let NoteTarget::Comment { comment, .. } = note(
+        &ctx,
         &write,
         task.specification.id,
-        Duration::from_secs(120),
-        write_limits(),
+        NoteKind::Note,
+        "Useful explanation",
     )
     .await
-    .unwrap();
-    let outcome = NativeTaskStore::add_task_comment(
-        ctx.snapshot(),
-        &write,
-        task.specification.id,
-        TaskCommentUpdate {
-            claim: owner_input(&claim.token, &claim.record),
-            lease: Duration::from_secs(120),
-            idempotency_key: "semantic-comment".into(),
-            kind: TaskCommentKind::Note,
-            body: "Useful explanation".into(),
-        },
-        AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let TaskCommentOutcome::Created { comment, .. } = outcome else {
+    else {
         panic!("new comment")
     };
     let model = identity(4);
@@ -590,26 +572,14 @@ async fn task_embeddings_one_captured_scan_batches_skip_covered_and_leave_stale_
         "covered source is not emitted for inference"
     );
     let stale_id = stale.task_id();
-    let claim = NativeTaskStore::claim_task(
+    NativeTaskStore::update_task(
         ctx.snapshot(),
         &write,
         stale_id,
-        Duration::from_secs(120),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let mut update = revision_input(
-        &claim.token,
-        &claim.record,
-        "edit while captured inference runs",
-    );
-    update.description = graphit_records::task_spec::FieldUpdate::Set("Changed during inference");
-    NativeTaskStore::revise_task(
-        ctx.snapshot(),
-        &write,
-        stale_id,
-        update,
+        TaskPatch {
+            description: Some("Changed during inference".into()),
+            ..TaskPatch::default()
+        },
         AuthoredReferencesField::Omitted,
         write_limits(),
     )
@@ -1254,7 +1224,7 @@ async fn task_search_inherited_cursor_keeps_parent_snapshot_after_child_material
     )
     .0;
     query.cursor = next_cursor;
-    assert!(serde_json::to_value(query.cursor.as_ref().unwrap()).unwrap()["binding"]["branch_provenance"].is_null());
+    assert!(fields(query.cursor.as_ref().unwrap())["binding"]["branch_provenance"].is_null());
     let publication = attach(&ctx, &feature_write, last, vec![1., 0.]).await;
     assert_eq!(
         publication.generation.physical_branch.as_deref(),
@@ -1296,9 +1266,7 @@ async fn task_search_inherited_cursor_keeps_parent_snapshot_after_child_material
         assert_eq!(total, total_hits);
         assert_eq!(results, vec![expected]);
         if let Some(next) = &next_cursor {
-            assert!(
-                serde_json::to_value(next).unwrap()["binding"]["branch_provenance"].is_object()
-            );
+            assert!(fields(next)["binding"]["branch_provenance"].is_object());
         }
         query.cursor = next_cursor;
     }

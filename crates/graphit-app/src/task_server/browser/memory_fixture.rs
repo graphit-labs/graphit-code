@@ -2,13 +2,13 @@
 use super::*;
 use graphit_auth::{ProjectWriteOperation, ScopeInput};
 use graphit_records::memory_store::{
-    CreateMemory, DeleteMemory, Memory, MemoryStoreWriteLimits, NativeMemoryStore, UpdateMemory,
+    CreateMemory, Memory, MemoryStoreWriteLimits, NativeMemoryStore, UpdateMemory,
 };
 
 pub(crate) enum Seed {
     Create(CreateMemory),
     Update(graphit_records::memory_store::MemoryId, UpdateMemory),
-    Delete(graphit_records::memory_store::MemoryId, DeleteMemory),
+    Delete(graphit_records::memory_store::MemoryId),
 }
 pub(crate) async fn seed(
     server: &TaskServer,
@@ -67,11 +67,9 @@ pub(crate) async fn seed(
                 .await
                 .unwrap()
         }
-        Seed::Delete(id, input) => {
-            NativeMemoryStore::delete(original.snapshot(), &admission, id, input, limits)
-                .await
-                .unwrap()
-        }
+        Seed::Delete(id) => NativeMemoryStore::delete(original.snapshot(), &admission, id, limits)
+            .await
+            .unwrap(),
     }
 }
 pub(crate) fn selection(server: &TaskServer, selected: usize) -> Value {

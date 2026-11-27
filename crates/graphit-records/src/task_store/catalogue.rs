@@ -1,12 +1,9 @@
 //! Catalogue readiness needs the full graph, but only one page needs full heads.
 use super::{read::Projected, *};
-use crate::{
-    gates,
-    task_spec::{CheckKind, CheckStatus, TaskId},
-};
+use crate::{gates, task_spec::TaskId};
 use futures::TryStreamExt;
 use graphit_auth::ProjectReadAdmission;
-use graphit_core::{file_io::SnapshotContext, native_path::NativePath};
+use graphit_core::file_io::SnapshotContext;
 use graphit_data::lance_module_store::StoreError;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -22,8 +19,6 @@ struct GateHead {
     parent: Option<String>,
     dependencies: Vec<String>,
     status: gates::TaskStatus,
-    flagged: bool,
-    checks: Vec<gates::CheckFact<'static>>,
     matches: bool,
     created_at: u64,
 }
@@ -48,31 +43,6 @@ impl GateHead {
                 .map(|id| model::id(id.get()))
                 .collect(),
             status: task.status,
-            flagged: task.flagged,
-            checks: projected
-                .checks
-                .into_iter()
-                .map(|check| gates::CheckFact {
-                    kind: match check.kind {
-                        CheckKind::Acceptance => gates::CheckKind::Acceptance,
-                        CheckKind::Test => gates::CheckKind::Test,
-                    },
-                    status: match check.status {
-                        CheckStatus::Pending => gates::CheckStatus::Pending,
-                        CheckStatus::Passed => gates::CheckStatus::Passed,
-                        CheckStatus::Failed => gates::CheckStatus::Failed,
-                        CheckStatus::Superseded => gates::CheckStatus::Superseded,
-                    },
-                    evidence: if check
-                        .evidence
-                        .is_some_and(|evidence| !evidence.trim().is_empty())
-                    {
-                        "present"
-                    } else {
-                        ""
-                    },
-                })
-                .collect(),
             matches,
             created_at: task.created_at,
         }
@@ -99,9 +69,7 @@ fn select(
             session_id: &head.session,
             parent_id: head.parent.as_deref(),
             status: head.status,
-            flagged: head.flagged,
             dependencies,
-            checks: &head.checks,
         })
         .collect();
     let graph = gates::GateGraph::new(&facts)?;
@@ -148,7 +116,6 @@ impl NativeTaskStore {
             }
             native::check_read(original, admission)?;
             return Ok(CataloguePage {
-                generation: None,
                 results: vec![],
                 next_cursor: None,
             });
@@ -159,23 +126,13 @@ impl NativeTaskStore {
         };
         before()?;
         let project = admission.project()?;
-        let root = NativePath::new(project.scope.owner_root().to_owned())?;
         let project_id = native::project_id(project.scope)?;
-        let brand = project.scope.brand().directory().to_owned();
         let project_version = project.version.version().to_owned();
         let corpus_key = capture.storage.corpus_key(capture.pin.corpus_uri());
-        let version = capture.pin.version();
-        let physical_branch = capture.pin.physical_branch().map(str::to_owned);
-        let inherited_target = capture.pin.inherited_target().map(str::to_owned);
         if cursor.is_some_and(|cursor| {
             cursor.corpus_key != corpus_key
-                || cursor.root != root
                 || cursor.project_id != project_id
-                || cursor.brand != brand
                 || cursor.project_version != project_version
-                || cursor.version != version
-                || cursor.physical_branch != physical_branch
-                || cursor.inherited_target != inherited_target
                 || cursor.filter != filter
         }) {
             return Err(TaskStoreError::InvalidCursor);
@@ -244,19 +201,14 @@ impl NativeTaskStore {
             let ((after_created_at, _), (after_id, _)) = selected
                 .first_key_value()
                 .ok_or(TaskStoreError::IncompleteCorpus)?;
-            Some(CatalogueCursor {
+            Some(CatalogueCursor::new(CatalogueKey {
                 corpus_key,
-                root,
                 project_id,
-                brand,
                 project_version,
-                version,
-                physical_branch,
-                inherited_target,
                 filter,
                 after_created_at: *after_created_at,
                 after_id: *after_id,
-            })
+            }))
         } else {
             None
         };
@@ -306,11 +258,6 @@ impl NativeTaskStore {
         });
         before()?;
         Ok(CataloguePage {
-            generation: Some(TaskGeneration {
-                version: capture.pin.version(),
-                physical_branch: capture.pin.physical_branch().map(str::to_owned),
-                inherited_target: capture.pin.inherited_target().map(str::to_owned),
-            }),
             results,
             next_cursor,
         })

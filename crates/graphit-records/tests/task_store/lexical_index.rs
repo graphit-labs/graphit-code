@@ -4,7 +4,6 @@ use futures::TryStreamExt;
 use graphit_data::lance_branch_store::{
     BranchSnapshot, DeltaResolution, JsonFtsIndexState, LanceBranchStore,
 };
-use graphit_records::task_spec::FieldUpdate;
 use lance_index::scalar::{
     FullTextSearchQuery,
     inverted::query::{FtsQuery, MatchQuery, Operator},
@@ -213,7 +212,7 @@ async fn task_lexical_index_first_writer_is_searchable_and_ready_writes_merge_on
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn task_lexical_index_mutations_public_allowlist_and_retained_checks() {
+async fn task_lexical_index_public_allowlist_follows_current_text() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
@@ -229,10 +228,10 @@ async fn task_lexical_index_mutations_public_allowlist_and_retained_checks() {
     )
     .await
     .unwrap();
-    let mut ti = task_input(session.id, "privatecreationkey");
+    let mut ti = task_input(session.id, "allowlist");
     ti.title = "originaltitlekeyword".into();
     ti.description = "originaldescriptionkeyword".into();
-    ti.checks[0].text = "retainedcheckkeyword".into();
+    ti.acceptance = vec!["retainedcheckkeyword".into()];
     let task = NativeTaskStore::create_task(
         ctx.snapshot(),
         &write,
@@ -243,80 +242,24 @@ async fn task_lexical_index_mutations_public_allowlist_and_retained_checks() {
     .await
     .unwrap();
     let id = task.specification.id;
-    let publication = publish(ctx.snapshot(), &write, &f).await;
-    assert_eq!(
-        NativeTaskStore::resolve_lexical_index(
-            ctx.snapshot(),
-            &write,
-            &publication.recovery_key,
-            write_limits()
-        )
-        .await
-        .unwrap(),
-        DeltaResolution::Applied {
-            version: publication.generation.version
-        }
-    );
-    let claim = NativeTaskStore::claim_task(
-        ctx.snapshot(),
+    publish(ctx.snapshot(), &write, &f).await;
+    note(
+        &ctx,
         &write,
         id,
-        Duration::from_secs(120),
-        write_limits(),
+        NoteKind::Progress,
+        "privateprogresskeyword",
     )
-    .await
-    .unwrap();
-    let token = claim.token;
-    let mut task = claim.record;
-    let claimed = pin(&f).await;
-    let mut private_fence = false;
-    for batch in all(&claimed).await {
-        for row in 0..batch.num_rows() {
-            if text(&batch, "kind", row) == "task" {
-                let payload: serde_json::Value =
-                    serde_json::from_str(text(&batch, "payload", row)).unwrap();
-                private_fence |= !payload["record"]["fence"].is_null();
-                let projected: serde_json::Value =
-                    serde_json::from_str(text(&batch, "public_search", row)).unwrap();
-                assert_eq!(projected.as_object().unwrap().len(), 4);
-                assert!(projected.get("fence").is_none());
-                assert!(projected.get("ownership").is_none());
-            }
-        }
-    }
-    assert!(
-        private_fence,
-        "a real claimed head retains its private fence"
-    );
-    task = NativeTaskStore::verify_task_check(
+    .await;
+    note(&ctx, &write, id, NoteKind::Knowledge, "commentbodykeyword").await;
+    NativeTaskStore::update_task(
         ctx.snapshot(),
         &write,
         id,
-        CheckUpdate {
-            claim: owner_input(&token, &task),
-            lease: Duration::from_secs(120),
-            check_id: task.specification.checks[0].id,
-            passed: true,
-            evidence: "retainedevidencekeyword",
-        },
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    task = NativeTaskStore::supersede_task_check(
-        ctx.snapshot(),
-        &write,
-        id,
-        SupersessionUpdate {
-            claim: owner_input(&token, &task),
-            lease: Duration::from_secs(120),
-            check_id: task.specification.checks[0].id,
-            reason: "privatesupersessionkeyword",
-            replacement: Some(ReplacementInput {
-                text: "replacementcheckkeyword",
-                kind: None,
-            }),
+        TaskPatch {
+            title: Some("revisedtitlekeyword".into()),
+            acceptance: Some(vec!["revisedcheckkeyword".into()]),
+            ..TaskPatch::default()
         },
         graphit_records::reference_projection::AuthoredReferencesField::Omitted,
         write_limits(),
@@ -325,216 +268,30 @@ async fn task_lexical_index_mutations_public_allowlist_and_retained_checks() {
     .unwrap();
     let p = pin(&f).await;
     for term in [
-        "originaltitlekeyword",
+        "revisedtitlekeyword",
         "originaldescriptionkeyword",
-        "retainedcheckkeyword",
-        "retainedevidencekeyword",
-        "replacementcheckkeyword",
-    ] {
-        assert_eq!(matches(&p, term).await.len(), 1, "{term}");
-    }
-    let mut update = revision_input(&token, &task, "privatereasonkeyword");
-    update.title = FieldUpdate::Set("newtitlekeyword");
-    update.description = FieldUpdate::Set("newdescriptionkeyword");
-    task = NativeTaskStore::revise_task(
-        ctx.snapshot(),
-        &write,
-        id,
-        update,
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let TaskCommentOutcome::Created {
-        task: commented,
-        comment,
-    } = NativeTaskStore::add_task_comment(
-        ctx.snapshot(),
-        &write,
-        id,
-        TaskCommentUpdate {
-            claim: owner_input(&token, &task),
-            lease: Duration::from_secs(120),
-            idempotency_key: "privatecommentkey".into(),
-            kind: TaskCommentKind::Decision,
-            body: "  commentbodykeyword, literal\ntext  ".into(),
-        },
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap()
-    else {
-        panic!("new comment")
-    };
-    task = commented;
-    let parent = NativeTaskStore::create_task(
-        ctx.snapshot(),
-        &write,
-        task_input(session.id, "link-parent"),
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    task = NativeTaskStore::set_task_flag(
-        ctx.snapshot(),
-        &write,
-        id,
-        TaskFlagUpdate {
-            claim: owner_input(&token, &task),
-            lease: Duration::from_secs(120),
-            flagged: true,
-            reason: "privateflagkeyword",
-        },
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    task = NativeTaskStore::update_task_links(
-        ctx.snapshot(),
-        &write,
-        id,
-        TaskLinksUpdate {
-            claim: owner_input(&token, &task),
-            lease: Duration::from_secs(120),
-            parent_id: FieldUpdate::Set(Some(parent.specification.id)),
-            depends_on: Some(&[]),
-            reason: "privatelinkskeyword",
-        },
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    task = NativeTaskStore::heartbeat_task(
-        ctx.snapshot(),
-        &write,
-        id,
-        owner_input(&token, &task),
-        Duration::from_secs(120),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    task = NativeTaskStore::release_task(
-        ctx.snapshot(),
-        &write,
-        id,
-        ReleaseUpdate {
-            claim: owner_input(&token, &task),
-            summary: "privateprogresskeyword".into(),
-            next_step: "privatenextkeyword".into(),
-        },
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    NativeTaskStore::cancel_task(
-        ctx.snapshot(),
-        &write,
-        id,
-        TaskCancellation {
-            claim: None,
-            reason: "privatecancelkeyword",
-        },
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let mut new = task_input(session.id, "after-index");
-    new.title = "newtaskkeyword".into();
-    NativeTaskStore::create_task(
-        ctx.snapshot(),
-        &write,
-        new,
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let p = pin(&f).await;
-    for term in [
-        "newtitlekeyword",
-        "newdescriptionkeyword",
-        "retainedcheckkeyword",
-        "retainedevidencekeyword",
-        "replacementcheckkeyword",
-        "newtaskkeyword",
+        "revisedcheckkeyword",
         "commentbodykeyword",
     ] {
         assert_eq!(matches(&p, term).await.len(), 1, "{term}");
     }
     for term in [
         "originaltitlekeyword",
-        "originaldescriptionkeyword",
+        "retainedcheckkeyword",
         "privatesessionkeyword",
-        "privatereasonkeyword",
-        "privateflagkeyword",
-        "privatelinkskeyword",
         "privateprogresskeyword",
-        "privatenextkeyword",
-        "privatecancelkeyword",
-        "privatecreationkey",
-        "privatecommentkey",
     ] {
         assert!(matches(&p, term).await.is_empty(), "{term}");
     }
-    let detail = NativeTaskStore::read_task(
-        ctx.snapshot(),
-        &read,
-        graphit_records::task_store::TaskGetInput {
-            id,
-            history: Some(graphit_records::task_store::TaskDetailPageInput {
-                page_size: std::num::NonZeroUsize::new(64).unwrap(),
-                cursor: None,
-            }),
-            comments: Some(graphit_records::task_store::TaskDetailPageInput {
-                page_size: std::num::NonZeroUsize::new(64).unwrap(),
-                cursor: None,
-            }),
-        },
-        read_limits(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(detail.history.as_ref().unwrap().next_cursor.is_none());
-    assert!(detail.comments.as_ref().unwrap().next_cursor.is_none());
-    assert_eq!(detail.comments.as_ref().unwrap().comments[0], comment);
-    assert_eq!(
-        detail.creation.record.specification.title,
-        "originaltitlekeyword"
-    );
-    assert!(detail.history.as_ref().unwrap().events.iter().any(|e| {
-        e.record.specification.checks.iter().any(|c| {
-            c.verification
-                .as_ref()
-                .is_some_and(|v| v.evidence == "retainedevidencekeyword")
-        })
-    }));
     for batch in all(&p).await {
         for row in 0..batch.num_rows() {
             let projection: serde_json::Value =
                 serde_json::from_str(text(&batch, "public_search", row)).unwrap();
-            match text(&batch, "kind", row) {
-                "task" => {
-                    assert_eq!(projection.as_object().unwrap().len(), 4);
-                    assert_eq!(projection["title"], text(&batch, "title", row));
-                }
-                "task_comment" => {
-                    assert_eq!(projection, serde_json::json!({"comment_body":comment.body}));
-                }
-                _ => assert_eq!(projection, serde_json::json!({})),
-            }
-            assert!(!text(&batch, "public_search", row).contains("fence"));
+            assert!(projection.get("ownership").is_none());
+            assert!(projection.get("progress").is_none());
         }
     }
-    let _ = task;
+    let _ = read;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -678,63 +435,20 @@ async fn task_lexical_index_completion_and_old_pin_immutability() {
     publish(ctx.snapshot(), &write, &f).await;
     let old = pin(&f).await;
     let old_rows = all(&old).await;
-    let claim = NativeTaskStore::claim_task(
-        ctx.snapshot(),
+    let completed = set_status(
+        &ctx,
         &write,
         task.specification.id,
-        Duration::from_secs(120),
-        write_limits(),
+        graphit_records::gates::TaskStatus::Completed,
     )
-    .await
-    .unwrap();
-    let token = claim.token;
-    let mut task = claim.record;
-    let id = task.specification.id;
-    for check in task
-        .specification
-        .checks
-        .iter()
-        .map(|c| c.id)
-        .collect::<Vec<_>>()
-    {
-        task = NativeTaskStore::verify_task_check(
-            ctx.snapshot(),
-            &write,
-            id,
-            CheckUpdate {
-                claim: owner_input(&token, &task),
-                lease: Duration::from_secs(120),
-                check_id: check,
-                passed: true,
-                evidence: "completionevidencekeyword",
-            },
-            graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-            write_limits(),
-        )
-        .await
-        .unwrap();
-    }
-    let completed = NativeTaskStore::complete_task(
-        ctx.snapshot(),
-        &write,
-        id,
-        owner_input(&token, &task),
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    .await;
     assert_eq!(
         completed.status,
         graphit_records::gates::TaskStatus::Completed
     );
     let current = pin(&f).await;
     assert_eq!(matches(&current, "completedtitlekeyword").await.len(), 1);
-    assert_eq!(
-        matches(&current, "completionevidencekeyword").await.len(),
-        1
-    );
-    assert!(matches(&old, "completionevidencekeyword").await.is_empty());
+    assert_eq!(matches(&old, "completedtitlekeyword").await.len(), 1);
     assert_eq!(all(&old).await, old_rows);
 }
 
@@ -866,92 +580,6 @@ async fn task_lexical_index_inherited_publication_and_foreign_recovery_binding()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn task_lexical_index_missing_history_late_payload_and_old_schema_rejected() {
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, _read, write);
-    let session = NativeTaskStore::create_session(
-        ctx.snapshot(),
-        &write,
-        session_input("corruption"),
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let mut last = None;
-    for n in 0..10 {
-        last = Some(
-            NativeTaskStore::create_task(
-                ctx.snapshot(),
-                &write,
-                task_input(session.id, &format!("late-{n}")),
-                graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-                write_limits(),
-            )
-            .await
-            .unwrap(),
-        );
-    }
-    let task = last.unwrap();
-    let task_id = ulid::Ulid::from(task.specification.id.get().get()).to_string();
-    replace_current_text(
-        &f,
-        &format!("task_creation/{task_id}"),
-        &[("payload", "{broken")],
-    )
-    .await;
-    let current = pin(&f).await;
-    let mut limits = write_limits();
-    limits.read.batch_rows = std::num::NonZeroU32::new(1).unwrap();
-    assert!(matches!(
-        NativeTaskStore::create_lexical_index(ctx.snapshot(), &write, limits).await,
-        Err(TaskStoreError::Json(_))
-    ));
-    assert_eq!(pin(&f).await.version(), current.version());
-    let other = Fixture::new(&ctx, "main");
-    admissions!(
-        other,
-        ctx,
-        other_issuer,
-        other_authority,
-        other_grant,
-        _other_read,
-        other_write
-    );
-    let schema = all(&current).await[0].schema();
-    let old_schema = Arc::new(arrow_schema::Schema::new(
-        schema
-            .fields()
-            .iter()
-            .filter(|f| f.name() != "public_search")
-            .cloned()
-            .collect::<Vec<_>>(),
-    ));
-    let uri = other.project.runtime_root().join("task/index.lance");
-    std::fs::create_dir_all(other.project.runtime_root().join("task")).unwrap();
-    graphit_data::lance_module_store::LanceModuleStore::create(
-        uri.to_str().unwrap(),
-        Arc::clone(&old_schema),
-        vec![RecordBatch::new_empty(old_schema)],
-    )
-    .await
-    .unwrap();
-    let outcome =
-        NativeTaskStore::create_lexical_index(ctx.snapshot(), &other_write, write_limits()).await;
-    assert!(
-        matches!(
-            &outcome,
-            Err(TaskStoreError::Branch(
-                graphit_data::lance_branch_store::BranchError::SchemaMismatch
-            ))
-        ),
-        "{outcome:?}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn task_lexical_index_fresh_original_recovery_revoke_and_deadline() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
@@ -1049,133 +677,4 @@ async fn task_lexical_index_fresh_original_recovery_revoke_and_deadline() {
         Err(TaskStoreError::Auth(_))
     ));
     assert_eq!(pin(&f).await.version(), before);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn task_lexical_index_history_and_comment_attribution_validated_before_sdk() {
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, _read, write);
-    let session = NativeTaskStore::create_session(
-        ctx.snapshot(),
-        &write,
-        session_input("history"),
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let task = NativeTaskStore::create_task(
-        ctx.snapshot(),
-        &write,
-        task_input(session.id, "history"),
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let claim = NativeTaskStore::claim_task(
-        ctx.snapshot(),
-        &write,
-        task.specification.id,
-        Duration::from_secs(120),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let TaskCommentOutcome::Created { comment, .. } = NativeTaskStore::add_task_comment(
-        ctx.snapshot(),
-        &write,
-        task.specification.id,
-        TaskCommentUpdate {
-            claim: owner_input(&claim.token, &claim.record),
-            lease: Duration::from_secs(120),
-            idempotency_key: "one".into(),
-            kind: TaskCommentKind::Note,
-            body: "historycommentkeyword".into(),
-        },
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap() else {
-        panic!("new")
-    };
-    let current = pin(&f).await;
-    let mut patches = Vec::new();
-    for batch in all(&current).await {
-        for row in 0..batch.num_rows() {
-            if text(&batch, "kind", row) == "task_comment" {
-                let mut changed = batch.slice(row, 1);
-                let mut payload: serde_json::Value =
-                    serde_json::from_str(text(&changed, "payload", 0)).unwrap();
-                let other_actor = if comment.actor == ulid::Ulid::from(10u128).to_string() {
-                    ulid::Ulid::from(11u128).to_string()
-                } else {
-                    ulid::Ulid::from(10u128).to_string()
-                };
-                payload["record"]["record"]["actor"] = serde_json::json!(other_actor);
-                let mut columns = changed.columns().to_vec();
-                columns[changed.schema().index_of("payload").unwrap()] =
-                    Arc::new(StringArray::from(vec![
-                        serde_json::to_string(&payload).unwrap(),
-                    ]));
-                changed = RecordBatch::try_new(changed.schema(), columns).unwrap();
-                patches.push(changed);
-            }
-        }
-    }
-    current
-        .prepare_merge(patches, vec!["row_key".into()])
-        .await
-        .unwrap()
-        .commit()
-        .await
-        .unwrap();
-    let corrupt = pin(&f).await;
-    assert!(
-        NativeTaskStore::create_lexical_index(ctx.snapshot(), &write, write_limits())
-            .await
-            .is_err()
-    );
-    assert_eq!(pin(&f).await.version(), corrupt.version());
-    // Independent corpus: canonical remaining rows cannot mask a missing creation.
-    let other = Fixture::new(&ctx, "main");
-    admissions!(
-        other,
-        ctx,
-        other_issuer,
-        other_authority,
-        other_grant,
-        _other_read,
-        other_write
-    );
-    let session = NativeTaskStore::create_session(
-        ctx.snapshot(),
-        &other_write,
-        session_input("missing"),
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    NativeTaskStore::create_task(
-        ctx.snapshot(),
-        &other_write,
-        task_input(session.id, "missing"),
-        graphit_records::reference_projection::AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let path = other.project.runtime_root().join("task/index.lance");
-    let mut dataset = lance::Dataset::open(path.to_str().unwrap()).await.unwrap();
-    dataset.delete("kind = 'task_creation'").await.unwrap();
-    let deleted = pin(&other).await;
-    assert!(matches!(
-        NativeTaskStore::create_lexical_index(ctx.snapshot(), &other_write, write_limits()).await,
-        Err(TaskStoreError::IncompleteCorpus)
-    ));
-    assert_eq!(pin(&other).await.version(), deleted.version());
 }

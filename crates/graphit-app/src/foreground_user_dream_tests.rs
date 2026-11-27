@@ -7,7 +7,7 @@ use graphit_core::{
     auth_document::{AuthDocumentLimits, AuthDocumentStore},
 };
 use graphit_records::{
-    memory_store::{DeleteMemory, MemoryReference, MemoryReferenceScope},
+    memory_store::{MemoryReference, MemoryReferenceScope},
     reference_projection::ReferenceTargetKind,
     user_memory_store::{
         NativeUserMemoryStore, UserMemoryHistory, UserMemoryListRead, UserMemoryOwner,
@@ -173,7 +173,6 @@ async fn seed_user(
                 request.snapshot(),
                 &write,
                 CreateMemory {
-                    idempotency_key: format!("user-seed-{index}"),
                     title: format!("fixture-{index}"),
                     body: format!("USER fato confirmado α {index} {}", "\"".repeat(body_bytes)),
                     attributes: MemoryAttributes {
@@ -781,19 +780,9 @@ async fn delete_all_user(f: &Fixture, owner: &ForegroundSource, records: &[Memor
         owner.server.as_ref().unwrap().policy().clone(),
         config(f, false)?,
     )?;
-    for (index, memory) in records.iter().enumerate() {
-        NativeUserMemoryStore::delete(
-            request.snapshot(),
-            &write,
-            memory.id,
-            DeleteMemory {
-                expected_revision: memory.revision,
-                idempotency_key: format!("ordinary-empty-{index}"),
-                reason: "Prepare published empty USER corpus.".into(),
-            },
-            policy.memory_write,
-        )
-        .await?;
+    for memory in records.iter() {
+        NativeUserMemoryStore::delete(request.snapshot(), &write, memory.id, policy.memory_write)
+            .await?;
     }
     Ok(())
 }
@@ -923,9 +912,6 @@ async fn update_user(f: &Fixture, owner: &ForegroundSource, memory: &Memory) -> 
         &write,
         memory.id,
         graphit_records::memory_store::UpdateMemory {
-            expected_revision: memory.revision,
-            idempotency_key: "concurrent-user-update".into(),
-            reason: "Make the pending delete stale.".into(),
             title: None,
             body: Some("fresh USER retained by CAS".into()),
             classification: None,

@@ -346,19 +346,9 @@ async fn hybrid_user_archive_channel_revisions_share_current_head_and_deleted_fi
     assert!(
         matches!(hits[0].semantic.unwrap().location,MemoryMatchLocation::Archived { revision } if revision.get()==1)
     );
-    let deleted = NativeUserMemoryStore::delete(
-        ctx.snapshot(),
-        &write,
-        first.id,
-        DeleteMemory {
-            expected_revision: 2,
-            idempotency_key: "delete".into(),
-            reason: "archive".into(),
-        },
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    let deleted = NativeUserMemoryStore::delete(ctx.snapshot(), &write, first.id, write_limits())
+        .await
+        .unwrap();
     let (_, total, hits) = published(
         NativeUserMemoryStore::search_hybrid(
             ctx.snapshot(),

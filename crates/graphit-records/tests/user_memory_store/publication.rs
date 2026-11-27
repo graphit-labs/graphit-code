@@ -79,7 +79,12 @@ async fn committed_user_delta_retains_actual_key_cause_and_fresh_reobserve_witho
     .await
     .unwrap()
     .unwrap();
-    let operation = MemoryMutation::Update(update("confirmed-update", 1));
+    let operation = MemoryMutation::Update(MemoryUpdate {
+        expected_revision: 1,
+        idempotency_key: "confirmed-update".into(),
+        reason: String::new(),
+        change: update("confirmed-update", 1),
+    });
     let sid = UserMemoryScopeId::from_owner(&capture.owner).unwrap();
     let after = revision::derive_in_scope(
         ctx.snapshot(),
@@ -150,18 +155,6 @@ async fn committed_user_delta_retains_actual_key_cause_and_fresh_reobserve_witho
         .unwrap();
     assert_eq!(detail.memory, after);
     assert_eq!(detail.generation, publication.generation);
-    assert_eq!(
-        NativeUserMemoryStore::reobserve_mutation(
-            fresh.snapshot(),
-            &fw,
-            first.id,
-            operation,
-            write_limits()
-        )
-        .await
-        .unwrap(),
-        Some(event.clone())
-    );
     assert_eq!(
         NativeUserMemoryStore::update(
             fresh.snapshot(),
