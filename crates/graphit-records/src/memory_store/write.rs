@@ -88,7 +88,7 @@ pub(crate) fn validate_input_in_scope(
     input: &CreateMemory,
 ) -> Result<Vec<MemoryReference>, MemoryStoreError> {
     original.check()?;
-    for text in [&input.idempotency_key, &input.title, &input.body] {
+    for text in [&input.title, &input.body] {
         nonblank(text)?;
     }
     for tag in &input.tags {
@@ -106,7 +106,7 @@ pub(crate) fn input_budget(
     maximum: usize,
 ) -> Result<(), MemoryStoreError> {
     let mut total = 0;
-    for text in [&input.idempotency_key, &input.title, &input.body]
+    for text in [&input.title, &input.body]
         .into_iter()
         .chain(input.tags.iter())
     {
@@ -335,6 +335,7 @@ async fn lookup(
     capture: &WritePin,
     original: &Arc<SnapshotContext>,
     admission: &ProjectWriteAdmission<'_>,
+    key: &str,
     input: &CreateMemory,
     limits: MemoryStoreWriteLimits,
 ) -> Result<Option<Memory>, MemoryStoreError> {
@@ -346,12 +347,7 @@ async fn lookup(
         Ok::<_, MemoryStoreError>(())
     };
     // A surviving head must not conceal a missing or corrupt creation event.
-    let filter = attempt_filter(
-        project_id,
-        project.version.version(),
-        &actor,
-        &input.idempotency_key,
-    );
+    let filter = attempt_filter(project_id, project.version.version(), &actor, key);
     let members = read::exact_rows(
         &capture.pin,
         &filter,
@@ -405,15 +401,18 @@ impl NativeMemoryStore {
         Self::create_with_policy(
             original,
             admission,
+            None,
             input,
             limits,
             native::WritePolicy::Ordinary,
         )
         .await
     }
+    /// `key` is Dream's (fenced) attempt key; a repeated attempt returns the original record.
     pub(super) async fn create_with_policy(
         original: &Arc<SnapshotContext>,
         admission: &ProjectWriteAdmission<'_>,
+        key: Option<String>,
         input: CreateMemory,
         limits: MemoryStoreWriteLimits,
         policy: native::WritePolicy,
@@ -422,12 +421,18 @@ impl NativeMemoryStore {
         let project = admission.project()?;
         let project_id = native::project_id(project.scope)?;
         input_budget(original, &input, limits.max_input_bytes.get())?;
+        if let Some(key) = &key {
+            nonblank(key)?;
+        }
         let references = validate_input(original, project_id, &input)?;
         policy.check(original, admission)?;
         let mut capture = acquire_with_policy(original, admission, true, policy)
             .await?
             .ok_or(MemoryStoreError::IncompleteCorpus)?;
-        if let Some(existing) = lookup(&capture, original, admission, &input, limits).await? {
+        if let Some(key) = &key
+            && let Some(existing) =
+                lookup(&capture, original, admission, key, &input, limits).await?
+        {
             return Ok(existing);
         }
         let id = MemoryId::new(
@@ -467,6 +472,7 @@ impl NativeMemoryStore {
             project_id,
             operation_version: project.version.version().to_owned(),
             actor,
+            idempotency_key: key.unwrap_or_else(|| id.to_string()),
             input,
             memory: memory.clone(),
         };
@@ -484,28 +490,17 @@ impl NativeMemoryStore {
             publish(pending, before).await
         }
         .await;
-        super::lexical_index::preserve_publication(result, index)?;
+        committed(
+            super::lexical_index::preserve_publication(result, index),
+            policy == native::WritePolicy::Ordinary,
+        )?;
         Ok(memory)
     }
-    /// Reobserve the same actor/version/key with fresh authority, without any SDK write.
-    pub async fn reobserve_create(
-        original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
-        input: CreateMemory,
-        limits: MemoryStoreWriteLimits,
-    ) -> Result<MemoryCreateObservation, MemoryStoreError> {
-        Self::reobserve_create_with_policy(
-            original,
-            admission,
-            input,
-            limits,
-            native::WritePolicy::Ordinary,
-        )
-        .await
-    }
+    /// Reobserve a fenced attempt (actor/version/key) with fresh authority, without any SDK write.
     pub(super) async fn reobserve_create_with_policy(
         original: &Arc<SnapshotContext>,
         admission: &ProjectWriteAdmission<'_>,
+        key: &str,
         input: CreateMemory,
         limits: MemoryStoreWriteLimits,
         policy: native::WritePolicy,
@@ -521,13 +516,23 @@ impl NativeMemoryStore {
             policy.check(original, admission)?;
             return Ok(MemoryCreateObservation::Unresolved);
         };
-        match lookup(&capture, original, admission, &input, limits).await? {
+        match lookup(&capture, original, admission, key, &input, limits).await? {
             Some(memory) => Ok(MemoryCreateObservation::Found(memory)),
             None => Ok(MemoryCreateObservation::Unresolved),
         }
     }
 }
 
+/// Ordinary writes that committed before a later check failed are reported as done.
+pub(super) fn committed(
+    result: Result<(), MemoryStoreError>,
+    ordinary: bool,
+) -> Result<(), MemoryStoreError> {
+    match result {
+        Err(MemoryStoreError::Confirmed { .. }) if ordinary => Ok(()),
+        result => result,
+    }
+}
 pub(super) async fn publish(
     pending: graphit_data::lance_branch_store::PreparedDelta,
     before: impl Fn() -> Result<(), MemoryStoreError>,

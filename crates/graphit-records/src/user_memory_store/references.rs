@@ -110,7 +110,7 @@ fn offsets(
 ) -> Result<(usize, usize), MemoryStoreError> {
     let offset = |cursor: &Option<UserMemoryReferencesCursor>, direction| match cursor {
         None => Ok(0),
-        Some(c) if c.binding.as_ref() == binding && c.direction == direction => Ok(c.offset),
+        Some(c) if &c.0.binding == binding && c.0.direction == direction => Ok(c.0.offset),
         _ => Err(MemoryStoreError::Invalid("USER Memory reference cursor")),
     };
     Ok((
@@ -128,13 +128,13 @@ fn preflight_cursor(
         (&query.incoming_cursor, Direction::Incoming),
     ] {
         if let Some(c) = cursor
-            && (c.direction != direction
-                || c.binding.outgoing != query.outgoing
-                || c.binding.incoming != query.incoming
-                || c.binding.root.as_path() != scope.runtime_root().join("memory/index.lance")
-                || c.binding.generation.owner != *owner
-                || c.binding.generation.physical_branch.is_some()
-                || c.binding.generation.inherited_target.is_some())
+            && (c.0.direction != direction
+                || c.0.binding.outgoing != query.outgoing
+                || c.0.binding.incoming != query.incoming
+                || c.0.binding.root.as_path() != scope.runtime_root().join("memory/index.lance")
+                || c.0.binding.generation.owner != *owner
+                || c.0.binding.generation.physical_branch.is_some()
+                || c.0.binding.generation.inherited_target.is_some())
         {
             return Err(MemoryStoreError::Invalid("USER Memory reference cursor"));
         }
@@ -218,11 +218,13 @@ impl NativeUserMemoryStore {
             },
             |direction, offset| {
                 original.check()?;
-                Ok(UserMemoryReferencesCursor {
-                    binding: Box::new(binding.clone()),
-                    direction,
-                    offset,
-                })
+                Ok(UserMemoryReferencesCursor(Box::new(
+                    super::model::UserCursorFields {
+                        binding: binding.clone(),
+                        direction,
+                        offset,
+                    },
+                )))
             },
         )
         .await?;

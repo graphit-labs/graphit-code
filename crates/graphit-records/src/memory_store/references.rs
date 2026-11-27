@@ -56,11 +56,14 @@ struct Binding {
     outgoing: Option<MemoryId>,
     incoming: Option<MemoryReferenceTarget>,
 }
-/// Closed observation data. A continuation always needs a fresh live admission.
+/// Opaque continuation text. A continuation always needs a fresh live admission.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct MemoryReferencesCursor(#[serde(with = "graphit_core::opaque_cursor")] Box<CursorFields>);
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MemoryReferencesCursor {
-    binding: Box<Binding>,
+struct CursorFields {
+    binding: Binding,
     direction: Direction,
     offset: usize,
 }
@@ -711,12 +714,12 @@ impl NativeMemoryStore {
             (&query.incoming_cursor, Direction::Incoming),
         ] {
             if let Some(c) = cursor
-                && (c.direction != direction
-                    || c.binding.outgoing != query.outgoing
-                    || c.binding.incoming != query.incoming
-                    || c.binding.root.as_path() != project.scope.owner_root()
-                    || c.binding.generation.project_id != project_id
-                    || c.binding.generation.project_version != project.version.version())
+                && (c.0.direction != direction
+                    || c.0.binding.outgoing != query.outgoing
+                    || c.0.binding.incoming != query.incoming
+                    || c.0.binding.root.as_path() != project.scope.owner_root()
+                    || c.0.binding.generation.project_id != project_id
+                    || c.0.binding.generation.project_version != project.version.version())
             {
                 return Err(MemoryStoreError::Invalid("Memory reference cursor"));
             }
@@ -748,7 +751,7 @@ impl NativeMemoryStore {
         };
         let offset = |cursor: &Option<MemoryReferencesCursor>, direction| match cursor {
             None => Ok(0),
-            Some(c) if c.binding.as_ref() == &binding && c.direction == direction => Ok(c.offset),
+            Some(c) if c.0.binding == binding && c.0.direction == direction => Ok(c.0.offset),
             _ => Err(MemoryStoreError::Invalid("Memory reference cursor")),
         };
         let outgoing_offset = offset(&query.outgoing_cursor, Direction::Outgoing)?;
@@ -780,11 +783,11 @@ impl NativeMemoryStore {
             },
             |direction, offset| {
                 original.check()?;
-                Ok(MemoryReferencesCursor {
-                    binding: Box::new(binding.clone()),
+                Ok(MemoryReferencesCursor(Box::new(CursorFields {
+                    binding: binding.clone(),
                     direction,
                     offset,
-                })
+                })))
             },
         )
         .await?;

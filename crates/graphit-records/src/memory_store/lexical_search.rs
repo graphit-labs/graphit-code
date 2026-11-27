@@ -689,8 +689,8 @@ mod tests {
                 project_id: "01KSH1CRFFG8Z74B5ZS78WW808".parse().unwrap(),
                 operation_version: "main".into(),
                 actor: ulid::Ulid::from(1u128).to_string(),
+                idempotency_key: "attempt".into(),
                 input: CreateMemory {
-                    idempotency_key: "attempt".into(),
                     title: memory.title.clone(),
                     body: memory.body.clone(),
                     attributes: memory.attributes,

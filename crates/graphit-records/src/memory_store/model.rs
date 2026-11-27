@@ -67,7 +67,6 @@ pub struct MemoryReference {
 /// Owned authored library input. Host JSON omission/null/shape parsing is separate.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct CreateMemory {
-    pub idempotency_key: String,
     pub title: String,
     pub body: String,
     #[serde(with = "attributes_codec")]
@@ -97,6 +96,9 @@ pub struct CreationMemory {
     pub project_id: ProjectId,
     pub operation_version: String,
     pub actor: String,
+    /// Persisted attempt key: the Memory ID for ordinary creates, Dream's key for fenced ones.
+    #[serde(skip)]
+    pub idempotency_key: String,
     pub input: CreateMemory,
     pub memory: Memory,
 }
@@ -140,11 +142,9 @@ pub enum MemoryHeadRead {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+/// Present fields replace the current values; last write wins.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct UpdateMemory {
-    pub expected_revision: u64,
-    pub idempotency_key: String,
-    pub reason: String,
     pub title: Option<String>,
     pub body: Option<String>,
     #[serde(with = "optional_class_codec")]
@@ -154,17 +154,37 @@ pub struct UpdateMemory {
     pub tags: Option<Vec<String>>,
     pub references: Option<Vec<MemoryReference>>,
 }
+/// A persisted update operation. The attempt fields are a Dream (fenced) precondition and
+/// key; ordinary user updates get them filled by the store from the current revision.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct DeleteMemory {
+pub struct MemoryUpdate {
+    #[serde(skip)]
     pub expected_revision: u64,
+    #[serde(skip)]
     pub idempotency_key: String,
+    #[serde(skip)]
+    pub reason: String,
+    #[serde(flatten)]
+    pub change: UpdateMemory,
+}
+/// Dream (fenced/automatic) deletion attempt; ordinary deletes take only an ID.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+pub struct DeleteMemory {
+    #[serde(skip)]
+    pub expected_revision: u64,
+    #[serde(skip)]
+    pub idempotency_key: String,
+    #[serde(skip)]
     pub reason: String,
 }
-/// A direct importance transition, with its own durable operation identity.
+/// Dream (fenced) importance transition; ordinary callers update `important` instead.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ChangeMemoryImportance {
+    #[serde(skip)]
     pub expected_revision: u64,
+    #[serde(skip)]
     pub idempotency_key: String,
+    #[serde(skip)]
     pub reason: String,
 }
 /// An observed member and its own explicit attempt key; none of these fields is authority.
@@ -237,7 +257,7 @@ pub struct MemoryFoldDelete {
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub enum MemoryMutation {
-    Update(UpdateMemory),
+    Update(MemoryUpdate),
     Delete(DeleteMemory),
     Promote(ChangeMemoryImportance),
     Demote(ChangeMemoryImportance),
@@ -274,6 +294,21 @@ impl MemoryMutation {
             Self::AutomaticDelete(v) => v.expected_revision,
             Self::FoldSurvivor(v) => v.input.survivor.expected_revision,
             Self::FoldDelete(v) => v.member.expected_revision,
+        }
+    }
+    /// Ordinary (user) writes: precondition is the observed revision, key is `<id>/<revision>`.
+    pub(crate) fn fill_attempt(&mut self, id: MemoryId, current: u64) {
+        let key = format!("{id}/{}", current.saturating_add(1));
+        match self {
+            Self::Update(v) => {
+                v.expected_revision = current;
+                v.idempotency_key = key;
+            }
+            Self::Delete(v) => {
+                v.expected_revision = current;
+                v.idempotency_key = key;
+            }
+            _ => {}
         }
     }
     pub(crate) fn deleted(&self) -> bool {
@@ -358,7 +393,7 @@ pub enum MemoryLexicalSearchRead {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StoredInput {
-    idempotency_key: String,
+    pub(crate) idempotency_key: String,
     title: String,
     body: String,
     #[serde(with = "attributes_codec")]
@@ -366,10 +401,10 @@ pub(crate) struct StoredInput {
     tags: Vec<String>,
     references: Option<Vec<MemoryReference>>,
 }
-impl From<CreateMemory> for StoredInput {
-    fn from(v: CreateMemory) -> Self {
+impl StoredInput {
+    pub(crate) fn new(idempotency_key: String, v: CreateMemory) -> Self {
         Self {
-            idempotency_key: v.idempotency_key,
+            idempotency_key,
             title: v.title,
             body: v.body,
             attributes: v.attributes,
@@ -381,7 +416,6 @@ impl From<CreateMemory> for StoredInput {
 impl From<StoredInput> for CreateMemory {
     fn from(v: StoredInput) -> Self {
         Self {
-            idempotency_key: v.idempotency_key,
             title: v.title,
             body: v.body,
             attributes: v.attributes,
@@ -405,7 +439,7 @@ impl From<CreationMemory> for StoredCreation {
             project_id: v.project_id,
             operation_version: v.operation_version,
             actor: v.actor,
-            input: v.input.into(),
+            input: StoredInput::new(v.idempotency_key, v.input),
             memory: v.memory,
         }
     }
@@ -416,6 +450,7 @@ impl From<StoredCreation> for CreationMemory {
             project_id: v.project_id,
             operation_version: v.operation_version,
             actor: v.actor,
+            idempotency_key: v.input.idempotency_key.clone(),
             input: v.input.into(),
             memory: v.memory,
         }
@@ -426,6 +461,7 @@ impl From<StoredCreation> for CreationMemory {
 pub(crate) struct StoredUpdate {
     expected_revision: u64,
     idempotency_key: String,
+    #[serde(default)]
     reason: String,
     title: Option<String>,
     body: Option<String>,
@@ -436,35 +472,38 @@ pub(crate) struct StoredUpdate {
     tags: Option<Vec<String>>,
     references: Option<Vec<MemoryReference>>,
 }
-impl From<UpdateMemory> for StoredUpdate {
-    fn from(v: UpdateMemory) -> Self {
+impl From<MemoryUpdate> for StoredUpdate {
+    fn from(v: MemoryUpdate) -> Self {
+        let c = v.change;
         Self {
             expected_revision: v.expected_revision,
             idempotency_key: v.idempotency_key,
             reason: v.reason,
-            title: v.title,
-            body: v.body,
-            classification: v.classification,
-            mandatory: v.mandatory,
-            important: v.important,
-            tags: v.tags,
-            references: v.references,
+            title: c.title,
+            body: c.body,
+            classification: c.classification,
+            mandatory: c.mandatory,
+            important: c.important,
+            tags: c.tags,
+            references: c.references,
         }
     }
 }
-impl From<StoredUpdate> for UpdateMemory {
+impl From<StoredUpdate> for MemoryUpdate {
     fn from(v: StoredUpdate) -> Self {
         Self {
             expected_revision: v.expected_revision,
             idempotency_key: v.idempotency_key,
             reason: v.reason,
-            title: v.title,
-            body: v.body,
-            classification: v.classification,
-            mandatory: v.mandatory,
-            important: v.important,
-            tags: v.tags,
-            references: v.references,
+            change: UpdateMemory {
+                title: v.title,
+                body: v.body,
+                classification: v.classification,
+                mandatory: v.mandatory,
+                important: v.important,
+                tags: v.tags,
+                references: v.references,
+            },
         }
     }
 }
@@ -473,6 +512,7 @@ impl From<StoredUpdate> for UpdateMemory {
 pub(crate) struct StoredDelete {
     expected_revision: u64,
     idempotency_key: String,
+    #[serde(default)]
     reason: String,
 }
 impl From<DeleteMemory> for StoredDelete {

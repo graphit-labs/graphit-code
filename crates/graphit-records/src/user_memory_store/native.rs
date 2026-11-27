@@ -39,7 +39,7 @@ pub(super) fn check_read(
     }
     Ok(())
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum UserWritePolicy {
     Ordinary,
     Fenced,

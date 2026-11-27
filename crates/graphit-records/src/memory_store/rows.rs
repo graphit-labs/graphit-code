@@ -269,7 +269,7 @@ pub(super) fn decode(
     if let Some(event) = &creation
         && (event.project_id != project_id
             || event.operation_version != text(batch, 4, row)?
-            || event.input.idempotency_key != text(batch, 5, row)?
+            || event.idempotency_key != text(batch, 5, row)?
             || event.actor != actor)
     {
         return Err(MemoryStoreError::Invalid("creation binding disagrees"));
@@ -347,7 +347,7 @@ pub(super) fn batch(
                     project_id: event.project_id,
                     version: &event.operation_version,
                 },
-                key: &event.input.idempotency_key,
+                key: &event.idempotency_key,
                 actor: &event.actor,
                 memory: &event.memory,
                 payload: serde_json::to_string(&event.memory)?,
@@ -359,7 +359,7 @@ pub(super) fn batch(
                     project_id: event.project_id,
                     version: &event.operation_version,
                 },
-                key: &event.input.idempotency_key,
+                key: &event.idempotency_key,
                 actor: &event.actor,
                 memory: &event.memory,
                 payload: serde_json::to_string(&StoredCreation::from(event.clone()))?,
@@ -400,7 +400,7 @@ pub(super) fn mutation_batch(
                     project_id: creation.project_id,
                     version: &creation.operation_version,
                 },
-                key: &creation.input.idempotency_key,
+                key: &creation.idempotency_key,
                 actor: &creation.actor,
                 memory: &event.after,
                 payload: serde_json::to_string(&event.after)?,

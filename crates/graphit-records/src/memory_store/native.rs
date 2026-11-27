@@ -17,7 +17,7 @@ pub(super) fn check_read(
     crate::storage::check_project_read(original, admission, ProjectReadModule::Memory)
 }
 /// Chooses the domain policy; every check still requires the original live admission.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum WritePolicy {
     Ordinary,
     Fenced,

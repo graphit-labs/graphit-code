@@ -20,7 +20,7 @@ pub fn user_memory_schema() -> Arc<Schema> {
     schema_for(MemoryLayout::User)
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredCreation {
     owner: UserMemoryOwner,
@@ -28,7 +28,7 @@ struct StoredCreation {
     input: StoredInput,
     memory: Memory,
 }
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredRevision {
     owner: UserMemoryOwner,
@@ -114,6 +114,7 @@ pub(crate) fn decode(
             let event = UserCreationMemory {
                 owner: raw.owner,
                 actor: raw.actor,
+                idempotency_key: raw.input.idempotency_key.clone(),
                 input: raw.input.into(),
                 memory: raw.memory,
             };
@@ -191,7 +192,7 @@ pub(crate) fn decode(
         return Err(MemoryStoreError::Invalid("USER Memory header disagrees"));
     }
     if let Some(e) = &creation
-        && (e.input.idempotency_key != key || e.actor != actor)
+        && (e.idempotency_key != key || e.actor != actor)
     {
         return Err(MemoryStoreError::Invalid("USER creation binding disagrees"));
     }
@@ -308,7 +309,7 @@ pub(super) fn creation_batch(
             EncodedRow {
                 kind: "head",
                 owner,
-                key: &event.input.idempotency_key,
+                key: &event.idempotency_key,
                 actor: &event.actor,
                 memory: &event.memory,
                 payload: shared::bounded_json(&event.memory, limits.max_row_bytes.get())?,
@@ -317,10 +318,18 @@ pub(super) fn creation_batch(
             EncodedRow {
                 kind: "creation",
                 owner,
-                key: &event.input.idempotency_key,
+                key: &event.idempotency_key,
                 actor: &event.actor,
                 memory: &event.memory,
-                payload: shared::bounded_json(event, limits.max_row_bytes.get())?,
+                payload: shared::bounded_json(
+                    &StoredCreation {
+                        owner: event.owner.clone(),
+                        actor: event.actor.clone(),
+                        input: StoredInput::new(event.idempotency_key.clone(), event.input.clone()),
+                        memory: event.memory.clone(),
+                    },
+                    limits.max_row_bytes.get(),
+                )?,
                 tombstone: false,
             },
             EncodedRow {
@@ -348,7 +357,7 @@ pub(super) fn mutation_batch(
             EncodedRow {
                 kind: "head",
                 owner,
-                key: &creation.input.idempotency_key,
+                key: &creation.idempotency_key,
                 actor: &creation.actor,
                 memory: &event.after,
                 payload: shared::bounded_json(&event.after, limits.max_row_bytes.get())?,
@@ -360,7 +369,16 @@ pub(super) fn mutation_batch(
                 key: event.operation.key(),
                 actor: &event.actor,
                 memory: &event.after,
-                payload: shared::bounded_json(event, limits.max_row_bytes.get())?,
+                payload: shared::bounded_json(
+                    &StoredRevision {
+                        owner: event.owner.clone(),
+                        actor: event.actor.clone(),
+                        operation: event.operation.clone().into(),
+                        before: event.before.clone(),
+                        after: event.after.clone(),
+                    },
+                    limits.max_row_bytes.get(),
+                )?,
                 tombstone,
             },
             EncodedRow {

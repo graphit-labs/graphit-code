@@ -48,6 +48,9 @@ pub struct UserMemoryGeneration {
 pub struct UserCreationMemory {
     pub owner: UserMemoryOwner,
     pub actor: String,
+    /// Persisted attempt key: the Memory ID for ordinary creates, Dream's key for fenced ones.
+    #[serde(skip)]
+    pub idempotency_key: String,
     pub input: CreateMemory,
     pub memory: Memory,
 }
@@ -139,11 +142,16 @@ mod installation_codec {
 
 /// Closed observation data. Every continuation requires a fresh USER admission.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct UserMemoryReferencesCursor(
+    #[serde(with = "graphit_core::opaque_cursor")] pub(super) Box<UserCursorFields>,
+);
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct UserMemoryReferencesCursor {
-    pub(super) binding: Box<UserReferenceBinding>,
-    pub(super) direction: crate::memory_store::references::Direction,
-    pub(super) offset: usize,
+pub(super) struct UserCursorFields {
+    pub binding: UserReferenceBinding,
+    pub direction: crate::memory_store::references::Direction,
+    pub offset: usize,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

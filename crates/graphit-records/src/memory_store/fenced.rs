@@ -56,7 +56,6 @@ mod tests {
                 .admit_write(&grant, &ctx, ProjectWriteOperation::FencedMemory)
                 .unwrap();
             let authored = CreateMemory {
-                idempotency_key: "confirmed-seed".into(),
                 title: "Seed".into(),
                 body: "Durable body".into(),
                 attributes: MemoryAttributes {
@@ -67,10 +66,15 @@ mod tests {
                 tags: vec![],
                 references: None,
             };
-            let initial =
-                NativeMemoryStore::fenced_create(ctx.snapshot(), &write, authored, write_limits())
-                    .await
-                    .unwrap();
+            let initial = NativeMemoryStore::fenced_create(
+                ctx.snapshot(),
+                &write,
+                "confirmed-seed".into(),
+                authored,
+                write_limits(),
+            )
+            .await
+            .unwrap();
             let capture =
                 write::acquire_with_policy(ctx.snapshot(), &write, false, WritePolicy::Fenced)
                     .await
@@ -236,8 +240,8 @@ mod tests {
             NativeMemoryStore::fenced_create(
                 ctx.snapshot(),
                 &write,
+                "capture-seed".into(),
                 CreateMemory {
-                    idempotency_key: "capture-seed".into(),
                     title: "seed".into(),
                     body: "body".into(),
                     attributes: MemoryAttributes {
@@ -311,17 +315,16 @@ pub enum FencedMemoryMutation {
 impl FencedMemoryMutation {
     pub(crate) fn into_mutation(self) -> MemoryMutation {
         match self {
-            Self::Update(input) => MemoryMutation::Update(UpdateMemory {
+            Self::Update(input) => MemoryMutation::Update(MemoryUpdate {
                 expected_revision: input.expected_revision,
                 idempotency_key: input.idempotency_key,
                 reason: input.reason,
-                title: input.title,
-                body: input.body,
-                references: input.references,
-                classification: None,
-                mandatory: None,
-                important: None,
-                tags: None,
+                change: UpdateMemory {
+                    title: input.title,
+                    body: input.body,
+                    references: input.references,
+                    ..UpdateMemory::default()
+                },
             }),
             Self::Delete(input) => MemoryMutation::Delete(input),
             Self::Promote(input) => MemoryMutation::Promote(input),
@@ -373,10 +376,19 @@ impl NativeMemoryStore {
     pub async fn fenced_create(
         original: &Arc<SnapshotContext>,
         admission: &ProjectWriteAdmission<'_>,
+        idempotency_key: String,
         input: CreateMemory,
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
-        Self::create_with_policy(original, admission, input, limits, WritePolicy::Fenced).await
+        Self::create_with_policy(
+            original,
+            admission,
+            Some(idempotency_key),
+            input,
+            limits,
+            WritePolicy::Fenced,
+        )
+        .await
     }
 
     /// Update content/references with a current expected revision and immutable metadata.
@@ -421,11 +433,19 @@ impl NativeMemoryStore {
     pub async fn reobserve_fenced_create(
         original: &Arc<SnapshotContext>,
         admission: &ProjectWriteAdmission<'_>,
+        idempotency_key: &str,
         input: CreateMemory,
         limits: MemoryStoreWriteLimits,
     ) -> Result<MemoryCreateObservation, MemoryStoreError> {
-        Self::reobserve_create_with_policy(original, admission, input, limits, WritePolicy::Fenced)
-            .await
+        Self::reobserve_create_with_policy(
+            original,
+            admission,
+            idempotency_key,
+            input,
+            limits,
+            WritePolicy::Fenced,
+        )
+        .await
     }
 
     /// Observe an exact historical attempt without publishing or replaying it.
