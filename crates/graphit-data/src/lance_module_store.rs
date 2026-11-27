@@ -138,10 +138,11 @@ pub(crate) fn sdk_session(
     session
 }
 
-// Process-wide SDK session so repeated pins reuse manifests, metadata and
-// indices. Budgets are bounded far below the SDK defaults (6 GiB / 1 GiB).
+// Process-wide SDK session so repeated pins reuse loaded indices and object
+// stores. The metadata cache stays empty: file footers and manifests are read
+// fresh so a damaged data file is still detected after an earlier read.
 const SHARED_INDEX_CACHE_BYTES: usize = 256 * 1024 * 1024;
-const SHARED_METADATA_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const SHARED_METADATA_CACHE_BYTES: usize = 0;
 
 fn shared_session() -> lance::session::Session {
     lance::session::Session::new(
