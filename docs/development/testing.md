@@ -1,0 +1,83 @@
+# Testing
+
+## Layout
+
+- Unit tests live next to the code (`#[cfg(test)]`, often in `*_tests.rs` or `tests.rs` modules).
+- Crates keep integration tests in `tests/`. `graphit-ai`, `graphit-app` and `graphit-data`
+  compose theirs into a **single target** (`tests/integration.rs` declaring each suite as a
+  module), so Cargo links one executable; filter by module prefix. Other crates use one target
+  per file (`--test <file>`).
+
+  ```sh
+  cargo xtask cargo test --locked -p graphit-ai --test integration cli_codex::
+  cargo xtask cargo test --locked -p graphit-app --test integration -- --list
+  ```
+
+- `graphit-app` also builds fixture binaries (`kiro-knowledge-fixture`,
+  `opencode-knowledge-fixture`, `app-runtime-fixture`) and the `graphit` CLI before its tests;
+  `xtask/src/test_fixtures.rs` builds them and exports their paths as
+  `GRAPHIT_TEST_<BIN_NAME>` (e.g. `GRAPHIT_TEST_GRAPHIT_BIN`). On Windows it also stages the
+  runtime DLLs next to them.
+- Tests own their temporary global directories, loopback listeners and process hosts; there is
+  no shared global state or suite-wide lock. Agent CLIs and external services are replaced by
+  fixture processes and local HTTP peers.
+
+## Running
+
+| Command | Runs |
+|---|---|
+| `cargo xtask tests` / `make test` | `cargo nextest run --workspace --locked --offline --no-fail-fast --retries=0`, then all doctests |
+| `cargo xtask test <label>...` / `make test TEST=<label>` | registered focused suites from `REGISTERED_TESTS` in `xtask/src/main.rs`, in catalogue order, with plain `cargo test` |
+| `cargo xtask cargo test -p <crate> [--test <target>] [filter]` | any Cargo selection, with native deps prepared |
+| `cargo xtask gate` | `check` + clippy + `tests` |
+
+Labels have the form `<package>/<selector>`, e.g. `graphit-app/git_hooks_executable`,
+`graphit-app/native-hub-publication`, `graphit-data/lance_module_creation`. Unknown or duplicate
+labels are rejected.
+
+`cargo xtask` sets `RUST_MIN_STACK=8388608` for tests. `cargo xtask tests` needs
+`cargo-nextest` 0.9.151 and a prior `cargo fetch` (it runs offline).
+
+UI: `make ui-test` (Vitest, jsdom) and `make ui-lint`. Packaging scripts:
+`make native-test` (`scripts/test-native-packaging.mjs`) and
+`node scripts/test-package-platform-runtime.mjs`.
+
+## Real-model and Broker tests
+
+Tests that need real model weights, a model-server binary or Broker storage are `#[ignore]`d and
+read their inputs from the environment:
+
+| Variable | Meaning |
+|---|---|
+| `GRAPHIT_EMBEDDINGGEMMA2_MODEL` | path to `embeddinggemma-2-BF16.gguf` |
+| `GRAPHIT_BGE_RERANKER_V2_M3_MODEL` | path to `bge-reranker-v2-m3-F16.gguf` |
+| `GRAPHIT_BGE_RERANKER_REFERENCE` | F32 reference scores for the rerank comparison test |
+| `GRAPHIT_TEST_MODEL_SERVER` | path to a built `graphit-model-server` |
+| `GRAPHIT_BROKER_HUB_STORAGE_FIXTURE_BIN` | the Broker `hub_storage_fixture` example binary (S3 fixture) |
+
+`cargo xtask qualify` (Linux only) requires the four model/fixture variables and runs the AST
+generic NN, BGE rerank, role Hub file and native file installation journeys with `--ignored`.
+Example single test:
+
+```sh
+export GRAPHIT_BGE_RERANKER_V2_M3_MODEL=/path/to/bge-reranker-v2-m3-F16.gguf
+cargo xtask cargo test --locked -p graphit-ai --lib \
+  gguf_rerank::tests::actual_v2_m3_f16_cpu_pairs -- --ignored --exact --nocapture
+```
+
+The release workflow downloads the pinned model files (checked by size and SHA-256), builds the
+Broker fixture at the revision in `Cargo.lock` and runs `qualify` on Linux.
+
+## Browser and end-to-end scripts
+
+`scripts/verify-*.py` and `scripts/native_record_browser_scenario.py` drive an installed build
+through real HTTP/browser journeys (multi-project daemon, AST explorer, record references).
+`scripts/test-record-storage-s3.py` exercises Task/Memory on an S3-compatible endpoint. They are
+not part of `cargo xtask tests`.
+
+## Updating generated files
+
+- MCP schemas: `GRAPHIT_UPDATE_MCP_SCHEMAS=1` with the
+  `root_and_stdio_announce_and_execute_actual_record_operations` test rewrites
+  `docs/reference/mcp-input-schemas.json`.
+- UI assets: `make ui` (CI fails on a diff).
