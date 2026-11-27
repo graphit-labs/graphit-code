@@ -1,7 +1,7 @@
 //! Entity extents and Source association observed from a confirmed PROJECT graph.
 //! The caller retains authorization, graph and Source captures through delivery.
 use crate::{
-    icebug_query::{QueryOptions, execute},
+    icebug_query::{QueryCatalog, QueryOptions},
     imported_graph::EntitySourceError,
 };
 use graphit_core::file_io::SnapshotContext;
@@ -216,28 +216,18 @@ pub fn resolve_project_entity_source(
     entity_type: Option<&str>,
     options: QueryOptions,
 ) -> Result<ProjectEntitySource, EntitySourceError> {
-    let schema = graph
-        .schema()
-        .map_err(io::Error::other)?
-        .node_tables()
-        .map(|table| {
-            (
-                table.label().to_owned(),
-                table
-                    .columns()
-                    .map(|(name, kind)| (name.to_owned(), kind.to_owned()))
-                    .collect(),
-            )
-        })
-        .collect();
-    let result = resolve_observed_entity(
+    let schema = schema_fields(graph.schema().map_err(io::Error::other)?);
+    let catalog = QueryCatalog::new();
+    let result = resolve_named(
         schema,
         original,
         path,
         entity,
         entity_type,
         options,
-        |query, parameters| execute(graph, original, runtime, query, parameters, options),
+        true,
+        |query, parameters| catalog.execute(graph, original, runtime, query, parameters, options),
+        binding,
     );
     graph.schema().map_err(io::Error::other)?;
     result
@@ -253,28 +243,48 @@ pub fn resolve_live_project_entity_source(
     entity_type: Option<&str>,
     options: QueryOptions,
 ) -> Result<ProjectEntitySource, EntitySourceError> {
-    let schema = graph.schema()?.nodes.into_iter().collect();
-    resolve_observed_entity(
-        schema,
-        original,
-        path,
-        entity,
-        entity_type,
-        options,
-        |query, parameters| graph.query(query, parameters, options, original),
-    )
+    let schema: Vec<_> = graph.schema()?.nodes.into_iter().collect();
+    let runtime = Handle::try_current().map_err(io::Error::other)?;
+    // One capture and one native catalogue serve every label query.
+    graph.with_graph(original, |captured| {
+        let catalog = QueryCatalog::new();
+        resolve_named(
+            schema,
+            original,
+            path,
+            entity,
+            entity_type,
+            options,
+            true,
+            |query, parameters| {
+                catalog.execute(captured, original, &runtime, query, parameters, options)
+            },
+            binding,
+        )
+    })?
 }
 
-fn resolve_observed_entity(
-    schema: Vec<(String, BTreeMap<String, String>)>,
-    original: &Arc<SnapshotContext>,
+pub(crate) fn schema_fields(schema: GraphSchema<'_>) -> Vec<(String, BTreeMap<String, String>)> {
+    schema
+        .node_tables()
+        .map(|table| {
+            (
+                table.label().to_owned(),
+                table
+                    .columns()
+                    .map(|(name, kind)| (name.to_owned(), kind.to_owned()))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+pub(crate) fn validate_name_request(
     path: &str,
     entity: &str,
     entity_type: Option<&str>,
     options: QueryOptions,
-    mut run: impl FnMut(&str, &BTreeMap<String, Value>) -> io::Result<crate::icebug_query::QueryResult>,
-) -> Result<ProjectEntitySource, EntitySourceError> {
-    original.check()?;
+) -> Result<(), EntitySourceError> {
     if path.is_empty()
         || path.contains('\0')
         || entity.is_empty()
@@ -284,6 +294,36 @@ fn resolve_observed_entity(
     {
         return Err(EntitySourceError::InvalidRequest);
     }
+    Ok(())
+}
+
+/// Resolve `entity` by name in every compatible label with one query per label.
+/// An exact name wins over a case-folded one; more than one match is ambiguous.
+/// With `hash`, rows also return the FILE association digest.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_named<T>(
+    schema: impl IntoIterator<Item = (String, BTreeMap<String, String>)>,
+    original: &SnapshotContext,
+    path: &str,
+    entity: &str,
+    entity_type: Option<&str>,
+    options: QueryOptions,
+    hash: bool,
+    mut run: impl FnMut(&str, &BTreeMap<String, Value>) -> io::Result<crate::icebug_query::QueryResult>,
+    decode: impl Fn(&[Value]) -> Result<T, EntitySourceError>,
+) -> Result<T, EntitySourceError> {
+    original.check()?;
+    validate_name_request(path, entity, entity_type, options)?;
+    let required: &[(&str, &str)] = &[
+        ("name", "STRING"),
+        ("path", "STRING"),
+        ("start_line", "INT64"),
+        ("end_line", "INT64"),
+        ("available", "BOOL"),
+        ("extent_status", "STRING"),
+        ("source_sha256", "STRING"),
+    ];
+    let required = if hash { required } else { &required[..6] };
     let mut tables = Vec::new();
     let mut known = false;
     for (label, fields) in schema {
@@ -291,17 +331,9 @@ fn resolve_observed_entity(
             continue;
         }
         known = true;
-        if [
-            ("name", "STRING"),
-            ("path", "STRING"),
-            ("start_line", "INT64"),
-            ("end_line", "INT64"),
-            ("source_sha256", "STRING"),
-            ("available", "BOOL"),
-            ("extent_status", "STRING"),
-        ]
-        .iter()
-        .all(|(name, kind)| fields.get(*name).map(String::as_str) == Some(*kind))
+        if required
+            .iter()
+            .all(|(name, kind)| fields.get(*name).map(String::as_str) == Some(*kind))
         {
             tables.push(label);
         } else if entity_type.is_some() {
@@ -315,36 +347,41 @@ fn resolve_observed_entity(
         ("path".into(), Value::String(path.into())),
         ("entity".into(), Value::String(entity.into())),
     ]);
-    for folded in [false, true] {
-        let mut found = None;
-        for label in &tables {
-            original.check()?;
-            let label = label.replace('`', "``");
-            let name = if folded {
-                "lower(n.name) = lower($entity)"
-            } else {
-                "n.name = $entity"
-            };
-            let query = format!(
-                "MATCH (n:`{label}`) WHERE n.path = $path AND {name} AND n.available = true AND n.extent_status = 'Exact' RETURN n.start_line AS source_start, n.end_line AS source_end, n.source_sha256 AS source_hash LIMIT 2"
-            );
-            let result = run(&query, &parameters)?;
-            if result.columns != ["source_start", "source_end", "source_hash"]
-                || result.rows.len() > 2
-            {
-                return Err(EntitySourceError::InvalidExtent);
-            }
-            for row in result.rows {
-                let item = binding(&row)?;
-                if found.replace(item).is_some() {
-                    return Err(EntitySourceError::Ambiguous);
-                }
-            }
+    let (hash_column, columns): (&str, &[&str]) = if hash {
+        (
+            ", n.source_sha256 AS source_hash",
+            &["source_start", "source_end", "source_hash", "exact"],
+        )
+    } else {
+        ("", &["source_start", "source_end", "exact"])
+    };
+    let (mut exact, mut folded) = (Vec::new(), Vec::new());
+    for label in tables {
+        original.check()?;
+        // Values are parameters; only captured schema identifiers are quoted.
+        let label = label.replace('`', "``");
+        let query = format!(
+            "MATCH (n:`{label}`) WHERE n.path = $path AND lower(n.name) = lower($entity) AND n.available = true AND n.extent_status = 'Exact' RETURN n.start_line AS source_start, n.end_line AS source_end{hash_column}, n.name = $entity AS exact ORDER BY exact DESC LIMIT 2"
+        );
+        let result = run(&query, &parameters)?;
+        if result.columns != columns || result.rows.len() > 2 {
+            return Err(EntitySourceError::InvalidExtent);
         }
-        if let Some(found) = found {
-            original.check()?;
-            return Ok(found);
+        for row in result.rows {
+            let (last, values) = row.split_last().ok_or(EntitySourceError::InvalidExtent)?;
+            let item = decode(values)?;
+            match last.get("value") {
+                Some(Value::Bool(true)) => exact.push(item),
+                Some(Value::Bool(false)) => folded.push(item),
+                _ => return Err(EntitySourceError::InvalidExtent),
+            }
         }
     }
-    Err(EntitySourceError::Unavailable)
+    original.check()?;
+    let mut found = if exact.is_empty() { folded } else { exact };
+    match found.len() {
+        0 => Err(EntitySourceError::Unavailable),
+        1 => Ok(found.remove(0)),
+        _ => Err(EntitySourceError::Ambiguous),
+    }
 }

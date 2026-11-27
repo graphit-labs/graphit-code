@@ -2,14 +2,15 @@
 use super::{ImportedGraph, ImportedGraphError};
 use crate::{
     entity_source::select_entity_source,
-    icebug_query::{QueryOptions, QueryResult},
+    icebug_query::QueryOptions,
     indexed_source::{IndexedSourceError, read_indexed_source, source_schema},
+    project_entity_source::{resolve_named, schema_fields, validate_name_request},
     source_inspection::{IndexedSource, SourceInspection, SourceInspectionError, SourceOrigin},
 };
 use graphit_core::text_slice;
 use graphit_data::lance_module_store::{LanceModuleStore, StoreError};
 use serde_json::Value;
-use std::{collections::BTreeMap, error::Error, fmt, io};
+use std::{error::Error, fmt, io};
 use tokio::runtime::Handle;
 
 #[derive(Debug)]
@@ -86,43 +87,27 @@ impl From<graphit_data::remote_graph::RemoteGraphError> for EntitySourceError {
     }
 }
 
-fn line(cell: &Value) -> Result<usize, EntitySourceError> {
-    let object = cell.as_object().ok_or(EntitySourceError::InvalidExtent)?;
-    if object.len() != 2 || object.get("type").and_then(Value::as_str) != Some("INT64") {
+fn window(row: &[Value]) -> Result<(usize, usize), EntitySourceError> {
+    let line = |cell: &Value| {
+        let object = cell.as_object().ok_or(EntitySourceError::InvalidExtent)?;
+        if object.len() != 2 || object.get("type").and_then(Value::as_str) != Some("INT64") {
+            return Err(EntitySourceError::InvalidExtent);
+        }
+        object
+            .get("value")
+            .and_then(Value::as_str)
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| *value > 0)
+            .ok_or(EntitySourceError::InvalidExtent)
+    };
+    let [start, end] = row else {
+        return Err(EntitySourceError::InvalidExtent);
+    };
+    let (start, end) = (line(start)?, line(end)?);
+    if start > end {
         return Err(EntitySourceError::InvalidExtent);
     }
-    let value = object
-        .get("value")
-        .and_then(Value::as_str)
-        .ok_or(EntitySourceError::InvalidExtent)?;
-    let line = value
-        .parse::<u64>()
-        .ok()
-        .and_then(|v| usize::try_from(v).ok())
-        .filter(|v| *v > 0)
-        .ok_or(EntitySourceError::InvalidExtent)?;
-    Ok(line)
-}
-
-fn rows(result: QueryResult) -> Result<Vec<(usize, usize)>, EntitySourceError> {
-    if result.columns != ["source_start", "source_end"] || result.rows.len() > 2 {
-        return Err(EntitySourceError::InvalidExtent);
-    }
-    result
-        .rows
-        .into_iter()
-        .map(|row| {
-            if row.len() != 2 {
-                return Err(EntitySourceError::InvalidExtent);
-            }
-            let start = line(&row[0])?;
-            let end = line(&row[1])?;
-            if start > end {
-                return Err(EntitySourceError::InvalidExtent);
-            }
-            Ok((start, end))
-        })
-        .collect()
+    Ok((start, end))
 }
 
 /// Resolve an observed extent from the supplied captured imported graph.
@@ -136,18 +121,20 @@ pub fn resolve_imported_entity_window(
     entity_type: Option<&str>,
     options: QueryOptions,
 ) -> Result<(usize, usize), EntitySourceError> {
-    validate_entity_request(path, entity, entity_type, options)?;
+    validate_name_request(path, entity, entity_type, options)?;
     original.check()?;
     let schema = graph.schema().map_err(ImportedGraphError::Graph)?;
-    resolve_window(
-        schema,
+    let catalog = crate::icebug_query::QueryCatalog::new();
+    resolve_named(
+        schema_fields(schema),
         original,
         path,
         entity,
         entity_type,
-        |query, parameters| {
-            crate::icebug_query::execute(graph, original, runtime, query, parameters, options)
-        },
+        options,
+        false,
+        |query, parameters| catalog.execute(graph, original, runtime, query, parameters, options),
+        window,
     )
 }
 
@@ -162,38 +149,22 @@ pub fn resolve_remote_entity_window(
     entity_type: Option<&str>,
     options: QueryOptions,
 ) -> Result<(usize, usize), EntitySourceError> {
-    validate_entity_request(path, entity, entity_type, options)?;
+    validate_name_request(path, entity, entity_type, options)?;
     original.check()?;
-    resolve_window(
-        graph.schema(),
+    let catalog = crate::icebug_query::QueryCatalog::new();
+    resolve_named(
+        schema_fields(graph.schema()),
         original,
         path,
         entity,
         entity_type,
+        options,
+        false,
         |query, parameters| {
-            crate::icebug_query::execute_remote(
-                graph, original, runtime, query, parameters, options,
-            )
+            catalog.execute_remote(graph, original, runtime, query, parameters, options)
         },
+        window,
     )
-}
-
-fn validate_entity_request(
-    path: &str,
-    entity: &str,
-    entity_type: Option<&str>,
-    options: QueryOptions,
-) -> Result<(), EntitySourceError> {
-    if path.is_empty()
-        || path.contains('\0')
-        || entity.is_empty()
-        || entity.contains('\0')
-        || entity_type.is_some_and(|s| s.is_empty() || s.contains('\0'))
-        || options.max_rows < 2
-    {
-        return Err(EntitySourceError::InvalidRequest);
-    }
-    Ok(())
 }
 
 /// Resolve one PK and read only its association columns from this same payload capture.
@@ -249,71 +220,6 @@ pub fn resolve_remote_entity_window_by_key(
     resolved_window(&node, path)
 }
 
-fn resolve_window(
-    schema: graphit_data::GraphSchema<'_>,
-    original: &graphit_core::file_io::SnapshotContext,
-    path: &str,
-    entity: &str,
-    entity_type: Option<&str>,
-    mut execute: impl FnMut(&str, &BTreeMap<String, Value>) -> io::Result<QueryResult>,
-) -> Result<(usize, usize), EntitySourceError> {
-    original.check()?;
-    let mut labels = Vec::new();
-    let mut known_type = false;
-    for table in schema.node_tables() {
-        if let Some(kind) = entity_type {
-            if table.label() != kind {
-                continue;
-            }
-            known_type = true;
-        }
-        let fields: BTreeMap<_, _> = table.columns().collect();
-        if fields.get("name") == Some(&"STRING")
-            && fields.get("path") == Some(&"STRING")
-            && fields.get("start_line") == Some(&"INT64")
-            && fields.get("end_line") == Some(&"INT64")
-            && fields.get("available") == Some(&"BOOL")
-            && fields.get("extent_status") == Some(&"STRING")
-        {
-            labels.push(table.label().to_owned());
-        } else if entity_type.is_some() {
-            return Err(EntitySourceError::InvalidExtent);
-        }
-    }
-    if entity_type.is_some() && !known_type {
-        return Err(EntitySourceError::UnknownType);
-    }
-    let parameters = BTreeMap::from([
-        ("path".into(), Value::String(path.to_owned())),
-        ("entity".into(), Value::String(entity.to_owned())),
-    ]);
-    for folded in [false, true] {
-        let mut found = None;
-        for label in &labels {
-            original.check()?;
-            // Values are parameters; only captured schema identifiers are quoted.
-            let label = label.replace('`', "``");
-            let name = if folded {
-                "lower(n.name) = lower($entity)"
-            } else {
-                "n.name = $entity"
-            };
-            let query = format!(
-                "MATCH (n:`{label}`) WHERE n.path = $path AND {name} AND n.available = true AND n.extent_status = 'Exact' RETURN n.start_line AS source_start, n.end_line AS source_end LIMIT 2"
-            );
-            for window in rows(execute(&query, &parameters)?)? {
-                if found.replace(window).is_some() {
-                    return Err(EntitySourceError::Ambiguous);
-                }
-            }
-        }
-        if let Some(window) = found {
-            return Ok(window);
-        }
-    }
-    Err(EntitySourceError::Unavailable)
-}
-
 impl ImportedGraph<'_, '_> {
     fn entity_window(
         &self,
@@ -350,7 +256,7 @@ impl ImportedGraph<'_, '_> {
         selection: &text_slice::Request,
         options: QueryOptions,
     ) -> Result<SourceInspection, EntitySourceError> {
-        validate_entity_request(path, entity, entity_type, options)?;
+        validate_name_request(path, entity, entity_type, options)?;
         self.entity_source_with(path, selection, || {
             self.entity_window(runtime, path, entity, entity_type, options)
         })
