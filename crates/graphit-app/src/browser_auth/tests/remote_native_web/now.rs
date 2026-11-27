@@ -154,7 +154,7 @@ async fn real_broker_web_now_native_heads_updates_scopes_and_owned_shutdown() {
         crate::task_server::tests::seed_browser(&tasks,&f.raw,"cancel_task",json!({"id":task_id,"claim":{"token":claim["token"],"expected_revision":claim["record"]["specification"]["revision"]},"reason":"Actual cancelled record stays in the Task inventory"})).await;
         let dossier = web.post(&cookie, "/api/tasks/get", json!({"selection":selection,"input":{"id":task_id}})).await;
         assert_eq!(dossier.status(),StatusCode::OK);
-        assert_eq!(dossier.json::<Value>().await.unwrap()["task"]["status"],"cancelled", "cancelled record remains in its authorized dossier");
+        assert_eq!(dossier.json::<Value>().await.unwrap()["status"],"cancelled", "cancelled record remains in its authorized dossier");
         let updated=local_snapshot(&f).await;assert_eq!(updated["sections"]["sessions"]["items"][0]["completed_tasks"],0);assert_eq!(updated["sections"]["sessions"]["items"][0]["total_tasks"],0);
         publish(&mut local,&local_id,&project,f.projects[0].2.version(),&updated).await;
         publish(&mut other,&remote_id,&project,f.projects[0].2.version(),&updated).await;

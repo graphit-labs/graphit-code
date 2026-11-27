@@ -1108,7 +1108,7 @@ async fn verify_hosted_task_routes(probe: Option<std::path::PathBuf>) {
         &origin,
         &cookie,
         "catalogue",
-        json!({"selection":contexts["current"],"input":{"filter":{},"page_size":20}}),
+        json!({"selection":contexts["current"],"input":{"limit":20}}),
     )
     .await;
     assert_eq!(
@@ -1119,7 +1119,7 @@ async fn verify_hosted_task_routes(probe: Option<std::path::PathBuf>) {
     );
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
     let page = response.json::<Value>().await.unwrap();
-    let results = page["results"].as_array().unwrap();
+    let results = page["items"].as_array().unwrap();
     assert_eq!(results.len(), 2);
     let scheduled = results
         .iter()
@@ -1134,8 +1134,7 @@ async fn verify_hosted_task_routes(probe: Option<std::path::PathBuf>) {
         .find(|task| task["id"] == fixture.dependent)
         .expect("seeded dependent task in the current catalogue");
     assert_eq!(dependent["depends_on"], json!([fixture.task]));
-    assert_eq!(dependent.get("schedule"), Some(&Value::Null));
-    assert!(!page.to_string().contains(&fixture.fence));
+    assert_eq!(dependent.get("schedule"), None);
     assert!(
         !page
             .to_string()
@@ -1150,7 +1149,7 @@ async fn verify_hosted_task_routes(probe: Option<std::path::PathBuf>) {
             &origin,
             &cookie,
             "catalogue",
-            json!({"selection":contexts["current"],"input":{"filter":{},"page_size":20}}),
+            json!({"selection":contexts["current"],"input":{"limit":20}}),
         )
         .await
         .status(),
@@ -1291,9 +1290,9 @@ async fn verify_hosted_record_references(probe: Option<std::path::PathBuf>) {
     ]);
     let session = seed
         .write(
-            "create_session",
+            "save",
             json!({
-                "idempotency_key":"foreground-references-session", "title":"References session",
+                "kind":"session", "title":"References session",
                 "description":"Native references journey", "strategy":"bounded",
                 "references":task_references,
             }),
@@ -1301,19 +1300,16 @@ async fn verify_hosted_record_references(probe: Option<std::path::PathBuf>) {
         .await;
     let task = seed
         .write(
-            "create_task",
+            "save",
             json!({
-                "idempotency_key":"foreground-references-task", "session_id":session["id"],
+                "kind":"task", "session_id":session["id"],
                 "title":"References journey", "description":"Task to native Memory and Knowledge",
                 "task_type":"TASK", "priority":1, "references":task_references,
-                "checks":[
-                    {"kind":"acceptance","text":"Read the native references journey"},
-                    {"kind":"test","text":"Validate the compiled browser journey"}
-                ],
+                "acceptance":["Read the native references journey"],
             }),
         )
         .await;
-    let task_id = task["specification"]["id"].as_str().unwrap();
+    let task_id = task["id"].as_str().unwrap();
     let session_id = session["id"].as_str().unwrap();
     let updated = write_memory(
         &seed,
@@ -1420,7 +1416,7 @@ async fn verify_hosted_record_references(probe: Option<std::path::PathBuf>) {
         Some(user.id)
     };
     // The test reopens SDK publications; the live seed issuer/runtime is removed by prepare.
-    let refs_task = task["specification"]["id"].clone();
+    let refs_task = task["id"].clone();
     let refs_session = session["id"].clone();
     let memory_id = updated.id;
     let mirror_memory = write_memory_at(

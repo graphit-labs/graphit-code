@@ -35,6 +35,11 @@ async fn read(f: &Fixture, cookie: &str, operation: &str, body: Value) -> reqwes
 fn body(selection: &Value, input: Value) -> Value {
     json!({"selection":selection,"input":input})
 }
+/// The lean web create body for `input(key, ..)`.
+fn web(key: &str, mandatory: bool, important: bool) -> Value {
+    json!({"title":key,"body":format!("Body {key}"),"classification":"fact",
+        "mandatory":mandatory,"important":important,"tags":["literal"]})
+}
 fn update() -> UpdateMemory {
     UpdateMemory {
         title: None,
@@ -48,77 +53,64 @@ fn update() -> UpdateMemory {
 }
 
 #[tokio::test]
-async fn web_crud_receipts_cas_idempotency_and_separate_read_history() {
+async fn web_crud_returns_id_and_revision_last_write_wins_and_separate_read_history() {
     let (_temp, tasks, raw) = memory_workspace_fixture(None, Duration::from_secs(30));
     let selection = memory_fixture::selection(&tasks, 0);
     let f = Fixture::with_tasks(policy(), Some((tasks, raw))).await;
     let cookie = f.login().await;
     *f.issuer.user_status.lock().unwrap() = StatusCode::SERVICE_UNAVAILABLE;
-    let created = input("web-create", false, false);
     let response = read(
         &f,
         &cookie,
         "create",
-        body(&selection, serde_json::to_value(&created).unwrap()),
+        body(&selection, web("web-create", false, false)),
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    let receipt: Value = response.json().await.unwrap();
-    assert_eq!(receipt["selection"], selection);
-    assert_eq!(receipt["native"]["state"], "completed");
-    assert_eq!(receipt["native"]["revision"], 1);
-    assert!(receipt["native"].get("memory").is_none());
-    assert!(receipt["native"].get("body").is_none());
-    let id = receipt["native"]["id"].clone();
-    let replay: Value = read(
+    assert!(
+        response
+            .headers()
+            .keys()
+            .all(|name| !name.as_str().starts_with("x-graphit-memory"))
+    );
+    let created: Value = response.json().await.unwrap();
+    assert_eq!(created.as_object().unwrap().len(), 2);
+    assert_eq!(created["revision"], 1);
+    let id = created["id"].clone();
+    // No idempotency keys: a repeated create is a new record.
+    let again: Value = read(
         &f,
         &cookie,
         "create",
-        body(&selection, serde_json::to_value(&created).unwrap()),
+        body(&selection, web("web-create", false, false)),
     )
     .await
     .json()
     .await
     .unwrap();
-    assert_eq!(replay["native"], receipt["native"]);
-    let mut conflict = serde_json::to_value(&created).unwrap();
-    conflict["body"] = json!("changed same key");
-    let response = read(&f, &cookie, "create", body(&selection, conflict)).await;
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    assert_eq!(
-        response.json::<Value>().await.unwrap()["error"]["code"],
-        "idempotency_conflict"
-    );
+    assert_ne!(again["id"], id);
     let detail: Value = read(&f, &cookie, "get", body(&selection, json!({"id":id})))
         .await
         .json()
         .await
         .unwrap();
-    assert_eq!(detail["native"]["memory"]["body"], created.body);
+    assert_eq!(detail["native"]["memory"]["body"], "Body web-create");
     let actor = detail["native"]["creation"]["actor"].as_str().unwrap();
     assert!(!actor.is_empty());
     assert_eq!(detail["native"]["memory"]["created_by"], actor);
-    let mut change = serde_json::to_value(update()).unwrap();
-    change["id"] = id.clone();
-    let response = read(&f, &cookie, "update", body(&selection, change.clone())).await;
+    let change = json!({"id":id,"body":"Updated body","classification":"decision"});
+    let response = read(&f, &cookie, "update", body(&selection, change)).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let changed: Value = response.json().await.unwrap();
-    assert_eq!(changed["native"]["revision"], 2);
-    assert!(changed["native"].get("memory").is_none());
-    let replay: Value = read(&f, &cookie, "update", body(&selection, change))
-        .await
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(replay["native"], changed["native"]);
-    let stale = json!({"id":id,"expected_revision":9007199254740993u64,"idempotency_key":"stale","reason":"CAS","body":"new"});
-    let response = read(&f, &cookie, "update", body(&selection, stale)).await;
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    let literal = response.text().await.unwrap();
-    assert!(literal.contains("9007199254740993"));
-    let error: Value = serde_json::from_str(&literal).unwrap();
-    assert_eq!(error["error"]["expected"].as_u64(), Some(9007199254740993));
-    assert_eq!(error["error"]["actual"], 2);
+    assert_eq!(
+        response.json::<Value>().await.unwrap(),
+        json!({"id":id,"revision":2})
+    );
+    for removed in ["expected_revision", "idempotency_key", "reason"] {
+        let mut stale = json!({"id":id,"body":"new"});
+        stale[removed] = json!(1);
+        let response = read(&f, &cookie, "update", body(&selection, stale)).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{removed}");
+    }
     let history: Value = read(&f, &cookie, "history", body(&selection, json!({"id":id})))
         .await
         .json()
@@ -126,21 +118,9 @@ async fn web_crud_receipts_cas_idempotency_and_separate_read_history() {
         .unwrap();
     assert_eq!(history["native"]["revisions"].as_array().unwrap().len(), 1);
     assert_eq!(history["native"]["revisions"][0]["actor"], actor);
-    let response = read(
-        &f,
-        &cookie,
-        "delete",
-        body(
-            &selection,
-            json!({"id":id,"expected_revision":2,"idempotency_key":"web-delete","reason":"Delete"}),
-        ),
-    )
-    .await;
+    let response = read(&f, &cookie, "delete", body(&selection, json!({"id":id}))).await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.json::<Value>().await.unwrap()["native"]["revision"],
-        3
-    );
+    assert_eq!(response.json::<Value>().await.unwrap()["revision"], 3);
     let gone: Value = read(&f, &cookie, "get", body(&selection, json!({"id":id})))
         .await
         .json()
@@ -168,10 +148,7 @@ async fn web_write_denial_preserves_read_and_revoked_grant_denies_new_write() {
         &f,
         &cookie,
         "create",
-        body(
-            &selection,
-            serde_json::to_value(input("denied", false, false)).unwrap(),
-        ),
+        body(&selection, web("denied", false, false)),
     )
     .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -186,17 +163,19 @@ async fn web_write_denial_preserves_read_and_revoked_grant_denies_new_write() {
         &f,
         &cookie,
         "create",
-        body(
-            &selection,
-            serde_json::to_value(input("allowed", false, false)).unwrap(),
-        ),
+        body(&selection, web("allowed", false, false)),
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let receipt: Value = response.json().await.unwrap();
     f.issuer.project_grant.store(false, Ordering::Release);
-    let response=read(&f,&cookie,"update",body(&selection,json!({"id":receipt["native"]["id"],
-        "expected_revision":1,"idempotency_key":"removed-grant","reason":"Denied","body":"attempt"}))).await;
+    let response = read(
+        &f,
+        &cookie,
+        "update",
+        body(&selection, json!({"id":receipt["id"],"body":"attempt"})),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     f.finish_tasks().await;
 }
@@ -607,7 +586,9 @@ async fn fresh_memory_project_grant_is_separate_from_task_jwt_and_browser_origin
         StatusCode::BAD_GATEWAY
     );
     assert_eq!(
-        f.task_read(&cookie, "view", json!({})).await.status(),
+        f.task_read(&cookie, "session-heads", json!({}))
+            .await
+            .status(),
         StatusCode::OK
     );
     *f.issuer.project_module.lock().unwrap() = None;

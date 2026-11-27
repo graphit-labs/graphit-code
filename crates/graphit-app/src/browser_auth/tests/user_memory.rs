@@ -35,6 +35,16 @@ fn input(key: &str, mandatory: bool) -> CreateMemory {
         references: None,
     }
 }
+/// The lean web create body: attributes flattened beside title and body.
+fn flat(input: &CreateMemory) -> Value {
+    let mut value = serde_json::to_value(input).unwrap();
+    let object = value.as_object_mut().unwrap();
+    let attributes = object.remove("attributes").unwrap();
+    for (key, field) in attributes.as_object().unwrap() {
+        object.insert(key.clone(), field.clone());
+    }
+    value
+}
 async fn read(f: &Fixture, cookie: &str, operation: &str, input: Value) -> reqwest::Response {
     f.client
         .post(format!("{}/api/user-memory/{operation}", f.origin))
@@ -176,18 +186,12 @@ async fn native_web_user_search_keeps_published_vectors_without_project_io() {
     }
     let mut pending = input("unindexed", false);
     pending.body = "Paris has another document.".into();
-    let response = read(
-        &f,
-        &cookie,
-        "create",
-        serde_json::to_value(pending).unwrap(),
-    )
-    .await;
+    let response = read(&f, &cookie, "create", flat(&pending)).await;
     assert_eq!(response.status(), StatusCode::OK);
     let receipt: Value = response.json().await.unwrap();
-    assert_eq!(receipt["native"]["state"], "completed");
+    assert_eq!(receipt["revision"], 1);
     let pending_id: graphit_records::memory_store::MemoryId =
-        serde_json::from_value(receipt["native"]["id"].clone()).unwrap();
+        serde_json::from_value(receipt["id"].clone()).unwrap();
     let indexed_id = json!(memory.id);
     let pending_id = json!(pending_id);
     for mode in ["fts", "semantic", "hybrid"] {
@@ -234,7 +238,7 @@ async fn native_web_user_search_keeps_published_vectors_without_project_io() {
 }
 
 #[tokio::test]
-async fn web_user_crud_receipts_history_cas_and_no_project_io() {
+async fn web_user_crud_lean_results_history_and_no_project_io() {
     let (_temp, server, raw) = tasks(Some(&WRITE));
     let f = Fixture::with_tasks(policy(), Some((server, raw))).await;
     let cookie = f.login().await;
@@ -242,34 +246,18 @@ async fn web_user_crud_receipts_history_cas_and_no_project_io() {
     *f.issuer.user_status.lock().unwrap() = StatusCode::SERVICE_UNAVAILABLE;
     let calls = f.issuer.project_calls.load(Ordering::SeqCst);
     let authored = input("web-user", false);
-    let response = read(
-        &f,
-        &cookie,
-        "create",
-        serde_json::to_value(&authored).unwrap(),
-    )
-    .await;
+    let response = read(&f, &cookie, "create", flat(&authored)).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let receipt: Value = response.json().await.unwrap();
-    assert_eq!(receipt["native"]["state"], "completed");
-    assert_eq!(
-        receipt["currentOwner"]["identity"]["subject"],
-        "web-subject"
-    );
-    assert!(receipt.get("selection").is_none());
-    assert!(receipt["native"].get("memory").is_none());
-    let id = receipt["native"]["id"].clone();
-    let replay: Value = read(
-        &f,
-        &cookie,
-        "create",
-        serde_json::to_value(&authored).unwrap(),
-    )
-    .await
-    .json()
-    .await
-    .unwrap();
-    assert_eq!(replay["native"], receipt["native"]);
+    let created: Value = response.json().await.unwrap();
+    assert_eq!(created.as_object().unwrap().len(), 2);
+    assert_eq!(created["revision"], 1);
+    let id = created["id"].clone();
+    let again: Value = read(&f, &cookie, "create", flat(&authored))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(again["id"], id);
     let detail: Value = read(&f, &cookie, "get", json!({"id":id}))
         .await
         .json()
@@ -277,8 +265,8 @@ async fn web_user_crud_receipts_history_cas_and_no_project_io() {
         .unwrap();
     assert_eq!(detail["native"]["memory"]["body"], authored.body);
     assert_eq!(
-        detail["native"]["creation"]["owner"],
-        receipt["currentOwner"]
+        detail["native"]["creation"]["owner"]["identity"]["subject"],
+        "web-subject"
     );
     assert!(
         !detail["native"]["creation"]["actor"]
@@ -286,45 +274,35 @@ async fn web_user_crud_receipts_history_cas_and_no_project_io() {
             .unwrap()
             .is_empty()
     );
-    let change = json!({"id":id,"expected_revision":1,"idempotency_key":"user-update","reason":"Actual change","body":"changed USER"});
-    let response = read(&f, &cookie, "update", change).await;
+    let response = read(
+        &f,
+        &cookie,
+        "update",
+        json!({"id":id,"body":"changed USER"}),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
-        response.json::<Value>().await.unwrap()["native"]["revision"],
-        2
+        response.json::<Value>().await.unwrap(),
+        json!({"id":id,"revision":2})
     );
     let response = read(
         &f,
         &cookie,
         "delete",
-        json!({"id":id,"expected_revision":9007199254740993u64,
-        "idempotency_key":"wrong-revision","reason":"CAS"}),
+        json!({"id":id,"expected_revision":2}),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    let literal = response.text().await.unwrap();
-    assert!(literal.contains("9007199254740993"));
-    let error: Value = serde_json::from_str(&literal).unwrap();
-    assert_eq!(error["error"]["actual"], 2);
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let history: Value = read(&f, &cookie, "history", json!({"id":id}))
         .await
         .json()
         .await
         .unwrap();
     assert_eq!(history["native"]["revisions"].as_array().unwrap().len(), 1);
-    let response = read(
-        &f,
-        &cookie,
-        "delete",
-        json!({"id":id,"expected_revision":2,
-        "idempotency_key":"user-delete","reason":"Delete"}),
-    )
-    .await;
+    let response = read(&f, &cookie, "delete", json!({"id":id})).await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.json::<Value>().await.unwrap()["native"]["revision"],
-        3
-    );
+    assert_eq!(response.json::<Value>().await.unwrap()["revision"], 3);
     let gone: Value = read(&f, &cookie, "get", json!({"id":id}))
         .await
         .json()
@@ -347,21 +325,21 @@ async fn readonly_web_user_cannot_create_and_client_cannot_supply_actor_or_selec
     let (_temp, server, raw) = tasks(Some(&READ));
     let f = Fixture::with_tasks(policy(), Some((server, raw))).await;
     let cookie = f.login().await;
-    let response = read(
-        &f,
-        &cookie,
-        "create",
-        serde_json::to_value(input("readonly", false)).unwrap(),
-    )
-    .await;
+    let response = read(&f, &cookie, "create", flat(&input("readonly", false))).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let mut body = serde_json::to_value(input("spoof", false)).unwrap();
+    let mut body = flat(&input("spoof", false));
     body["actor"] = json!("someone");
     let response = read(&f, &cookie, "create", body).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let response=f.client.post(format!("{}/api/user-memory/create",f.origin))
-        .header(header::ORIGIN,&f.origin).header(header::COOKIE,&cookie)
-        .json(&json!({"selection":{},"input":serde_json::to_value(input("selection",false)).unwrap()})).send().await.unwrap();
+    let response = f
+        .client
+        .post(format!("{}/api/user-memory/create", f.origin))
+        .header(header::ORIGIN, &f.origin)
+        .header(header::COOKIE, &cookie)
+        .json(&json!({"selection":{},"input":flat(&input("selection",false))}))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(f.issuer.project_calls.load(Ordering::SeqCst), 0);
     f.finish_tasks().await;

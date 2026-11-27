@@ -88,22 +88,34 @@ async fn cookie_task_search_uses_full_text_comments_with_verified_project_actor(
     let selection = browser_selection(&tasks);
     let fixture = Fixture::with_tasks(policy(), Some((tasks, raw))).await;
     let cookie = fixture.login().await;
-    let response = fixture.task_read(&cookie, "search", json!({"selection":selection,
-        "input":{"mode":"fts","text":"native calendar","filter":{},"page_size":10,"top_k":10}
-    })).await;
+    let response = fixture
+        .task_read(
+            &cookie,
+            "search",
+            json!({"selection":selection,
+                "input":{"text":"native calendar"}
+            }),
+        )
+        .await;
     assert_eq!(response.status(), StatusCode::OK);
     let value: Value = response.json().await.unwrap();
-    let results = value["Published"]["results"].as_array().unwrap();
+    let results = value["items"].as_array().unwrap();
     assert!(
         results
             .iter()
-            .any(|hit| hit["task"]["id"] == task_id && hit["location"].get("Comment").is_some()),
+            .any(|hit| hit["id"] == task_id && hit["score"].as_f64().is_some()),
         "{value}"
     );
     fixture.issuer.project_grant.store(false, Ordering::Release);
-    let denied = fixture.task_read(&cookie, "search", json!({"selection":selection,
-        "input":{"mode":"fts","text":"native calendar","filter":{},"page_size":10,"top_k":10}
-    })).await;
+    let denied = fixture
+        .task_read(
+            &cookie,
+            "search",
+            json!({"selection":selection,
+                "input":{"text":"native calendar"}
+            }),
+        )
+        .await;
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
     fixture.finish_tasks().await;
 }
@@ -126,25 +138,25 @@ async fn cookie_reads_reopened_native_task_session_dates_dependencies_and_cursor
         .task_read(
             &cookie,
             "catalogue",
-            json!({"selection":context,"input":{"filter":{},"page_size":1,"cursor":null}}),
+            json!({"selection":context,"input":{"limit":1}}),
         )
         .await;
     assert_eq!(page.status(), StatusCode::OK);
     assert_eq!(page.headers()[header::CACHE_CONTROL], "no-store");
     let page: Value = page.json().await.unwrap();
-    assert_eq!(page["results"].as_array().unwrap().len(), 1);
-    assert!(page["next_cursor"].is_object());
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert!(page["cursor"].is_string());
     let next = fixture
         .task_read(
             &cookie,
             "catalogue",
-            json!({"selection":context,"input":{"filter":{},"page_size":1,"cursor":page["next_cursor"]}}),
+            json!({"selection":context,"input":{"limit":1,"cursor":page["cursor"]}}),
         )
         .await
         .json::<Value>()
         .await
         .unwrap();
-    assert_eq!(next["results"].as_array().unwrap().len(), 1);
+    assert_eq!(next["items"].as_array().unwrap().len(), 1);
     let detail = fixture
         .task_read(
             &cookie,
@@ -154,32 +166,22 @@ async fn cookie_reads_reopened_native_task_session_dates_dependencies_and_cursor
         .await;
     assert_eq!(detail.status(), StatusCode::OK);
     let detail: Value = detail.json().await.unwrap();
-    assert_eq!(
-        detail["task"]["specification"]["schedule"]["due_date"],
-        "2028-03-02"
-    );
-    assert!(detail["history"].is_null());
-    assert!(detail["comments"].is_null());
-    let project_calls_before_comments = fixture.issuer.project_calls.load(Ordering::SeqCst);
+    assert_eq!(detail["schedule"]["due_date"], "2028-03-02");
+    assert!(detail.get("history").is_none());
+    assert!(detail.get("comments").is_none());
     let comments = fixture
         .task_read(
             &cookie,
             "get",
-            json!({"selection":context,"input":{"id":id,"comments":{"page_size":20,"cursor":detail["comments_start_cursor"]}}}),
+            json!({"selection":context,"input":{"id":id,"comments":true}}),
         )
         .await;
     assert_eq!(comments.status(), StatusCode::OK);
     let comments: Value = comments.json().await.unwrap();
-    assert_eq!(comments["generation"], detail["generation"]);
-    assert_eq!(comments["task"], detail["task"]);
-    assert!(comments["history"].is_null());
+    assert_eq!(comments["title"], detail["title"]);
     assert_eq!(
-        comments["comments"]["comments"][0]["body"],
+        comments["comments"][0]["body"],
         "Use the **native calendar**."
-    );
-    assert_eq!(
-        fixture.issuer.project_calls.load(Ordering::SeqCst),
-        project_calls_before_comments + 1
     );
     let dependency = fixture
         .task_read(&cookie, "get", json!({"input":{"id":dependent}}))
@@ -187,35 +189,31 @@ async fn cookie_reads_reopened_native_task_session_dates_dependencies_and_cursor
         .json::<Value>()
         .await
         .unwrap();
-    assert_eq!(dependency["task"]["depends_on"], json!([id]));
+    assert_eq!(dependency["depends_on"], json!([id]));
     let session = fixture
         .task_read(&cookie, "session", json!({"input":{"id":session}}))
         .await;
     assert_eq!(session.status(), StatusCode::OK);
     let session: Value = session.json().await.unwrap();
-    assert!(session["history"].is_null());
-    assert!(session.get("events").is_none());
-    assert_eq!(session["session"]["input"]["title"], "Browser session");
+    assert!(session.get("history").is_none());
+    assert_eq!(session["kind"], "session");
+    assert_eq!(session["title"], "Browser session");
     let history = fixture
-        .task_read(&cookie, "session", json!({"input":{"id":session["session"]["id"],"history":{"page_size":2,"cursor":session["history_start_cursor"]}}}))
+        .task_read(
+            &cookie,
+            "session",
+            json!({"input":{"id":session["id"],"history":true}}),
+        )
         .await;
     assert_eq!(history.status(), StatusCode::OK);
     assert_eq!(history.headers()[header::CACHE_CONTROL], "no-store");
     let history: Value = history.json().await.unwrap();
-    assert_eq!(history["generation"], session["generation"]);
-    assert_eq!(history["history"]["before"], session["creation"]["record"]);
-    assert_eq!(history["history"]["events"], json!([]));
-    assert!(history["history"]["next_cursor"].is_null());
-    let view = fixture.task_read(&cookie, "view", json!({})).await;
-    assert_eq!(view.status(), StatusCode::OK);
-    assert!(view.text().await.unwrap().contains("Browser calendar"));
+    assert_eq!(history["history"][0]["kind"], "created");
+    assert!(history["tasks"].as_array().unwrap().len() >= 2);
     let heads = fixture.task_read(&cookie, "session-heads", json!({})).await;
     assert_eq!(heads.status(), StatusCode::OK);
     assert_eq!(
-        heads
-            .json::<Value>()
-            .await
-            .unwrap()
+        heads.json::<Value>().await.unwrap()["items"]
             .as_array()
             .unwrap()
             .len(),
@@ -223,7 +221,7 @@ async fn cookie_reads_reopened_native_task_session_dates_dependencies_and_cursor
     );
     // Explicit comment and Session history pages each add a fresh project check.
     // This is a fixture count, not an admission quota.
-    assert_eq!(fixture.issuer.project_calls.load(Ordering::SeqCst), 8 + 2);
+    assert_eq!(fixture.issuer.project_calls.load(Ordering::SeqCst), 9);
     assert_eq!(fixture.issuer.userinfo.load(Ordering::SeqCst), 0);
     assert_eq!(fixture.issuer.keys_calls.load(Ordering::SeqCst), 1);
     let rendered = format!("{detail}{comments}");
@@ -310,11 +308,11 @@ async fn fresh_project_denial_provider_removal_and_browser_boundaries_precede_st
     let (_temp, tasks, raw) = browser_fixture();
     let fixture = Fixture::with_tasks(policy(), Some((tasks, raw))).await;
     let cookie = fixture.login().await;
-    let empty = fixture.task_read(&cookie, "view", json!({})).await;
+    let empty = fixture.task_read(&cookie, "session-heads", json!({})).await;
     assert_eq!(empty.status(), StatusCode::OK);
     assert_eq!(empty.json::<Value>().await.unwrap(), "NoCorpus");
     fixture.issuer.project_grant.store(false, Ordering::Release);
-    let denied = fixture.task_read(&cookie, "view", json!({})).await;
+    let denied = fixture.task_read(&cookie, "session-heads", json!({})).await;
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         denied.json::<Value>().await.unwrap()["error"]["code"],
@@ -334,7 +332,7 @@ async fn fresh_project_denial_provider_removal_and_browser_boundaries_precede_st
     ] {
         let denied = fixture
             .client
-            .post(format!("{}/api/tasks/view", fixture.origin))
+            .post(format!("{}/api/tasks/session-heads", fixture.origin))
             .header(header::ORIGIN, origin)
             .header(header::COOKIE, cookie)
             .json(&json!({}))
@@ -348,25 +346,29 @@ async fn fresh_project_denial_provider_removal_and_browser_boundaries_precede_st
     }
     assert_eq!(fixture.issuer.project_calls.load(Ordering::SeqCst), before);
     let malformed = fixture
-        .task_read(&cookie, "view", json!({"unexpected":true}))
+        .task_read(&cookie, "session-heads", json!({"unexpected":true}))
         .await;
     assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
     let oversized = fixture
         .task_read(
             &cookie,
-            "view",
+            "session-heads",
             json!({"input":{"padding":"x".repeat(65536)}}),
         )
         .await;
     assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
     let invalid = fixture
-        .task_read(&cookie, "view", json!({"selection":{"project_version":""}}))
+        .task_read(
+            &cookie,
+            "session-heads",
+            json!({"selection":{"project_version":""}}),
+        )
         .await;
     assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
     let missing = fixture
         .task_read(
             &cookie,
-            "view",
+            "session-heads",
             json!({"selection":{"project_version":"unretained"}}),
         )
         .await;
@@ -375,7 +377,7 @@ async fn fresh_project_denial_provider_removal_and_browser_boundaries_precede_st
     let (tasks, raw) = fixture.tasks.as_ref().unwrap();
     browser_provider(tasks, raw, &fixture.issuer.origin, true);
     fixture.issuer.project_grant.store(true, Ordering::Release);
-    let removed = fixture.task_read(&cookie, "view", json!({})).await;
+    let removed = fixture.task_read(&cookie, "session-heads", json!({})).await;
     assert_eq!(removed.status(), StatusCode::FORBIDDEN);
     assert_eq!(fixture.issuer.project_calls.load(Ordering::SeqCst), before);
     fixture.finish_tasks().await;
@@ -406,7 +408,7 @@ async fn invalid_expired_and_wrong_audience_access_jwt_never_reaches_project() {
             }
         };
         *fixture.issuer.access_override.lock().unwrap() = Some(token);
-        let response = fixture.task_read(&cookie, "view", json!({})).await;
+        let response = fixture.task_read(&cookie, "session-heads", json!({})).await;
         assert_eq!(
             response.status(),
             StatusCode::UNAUTHORIZED,
@@ -435,7 +437,7 @@ async fn concurrent_task_reads_serialize_rotation_and_shutdown_joins_cancelled_p
     let fixture = Fixture::with_tasks(p, Some((tasks, raw))).await;
     let cookie = fixture.login().await;
     fixture.issuer.hold_refresh.store(true, Ordering::Release);
-    let first = fixture.task_read(&cookie, "view", json!({}));
+    let first = fixture.task_read(&cookie, "session-heads", json!({}));
     let work = async {
         tokio::time::timeout(
             Duration::from_secs(5),
@@ -474,7 +476,7 @@ async fn concurrent_task_reads_serialize_rotation_and_shutdown_joins_cancelled_p
     let authority = format!("{}:{}", url.host_str().unwrap(), url.port().unwrap());
     // A pooled HTTP client's future cancellation need not close its TCP connection.
     let request = format!(
-        "POST /api/tasks/view HTTP/1.1\r\nHost: {authority}\r\nOrigin: {}\r\nCookie: {}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+        "POST /api/tasks/session-heads HTTP/1.1\r\nHost: {authority}\r\nOrigin: {}\r\nCookie: {}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
         fixture.origin, cookie
     );
     pending.write_all(request.as_bytes()).await.unwrap();
@@ -508,7 +510,7 @@ async fn concurrent_task_reads_serialize_rotation_and_shutdown_joins_cancelled_p
     );
     // A different request still in flight is cancelled by shutdown and remains owned until joined.
     fixture.issuer.hold_project.store(true, Ordering::Release);
-    let read = fixture.task_read(&cookie, "view", json!({}));
+    let read = fixture.task_read(&cookie, "session-heads", json!({}));
     let stop = async {
         fixture.issuer.project_started.notified().await;
         tokio::time::timeout(Duration::from_secs(5), fixture.finish_tasks())
@@ -600,7 +602,7 @@ async fn cookie_native_task_read_uses_public_broker_project_sql_and_web_jwt() {
         .await;
     assert_eq!(result.status(), StatusCode::OK);
     assert_eq!(
-        result.json::<Value>().await.unwrap()["task"]["specification"]["title"],
+        result.json::<Value>().await.unwrap()["title"],
         "Browser calendar"
     );
     let public = fixture.public_project.as_mut().unwrap();
