@@ -138,25 +138,42 @@ pub(crate) fn sdk_session(
     session
 }
 
-fn sdk_default_session(uri: &str) -> Option<Arc<lance::session::Session>> {
+// Process-wide SDK session so repeated pins reuse manifests, metadata and
+// indices. Budgets are bounded far below the SDK defaults (6 GiB / 1 GiB).
+const SHARED_INDEX_CACHE_BYTES: usize = 256 * 1024 * 1024;
+const SHARED_METADATA_CACHE_BYTES: usize = 64 * 1024 * 1024;
+
+fn shared_session() -> lance::session::Session {
+    lance::session::Session::new(
+        SHARED_INDEX_CACHE_BYTES,
+        SHARED_METADATA_CACHE_BYTES,
+        Arc::new(lance_io::object_store::ObjectStoreRegistry::default()),
+    )
+}
+
+fn sdk_default_session(uri: &str) -> Arc<lance::session::Session> {
+    static SHARED: std::sync::LazyLock<Arc<lance::session::Session>> =
+        std::sync::LazyLock::new(|| Arc::new(shared_session()));
     #[cfg(windows)]
     if Path::new(uri).is_absolute() {
-        return Some(sdk_session(
-            uri,
-            Arc::new(lance::session::Session::default()),
-        ));
+        // Absolute local paths use a separate registry routing `file` to LocalObjectApi.
+        static LOCAL: std::sync::LazyLock<Arc<lance::session::Session>> =
+            std::sync::LazyLock::new(|| {
+                let session = Arc::new(shared_session());
+                session
+                    .store_registry()
+                    .insert("file", Arc::new(LocalObjectApi));
+                session
+            });
+        return Arc::clone(&LOCAL);
     }
     #[cfg(not(windows))]
     let _ = uri;
-    None
+    Arc::clone(&SHARED)
 }
 
 pub(crate) fn sdk_builder(uri: &str) -> DatasetBuilder {
-    let builder = DatasetBuilder::from_uri(uri);
-    match sdk_default_session(uri) {
-        Some(session) => builder.with_session(session),
-        None => builder,
-    }
+    DatasetBuilder::from_uri(uri).with_session(sdk_default_session(uri))
 }
 
 fn local_clone_store(store: &lance_io::object_store::ObjectStore) -> bool {
@@ -276,7 +293,7 @@ pub struct PreparedCreate {
     schema: Arc<Schema>,
     transaction: Transaction,
     key: RecoveryKey,
-    session: Option<Arc<lance::session::Session>>,
+    session: Arc<lance::session::Session>,
 }
 
 impl PreparedCreate {
@@ -306,10 +323,7 @@ impl PreparedCreate {
         let builder = CommitBuilder::new(physical_uri.as_ref())
             .with_max_retries(0)
             .with_skip_auto_cleanup(true);
-        let builder = match self.session {
-            Some(session) => builder.with_session(session),
-            None => builder,
-        };
+        let builder = builder.with_session(self.session);
         let dataset = builder.execute(self.transaction).await.map_err(|cause| {
             StoreError::Creation(Box::new(CommitFailure {
                 key: self.key.clone(),
@@ -341,7 +355,7 @@ impl LanceModuleStore {
             .with_params(&WriteParams {
                 mode: WriteMode::Create,
                 skip_auto_cleanup: true,
-                session: session.clone(),
+                session: Some(Arc::clone(&session)),
                 ..Default::default()
             })
             .execute_uncommitted_stream(checked_stream(Arc::clone(&schema), stream))
@@ -396,7 +410,7 @@ impl LanceModuleStore {
         let params = WriteParams {
             mode: WriteMode::Create,
             skip_auto_cleanup: true,
-            session: session.clone(),
+            session: Some(Arc::clone(&session)),
             ..Default::default()
         };
         let transaction = InsertBuilder::new(physical_uri.as_ref())
