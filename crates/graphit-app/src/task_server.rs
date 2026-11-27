@@ -1,5 +1,4 @@
 //! Authenticated native Task MCP operations and composable HTTP routes.
-#![doc = include_str!("../../../docs/specs/rust_task_mcp.md")]
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State as AxumState},

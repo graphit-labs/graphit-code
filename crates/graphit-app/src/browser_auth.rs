@@ -1,5 +1,4 @@
 //! Server-owned Web OAuth sessions; PROJECT authorization is a separate admission.
-#![doc = include_str!("../../../docs/specs/rust_browser_auth.md")]
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, State},
