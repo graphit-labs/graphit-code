@@ -5,7 +5,7 @@ pub(crate) mod catalogue;
 pub(crate) mod embeddings;
 mod fenced;
 pub(crate) mod git;
-mod history;
+pub(crate) mod history;
 pub(crate) mod hybrid;
 mod lexical_index;
 pub(crate) mod lexical_search;
@@ -155,6 +155,13 @@ macro_rules! error_from {
 }
 error_from!(Auth, AuthError);
 error_from!(Request, io::Error);
+impl crate::storage::StoreFault for MemoryStoreError {
+    const WRONG_ADMISSION: Self = Self::WrongAdmission;
+    const DIFFERENT_REQUEST: Self = Self::DifferentRequest;
+    fn invalid(reason: &'static str) -> Self {
+        Self::Invalid(reason)
+    }
+}
 error_from!(Arrow, arrow_schema::ArrowError);
 error_from!(Json, serde_json::Error);
 error_from!(References, ReferenceProjectionError);

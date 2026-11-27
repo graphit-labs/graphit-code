@@ -7,12 +7,9 @@ mod comments;
 mod get;
 mod get_model;
 pub(crate) mod git;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod lexical_index;
 mod lexical_model;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod lexical_search;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod lifecycle;
 mod model;
 mod native;
@@ -25,12 +22,10 @@ mod references;
 mod rows;
 mod session_get;
 mod session_get_model;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod specification;
-#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(test)]
 #[path = "../tests/task_store/fixture.rs"]
 mod test_fixture;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod write;
 use crate::task_spec::TaskSpecError;
 pub use get_model::{
@@ -148,6 +143,13 @@ macro_rules! error_from {
 }
 error_from!(Auth, AuthError);
 error_from!(Request, io::Error);
+impl crate::storage::StoreFault for TaskStoreError {
+    const WRONG_ADMISSION: Self = Self::WrongAdmission;
+    const DIFFERENT_REQUEST: Self = Self::DifferentRequest;
+    fn invalid(reason: &'static str) -> Self {
+        Self::Invalid(reason)
+    }
+}
 error_from!(Arrow, arrow_schema::ArrowError);
 error_from!(Json, serde_json::Error);
 error_from!(Specification, TaskSpecError);

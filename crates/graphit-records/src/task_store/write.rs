@@ -8,32 +8,19 @@ use crate::{
 use graphit_auth::ProjectWriteAdmission;
 use graphit_core::{file_io::SnapshotContext, file_lock::FileLock};
 use graphit_data::{lance_branch_store::BranchSnapshot, lance_module_store::LanceModuleStore};
-use std::{
-    collections::HashSet,
-    num::NonZeroU128,
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{collections::HashSet, num::NonZeroU128, sync::Arc};
 
 pub(super) fn fresh() -> Result<NonZeroU128, TaskStoreError> {
     NonZeroU128::new(ulid::Ulid::generate().into())
         .ok_or(TaskStoreError::Invalid("generated identifier"))
 }
 pub(super) fn now() -> Result<u64, TaskStoreError> {
-    u64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| TaskStoreError::Invalid("clock precedes epoch"))?
-            .as_millis(),
-    )
-    .map_err(|_| TaskStoreError::Invalid("timestamp overflow"))
+    crate::storage::now_millis()
 }
 pub(super) fn actor(admission: &ProjectWriteAdmission<'_>) -> Result<String, TaskStoreError> {
     Ok(admission.task_actor()?.identifier().to_string())
 }
-fn literal(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
-}
+use crate::storage::literal;
 pub(super) struct WritePin {
     pub pin: BranchSnapshot,
     read_limits: super::TaskStoreReadLimits,
@@ -63,7 +50,7 @@ async fn acquire_inner(
 ) -> Result<WritePin, TaskStoreError> {
     native::check_write(original, admission)?;
     let project = admission.project()?;
-    let selected = native::Selection::resolve(admission.record_storage().await?, project.scope)?;
+    let selected = native::selection(admission.record_storage().await?, project.scope)?;
     acquire_selected(
         original,
         admission,

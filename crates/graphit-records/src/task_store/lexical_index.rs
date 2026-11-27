@@ -27,7 +27,7 @@ async fn acquire(
     native::require_operation(admission, &[ProjectWriteOperation::Task])?;
     native::check_write(original, admission)?;
     let project = admission.project()?;
-    let selected = native::Selection::resolve(admission.record_storage().await?, project.scope)?;
+    let selected = native::selection(admission.record_storage().await?, project.scope)?;
     acquire_selected(original, admission, limits, selected).await
 }
 async fn acquire_selected(
@@ -169,8 +169,7 @@ impl NativeTaskStore {
         let project = admission.project()?;
         let branch = project.version.lance_branch();
         let physical = (!branch.is_empty()).then_some(branch.as_str());
-        let selected =
-            native::Selection::resolve(admission.record_storage().await?, project.scope)?;
+        let selected = native::selection(admission.record_storage().await?, project.scope)?;
         if key.corpus_uri() != selected.uri() || key.physical_branch() != physical {
             return Err(BranchError::RecoveryBinding.into());
         }
