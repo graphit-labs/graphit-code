@@ -18,7 +18,7 @@ running daemon process", as opposed to `*_entry.rs` CLI client modules.
    available, it falls back to a detached process.
 2. The service runs `graphit --global-dir <dir> daemon --managed`. `ForegroundSource::start_and_publish`
    acquires `daemon.pid`, creates the runtime key (`<global>/daemon/mcp.key`, 32 random bytes as
-   hex, owned through `mcp.owner.lock`), binds the listener (config `mcp.host`, default
+   hex, kept in memory and deleted on stop), binds the listener (config `mcp.host`, default
    `127.0.0.1`, must be loopback or an explicit wildcard; `mcp.port`, default ephemeral), and
    publishes `<global>/daemon/mcp.json = {pid, address}`.
 3. `graphit daemon foreground` runs the same composition in the terminal.

@@ -12,10 +12,9 @@ only holds identity, shareable configuration and the sources being indexed.
 ├── auth.json, .auth.json.lock             providers, profiles, credentials (private, 0600)
 ├── project-inventory.json                 known projects, versions, checkouts
 ├── daemon.pid, daemon-start.lock          daemon singleton / launcher serialization
-├── service-install.lock                   OS service install/uninstall
 ├── services/                              generated systemd/launchd/Task Scheduler definitions
 ├── daemon/
-│   ├── mcp.key, mcp.owner.lock            runtime bearer secret and its owner lock
+│   ├── mcp.key                            runtime bearer secret (0600, removed on stop)
 │   └── mcp.json                           discovery: {pid, address} of the listener
 ├── projects/<project-id>/
 │   ├── ast/source.lance                   one row per file: path, full source text

@@ -8,7 +8,7 @@ grant shared S3 storage and hosted embeddings/rerank).
 ## `auth.json`
 
 `<global>/auth.json` (lock `.auth.json.lock`), plaintext JSON protected by private file
-permissions (0600 / owner-only DACL); secrets are held as `SecretString`/zeroized buffers in
+permissions (0600 on Unix; the user-profile ACL on Windows); secrets are held as `SecretString`/zeroized buffers in
 memory. Written through `private_document` with a byte compare-and-swap.
 
 ```text

@@ -121,8 +121,9 @@ Git is invoked with a sanitized environment (`GIT_*` removed, `GIT_CONFIG_NOSYST
 
 - `rename_exclusive` — move without ever overwriting (rustix `renameat_with` + `RENAME_NOREPLACE`
   on Linux/macOS, `MoveFileExW` without the replace flag on Windows); never falls back to copy.
-- Private files/directories — Unix modes 0700/0600 (verification rejects group/other bits);
-  Windows protected DACL granting only the current user; macOS ACL at creation.
+- Private files/directories — created with Unix modes 0700/0600; Windows relies on the
+  user-profile ACL. Only secrets (auth, runtime key, tokens) use them.
+- `graphit_core::local_files::write_atomic(path, bytes, WriteMode)` — temp file + rename; `Secret` mode is private and fsynced.
 - `create_link` — symlink; on Windows falls back to a directory junction when symlink
   privilege is missing.
 
@@ -156,7 +157,7 @@ conflict and the user's file is left in place. Rendering happens in transient st
 
 | Module | Purpose |
 |---|---|
-| `runtime_key.rs` | Daemon runtime secret `<global>/daemon/mcp.key` (64 hex chars) guarded by `mcp.owner.lock` |
+| `runtime_key.rs` | Daemon runtime secret `<global>/daemon/mcp.key` (64 hex chars), written once at start and kept in memory |
 | `installation_identity.rs` | `unit.id` and `client.secret` of this installation |
 | `ignore_rules.rs` | gitignore-style matcher used by `.astignore` / `.wikiignore` |
 | `tcp_listener.rs` | Port reservation for the daemon listener |
