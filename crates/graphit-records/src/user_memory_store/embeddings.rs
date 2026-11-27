@@ -4,13 +4,9 @@ use arrow_array::RecordBatch;
 use graphit_data::lance_branch_store::DeltaRecoveryKey;
 use serde::Serialize;
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod capture;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod publish;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod query;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use capture::{UserMemoryEmbeddingCorpus, UserMemoryEmbeddingCorpusRead};
 
 #[derive(Clone, Debug, Eq, PartialEq)]

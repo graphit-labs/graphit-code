@@ -8,7 +8,6 @@ pub enum ReadResponse {
     GetTask(Option<Box<TaskGetRead>>),
     GetSession(Option<Box<SelectedSessionRead>>),
     Catalogue(CataloguePage),
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     Search(TaskLexicalSearchRead),
     Query(TaskQueryRead),
     Schema(TaskQuerySchema),

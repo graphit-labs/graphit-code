@@ -22,7 +22,6 @@ pub mod authored_first_publication;
 pub mod branch_materialization;
 pub mod compilation_fingerprint;
 pub mod desired_corpus;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod desired_reconciliation;
 pub mod document;
 pub mod document_authored_references;
@@ -31,13 +30,10 @@ pub mod document_republication;
 pub mod embedding_projection;
 mod export_metadata;
 pub mod ignore_policy;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod imported_knowledge;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod imported_reference_query;
 pub mod markdown_export;
 pub mod native_document_mapping;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod native_index_publication;
 pub mod native_reference_query;
 pub mod navigation;
@@ -48,11 +44,9 @@ pub mod published_lint;
 pub mod published_metadata_lint;
 pub mod references;
 pub mod settings;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod source_stream;
 pub mod staleness;
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod search;
 
 #[cfg(test)]

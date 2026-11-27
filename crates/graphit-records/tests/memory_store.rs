@@ -1,4 +1,3 @@
-#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[path = "memory_store/fixture.rs"]
 mod fixture;
 #[path = "memory_store/sdk.rs"]

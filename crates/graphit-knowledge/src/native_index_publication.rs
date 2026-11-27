@@ -1,6 +1,5 @@
 //! First publication of explicit compiled documents through the native Data producer.
 //! Availability follows Data's publisher on the supported native platforms.
-#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 use crate::{
     compilation_fingerprint::CompilationFingerprintLimits,

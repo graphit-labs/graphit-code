@@ -135,7 +135,6 @@ pub enum ReadRequest {
     GetTask(TaskGetInput),
     GetSession(SessionGetInput),
     Catalogue(CatalogueInput),
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     Search(TaskLexicalQuery),
     Query(TaskQuery),
     Schema,

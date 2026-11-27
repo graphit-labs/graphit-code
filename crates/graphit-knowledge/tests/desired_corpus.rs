@@ -1,4 +1,3 @@
-#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 //! Complete desired corpus through the real Auth/Core selection producers.
 use graphit_auth::*;
 use graphit_auth::{profile::ProfileLimits, store::AuthStore};

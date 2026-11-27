@@ -1,4 +1,3 @@
-#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[path = "task_store/fixture.rs"]
 mod fixture;
 #[path = "task_store/parallel_sessions.rs"]

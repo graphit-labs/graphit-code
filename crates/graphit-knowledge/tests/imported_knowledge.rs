@@ -1,5 +1,4 @@
 //! Public imported reads with real signed Web authority, Hub registry and Lance datasets.
-#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[path = "support/imported_knowledge_fixture.rs"]
 mod fixture;
 use fixture::*;

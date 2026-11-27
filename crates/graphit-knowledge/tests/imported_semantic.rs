@@ -1,6 +1,5 @@
 //! Signed Web, registry and SDK fixtures for Imported semantic kernels.
 //! Vectors are ordinary fixture data; App qualifies the actual Models.Query RPC.
-#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[path = "support/imported_knowledge_fixture.rs"]
 #[allow(dead_code)]
 mod fixture;

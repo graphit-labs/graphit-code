@@ -1,7 +1,5 @@
 //! Request-scoped readonly access to registered local Native Knowledge.
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod semantic;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod source;
 use graphit_auth::{AuthError, ImportedKnowledgeReadAdmission};
 use graphit_core::{artifact_store::StoreOwner, project_identity::ProjectId};
@@ -20,12 +18,10 @@ use graphit_hub::{
     ArtifactId, ArtifactType, ConcreteVersion, InstallationTarget,
     registry::{HubRegistry, HubScope, Installation, InstalledBackend, InstalledPayload},
 };
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use semantic::{
     CapturedImportedKnowledgeSemantic, ImportedKnowledgeEmbeddingInput,
     ImportedKnowledgeSemanticError,
 };
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use source::{
     CapturedImportedKnowledgeSource, ImportedKnowledgePhysicalSource, ImportedKnowledgeSourceError,
 };
@@ -70,13 +66,11 @@ pub enum ImportedKnowledgeReadError {
     SourceSelectionChanged,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[derive(Debug)]
 pub enum ImportedKnowledgeSearchError {
     Reader(ImportedKnowledgeReadError),
     Query(graphit_data::knowledge_search::KnowledgeSearchError),
 }
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 impl fmt::Display for ImportedKnowledgeSearchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -85,7 +79,6 @@ impl fmt::Display for ImportedKnowledgeSearchError {
         }
     }
 }
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 impl Error for ImportedKnowledgeSearchError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
@@ -267,7 +260,6 @@ impl<'a> CapturedImportedKnowledge<'a> {
     /// Lexical search on this retained pin and actual imported admission.
     /// Caller selection remains available through `observation`; payload namespaces
     /// are read from C8 and never inferred from the mount's producer or alias.
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub async fn search(
         &self,
         query: graphit_data::knowledge_search::KnowledgeLexicalQuery<'_>,

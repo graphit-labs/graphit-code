@@ -4,10 +4,8 @@
 mod input;
 mod output;
 mod read;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod write;
 pub use input::*;
 pub use output::*;
 pub use read::execute_read;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use write::execute_write;

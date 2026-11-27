@@ -1,5 +1,4 @@
 //! Explicit Knowledge branch materialization; document publication is a separate effect.
-#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 use graphit_auth::{ProjectReadAdmission, ProjectWriteAdmission};
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::{
