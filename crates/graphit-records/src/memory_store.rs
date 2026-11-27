@@ -1,5 +1,4 @@
 //! Authenticated PROJECT Memory creation, history and complete metadata reads.
-#![doc = include_str!("../../../docs/specs/native_memory_store.md")]
 pub(crate) mod automatic;
 pub(crate) mod catalogue;
 pub(crate) mod embeddings;

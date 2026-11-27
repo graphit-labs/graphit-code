@@ -1,5 +1,4 @@
 //! Task readiness and closure over immutable borrowed facts.
-#![doc = include_str!("../../../docs/specs/rust_record_gates.md")]
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fmt};
 

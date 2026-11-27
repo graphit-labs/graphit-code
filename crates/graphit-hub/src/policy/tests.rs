@@ -3,7 +3,7 @@ use crate::native::{NativeBinding, ToolGrants};
 use graphit_core::artifact_store::SourceSnapshot;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{fs, path::Path};
 
 fn config(
     entries: impl IntoIterator<Item = (ResourceSetting, Value)>,
@@ -28,47 +28,20 @@ fn default_policy() -> HubResourcePolicy {
 }
 
 #[test]
-fn catalog_maps_every_documented_key_and_default_to_a_resolved_policy() {
+fn every_limit_resolves_to_its_distribution_default() {
     let policy = default_policy();
-    let mut documented = BTreeSet::new();
-    let contract = include_str!("../../../../docs/specs/hub_consumer_contract.md");
-    for row in contract
-        .lines()
-        .filter(|line| line.starts_with("| `") && line.contains(" | "))
-    {
-        let columns: Vec<_> = row.split('|').collect();
-        let group = columns[1].trim().trim_matches('`');
-        let Some((prefix, suffixes)) = group.split_once('.') else {
-            continue;
-        };
-        if !RESOURCE_LIMITS
-            .iter()
-            .any(|spec| spec.key.starts_with(&format!("hub.limits.{prefix}.")))
-        {
-            continue;
-        }
-        let numbers: Vec<u64> = columns[2]
-            .split(',')
-            .map(|n| n.trim().parse().unwrap())
-            .collect();
-        let suffixes: Vec<_> = suffixes.split(',').map(str::trim).collect();
-        assert_eq!(suffixes.len(), numbers.len());
-        for (suffix, number) in suffixes.into_iter().zip(numbers) {
-            let key = format!("hub.limits.{prefix}.{suffix}");
-            let spec = RESOURCE_LIMITS.iter().find(|spec| spec.key == key).unwrap();
-            assert_eq!(spec.default_value, number, "{key}");
-            assert!(documented.insert(key));
-            assert_eq!(
-                policy.limit(spec.setting),
-                ResolvedLimit {
-                    setting: spec.setting,
-                    value: number,
-                    origin: LimitOrigin::DistributionDefault
-                }
-            );
-        }
+    for spec in RESOURCE_LIMITS {
+        assert_eq!(
+            policy.limit(spec.setting),
+            ResolvedLimit {
+                setting: spec.setting,
+                value: spec.default_value,
+                origin: LimitOrigin::DistributionDefault
+            },
+            "{}",
+            spec.key
+        );
     }
-    assert_eq!(documented.len(), RESOURCE_LIMITS.len());
     let distribution = HubResourcePolicy::distribution_defaults(&Brand::default()).unwrap();
     let explicit = HubResourcePolicy::resolve(
         &ConfigSnapshot::new(&Brand::default(), [distribution]).unwrap(),

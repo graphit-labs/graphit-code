@@ -1,5 +1,4 @@
-#![doc = include_str!("../../../docs/specs/rust_imported_source.md")]
-
+//! Source reads from imported (installed) project contexts.
 use crate::{
     indexed_source::{IndexedSourceError, read_indexed_source, source_schema},
     source_inspection::{

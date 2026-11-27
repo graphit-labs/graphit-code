@@ -1,5 +1,4 @@
 //! Exact cosine scores for persisted variable-width Float32 vectors.
-#![doc = include_str!("../../../docs/specs/rust_vector_distance.md")]
 
 use arrow_array::{Array, Float32Array, ListArray};
 use lance_linalg::distance::cosine::cosine_distance;

@@ -1,7 +1,7 @@
 //! Compile Graphit's adapter against the same Cargo-sourced engine as lbug.
 use std::{env, error::Error, path::PathBuf};
 pub fn build() -> Result<(), Box<dyn Error>> {
-    let missing = "prepare Ladybug with cargo xtask cargo build/test/check (see docs/specs/rust_ladybug_sdk.md)";
+    let missing = "prepare Ladybug with cargo xtask cargo build/test/check (see docs/development/native-dependencies.md)";
     let source = PathBuf::from(env::var_os("GRAPHIT_LBUG_SOURCE_DIR").ok_or(missing)?);
     let generated = PathBuf::from(env::var_os("LBUG_INCLUDE_DIR").ok_or(missing)?);
     let library = PathBuf::from(env::var_os("LBUG_LIBRARY_DIR").ok_or(missing)?);

@@ -14,4 +14,4 @@ edit. Elixir retains its mixed-license NOTICE. Kotlin's four exit-to-abort edits
 Objective-C's include directive, and PL/pgSQL's three metadata edits remain
 explicit source customizations; no normalization hides those changes.
 
-See `docs/specs/rust_ast_grammar_provenance.md` for immutable bases, generation recipes and source limitations, and `docs/specs/rust_ast_parsers.md` for the literal builtin API and parser contracts. Operational test receipts are kept in Graphit Task rather than the grammar source tree.
+See `docs/development/native-dependencies.md` for grammar sources, regeneration and the parser API.

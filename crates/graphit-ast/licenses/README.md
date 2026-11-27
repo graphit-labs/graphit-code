@@ -8,4 +8,4 @@ Graphit builds the unmodified engine from `lbug-src` inside the official Cargo
 crate. Cargo.lock records the exact registry source and checksum; there are no
 separate native release assets or SDK distribution. The build retains only the
 ELF symbol isolation necessary to link bundled ANTLR/C dependencies with the
-rest of Graphit. See [Ladybug build](../../../docs/specs/rust_ladybug_sdk.md).
+rest of Graphit. See [native dependencies](../../../docs/development/native-dependencies.md).

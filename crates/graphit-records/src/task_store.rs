@@ -1,5 +1,4 @@
 //! Authenticated native Task creation and owned reads using the Lance SDK.
-#![doc = include_str!("../../../docs/specs/native_task_store.md")]
 mod catalogue;
 mod embeddings;
 pub use embeddings::*;

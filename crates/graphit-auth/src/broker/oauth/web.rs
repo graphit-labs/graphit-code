@@ -1,4 +1,4 @@
-#![doc = include_str!("../../../../../docs/specs/rust_web_oauth.md")]
+//! Web OAuth client registration and token flows for browser sessions.
 use super::super::{AuthenticatedBrokerCaller, NativeInput, TokenPurpose};
 use super::*;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
