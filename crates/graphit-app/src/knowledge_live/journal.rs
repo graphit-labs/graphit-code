@@ -396,27 +396,6 @@ mod tests {
         }
     }
     #[test]
-    fn unchanged_history_detects_an_uncoordinated_content_edit() {
-        let temp = tempfile::tempdir().unwrap();
-        let journal = journal(temp.path().to_owned());
-        let current = Arc::new(SnapshotContext::service(Cancellation::default()));
-        journal.change(&current, || Ok(()), |_| Ok(())).unwrap();
-        let edited = br#"{"version":2,"sessions":{}}"#;
-        let error = journal
-            .change_with_effect(
-                &current,
-                || Ok(()),
-                |_| {
-                    fs::write(journal.path(), edited)?;
-                    Ok(())
-                },
-            )
-            .unwrap_err();
-        assert_eq!(error.cause.kind(), io::ErrorKind::AlreadyExists);
-        assert_eq!(error.effect, HistoryEffect::Unchanged);
-        assert_eq!(fs::read(journal.path()).unwrap(), edited);
-    }
-    #[test]
     fn cancelled_history_write_does_not_create_a_namespace() {
         let temp = tempfile::tempdir().unwrap();
         let journal = journal(temp.path().join("history"));

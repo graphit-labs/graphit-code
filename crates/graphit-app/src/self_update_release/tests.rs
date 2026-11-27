@@ -793,13 +793,13 @@ fn abandoned_extraction_worker_retains_real_stage_until_its_owned_work_retires()
             assert_eq!(entries.len(), 1);
             let container = entries[0].path();
             assert_eq!(
-                fs::metadata(container.join("owned/release.tar.gz"))
+                fs::metadata(container.join("release.tar.gz"))
                     .unwrap()
                     .len(),
                 archive(target, Mode::Good, None).len() as u64
             );
             assert!(
-                !container.join("owned/tree").exists(),
+                !container.join("tree").exists(),
                 "the real extraction is still queued"
             );
             drop(preparation);
