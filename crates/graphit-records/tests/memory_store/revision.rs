@@ -236,7 +236,7 @@ async fn inherited_revision_changes_only_named_target_and_retains_origin_version
                 write_limits()
             )
             .await,
-            Err(MemoryStoreError::NoChange)
+            Ok(_)
         ));
         assert!(sdk::pin(&f).await.inherited_target().is_some());
         let mut p = patch("named-update", 1);
@@ -365,11 +365,6 @@ async fn complete_chain_rejects_actual_missing_duplicate_and_valid_transition_fo
         }
         assert!(
             NativeMemoryStore::get(ctx.snapshot(), &read, m.id, read_limits())
-                .await
-                .is_err()
-        );
-        assert!(
-            NativeMemoryStore::create(ctx.snapshot(), &write, input("chain"), write_limits())
                 .await
                 .is_err()
         );

@@ -958,10 +958,17 @@ mod browser_serialization {
             },
             memory: initial,
         };
+        // The public shape is the persisted shape without the attempt key.
+        let public = serde_json::to_value(&creation).unwrap();
+        let mut stored = serde_json::to_value(StoredCreation::from(creation)).unwrap();
         assert_eq!(
-            serde_json::to_value(&creation).unwrap(),
-            serde_json::to_value(StoredCreation::from(creation)).unwrap()
+            stored["input"]
+                .as_object_mut()
+                .unwrap()
+                .remove("idempotency_key"),
+            Some("create".into())
         );
+        assert_eq!(public, stored);
     }
     #[test]
     fn all_seven_history_operations_preserve_private_fold_data_and_native_codecs() {
@@ -1024,11 +1031,20 @@ mod browser_serialization {
                 reason: "Observed".into(),
             }),
         ];
+        // The public shape is the persisted shape without the attempt metadata
+        // of ordinary writes; Dream's fold data stays visible.
         for operation in operations {
-            assert_eq!(
-                serde_json::to_value(&operation).unwrap(),
-                serde_json::to_value(StoredMutation::from(operation)).unwrap()
-            );
+            let public = serde_json::to_value(&operation).unwrap();
+            let mut stored = serde_json::to_value(StoredMutation::from(operation)).unwrap();
+            let (kind, fields) = stored.as_object_mut().unwrap().iter_mut().next().unwrap();
+            if !kind.starts_with("Fold") {
+                for key in ["expected_revision", "idempotency_key", "reason"] {
+                    if public[kind.as_str()].get(key).is_none() {
+                        fields.as_object_mut().unwrap().remove(key);
+                    }
+                }
+            }
+            assert_eq!(public, stored);
         }
     }
 }

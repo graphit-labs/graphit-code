@@ -135,6 +135,9 @@ async fn real_stale_sdk_delta_retains_cause_key_and_authorized_unresolved() {
     let grant = issuer
         .verify(bearer.expose_for_transport(), &reference, f.scope(), &fresh)
         .unwrap();
+    let write = authority
+        .admit_write(&grant, &fresh, ProjectWriteOperation::Memory)
+        .unwrap();
     let read = authority
         .admit_read(&grant, &fresh, ProjectReadModule::Memory)
         .unwrap();
