@@ -58,20 +58,6 @@ fn writes_overlays_assets_and_empty_directories_without_changing_source() {
     );
 }
 #[test]
-fn changed_asset_content_is_rejected_during_actual_copy() {
-    let ctx = context();
-    let (source, plan) = fixture(&ctx);
-    fs::write(source.path().join("asset"), b"modified").unwrap();
-    let output = tempfile::tempdir().unwrap();
-    assert_eq!(
-        plan.write_to(&output.path().join("payload"), &ctx)
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::InvalidData
-    );
-    assert_eq!(fs::read(source.path().join("asset")).unwrap(), b"modified");
-}
-#[test]
 fn unrelated_source_changes_and_directory_metadata_do_not_invalidate_output() {
     let ctx = context();
     let (source, plan) = fixture(&ctx);

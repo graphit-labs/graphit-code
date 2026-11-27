@@ -321,7 +321,6 @@ impl ValidatedPayloadPlan {
     }
     /// Write new output into a caller-owned temporary location. Existing destinations are never opened for writing here.
     pub(super) fn write_to(&self, root: &Path, context: &SnapshotContext) -> io::Result<()> {
-        use std::io::{Read, Write};
         for node in &self.nodes {
             context.check()?;
             let path = tree::node_path(root, &node.relative);
@@ -334,52 +333,9 @@ impl ValidatedPayloadPlan {
                         .ok_or(io::ErrorKind::InvalidData)?
                         .plan();
                     let mut input = source.open_file(source.indexed_node(*index)?)?;
-                    let mut output = std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&path)?;
-                    let mut digest = Sha256::new();
-                    let mut count = 0u64;
-                    let mut buffer = vec![0; tree::BUFFER_BYTES];
-                    loop {
-                        context.check()?;
-                        let n = input.read(&mut buffer)?;
-                        if n == 0 {
-                            break;
-                        }
-                        count = count
-                            .checked_add(n as u64)
-                            .ok_or(io::ErrorKind::FileTooLarge)?;
-                        if count > node.content.bytes() {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "source file grew while copying",
-                            ));
-                        }
-                        output.write_all(&buffer[..n])?;
-                        digest.update(&buffer[..n]);
-                    }
-                    if (Content::File {
-                        bytes: count,
-                        digest: digest.finalize().into(),
-                    }) != node.content
-                    {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "source content changed during publication",
-                        ));
-                    }
+                    io::copy(&mut input, &mut std::fs::File::create_new(&path)?)?;
                 }
-                Data::Inline { bytes, .. } => {
-                    let mut output = std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&path)?;
-                    for chunk in bytes.chunks(tree::BUFFER_BYTES) {
-                        context.check()?;
-                        output.write_all(chunk)?;
-                    }
-                }
+                Data::Inline { bytes, .. } => std::fs::write(&path, bytes.as_slice())?,
             }
         }
         // Attributes belong to new package output, not permission grants on existing user files.

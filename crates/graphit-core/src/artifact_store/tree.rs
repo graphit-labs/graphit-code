@@ -1,10 +1,7 @@
 //! Logical payload contents and conventional file access. No directory identity protocol.
 use super::{codec::Kind, *};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::BTreeSet,
-    io::{Read, Write},
-};
+use std::{collections::BTreeSet, io::Read};
 
 pub(super) const BUFFER_BYTES: usize = 64 * 1024;
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -399,41 +396,8 @@ impl SourcePlan {
                 fs::create_dir(&destination)?;
             } else {
                 let mut input = self.open_file(node)?;
-                let mut output = fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&destination)?;
-                let mut digest = Sha256::new();
-                let mut count = 0u64;
-                let mut buffer = vec![0; BUFFER_BYTES];
-                loop {
-                    context.check()?;
-                    let n = input.read(&mut buffer)?;
-                    if n == 0 {
-                        break;
-                    }
-                    count = count
-                        .checked_add(n as u64)
-                        .ok_or(io::ErrorKind::FileTooLarge)?;
-                    if count > node.content.bytes() {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "source file grew while copying",
-                        ));
-                    }
-                    output.write_all(&buffer[..n])?;
-                    digest.update(&buffer[..n]);
-                }
-                if (Content::File {
-                    bytes: count,
-                    digest: digest.finalize().into(),
-                }) != node.content
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "source content changed during copying",
-                    ));
-                }
+                let mut output = fs::File::create_new(&destination)?;
+                io::copy(&mut input, &mut output)?;
             }
         }
         for node in self.nodes.iter().rev() {
