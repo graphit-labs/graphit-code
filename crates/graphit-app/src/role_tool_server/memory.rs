@@ -78,7 +78,6 @@ struct Search {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Insert {
-    idempotency_key: String,
     title: String,
     body: String,
     classification: Class,
@@ -94,9 +93,6 @@ struct Insert {
 #[serde(deny_unknown_fields)]
 struct Update {
     id: MemoryId,
-    expected_revision: u64,
-    idempotency_key: String,
-    reason: String,
     title: Option<String>,
     body: Option<String>,
     classification: Option<Class>,
@@ -109,9 +105,6 @@ struct Update {
 #[serde(deny_unknown_fields)]
 struct Change {
     id: MemoryId,
-    expected_revision: u64,
-    idempotency_key: String,
-    reason: String,
 }
 fn generation(v: &MemoryGeneration) -> Value {
     json!({"sdk_version":v.sdk_version,"project_id":v.project_id,"project_version":v.project_version,"physical_branch":v.physical_branch,"inherited_target":v.inherited_target})
@@ -132,11 +125,6 @@ fn failure(v: MemoryStoreError) -> Value {
         MemoryStoreError::DifferentRequest => error("different_original_request"),
         MemoryStoreError::WrongAdmission => error("wrong_admission"),
         MemoryStoreError::NotFound => error("memory_not_found"),
-        MemoryStoreError::NoChange => error("no_change"),
-        MemoryStoreError::RevisionConflict { expected, actual } => {
-            json!({"code":"revision_conflict","expected":expected,"actual":actual})
-        }
-        MemoryStoreError::IdempotencyConflict => error("idempotency_conflict"),
         MemoryStoreError::LexicalIndexUnavailable(_) => error("lexical_index_unavailable"),
         MemoryStoreError::IncompleteCorpus => error("incomplete_corpus"),
         MemoryStoreError::Invalid(_) => error("invalid_native_input"),
@@ -183,7 +171,6 @@ pub(super) async fn execute<'a>(
                         original.snapshot(),
                         &admission,
                         CreateMemory {
-                            idempotency_key: v.idempotency_key,
                             title: v.title,
                             body: v.body,
                             attributes: MemoryAttributes {
@@ -205,9 +192,6 @@ pub(super) async fn execute<'a>(
                         &admission,
                         v.id,
                         UpdateMemory {
-                            expected_revision: v.expected_revision,
-                            idempotency_key: v.idempotency_key,
-                            reason: v.reason,
                             title: v.title,
                             body: v.body,
                             classification: v.classification.map(Into::into),
@@ -226,11 +210,6 @@ pub(super) async fn execute<'a>(
                         original.snapshot(),
                         &admission,
                         v.id,
-                        DeleteMemory {
-                            expected_revision: v.expected_revision,
-                            idempotency_key: v.idempotency_key,
-                            reason: v.reason,
-                        },
                         state.policy.memory_write,
                     )
                     .await
@@ -242,16 +221,8 @@ pub(super) async fn execute<'a>(
                         &admission,
                         v.id,
                         UpdateMemory {
-                            expected_revision: v.expected_revision,
-                            idempotency_key: v.idempotency_key,
-                            reason: v.reason,
-                            title: None,
-                            body: None,
-                            classification: None,
                             mandatory: Some(operation == Operation::MemoryMarkMandatory),
-                            important: None,
-                            tags: None,
-                            references: None,
+                            ..UpdateMemory::default()
                         },
                         state.policy.memory_write,
                     )
@@ -264,16 +235,8 @@ pub(super) async fn execute<'a>(
                         &admission,
                         v.id,
                         UpdateMemory {
-                            expected_revision: v.expected_revision,
-                            idempotency_key: v.idempotency_key,
-                            reason: v.reason,
-                            title: None,
-                            body: None,
-                            classification: None,
-                            mandatory: None,
                             important: Some(operation == Operation::MemoryPromote),
-                            tags: None,
-                            references: None,
+                            ..UpdateMemory::default()
                         },
                         state.policy.memory_write,
                     )
@@ -407,16 +370,8 @@ pub(super) fn filter_schema() -> Value {
     json!({"type":"object","properties":{"classification":{"enum":["fact","skill","tension","decision","convention","correction",null]},"tag":{"type":["string","null"]},"mandatory":{"type":["boolean","null"]},"important":{"type":["boolean","null"]},"exclude_mandatory":{"type":"boolean"}},"additionalProperties":false})
 }
 pub(super) fn write_schema(op: Operation) -> Value {
-    let mut properties = serde_json::Map::from_iter([
-        ("idempotency_key".into(), json!({"type":"string"})),
-        ("reason".into(), json!({"type":"string"})),
-        ("id".into(), json!({"type":"string"})),
-        (
-            "expected_revision".into(),
-            json!({"type":"integer","minimum":1}),
-        ),
-    ]);
-    let mut required = vec!["id", "expected_revision", "idempotency_key", "reason"];
+    let mut properties = serde_json::Map::from_iter([("id".into(), json!({"type":"string"}))]);
+    let mut required = vec!["id"];
     if op == Operation::MemoryInsert || op == Operation::MemoryUpdate {
         for name in ["title", "body"] {
             properties.insert(name.into(), json!({"type":"string"}));
@@ -439,9 +394,7 @@ pub(super) fn write_schema(op: Operation) -> Value {
     }
     if op == Operation::MemoryInsert {
         properties.remove("id");
-        properties.remove("reason");
-        properties.remove("expected_revision");
-        required = vec!["idempotency_key", "title", "body", "classification"];
+        required = vec!["title", "body", "classification"];
     }
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
 }

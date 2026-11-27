@@ -197,7 +197,6 @@ impl TaskServer {
                     original.snapshot(),
                     &admission,
                     &self.0.policy,
-                    selection,
                     *input,
                 ))
                 .await;

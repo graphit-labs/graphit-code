@@ -141,11 +141,10 @@ async fn execute(
             )
             .await
             .map_err(ReadError::Task)?;
-        if let Err(error) = original.snapshot().check() {
+        if original.snapshot().check().is_err() {
             match &mut value {
-                BrowserReadOutput::MemoryWrite(output) => output.completion_failure(
-                    graphit_records::memory_store::MemoryStoreError::Request(error),
-                ),
+                // A committed Memory write is reported as done.
+                BrowserReadOutput::MemoryWrite(_) => {}
                 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
                 BrowserReadOutput::KnowledgeAsk(output) => {
                     *output = crate::source_server::knowledge_ask::delivery_denied(
@@ -161,11 +160,7 @@ async fn execute(
             || shared.stop.is_cancelled()
         {
             match &mut value {
-                BrowserReadOutput::MemoryWrite(output) => output.completion_failure(
-                    graphit_records::memory_store::MemoryStoreError::Auth(
-                        graphit_auth::AuthError::Denied,
-                    ),
-                ),
+                BrowserReadOutput::MemoryWrite(_) => {}
                 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
                 BrowserReadOutput::KnowledgeAsk(output) => {
                     *output = crate::source_server::knowledge_ask::delivery_denied(
