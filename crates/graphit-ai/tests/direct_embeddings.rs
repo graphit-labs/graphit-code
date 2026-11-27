@@ -1,7 +1,7 @@
 use graphit_ai::{
     context::{ContextError, InferenceContext},
-    embedding::{EmbeddingError, EmbeddingLimits, GuardedEmbeddingError},
-    openai::OpenAiEmbeddings,
+    embedding::{EmbeddingError, EmbeddingInput, EmbeddingLimits, GuardedEmbeddingError},
+    http_embedding::{EmbeddingApi, HttpEmbeddings},
 };
 use graphit_core::file_lock::Cancellation;
 use graphit_http::client::{BoundedClient, ClientPolicy, Limits, NetworkEffect, NetworkError};
@@ -164,8 +164,18 @@ fn adapter<'a>(
     client: &'a BoundedClient,
     endpoint: &'a str,
     policy: EmbeddingLimits,
-) -> OpenAiEmbeddings<'a> {
-    OpenAiEmbeddings::new(client, endpoint, "fixture-model", 2, None, policy).unwrap()
+) -> HttpEmbeddings<'a> {
+    HttpEmbeddings::new(
+        EmbeddingApi::OpenAi {
+            request_dimensions: None,
+        },
+        client,
+        endpoint,
+        "fixture-model",
+        2,
+        policy,
+    )
+    .unwrap()
 }
 fn error<T>(result: Result<T, EmbeddingError>) -> EmbeddingError {
     match result {
@@ -201,12 +211,22 @@ async fn exact_requests_and_scrambled_indices() {
         let fixture = fixture(vec![reply(rows(2))]).await;
         let client = client(&fixture.origin);
         let endpoint = format!("{}/embeddings?fixture-query-canary", fixture.origin);
-        let adapter =
-            OpenAiEmbeddings::new(&client, &endpoint, model, 2, truncation, limits()).unwrap();
+        let adapter = HttpEmbeddings::new(
+            EmbeddingApi::OpenAi {
+                request_dimensions: truncation,
+            },
+            &client,
+            &endpoint,
+            model,
+            2,
+            limits(),
+        )
+        .unwrap();
         let cancel = Cancellation::default();
         let result = adapter
             .embed(
                 &["fixture-input-canary", "second"],
+                EmbeddingInput::Document,
                 &key(),
                 context(&cancel),
             )
@@ -242,18 +262,25 @@ async fn native_width_omits_extension_and_invalid_truncation_fails() {
     .await;
     let client = client(&fixture.origin);
     let endpoint = format!("{}/embeddings", fixture.origin);
-    let adapter = OpenAiEmbeddings::new(
+    let adapter = HttpEmbeddings::new(
+        EmbeddingApi::OpenAi {
+            request_dimensions: None,
+        },
         &client,
         &endpoint,
         "text-embedding-3-small",
         1536,
-        None,
         limits(),
     )
     .unwrap();
     let cancel = Cancellation::default();
     let vectors = adapter
-        .embed(&["native"], &key(), context(&cancel))
+        .embed(
+            &["native"],
+            EmbeddingInput::Document,
+            &key(),
+            context(&cancel),
+        )
         .await
         .unwrap();
     assert_eq!(vectors.vectors()[0].len(), 1536);
@@ -261,12 +288,14 @@ async fn native_width_omits_extension_and_invalid_truncation_fails() {
     assert!(requests[0].body.get("dimensions").is_none());
     for (model, width) in [("fixture-model", 0), ("fixture-model", 3)] {
         assert_eq!(
-            error(OpenAiEmbeddings::new(
+            error(HttpEmbeddings::new(
+                EmbeddingApi::OpenAi {
+                    request_dimensions: Some(width)
+                },
                 &client,
                 &endpoint,
                 model,
                 2,
-                Some(width),
                 limits()
             )),
             EmbeddingError::InvalidRequest
@@ -288,7 +317,7 @@ async fn batch_cap_is_2048_and_policy_can_lower_it() {
         let cancel = Cancellation::default();
         let texts = vec!["x"; count];
         let result = adapter
-            .embed(&texts, &key(), context(&cancel))
+            .embed(&texts, EmbeddingInput::Document, &key(), context(&cancel))
             .await
             .unwrap();
         assert_eq!(result.vectors().len(), count);
@@ -319,7 +348,7 @@ async fn empty_and_preflight_failures_have_zero_socket_effects() {
     let adapter = adapter(&client, &endpoint, limits());
     assert!(
         adapter
-            .embed(&[], &key(), context(&cancel))
+            .embed(&[], EmbeddingInput::Document, &key(), context(&cancel))
             .await
             .unwrap()
             .vectors()
@@ -328,13 +357,22 @@ async fn empty_and_preflight_failures_have_zero_socket_effects() {
     let low = EmbeddingLimits::new(2, 2, 2, 4, 1, 90, 90).unwrap();
     let small = adapter_fn(&client, &endpoint, low);
     assert_eq!(
-        error(small.embed(&["abc"], &key(), context(&cancel)).await),
+        error(
+            small
+                .embed(&["abc"], EmbeddingInput::Document, &key(), context(&cancel))
+                .await
+        ),
         EmbeddingError::Limit
     );
     assert_eq!(
         error(
             small
-                .embed(&["x", "y", "z"], &key(), context(&cancel))
+                .embed(
+                    &["x", "y", "z"],
+                    EmbeddingInput::Document,
+                    &key(),
+                    context(&cancel)
+                )
                 .await
         ),
         EmbeddingError::Limit
@@ -347,6 +385,7 @@ async fn empty_and_preflight_failures_have_zero_socket_effects() {
             narrow
                 .embed(
                     &["x", "\u{1}".repeat(20).as_str()],
+                    EmbeddingInput::Document,
                     &key(),
                     context(&cancel)
                 )
@@ -357,7 +396,12 @@ async fn empty_and_preflight_failures_have_zero_socket_effects() {
     assert_eq!(
         error(
             adapter
-                .embed(&["x"], &SecretString::from(""), context(&cancel))
+                .embed(
+                    &["x"],
+                    EmbeddingInput::Document,
+                    &SecretString::from(""),
+                    context(&cancel)
+                )
                 .await
         ),
         EmbeddingError::Credential
@@ -365,7 +409,12 @@ async fn empty_and_preflight_failures_have_zero_socket_effects() {
     assert_eq!(
         error(
             adapter
-                .embed(&["x"], &SecretString::from("bad\r\nkey"), context(&cancel))
+                .embed(
+                    &["x"],
+                    EmbeddingInput::Document,
+                    &SecretString::from("bad\r\nkey"),
+                    context(&cancel)
+                )
                 .await
         ),
         EmbeddingError::Credential
@@ -375,30 +424,45 @@ async fn empty_and_preflight_failures_have_zero_socket_effects() {
     assert_eq!(
         error(
             tensor_bounded
-                .embed(&["a", "b"], &key(), context(&cancel))
+                .embed(
+                    &["a", "b"],
+                    EmbeddingInput::Document,
+                    &key(),
+                    context(&cancel)
+                )
                 .await
         ),
         EmbeddingError::Limit
     );
     assert_eq!(
-        error(OpenAiEmbeddings::new(
+        error(HttpEmbeddings::new(
+            EmbeddingApi::OpenAi {
+                request_dimensions: None
+            },
             &client,
             &endpoint,
             "fixture-model",
             3,
-            None,
             tensor_policy
         )),
         EmbeddingError::Limit
     );
     let expired = InferenceContext::new(&cancel, Instant::now());
     assert_eq!(
-        error(adapter.embed(&[], &key(), expired).await),
+        error(
+            adapter
+                .embed(&[], EmbeddingInput::Document, &key(), expired)
+                .await
+        ),
         EmbeddingError::Context(ContextError::Deadline)
     );
     cancel.cancel();
     assert_eq!(
-        error(adapter.embed(&["x"], &key(), context(&cancel)).await),
+        error(
+            adapter
+                .embed(&["x"], EmbeddingInput::Document, &key(), context(&cancel))
+                .await
+        ),
         EmbeddingError::Context(ContextError::Cancelled)
     );
     assert!(
@@ -411,7 +475,7 @@ fn adapter_fn<'a>(
     client: &'a BoundedClient,
     endpoint: &'a str,
     limits: EmbeddingLimits,
-) -> OpenAiEmbeddings<'a> {
+) -> HttpEmbeddings<'a> {
     adapter(client, endpoint, limits)
 }
 #[tokio::test]
@@ -445,7 +509,12 @@ async fn malformed_or_incomplete_responses_return_only_errors() {
         let cancel = Cancellation::default();
         let e = error(
             adapter(&client, &endpoint, limits())
-                .embed(&["fixture-input-canary"], &key(), context(&cancel))
+                .embed(
+                    &["fixture-input-canary"],
+                    EmbeddingInput::Document,
+                    &key(),
+                    context(&cancel),
+                )
                 .await,
         );
         assert!(matches!(
@@ -465,7 +534,12 @@ async fn malformed_or_incomplete_responses_return_only_errors() {
     assert_eq!(
         error(
             adapter(&client, &endpoint, limits())
-                .embed(&["a", "b"], &key(), context(&cancel))
+                .embed(
+                    &["a", "b"],
+                    EmbeddingInput::Document,
+                    &key(),
+                    context(&cancel)
+                )
                 .await
         ),
         EmbeddingError::Shape
@@ -486,7 +560,12 @@ async fn real_status_transport_origin_and_response_limits_remain_typed() {
         let cancel = Cancellation::default();
         let e = error(
             adapter(&client, &endpoint, limits())
-                .embed(&["fixture-input-canary"], &key(), context(&cancel))
+                .embed(
+                    &["fixture-input-canary"],
+                    EmbeddingInput::Document,
+                    &key(),
+                    context(&cancel),
+                )
                 .await,
         );
         assert_eq!(
@@ -504,7 +583,7 @@ async fn real_status_transport_origin_and_response_limits_remain_typed() {
     let cancel = Cancellation::default();
     let e = error(
         adapter(&client, &endpoint, limits())
-            .embed(&["x"], &key(), context(&cancel))
+            .embed(&["x"], EmbeddingInput::Document, &key(), context(&cancel))
             .await,
     );
     assert_eq!(e, EmbeddingError::Network(NetworkError::Connection));
@@ -513,7 +592,7 @@ async fn real_status_transport_origin_and_response_limits_remain_typed() {
     assert_eq!(
         error(
             adapter(&client, &wrong, limits())
-                .embed(&["x"], &key(), context(&cancel))
+                .embed(&["x"], EmbeddingInput::Document, &key(), context(&cancel))
                 .await
         ),
         EmbeddingError::Network(NetworkError::Origin)
@@ -525,7 +604,7 @@ async fn real_status_transport_origin_and_response_limits_remain_typed() {
     assert_eq!(
         error(
             adapter(&client, &endpoint, policy)
-                .embed(&["x"], &key(), context(&cancel))
+                .embed(&["x"], EmbeddingInput::Document, &key(), context(&cancel))
                 .await
         ),
         EmbeddingError::Limit
@@ -553,7 +632,12 @@ async fn later_batch_failure_exposes_no_partial_result_and_stops_requests() {
     assert_eq!(
         error(
             adapter(&client, &endpoint, policy)
-                .embed(&["first", "second", "third"], &key(), context(&cancel))
+                .embed(
+                    &["first", "second", "third"],
+                    EmbeddingInput::Document,
+                    &key(),
+                    context(&cancel)
+                )
                 .await
         ),
         EmbeddingError::Status(StatusCode::SERVICE_UNAVAILABLE)
@@ -584,7 +668,7 @@ async fn stalled_body_observes_shared_cancellation_and_original_deadline() {
         let context = InferenceContext::new(&cancel, Instant::now() + budget);
         let e = error(
             adapter(&client, &endpoint, limits())
-                .embed(&["x"], &key(), context)
+                .embed(&["x"], EmbeddingInput::Document, &key(), context)
                 .await,
         );
         assert_eq!(
@@ -616,7 +700,7 @@ async fn stalled_body_observes_shared_cancellation_and_original_deadline() {
     assert_eq!(
         error(
             adapter(&client, &endpoint, policy)
-                .embed(&["a", "b", "c"], &key(), context)
+                .embed(&["a", "b", "c"], EmbeddingInput::Document, &key(), context)
                 .await
         ),
         EmbeddingError::Network(NetworkError::Deadline)
@@ -653,7 +737,12 @@ async fn measure_direct_loopback_fixture() {
     for _ in 0..128 {
         let start = Instant::now();
         let output = adapter
-            .embed(&["x"; 8], &key(), context(&cancel))
+            .embed(
+                &["x"; 8],
+                EmbeddingInput::Document,
+                &key(),
+                context(&cancel),
+            )
             .await
             .unwrap();
         assert_eq!(output.vectors().len(), 8);
@@ -682,7 +771,13 @@ async fn guarded_admission_denies_before_send_and_after_response_without_vectors
     )]);
     let mut denied = || Err::<(), _>("synthetic-admission-denial");
     let failure = sdk
-        .embed_guarded(&["text"], &auth, context(&cancel), &mut denied)
+        .embed_guarded(
+            &["text"],
+            EmbeddingInput::Document,
+            &auth,
+            context(&cancel),
+            &mut denied,
+        )
         .await
         .err()
         .unwrap();
@@ -713,7 +808,13 @@ async fn guarded_admission_denies_before_send_and_after_response_without_vectors
             Err("synthetic-private-denial")
         }
     };
-    let call = sdk.embed_guarded(&["text"], &auth, context(&cancel), &mut gate);
+    let call = sdk.embed_guarded(
+        &["text"],
+        EmbeddingInput::Document,
+        &auth,
+        context(&cancel),
+        &mut gate,
+    );
     let revoke = async {
         f.observed.notified().await;
         admitted.store(false, std::sync::atomic::Ordering::SeqCst);

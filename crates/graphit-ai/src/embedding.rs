@@ -1,9 +1,15 @@
 //! Explicit embedding budgets and results; no profile or credential discovery.
-use crate::context::{ContextError, InferenceContext};
-use graphit_http::client::{NetworkEffect, NetworkError};
-use http::StatusCode;
-use http::{HeaderMap, HeaderValue, header};
+use crate::{
+    context::{ContextError, EncodeStop, InferenceContext},
+    embedding_wire::Decoded,
+};
+use graphit_http::client::{
+    BoundedClient, GuardedNetworkError, NetworkEffect, NetworkError, NetworkRequest,
+    NetworkRequestContext,
+};
+use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use secrecy::zeroize::Zeroizing;
+use serde::Serialize;
 use serde_json::value::RawValue;
 use std::fmt;
 
@@ -360,4 +366,200 @@ pub(crate) fn credential_headers(
         value,
     );
     Ok(headers)
+}
+
+/// Retrieval side of one embedding call, mapped to each provider's native input type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmbeddingInput {
+    Query,
+    Document,
+}
+
+impl From<EncodeStop> for EmbeddingError {
+    fn from(stop: EncodeStop) -> Self {
+        match stop {
+            EncodeStop::Context(error) => error.into(),
+            EncodeStop::Limit => Self::Limit,
+            EncodeStop::Allocation => Self::Allocation,
+            EncodeStop::Codec => Self::Codec,
+        }
+    }
+}
+
+/// Provider-specific request and response handling for [`EmbeddingCall::run`].
+pub(crate) trait EmbeddingWire {
+    /// Extra input checks before the empty-input shortcut.
+    fn validate(
+        &self,
+        _texts: &[&str],
+        _context: InferenceContext<'_>,
+    ) -> Result<(), EmbeddingError> {
+        Ok(())
+    }
+    /// End of the batch starting at `start`; always greater than `start`.
+    fn batch_end(
+        &self,
+        texts: &[&str],
+        start: usize,
+        context: InferenceContext<'_>,
+    ) -> Result<usize, EmbeddingError>;
+    fn encode(
+        &self,
+        texts: &[&str],
+        context: InferenceContext<'_>,
+    ) -> Result<Zeroizing<Vec<u8>>, EmbeddingError>;
+    fn endpoint(&self, count: usize) -> &str;
+    fn decode(
+        &self,
+        body: &[u8],
+        headers: &HeaderMap,
+        count: usize,
+        context: InferenceContext<'_>,
+    ) -> Result<Decoded, EmbeddingError>;
+}
+
+/// One finite embedding operation over sequential batches of a single endpoint family.
+pub(crate) struct EmbeddingCall<'a> {
+    pub(crate) client: &'a BoundedClient,
+    pub(crate) model: &'a str,
+    pub(crate) dimensions: usize,
+    pub(crate) limits: EmbeddingLimits,
+}
+impl<'a> EmbeddingCall<'a> {
+    /// Every batch is encoded once before the first network effect; a failure keeps
+    /// the validated vectors of earlier completed batches.
+    pub(crate) async fn run<W: EmbeddingWire, G, E>(
+        self,
+        wire: &W,
+        texts: &[&str],
+        headers: &HeaderMap,
+        context: InferenceContext<'_>,
+        gate: &mut G,
+    ) -> Result<EmbeddingBatch<'a>, GuardedEmbeddingError<E>>
+    where
+        G: FnMut() -> Result<(), E>,
+    {
+        let limits = self.limits;
+        let mut effect = NetworkEffect::NotSent;
+        let mut completed = Vec::new();
+        let mut usage = Vec::new();
+        let result: Result<(), EmbeddingFailure<E>> = async {
+            check_embedding_admission(gate, context)?;
+            limits.validate_input(texts, self.dimensions, context)?;
+            wire.validate(texts, context)?;
+            if texts.is_empty() {
+                check_embedding_admission(gate, context)?;
+                return Ok(());
+            }
+            let headers = configured_headers(headers, limits, context)?;
+            let mut start = 0;
+            while start < texts.len() {
+                check_embedding_admission(gate, context)?;
+                let end = wire.batch_end(texts, start, context)?;
+                wire.encode(&texts[start..end], context)?;
+                start = end;
+            }
+            texts
+                .len()
+                .checked_mul(limits.response_json_bytes)
+                .filter(|bytes| *bytes <= isize::MAX as usize)
+                .ok_or(EmbeddingError::Limit)?;
+            usage
+                .try_reserve_exact(texts.len())
+                .map_err(|_| EmbeddingError::Allocation)?;
+            completed
+                .try_reserve_exact(texts.len())
+                .map_err(|_| EmbeddingError::Allocation)?;
+            start = 0;
+            while start < texts.len() {
+                check_embedding_admission(gate, context)?;
+                let end = wire.batch_end(texts, start, context)?;
+                let count = end - start;
+                let body = wire.encode(&texts[start..end], context)?;
+                let response = self
+                    .client
+                    .execute_guarded(
+                        NetworkRequest {
+                            method: Method::POST,
+                            url: wire.endpoint(count),
+                            headers: &headers,
+                            body: &body,
+                        },
+                        NetworkRequestContext::new(context.deadline(), context.cancellation()),
+                        gate,
+                    )
+                    .await;
+                let response = match response {
+                    Ok(response) => {
+                        effect = NetworkEffect::MayHaveApplied;
+                        response
+                    }
+                    Err(error) => {
+                        if error.effect() == NetworkEffect::MayHaveApplied {
+                            effect = NetworkEffect::MayHaveApplied;
+                        }
+                        return Err(match error {
+                            GuardedNetworkError::Network { source, .. } => {
+                                EmbeddingFailure::Embedding(source.into())
+                            }
+                            GuardedNetworkError::Admission { source, .. } => {
+                                EmbeddingFailure::Admission(source)
+                            }
+                        });
+                    }
+                };
+                check_embedding_admission(gate, context)?;
+                if !response.status().is_success() {
+                    return Err(EmbeddingError::Status(response.status()).into());
+                }
+                if response.body().len() > limits.response_json_bytes {
+                    return Err(EmbeddingError::Limit.into());
+                }
+                let decoded = wire.decode(response.body(), response.headers(), count, context);
+                let admitted = check_embedding_admission(gate, context);
+                context.check()?;
+                let decoded = decoded?;
+                admitted?;
+                completed.extend(
+                    decoded
+                        .entries
+                        .into_iter()
+                        .map(|(index, vector)| (start + index, vector)),
+                );
+                if let Some(observed) = decoded.usage {
+                    usage.push(observed);
+                }
+                if let Some(error) = decoded.failure {
+                    return Err(error.into());
+                }
+                start = end;
+            }
+            check_embedding_admission(gate, context)?;
+            if completed.len() != texts.len() {
+                return Err(EmbeddingError::Shape.into());
+            }
+            Ok(())
+        }
+        .await;
+        match result {
+            Ok(()) => Ok(EmbeddingBatch::new(
+                self.model,
+                self.dimensions,
+                completed.into_iter().map(|(_, vector)| vector).collect(),
+            )
+            .with_usage(usage)),
+            Err(error) => Err(error.with_effect(effect).with_completed(completed, usage)),
+        }
+    }
+}
+
+/// Collapse an ungated result into its embedding error.
+pub(crate) fn ungated<T>(
+    result: Result<T, GuardedEmbeddingError<std::convert::Infallible>>,
+) -> Result<T, EmbeddingError> {
+    result.map_err(|error| match error {
+        GuardedEmbeddingError::Embedding { source, .. } => source,
+        GuardedEmbeddingError::Admission { source, .. } => match source {},
+    })
 }

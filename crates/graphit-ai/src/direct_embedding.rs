@@ -1,11 +1,9 @@
 //! Direct text embeddings using the caller's real Auth lease and HTTP pool.
 use crate::{
-    cohere_embedding::{CohereEmbeddings, CohereInput},
     context::InferenceContext,
-    embedding::{EmbeddingError, EmbeddingLimits, GuardedEmbeddingError},
-    google_embedding::{GoogleEmbeddings, GoogleEndpoints, GoogleFamily, GoogleInput},
-    openai::OpenAiEmbeddings,
-    voyage_embedding::{VoyageEmbeddings, VoyageInput},
+    embedding::{EmbeddingError, EmbeddingInput, EmbeddingLimits, GuardedEmbeddingError},
+    google_embedding::{GoogleEmbeddings, GoogleEndpoints, GoogleFamily},
+    http_embedding::{EmbeddingApi, HttpEmbeddings},
 };
 use graphit_auth::{
     ServiceBindingView, ServiceCredentialLease, ServicePurpose, ServiceUseError,
@@ -85,18 +83,11 @@ fn not_sent_embedding(source: EmbeddingError) -> DirectEmbeddingError {
     }
 }
 
-/// Retrieval mode is explicit and mapped to the selected provider's native input type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DirectEmbeddingInput {
-    Query,
-    Document,
-}
-
 /// Selection and authentication stay with Auth; all borrowed data lives only for this future.
 pub async fn embed(
     lease: &ServiceCredentialLease<'_>,
     texts: &[&str],
-    input: DirectEmbeddingInput,
+    input: EmbeddingInput,
     client: &BoundedClient,
     limits: EmbeddingLimits,
 ) -> Result<Vec<Vec<f32>>, DirectEmbeddingError> {
@@ -160,62 +151,41 @@ pub async fn embed(
     .map_err(not_sent_embedding)?;
     let mut gate = || lease.check();
     let result = match protocol {
-        DirectProtocol::Cohere => {
-            let input = match input {
-                DirectEmbeddingInput::Query => CohereInput::Query,
-                DirectEmbeddingInput::Document => CohereInput::Document,
-            };
-            CohereEmbeddings::new(client, endpoint, model, dimensions, limits)
-                .map_err(not_sent_embedding)?
-                .embed_guarded(texts, input, &headers, context, &mut gate)
-                .await
-        }
-        DirectProtocol::Voyage => {
-            let input = match input {
-                DirectEmbeddingInput::Query => VoyageInput::Query,
-                DirectEmbeddingInput::Document => VoyageInput::Document,
-            };
-            VoyageEmbeddings::new(client, endpoint, model, dimensions, limits)
-                .map_err(not_sent_embedding)?
-                .embed_guarded(texts, input, &headers, context, &mut gate)
-                .await
-        }
-        DirectProtocol::OpenAi | DirectProtocol::OpenAiCompatible => {
-            let request_dimensions = request_dimensions
-                .map(usize::try_from)
-                .transpose()
-                .map_err(|_| not_sent_embedding(EmbeddingError::Limit))?;
-            if let Some(width) = request_dimensions {
-                let native = match (protocol, model) {
-                    (DirectProtocol::OpenAi, "text-embedding-3-small") => 1536,
-                    (DirectProtocol::OpenAi, "text-embedding-3-large") => 3072,
-                    _ => return Err(not_sent_embedding(EmbeddingError::InvalidRequest)),
-                };
-                if width == 0 || width >= native || width != dimensions {
-                    return Err(not_sent_embedding(EmbeddingError::InvalidRequest));
+        DirectProtocol::Cohere
+        | DirectProtocol::Voyage
+        | DirectProtocol::OpenAi
+        | DirectProtocol::OpenAiCompatible => {
+            let api = match protocol {
+                DirectProtocol::Cohere => EmbeddingApi::Cohere,
+                DirectProtocol::Voyage => EmbeddingApi::Voyage,
+                _ => {
+                    let request_dimensions = request_dimensions
+                        .map(usize::try_from)
+                        .transpose()
+                        .map_err(|_| not_sent_embedding(EmbeddingError::Limit))?;
+                    if let Some(width) = request_dimensions {
+                        let native = match (protocol, model) {
+                            (DirectProtocol::OpenAi, "text-embedding-3-small") => 1536,
+                            (DirectProtocol::OpenAi, "text-embedding-3-large") => 3072,
+                            _ => return Err(not_sent_embedding(EmbeddingError::InvalidRequest)),
+                        };
+                        if width == 0 || width >= native || width != dimensions {
+                            return Err(not_sent_embedding(EmbeddingError::InvalidRequest));
+                        }
+                    }
+                    EmbeddingApi::OpenAi { request_dimensions }
                 }
-            }
-            OpenAiEmbeddings::new(
-                client,
-                endpoint,
-                model,
-                dimensions,
-                request_dimensions,
-                limits,
-            )
-            .map_err(not_sent_embedding)?
-            .embed_guarded(texts, &headers, context, &mut gate)
-            .await
+            };
+            HttpEmbeddings::new(api, client, endpoint, model, dimensions, limits)
+                .map_err(not_sent_embedding)?
+                .embed_guarded(texts, input, &headers, context, &mut gate)
+                .await
         }
         DirectProtocol::GoogleGemini1 | DirectProtocol::GoogleGemini2 => {
             let family = if protocol == DirectProtocol::GoogleGemini1 {
                 GoogleFamily::Gemini1
             } else {
                 GoogleFamily::Gemini2
-            };
-            let input = match input {
-                DirectEmbeddingInput::Query => GoogleInput::Query,
-                DirectEmbeddingInput::Document => GoogleInput::Document,
             };
             let batch_endpoint = batch_endpoint.ok_or(DirectEmbeddingError::UnsupportedBinding)?;
             GoogleEmbeddings::new(

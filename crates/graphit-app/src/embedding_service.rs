@@ -5,9 +5,9 @@
 //! selection does not require a local slot, manifest, process or loaded model.
 use axum::http::{HeaderMap, HeaderValue, header};
 use graphit_ai::{
-    direct_embedding::{self, DirectEmbeddingError, DirectEmbeddingInput},
-    embedding::{EmbeddingError, EmbeddingLimits, GuardedEmbeddingError},
-    graphit_embedding::{GraphitEmbeddingInput, GraphitEmbeddings},
+    direct_embedding::{self, DirectEmbeddingError},
+    embedding::{EmbeddingError, EmbeddingInput, EmbeddingLimits, GuardedEmbeddingError},
+    graphit_embedding::GraphitEmbeddings,
 };
 use graphit_auth::{
     ServiceBindingView, ServiceMode, ServicePurpose, ServiceSelection, ServiceUseError,
@@ -184,10 +184,10 @@ fn output(
     Ok(EmbeddingResult { metadata, vectors })
 }
 
-fn direct_input(input: EmbedInput) -> DirectEmbeddingInput {
+fn embedding_input(input: EmbedInput) -> EmbeddingInput {
     match input {
-        EmbedInput::Query | EmbedInput::CodeQuery => DirectEmbeddingInput::Query,
-        EmbedInput::Document | EmbedInput::CodeDocument => DirectEmbeddingInput::Document,
+        EmbedInput::Query | EmbedInput::CodeQuery => EmbeddingInput::Query,
+        EmbedInput::Document | EmbedInput::CodeDocument => EmbeddingInput::Document,
     }
 }
 
@@ -269,7 +269,7 @@ pub async fn embed_direct(
     let vectors = direct_embedding::embed(
         &lease,
         &texts,
-        direct_input(operation.input),
+        embedding_input(operation.input),
         resources.http.ok_or(EmbeddingServiceError::MissingHttp)?,
         resources.limits,
     )
@@ -451,10 +451,7 @@ pub async fn embed(
                 headers.insert(header::AUTHORIZATION, value);
             }
             let texts: Vec<_> = operation.texts.iter().map(String::as_str).collect();
-            let input = match operation.input {
-                EmbedInput::Query | EmbedInput::CodeQuery => GraphitEmbeddingInput::Query,
-                EmbedInput::Document | EmbedInput::CodeDocument => GraphitEmbeddingInput::Document,
-            };
+            let input = embedding_input(operation.input);
             let original = lease.original()?;
             let context = graphit_ai::context::InferenceContext::new(
                 original.cancellation(),
@@ -763,18 +760,18 @@ mod tests {
 
     #[test]
     fn code_roles_select_provider_query_or_document_without_prefixing_text() {
-        assert_eq!(direct_input(EmbedInput::Query), DirectEmbeddingInput::Query);
+        assert_eq!(embedding_input(EmbedInput::Query), EmbeddingInput::Query);
         assert_eq!(
-            direct_input(EmbedInput::CodeQuery),
-            DirectEmbeddingInput::Query
+            embedding_input(EmbedInput::CodeQuery),
+            EmbeddingInput::Query
         );
         assert_eq!(
-            direct_input(EmbedInput::Document),
-            DirectEmbeddingInput::Document
+            embedding_input(EmbedInput::Document),
+            EmbeddingInput::Document
         );
         assert_eq!(
-            direct_input(EmbedInput::CodeDocument),
-            DirectEmbeddingInput::Document
+            embedding_input(EmbedInput::CodeDocument),
+            EmbeddingInput::Document
         );
     }
 }

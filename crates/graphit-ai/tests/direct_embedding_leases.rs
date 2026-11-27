@@ -3,8 +3,8 @@ use crate::rerank_http as tcp;
 use auth::{AuthFixture, EMBEDDING_KEY, EmbeddingConfig, MCP_KEY, RERANK_KEY, request};
 use graphit_ai::{
     context::ContextError,
-    direct_embedding::{self, DirectEmbeddingError, DirectEmbeddingInput},
-    embedding::{EmbeddingError, EmbeddingLimits},
+    direct_embedding::{self, DirectEmbeddingError},
+    embedding::{EmbeddingError, EmbeddingInput, EmbeddingLimits},
 };
 use graphit_auth::{
     ServicePurpose, ServiceUseError,
@@ -151,7 +151,7 @@ async fn finish_fixture(tcp: tcp::Fixture) -> usize {
 #[tokio::test]
 async fn real_leases_preserve_batched_vectors_roles_literal_binding_and_service_key() {
     for protocol in [DirectProtocol::Cohere, DirectProtocol::Voyage] {
-        for input in [DirectEmbeddingInput::Query, DirectEmbeddingInput::Document] {
+        for input in [EmbeddingInput::Query, EmbeddingInput::Document] {
             let vectors = [[0.5, -0.0, 1.0], [0.25, 0.75, 1.0], [0.125, 0.875, 1.0]];
             let tcp = fixture(vec![
                 reply(rows(protocol, &vectors[..2])),
@@ -206,10 +206,10 @@ async fn real_leases_preserve_batched_vectors_roles_literal_binding_and_service_
                     }
                 );
                 let role = match (protocol, input) {
-                    (DirectProtocol::Cohere, DirectEmbeddingInput::Query) => "search_query",
-                    (DirectProtocol::Cohere, DirectEmbeddingInput::Document) => "search_document",
-                    (_, DirectEmbeddingInput::Query) => "query",
-                    (_, DirectEmbeddingInput::Document) => "document",
+                    (DirectProtocol::Cohere, EmbeddingInput::Query) => "search_query",
+                    (DirectProtocol::Cohere, EmbeddingInput::Document) => "search_document",
+                    (_, EmbeddingInput::Query) => "query",
+                    (_, EmbeddingInput::Document) => "document",
                 };
                 assert_eq!(captured.body["input_type"], role);
                 assert!(captured.body.get("output_dimension").is_none());
@@ -248,7 +248,7 @@ async fn incompatible_real_bindings_do_not_send() {
             direct_embedding::embed(
                 &lease,
                 &["fixture-private-text"],
-                DirectEmbeddingInput::Query,
+                EmbeddingInput::Query,
                 &client(&tcp.origin),
                 limits(1),
             )
@@ -276,16 +276,10 @@ async fn empty_total_limits_and_late_preflight_do_not_send_and_empty_still_check
         let lease = selection.credential().unwrap();
         let transport = client(&tcp.origin);
         assert!(
-            direct_embedding::embed(
-                &lease,
-                &[],
-                DirectEmbeddingInput::Query,
-                &transport,
-                limits(1)
-            )
-            .await
-            .unwrap()
-            .is_empty()
+            direct_embedding::embed(&lease, &[], EmbeddingInput::Query, &transport, limits(1))
+                .await
+                .unwrap()
+                .is_empty()
         );
         let narrow = EmbeddingLimits::new(100, 10000, 16, 1600, 1, 180, 10000).unwrap();
         let escaped = "\\".repeat(100);
@@ -293,7 +287,7 @@ async fn empty_total_limits_and_late_preflight_do_not_send_and_empty_still_check
             direct_embedding::embed(
                 &lease,
                 &["small", &escaped],
-                DirectEmbeddingInput::Document,
+                EmbeddingInput::Document,
                 &transport,
                 narrow,
             )
@@ -312,7 +306,7 @@ async fn empty_total_limits_and_late_preflight_do_not_send_and_empty_still_check
             direct_embedding::embed(
                 &lease,
                 &["small"],
-                DirectEmbeddingInput::Query,
+                EmbeddingInput::Query,
                 &transport,
                 narrow,
             )
@@ -331,7 +325,7 @@ async fn empty_total_limits_and_late_preflight_do_not_send_and_empty_still_check
                 direct_embedding::embed(
                     &lease,
                     texts,
-                    DirectEmbeddingInput::Query,
+                    EmbeddingInput::Query,
                     &transport,
                     limits(1),
                 )
@@ -377,7 +371,7 @@ async fn physical_revocation_after_successful_batch_discards_vectors_and_prevent
         let call = direct_embedding::embed(
             &lease,
             &["first", "second", "must-not-send"],
-            DirectEmbeddingInput::Document,
+            EmbeddingInput::Document,
             &transport,
             limits(1),
         );
@@ -432,7 +426,7 @@ async fn original_context_before_entry_preserves_auth_cause_and_zero_send() {
             direct_embedding::embed(
                 &lease,
                 &["text"],
-                DirectEmbeddingInput::Query,
+                EmbeddingInput::Query,
                 &client(&tcp.origin),
                 limits(1),
             )
@@ -514,7 +508,7 @@ async fn check_original_cancel_and_deadline_during_response(protocol: DirectProt
         let call = direct_embedding::embed(
             &lease,
             &["text"],
-            DirectEmbeddingInput::Query,
+            EmbeddingInput::Query,
             &transport,
             limits(1),
         );
@@ -603,7 +597,7 @@ async fn later_status_codec_shape_and_finite_errors_preserve_typed_cause_without
                 direct_embedding::embed(
                     &lease,
                     &["first", "fixture-private-text", "must-not-send"],
-                    DirectEmbeddingInput::Document,
+                    EmbeddingInput::Document,
                     &client(&tcp.origin),
                     limits(1),
                 )
@@ -646,7 +640,7 @@ async fn transport_origin_rejection_retains_not_sent_and_network_cause() {
         direct_embedding::embed(
             &lease,
             &["text"],
-            DirectEmbeddingInput::Query,
+            EmbeddingInput::Query,
             &client(&other_origin),
             limits(1),
         )
@@ -680,7 +674,7 @@ async fn openai_compatible_google_leases_preserve_literal_options_routes_and_ret
         DirectProtocol::GoogleGemini1,
         DirectProtocol::GoogleGemini2,
     ] {
-        for input in [DirectEmbeddingInput::Query, DirectEmbeddingInput::Document] {
+        for input in [EmbeddingInput::Query, EmbeddingInput::Document] {
             let options: &[Option<u32>] = if protocol == DirectProtocol::OpenAi {
                 &[None, Some(3)]
             } else {
@@ -784,7 +778,7 @@ async fn openai_compatible_google_leases_preserve_literal_options_routes_and_ret
                             }
                             assert_eq!(item["embedContentConfig"]["outputDimensionality"], 3);
                             let prefix = if protocol == DirectProtocol::GoogleGemini2 {
-                                if input == DirectEmbeddingInput::Query {
+                                if input == EmbeddingInput::Query {
                                     "task: search result | query: "
                                 } else {
                                     "title: none | text: "
@@ -799,7 +793,7 @@ async fn openai_compatible_google_leases_preserve_literal_options_routes_and_ret
                             if protocol == DirectProtocol::GoogleGemini1 {
                                 assert_eq!(
                                     item["embedContentConfig"]["taskType"],
-                                    if input == DirectEmbeddingInput::Query {
+                                    if input == EmbeddingInput::Query {
                                         "RETRIEVAL_QUERY"
                                     } else {
                                         "RETRIEVAL_DOCUMENT"
@@ -882,7 +876,7 @@ async fn changed_captured_openai_dimension_or_google_batch_route_invalidates_lea
                 direct_embedding::embed(
                     &lease,
                     texts,
-                    DirectEmbeddingInput::Query,
+                    EmbeddingInput::Query,
                     &client(&tcp.origin),
                     limits(2),
                 )
@@ -925,7 +919,7 @@ async fn service_original_without_deadline_is_causal_not_sent() {
         direct_embedding::embed(
             &lease,
             &["fixture-private-text"],
-            DirectEmbeddingInput::Query,
+            EmbeddingInput::Query,
             &client(&tcp.origin),
             limits(1),
         )

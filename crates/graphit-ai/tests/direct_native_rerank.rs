@@ -2,9 +2,9 @@ use crate::direct_rerank_auth as auth;
 use crate::rerank_http as wire;
 use auth::{AuthFixture, MCP_KEY, RERANK_KEY, request};
 use graphit_ai::{
-    cohere_rerank::CohereReranker,
     context::{ContextError, InferenceContext},
     direct_native_rerank::{self, DirectNativeRerankError},
+    http_rerank::{HttpReranker, RerankApi},
     native_rerank::{GuardedRerankError, NativeRerankError, NativeRerankLimits},
 };
 use graphit_auth::{
@@ -589,8 +589,14 @@ async fn guarded_sdk_retains_opaque_typed_cause_and_rechecks_context_after_callb
     let transport = client(&tcp.origin);
     let cancellation = Cancellation::default();
     let context = InferenceContext::new(&cancellation, Instant::now() + Duration::from_secs(30));
-    let adapter =
-        CohereReranker::new(&transport, &tcp.origin, "fixture-native-model", limits(1)).unwrap();
+    let adapter = HttpReranker::new(
+        RerankApi::Cohere,
+        &transport,
+        &tcp.origin,
+        "fixture-native-model",
+        limits(1),
+    )
+    .unwrap();
     let mut deny = || Err(PrivateCause);
     let result = adapter
         .score_guarded(

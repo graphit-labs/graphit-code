@@ -1,18 +1,17 @@
 //! Google text retrieval embeddings with explicit family and captured endpoints.
+pub use crate::embedding::EmbeddingInput as GoogleInput;
 use crate::{
-    context::InferenceContext,
+    context::{InferenceContext, encode_json},
     embedding::{
-        EmbeddingBatch, EmbeddingError, EmbeddingFailure, EmbeddingLimits, GuardedEmbeddingError,
-        check_embedding_admission,
+        EmbeddingBatch, EmbeddingCall, EmbeddingError, EmbeddingInput, EmbeddingLimits,
+        EmbeddingWire, GuardedEmbeddingError, credential_headers, ungated,
     },
+    embedding_wire::{self, Decoded, Format},
 };
-use graphit_http::client::{
-    BoundedClient, GuardedNetworkError, NetworkEffect, NetworkRequest, NetworkRequestContext,
-};
-use http::{HeaderMap, Method, Uri};
+use graphit_http::client::BoundedClient;
+use http::{HeaderMap, Uri};
 use secrecy::{ExposeSecret, SecretString, zeroize::Zeroizing};
 use serde::Serialize;
-use std::io::{self, Write};
 
 /// The caller selects the family; a model name never supplies implicit capabilities.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -25,32 +24,23 @@ impl GoogleFamily {
     pub fn max_input_prefix_bytes(self) -> usize {
         match self {
             Self::Gemini1 => 0,
-            Self::Gemini2 => GoogleInput::Query
-                .prefix()
+            Self::Gemini2 => prefix(EmbeddingInput::Query)
                 .len()
-                .max(GoogleInput::Document.prefix().len()),
+                .max(prefix(EmbeddingInput::Document).len()),
         }
     }
 }
 
-/// Asymmetric text retrieval mode for each call.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum GoogleInput {
-    Document,
-    Query,
-}
-impl GoogleInput {
-    fn task_type(self) -> &'static str {
-        match self {
-            Self::Document => "RETRIEVAL_DOCUMENT",
-            Self::Query => "RETRIEVAL_QUERY",
-        }
+fn task_type(input: EmbeddingInput) -> &'static str {
+    match input {
+        EmbeddingInput::Document => "RETRIEVAL_DOCUMENT",
+        EmbeddingInput::Query => "RETRIEVAL_QUERY",
     }
-    fn prefix(self) -> &'static str {
-        match self {
-            Self::Document => "title: none | text: ",
-            Self::Query => "task: search result | query: ",
-        }
+}
+fn prefix(input: EmbeddingInput) -> &'static str {
+    match input {
+        EmbeddingInput::Document => "title: none | text: ",
+        EmbeddingInput::Query => "task: search result | query: ",
     }
 }
 /// Captured operation endpoints for the same Google model resource.
@@ -121,31 +111,29 @@ impl<'a> GoogleEmbeddings<'a> {
     pub async fn embed(
         &self,
         texts: &[&str],
-        input: GoogleInput,
+        input: EmbeddingInput,
         key: &SecretString,
         context: InferenceContext<'_>,
     ) -> Result<EmbeddingBatch<'a>, EmbeddingError> {
-        let mut gate = || Ok::<(), std::convert::Infallible>(());
         self.limits
             .validate_input(texts, self.dimensions, context)?;
         let headers = if texts.is_empty() {
             HeaderMap::new()
         } else {
-            crate::embedding::credential_headers(key.expose_secret(), true, self.limits)?
+            credential_headers(key.expose_secret(), true, self.limits)?
         };
-        self.embed_guarded(texts, input, &headers, context, &mut gate)
-            .await
-            .map_err(|error| match error {
-                GuardedEmbeddingError::Embedding { source, .. } => source,
-                GuardedEmbeddingError::Admission { source, .. } => match source {},
-            })
+        let mut gate = || Ok(());
+        ungated(
+            self.embed_guarded(texts, input, &headers, context, &mut gate)
+                .await,
+        )
     }
 
     /// Borrow admission and credential for the original finite embedding operation.
     pub async fn embed_guarded<G, E>(
         &self,
         texts: &[&str],
-        input: GoogleInput,
+        input: EmbeddingInput,
         headers: &HeaderMap,
         context: InferenceContext<'_>,
         gate: &mut G,
@@ -153,144 +141,68 @@ impl<'a> GoogleEmbeddings<'a> {
     where
         G: FnMut() -> Result<(), E>,
     {
-        let mut effect = NetworkEffect::NotSent;
-        let mut completed = Vec::new();
-        let mut usage = Vec::new();
-        let result: Result<(), EmbeddingFailure<E>> = async {
-            check_embedding_admission(gate, context)?;
-            self.limits
-                .validate_input(texts, self.dimensions, context)?;
-            let prefix = if self.family == GoogleFamily::Gemini2 {
-                input.prefix()
-            } else {
-                ""
-            };
-            // Include every prefix before allocating or opening any socket.
-            let mut bytes = 0usize;
-            for text in texts {
-                context.check()?;
-                bytes = bytes
-                    .checked_add(text.len())
-                    .and_then(|n| n.checked_add(prefix.len()))
-                    .ok_or(EmbeddingError::Limit)?;
-                if bytes > self.limits.max_input_bytes {
-                    return Err(EmbeddingError::Limit.into());
-                }
-            }
-            if texts.is_empty() {
-                check_embedding_admission(gate, context)?;
-                return Ok(());
-            }
-            let headers = crate::embedding::configured_headers(headers, self.limits, context)?;
-            for chunk in texts.chunks(self.limits.max_batch) {
-                check_embedding_admission(gate, context)?;
-                self.encode(chunk, input, prefix, context)?;
-            }
-            texts
-                .len()
-                .checked_mul(self.limits.response_json_bytes)
-                .filter(|bytes| *bytes <= isize::MAX as usize)
+        let prefix = if self.family == GoogleFamily::Gemini2 {
+            prefix(input)
+        } else {
+            ""
+        };
+        EmbeddingCall {
+            client: self.client,
+            model: self.model_resource,
+            dimensions: self.dimensions,
+            limits: self.limits,
+        }
+        .run(
+            &Wire {
+                google: self,
+                input,
+                prefix,
+            },
+            texts,
+            headers,
+            context,
+            gate,
+        )
+        .await
+    }
+}
+
+struct Wire<'w, 'a> {
+    google: &'w GoogleEmbeddings<'a>,
+    input: EmbeddingInput,
+    prefix: &'static str,
+}
+impl EmbeddingWire for Wire<'_, '_> {
+    // Include every prefix before allocating or opening any socket.
+    fn validate(
+        &self,
+        texts: &[&str],
+        context: InferenceContext<'_>,
+    ) -> Result<(), EmbeddingError> {
+        let mut bytes = 0usize;
+        for text in texts {
+            context.check()?;
+            bytes = bytes
+                .checked_add(text.len())
+                .and_then(|n| n.checked_add(self.prefix.len()))
                 .ok_or(EmbeddingError::Limit)?;
-            usage
-                .try_reserve_exact(texts.len())
-                .map_err(|_| EmbeddingError::Allocation)?;
-            completed
-                .try_reserve_exact(texts.len())
-                .map_err(|_| EmbeddingError::Allocation)?;
-            for chunk in texts.chunks(self.limits.max_batch) {
-                check_embedding_admission(gate, context)?;
-                let body = self.encode(chunk, input, prefix, context)?;
-                let single = chunk.len() == 1;
-                let response = self
-                    .client
-                    .execute_guarded(
-                        NetworkRequest {
-                            method: Method::POST,
-                            url: if single {
-                                self.single_endpoint
-                            } else {
-                                self.batch_endpoint
-                            },
-                            headers: &headers,
-                            body: &body,
-                        },
-                        NetworkRequestContext::new(context.deadline(), context.cancellation()),
-                        gate,
-                    )
-                    .await;
-                let response = match response {
-                    Ok(response) => {
-                        effect = NetworkEffect::MayHaveApplied;
-                        response
-                    }
-                    Err(error) => {
-                        if error.effect() == NetworkEffect::MayHaveApplied {
-                            effect = NetworkEffect::MayHaveApplied;
-                        }
-                        return Err(match error {
-                            GuardedNetworkError::Network { source, .. } => {
-                                EmbeddingFailure::Embedding(source.into())
-                            }
-                            GuardedNetworkError::Admission { source, .. } => {
-                                EmbeddingFailure::Admission(source)
-                            }
-                        });
-                    }
-                };
-                check_embedding_admission(gate, context)?;
-                if !response.status().is_success() {
-                    return Err(EmbeddingError::Status(response.status()).into());
-                }
-                if response.body().len() > self.limits.response_json_bytes {
-                    return Err(EmbeddingError::Limit.into());
-                }
-                let decoded = decode(
-                    response.body(),
-                    chunk.len(),
-                    self.dimensions,
-                    single,
-                    context,
-                );
-                let admitted = check_embedding_admission(gate, context);
-                context.check()?;
-                let decoded = decoded?;
-                admitted?;
-                let offset = completed.len();
-                completed.extend(
-                    decoded
-                        .entries
-                        .into_iter()
-                        .map(|(index, vector)| (offset + index, vector)),
-                );
-                if let Some(observed) = decoded.usage {
-                    usage.push(observed);
-                }
-                if let Some(error) = decoded.failure {
-                    return Err(error.into());
-                }
+            if bytes > self.google.limits.max_input_bytes {
+                return Err(EmbeddingError::Limit);
             }
-            check_embedding_admission(gate, context)?;
-            if completed.len() != texts.len() {
-                return Err(EmbeddingError::Shape.into());
-            }
-            Ok(())
         }
-        .await;
-        match result {
-            Ok(()) => Ok(EmbeddingBatch::new(
-                self.model_resource,
-                self.dimensions,
-                completed.into_iter().map(|(_, vector)| vector).collect(),
-            )
-            .with_usage(usage)),
-            Err(error) => Err(error.with_effect(effect).with_completed(completed, usage)),
-        }
+        Ok(())
+    }
+    fn batch_end(
+        &self,
+        texts: &[&str],
+        start: usize,
+        _context: InferenceContext<'_>,
+    ) -> Result<usize, EmbeddingError> {
+        Ok(texts.len().min(start + self.google.limits.max_batch))
     }
     fn encode(
         &self,
         texts: &[&str],
-        input: GoogleInput,
-        prefix: &str,
         context: InferenceContext<'_>,
     ) -> Result<Zeroizing<Vec<u8>>, EmbeddingError> {
         let mut prepared = Vec::new();
@@ -301,13 +213,13 @@ impl<'a> GoogleEmbeddings<'a> {
             context.check()?;
             let len = text
                 .len()
-                .checked_add(prefix.len())
+                .checked_add(self.prefix.len())
                 .ok_or(EmbeddingError::Limit)?;
             let mut value = Zeroizing::new(String::new());
             value
                 .try_reserve_exact(len)
                 .map_err(|_| EmbeddingError::Allocation)?;
-            value.push_str(prefix);
+            value.push_str(self.prefix);
             value.push_str(text);
             prepared.push(value);
         }
@@ -318,44 +230,57 @@ impl<'a> GoogleEmbeddings<'a> {
         for text in &prepared {
             context.check()?;
             requests.push(Request {
-                model: self.model_resource,
+                model: self.google.model_resource,
                 content: Content {
                     parts: [Part { text }],
                 },
                 config: Config {
-                    output_dimensionality: self.request_dimensions,
-                    task_type: (self.family == GoogleFamily::Gemini1).then(|| input.task_type()),
+                    output_dimensionality: self.google.request_dimensions,
+                    task_type: (self.google.family == GoogleFamily::Gemini1)
+                        .then(|| task_type(self.input)),
                 },
             });
         }
-        let mut writer = BoundedWriter {
-            bytes: Zeroizing::new(Vec::new()),
-            cap: self.limits.request_json_bytes,
-            context,
-            failure: None,
-        };
-        let result = if requests.len() == 1 {
-            let request = &requests[0];
-            serde_json::to_writer(
-                &mut writer,
+        let cap = self.google.limits.request_json_bytes;
+        Ok(if let [request] = requests.as_slice() {
+            encode_json(
                 &SingleRequest {
                     content: &request.content,
                     config: &request.config,
                 },
+                cap,
+                context,
             )
         } else {
-            serde_json::to_writer(
-                &mut writer,
+            encode_json(
                 &BatchRequest {
                     requests: &requests,
                 },
+                cap,
+                context,
             )
-        };
-        if result.is_err() {
-            return Err(writer.failure.unwrap_or(EmbeddingError::Codec));
+        }?)
+    }
+    fn endpoint(&self, count: usize) -> &str {
+        if count == 1 {
+            self.google.single_endpoint
+        } else {
+            self.google.batch_endpoint
         }
-        context.check()?;
-        Ok(writer.bytes)
+    }
+    fn decode(
+        &self,
+        body: &[u8],
+        _headers: &HeaderMap,
+        count: usize,
+        context: InferenceContext<'_>,
+    ) -> Result<Decoded, EmbeddingError> {
+        let format = if count == 1 {
+            Format::GoogleSingle
+        } else {
+            Format::GoogleBatch
+        };
+        embedding_wire::decode(body, count, self.google.dimensions, format, context)
     }
 }
 fn coherent_endpoint(endpoint: &str, resource: &str, operation: &str) -> bool {
@@ -403,70 +328,4 @@ struct SingleRequest<'a> {
 #[derive(Serialize)]
 struct BatchRequest<'a> {
     requests: &'a [Request<'a>],
-}
-struct BoundedWriter<'a> {
-    bytes: Zeroizing<Vec<u8>>,
-    cap: usize,
-    context: InferenceContext<'a>,
-    failure: Option<EmbeddingError>,
-}
-impl Write for BoundedWriter<'_> {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        let result = (|| {
-            self.context.check()?;
-            let required = self
-                .bytes
-                .len()
-                .checked_add(data.len())
-                .ok_or(EmbeddingError::Limit)?;
-            if required > self.cap {
-                return Err(EmbeddingError::Limit);
-            }
-            if required > self.bytes.capacity() {
-                // Geometric growth avoids reallocating for each Serde fragment,
-                // while the requested capacity remains within the byte budget.
-                let target = self
-                    .bytes
-                    .capacity()
-                    .max(data.len())
-                    .checked_mul(2)
-                    .unwrap_or(self.cap)
-                    .min(self.cap)
-                    .max(required);
-                let additional = target - self.bytes.len();
-                self.bytes
-                    .try_reserve_exact(additional)
-                    .map_err(|_| EmbeddingError::Allocation)?;
-            }
-            self.bytes.extend_from_slice(data);
-            Ok(data.len())
-        })();
-        result.map_err(|e| {
-            self.failure = Some(e);
-            io::Error::other("embedding encoding failed")
-        })
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-fn decode(
-    body: &[u8],
-    count: usize,
-    width: usize,
-    single: bool,
-    context: InferenceContext<'_>,
-) -> Result<crate::embedding_wire::Decoded, EmbeddingError> {
-    crate::embedding_wire::decode(
-        body,
-        count,
-        width,
-        if single {
-            crate::embedding_wire::Format::GoogleSingle
-        } else {
-            crate::embedding_wire::Format::GoogleBatch
-        },
-        context,
-    )
 }

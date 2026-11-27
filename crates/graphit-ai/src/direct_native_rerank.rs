@@ -1,11 +1,9 @@
 //! Direct native reranking using the caller's real Auth lease and HTTP pool.
 use crate::{
-    cohere_rerank::CohereReranker,
     context::InferenceContext,
-    jina_rerank::JinaReranker,
+    http_rerank::{HttpReranker, RerankApi},
     native_rerank::{GuardedRerankError, NativeRerankError, NativeRerankLimits},
     rerank_wire::credential_headers,
-    voyage_rerank::VoyageReranker,
 };
 use graphit_auth::{
     ServiceBindingView, ServiceCredentialLease, ServicePurpose, ServiceUseError,
@@ -103,17 +101,12 @@ pub async fn score(
     else {
         return Err(DirectNativeRerankError::UnsupportedBinding);
     };
-    if !matches!(
-        protocol,
-        DirectProtocol::Cohere
-            | DirectProtocol::CohereV2
-            | DirectProtocol::Voyage
-            | DirectProtocol::VoyageV1
-            | DirectProtocol::Jina
-            | DirectProtocol::JinaV1
-    ) {
-        return Err(DirectNativeRerankError::UnsupportedBinding);
-    }
+    let api = match protocol {
+        DirectProtocol::Cohere | DirectProtocol::CohereV2 => RerankApi::Cohere,
+        DirectProtocol::Voyage | DirectProtocol::VoyageV1 => RerankApi::Voyage,
+        DirectProtocol::Jina | DirectProtocol::JinaV1 => RerankApi::Jina,
+        _ => return Err(DirectNativeRerankError::UnsupportedBinding),
+    };
     let original = lease.original().map_err(not_sent_service)?;
     let deadline = original
         .snapshot()
@@ -137,27 +130,10 @@ pub async fn score(
         .ok_or_else(|| not_sent_service(ServiceUseError::MissingCredential))?;
     let headers = credential_headers(key, limits, context).map_err(not_sent_rerank)?;
     let mut gate = || lease.check();
-    let result = match protocol {
-        DirectProtocol::Cohere | DirectProtocol::CohereV2 => {
-            CohereReranker::new(client, endpoint, model, limits)
-                .map_err(not_sent_rerank)?
-                .score_guarded(query, documents, &headers, context, &mut gate)
-                .await
-        }
-        DirectProtocol::Voyage | DirectProtocol::VoyageV1 => {
-            VoyageReranker::new(client, endpoint, model, limits)
-                .map_err(not_sent_rerank)?
-                .score_guarded(query, documents, &headers, context, &mut gate)
-                .await
-        }
-        DirectProtocol::Jina | DirectProtocol::JinaV1 => {
-            JinaReranker::new(client, endpoint, model, limits)
-                .map_err(not_sent_rerank)?
-                .score_guarded(query, documents, &headers, context, &mut gate)
-                .await
-        }
-        _ => return Err(DirectNativeRerankError::UnsupportedBinding),
-    };
+    let result = HttpReranker::new(api, client, endpoint, model, limits)
+        .map_err(not_sent_rerank)?
+        .score_guarded(query, documents, &headers, context, &mut gate)
+        .await;
     // A successful nonempty result completed at least one actual HTTP batch.
     let effect = result
         .as_ref()
