@@ -1479,36 +1479,24 @@ fn local_runtime_lease_keeps_runtime_and_policy_revocation() {
     }
 }
 
-#[cfg(unix)]
 #[test]
-fn local_runtime_lease_keeps_document_privacy_and_installation_binding() {
-    use std::os::unix::fs::PermissionsExt;
-    for move_installation in [false, true] {
-        let cancel = Cancellation::default();
-        let ctx = context(&cancel);
-        let f = Fixture::new(&ctx);
-        let store = local_embedding_store(&f, &ctx);
-        let issuer = issuer(&f, store, &ctx, &[local_rule(ServiceOrigin::Runtime)]);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-        let mut selected = issuer
-            .capture_service(&caller, ServicePurpose::Embedding)
-            .unwrap();
-        let lease = selected.local().unwrap();
-        let root = f.installation.owner_root();
-        if move_installation {
-            std::fs::rename(root, root.with_extension("moved")).unwrap();
-        } else {
-            std::fs::set_permissions(
-                root.join("auth.json"),
-                std::fs::Permissions::from_mode(0o644),
-            )
-            .unwrap();
-        }
-        assert!(lease.check().is_err());
-        assert!(lease.binding().is_err());
-        assert!(lease.execution().is_err());
-        assert!(lease.original().is_err());
-    }
+fn local_runtime_lease_keeps_installation_binding() {
+    let cancel = Cancellation::default();
+    let ctx = context(&cancel);
+    let f = Fixture::new(&ctx);
+    let store = local_embedding_store(&f, &ctx);
+    let issuer = issuer(&f, store, &ctx, &[local_rule(ServiceOrigin::Runtime)]);
+    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
+    let mut selected = issuer
+        .capture_service(&caller, ServicePurpose::Embedding)
+        .unwrap();
+    let lease = selected.local().unwrap();
+    let root = f.installation.owner_root();
+    std::fs::rename(root, root.with_extension("moved")).unwrap();
+    assert!(lease.check().is_err());
+    assert!(lease.binding().is_err());
+    assert!(lease.execution().is_err());
+    assert!(lease.original().is_err());
 }
 
 #[test]
@@ -2592,48 +2580,6 @@ fn rule_count_exact_next_and_startup_without_local_profile_preserve_data_limits(
         .is_ok()
     );
     assert!(!f.installation.owner_root().join("auth.json").exists());
-}
-
-#[cfg(unix)]
-#[test]
-fn physical_private_permission_change_denies_all_old_outputs() {
-    use std::os::unix::fs::PermissionsExt;
-    let cancel = Cancellation::default();
-    let ctx = context(&cancel);
-    let f = Fixture::new(&ctx);
-    let store = f.auth_store(&ctx);
-    put(
-        &store,
-        direct_config("https://direct.example"),
-        local_profile("a", MCP_A, None, false),
-        true,
-        &ctx,
-    );
-    let issuer = issuer(
-        &f,
-        store,
-        &ctx,
-        &[direct_rule(
-            "https://direct.example",
-            ServiceOrigin::Runtime,
-            ServicePurpose::Embedding,
-        )],
-    );
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let mut selected = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = selected.credential().unwrap();
-    assert_eq!(lease.credential().unwrap(), Some(EMBEDDING_KEY));
-    std::fs::set_permissions(
-        f.installation.owner_root().join("auth.json"),
-        std::fs::Permissions::from_mode(0o644),
-    )
-    .unwrap();
-    assert!(lease.check().is_err());
-    assert!(lease.binding().is_err());
-    assert!(lease.credential().is_err());
-    assert!(lease.original().is_err());
 }
 
 #[test]

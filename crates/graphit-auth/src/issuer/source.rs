@@ -36,6 +36,7 @@ pub(super) struct LocalProof {
 }
 pub(super) enum SourceProof<'a> {
     Runtime {
+        original: Arc<graphit_core::file_io::SnapshotContext>,
         key: RuntimeKeyBorrow<'a>,
         digest: Zeroizing<Id>,
     },
@@ -61,7 +62,14 @@ impl SourceProof<'_> {
     ) -> Result<(), AuthError> {
         request.check().map_err(|_| AuthError::Request)?;
         match self {
-            Self::Runtime { key, digest } => {
+            Self::Runtime {
+                original,
+                key,
+                digest,
+            } => {
+                if !original.same_request(request.snapshot()) {
+                    return Err(AuthError::Request);
+                }
                 let current = Zeroizing::<Id>::new(
                     Sha256::digest(key.secret(request.snapshot()).map_err(runtime_error)?).into(),
                 );
@@ -168,7 +176,11 @@ impl RoleIssuer {
                     state.runtime_generation = generation;
                 }
                 drop(state);
-                Ok(SourceProof::Runtime { key, digest })
+                Ok(SourceProof::Runtime {
+                    original: Arc::clone(request.snapshot()),
+                    key,
+                    digest,
+                })
             }
             Origin::Local => {
                 let (_guard, snapshot) = self.local.load_locked(request).map_err(store_error)?;

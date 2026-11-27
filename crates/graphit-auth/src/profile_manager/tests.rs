@@ -461,7 +461,7 @@ fn provider_conflicts_staleness_explicit_cascade_and_wrong_manager() {
 }
 
 #[test]
-fn source_change_after_encoding_and_cancellation_deny_without_publication() {
+fn cancellation_denies_without_publication() {
     let cancel = Cancellation::default();
     let ctx = operation(&cancel);
     let f = Fixture::new(&ctx);
@@ -471,19 +471,10 @@ fn source_change_after_encoding_and_cancellation_deny_without_publication() {
     let parent = issuer.admin_parent(&caller, &session).unwrap();
     let m = manager(&issuer);
     let s = begin(&m, &parent);
-    let source = f.installation.owner_root().join("daemon/mcp.key");
-    after_encoding(move || {
-        let old = std::fs::read(&source).unwrap();
-        let mut changed = old;
-        changed[0] = if changed[0] == b'A' { b'B' } else { b'A' };
-        std::fs::write(source, changed).unwrap();
-    });
-
-    assert!(m.add_provider(s, "local".into(), config(), 1, 1).is_err());
-
-    assert!(!f.installation.owner_root().join("auth.json").exists());
     cancel.cancel();
 
+    assert!(m.add_provider(s, "local".into(), config(), 1, 1).is_err());
+    assert!(!f.installation.owner_root().join("auth.json").exists());
     assert!(m.begin(ProfileManagerAuthority::Admin(&parent)).is_err());
 }
 

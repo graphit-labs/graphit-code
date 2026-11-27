@@ -249,9 +249,21 @@ impl NativeProfileManager<'_> {
             .1;
         let store = self.issuer.profile_store();
         let _profile_lock = loop {
+            // A wait that ends on the original request reports it as such, whether the
+            // select below or the next lock attempt observes it first.
             if let Some(lock) = store
                 .try_profile_refresh_lock(selected.name(), request)
-                .map_err(|e| before(manager(e)))?
+                .map_err(|e| {
+                    before(match e {
+                        AuthStoreError::Core(
+                            graphit_core::auth_document::AuthDocumentError::Cancelled,
+                        ) => profile(ProfileError::Cancelled),
+                        AuthStoreError::Core(
+                            graphit_core::auth_document::AuthDocumentError::Deadline,
+                        ) => profile(ProfileError::Deadline),
+                        e => manager(e),
+                    })
+                })?
             {
                 break lock;
             }

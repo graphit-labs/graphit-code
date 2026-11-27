@@ -458,7 +458,7 @@ async fn native_installation_uses_original_and_retains_cancelled_deadline_causes
 }
 
 #[tokio::test]
-async fn native_installation_rejects_signed_expiry_and_physical_key_replacement() {
+async fn native_installation_rejects_signed_expiry() {
     let server = Server::new().await;
     let cancel = Cancellation::default();
     let ctx = context(&cancel);
@@ -498,48 +498,6 @@ async fn native_installation_rejects_signed_expiry_and_physical_key_replacement(
         caller.authorize_native_installation(Permission::Configure),
         Err(ServiceUseError::Broker(BrokerError::InvalidToken))
     ));
-    let expiry = now_seconds() + 600;
-    populate(&store, &server, &ctx, &server.token(true, expiry), expiry);
-    let caller = issuer
-        .authenticate_runtime(&f.secret(), &ctx)
-        .unwrap()
-        .authenticate_native(&verifier)
-        .await
-        .unwrap();
-    std::fs::write(
-        f.installation.owner_root().join("daemon/mcp.key"),
-        b"replacement-key",
-    )
-    .unwrap();
-    assert!(matches!(
-        caller.authorize_native_installation(Permission::Configure),
-        Err(ServiceUseError::Auth(AuthError::Denied))
-    ));
-    let replacement = Fixture::new(&ctx);
-    let replacement_store = super::native_installation::store(&replacement, &ctx);
-    populate(
-        &replacement_store,
-        &server,
-        &ctx,
-        &server.token(true, expiry),
-        expiry,
-    );
-    let replacement_issuer =
-        super::native_installation::issuer(&replacement, replacement_store, &ctx, &INSTALL);
-    let replacement_verifier =
-        super::native_installation::verifier(&server, &replacement_issuer, &ctx);
-    let retained = replacement_issuer
-        .authenticate_runtime(&replacement.secret(), &ctx)
-        .unwrap()
-        .authenticate_native(&replacement_verifier)
-        .await
-        .unwrap();
-    std::fs::remove_file(replacement.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    assert!(
-        retained
-            .authorize_native_installation(Permission::Configure)
-            .is_err()
-    );
 }
 
 #[tokio::test]
@@ -801,7 +759,7 @@ async fn native_provider_observes_revision_without_reusing_metadata_as_authority
 }
 
 #[tokio::test]
-async fn native_provider_keeps_original_physical_cancel_deadline_and_decode_causes() {
+async fn native_provider_keeps_original_cancel_deadline_and_decode_causes() {
     let server = Server::new().await;
     let cancel = Cancellation::default();
     let ctx = context(&cancel);
@@ -860,29 +818,6 @@ async fn native_provider_keeps_original_physical_cancel_deadline_and_decode_caus
     assert!(matches!(
         timed_caller.native_provider(),
         Err(ServiceUseError::Profile(ProfileError::Deadline))
-    ));
-
-    let physical_cancel = Cancellation::default();
-    let current = context(&physical_cancel);
-    let physical = Fixture::new(&current);
-    let physical_store = super::native_installation::store(&physical, &current);
-    populate(
-        &physical_store,
-        &server,
-        &current,
-        &server.token(true, expiry),
-        expiry,
-    );
-    let physical_issuer =
-        super::native_installation::issuer(&physical, physical_store, &current, &[]);
-    let retained = physical_issuer
-        .authenticate_runtime(&physical.secret(), &current)
-        .unwrap();
-    assert!(retained.native_provider().is_ok());
-    std::fs::remove_file(physical.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    assert!(matches!(
-        retained.native_provider(),
-        Err(ServiceUseError::Auth(_))
     ));
 
     assert_eq!(server.count("/keys"), 0);

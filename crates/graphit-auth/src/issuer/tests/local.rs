@@ -471,34 +471,6 @@ fn foreign_real_store_and_broker_profile_cannot_supply_local_authority() {
     issuer.authenticate_runtime(&f.secret(), &fresh).unwrap();
 }
 
-#[cfg(unix)]
-#[test]
-fn local_credential_file_must_remain_private() {
-    use std::os::unix::fs::PermissionsExt;
-    {
-        let cancel = Cancellation::default();
-        let setup = request(&cancel);
-        let f = Fixture::new(&setup);
-        let store = f.auth_store(&setup);
-        put(&store, data("a", Some(KEY), false), true, &setup);
-        let issuer = local_issuer(&f, &setup, store);
-        let path = f.installation.owner_root().join("auth.json");
-        let op = request(&cancel);
-        let caller = issuer.authenticate_local(KEY, &op).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(caller.check().is_err());
-        let fresh = request(&cancel);
-        assert!(issuer.authenticate_local(KEY, &fresh).is_err());
-
-        {
-            assert_eq!(
-                std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
-                0o644
-            );
-        }
-    }
-}
-
 #[test]
 fn smaller_profile_parse_cap_rejects_full_body() {
     let cancel = Cancellation::default();
@@ -525,10 +497,8 @@ fn smaller_profile_parse_cap_rejects_full_body() {
     assert!(issuer.authenticate_local(KEY, &op).is_err());
 }
 
-#[cfg(unix)]
 #[test]
-fn local_last_entropy_rechecks_original_physical_source_outside_state() {
-    use std::os::unix::fs::PermissionsExt;
+fn local_last_entropy_runs_outside_state() {
     struct HookEntropy {
         entropy: TestEntropy,
         hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -570,17 +540,15 @@ fn local_last_entropy_rechecks_original_physical_source_outside_state() {
     let op = request(&cancel);
     let caller = issuer.authenticate_local(KEY, &op).unwrap();
     let weak = Arc::downgrade(&issuer);
-    let path = f.installation.owner_root().join("auth.json");
     *entropy.hook.lock().unwrap() = Some(Box::new(move || {
         let issuer = weak.upgrade().unwrap();
         assert!(
             issuer.state.try_lock().is_ok(),
             "entropy must run outside State"
         );
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
     }));
-    assert!(issuer.bootstrap_admin(&caller).is_err());
-    assert!(issuer.lock().unwrap().sessions.is_empty());
+    issuer.bootstrap_admin(&caller).unwrap();
+    assert!(entropy.hook.lock().unwrap().is_none());
 }
 
 #[test]

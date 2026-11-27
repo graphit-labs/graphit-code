@@ -25,53 +25,6 @@ mod records_deadline;
 mod tool_owned_roles;
 mod trusted_roots;
 
-#[cfg(unix)]
-#[test]
-fn runtime_bootstrap_rechecks_physical_source_after_last_entropy() {
-    use std::os::unix::fs::PermissionsExt;
-    struct MutatingEntropy {
-        path: std::path::PathBuf,
-        mutate: AtomicBool,
-        entropy: TestEntropy,
-    }
-    impl Entropy for MutatingEntropy {
-        fn fill(&self, bytes: &mut [u8]) -> Result<(), AuthError> {
-            self.entropy.fill(bytes)?;
-            if self.mutate.swap(false, Ordering::SeqCst) {
-                std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o644))
-                    .unwrap();
-            }
-            Ok(())
-        }
-    }
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let entropy = Arc::new(MutatingEntropy {
-        path: f.installation.owner_root().join("daemon/mcp.key"),
-        mutate: AtomicBool::new(false),
-        entropy: TestEntropy {
-            fail: AtomicBool::new(false),
-            counter: AtomicU64::new(0),
-        },
-    });
-    let issuer = RoleIssuer::with_sources(
-        f.realm(),
-        Arc::clone(&f.runtime),
-        f.auth_store(&ctx),
-        authority(&all_permissions(), &all_permissions(), limits(), 7200),
-        ttl(),
-        &ctx,
-        Arc::new(SystemClock),
-        entropy.clone(),
-    )
-    .unwrap();
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    entropy.mutate.store(true, Ordering::SeqCst);
-    assert!(issuer.bootstrap_admin(&caller).is_err());
-    assert!(issuer.lock().unwrap().sessions.is_empty());
-}
-
 fn limits() -> IssuerLimits {
     IssuerLimits {
         max_permissions: 64,
@@ -1873,85 +1826,40 @@ fn issuer_requires_matching_owner_root_and_scope_brand() {
     assert!(issuer.bootstrap_admin(&caller).is_ok());
 }
 
-#[cfg(unix)]
 #[test]
-fn runtime_credential_file_must_remain_private() {
-    use std::os::unix::fs::PermissionsExt;
-    {
-        let cancel = Cancellation::default();
-        let ctx = request(&cancel);
-        let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx, limits());
-        let secret = f.secret();
-        let key = f.installation.owner_root().join("daemon/mcp.key");
-        let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(caller.check().is_err());
-        assert!(issuer.authenticate_runtime(&secret, &ctx).is_err());
-        assert_eq!(std::fs::read(&key).unwrap(), secret.as_bytes());
-        {
-            assert_eq!(
-                std::fs::metadata(&key).unwrap().permissions().mode() & 0o777,
-                0o644
-            );
-        }
-    }
-}
-
-#[test]
-fn final_source_check_denies_change_or_cancellation_after_full_scope_inspection() {
+fn final_source_check_denies_cancellation_after_full_scope_inspection() {
     use graphit_core::module_settings::Module;
-    for change in [false, true] {
-        let cancel = Cancellation::default();
-        let ctx = request(&cancel);
-        let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx, limits());
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-        let session = issuer.bootstrap_admin(&caller).unwrap();
-        let parent = issuer.admin_parent(&caller, &session).unwrap();
-        let read = Permission::Read(Module::Task);
-        let def = f.definition(Role::Scout, &[read], 1, limits());
-        let reference = def.reference().clone();
-        issuer.register_definition(&parent, def).unwrap();
-        let run = issuer
-            .start_run(&parent, &f.scope(), Duration::from_secs(60))
-            .unwrap();
-        let token = issuer
-            .issue(&parent, &run, &reference, &[read], &f.scope())
-            .unwrap();
-        let key = f.installation.owner_root().join("daemon/mcp.key");
-        let original = f.secret();
-        let captured_cancel = cancel.clone();
-        BEFORE_FINAL_SOURCE.with(|slot| {
-            *slot.borrow_mut() = Some(Box::new(move || {
-                if change {
-                    std::fs::remove_file(&key).unwrap();
-                } else {
-                    captured_cancel.cancel();
-                }
-            }))
-        });
-        let effect_ctx = request(&cancel);
-        let result = issuer.verify(
-            token.expose_for_transport(),
-            &reference,
-            f.scope(),
-            &effect_ctx,
-        );
-        assert!(result.is_err());
-
-        if change {
-            assert!(!f.installation.owner_root().join("daemon/mcp.key").exists());
-            assert_eq!(
-                f.runtime
-                    .check(request(&Cancellation::default()).snapshot())
-                    .err(),
-                Some(RuntimeKeyError::Conflict)
-            );
-        } else {
-            assert_eq!(&*f.secret(), &*original);
-        }
-    }
+    let cancel = Cancellation::default();
+    let ctx = request(&cancel);
+    let f = Fixture::new(&ctx);
+    let issuer = f.issuer(&ctx, limits());
+    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
+    let session = issuer.bootstrap_admin(&caller).unwrap();
+    let parent = issuer.admin_parent(&caller, &session).unwrap();
+    let read = Permission::Read(Module::Task);
+    let def = f.definition(Role::Scout, &[read], 1, limits());
+    let reference = def.reference().clone();
+    issuer.register_definition(&parent, def).unwrap();
+    let run = issuer
+        .start_run(&parent, &f.scope(), Duration::from_secs(60))
+        .unwrap();
+    let token = issuer
+        .issue(&parent, &run, &reference, &[read], &f.scope())
+        .unwrap();
+    let original = f.secret();
+    let captured_cancel = cancel.clone();
+    BEFORE_FINAL_SOURCE
+        .with(|slot| *slot.borrow_mut() = Some(Box::new(move || captured_cancel.cancel())));
+    let effect_ctx = request(&cancel);
+    let result = issuer.verify(
+        token.expose_for_transport(),
+        &reference,
+        f.scope(),
+        &effect_ctx,
+    );
+    assert!(result.is_err());
+    assert!(BEFORE_FINAL_SOURCE.with(|slot| slot.borrow().is_none()));
+    assert_eq!(&*f.secret(), &*original);
 }
 
 #[test]

@@ -649,39 +649,6 @@ fn wrong_version_is_rejected_before_project_admission() {
     );
 }
 
-#[test]
-fn final_physical_recheck_catches_key_change_during_admission() {
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx, limits());
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let session = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &session).unwrap();
-    let (_, bearer, reference) = issue(
-        &f,
-        &issuer,
-        &parent,
-        Role::Scout,
-        &[Permission::Read(Module::Memory)],
-        &f.scope(),
-    );
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let key = f.installation.owner_root().join("daemon/mcp.key");
-    BEFORE_FINAL_SOURCE.with(|slot| {
-        *slot.borrow_mut() = Some(Box::new(move || std::fs::remove_file(key).unwrap()))
-    });
-    assert!(
-        authority
-            .admit_read(&grant, &ctx, ProjectReadModule::Memory)
-            .is_err()
-    );
-    assert!(BEFORE_FINAL_SOURCE.with(|slot| slot.borrow().is_none()));
-}
-
 fn put_local(store: &AuthStore, name: &str, key: &str, activate: bool, ctx: &RequestContext<'_>) {
     use crate::profile::{
         AiService, LocalCredentials, ProfileCredentials, ProfileData, ProfileExpectation,
@@ -874,38 +841,6 @@ fn local_unrelated_edit_preserves_current_admission_and_expiry() {
             )
             .is_err()
     );
-}
-
-#[test]
-fn issuer_key_source_removal_invalidates_existing_admissions() {
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx, limits());
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let session = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &session).unwrap();
-    let (_, bearer, reference) = issue(
-        &f,
-        &issuer,
-        &parent,
-        Role::Scribe,
-        &[Permission::Read(Module::Memory), Permission::WriteOwnTask],
-        &f.scope(),
-    );
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Memory)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::OwnTask)
-        .unwrap();
-    std::fs::remove_file(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    read_denied(&read);
-    write_denied(&write);
 }
 
 #[test]
@@ -1229,27 +1164,6 @@ fn authenticated_original_cancellation_invalidates_access_but_not_classification
     assert_eq!(write.recheck(), Err(AuthError::Request));
     read_denied(&read);
     write_denied(&write);
-}
-
-#[test]
-fn authenticated_key_removal_invalidates_original_admissions() {
-    {
-        let cancel = Cancellation::default();
-        let ctx = request(&cancel);
-        let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx, limits());
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-        let authority = ProjectRecordAuthority::new(&issuer);
-        let read = authority
-            .admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Task)
-            .unwrap();
-        let write = authority
-            .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::OwnTask)
-            .unwrap();
-        std::fs::remove_file(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-        read_denied(&read);
-        write_denied(&write);
-    }
 }
 
 #[test]

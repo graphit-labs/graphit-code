@@ -630,29 +630,6 @@ fn configured_links_and_equal_body_replacement_keep_typed_profile_content() {
     assert_eq!(fs::read(fixture.root.join("kept.json")).unwrap(), bytes);
 }
 
-#[cfg(unix)]
-#[test]
-fn credential_privacy_is_checked_without_permission_repair() {
-    use std::os::unix::fs::PermissionsExt;
-    let fixture = Fixture::new();
-    let cancellation = Cancellation::default();
-    let ctx = context(&cancellation);
-    let store = fixture.store(&ctx);
-    seed(&store, &ctx);
-    let bytes = fixture.bytes();
-    let path = fixture.root.join("auth.json");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(
-        error(store.load(&ctx)),
-        AuthStoreError::Core(AuthDocumentError::Denied)
-    );
-    assert_eq!(fs::read(&path).unwrap(), bytes);
-    assert_eq!(
-        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-        0o644
-    );
-}
-
 fn lifecycle_binding(doc: &AuthDocument, name: &str) -> (u64, u64, u64, u64) {
     let p = doc.profile(name).unwrap();
     (

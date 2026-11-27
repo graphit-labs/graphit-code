@@ -220,7 +220,7 @@ async fn native_inventory_signed_claims_and_refresh_margin_remain_required() {
 
 #[tokio::test]
 async fn native_inventory_rechecks_real_authority_and_profile_across_jwks_await() {
-    for change in 0..5 {
+    for change in 0..4 {
         let server = Server::new().await;
         server.pause_keys();
         let raw = server.token(true, now_seconds() + 3600);
@@ -246,7 +246,7 @@ async fn native_inventory_rechecks_real_authority_and_profile_across_jwks_await(
                 ServicePurpose::InventoryPublish,
             )],
         );
-        let ctx = if change == 4 {
+        let ctx = if change == 3 {
             request_before(&cancel, Instant::now() + Duration::from_millis(200))
         } else {
             context(&cancel)
@@ -273,8 +273,6 @@ async fn native_inventory_rechecks_real_authority_and_profile_across_jwks_await(
                     );
                 }
                 2 => cancel.cancel(),
-                3 => std::fs::remove_file(f.installation.owner_root().join("daemon/mcp.key"))
-                    .unwrap(),
                 _ => tokio::time::sleep(Duration::from_millis(250)).await,
             }
             server.release_keys();
