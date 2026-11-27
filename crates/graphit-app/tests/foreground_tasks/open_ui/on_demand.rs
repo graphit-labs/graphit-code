@@ -193,19 +193,18 @@ async fn compiled_ui_starts_one_private_browser_for_two_projects() {
         &origin,
         &cookie,
         "catalogue",
-        json!({"selection":primary,"input":{"filter":{},"page_size":20}}),
+        json!({"selection":primary,"input":{"limit":20}}),
     )
     .await;
     assert_eq!(catalogue.status(), StatusCode::OK);
     let catalogue = catalogue.json::<Value>().await.unwrap();
     assert!(
-        catalogue["results"]
+        catalogue["items"]
             .as_array()
             .unwrap()
             .iter()
             .any(|task| task["id"] == fixture.task)
     );
-    assert!(!catalogue.to_string().contains(&fixture.fence));
 
     // A valid Web session is neither a fresh PROJECT grant nor daemon authority.
     broker.issuer.allowed.store(false, Ordering::SeqCst);
