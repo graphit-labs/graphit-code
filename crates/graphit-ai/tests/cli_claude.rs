@@ -1,5 +1,5 @@
 use crate::cli_control as control;
-use graphit_ai::{cli_claude::*, cli_claude_wire::*};
+use graphit_ai::{cli_claude::*, cli_claude_wire::*, cli_stream::*};
 use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
 use graphit_process::{
     Cleanup, HostLimits, HostReadiness, HostShutdown, HostShutdownObservation, Limits, PipeEnd,
@@ -37,7 +37,7 @@ impl Host {
             _service: service,
         }
     }
-    async fn finish(self, result: &mut Result<ClaudeReceipt, ClaudeFailure>) {
+    async fn finish(self, result: &mut Result<StreamReceipt<Claude>, StreamFailure<Claude>>) {
         let receipt = match result {
             Ok(r) => r,
             Err(e) => e.receipt_mut(),
@@ -150,9 +150,9 @@ fn line(bytes: &[u8]) -> Vec<u8> {
     b.push(b'\n');
     b
 }
-fn limits() -> ClaudeLimits {
-    ClaudeLimits {
-        wire: ClaudeWireLimits {
+fn limits() -> StreamLimits {
+    StreamLimits {
+        wire: StreamWireLimits {
             frame_bytes: 8192,
             depth: 16,
             nodes: 1000,
@@ -196,10 +196,10 @@ impl<'n> Sink<'n> {
         }
     }
 }
-impl ClaudeSink for Sink<'_> {
-    async fn push<'a>(
+impl StreamSink<Claude> for Sink<'_> {
+    async fn push<'a, 'e>(
         &'a mut self,
-        event: ClaudeEventView<'a>,
+        event: &'a ClaudeEvent<'e>,
         original: &'a SnapshotContext,
     ) -> Result<(), SinkFailure> {
         assert!(std::ptr::eq(original, self.original));
@@ -259,7 +259,7 @@ async fn primary_jsonl_arrives_before_exit_and_preserves_raw_tools_with_backpres
             .map(|v| (true, v.as_slice()))
             .collect::<Vec<_>>(),
     );
-    let mut result = run_claude(&c, &host.host, request, limits(), &mut sink).await;
+    let mut result = run_stream::<Claude, _>(&c, &host.host, request, limits(), &mut sink).await;
     let receipt = result.as_ref().unwrap();
     assert!(sink.backpressure);
     assert_eq!(sink.seen.len(), 4);
@@ -300,7 +300,7 @@ async fn injected_results_do_not_replace_principal_and_final_unterminated_frame_
     let request = raw(dir.path(), &l, true, &bytes);
     let mut sink = Sink::new(&c);
     let (mut result, ()) = tokio::join!(
-        run_claude(&c, &host.host, request, limits(), &mut sink),
+        run_stream::<Claude, _>(&c, &host.host, request, limits(), &mut sink),
         drive(&l, &c, 1)
     );
     let receipt = result.as_ref().unwrap();
@@ -324,7 +324,7 @@ async fn provider_failure_is_first_cause_even_with_success_subtype_and_process_s
     let mut bytes = line(INIT);
     bytes.extend(line(error));
     let mut sink = Sink::new(&c);
-    let mut result = run_claude(
+    let mut result = run_stream::<Claude, _>(
         &c,
         &host.host,
         raw(dir.path(), &l, true, &bytes),
@@ -333,7 +333,7 @@ async fn provider_failure_is_first_cause_even_with_success_subtype_and_process_s
     )
     .await;
     let e = result.as_ref().err().unwrap();
-    assert!(matches!(e.reason(), ClaudeReason::Provider));
+    assert!(matches!(e.reason(), StreamReason::Provider));
     assert_eq!(e.receipt().known_events(), 2);
     assert_eq!(e.receipt().answer(), None);
     assert!(e.receipt().process().is_some());
@@ -360,13 +360,13 @@ async fn exit_and_missing_result_do_not_finalize_observed_candidates() {
                 .collect::<Vec<_>>(),
         );
         let (mut result, ()) = tokio::join!(
-            run_claude(&c, &host.host, request, limits(), &mut sink),
+            run_stream::<Claude, _>(&c, &host.host, request, limits(), &mut sink),
             drive(&l, &c, writes.len())
         );
         let e = result.as_ref().err().unwrap();
         match expected {
-            "exit" => assert!(matches!(e.reason(), ClaudeReason::NonzeroExit)),
-            _ => assert!(matches!(e.reason(), ClaudeReason::MissingResult)),
+            "exit" => assert!(matches!(e.reason(), StreamReason::NonzeroExit)),
+            _ => assert!(matches!(e.reason(), StreamReason::MissingResult)),
         }
         assert_eq!(e.receipt().answer(), None);
         host.finish(&mut result).await;
@@ -394,7 +394,7 @@ async fn pending_callback_observes_same_original_cancel_and_deadline_and_is_drop
             }
         };
         let (mut result, ()) = tokio::join!(
-            run_claude(&c, &host.host, request, limits(), &mut sink),
+            run_stream::<Claude, _>(&c, &host.host, request, limits(), &mut sink),
             control
         );
         let e = result.as_ref().err().unwrap();
@@ -403,7 +403,7 @@ async fn pending_callback_observes_same_original_cancel_and_deadline_and_is_drop
         assert_eq!(sink.dropped, 1);
         assert!(matches!(
             e.reason(),
-            ClaudeReason::Process | ClaudeReason::Context(_)
+            StreamReason::Process | StreamReason::Context(_)
         ));
         host.finish(&mut result).await;
     }
@@ -425,7 +425,7 @@ async fn wire_and_process_limits_reject_without_authoritative_answer() {
             2 => policy.stdout_bytes = 16,
             _ => policy.frames = 1,
         }
-        let mut result = run_claude(
+        let mut result = run_stream::<Claude, _>(
             &c,
             &host.host,
             raw(dir.path(), &l, true, &bytes),
@@ -438,11 +438,11 @@ async fn wire_and_process_limits_reject_without_authoritative_answer() {
         match variant {
             0 => assert!(matches!(
                 e.reason(),
-                ClaudeReason::FrameLimit | ClaudeReason::Wire
+                StreamReason::FrameLimit | StreamReason::Wire
             )),
-            1 => assert!(matches!(e.reason(), ClaudeReason::ResponseLimit)),
-            2 => assert!(matches!(e.reason(), ClaudeReason::StdoutLimit)),
-            _ => assert!(matches!(e.reason(), ClaudeReason::FrameLimit)),
+            1 => assert!(matches!(e.reason(), StreamReason::ResponseLimit)),
+            2 => assert!(matches!(e.reason(), StreamReason::StdoutLimit)),
+            _ => assert!(matches!(e.reason(), StreamReason::FrameLimit)),
         }
         host.finish(&mut result).await;
     }
@@ -468,7 +468,7 @@ async fn native_usage_observations_keep_u64_validation_without_artificial_cap() 
                 .replace(field, &replacement);
             let mut bytes = line(INIT);
             bytes.extend_from_slice(native.as_bytes());
-            let mut result = run_claude(
+            let mut result = run_stream::<Claude, _>(
                 &c,
                 &host.host,
                 raw(dir.path(), &l, true, &bytes),
@@ -488,7 +488,7 @@ async fn native_usage_observations_keep_u64_validation_without_artificial_cap() 
                 }
             } else {
                 let error = result.as_ref().err().unwrap();
-                assert!(matches!(error.reason(), ClaudeReason::Wire));
+                assert!(matches!(error.reason(), StreamReason::Wire));
                 assert!(error.receipt().answer().is_none());
             }
             host.finish(&mut result).await;
@@ -507,11 +507,9 @@ fn canonical_schema_rejects_flat_delta_invalid_ids_and_tool_input_and_keeps_unkn
     ] {let e=decode_claude_frame(bytes,&policy.wire,&c).err().unwrap();assert!(!format!("{e:?}").contains("flat"));}
     assert!(matches!(
         decode_claude_frame(br#"{"type":"new-kind","native":1e-4}"#, &policy.wire, &c).unwrap(),
-        ClaudeDecodedFrame::Ignored
+        None
     ));
     let event = decode_claude_frame(TOOLS, &policy.wire, &c).unwrap();
-    let ClaudeDecodedFrame::Known(event) = event else {
-        panic!("known")
-    };
+    let Some(event) = event else { panic!("known") };
     assert_eq!(event.native.get().as_bytes(), TOOLS);
 }

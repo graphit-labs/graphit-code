@@ -76,6 +76,9 @@ pub mod cli_copilot;
 
 pub mod cli_provider;
 
+pub mod cli_stream;
+pub mod cli_stream_wire;
+
 pub mod cli_antigravity;
 pub mod cli_antigravity_wire;
 

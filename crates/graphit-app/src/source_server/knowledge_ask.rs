@@ -22,14 +22,10 @@ use serde::{
 };
 use serde_json::value::RawValue;
 
-pub(in crate::source_server) mod antigravity;
-mod claude;
 mod copilot;
-mod cursor;
-pub(in crate::source_server) mod grok;
 pub(in crate::source_server) mod kimi;
 mod opencode;
-mod qwen;
+pub(in crate::source_server) mod stream;
 
 pub(super) const TOOL: &str = "graphit_knowledge_ask";
 pub(super) fn available(state: &State) -> bool {
@@ -484,20 +480,34 @@ async fn execute_prepared(
         return opencode::execute(service, original, admission, cwd, input, prepared, sink).await;
     }
     if service.is_grok() {
-        return grok::execute(service, original, admission, cwd, input, prepared, sink).await;
+        return stream::execute::<graphit_ai::cli_grok::Grok>(
+            service, original, admission, cwd, input, prepared, sink,
+        )
+        .await;
     }
     if service.is_antigravity() {
-        return antigravity::execute(service, original, admission, cwd, input, prepared, sink)
-            .await;
+        return stream::execute::<graphit_ai::cli_antigravity::Antigravity>(
+            service, original, admission, cwd, input, prepared, sink,
+        )
+        .await;
     }
     if service.is_cursor() {
-        return cursor::execute(service, original, admission, cwd, input, prepared, sink).await;
+        return stream::execute::<graphit_ai::cli_cursor::Cursor>(
+            service, original, admission, cwd, input, prepared, sink,
+        )
+        .await;
     }
     if service.is_qwen() {
-        return qwen::execute(service, original, admission, cwd, input, prepared, sink).await;
+        return stream::execute::<graphit_ai::cli_qwen::Qwen>(
+            service, original, admission, cwd, input, prepared, sink,
+        )
+        .await;
     }
     if service.is_claude() {
-        return claude::execute(service, original, admission, cwd, input, prepared, sink).await;
+        return stream::execute::<graphit_ai::cli_claude::Claude>(
+            service, original, admission, cwd, input, prepared, sink,
+        )
+        .await;
     }
     if service.kiro_engine().is_some() {
         let content = match prepared.into_execution() {

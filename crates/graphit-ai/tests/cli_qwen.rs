@@ -1,5 +1,5 @@
 use crate::cli_control as control;
-use graphit_ai::{cli_qwen::*, cli_qwen_wire::*};
+use graphit_ai::{cli_qwen::*, cli_qwen_wire::*, cli_stream::*};
 use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
 use graphit_process::{
     Cleanup, HostLimits, HostReadiness, HostShutdown, HostShutdownObservation, Limits, PipeEnd,
@@ -37,7 +37,7 @@ impl Host {
             _service: service,
         }
     }
-    async fn finish(self, result: &mut Result<QwenReceipt, QwenFailure>) {
+    async fn finish(self, result: &mut Result<StreamReceipt<Qwen>, StreamFailure<Qwen>>) {
         let receipt = match result {
             Ok(r) => r,
             Err(e) => e.receipt_mut(),
@@ -149,9 +149,9 @@ fn line(bytes: &[u8]) -> Vec<u8> {
     b.push(b'\n');
     b
 }
-fn limits() -> QwenLimits {
-    QwenLimits {
-        wire: QwenWireLimits {
+fn limits() -> StreamLimits {
+    StreamLimits {
+        wire: StreamWireLimits {
             frame_bytes: 8192,
             depth: 16,
             nodes: 1000,
@@ -195,10 +195,10 @@ impl<'n> Sink<'n> {
         }
     }
 }
-impl QwenSink for Sink<'_> {
-    async fn push<'a>(
+impl StreamSink<Qwen> for Sink<'_> {
+    async fn push<'a, 'e>(
         &'a mut self,
-        event: QwenEventView<'a>,
+        event: &'a QwenEvent<'e>,
         original: &'a SnapshotContext,
     ) -> Result<(), SinkFailure> {
         assert!(std::ptr::eq(original, self.original));
@@ -258,7 +258,7 @@ async fn primary_jsonl_arrives_before_exit_and_preserves_raw_tools_with_backpres
             .map(|v| (true, v.as_slice()))
             .collect::<Vec<_>>(),
     );
-    let mut result = run_qwen(&c, &host.host, request, limits(), &mut sink).await;
+    let mut result = run_stream::<Qwen, _>(&c, &host.host, request, limits(), &mut sink).await;
     let receipt = result.as_ref().unwrap();
     assert!(sink.backpressure);
     assert_eq!(sink.seen.len(), 4);
@@ -299,7 +299,7 @@ async fn subagent_messages_do_not_compose_answer_and_unterminated_result_require
     let request = raw(dir.path(), &l, true, &bytes);
     let mut sink = Sink::new(&c);
     let (mut result, ()) = tokio::join!(
-        run_qwen(&c, &host.host, request, limits(), &mut sink),
+        run_stream::<Qwen, _>(&c, &host.host, request, limits(), &mut sink),
         drive(&l, &c, 1)
     );
     let receipt = result.as_ref().unwrap();
@@ -327,7 +327,7 @@ async fn unattributed_native_error_is_first_cause_and_stops_process_conservative
         }
         bytes.extend(line(error));
         let mut sink = Sink::new(&c);
-        let mut result = run_qwen(
+        let mut result = run_stream::<Qwen, _>(
             &c,
             &host.host,
             raw(dir.path(), &l, true, &bytes),
@@ -336,12 +336,12 @@ async fn unattributed_native_error_is_first_cause_and_stops_process_conservative
         )
         .await;
         let e = result.as_ref().err().unwrap();
-        assert!(matches!(e.reason(), QwenReason::Provider));
+        assert!(matches!(e.reason(), StreamReason::Provider));
         assert_eq!(
             e.receipt().known_events(),
             if success_first { 3 } else { 2 }
         );
-        assert_eq!(e.receipt().result(), Some(QwenStatus::Error));
+        assert_eq!(e.receipt().result(), Some(StreamStatus::Error));
         assert_eq!(e.receipt().candidate_text(), None);
         let native: serde_json::Value =
             serde_json::from_str(e.receipt().native_result_json().unwrap()).unwrap();
@@ -372,13 +372,13 @@ async fn exit_and_missing_result_do_not_finalize_observed_candidates() {
                 .collect::<Vec<_>>(),
         );
         let (mut result, ()) = tokio::join!(
-            run_qwen(&c, &host.host, request, limits(), &mut sink),
+            run_stream::<Qwen, _>(&c, &host.host, request, limits(), &mut sink),
             drive(&l, &c, writes.len())
         );
         let e = result.as_ref().err().unwrap();
         match expected {
-            "exit" => assert!(matches!(e.reason(), QwenReason::NonzeroExit)),
-            _ => assert!(matches!(e.reason(), QwenReason::MissingResult)),
+            "exit" => assert!(matches!(e.reason(), StreamReason::NonzeroExit)),
+            _ => assert!(matches!(e.reason(), StreamReason::MissingResult)),
         }
         assert_eq!(e.receipt().answer(), None);
         host.finish(&mut result).await;
@@ -406,7 +406,7 @@ async fn pending_callback_observes_same_original_cancel_and_deadline_and_is_drop
             }
         };
         let (mut result, ()) = tokio::join!(
-            run_qwen(&c, &host.host, request, limits(), &mut sink),
+            run_stream::<Qwen, _>(&c, &host.host, request, limits(), &mut sink),
             control
         );
         let e = result.as_ref().err().unwrap();
@@ -415,7 +415,7 @@ async fn pending_callback_observes_same_original_cancel_and_deadline_and_is_drop
         assert_eq!(sink.dropped, 1);
         assert!(matches!(
             e.reason(),
-            QwenReason::Process | QwenReason::Context(_)
+            StreamReason::Process | StreamReason::Context(_)
         ));
         host.finish(&mut result).await;
     }
@@ -437,7 +437,7 @@ async fn wire_and_process_limits_reject_without_authoritative_answer() {
             2 => policy.stdout_bytes = 16,
             _ => policy.frames = 1,
         }
-        let mut result = run_qwen(
+        let mut result = run_stream::<Qwen, _>(
             &c,
             &host.host,
             raw(dir.path(), &l, true, &bytes),
@@ -450,11 +450,11 @@ async fn wire_and_process_limits_reject_without_authoritative_answer() {
         match variant {
             0 => assert!(matches!(
                 e.reason(),
-                QwenReason::FrameLimit | QwenReason::Wire
+                StreamReason::FrameLimit | StreamReason::Wire
             )),
-            1 => assert!(matches!(e.reason(), QwenReason::ResponseLimit)),
-            2 => assert!(matches!(e.reason(), QwenReason::StdoutLimit)),
-            _ => assert!(matches!(e.reason(), QwenReason::FrameLimit)),
+            1 => assert!(matches!(e.reason(), StreamReason::ResponseLimit)),
+            2 => assert!(matches!(e.reason(), StreamReason::StdoutLimit)),
+            _ => assert!(matches!(e.reason(), StreamReason::FrameLimit)),
         }
         host.finish(&mut result).await;
     }
@@ -469,7 +469,7 @@ async fn native_usage_observations_keep_u64_validation_without_artificial_cap() 
             .replace("\"input_tokens\":5", &format!("\"input_tokens\":{value}"));
         let decoded = decode_qwen_frame(native.as_bytes(), &limits().wire, &c);
         if value == "18446744073709551615" {
-            assert!(matches!(decoded, Ok(QwenDecodedFrame::Known(_))));
+            assert!(matches!(decoded, Ok(Some(_))));
         } else {
             assert!(decoded.is_err());
         }
@@ -493,7 +493,7 @@ async fn native_usage_observations_keep_u64_validation_without_artificial_cap() 
                 .replace(field, &replacement);
             let mut bytes = line(INIT);
             bytes.extend_from_slice(native.as_bytes());
-            let mut result = run_qwen(
+            let mut result = run_stream::<Qwen, _>(
                 &c,
                 &host.host,
                 raw(dir.path(), &l, true, &bytes),
@@ -513,7 +513,7 @@ async fn native_usage_observations_keep_u64_validation_without_artificial_cap() 
                 }
             } else {
                 let error = result.as_ref().err().unwrap();
-                assert!(matches!(error.reason(), QwenReason::Wire));
+                assert!(matches!(error.reason(), StreamReason::Wire));
                 assert!(error.receipt().answer().is_none());
             }
             host.finish(&mut result).await;
@@ -538,9 +538,9 @@ fn canonical_schema_requires_native_parent_ids_usage_and_result_without_flat_ali
     }
     assert!(matches!(
         decode_qwen_frame(br#"{"type":"new-kind","native":1e-4}"#, &policy.wire, &c).unwrap(),
-        QwenDecodedFrame::Ignored
+        None
     ));
-    let QwenDecodedFrame::Known(e) = decode_qwen_frame(TOOLS, &policy.wire, &c).unwrap() else {
+    let Some(e) = decode_qwen_frame(TOOLS, &policy.wire, &c).unwrap() else {
         panic!("known")
     };
     assert_eq!(e.native.get().as_bytes(), TOOLS);
@@ -556,7 +556,7 @@ fn qwen_unknown_tool_inputs_optional_thinking_and_goal_progress_controls_stay_na
         br#"{"type":"control_request","request_id":"control","request":{"subtype":"can_use_tool","tool_name":"Read","input":{"native":1e-4}}}"#,
         br#"{"type":"control_response","response":{"subtype":"success","request_id":"control","response":{"allowed":false}}}"#,
     ] {
-        let QwenDecodedFrame::Known(e)=decode_qwen_frame(raw,&policy.wire,&c).unwrap() else {panic!("known")};
+        let Some(e)=decode_qwen_frame(raw,&policy.wire,&c).unwrap() else {panic!("known")};
         assert_eq!(e.native.get().as_bytes(),raw);
     }
 }
