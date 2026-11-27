@@ -1,9 +1,8 @@
 //! Finite public Task queries; continuation data never grants authority.
 use super::{SessionId, TaskGeneration};
 use crate::{gates::TaskStatus, task_spec::TaskId};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::num::NonZeroUsize;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -120,18 +119,13 @@ impl Serialize for TaskQueryCursor {
             after: self.after,
             consumed: self.consumed,
         };
-        let bytes = serde_json::to_vec(&value).map_err(serde::ser::Error::custom)?;
-        serializer.serialize_str(&URL_SAFE_NO_PAD.encode(bytes))
+        crate::storage::encode_cursor(&value, serializer)
     }
 }
 impl<'de> Deserialize<'de> for TaskQueryCursor {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        let bytes = URL_SAFE_NO_PAD.decode(&text).map_err(D::Error::custom)?;
-        if URL_SAFE_NO_PAD.encode(&bytes) != text {
-            return Err(D::Error::custom("noncanonical Task query cursor"));
-        }
-        let fields: CursorFields = serde_json::from_slice(&bytes).map_err(D::Error::custom)?;
+        let fields: CursorFields =
+            crate::storage::decode_cursor(deserializer, "noncanonical Task query cursor")?;
         Ok(Self {
             binding: fields.binding,
             after: fields.after,

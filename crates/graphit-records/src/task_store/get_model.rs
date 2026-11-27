@@ -1,8 +1,7 @@
 //! Current Task state and explicitly selected, generation-bound detail pages.
 use super::*;
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::num::NonZeroUsize;
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -70,20 +69,13 @@ impl Serialize for TaskDetailCursor {
             after_revision: self.after_revision,
             after_sequence: self.after_sequence,
         };
-        serializer.serialize_str(
-            &URL_SAFE_NO_PAD
-                .encode(serde_json::to_vec(&fields).map_err(serde::ser::Error::custom)?),
-        )
+        crate::storage::encode_cursor(&fields, serializer)
     }
 }
 impl<'de> Deserialize<'de> for TaskDetailCursor {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        let bytes = URL_SAFE_NO_PAD.decode(&text).map_err(D::Error::custom)?;
-        if URL_SAFE_NO_PAD.encode(&bytes) != text {
-            return Err(D::Error::custom("noncanonical Task detail cursor"));
-        }
-        let fields: CursorFields = serde_json::from_slice(&bytes).map_err(D::Error::custom)?;
+        let fields: CursorFields =
+            crate::storage::decode_cursor(deserializer, "noncanonical Task detail cursor")?;
         Ok(Self {
             binding: fields.binding,
             section: fields.section,
