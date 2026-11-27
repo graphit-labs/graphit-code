@@ -69,8 +69,10 @@ mod tests {
             let initial = NativeMemoryStore::fenced_create(
                 ctx.snapshot(),
                 &write,
-                "confirmed-seed".into(),
-                authored,
+                FencedCreateMemory {
+                    idempotency_key: "confirmed-seed".into(),
+                    input: authored,
+                },
                 write_limits(),
             )
             .await
@@ -240,17 +242,19 @@ mod tests {
             NativeMemoryStore::fenced_create(
                 ctx.snapshot(),
                 &write,
-                "capture-seed".into(),
-                CreateMemory {
-                    title: "seed".into(),
-                    body: "body".into(),
-                    attributes: MemoryAttributes {
-                        classification: MemoryClass::Fact,
-                        mandatory: false,
-                        important: false,
+                FencedCreateMemory {
+                    idempotency_key: "capture-seed".into(),
+                    input: CreateMemory {
+                        title: "seed".into(),
+                        body: "body".into(),
+                        attributes: MemoryAttributes {
+                            classification: MemoryClass::Fact,
+                            mandatory: false,
+                            important: false,
+                        },
+                        tags: vec![],
+                        references: None,
                     },
-                    tags: vec![],
-                    references: None,
                 },
                 write_limits(),
             )
@@ -376,15 +380,14 @@ impl NativeMemoryStore {
     pub async fn fenced_create(
         original: &Arc<SnapshotContext>,
         admission: &ProjectWriteAdmission<'_>,
-        idempotency_key: String,
-        input: CreateMemory,
+        input: FencedCreateMemory,
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
         Self::create_with_policy(
             original,
             admission,
-            Some(idempotency_key),
-            input,
+            Some(input.idempotency_key),
+            input.input,
             limits,
             WritePolicy::Fenced,
         )
@@ -433,15 +436,14 @@ impl NativeMemoryStore {
     pub async fn reobserve_fenced_create(
         original: &Arc<SnapshotContext>,
         admission: &ProjectWriteAdmission<'_>,
-        idempotency_key: &str,
-        input: CreateMemory,
+        input: FencedCreateMemory,
         limits: MemoryStoreWriteLimits,
     ) -> Result<MemoryCreateObservation, MemoryStoreError> {
         Self::reobserve_create_with_policy(
             original,
             admission,
-            idempotency_key,
-            input,
+            &input.idempotency_key,
+            input.input,
             limits,
             WritePolicy::Fenced,
         )

@@ -1,10 +1,7 @@
 use super::*;
 
-fn patch(key: &str, revision: u64) -> UpdateMemory {
+fn patch(_key: &str, _revision: u64) -> UpdateMemory {
     UpdateMemory {
-        expected_revision: revision,
-        idempotency_key: key.into(),
-        reason: " Explicit reason β \n".into(),
         title: None,
         body: None,
         classification: None,
@@ -12,13 +9,6 @@ fn patch(key: &str, revision: u64) -> UpdateMemory {
         important: None,
         tags: None,
         references: None,
-    }
-}
-fn deletion(key: &str, revision: u64) -> DeleteMemory {
-    DeleteMemory {
-        expected_revision: revision,
-        idempotency_key: key.into(),
-        reason: "Explicit deletion".into(),
     }
 }
 fn reference() -> MemoryReference {
@@ -76,25 +66,7 @@ async fn mutation_apis_deny_foreign_original_module_fence_and_revoke() {
             Err(MemoryStoreError::WrongAdmission)
         ));
         assert!(matches!(
-            NativeMemoryStore::delete(
-                ctx.snapshot(),
-                wrong,
-                initial.id,
-                deletion("denied", 1),
-                write_limits()
-            )
-            .await,
-            Err(MemoryStoreError::WrongAdmission)
-        ));
-        assert!(matches!(
-            NativeMemoryStore::reobserve_mutation(
-                ctx.snapshot(),
-                wrong,
-                initial.id,
-                MemoryMutation::Update(p.clone()),
-                write_limits()
-            )
-            .await,
+            NativeMemoryStore::delete(ctx.snapshot(), wrong, initial.id, write_limits()).await,
             Err(MemoryStoreError::WrongAdmission)
         ));
     }
@@ -198,26 +170,9 @@ async fn mutation_apis_deny_foreign_original_module_fence_and_revoke() {
     let parent = issuer.admin_parent(&caller, &admin).unwrap();
     issuer.revoke(&parent, &bearer).unwrap();
     assert!(
-        NativeMemoryStore::delete(
-            ctx.snapshot(),
-            &write,
-            initial.id,
-            deletion("denied", 1),
-            write_limits()
-        )
-        .await
-        .is_err()
-    );
-    assert!(
-        NativeMemoryStore::reobserve_mutation(
-            ctx.snapshot(),
-            &write,
-            initial.id,
-            MemoryMutation::Update(p),
-            write_limits()
-        )
-        .await
-        .is_err()
+        NativeMemoryStore::delete(ctx.snapshot(), &write, initial.id, write_limits())
+            .await
+            .is_err()
     );
     assert!(
         NativeMemoryStore::history(ctx.snapshot(), &read, initial.id, read_limits())
@@ -272,18 +227,6 @@ async fn inherited_revision_changes_only_named_target_and_retains_origin_version
             .unwrap();
         let before = sdk::pin(&f).await;
         assert!(before.inherited_target().is_some());
-        assert!(
-            NativeMemoryStore::reobserve_mutation(
-                ctx.snapshot(),
-                &w,
-                initial.id,
-                MemoryMutation::Update(patch("unknown", 1)),
-                write_limits()
-            )
-            .await
-            .unwrap()
-            .is_none()
-        );
         assert!(matches!(
             NativeMemoryStore::update(
                 ctx.snapshot(),
@@ -312,15 +255,9 @@ async fn inherited_revision_changes_only_named_target_and_retains_origin_version
         assert_eq!(h.current, updated);
         assert!(h.generation.inherited_target.is_none());
         assert_eq!(h.revisions[0].actor, updated.updated_by);
-        NativeMemoryStore::delete(
-            ctx.snapshot(),
-            &w,
-            initial.id,
-            deletion("named-delete", 2),
-            write_limits(),
-        )
-        .await
-        .unwrap();
+        NativeMemoryStore::delete(ctx.snapshot(), &w, initial.id, write_limits())
+            .await
+            .unwrap();
         assert!(
             NativeMemoryStore::get(ctx.snapshot(), &r, initial.id, read_limits())
                 .await
@@ -440,7 +377,7 @@ async fn complete_chain_rejects_actual_missing_duplicate_and_valid_transition_fo
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn revisions_preserve_omission_flags_refs_chain_and_original_attempt_outcomes() {
+async fn revisions_preserve_omission_flags_refs_and_chain() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
@@ -519,117 +456,26 @@ async fn revisions_preserve_omission_flags_refs_chain_and_original_attempt_outco
     assert_eq!(history.revisions.len(), 2);
     assert_eq!(history.revisions[0].before, initial);
     assert_eq!(history.revisions[0].after, second);
-    assert_eq!(
-        history.revisions[0].operation,
-        MemoryMutation::Update(p.clone())
-    );
+    assert!(matches!(
+        &history.revisions[0].operation,
+        MemoryMutation::Update(u) if u.change == p
+    ));
     assert_eq!(history.revisions[1].before, second);
     assert_eq!(history.revisions[1].after, third);
+    // An unchanged update writes nothing and returns the current record.
     let version = sdk::pin(&f).await.version();
     assert_eq!(
-        NativeMemoryStore::update(
-            ctx.snapshot(),
-            &write,
-            initial.id,
-            p.clone(),
-            write_limits()
-        )
-        .await
-        .unwrap(),
-        second
-    );
-    assert_eq!(
-        NativeMemoryStore::create(ctx.snapshot(), &write, source.clone(), write_limits())
+        NativeMemoryStore::update(ctx.snapshot(), &write, initial.id, q, write_limits())
             .await
             .unwrap(),
-        initial
+        third
     );
-    assert_eq!(
-        NativeMemoryStore::reobserve_create(ctx.snapshot(), &write, source, write_limits())
-            .await
-            .unwrap(),
-        MemoryCreateObservation::Found(initial.clone())
-    );
-    let fresh = request(&cancel);
-    let fg = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &credential,
-            f.scope(),
-            &fresh,
-        )
-        .unwrap();
-    let fw = authority
-        .admit_write(&fg, &fresh, ProjectWriteOperation::Memory)
-        .unwrap();
-    assert_eq!(
-        NativeMemoryStore::reobserve_mutation(
-            fresh.snapshot(),
-            &fw,
-            initial.id,
-            MemoryMutation::Update(p.clone()),
-            write_limits()
-        )
-        .await
-        .unwrap(),
-        Some(history.revisions[0].clone())
-    );
-    let mut changed = p.clone();
-    changed.reason = "different valid reason".into();
-    assert!(matches!(
-        NativeMemoryStore::update(ctx.snapshot(), &write, initial.id, changed, write_limits())
-            .await,
-        Err(MemoryStoreError::IdempotencyConflict)
-    ));
-    let mut collision = patch("creation", 3);
-    collision.title = Some("Another title".into());
-    assert!(matches!(
-        NativeMemoryStore::update(
-            ctx.snapshot(),
-            &write,
-            initial.id,
-            collision,
-            write_limits()
-        )
-        .await,
-        Err(MemoryStoreError::IdempotencyConflict)
-    ));
-    assert!(matches!(
-        NativeMemoryStore::create(
-            ctx.snapshot(),
-            &write,
-            input(&p.idempotency_key),
-            write_limits()
-        )
-        .await,
-        Err(MemoryStoreError::IdempotencyConflict)
-    ));
-    assert!(matches!(
-        NativeMemoryStore::update(
-            ctx.snapshot(),
-            &write,
-            initial.id,
-            patch("noop", 3),
-            write_limits()
-        )
-        .await,
-        Err(MemoryStoreError::NoChange)
-    ));
     let mut invalid = patch("invalid", 3);
     invalid.body = Some(" \n".into());
     assert!(matches!(
         NativeMemoryStore::update(ctx.snapshot(), &write, initial.id, invalid, write_limits())
             .await,
         Err(MemoryStoreError::Invalid(_))
-    ));
-    let mut stale = patch("stale", 1);
-    stale.body = Some("Valid body".into());
-    assert!(matches!(
-        NativeMemoryStore::update(ctx.snapshot(), &write, initial.id, stale, write_limits()).await,
-        Err(MemoryStoreError::RevisionConflict {
-            expected: 1,
-            actual: 3
-        })
     ));
     let mut limit = write_limits();
     limit.max_row_bytes = NonZeroUsize::new(1).unwrap();
@@ -640,18 +486,20 @@ async fn revisions_preserve_omission_flags_refs_chain_and_original_attempt_outco
         Err(MemoryStoreError::Limit(_))
     ));
     assert_eq!(sdk::pin(&f).await.version(), version);
-    assert_eq!(
-        NativeMemoryStore::get(ctx.snapshot(), &read, initial.id, read_limits())
+    // Last write wins: a writer that observed revision 1 still applies on top of 3.
+    let mut stale = patch("stale", 1);
+    stale.body = Some("Valid body".into());
+    let fourth =
+        NativeMemoryStore::update(ctx.snapshot(), &write, initial.id, stale, write_limits())
             .await
-            .unwrap()
-            .unwrap()
-            .memory,
-        third
-    );
+            .unwrap();
+    assert_eq!(fourth.revision, 4);
+    assert_eq!(fourth.body, "Valid body");
+    assert_eq!(fourth.title, third.title);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn protected_explicit_delete_retains_history_and_new_attempts_never_resurrect() {
+async fn protected_explicit_delete_retains_history_and_never_resurrects() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
@@ -684,13 +532,11 @@ async fn protected_explicit_delete_retains_history_and_new_attempts_never_resurr
     )
     .await
     .unwrap();
-    let d = deletion("deleted", 2);
     let predelete_version = sdk::pin(&f).await.version();
     let mut archive_limit = write_limits();
     archive_limit.max_row_bytes = NonZeroUsize::new(1).unwrap();
     assert!(matches!(
-        NativeMemoryStore::delete(ctx.snapshot(), &write, initial.id, d.clone(), archive_limit)
-            .await,
+        NativeMemoryStore::delete(ctx.snapshot(), &write, initial.id, archive_limit).await,
         Err(MemoryStoreError::Limit(_))
     ));
     assert_eq!(sdk::pin(&f).await.version(), predelete_version);
@@ -709,15 +555,9 @@ async fn protected_explicit_delete_retains_history_and_new_attempts_never_resurr
     assert!(!archived.deleted);
     assert_eq!(archived.revisions.len(), 1);
 
-    let final_state = NativeMemoryStore::delete(
-        ctx.snapshot(),
-        &write,
-        initial.id,
-        d.clone(),
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    let final_state = NativeMemoryStore::delete(ctx.snapshot(), &write, initial.id, write_limits())
+        .await
+        .unwrap();
     assert_eq!(final_state.revision, 3);
     assert_eq!(final_state.body, second.body);
     assert_eq!(final_state.attributes, second.attributes);
@@ -757,50 +597,8 @@ async fn protected_explicit_delete_retains_history_and_new_attempts_never_resurr
     assert_eq!(h.revisions[1].before, second);
     assert_eq!(h.revisions[1].after, final_state);
     let version = sdk::pin(&f).await.version();
-    assert_eq!(
-        NativeMemoryStore::update(ctx.snapshot(), &write, initial.id, p, write_limits())
-            .await
-            .unwrap(),
-        second
-    );
-    assert_eq!(
-        NativeMemoryStore::delete(
-            ctx.snapshot(),
-            &write,
-            initial.id,
-            d.clone(),
-            write_limits()
-        )
-        .await
-        .unwrap(),
-        final_state
-    );
-    assert_eq!(
-        NativeMemoryStore::reobserve_mutation(
-            ctx.snapshot(),
-            &write,
-            initial.id,
-            MemoryMutation::Delete(d),
-            write_limits()
-        )
-        .await
-        .unwrap(),
-        Some(h.revisions[1].clone())
-    );
-    assert_eq!(
-        NativeMemoryStore::create(ctx.snapshot(), &write, source.clone(), write_limits())
-            .await
-            .unwrap(),
-        initial
-    );
-    assert_eq!(
-        NativeMemoryStore::reobserve_create(ctx.snapshot(), &write, source, write_limits())
-            .await
-            .unwrap(),
-        MemoryCreateObservation::Found(initial.clone())
-    );
-    for revision in [1, 3] {
-        let mut next = patch(&format!("new-update-{revision}"), revision);
+    for _ in 0..2 {
+        let mut next = patch("after-delete", 3);
         next.body = Some("Never published".into());
         assert!(matches!(
             NativeMemoryStore::update(ctx.snapshot(), &write, initial.id, next, write_limits())
@@ -808,26 +606,14 @@ async fn protected_explicit_delete_retains_history_and_new_attempts_never_resurr
             Err(MemoryStoreError::NotFound)
         ));
         assert!(matches!(
-            NativeMemoryStore::delete(
-                ctx.snapshot(),
-                &write,
-                initial.id,
-                deletion(&format!("new-delete-{revision}"), revision),
-                write_limits()
-            )
-            .await,
+            NativeMemoryStore::delete(ctx.snapshot(), &write, initial.id, write_limits()).await,
             Err(MemoryStoreError::NotFound)
         ));
     }
     assert_eq!(sdk::pin(&f).await.version(), version);
-    let new = NativeMemoryStore::create(
-        ctx.snapshot(),
-        &write,
-        input("new-identity"),
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    let new = NativeMemoryStore::create(ctx.snapshot(), &write, source, write_limits())
+        .await
+        .unwrap();
     assert_ne!(new.id, initial.id);
     let h2 = NativeMemoryStore::history(ctx.snapshot(), &read, initial.id, read_limits())
         .await
@@ -840,7 +626,7 @@ async fn protected_explicit_delete_retains_history_and_new_attempts_never_resurr
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn revision_cas_two_actual_actors_has_one_winner_and_no_fork() {
+async fn concurrent_actors_both_apply_in_order_without_a_fork() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
@@ -865,35 +651,20 @@ async fn revision_cas_two_actual_actors_has_one_winner_and_no_fork() {
         NativeMemoryStore::update(ctx.snapshot(), &write, m.id, p, write_limits()),
         NativeMemoryStore::update(ctx.snapshot(), &bw, m.id, q, write_limits())
     );
-    let winner = match (a, b) {
-        (
-            Ok(v),
-            Err(MemoryStoreError::RevisionConflict {
-                expected: 1,
-                actual: 2,
-            }),
-        )
-        | (
-            Err(MemoryStoreError::RevisionConflict {
-                expected: 1,
-                actual: 2,
-            }),
-            Ok(v),
-        ) => v,
-        pair => panic!("one CAS winner: {pair:?}"),
-    };
+    let (a, b) = (a.unwrap(), b.unwrap());
     let h = NativeMemoryStore::history(ctx.snapshot(), &read, m.id, read_limits())
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(h.current, winner);
-    assert_eq!(h.revisions.len(), 1);
+    assert_eq!(h.revisions.len(), 2);
     assert_eq!(h.revisions[0].before, m);
-    assert_eq!(sdk::all(&sdk::pin(&f).await).await.num_rows(), 5);
+    assert_eq!(h.revisions[1].before, h.revisions[0].after);
+    assert!(h.current == a || h.current == b);
+    assert_eq!(h.current.revision, 3);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn missing_new_mutations_and_reobservation_do_not_create_a_corpus() {
+async fn missing_memory_mutations_do_not_create_a_corpus() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
@@ -917,28 +688,9 @@ async fn missing_new_mutations_and_reobservation_do_not_create_a_corpus() {
         Err(MemoryStoreError::NotFound)
     ));
     assert!(matches!(
-        NativeMemoryStore::delete(
-            ctx.snapshot(),
-            &write,
-            id,
-            deletion("missing-delete", 1),
-            write_limits()
-        )
-        .await,
+        NativeMemoryStore::delete(ctx.snapshot(), &write, id, write_limits()).await,
         Err(MemoryStoreError::NotFound)
     ));
-    assert!(
-        NativeMemoryStore::reobserve_mutation(
-            ctx.snapshot(),
-            &write,
-            id,
-            MemoryMutation::Update(p),
-            write_limits()
-        )
-        .await
-        .unwrap()
-        .is_none()
-    );
     assert!(
         NativeMemoryStore::history(ctx.snapshot(), &read, id, read_limits())
             .await
@@ -969,8 +721,7 @@ async fn malformed_missing_event_or_header_cannot_hide_behind_tombstone() {
         let m = NativeMemoryStore::create(ctx.snapshot(), &write, input("corrupt"), write_limits())
             .await
             .unwrap();
-        let d = deletion("delete", 1);
-        NativeMemoryStore::delete(ctx.snapshot(), &write, m.id, d.clone(), write_limits())
+        NativeMemoryStore::delete(ctx.snapshot(), &write, m.id, write_limits())
             .await
             .unwrap();
         let pin = sdk::pin(&f).await;
@@ -997,17 +748,6 @@ async fn malformed_missing_event_or_header_cannot_hide_behind_tombstone() {
             NativeMemoryStore::get(ctx.snapshot(), &read, m.id, read_limits())
                 .await
                 .is_err()
-        );
-        assert!(
-            NativeMemoryStore::reobserve_mutation(
-                ctx.snapshot(),
-                &write,
-                m.id,
-                MemoryMutation::Delete(d),
-                write_limits()
-            )
-            .await
-            .is_err()
         );
     }
 }

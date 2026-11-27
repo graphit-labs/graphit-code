@@ -47,7 +47,7 @@ async fn confirmed(fold: bool, output_failure: bool) {
     let first = NativeUserMemoryStore::fenced_create(
         ctx.snapshot(),
         &write,
-        input("confirmed-first"),
+        fenced("confirmed-first"),
         write_limits(),
     )
     .await
@@ -55,7 +55,7 @@ async fn confirmed(fold: bool, output_failure: bool) {
     let removed = NativeUserMemoryStore::fenced_create(
         ctx.snapshot(),
         &write,
-        input("confirmed-removed"),
+        fenced("confirmed-removed"),
         write_limits(),
     )
     .await

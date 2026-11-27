@@ -66,7 +66,7 @@ async fn automatic_user_fold_one_delta_preserves_audits_markers_and_whole_group_
     .into_iter()
     .enumerate()
     {
-        let mut authored = input(&format!("fold-source-{i}"));
+        let mut authored = fenced(&format!("fold-source-{i}"));
         authored.body = format!("original facts {i}");
         authored.attributes = attributes;
         authored.references = Some(vec![reference()]);
@@ -250,7 +250,7 @@ async fn automatic_user_merge_transitively_retains_importance_and_validates_ever
     let ctx = request(&cancel);
     let f = Fixture::fenced(&ctx).await;
     fenced!(f, ctx, verifier, proof, read, _ordinary, write);
-    let mut a = input("merge-a");
+    let mut a = fenced("merge-a");
     a.attributes = MemoryAttributes {
         classification: MemoryClass::Fact,
         mandatory: false,
@@ -259,7 +259,7 @@ async fn automatic_user_merge_transitively_retains_importance_and_validates_ever
     let a = NativeUserMemoryStore::fenced_create(ctx.snapshot(), &write, a, write_limits())
         .await
         .unwrap();
-    let mut b = input("merge-b");
+    let mut b = fenced("merge-b");
     b.attributes = MemoryAttributes {
         classification: MemoryClass::Correction,
         mandatory: false,
@@ -271,7 +271,7 @@ async fn automatic_user_merge_transitively_retains_importance_and_validates_ever
     let c = NativeUserMemoryStore::fenced_create(
         ctx.snapshot(),
         &write,
-        input("merge-c"),
+        fenced("merge-c"),
         write_limits(),
     )
     .await
@@ -352,7 +352,7 @@ async fn automatic_user_delete_protection_refusal_does_not_consume_attempt_and_r
     let ctx = request(&cancel);
     let f = Fixture::fenced(&ctx).await;
     fenced!(f, ctx, verifier, proof, read, ordinary, write);
-    let mut authored = input("protected-importance");
+    let mut authored = fenced("protected-importance");
     authored.attributes.mandatory = false;
     authored.attributes.important = true;
     authored.references = Some(vec![reference()]);
@@ -363,7 +363,7 @@ async fn automatic_user_delete_protection_refusal_does_not_consume_attempt_and_r
     let mandatory = NativeUserMemoryStore::fenced_create(
         ctx.snapshot(),
         &write,
-        input("protected-mandatory"),
+        fenced("protected-mandatory"),
         write_limits(),
     )
     .await
@@ -489,12 +489,12 @@ async fn concurrent_automatic_deletes_keep_the_actual_last_live_record() {
     let ctx = request(&cancel);
     let f = Fixture::fenced(&ctx).await;
     fenced!(f, ctx, verifier, proof, read, _ordinary, write);
-    let mut authored = input("last-a");
+    let mut authored = fenced("last-a");
     authored.attributes.mandatory = false;
     let a = NativeUserMemoryStore::fenced_create(ctx.snapshot(), &write, authored, write_limits())
         .await
         .unwrap();
-    let mut authored = input("last-b");
+    let mut authored = fenced("last-b");
     authored.attributes.mandatory = false;
     let b = NativeUserMemoryStore::fenced_create(ctx.snapshot(), &write, authored, write_limits())
         .await
@@ -676,12 +676,12 @@ async fn concurrent_fold_and_ordinary_member_edit_have_one_serial_winner_without
     let ctx = request(&cancel);
     let f = Fixture::fenced(&ctx).await;
     fenced!(f, ctx, verifier, proof, read, ordinary, write);
-    let mut authored = input("race-survivor");
+    let mut authored = fenced("race-survivor");
     authored.references = Some(vec![reference()]);
     let a = NativeUserMemoryStore::fenced_create(ctx.snapshot(), &write, authored, write_limits())
         .await
         .unwrap();
-    let mut authored = input("race-member");
+    let mut authored = fenced("race-member");
     authored.references = Some(vec![reference()]);
     let b = NativeUserMemoryStore::fenced_create(ctx.snapshot(), &write, authored, write_limits())
         .await
@@ -783,7 +783,7 @@ async fn paired_automatic_authority_config_and_cancellation_deny_without_publica
         let ctx = request(&cancel);
         let f = Fixture::fenced(&ctx).await;
         fenced!(f, ctx, verifier, proof, read, _ordinary, write);
-        let mut authored = input("guarded-member");
+        let mut authored = fenced("guarded-member");
         authored.attributes.mandatory = false;
         let target =
             NativeUserMemoryStore::fenced_create(ctx.snapshot(), &write, authored, write_limits())
@@ -792,7 +792,7 @@ async fn paired_automatic_authority_config_and_cancellation_deny_without_publica
         NativeUserMemoryStore::fenced_create(
             ctx.snapshot(),
             &write,
-            input("guarded-support"),
+            fenced("guarded-support"),
             write_limits(),
         )
         .await
@@ -862,7 +862,7 @@ async fn automatic_user_head_counter_consumes_eof_and_enforces_exact_metadata_ca
     let ctx = request(&cancel);
     let f = Fixture::fenced(&ctx).await;
     fenced!(f, ctx, verifier, proof, read, _ordinary, write);
-    let mut authored = input("counter-target");
+    let mut authored = fenced("counter-target");
     authored.attributes.mandatory = false;
     authored.body = "small target body".into();
     let target =
@@ -870,7 +870,7 @@ async fn automatic_user_head_counter_consumes_eof_and_enforces_exact_metadata_ca
             .await
             .unwrap();
     for index in 0..3 {
-        let mut other = input(&format!("counter-other-{index}"));
+        let mut other = fenced(&format!("counter-other-{index}"));
         other.title = format!("other {index} {}", "β".repeat(2048));
         other.body = "other authored body must not be retained by counter ".repeat(512);
         NativeUserMemoryStore::fenced_create(ctx.snapshot(), &write, other, write_limits())

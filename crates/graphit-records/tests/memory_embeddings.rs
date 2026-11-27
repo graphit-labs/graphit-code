@@ -43,7 +43,6 @@ macro_rules! admissions {
 }
 fn input(key: &str) -> CreateMemory {
     CreateMemory {
-        idempotency_key: key.into(),
         title: format!(" Title {key} \n"),
         body: " literal body \nβ".into(),
         attributes: MemoryAttributes {
@@ -98,11 +97,8 @@ fn hits(value: MemorySemanticSearchRead) -> (usize, Vec<MemorySemanticHit>) {
         other => panic!("hits expected: {other:?}"),
     }
 }
-fn update(memory: &Memory, key: &str, body: &str) -> UpdateMemory {
+fn update(_memory: &Memory, _key: &str, body: &str) -> UpdateMemory {
     UpdateMemory {
-        expected_revision: memory.revision,
-        idempotency_key: key.into(),
-        reason: "literal reason".into(),
         title: None,
         body: Some(body.into()),
         classification: None,
@@ -647,19 +643,9 @@ async fn deleted_history_emits_no_tombstone_duplicate_and_is_explicit_only() {
     let a = NativeMemoryStore::create(ctx.snapshot(), &write, input("a"), write_limits())
         .await
         .unwrap();
-    let deleted = NativeMemoryStore::delete(
-        ctx.snapshot(),
-        &write,
-        a.id,
-        DeleteMemory {
-            expected_revision: 1,
-            idempotency_key: "delete".into(),
-            reason: "literal delete".into(),
-        },
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    let deleted = NativeMemoryStore::delete(ctx.snapshot(), &write, a.id, write_limits())
+        .await
+        .unwrap();
     let mut c = corpus(
         NativeMemoryStore::capture_embeddings(ctx.snapshot(), &read, identity(1, 2), read_limits())
             .await

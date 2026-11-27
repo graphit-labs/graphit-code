@@ -41,11 +41,8 @@ pub(super) fn query(
         incoming_cursor: None,
     }
 }
-fn patch(key: &str, revision: u64) -> UpdateMemory {
+fn patch(_key: &str, _revision: u64) -> UpdateMemory {
     UpdateMemory {
-        expected_revision: revision,
-        idempotency_key: key.into(),
-        reason: "reference lifecycle".into(),
         title: None,
         body: None,
         classification: None,
@@ -289,19 +286,9 @@ async fn reference_publications_preserve_domain_generation_replay_and_delete_his
         Err(MemoryStoreError::NoChange)
     ));
     assert_eq!(sdk::pin(&f).await.version(), version);
-    let deleted = NativeMemoryStore::delete(
-        ctx.snapshot(),
-        &write,
-        initial.id,
-        DeleteMemory {
-            expected_revision: 3,
-            idempotency_key: "delete".into(),
-            reason: "explicit".into(),
-        },
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    let deleted = NativeMemoryStore::delete(ctx.snapshot(), &write, initial.id, write_limits())
+        .await
+        .unwrap();
     assert_eq!(deleted.reference_generation, 3);
     assert!(matches!(
         NativeMemoryStore::references(

@@ -74,6 +74,24 @@ pub struct CreateMemory {
     pub tags: Vec<String>,
     pub references: Option<Vec<MemoryReference>>,
 }
+/// Dream's (fenced) create: the authored input plus its attempt key, so a
+/// repeated attempt returns the original record instead of a duplicate.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FencedCreateMemory {
+    pub idempotency_key: String,
+    pub input: CreateMemory,
+}
+impl std::ops::Deref for FencedCreateMemory {
+    type Target = CreateMemory;
+    fn deref(&self) -> &CreateMemory {
+        &self.input
+    }
+}
+impl std::ops::DerefMut for FencedCreateMemory {
+    fn deref_mut(&mut self) -> &mut CreateMemory {
+        &mut self.input
+    }
+}
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Memory {
@@ -930,8 +948,8 @@ mod browser_serialization {
             project_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
             operation_version: "main".into(),
             actor: "actor".into(),
+            idempotency_key: "create".into(),
             input: CreateMemory {
-                idempotency_key: "create".into(),
                 title: initial.title.clone(),
                 body: initial.body.clone(),
                 attributes: initial.attributes,
@@ -979,17 +997,19 @@ mod browser_serialization {
             }],
         };
         let operations = [
-            MemoryMutation::Update(UpdateMemory {
+            MemoryMutation::Update(MemoryUpdate {
                 expected_revision: 1,
                 idempotency_key: "update".into(),
                 reason: "Selected".into(),
-                title: None,
-                body: None,
-                classification: Some(MemoryClass::Correction),
-                mandatory: None,
-                important: None,
-                tags: None,
-                references: None,
+                change: UpdateMemory {
+                    title: None,
+                    body: None,
+                    classification: Some(MemoryClass::Correction),
+                    mandatory: None,
+                    important: None,
+                    tags: None,
+                    references: None,
+                },
             }),
             MemoryMutation::Delete(delete.clone()),
             MemoryMutation::Promote(importance.clone()),
@@ -1009,6 +1029,118 @@ mod browser_serialization {
                 serde_json::to_value(&operation).unwrap(),
                 serde_json::to_value(StoredMutation::from(operation)).unwrap()
             );
+        }
+    }
+}
+
+/// Rows written before the lean write API carried a caller-chosen key, a
+/// required reason and an expected revision; they must keep decoding.
+#[cfg(test)]
+mod legacy_rows {
+    use super::*;
+    use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+
+    fn memory() -> Memory {
+        let actor = ulid::Ulid::from(10u128).to_string();
+        Memory {
+            id: MemoryId::new(NonZeroU128::new(1).unwrap()),
+            revision: 1,
+            title: "Initial".into(),
+            body: "Native body".into(),
+            attributes: MemoryAttributes {
+                classification: MemoryClass::Fact,
+                mandatory: false,
+                important: true,
+            },
+            tags: vec!["literal".into()],
+            references: vec![],
+            reference_generation: 1,
+            created_by: actor.clone(),
+            updated_by: actor,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn legacy_creation_and_revision_payloads_decode_and_validate() {
+        let cancel = Cancellation::default();
+        let original = SnapshotContext::new(Instant::now() + Duration::from_secs(30), cancel);
+        let initial = memory();
+        let attributes = serde_json::to_value(&initial).unwrap()["attributes"].clone();
+        let creation = json!({
+            "project_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "operation_version": "main",
+            "actor": initial.created_by,
+            "input": {
+                "idempotency_key": "legacy-create",
+                "title": "Initial",
+                "body": "Native body",
+                "attributes": attributes,
+                "tags": ["literal"],
+                "references": null
+            },
+            "memory": initial,
+        });
+        let creation: CreationMemory = serde_json::from_value::<StoredCreation>(creation)
+            .unwrap()
+            .into();
+        assert_eq!(creation.idempotency_key, "legacy-create");
+        assert_eq!(creation.input.body, "Native body");
+        assert!(
+            serde_json::to_value(&creation).unwrap()["input"]
+                .get("idempotency_key")
+                .is_none()
+        );
+        let update = json!({
+            "expected_revision": 1,
+            "idempotency_key": "legacy-update",
+            "reason": "Legacy reason",
+            "title": null,
+            "body": "Legacy body",
+            "classification": null,
+            "mandatory": null,
+            "important": null,
+            "tags": null,
+            "references": null
+        });
+        let delete = json!({
+            "expected_revision": 1,
+            "idempotency_key": "legacy-delete",
+            "reason": "Legacy deletion"
+        });
+        for (kind, body) in [("Update", update), ("Delete", delete)] {
+            let mut after = initial.clone();
+            after.revision = 2;
+            after.updated_at = 2;
+            if kind == "Update" {
+                after.body = "Legacy body".into();
+            } else {
+                after.reference_generation = 2;
+            }
+            let mut operation = serde_json::Map::new();
+            operation.insert(kind.into(), body);
+            let revision = json!({
+                "project_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                "operation_version": "main",
+                "actor": initial.updated_by,
+                "operation": operation,
+                "before": initial,
+                "after": after,
+            });
+            let event: MemoryRevision = serde_json::from_value::<StoredRevision>(revision)
+                .unwrap()
+                .into();
+            assert_eq!(event.operation.expected(), 1);
+            assert!(event.operation.reason().starts_with("Legacy"));
+            assert!(event.operation.key().starts_with("legacy-"));
+            super::super::revision::validate_event(&original, &event).unwrap();
+            // The public shape no longer exposes the attempt metadata.
+            let public = serde_json::to_value(&event).unwrap();
+            assert!(public["operation"][kind].get("idempotency_key").is_none());
+            assert!(public["operation"][kind].get("expected_revision").is_none());
         }
     }
 }

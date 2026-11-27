@@ -11,9 +11,8 @@ use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperat
 use graphit_core::file_lock::Cancellation;
 use std::{cell::Cell, error::Error, num::NonZeroU32};
 
-fn authored(key: &str) -> CreateMemory {
+fn authored(_key: &str) -> CreateMemory {
     CreateMemory {
-        idempotency_key: key.into(),
         title: "Memory".into(),
         body: "Body".into(),
         attributes: MemoryAttributes {
@@ -53,7 +52,7 @@ macro_rules! setup {
 }
 fn event(base: &CreationMemory, key: &str, id: u128) -> CreationMemory {
     let mut e = base.clone();
-    e.input.idempotency_key = key.into();
+    e.idempotency_key = key.into();
     e.memory.id = MemoryId::new(NonZeroU128::new(id).unwrap());
     e
 }
@@ -136,9 +135,6 @@ async fn real_stale_sdk_delta_retains_cause_key_and_authorized_unresolved() {
     let grant = issuer
         .verify(bearer.expose_for_transport(), &reference, f.scope(), &fresh)
         .unwrap();
-    let write = authority
-        .admit_write(&grant, &fresh, ProjectWriteOperation::Memory)
-        .unwrap();
     let read = authority
         .admit_read(&grant, &fresh, ProjectReadModule::Memory)
         .unwrap();
@@ -153,12 +149,6 @@ async fn real_stale_sdk_delta_retains_cause_key_and_authorized_unresolved() {
     let before = NativeMemoryStore::observe_heads(fresh.snapshot(), &read, head_limits())
         .await
         .unwrap();
-    assert_eq!(
-        NativeMemoryStore::reobserve_create(fresh.snapshot(), &write, failed.input, write_limits())
-            .await
-            .unwrap(),
-        MemoryCreateObservation::Unresolved
-    );
     assert_eq!(
         NativeMemoryStore::observe_heads(fresh.snapshot(), &read, head_limits())
             .await
@@ -238,23 +228,9 @@ async fn real_confirmed_delta_then_cancel_keeps_history_and_fresh_found_without_
     let grant = issuer
         .verify(bearer.expose_for_transport(), &reference, f.scope(), &fresh)
         .unwrap();
-    let write = authority
-        .admit_write(&grant, &fresh, ProjectWriteOperation::Memory)
-        .unwrap();
     let read = authority
         .admit_read(&grant, &fresh, ProjectReadModule::Memory)
         .unwrap();
-    assert_eq!(
-        NativeMemoryStore::reobserve_create(
-            fresh.snapshot(),
-            &write,
-            confirmed.input.clone(),
-            write_limits()
-        )
-        .await
-        .unwrap(),
-        MemoryCreateObservation::Found(confirmed.memory.clone())
-    );
     let detail =
         NativeMemoryStore::get(fresh.snapshot(), &read, confirmed.memory.id, read_limits())
             .await
@@ -555,23 +531,12 @@ async fn real_confirmed_delta_then_revoke_requires_reissued_same_run_authority()
             &fresh,
         )
         .unwrap();
-    let freshwrite = authority
+    let _freshwrite = authority
         .admit_write(&freshgrant, &fresh, ProjectWriteOperation::Memory)
         .unwrap();
     let freshread = authority
         .admit_read(&freshgrant, &fresh, ProjectReadModule::Memory)
         .unwrap();
-    assert_eq!(
-        NativeMemoryStore::reobserve_create(
-            fresh.snapshot(),
-            &freshwrite,
-            confirmed.input.clone(),
-            write_limits()
-        )
-        .await
-        .unwrap(),
-        MemoryCreateObservation::Found(confirmed.memory.clone())
-    );
     let detail = NativeMemoryStore::get(
         fresh.snapshot(),
         &freshread,
@@ -632,9 +597,7 @@ async fn exact_authored_and_encoded_batch_limits_pass_and_first_excess_fails() {
         .unwrap()
         .unwrap()
         .creation;
-    let input_bytes = creation.input.idempotency_key.len()
-        + creation.input.title.len()
-        + creation.input.body.len();
+    let input_bytes = creation.input.title.len() + creation.input.body.len();
     input_budget(ctx.snapshot(), &creation.input, input_bytes).unwrap();
     assert!(matches!(
         input_budget(ctx.snapshot(), &creation.input, input_bytes - 1),
@@ -735,17 +698,14 @@ async fn catalogue_pin_is_stable_and_late_request_cancellation_returns_no_prefix
 }
 
 fn mutation(key: &str, expected_revision: u64) -> MemoryMutation {
-    MemoryMutation::Update(UpdateMemory {
+    MemoryMutation::Update(MemoryUpdate {
         expected_revision,
         idempotency_key: key.into(),
-        reason: "Bounded mutation proof".into(),
-        title: None,
-        body: Some("Mutated body".into()),
-        classification: None,
-        mandatory: None,
-        important: None,
-        tags: None,
-        references: None,
+        reason: "Mutation".into(),
+        change: UpdateMemory {
+            body: Some("Mutated body".into()),
+            ..UpdateMemory::default()
+        },
     })
 }
 fn mutation_event(
@@ -832,18 +792,6 @@ async fn actual_stale_revision_sdk_delta_preserves_recovery_key_and_current_chai
         .unwrap();
     assert_eq!(h.revisions, vec![foreign.clone()]);
     assert_eq!(h.current, foreign.after);
-    assert!(
-        NativeMemoryStore::reobserve_mutation(
-            ctx.snapshot(),
-            &write,
-            m.id,
-            failed.operation,
-            write_limits()
-        )
-        .await
-        .unwrap()
-        .is_none()
-    );
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn confirmed_revision_then_cancel_keeps_event_and_fresh_reobservation_is_read_only() {
@@ -900,24 +848,12 @@ async fn confirmed_revision_then_cancel_keeps_event_and_fresh_reobservation_is_r
     let g = issuer
         .verify(bearer.expose_for_transport(), &reference, f.scope(), &fresh)
         .unwrap();
-    let w = authority
+    let _w = authority
         .admit_write(&g, &fresh, ProjectWriteOperation::Memory)
         .unwrap();
     let r = authority
         .admit_read(&g, &fresh, ProjectReadModule::Memory)
         .unwrap();
-    assert_eq!(
-        NativeMemoryStore::reobserve_mutation(
-            fresh.snapshot(),
-            &w,
-            m.id,
-            event.operation.clone(),
-            write_limits()
-        )
-        .await
-        .unwrap(),
-        Some(event.clone())
-    );
     let h = NativeMemoryStore::history(fresh.snapshot(), &r, m.id, read_limits())
         .await
         .unwrap()
@@ -1006,24 +942,12 @@ async fn confirmed_revision_then_revoke_requires_reissued_same_actor_authority()
             &fresh,
         )
         .unwrap();
-    let w = authority
+    let _w = authority
         .admit_write(&g, &fresh, ProjectWriteOperation::Memory)
         .unwrap();
     let r = authority
         .admit_read(&g, &fresh, ProjectReadModule::Memory)
         .unwrap();
-    assert_eq!(
-        NativeMemoryStore::reobserve_mutation(
-            fresh.snapshot(),
-            &w,
-            m.id,
-            event.operation.clone(),
-            write_limits()
-        )
-        .await
-        .unwrap(),
-        Some(event.clone())
-    );
     let h = NativeMemoryStore::history(fresh.snapshot(), &r, m.id, read_limits())
         .await
         .unwrap()
@@ -1059,7 +983,7 @@ fn revision_patch_no_change_clock_and_overflow_are_explicit() {
     };
     let mut no_change = mutation("equal", 1);
     if let MemoryMutation::Update(patch) = &mut no_change {
-        patch.body = Some(before.body.clone());
+        patch.change.body = Some(before.body.clone());
     }
     assert!(matches!(
         crate::memory_store::revision::derive(

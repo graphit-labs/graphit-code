@@ -92,7 +92,7 @@ async fn fenced_direct_attributes_references_and_authoritative_archival() {
     .into_iter()
     .enumerate()
     {
-        let mut authored = input(&format!("class-{i}"));
+        let mut authored = fenced(&format!("class-{i}"));
         authored.body = format!("fencedquartz{i}");
         authored.attributes = MemoryAttributes {
             classification,
@@ -135,7 +135,7 @@ async fn fenced_direct_attributes_references_and_authoritative_archival() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(detail.creation.input, authored);
+        assert_eq!(detail.creation.input, authored.input);
         assert_eq!(detail.memory, initial);
         let mut update = patch(&format!("body-{i}"), 1);
         update.body = Some(format!("Changed content {i}"));
@@ -212,7 +212,7 @@ async fn fenced_same_attempt_concurrency_cas_and_fresh_historical_recovery() {
     dream!(
         f, ctx, issuer, authority, grant, read, write, bearer, credential, _admin
     );
-    let authored = input("literal'\nβ");
+    let authored = fenced("literal'\nβ");
     assert_eq!(
         NativeMemoryStore::reobserve_fenced_create(
             ctx.snapshot(),
@@ -381,16 +381,6 @@ async fn fenced_and_ordinary_authority_boundaries_cancel_deadline_revoke() {
         .await,
         Err(MemoryStoreError::WrongAdmission)
     ));
-    assert!(matches!(
-        NativeMemoryStore::reobserve_create(
-            ctx.snapshot(),
-            &write,
-            input("ordinary-denied"),
-            write_limits()
-        )
-        .await,
-        Err(MemoryStoreError::WrongAdmission)
-    ));
     assert!(!f.project.runtime_root().join("memory").exists());
     assert!(
         authority
@@ -405,15 +395,12 @@ async fn fenced_and_ordinary_authority_boundaries_cancel_deadline_revoke() {
     let memory = NativeMemoryStore::fenced_create(
         ctx.snapshot(),
         &write,
-        input("authority"),
+        fenced("authority"),
         write_limits(),
     )
     .await
     .unwrap();
     let ordinary_update = UpdateMemory {
-        expected_revision: 1,
-        idempotency_key: "denied".into(),
-        reason: "Denied ordinary write".into(),
         title: Some("Denied".into()),
         body: None,
         classification: None,
@@ -434,25 +421,7 @@ async fn fenced_and_ordinary_authority_boundaries_cancel_deadline_revoke() {
         Err(MemoryStoreError::WrongAdmission)
     ));
     assert!(matches!(
-        NativeMemoryStore::delete(
-            ctx.snapshot(),
-            &write,
-            memory.id,
-            deletion("denied", 1),
-            write_limits()
-        )
-        .await,
-        Err(MemoryStoreError::WrongAdmission)
-    ));
-    assert!(matches!(
-        NativeMemoryStore::reobserve_mutation(
-            ctx.snapshot(),
-            &write,
-            memory.id,
-            MemoryMutation::Update(ordinary_update),
-            write_limits()
-        )
-        .await,
+        NativeMemoryStore::delete(ctx.snapshot(), &write, memory.id, write_limits()).await,
         Err(MemoryStoreError::WrongAdmission)
     ));
     let version = sdk::pin(&f).await.version();
@@ -462,7 +431,7 @@ async fn fenced_and_ordinary_authority_boundaries_cancel_deadline_revoke() {
         NativeMemoryStore::fenced_create(
             other.snapshot(),
             &write,
-            input("foreign"),
+            fenced("foreign"),
             write_limits()
         )
         .await,
@@ -568,7 +537,7 @@ async fn fenced_named_inheritance_project_isolation_and_wrong_admissions() {
             .unwrap();
     let default_pin = sdk::pin(&f).await;
     assert!(matches!(
-        NativeMemoryStore::fenced_create(ctx.snapshot(), &write, input("wrong"), write_limits())
+        NativeMemoryStore::fenced_create(ctx.snapshot(), &write, fenced("wrong"), write_limits())
             .await,
         Err(MemoryStoreError::WrongAdmission)
     ));
@@ -609,8 +578,13 @@ async fn fenced_named_inheritance_project_isolation_and_wrong_admissions() {
         .admit_write(&grant, &ctx, ProjectWriteOperation::Task)
         .unwrap();
     assert!(matches!(
-        NativeMemoryStore::fenced_create(ctx.snapshot(), &task, input("wrongtask"), write_limits())
-            .await,
+        NativeMemoryStore::fenced_create(
+            ctx.snapshot(),
+            &task,
+            fenced("wrongtask"),
+            write_limits()
+        )
+        .await,
         Err(MemoryStoreError::WrongAdmission)
     ));
     drop(task);
@@ -795,7 +769,7 @@ async fn fenced_importance_transitions_noop_cas_and_historical_identity() {
         .into_iter()
         .enumerate()
     {
-        let mut authored = input(&format!("importance-seed-{i}"));
+        let mut authored = fenced(&format!("importance-seed-{i}"));
         authored.attributes = MemoryAttributes {
             classification: MemoryClass::Correction,
             mandatory,
@@ -995,7 +969,7 @@ async fn fenced_importance_named_noop_preserves_inheritance_and_project_isolatio
             _credential,
             _admin
         );
-        let mut authored = input("named-importance");
+        let mut authored = fenced("named-importance");
         authored.attributes.mandatory = true;
         authored.attributes.important = true;
         authored.references = Some(vec![reference()]);
@@ -1158,7 +1132,7 @@ async fn fenced_importance_denies_wrong_admission_original_cancel_deadline_and_r
     dream!(
         f, ctx, issuer, authority, grant, read, write, bearer, credential, admin
     );
-    let mut authored = input("authority-importance");
+    let mut authored = fenced("authority-importance");
     authored.attributes.important = true;
     let seed = NativeMemoryStore::fenced_create(ctx.snapshot(), &write, authored, write_limits())
         .await
@@ -1320,7 +1294,7 @@ async fn fenced_importance_durable_event_rejects_preserved_field_noop_and_codec_
             _credential,
             _admin
         );
-        let mut authored = input("corrupt-importance");
+        let mut authored = fenced("corrupt-importance");
         authored.attributes.mandatory = true;
         authored.references = Some(vec![reference()]);
         let seed =

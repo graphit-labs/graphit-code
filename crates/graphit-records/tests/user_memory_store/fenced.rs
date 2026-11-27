@@ -73,7 +73,7 @@ async fn fenced_user_lifecycle_preserves_attributes_refs_and_historical_attempts
     let ctx = request(&cancel);
     let f = Fixture::fenced(&ctx).await;
     fenced!(f, ctx, verifier, proof, read, _ordinary, write);
-    let mut authored = input("fenced-create '\nβ");
+    let mut authored = fenced("fenced-create '\nβ");
     authored.body = "fenceduserquartz".into();
     authored.attributes.classification =
         graphit_records::memory_attributes::MemoryClass::Correction;
@@ -331,7 +331,7 @@ async fn fenced_user_lifecycle_preserves_attributes_refs_and_historical_attempts
     assert!(history.deleted);
     assert_eq!(history.revisions.len(), 5);
     assert_eq!(history.current, last);
-    assert_eq!(history.creation.input, authored);
+    assert_eq!(history.creation.input, authored.input);
 }
 
 #[tokio::test]
@@ -357,7 +357,7 @@ async fn ordinary_permission_and_original_denial_never_birth_fenced_user_corpus(
         NativeUserMemoryStore::fenced_create(
             ctx.snapshot(),
             &ordinary,
-            input("deny"),
+            fenced("deny"),
             write_limits()
         )
         .await
@@ -367,7 +367,7 @@ async fn ordinary_permission_and_original_denial_never_birth_fenced_user_corpus(
         NativeUserMemoryStore::reobserve_fenced_create(
             ctx.snapshot(),
             &ordinary,
-            input("deny"),
+            fenced("deny"),
             write_limits()
         )
         .await
@@ -435,7 +435,7 @@ async fn ordinary_permission_and_original_denial_never_birth_fenced_user_corpus(
         NativeUserMemoryStore::fenced_create(
             foreign.snapshot(),
             &write,
-            input("foreign-original"),
+            fenced("foreign-original"),
             write_limits()
         )
         .await
@@ -473,7 +473,7 @@ async fn native_fenced_concurrent_create_cas_and_changed_attempt_key_conflict() 
         )
         .unwrap();
     assert_eq!(write.recheck().unwrap(), Obligation::MemoryFenceRequired);
-    let authored = input("native-concurrent");
+    let authored = fenced("native-concurrent");
     let (a, b) = tokio::join!(
         NativeUserMemoryStore::fenced_create(
             ctx.snapshot(),

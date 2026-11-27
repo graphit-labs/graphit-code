@@ -269,19 +269,9 @@ async fn current_markers_track_domain_revision_separately_clear_delete_and_archi
     NativeUserMemoryStore::update(ctx.snapshot(), &write, source.id, restore, write_limits())
         .await
         .unwrap();
-    NativeUserMemoryStore::delete(
-        ctx.snapshot(),
-        &write,
-        anchor.id,
-        DeleteMemory {
-            expected_revision: 1,
-            idempotency_key: "delete-anchor".into(),
-            reason: "archive target".into(),
-        },
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    NativeUserMemoryStore::delete(ctx.snapshot(), &write, anchor.id, write_limits())
+        .await
+        .unwrap();
     let (_, out, _, _, _) = pages(
         NativeUserMemoryStore::references(
             ctx.snapshot(),
@@ -296,19 +286,9 @@ async fn current_markers_track_domain_revision_separately_clear_delete_and_archi
         out.unwrap().results[0].target_resolution,
         MemoryReferenceResolution::Unresolved
     );
-    NativeUserMemoryStore::delete(
-        ctx.snapshot(),
-        &write,
-        source.id,
-        DeleteMemory {
-            expected_revision: 4,
-            idempotency_key: "delete-source".into(),
-            reason: "end authored edges".into(),
-        },
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    NativeUserMemoryStore::delete(ctx.snapshot(), &write, source.id, write_limits())
+        .await
+        .unwrap();
     let (_, _, inc, coverage, warnings) = pages(
         NativeUserMemoryStore::references(
             ctx.snapshot(),

@@ -42,7 +42,6 @@ fn task_limits() -> task_store::TaskStoreWriteLimits {
 }
 fn input(key: &str) -> CreateMemory {
     CreateMemory {
-        idempotency_key: key.into(),
         title: format!("Memory {key}"),
         body: format!("Body {key}"),
         attributes: MemoryAttributes {
@@ -54,11 +53,8 @@ fn input(key: &str) -> CreateMemory {
         references: None,
     }
 }
-fn update(memory: &Memory, key: &str) -> UpdateMemory {
+fn update(_memory: &Memory, key: &str) -> UpdateMemory {
     UpdateMemory {
-        expected_revision: memory.revision,
-        idempotency_key: key.into(),
-        reason: "Actual user edit".into(),
         title: None,
         body: Some(key.into()),
         classification: None,

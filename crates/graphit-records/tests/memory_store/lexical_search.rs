@@ -22,11 +22,8 @@ fn result(value: MemoryLexicalSearchRead) -> (MemoryGeneration, usize, Vec<Memor
         other => panic!("expected Published: {other:?}"),
     }
 }
-fn update(memory: &Memory, key: &str, body: &str) -> UpdateMemory {
+fn update(_memory: &Memory, _key: &str, body: &str) -> UpdateMemory {
     UpdateMemory {
-        expected_revision: memory.revision,
-        idempotency_key: key.into(),
-        reason: "excludedreasonkeyword".into(),
         title: None,
         body: Some(body.into()),
         classification: None,
@@ -199,19 +196,9 @@ async fn lexical_search_real_index_then_merge_archives_delete_no_refresh() {
         assert_eq!(total, 0);
         assert!(hits.is_empty());
     }
-    let deleted = NativeMemoryStore::delete(
-        ctx.snapshot(),
-        &write,
-        current.id,
-        DeleteMemory {
-            expected_revision: current.revision,
-            idempotency_key: "delete-keyword".into(),
-            reason: "deletedreasonkeyword".into(),
-        },
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    let deleted = NativeMemoryStore::delete(ctx.snapshot(), &write, current.id, write_limits())
+        .await
+        .unwrap();
     let (_, total, hits) = result(
         NativeMemoryStore::search_lexical(
             ctx.snapshot(),
@@ -746,6 +733,7 @@ async fn lexical_search_real_120_physical_candidates_multibatch_collapse() {
         memory.attributes = v.attributes;
         let mut event = creation.clone();
         event["input"] = serde_json::to_value(&v).unwrap();
+        event["input"]["idempotency_key"] = serde_json::json!(format!("eof-{n}"));
         event["memory"] = serde_json::to_value(&memory).unwrap();
         let mut projection = references.clone();
         projection["source"] = serde_json::to_value(id).unwrap();
@@ -768,7 +756,7 @@ async fn lexical_search_real_120_physical_candidates_multibatch_collapse() {
             attempts.push(if kind == "references" {
                 String::new()
             } else {
-                v.idempotency_key.clone()
+                format!("eof-{n}")
             });
             payloads.push(payload);
         }

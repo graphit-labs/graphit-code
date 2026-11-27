@@ -3,8 +3,8 @@ use crate::{
     memory_attributes::{MemoryAttributes, MemoryClass},
     memory_store::{
         ChangeMemoryImportance, CreateMemory, DeleteMemory, Memory, MemoryId, MemoryMutation,
-        MemoryReference, MemoryReferenceScope, MemoryStoreError, UpdateMemory, revision, rows,
-        write,
+        MemoryReference, MemoryReferenceScope, MemoryStoreError, MemoryUpdate, UpdateMemory,
+        revision, rows, write,
     },
     reference_projection::{LogicalScope, ReferenceTargetKind},
 };
@@ -40,7 +40,6 @@ fn owner() -> UserMemoryOwner {
 }
 fn input(scope: &UserMemoryScopeId) -> CreateMemory {
     CreateMemory {
-        idempotency_key: "create".into(),
         title: " Title ".into(),
         body: " Body ".into(),
         attributes: MemoryAttributes {
@@ -79,17 +78,19 @@ fn memory(input: &CreateMemory) -> Memory {
     }
 }
 fn update(body: Option<&str>, refs: Option<Vec<MemoryReference>>) -> MemoryMutation {
-    MemoryMutation::Update(UpdateMemory {
+    MemoryMutation::Update(MemoryUpdate {
         expected_revision: 1,
         idempotency_key: "update".into(),
         reason: " Literal reason ".into(),
-        title: None,
-        body: body.map(str::to_owned),
-        classification: None,
-        mandatory: None,
-        important: None,
-        tags: None,
-        references: refs,
+        change: UpdateMemory {
+            title: None,
+            body: body.map(str::to_owned),
+            classification: None,
+            mandatory: None,
+            important: None,
+            tags: None,
+            references: refs,
+        },
     })
 }
 

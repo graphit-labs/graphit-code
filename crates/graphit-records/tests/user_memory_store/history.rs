@@ -3,7 +3,7 @@ use graphit_core::file_lock::Cancellation;
 use graphit_records::reference_projection::ReferenceTargetKind;
 
 #[tokio::test]
-async fn revisions_keep_literal_audit_refs_generations_retry_before_cas_and_tombstone_history() {
+async fn revisions_keep_literal_refs_generations_and_tombstone_history() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
@@ -47,12 +47,11 @@ async fn revisions_keep_literal_audit_refs_generations_retry_before_cas_and_tomb
     .unwrap();
     assert_eq!(second.reference_generation, 1);
     assert_eq!(second.references, refs);
-    let promote = ChangeMemoryImportance {
-        expected_revision: 2,
-        idempotency_key: "promote".into(),
-        reason: " importance only ".into(),
+    let promote = UpdateMemory {
+        important: Some(true),
+        ..UpdateMemory::default()
     };
-    let third = NativeUserMemoryStore::promote(
+    let third = NativeUserMemoryStore::update(
         ctx.snapshot(),
         &write,
         first.id,
@@ -69,13 +68,8 @@ async fn revisions_keep_literal_audit_refs_generations_retry_before_cas_and_tomb
         .unwrap()
         .unwrap()
         .generation;
-    let noop = ChangeMemoryImportance {
-        expected_revision: 3,
-        idempotency_key: "no-op".into(),
-        reason: "already important".into(),
-    };
     assert_eq!(
-        NativeUserMemoryStore::promote(ctx.snapshot(), &write, first.id, noop, write_limits())
+        NativeUserMemoryStore::update(ctx.snapshot(), &write, first.id, promote, write_limits())
             .await
             .unwrap(),
         third
@@ -88,20 +82,14 @@ async fn revisions_keep_literal_audit_refs_generations_retry_before_cas_and_tomb
             .generation,
         before_noop
     );
-    let demote = ChangeMemoryImportance {
-        expected_revision: 3,
-        idempotency_key: "demote".into(),
-        reason: "demote".into(),
+    let demote = UpdateMemory {
+        important: Some(false),
+        ..UpdateMemory::default()
     };
-    let fourth = NativeUserMemoryStore::demote(
-        ctx.snapshot(),
-        &write,
-        first.id,
-        demote.clone(),
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    let fourth =
+        NativeUserMemoryStore::update(ctx.snapshot(), &write, first.id, demote, write_limits())
+            .await
+            .unwrap();
     assert!(!fourth.attributes.important);
     assert!(fourth.attributes.mandatory);
     let mut clear = update("clear", 4);
@@ -118,20 +106,9 @@ async fn revisions_keep_literal_audit_refs_generations_retry_before_cas_and_tomb
     .unwrap();
     assert_eq!(fifth.reference_generation, 2);
     assert!(fifth.references.is_empty());
-    let deletion = DeleteMemory {
-        expected_revision: 5,
-        idempotency_key: "delete".into(),
-        reason: "literal deletion".into(),
-    };
-    let deleted = NativeUserMemoryStore::delete(
-        ctx.snapshot(),
-        &write,
-        first.id,
-        deletion.clone(),
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    let deleted = NativeUserMemoryStore::delete(ctx.snapshot(), &write, first.id, write_limits())
+        .await
+        .unwrap();
     assert_eq!(deleted.revision, 6);
     assert_eq!(deleted.reference_generation, 3);
     assert!(deleted.references.is_empty());
@@ -141,7 +118,7 @@ async fn revisions_keep_literal_audit_refs_generations_retry_before_cas_and_tomb
             .unwrap(),
         None
     );
-    assert_eq!(
+    assert!(matches!(
         NativeUserMemoryStore::update(
             ctx.snapshot(),
             &write,
@@ -149,46 +126,9 @@ async fn revisions_keep_literal_audit_refs_generations_retry_before_cas_and_tomb
             edit.clone(),
             write_limits()
         )
-        .await
-        .unwrap(),
-        second
-    );
-    assert_eq!(
-        NativeUserMemoryStore::promote(
-            ctx.snapshot(),
-            &write,
-            first.id,
-            promote.clone(),
-            write_limits()
-        )
-        .await
-        .unwrap(),
-        third
-    );
-    assert_eq!(
-        NativeUserMemoryStore::demote(
-            ctx.snapshot(),
-            &write,
-            first.id,
-            demote.clone(),
-            write_limits()
-        )
-        .await
-        .unwrap(),
-        fourth
-    );
-    assert_eq!(
-        NativeUserMemoryStore::delete(
-            ctx.snapshot(),
-            &write,
-            first.id,
-            deletion.clone(),
-            write_limits()
-        )
-        .await
-        .unwrap(),
-        deleted
-    );
+        .await,
+        Err(MemoryStoreError::NotFound)
+    ));
     let history = NativeUserMemoryStore::history(ctx.snapshot(), &read, first.id, read_limits())
         .await
         .unwrap()
@@ -224,27 +164,10 @@ async fn revisions_keep_literal_audit_refs_generations_retry_before_cas_and_tomb
 
     assert_eq!(history.revisions[0].before, first);
     assert_eq!(history.revisions[0].after, second);
-    assert_eq!(
-        history.revisions[0].operation,
-        MemoryMutation::Update(edit.clone())
-    );
-    for event in &history.revisions {
-        assert_eq!(event.owner, owner);
-        assert_eq!(event.actor, event.after.updated_by);
-        assert_eq!(event.after.revision, event.before.revision + 1);
-    }
-    assert_eq!(
-        NativeUserMemoryStore::reobserve_mutation(
-            ctx.snapshot(),
-            &write,
-            first.id,
-            MemoryMutation::Update(edit),
-            write_limits()
-        )
-        .await
-        .unwrap(),
-        Some(history.revisions[0].clone())
-    );
+    assert!(matches!(
+        &history.revisions[0].operation,
+        MemoryMutation::Update(u) if u.change == edit
+    ));
     assert_eq!(history.generation.sdk_version, before_noop.sdk_version + 3);
     assert!(
         matches!(NativeUserMemoryStore::list(ctx.snapshot(),&read,MemoryListFilter::default(),read_limits()).await.unwrap(),UserMemoryListRead::Published{memories,..} if memories.is_empty())
@@ -255,7 +178,7 @@ async fn revisions_keep_literal_audit_refs_generations_retry_before_cas_and_tomb
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn concurrent_expected_revision_has_one_winner_and_changed_attempt_conflicts() {
+async fn concurrent_identical_updates_publish_one_revision() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
@@ -280,30 +203,10 @@ async fn concurrent_expected_revision_has_one_winner_and_changed_attempt_conflic
             write_limits()
         )
     );
-    let (winner, committed) = match (a, b) {
-        (
-            Ok(committed),
-            Err(MemoryStoreError::RevisionConflict {
-                expected: 1,
-                actual: 2,
-            }),
-        ) => ("a", committed),
-        (
-            Err(MemoryStoreError::RevisionConflict {
-                expected: 1,
-                actual: 2,
-            }),
-            Ok(committed),
-        ) => ("b", committed),
-        outcomes => panic!("one CAS winner and one exact revision conflict required: {outcomes:?}"),
-    };
-    let mut changed = update(winner, 1);
-    changed.body = Some("changed same key".into());
-    assert!(matches!(
-        NativeUserMemoryStore::update(ctx.snapshot(), &write, memory.id, changed, write_limits())
-            .await,
-        Err(MemoryStoreError::IdempotencyConflict)
-    ));
+    let (a, b) = (a.unwrap(), b.unwrap());
+    // The second identical update finds nothing to change and writes nothing.
+    assert_eq!(a, b);
+    let committed = a;
     let history = NativeUserMemoryStore::history(ctx.snapshot(), &read, memory.id, read_limits())
         .await
         .unwrap()

@@ -192,9 +192,6 @@ async fn hybrid_channels_keep_different_archive_revisions_deleted_history_and_un
         &write,
         first.id,
         UpdateMemory {
-            expected_revision: 1,
-            idempotency_key: "history2".into(),
-            reason: "new body".into(),
             title: None,
             body: Some("new unmatched".into()),
             classification: None,
@@ -272,19 +269,9 @@ async fn hybrid_channels_keep_different_archive_revisions_deleted_history_and_un
             ..
         }
     ));
-    NativeMemoryStore::delete(
-        ctx.snapshot(),
-        &write,
-        first.id,
-        DeleteMemory {
-            expected_revision: 2,
-            idempotency_key: "history-delete".into(),
-            reason: "explicit delete".into(),
-        },
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    NativeMemoryStore::delete(ctx.snapshot(), &write, first.id, write_limits())
+        .await
+        .unwrap();
     let (_, total, hits) = published(
         NativeMemoryStore::search_hybrid(
             ctx.snapshot(),
@@ -558,9 +545,6 @@ async fn hybrid_named_inherited_query_keeps_one_observed_generation_and_isolatio
         &feature_write,
         memory.id,
         UpdateMemory {
-            expected_revision: 1,
-            idempotency_key: "branch-edit".into(),
-            reason: "branch body".into(),
             title: None,
             body: Some("needle changed".into()),
             classification: None,

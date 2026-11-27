@@ -132,10 +132,8 @@ async fn exact_input_guard_and_complete_eof_remain_independent_of_query_bound() 
     let f = Fixture::new(&ctx).await;
     incoming!(f, ctx, verifier, proof, read, write);
     let input = input("exact-input");
-    let bytes = input.idempotency_key.len()
-        + input.title.len()
-        + input.body.len()
-        + input.tags.iter().map(String::len).sum::<usize>();
+    let bytes =
+        input.title.len() + input.body.len() + input.tags.iter().map(String::len).sum::<usize>();
     let mut limits = write_limits();
     limits.max_input_bytes = NonZeroUsize::new(bytes - 1).unwrap();
     assert!(

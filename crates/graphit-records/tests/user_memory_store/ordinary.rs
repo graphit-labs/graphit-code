@@ -30,17 +30,6 @@ async fn concurrent_create_and_reopen_use_actual_user_schema_default_pin_and_ori
         UserMemoryHeadRead::NoCorpus
     );
     assert_eq!(
-        NativeUserMemoryStore::reobserve_create(
-            ctx.snapshot(),
-            &write,
-            input("same '\nβ"),
-            write_limits()
-        )
-        .await
-        .unwrap(),
-        MemoryCreateObservation::Unresolved
-    );
-    assert_eq!(
         NativeUserMemoryStore::maintain_lexical_index(
             ctx.snapshot(),
             &write,
@@ -97,17 +86,6 @@ async fn concurrent_create_and_reopen_use_actual_user_schema_default_pin_and_ori
             .await
             .unwrap(),
         a
-    );
-    assert_eq!(
-        NativeUserMemoryStore::reobserve_create(
-            ctx.snapshot(),
-            &write,
-            input("same '\nβ"),
-            write_limits()
-        )
-        .await
-        .unwrap(),
-        MemoryCreateObservation::Found(a.clone())
     );
     let mut conflict = input("same '\nβ");
     conflict.references = Some(vec![]);

@@ -20,9 +20,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn input(key: &str) -> CreateMemory {
-    CreateMemory {
+fn fenced(key: &str) -> FencedCreateMemory {
+    FencedCreateMemory {
         idempotency_key: key.into(),
+        input: input(key),
+    }
+}
+fn input(_key: &str) -> CreateMemory {
+    CreateMemory {
         title: " Literal title \n".into(),
         body: " Literal body \n".into(),
         attributes: MemoryAttributes {
@@ -171,7 +176,7 @@ async fn current_reads_switch_projects_without_pinning_old_commits() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn concurrent_same_attempt_one_pair_literal_input_and_fresh_reobservation() {
+async fn create_publishes_one_literal_pair_and_repeats_create_distinct_records() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
@@ -184,19 +189,11 @@ async fn concurrent_same_attempt_one_pair_literal_input_and_fresh_reobservation(
             .unwrap(),
         MemoryHeadRead::NoCorpus
     );
-    assert_eq!(
-        NativeMemoryStore::reobserve_create(ctx.snapshot(), &write, input("a'\nβ"), write_limits())
-            .await
-            .unwrap(),
-        MemoryCreateObservation::Unresolved
-    );
     assert!(!f.project.runtime_root().join("memory").exists());
-    let (a, b) = tokio::join!(
-        NativeMemoryStore::create(ctx.snapshot(), &write, input("a'\nβ"), write_limits()),
-        NativeMemoryStore::create(ctx.snapshot(), &write, input("a'\nβ"), write_limits())
-    );
-    let a = a.unwrap();
-    assert_eq!(a, b.unwrap());
+    let a = NativeMemoryStore::create(ctx.snapshot(), &write, input("a'\nβ"), write_limits())
+        .await
+        .unwrap();
+    let a_id = a.id;
     assert_eq!(a.revision, 1);
     assert_eq!(a.reference_generation, 1);
     assert_eq!(a.created_by, a.updated_by);
@@ -215,35 +212,6 @@ async fn concurrent_same_attempt_one_pair_literal_input_and_fresh_reobservation(
     let pin = sdk::pin(&f).await;
     assert_eq!(sdk::all(&pin).await.num_rows(), 3);
     assert_eq!(pin.version(), detail.generation.sdk_version);
-    let mut changed = input("a'\nβ");
-    changed.references = Some(vec![]);
-    assert!(matches!(
-        NativeMemoryStore::create(ctx.snapshot(), &write, changed.clone(), write_limits()).await,
-        Err(MemoryStoreError::IdempotencyConflict)
-    ));
-    assert!(matches!(
-        NativeMemoryStore::reobserve_create(ctx.snapshot(), &write, changed, write_limits()).await,
-        Err(MemoryStoreError::IdempotencyConflict)
-    ));
-    let ctx2 = request(&cancel);
-    let fresh = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx2)
-        .unwrap();
-    let fresh_write = authority
-        .admit_write(&fresh, &ctx2, ProjectWriteOperation::Memory)
-        .unwrap();
-    assert_eq!(
-        NativeMemoryStore::reobserve_create(
-            ctx2.snapshot(),
-            &fresh_write,
-            input("a'\nβ"),
-            write_limits()
-        )
-        .await
-        .unwrap(),
-        MemoryCreateObservation::Found(a.clone())
-    );
-    assert_eq!(sdk::pin(&f).await.version(), pin.version());
     let (_, heads) = published(
         NativeMemoryStore::observe_heads(ctx.snapshot(), &read, head_limits())
             .await
@@ -275,6 +243,11 @@ async fn concurrent_same_attempt_one_pair_literal_input_and_fresh_reobservation(
     assert_eq!(detail.creation.input, explicit_empty);
     assert!(detail.memory.references.is_empty());
     assert_eq!(detail.memory.reference_generation, 1);
+    // No idempotency: repeating the same input creates another record.
+    let repeat = NativeMemoryStore::create(ctx.snapshot(), &write, input("a'\nβ"), write_limits())
+        .await
+        .unwrap();
+    assert_ne!(repeat.id, a_id);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -347,12 +320,6 @@ async fn distinct_actors_keys_and_cross_scope_references_preserve_history() {
         .await
         .unwrap();
     assert_eq!(
-        NativeMemoryStore::reobserve_create(ctx.snapshot(), &wb, input("only-a"), write_limits())
-            .await
-            .unwrap(),
-        MemoryCreateObservation::Unresolved
-    );
-    assert_eq!(
         NativeMemoryStore::get(ctx.snapshot(), &read, only_a.id, read_limits())
             .await
             .unwrap()
@@ -417,12 +384,6 @@ async fn inherited_default_named_attempt_is_distinct_and_reobserve_does_not_mate
     assert!(inherited.inherited_target.is_some());
     assert_eq!(heads.len(), 1);
     assert_eq!(heads[0].id, default.id);
-    assert_eq!(
-        NativeMemoryStore::reobserve_create(ctx.snapshot(), &write, input("same"), write_limits())
-            .await
-            .unwrap(),
-        MemoryCreateObservation::Unresolved
-    );
     let (after, _) = published(
         NativeMemoryStore::observe_heads(ctx.snapshot(), &read, head_limits())
             .await
@@ -486,12 +447,6 @@ async fn input_and_output_budgets_absence_empty_and_incomplete_are_distinct() {
             .unwrap(),
     );
     assert!(heads.is_empty());
-    assert_eq!(
-        NativeMemoryStore::reobserve_create(ctx.snapshot(), &write, input("x"), write_limits())
-            .await
-            .unwrap(),
-        MemoryCreateObservation::Unresolved
-    );
     assert_eq!(sdk::pin(&f).await.version(), empty.sdk_version);
     let created = NativeMemoryStore::create(ctx.snapshot(), &write, input("x"), write_limits())
         .await
@@ -771,11 +726,6 @@ async fn duplicate_after_first_batch_fails_complete_metadata_and_full_pair() {
             .await
             .is_err()
     );
-    assert!(
-        NativeMemoryStore::reobserve_create(ctx.snapshot(), &write, input("x"), write_limits())
-            .await
-            .is_err()
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -801,11 +751,6 @@ async fn full_read_rejects_missing_audit_header_and_reference_disagreement() {
         sdk::replace(&pin, sdk::text_column(&row, column, vec![text.into()])).await;
         assert!(
             NativeMemoryStore::get(ctx.snapshot(), &read, value.id, read_limits())
-                .await
-                .is_err()
-        );
-        assert!(
-            NativeMemoryStore::reobserve_create(ctx.snapshot(), &write, input("x"), write_limits())
                 .await
                 .is_err()
         );

@@ -31,9 +31,10 @@ macro_rules! admissions {
             .unwrap();
     };
 }
-fn authored(key: &str) -> CreateMemory {
-    CreateMemory {
+fn fenced(key: &str) -> FencedCreateMemory {
+    FencedCreateMemory {
         idempotency_key: key.into(),
+        input: CreateMemory {
         title: "Observed memory".into(),
         body: "Actual source content".into(),
         attributes: MemoryAttributes {
@@ -43,6 +44,7 @@ fn authored(key: &str) -> CreateMemory {
         },
         tags: vec![],
         references: None,
+        },
     }
 }
 fn proposal(a: &Memory, b: &Memory) -> FoldMemories {
@@ -147,11 +149,11 @@ async fn automatic_real_sdk_predecessor_conflict_leaves_entire_group_unpublished
         f, ctx, issuer, authority, grant, read, admission, bearer, credential, _run, _admin
     );
     let a =
-        NativeMemoryStore::fenced_create(ctx.snapshot(), &admission, authored("a"), write_limits())
+        NativeMemoryStore::fenced_create(ctx.snapshot(), &admission, fenced("a"), write_limits())
             .await
             .unwrap();
     let b =
-        NativeMemoryStore::fenced_create(ctx.snapshot(), &admission, authored("b"), write_limits())
+        NativeMemoryStore::fenced_create(ctx.snapshot(), &admission, fenced("b"), write_limits())
             .await
             .unwrap();
     let input = proposal(&a, &b);
@@ -181,7 +183,7 @@ async fn automatic_real_sdk_predecessor_conflict_leaves_entire_group_unpublished
     let recovery = pending.recovery_key().clone();
     let mut external = creation;
     external.memory.id = MemoryId::new(NonZeroU128::new(91).unwrap());
-    external.input.idempotency_key = "external".into();
+    external.idempotency_key = "external".into();
     capture
         .pin
         .prepare_merge(
@@ -253,7 +255,7 @@ async fn automatic_real_confirmed_group_cancel_or_revoke_then_fresh_read_only_ob
         let a = NativeMemoryStore::fenced_create(
             ctx.snapshot(),
             &admission,
-            authored("a"),
+            fenced("a"),
             write_limits(),
         )
         .await
@@ -261,7 +263,7 @@ async fn automatic_real_confirmed_group_cancel_or_revoke_then_fresh_read_only_ob
         let b = NativeMemoryStore::fenced_create(
             ctx.snapshot(),
             &admission,
-            authored("b"),
+            fenced("b"),
             write_limits(),
         )
         .await

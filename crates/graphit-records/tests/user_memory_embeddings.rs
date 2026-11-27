@@ -627,19 +627,9 @@ async fn user_archive_distance_ties_collapse_filters_and_deleted_history_are_exp
         .0,
         0
     );
-    let deleted = NativeUserMemoryStore::delete(
-        ctx.snapshot(),
-        &write,
-        a.id,
-        DeleteMemory {
-            expected_revision: a3.revision,
-            idempotency_key: "rank-delete".into(),
-            reason: "archive only".into(),
-        },
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    let deleted = NativeUserMemoryStore::delete(ctx.snapshot(), &write, a.id, write_limits())
+        .await
+        .unwrap();
     let (total, live) = hits(
         NativeUserMemoryStore::search_semantic(
             ctx.snapshot(),
@@ -1541,20 +1531,6 @@ async fn user_embeddings_coexist_with_native_web_reads_crud_lexical_refs_and_fen
     assert_eq!(updated.reference_generation, 2);
     assert!(
         matches!(NativeUserMemoryStore::references(ctx.snapshot(),&web,refs,ref_limits).await.unwrap(),UserMemoryReferencesRead::Published{incoming:Some(p),..} if p.total==0)
-    );
-    assert_eq!(
-        NativeUserMemoryStore::reobserve_mutation(
-            ctx.snapshot(),
-            &write,
-            a.id,
-            MemoryMutation::Update(edit),
-            write_limits()
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .after,
-        updated
     );
     let folded = FoldMemories {
         kind: MemoryFoldKind::Merge,
