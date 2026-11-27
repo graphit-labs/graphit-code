@@ -761,7 +761,7 @@ impl NativeTaskStore {
                 let at = session.updated_at;
                 let rows = session_rows(
                     &session,
-                    started.then(|| (actor, LifecycleKind::Updated, at)),
+                    started.then_some((actor, LifecycleKind::Updated, at)),
                     &context,
                 );
                 commit(capture, original, admission, rows).await?;

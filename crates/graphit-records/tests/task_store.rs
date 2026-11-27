@@ -131,7 +131,7 @@ fn uri(f: &Fixture) -> String {
         .to_string()
 }
 async fn version(f: &Fixture) -> u64 {
-    let dataset = lance::dataset::builder::DatasetBuilder::from_uri(&uri(f))
+    let dataset = lance::dataset::builder::DatasetBuilder::from_uri(uri(f))
         .load()
         .await
         .unwrap();
@@ -148,7 +148,7 @@ async fn replace_row(
     use arrow_schema::Schema;
     use futures::TryStreamExt;
     use graphit_data::lance_branch_store::LanceBranchStore;
-    let dataset = lance::dataset::builder::DatasetBuilder::from_uri(&uri(f))
+    let dataset = lance::dataset::builder::DatasetBuilder::from_uri(uri(f))
         .load()
         .await
         .unwrap();
@@ -182,7 +182,7 @@ async fn replace_current_text(f: &Fixture, key: &str, changes: &[(&str, &str)]) 
 }
 async fn payload(f: &Fixture, key: &str) -> serde_json::Value {
     use futures::TryStreamExt;
-    let dataset = lance::dataset::builder::DatasetBuilder::from_uri(&uri(f))
+    let dataset = lance::dataset::builder::DatasetBuilder::from_uri(uri(f))
         .load()
         .await
         .unwrap();
@@ -352,10 +352,7 @@ async fn dates_dependencies_catalogue_and_session_heads() {
     .await
     .unwrap();
     assert_eq!(blocked.results.len(), 3);
-    assert!(matches!(
-        serde_json::from_value::<CatalogueCursor>(serde_json::json!("not-a-cursor")),
-        Err(_)
-    ));
+    assert!(serde_json::from_value::<CatalogueCursor>(serde_json::json!("not-a-cursor")).is_err());
     let RecordRead::Session(read_session) = get(&ctx, &read, session.id).await else {
         panic!("session")
     };
@@ -853,11 +850,7 @@ async fn legacy_rows_with_fences_leases_keys_and_test_checks_still_decode() {
         format!("session_creation/{session_id}"),
     ] {
         let mut legacy = payload(&f, &key).await;
-        let pointer = if key.starts_with("session/") {
-            "/record/record/input"
-        } else {
-            "/record/record/input"
-        };
+        let pointer = "/record/record/input";
         legacy
             .pointer_mut(pointer)
             .unwrap()

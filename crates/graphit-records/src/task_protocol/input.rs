@@ -192,7 +192,7 @@ impl ReadRequest {
     deny_unknown_fields
 )]
 pub enum WriteRequest {
-    Save(SaveInput),
+    Save(Box<SaveInput>),
     Note(NoteInput),
 }
 impl WriteRequest {

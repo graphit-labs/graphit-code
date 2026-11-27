@@ -140,7 +140,7 @@ pub async fn execute_write(
                 let task = Box::pin(NativeTaskStore::create_task(
                     original,
                     admission,
-                    new_task(input)?,
+                    new_task(*input)?,
                     authored(),
                     limits,
                 ))

@@ -465,10 +465,9 @@ fn decode_payload(raw: &str) -> Result<Row, TaskStoreError> {
         && let Some(generation) = record
             .as_object_mut()
             .and_then(|object| object.remove("reference_generation"))
+        && (generation.as_u64().is_none() || record.pointer(revision_pointer) != Some(&generation))
     {
-        if generation.as_u64().is_none() || record.pointer(revision_pointer) != Some(&generation) {
-            return Err(TaskStoreError::Invalid("legacy reference revision"));
-        }
+        return Err(TaskStoreError::Invalid("legacy reference revision"));
     }
     Ok(serde_json::from_value(value)?)
 }

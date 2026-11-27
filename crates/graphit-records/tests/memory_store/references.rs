@@ -266,7 +266,7 @@ async fn reference_publications_preserve_domain_generation_replay_and_delete_his
     assert_eq!(out.unwrap().total, 0);
     assert_eq!(incoming.unwrap().total, 0);
     let version = sdk::pin(&f).await.version();
-    assert!(matches!(
+    assert!(
         NativeMemoryStore::update(
             ctx.snapshot(),
             &write,
@@ -274,9 +274,9 @@ async fn reference_publications_preserve_domain_generation_replay_and_delete_his
             patch("no-change", 3),
             write_limits()
         )
-        .await,
-        Ok(_)
-    ));
+        .await
+        .is_ok()
+    );
     assert_eq!(sdk::pin(&f).await.version(), version);
     let deleted = NativeMemoryStore::delete(ctx.snapshot(), &write, initial.id, write_limits())
         .await

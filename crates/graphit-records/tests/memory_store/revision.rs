@@ -227,7 +227,7 @@ async fn inherited_revision_changes_only_named_target_and_retains_origin_version
             .unwrap();
         let before = sdk::pin(&f).await;
         assert!(before.inherited_target().is_some());
-        assert!(matches!(
+        assert!(
             NativeMemoryStore::update(
                 ctx.snapshot(),
                 &w,
@@ -235,9 +235,9 @@ async fn inherited_revision_changes_only_named_target_and_retains_origin_version
                 patch("noop", 1),
                 write_limits()
             )
-            .await,
-            Ok(_)
-        ));
+            .await
+            .is_ok()
+        );
         assert!(sdk::pin(&f).await.inherited_target().is_some());
         let mut p = patch("named-update", 1);
         p.title = Some("Named current title".into());
