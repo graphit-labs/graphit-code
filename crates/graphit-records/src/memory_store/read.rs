@@ -118,7 +118,7 @@ pub(super) async fn ensure_id_available(
     Ok(())
 }
 impl NativeMemoryStore {
-    /// Return the live current record from its head and creation rows.
+    /// Validate the complete chain from one pin and return only a live current record.
     pub async fn get(
         original: &Arc<SnapshotContext>,
         admission: &ProjectReadAdmission<'_>,
@@ -135,20 +135,14 @@ impl NativeMemoryStore {
         };
         let project = admission.project()?;
         let project_id = native::project_id(project.scope)?;
-        let found = exact_rows(
-            &capture.pin,
-            &super::history::head_filter(id),
-            original,
-            project_id,
-            limits,
-            &before,
-        )
-        .await?;
-        let result = super::history::live_head(found)?.map(|(memory, creation)| MemoryDetail {
-            memory,
-            creation,
-            generation: native::generation(&capture.pin, project_id, project.version.version()),
-        });
+        let result = super::history::chain(&capture.pin, original, id, project_id, limits, &before)
+            .await?
+            .filter(|chain| !chain.deleted)
+            .map(|chain| MemoryDetail {
+                memory: chain.current,
+                creation: chain.creation,
+                generation: native::generation(&capture.pin, project_id, project.version.version()),
+            });
         before()?;
         Ok(result)
     }

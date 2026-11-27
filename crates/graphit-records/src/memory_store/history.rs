@@ -136,45 +136,6 @@ pub(crate) fn assemble<T: ChainRow>(
     }))
 }
 
-/// Live head and creation of one record. A plain get needs no revision rows:
-/// the head is the authoritative current state written with every revision.
-pub(crate) fn live_head<T: ChainRow>(
-    found: Vec<T>,
-) -> Result<Option<(Memory, T::Creation)>, MemoryStoreError> {
-    let [_, member, binding, ..] = T::ERRORS;
-    let (mut head, mut creation) = (None, None);
-    for row in found {
-        match row.kind() {
-            "head" if head.is_none() => head = Some(row),
-            "creation" if creation.is_none() => creation = Some(row),
-            _ => return Err(MemoryStoreError::Invalid(member)),
-        }
-    }
-    if head.is_none() && creation.is_none() {
-        return Ok(None);
-    }
-    let (head, audit) = head
-        .zip(creation)
-        .ok_or(MemoryStoreError::IncompleteCorpus)?;
-    if !head.binds(&audit) {
-        return Err(MemoryStoreError::Invalid(binding));
-    }
-    let creation = audit
-        .into_parts()
-        .2
-        .ok_or(MemoryStoreError::IncompleteCorpus)?;
-    let (memory, tombstone, ..) = head.into_parts();
-    Ok((!tombstone).then_some((memory, creation)))
-}
-
-/// Filter of the head and creation rows of one record.
-pub(crate) fn head_filter(id: MemoryId) -> String {
-    format!(
-        "record_id = {} AND kind IN ('head', 'creation')",
-        native::literal(&id.to_string())
-    )
-}
-
 pub(super) async fn chain(
     pin: &BranchSnapshot,
     original: &Arc<SnapshotContext>,

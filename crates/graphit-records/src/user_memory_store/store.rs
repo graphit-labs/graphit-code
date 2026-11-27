@@ -452,20 +452,11 @@ impl NativeUserMemoryStore {
             native::check_read(original, admission)?;
             Ok::<_, MemoryStoreError>(())
         };
-        let found = scan(
-            &capture.pin,
-            original,
-            &capture.owner,
-            &domain::history::head_filter(id),
-            limits,
-            &before,
-        )
-        .await?;
-        let live = domain::history::live_head(found.logical)?;
+        let c = chain(&capture.pin, original, &capture.owner, id, limits, &before).await?;
         before()?;
-        Ok(live.map(|(memory, creation)| UserMemoryDetail {
-            memory,
-            creation,
+        Ok(c.filter(|c| !c.deleted).map(|c| UserMemoryDetail {
+            memory: c.current,
+            creation: c.creation,
             generation: native::generation(&capture.pin, &capture.owner),
         }))
     }
