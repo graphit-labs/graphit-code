@@ -301,7 +301,6 @@ pub(super) async fn validate_relations(
     with_graph(&tasks, |_, _| Ok(()))?;
     before()
 }
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(super) async fn require_completion(
     pin: &BranchSnapshot,
     task: Option<TaskId>,
@@ -444,7 +443,6 @@ impl NativeTaskStore {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(super) async fn require_ready(
     pin: &BranchSnapshot,
     id: TaskId,
@@ -452,33 +450,10 @@ pub(super) async fn require_ready(
     limits: TaskStoreReadLimits,
     before: impl Fn() -> Result<(), TaskStoreError>,
 ) -> Result<(), TaskStoreError> {
-    before()?;
-    let mut scan = pin.scan();
-    scan.filter("kind = 'task'")
-        .map_err(StoreError::from)?
-        .project(rows::COLUMNS)
-        .map_err(StoreError::from)?
-        .batch_size(limits.batch_rows.get() as usize);
-    let mut stream = crate::storage::read(original, scan.try_into_stream())
-        .await?
-        .map_err(StoreError::from)?;
-    before()?;
-    let mut tasks = Vec::new();
-    loop {
-        before()?;
-        let batch = crate::storage::read(original, stream.try_next())
-            .await?
-            .map_err(StoreError::from)?;
-        before()?;
-        let Some(batch) = batch else { break };
-        for row in 0..batch.num_rows() {
-            original.check()?;
-            let mut p = project(&batch, row)?;
-            if p.summary.id == id {
-                p.summary.status = gates::TaskStatus::Open;
-            }
-            tasks.push(p);
-        }
+    let mut tasks = scan_tasks(pin, original, limits, &before).await?;
+    // Readiness is evaluated as if the claimed task were still open.
+    if let Some(task) = tasks.iter_mut().find(|t| t.summary.id == id) {
+        task.summary.status = gates::TaskStatus::Open;
     }
     ready(&mut tasks)?;
     before()?;

@@ -331,14 +331,25 @@ async fn mutate(
                 Target::Task(id) => id,
                 _ => return Err(TaskStoreError::Invalid("comment target")),
             };
-            let detail = read::task_detail_at(&capture.pin, original, id, limits.read, before)
-                .await?
-                .ok_or(TaskStoreError::MissingTask)?;
-            if let Some(c) = detail
-                .comments
-                .iter()
-                .find(|c| c.idempotency_key == input.idempotency_key)
-            {
+            // Only the comment rows are needed for the sequence and the replay probe.
+            let filter = format!(
+                "kind = 'task_comment' AND record_id = '{}'",
+                model_id(id.get())
+            );
+            let stored =
+                read::exact_rows(&capture.pin, &filter, original, limits.read, before).await?;
+            let replay = stored.iter().any(|row| {
+                matches!(row, rows::Row::TaskComment(c) if c.idempotency_key == input.idempotency_key)
+            });
+            if replay {
+                let detail = read::task_detail_at(&capture.pin, original, id, limits.read, before)
+                    .await?
+                    .ok_or(TaskStoreError::MissingTask)?;
+                let c = detail
+                    .comments
+                    .iter()
+                    .find(|c| c.idempotency_key == input.idempotency_key)
+                    .ok_or(TaskStoreError::IncompleteCorpus)?;
                 let event = comments::event(&detail.events, c)?;
                 if current.ownership().claim_epoch != event.record.ownership.claim_epoch {
                     return Err(TaskStoreError::FenceMismatch);
@@ -368,7 +379,7 @@ async fn mutate(
             }
             check_owner(&current, &actor, &input.claim, at)?;
             let sequence = std::num::NonZeroU64::new(
-                u64::try_from(detail.comments.len())
+                u64::try_from(stored.len())
                     .ok()
                     .and_then(|n| n.checked_add(1))
                     .ok_or(TaskStoreError::Invalid("comment sequence overflow"))?,
