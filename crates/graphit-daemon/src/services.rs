@@ -1,17 +1,11 @@
 //! Per-user service definitions and native manager commands.
 //! The caller owns the shared ProcessHost and each operation's original context.
-use graphit_core::{file_io::SnapshotContext, file_lock::FileLock};
+use graphit_core::file_io::SnapshotContext;
 use graphit_process::{
     Cleanup, Failure, IgnoreChunks, Limits, OperationAdmissionFailure, Outcome, ProcessHost,
     Request, Retention, operation, run,
 };
-use std::{
-    ffi::OsString,
-    fmt, io,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{ffi::OsString, fmt, io, path::PathBuf, sync::Arc, time::Duration};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ServicePlatform {
@@ -300,11 +294,6 @@ impl<'host> ServiceCommands<'host> {
     }
 }
 
-/// The stable inode is retained; dropping this guard unlocks without deleting it.
-pub fn installation_lock(control_root: &Path) -> io::Result<FileLock> {
-    FileLock::try_acquire(control_root.join("service-install.lock"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -556,15 +545,6 @@ mod tests {
             invalid.validate().unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
-        let root = tempfile::tempdir().unwrap();
-        let first = installation_lock(root.path()).unwrap();
-        assert_eq!(
-            installation_lock(root.path()).unwrap_err().kind(),
-            io::ErrorKind::WouldBlock
-        );
-        drop(first);
-        drop(installation_lock(root.path()).unwrap());
-        assert!(root.path().join("service-install.lock").exists());
     }
 
     #[cfg(target_os = "linux")]
@@ -808,7 +788,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn unavailable_manager_restores_registration_and_releases_installation_lock() {
+    async fn unavailable_manager_restores_registration() {
         let root = tempfile::tempdir().unwrap();
         let definition = definition(std::env::current_exe().unwrap());
         let registration = root.path().join(format!("{}.service", definition.name));
@@ -851,7 +831,6 @@ mod tests {
             std::fs::read(&registration).unwrap(),
             b"previous registration"
         );
-        drop(installation_lock(root.path()).unwrap());
         drop(service);
         assert!(matches!(
             host.shutdown(Instant::now() + Duration::from_secs(5)).await,
@@ -887,7 +866,6 @@ mod tests {
         };
         assert!(service.install(&original, false).await.is_err());
         assert!(!registration.exists());
-        drop(installation_lock(root.path()).unwrap());
         drop(service);
         assert!(matches!(
             host.shutdown(Instant::now() + Duration::from_secs(5)).await,

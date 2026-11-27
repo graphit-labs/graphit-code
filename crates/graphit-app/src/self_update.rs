@@ -13,7 +13,7 @@ use graphit_hub::policy::RequestContext;
 use graphit_process::ProcessHost;
 use std::{
     fs::{self, File},
-    io::{self, Read, Write},
+    io,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -137,24 +137,9 @@ fn launcher_inputs<'a>(inputs: &'a LauncherInputs<'a>) -> LauncherInputs<'a> {
     }
 }
 
-async fn acquire_lock(path: PathBuf, original: Arc<SnapshotContext>) -> io::Result<FileLock> {
-    tokio::task::spawn_blocking(move || {
-        original.check()?;
-        let lock = FileLock::acquire_in_existing_parent_until(
-            &path,
-            Some(original.required_deadline()?),
-            original.cancellation(),
-        )?;
-        original.check()?;
-        Ok(lock)
-    })
-    .await
-    .map_err(io::Error::other)?
-}
-
 /// Serialize installations in the same prefix, regardless of the global directory in use.
 async fn lock_target(parent: &Path, original: Arc<SnapshotContext>) -> io::Result<FileLock> {
-    acquire_lock(parent.join(".graphit-update.lock"), original).await
+    daemon_launcher::acquire_lock(parent.join(".graphit-update.lock"), original).await
 }
 
 fn names(target: Target) -> [&'static str; 3] {
@@ -212,17 +197,7 @@ fn replace_file(source: &Path, destination: &Path, original: &SnapshotContext) -
         destination,
         Some(permissions),
         original.cancellation(),
-        |output| {
-            let mut buffer = [0; 64 * 1024];
-            loop {
-                original.check()?;
-                let count = source.read(&mut buffer)?;
-                if count == 0 {
-                    return Ok(());
-                }
-                output.write_all(&buffer[..count])?;
-            }
-        },
+        |output| io::copy(&mut source, output).map(drop),
     )
 }
 
@@ -362,7 +337,8 @@ async fn install_prepared(
             }
         }
     }
-    let singleton = match acquire_lock(singleton_path, Arc::clone(&snapshot)).await {
+    let singleton = match daemon_launcher::acquire_lock(singleton_path, Arc::clone(&snapshot)).await
+    {
         Ok(lock) => lock,
         Err(error) => {
             let mut failure = Failure::io("daemon singleton", error);

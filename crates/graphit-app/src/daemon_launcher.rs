@@ -419,17 +419,22 @@ pub async fn wait_stopped(
     original: &graphit_hub::policy::RequestContext<'_>,
 ) -> io::Result<()> {
     let path = inputs.installation.global_path(&["daemon.pid"])?;
-    let snapshot = Arc::clone(original.snapshot());
+    drop(acquire_lock(path, Arc::clone(original.snapshot())).await?);
+    Ok(())
+}
+
+/// Wait for a file lock on a blocking thread, bounded by the request deadline.
+pub(crate) async fn acquire_lock(
+    path: std::path::PathBuf,
+    original: Arc<graphit_core::file_io::SnapshotContext>,
+) -> io::Result<graphit_core::file_lock::FileLock> {
     tokio::task::spawn_blocking(move || {
-        snapshot.check()?;
-        let lock = graphit_core::file_lock::FileLock::acquire_in_existing_parent_until(
+        let deadline = original.required_deadline()?;
+        graphit_core::file_lock::FileLock::acquire_in_existing_parent_until(
             &path,
-            Some(snapshot.required_deadline()?),
-            snapshot.cancellation(),
-        )?;
-        snapshot.check()?;
-        drop(lock);
-        Ok(())
+            Some(deadline),
+            original.cancellation(),
+        )
     })
     .await
     .map_err(io::Error::other)?
@@ -527,19 +532,7 @@ pub async fn lifecycle_lock(
     original.snapshot().required_deadline()?;
     std::fs::create_dir_all(installation.root())?;
     let path = installation.global_path(&["daemon-start.lock"])?;
-    let snapshot = Arc::clone(original.snapshot());
-    tokio::task::spawn_blocking(move || {
-        snapshot.check()?;
-        let lock = graphit_core::file_lock::FileLock::acquire_in_existing_parent_until(
-            &path,
-            Some(snapshot.required_deadline()?),
-            snapshot.cancellation(),
-        )?;
-        snapshot.check()?;
-        Ok::<_, io::Error>(lock)
-    })
-    .await
-    .map_err(io::Error::other)?
+    acquire_lock(path, Arc::clone(original.snapshot())).await
 }
 
 /// The sole caller retains the lifecycle lock through startup and readiness.

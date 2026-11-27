@@ -2798,14 +2798,6 @@ fn init_dispatch(
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        outcome["failed_step"] = "installation_data".into();
-        {
-            let _guard = runtime.block_on(graphit_app::daemon_launcher::lifecycle_lock(
-                installation,
-                &original,
-            ))?;
-            crate::lifecycle::record_data_ownership(installation, &original)?;
-        }
         outcome["failed_step"] = "daemon".into();
         runtime.block_on(ensure_source(
             installation,

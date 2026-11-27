@@ -1,4 +1,4 @@
-//! Local ownership-aware project withdrawal and user installation removal.
+//! Project withdrawal and user installation removal.
 use graphit_app::{
     foreground_project_control::{ProjectCommand, client as project_control},
     git_records,
@@ -25,7 +25,6 @@ use serde_json::{Value, json};
 use std::{
     ffi::OsString,
     fs, io,
-    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -36,54 +35,6 @@ type Failure = Box<dyn std::error::Error>;
 const DATA_DIRECTORIES: &[&str] = &[
     "ast", "cache", "daemon", "models", "projects", "runtime", "services", "users",
 ];
-const DATA_OWNERSHIP: &str = "installation-data-ownership.json";
-const DIRECTORY_OWNER: &str = ".graphit-installation-owner";
-
-pub(crate) fn record_data_ownership(
-    installation: &InstallationPaths,
-    original: &RequestContext<'_>,
-) -> io::Result<()> {
-    let marker = installation.root().join(DATA_OWNERSHIP);
-    if marker.try_exists()?
-        || InstallationIdentityStore::new(installation)?
-            .load()?
-            .is_provisioned()
-    {
-        return Ok(());
-    }
-    graphit_fs::verify_private_directory_path(installation.root())?;
-    let mut owned = std::collections::BTreeMap::new();
-    let result = (|| -> io::Result<()> {
-        for name in DATA_DIRECTORIES {
-            original.check()?;
-            let path = installation.root().join(name);
-            match graphit_fs::create_private_directory(&path) {
-                Ok(directory) => {
-                    drop(directory);
-                    let owner = uuid::Uuid::new_v4().to_string();
-                    let mut proof = graphit_fs::create_private_file(&path.join(DIRECTORY_OWNER))?;
-                    proof.write_all(owner.as_bytes())?;
-                    proof.sync_all()?;
-                    owned.insert(*name, owner);
-                }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(())
-    })();
-    let mut staged = tempfile::Builder::new()
-        .prefix(".installation-data-")
-        .make_in(installation.root(), graphit_fs::create_private_file)?;
-    serde_json::to_writer(&mut staged, &owned).map_err(io::Error::other)?;
-    staged.flush()?;
-    staged.as_file().sync_all()?;
-    staged
-        .persist_noclobber(marker)
-        .map_err(|error| error.error)?;
-    result
-}
-
 #[derive(clap::Args)]
 pub(crate) struct RemoveArguments {
     /// Project root to remove. A dot discovers the current project.
@@ -473,60 +424,24 @@ fn skill_adapter(binding: NativeBinding) -> AdapterId {
     }
 }
 
+/// Delete Graphit's own data directories and files under the installation root.
 fn purge_installation(
     installation: &InstallationPaths,
     original: &RequestContext<'_>,
     outcome: &mut Value,
 ) -> io::Result<()> {
     let root = installation.root();
-    graphit_fs::verify_private_directory_path(root)?;
-    let ownership = root.join(DATA_OWNERSHIP);
-    let owned: std::collections::BTreeMap<String, String> =
-        match graphit_core::local_files::read_regular(&ownership, 4096)? {
-            Some((bytes, _)) => {
-                graphit_fs::verify_private_file_path(&ownership)?;
-                serde_json::from_slice(&bytes).map_err(io::Error::other)?
-            }
-            None => Default::default(),
-        };
-    if owned
-        .keys()
-        .any(|path| !DATA_DIRECTORIES.contains(&path.as_str()))
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid installation data receipt",
-        ));
-    }
-    *outcome = json!({"removed":[],"preserved":[]});
+    *outcome = json!({"removed":[]});
     for name in DATA_DIRECTORIES {
         original.check()?;
-        let path = root.join(name);
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+        match fs::remove_dir_all(root.join(name)) {
+            Ok(()) => outcome["removed"]
+                .as_array_mut()
+                .expect("removed paths")
+                .push(json!(name)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
-        };
-        let proof = path.join(DIRECTORY_OWNER);
-        let proven = if metadata.is_dir()
-            && let Some(owner) = owned.get(*name)
-            && graphit_fs::verify_private_file_path(&proof).is_ok()
-        {
-            graphit_core::local_files::read_regular(&proof, 128)?
-                .is_some_and(|(bytes, _)| bytes.as_slice() == owner.as_bytes())
-        } else {
-            false
-        };
-        let result = if proven {
-            fs::remove_dir_all(path)?;
-            "removed"
-        } else {
-            "preserved"
-        };
-        outcome[result]
-            .as_array_mut()
-            .expect("installation data paths")
-            .push(json!(name));
+        }
     }
     let config = graphit_core::config::ConfigStore::global(installation)?;
     let timeout = original.remaining()?.ok_or(io::ErrorKind::InvalidInput)?;
@@ -536,25 +451,15 @@ fn purge_installation(
         "project-inventory.json",
         "broker-agent-instructions.json",
         "daemon.pid",
-        DATA_OWNERSHIP,
+        "installation-data-ownership.json",
         "config.json",
     ] {
         original.check()?;
-        let path = root.join(name);
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
-                fs::remove_file(path)?;
-                outcome["removed"]
-                    .as_array_mut()
-                    .expect("removed paths")
-                    .push(json!(name));
-            }
-            Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "owned installation file was replaced",
-                ));
-            }
+        match fs::remove_file(root.join(name)) {
+            Ok(()) => outcome["removed"]
+                .as_array_mut()
+                .expect("removed paths")
+                .push(json!(name)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),
             Err(error) => return Err(error),
         }
