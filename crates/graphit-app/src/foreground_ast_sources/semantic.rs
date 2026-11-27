@@ -4,26 +4,18 @@ use crate::foreground_memory_jobs::{MemoryJobResources, background_embedding_req
 use arrow_array::{Array, FixedSizeBinaryArray, FixedSizeListArray, Float32Array, UInt64Array};
 use graphit_ast::{
     antlr_engine::generic_model::ParsedGenericAntlrDocument,
-    antlr_engine::model::{AntlrProjection, ParsedAntlrDocument},
-    antlr_engine::preprocessing::{detect_cobol_format, prepare_cobol},
+    antlr_engine::model::AntlrProjection,
     catalog::{EffectiveProfile, Selection},
     indexed_source::MissingSourceReason,
     native_nn::{
         NativeNnAntlrGenericProjection, NativeNnSource, native_nn_antlr_generic_projections,
     },
-    native_nn_physical_source::capture_native_nn_physical_source,
+    native_nn_physical_source::{NativeNnPhysicalSource, capture_native_nn_physical_source},
     prepared_input::{ByteSpan, OriginPlan, OriginSegment, PreparedInput},
-    semantic_graph::antlr_generic::{AstGraphAntlrGenericInput, assemble_graph_antlr_generic},
-    semantic_graph::{
-        AstGraphAntlrInput, AstGraphJsonInput, AstGraphTsInput, assemble_graph_antlr,
-        assemble_graph_json, assemble_graph_ts,
-    },
-    semantic_graph::{AstGraphGenericInput, assemble_graph_generic},
-    semantic_model::{JsonProjection, ParsedJsonDocument},
+    semantic_model::JsonProjection,
     source_index_locator::{SourceIndexPresence, open_local_source_index},
     symbols::{IdentityLimits, IdentityLimitsInput},
-    tree_sitter_generic_model::PreparedGenericTreeSitterModel,
-    tree_sitter_model::{ParsedTreeSitterDocument, TsProjection},
+    tree_sitter_model::TsProjection,
 };
 use graphit_daemon::model_service::EmbedInput;
 use std::collections::HashMap;
@@ -216,6 +208,9 @@ impl ForegroundAstSources {
                 Arc::clone(original), Arc::clone(&self.live), &recheck,
             ).await?;
             progressive.observe_indices(self.observations(),selected.key());
+            // One strong owner keeps the live writer index open for selection and
+            // production; the producer drops it before inference continues.
+            let graph_owner = progressive.capture_index().await?;
             let (pending_sender, pending_receiver) = match external_pending {
                 Some(sender) => (sender, None),
                 None => { let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<String>(); (sender, Some(receiver)) },
@@ -389,7 +384,6 @@ impl ForegroundAstSources {
             };
             recheck()?;
             Box::pin(async {
-                let max = self.policy.content().max_input_bytes;
                 let identity = identity_limits(&self.policy)?;
                 let mut files = BTreeMap::<String, Vec<&EffectiveProfile>>::new();
                 for (profile, paths) in groups {
@@ -398,9 +392,7 @@ impl ForegroundAstSources {
                 eprintln!("Graphit AST structural job for {} version {:?}: Raw generation {}; {} selected files",
                     selected.id, selected.version.version(), raw.version(), files.len() + native_files.len());
                 let producer = Box::pin(async {
-                    // Reuse the temporary writer locators across this compiler
-                    // batch; drop them when production ends, independently of NN.
-                    let _graph_owner = progressive.capture_index().await?;
+                    let _graph_owner = graph_owner;
                     let result = Box::pin(async {
                         let graph =
                             graphit_data::graph_writer::IcebugWriter::new(Arc::clone(original))?;
@@ -420,7 +412,7 @@ impl ForegroundAstSources {
                             let boundary = native_files.partition_point(|(_, path)| priority_paths.contains(path));
                             native_files.drain(..boundary).collect::<Vec<_>>()
                         } else { Vec::new() };
-                        let syntax = async |mut graph: graphit_data::graph_writer::IcebugWriter,
+                        let syntax = async |graph: &graphit_data::graph_writer::IcebugWriter,
                             files: Vec<(String, Vec<&EffectiveProfile>)>,
                             progressive: &mut super::progressive::ProgressivePublication<'_>,
                             published_version: &mut Option<u64>| {
@@ -439,13 +431,11 @@ impl ForegroundAstSources {
                                 break;
                             }
                             let indexed = raw.read(&path, original).await.map_err(err)?;
-                            let (next_graph, file) = SyntaxPreparation {
-                                owner: self, project_capture, profiles: &profiles,
-                                original, identity,
+                            let file = SyntaxPreparation {
+                                owner: self, project_capture, original, identity,
                                 embedding: modules.enabled(Module::Embedding), scip_index: &scip_index,
                             }.prepare(graph, &path, file_profiles, indexed, &mut embedded_models,
-                                compiler_images.get(&path).map(String::as_str), &recheck).await?;
-                            graph = next_graph;
+                                compiler_images.get(&path).map(String::as_str), &recheck)?;
                             publication_started.set(true);
                             let revision = progressive.publish_file(file, &recheck).await?;
                             revisions.insert(path.clone(), revision);
@@ -454,7 +444,7 @@ impl ForegroundAstSources {
                             #[cfg(all(test, target_os = "linux"))]
                             self.after_file_publication(&path, original).await?;
                         }
-                        Ok::<_, io::Error>((graph, revisions))
+                        Ok::<_, io::Error>(revisions)
                         };
                         let import_compiled = async |graph: &graphit_data::graph_writer::IcebugWriter,
                             outputs: &[(super::scip::ScipCompiler, super::scip::CapturedInputs, super::scip::ScipOutput)],
@@ -479,7 +469,7 @@ impl ForegroundAstSources {
                         }
                             Ok::<_, io::Error>(())
                         };
-                        let publish_native = async |mut graph: graphit_data::graph_writer::IcebugWriter,
+                        let publish_native = async |graph: &graphit_data::graph_writer::IcebugWriter,
                             native_files: Vec<(super::scip::ScipCompiler, String)>,
                             progressive: &mut super::progressive::ProgressivePublication<'_>,
                             published_version: &mut Option<u64>| {
@@ -489,45 +479,21 @@ impl ForegroundAstSources {
                                 pending_files.borrow_mut().insert(path);
                                 continue;
                             }
-                            let indexed = raw.read(&path, original).await.map_err(err)?;
-                            let components = path.split('/').collect::<Vec<_>>();
-                            let physical = match indexed.source(original).map_err(err)? {
-                                IndexedSource::Available(_) => None,
-                                IndexedSource::Missing if indexed.missing_reason() == Some(MissingSourceReason::TextNotStored) => Some(
-                                    capture_native_nn_physical_source(project_capture,&components,self.policy.copy(),self.policy.retained(),
-                                        SourceReadLimits::new(max,64*1024,max as u64)?,original).map_err(err)?
-                                ),
-                                _ => return Err(io::Error::new(io::ErrorKind::InvalidData,"SCIP path has no Raw source association")),
-                            };
-                            let text = match &physical {
-                                Some(capture) => capture.source(original).map_err(err)?,
-                                None => match indexed.source(original).map_err(err)? {
-                                    IndexedSource::Available(text) => text,
-                                    _ => unreachable!("source checked above"),
-                                },
-                            };
+                            let source = FileSource::resolve(raw.read(&path, original).await.map_err(err)?,
+                                project_capture, &self.policy, original)?;
+                            let text = source.text(original)?;
                             let source_sha256: [u8;32] = Sha256::digest(text.as_bytes()).into();
-                            let mut file = super::progressive::FilePublication::new(path.clone(), source_sha256, indexed.version());
+                            let mut file = super::progressive::FilePublication::new(path.clone(), source_sha256, source.indexed.version());
                             file.scip_compiler = Some(compiler.image(&config)?);
-                            let batch = {
-                                let document = scip_index.compiler_document(&graph,&path,original)?
-                                    .ok_or_else(||io::Error::new(io::ErrorKind::Unsupported,
-                                        format!("no SCIP compiler document or fallback grammar for {path}")))?;
-                                graphit_ast::semantic_graph::scip_document::assemble_scip_source(
-                                    &document,
-                                    match &physical {
-                                        Some(capture) => NativeNnSource::Physical { capture, raw:&indexed },
-                                        None => NativeNnSource::Indexed(&indexed),
-                                    }, identity, original,
-                                ).map_err(err)?
-                            };
-                            graph = super::graph::materialize(graph,batch,None,&scip_index,text,
-                                modules.enabled(Module::Embedding).then_some((match &physical {
-                                    Some(capture) => NativeNnSource::Physical { capture, raw: &indexed },
-                                    None => NativeNnSource::Indexed(&indexed),
-                                }, identity)),&mut file,original)?;
-                            indexed.source(original).map_err(err)?;
-                            if let Some(source) = physical { source.check_request(original).map_err(err)?; }
+                            let document = scip_index.compiler_document(graph,&path,original)?
+                                .ok_or_else(||io::Error::new(io::ErrorKind::Unsupported,
+                                    format!("no SCIP compiler document or fallback grammar for {path}")))?;
+                            let batch = graphit_ast::semantic_graph::scip_document::assemble_scip_source(
+                                &document, source.native(), identity, original,
+                            ).map_err(err)?;
+                            super::graph::materialize(graph,batch,None,&scip_index,text,
+                                modules.enabled(Module::Embedding).then_some((source.native(), identity)),&mut file,original)?;
+                            source.recheck(original)?;
                             recheck()?;
                             publication_started.set(true);
                             *published_version = Some(progressive.publish_file(file, &recheck).await?);
@@ -535,29 +501,27 @@ impl ForegroundAstSources {
                             #[cfg(all(test, target_os = "linux"))]
                             self.after_file_publication(&path, original).await?;
                         }
-                            Ok::<_, io::Error>(graph)
+                            Ok::<_, io::Error>(())
                         };
                         // A compiler-only delta is published after its own required
                         // families, before unrelated compiler or syntax tail work.
                         // Both phases reuse the same parsers, staging and FILE publisher.
                         let (compiled, parsed) = tokio::join!(
                             compiler(compiler_families),
-                            syntax(graph, files, &mut progressive, &mut published_version),
+                            syntax(&graph, files, &mut progressive, &mut published_version),
                         );
-                        let (mut graph, mut syntax_revisions) = parsed?;
+                        let mut syntax_revisions = parsed?;
                         let mut scip_outputs = compiled?;
                         import_compiled(&graph, &scip_outputs, &progressive).await?;
                         if !priority_native_files.is_empty() {
-                            graph = publish_native(graph, priority_native_files, &mut progressive, &mut published_version).await?;
+                            publish_native(&graph, priority_native_files, &mut progressive, &mut published_version).await?;
                         }
                         if !deferred_files.is_empty() || !deferred_compiler_families.is_empty() {
                             let (compiled, parsed) = tokio::join!(
                                 compiler(deferred_compiler_families),
-                                syntax(graph, deferred_files, &mut progressive, &mut published_version),
+                                syntax(&graph, deferred_files, &mut progressive, &mut published_version),
                             );
-                            let (next_graph, revisions) = parsed?;
-                            graph = next_graph;
-                            syntax_revisions.extend(revisions);
+                            syntax_revisions.extend(parsed?);
                             let outputs = compiled?;
                             import_compiled(&graph, &outputs, &progressive).await?;
                             scip_outputs.extend(outputs);
@@ -594,21 +558,8 @@ impl ForegroundAstSources {
                                 pending_files.borrow_mut().insert(path.clone());
                                 continue;
                             }
-                            let components = path.split('/').collect::<Vec<_>>();
-                            let physical = match indexed.source(original).map_err(err)? {
-                                IndexedSource::Available(_) => None,
-                                IndexedSource::Missing if indexed.missing_reason() == Some(MissingSourceReason::TextNotStored) => Some(
-                                    capture_native_nn_physical_source(project_capture, &components, self.policy.copy(), self.policy.retained(),
-                                        SourceReadLimits::new(max, 64*1024, max as u64)?, original).map_err(err)?),
-                                _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "staged AST FILE has no Raw source association")),
-                            };
-                            let text = match &physical {
-                                Some(source) => source.source(original).map_err(err)?,
-                                None => match indexed.source(original).map_err(err)? {
-                                    IndexedSource::Available(text) => text,
-                                    _ => unreachable!("source checked above"),
-                                },
-                            };
+                            let source = FileSource::resolve(indexed, project_capture, &self.policy, original)?;
+                            let text = source.text(original)?;
                             let source_sha256: [u8;32] = Sha256::digest(text.as_bytes()).into();
                             if restored_files.get(&path).is_some_and(|observation| observation.source_sha256 != source_sha256) {
                                 // Only this obsolete parser enrichment is abandoned. The
@@ -627,15 +578,11 @@ impl ForegroundAstSources {
                                     || batch.association().raw_version() != file_origin {
                                     return Err(io::ErrorKind::InvalidData.into());
                                 }
-                                graph = super::graph::materialize(graph, batch, oracle_rows,
+                                super::graph::materialize(&graph, batch, oracle_rows,
                                     &scip_index, text,
-                                    modules.enabled(Module::Embedding).then_some((match &physical {
-                                        Some(capture) => NativeNnSource::Physical { capture, raw: &indexed },
-                                        None => NativeNnSource::Indexed(&indexed),
-                                    }, identity)), &mut file, original)?;
+                                    modules.enabled(Module::Embedding).then_some((source.native(), identity)), &mut file, original)?;
                             }
-                            indexed.source(original).map_err(err)?;
-                            if let Some(source) = physical { source.check_request(original).map_err(err)?; }
+                            source.recheck(original)?;
                             recheck()?;
                             if compiler_enriched {
                                 let revision = syntax_revisions.get(&path).copied()
@@ -647,7 +594,7 @@ impl ForegroundAstSources {
                                 }
                             }
                         }
-                        publish_native(graph, native_files, &mut progressive, &mut published_version).await?;
+                        publish_native(&graph, native_files, &mut progressive, &mut published_version).await?;
                         raw.check_request(original).map_err(err)?;
 
                         recheck()?;
@@ -746,60 +693,32 @@ pub(super) fn inference_failure(
     )
 }
 
-pub(super) struct SyntaxPreparation<'a, 'scope> {
-    pub owner: &'a ForegroundAstSources,
-    pub project_capture: graphit_auth::ProjectSelection<'scope>,
-    pub profiles: &'a LoadedProfiles,
-    pub original: &'a Arc<SnapshotContext>,
-    pub identity: IdentityLimits,
-    pub embedding: bool,
-    pub scip_index: &'a super::graph::ScipIndex,
+/// One FILE's Raw observation and, when Raw keeps no text, its physical capture.
+pub(super) struct FileSource<'scope> {
+    pub indexed: graphit_ast::indexed_source::IndexedSourceSnapshot,
+    physical: Option<NativeNnPhysicalSource<'scope>>,
 }
-impl<'profile, 'scope> SyntaxPreparation<'profile, 'scope> {
-    pub async fn prepare(
-        &self,
-        mut graph: graphit_data::graph_writer::IcebugWriter,
-        path: &str,
-        file_profiles: Vec<&'profile EffectiveProfile>,
+
+impl<'scope> FileSource<'scope> {
+    pub fn resolve(
         indexed: graphit_ast::indexed_source::IndexedSourceSnapshot,
-        embedded_models: &mut generic::Models<'profile>,
-        compiler_image: Option<&str>,
-        recheck: &impl Fn() -> io::Result<()>,
-    ) -> io::Result<(
-        graphit_data::graph_writer::IcebugWriter,
-        super::progressive::FilePublication,
-    )> {
-        let Self {
-            owner,
-            project_capture,
-            profiles,
-            original,
-            identity,
-            embedding,
-            scip_index,
-        } = self;
-        let owner = *owner;
-        let profiles = *profiles;
-        let original = *original;
-        let scip_index = *scip_index;
-        let project_capture = *project_capture;
-        let identity = *identity;
-        let embedding = *embedding;
-        let max = owner.policy.content().max_input_bytes;
-        let mut nn_file = GenericNnFile::new(original, embedding);
-        let components: Vec<_> = path.split('/').collect();
+        project: graphit_auth::ProjectSelection<'scope>,
+        policy: &HubResourcePolicy,
+        original: &Arc<SnapshotContext>,
+    ) -> io::Result<Self> {
         let physical = match indexed.source(original).map_err(err)? {
             IndexedSource::Available(_) => None,
             IndexedSource::Missing
                 if indexed.missing_reason() == Some(MissingSourceReason::TextNotStored) =>
             {
+                let components: Vec<_> = indexed.path().split('/').collect();
                 Some(
                     capture_native_nn_physical_source(
-                        project_capture,
+                        project,
                         &components,
-                        owner.policy.copy(),
-                        owner.policy.retained(),
-                        SourceReadLimits::new(max, 64 * 1024, max as u64)?,
+                        policy.copy(),
+                        policy.retained(),
+                        super::read_limits(policy.content().max_input_bytes)?,
                         original,
                     )
                     .map_err(err)?,
@@ -808,17 +727,60 @@ impl<'profile, 'scope> SyntaxPreparation<'profile, 'scope> {
             IndexedSource::Missing => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Raw path has no source association",
+                    format!("{} has no Raw source association", indexed.path()),
                 ));
             }
         };
-        let text = match &physical {
-            Some(source) => source.source(original).map_err(err)?,
-            None => match indexed.source(original).map_err(err)? {
-                IndexedSource::Available(text) => text,
-                _ => unreachable!("source checked above"),
+        Ok(Self { indexed, physical })
+    }
+
+    pub fn native(&self) -> NativeNnSource<'_> {
+        match &self.physical {
+            Some(capture) => NativeNnSource::Physical {
+                capture,
+                raw: &self.indexed,
             },
-        };
+            None => NativeNnSource::Indexed(&self.indexed),
+        }
+    }
+
+    pub fn text(&self, original: &Arc<SnapshotContext>) -> io::Result<&str> {
+        self.native().text(original).map_err(err)
+    }
+
+    /// Recheck the Raw observation and physical capture before publication.
+    pub fn recheck(&self, original: &Arc<SnapshotContext>) -> io::Result<()> {
+        self.indexed.source(original).map_err(err)?;
+        self.native().check_request(original).map_err(err)
+    }
+}
+
+pub(super) struct SyntaxPreparation<'a, 'scope> {
+    pub owner: &'a ForegroundAstSources,
+    pub project_capture: graphit_auth::ProjectSelection<'scope>,
+    pub original: &'a Arc<SnapshotContext>,
+    pub identity: IdentityLimits,
+    pub embedding: bool,
+    pub scip_index: &'a super::graph::ScipIndex,
+}
+impl<'profile> SyntaxPreparation<'profile, '_> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare(
+        &self,
+        graph: &graphit_data::graph_writer::IcebugWriter,
+        path: &str,
+        file_profiles: Vec<&'profile EffectiveProfile>,
+        indexed: graphit_ast::indexed_source::IndexedSourceSnapshot,
+        models: &mut generic::Models<'profile>,
+        compiler_image: Option<&str>,
+        recheck: &impl Fn() -> io::Result<()>,
+    ) -> io::Result<super::progressive::FilePublication> {
+        let original = self.original;
+        let mut nn_file = GenericNnFile::new(original, self.embedding);
+        let components: Vec<_> = path.split('/').collect();
+        let source =
+            FileSource::resolve(indexed, self.project_capture, &self.owner.policy, original)?;
+        let text = source.text(original)?;
         let span = ByteSpan {
             start: 0,
             end: text.len() as u64,
@@ -842,268 +804,48 @@ impl<'profile, 'scope> SyntaxPreparation<'profile, 'scope> {
         let mut file = super::progressive::FilePublication::new(
             path.to_owned(),
             source_sha256,
-            indexed.version(),
+            source.indexed.version(),
         );
         for profile in file_profiles {
             recheck()?;
-            let contexts = matches!(
-                profile.language().value().as_str(),
-                "rust" | "go" | "javascript" | "typescript" | "tsx" | "python"
-            )
-            .then(|| owner.parsers.contexts(profile, original))
-            .transpose()?;
-            let json_factory = (profile.language().value() == "json")
-                .then(|| owner.parsers.contexts(profile, original))
-                .transpose()?;
-            let generic_factory = (*profile.parser().value()
-                == graphit_ast::profiles::ProfileParser::TreeSitter
-                && contexts.is_none()
-                && json_factory.is_none())
-            .then(|| {
-                PreparedGenericTreeSitterModel::prepare(
+            let (batch, rows) = models
+                .file(
                     profile,
-                    owner.parsers.contexts(profile, original)?,
+                    &input,
+                    source.native(),
+                    &components,
+                    self.identity,
                     original,
+                    &mut nn_file,
                 )
-                .map_err(err)
-            })
-            .transpose()?;
-            let antlr_model = matches!(
-                (
-                    profile.language().value().as_str(),
-                    profile.grammar().value().as_str()
-                ),
-                ("db2", "antlr-db2") | ("plsql", "antlr-plsql")
-            );
-            let antlr_generic = *profile.parser().value()
-                == graphit_ast::profiles::ProfileParser::Antlr4
-                && !antlr_model;
-            let postgresql_body = if profile.grammar().value() == "antlr-postgresql" {
-                let body_profile = profiles
-                    .profiles(original)?
-                    .iter()
-                    .find(|candidate| candidate.language().value() == "plpgsql")
-                    .ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "PostgreSQL requires its shipped PL/pgSQL body profile",
-                        )
-                    })?;
-                Some(owner.parsers.profile(body_profile, original)?)
-            } else {
-                None
-            };
-            recheck()?;
-            if let Some(factory) = &contexts {
-                let parsed =
-                    ParsedTreeSitterDocument::collect(factory, &input, &components, identity)
-                        .map_err(err)?;
-                let document = parsed.assemble().map_err(err)?;
-                graph = super::graph::append(
-                    graph,
-                    assemble_graph_ts(
-                        AstGraphTsInput {
-                            document: &document,
-                            source: match &physical {
-                                Some(capture) => NativeNnSource::Physical {
-                                    capture,
-                                    raw: &indexed,
-                                },
-                                None => NativeNnSource::Indexed(&indexed),
-                            },
-                        },
-                        original,
-                    )
-                    .map_err(err)?,
-                    scip_index,
-                    text,
-                    &mut file,
-                    original,
-                )?;
-                nn_file.ts_document(
-                    &document,
-                    &match &physical {
-                        Some(capture) => NativeNnSource::Physical {
-                            capture,
-                            raw: &indexed,
-                        },
-                        None => NativeNnSource::Indexed(&indexed),
-                    },
-                )?;
-            } else if let Some(factory) = &generic_factory {
-                let parsed = factory
-                    .collect(&input, &components, identity)
-                    .map_err(err)?;
-                let document = parsed.assemble().map_err(err)?;
-                let native_source = match &physical {
-                    Some(capture) => NativeNnSource::Physical {
-                        capture,
-                        raw: &indexed,
-                    },
-                    None => NativeNnSource::Indexed(&indexed),
-                };
-                let batch = assemble_graph_generic(
-                    AstGraphGenericInput {
-                        document: &document,
-                        source: match &native_source {
-                            NativeNnSource::Physical { capture, raw } => {
-                                NativeNnSource::Physical { capture, raw }
-                            }
-                            NativeNnSource::Indexed(raw) => NativeNnSource::Indexed(raw),
-                        },
-                    },
-                    original,
-                )
-                .map_err(err)?;
-                nn_file.generic_document(&document, &native_source)?;
-                let batch = embedded_models
-                    .append(
-                        &parsed,
-                        &document,
-                        batch,
-                        &native_source,
-                        &components,
-                        identity,
-                        original,
-                        Some(&mut nn_file),
-                    )
-                    .map_err(err)?;
-                graph = super::graph::append(graph, batch, scip_index, text, &mut file, original)?;
-            } else if let Some(factory) = &json_factory {
-                let parsed = ParsedJsonDocument::collect(factory, &input, &components, identity)
-                    .map_err(err)?;
-                let document = parsed.assemble().map_err(err)?;
-                graph = super::graph::append(
-                    graph,
-                    assemble_graph_json(
-                        AstGraphJsonInput {
-                            document: &document,
-                            source: match &physical {
-                                Some(capture) => NativeNnSource::Physical {
-                                    capture,
-                                    raw: &indexed,
-                                },
-                                None => NativeNnSource::Indexed(&indexed),
-                            },
-                        },
-                        original,
-                    )
-                    .map_err(err)?,
-                    scip_index,
-                    text,
-                    &mut file,
-                    original,
-                )?;
-                nn_file.json_document(
-                    &document,
-                    &match &physical {
-                        Some(capture) => NativeNnSource::Physical {
-                            capture,
-                            raw: &indexed,
-                        },
-                        None => NativeNnSource::Indexed(&indexed),
-                    },
-                )?;
-            } else if antlr_generic {
-                let prepared = (profile.grammar().value() == "antlr-cobol85")
-                    .then(|| prepare_cobol(text, detect_cobol_format(text), original).map_err(err))
-                    .transpose()?;
-                let document = if let Some(prepared) = &prepared {
-                    prepared.with_origin_plan(|plan| {
-                        let input = PreparedInput::new(
-                            text.as_bytes(),
-                            prepared.text().as_bytes(),
-                            plan,
-                            original,
-                        )
-                        .map_err(err)?;
-                        ParsedGenericAntlrDocument::collect(profile, &input, &components, identity)
-                            .map_err(err)
-                    })?
-                } else if let Some(body) = &postgresql_body {
-                    ParsedGenericAntlrDocument::collect_postgresql(
-                        profile,
-                        body,
-                        &input,
-                        &components,
-                        identity,
-                        graphit_ast::tree_sitter_engine::ParseControl {
-                            cancellation: None,
-                            deadline: original.deadline(),
-                        },
-                    )
-                    .map_err(err)?
-                } else {
-                    ParsedGenericAntlrDocument::collect(profile, &input, &components, identity)
-                        .map_err(err)?
-                };
-                let source = match &physical {
-                    Some(capture) => NativeNnSource::Physical {
-                        capture,
-                        raw: &indexed,
-                    },
-                    None => NativeNnSource::Indexed(&indexed),
-                };
-                let batch = assemble_graph_antlr_generic(
-                    AstGraphAntlrGenericInput {
-                        document: &document,
-                        source: generic::source_copy(&source),
-                    },
-                    original,
-                )
-                .map_err(err)?;
-                graph = super::graph::append(graph, batch, scip_index, text, &mut file, original)?;
-                nn_file.antlr_generic_document(&document, &source)?;
-            } else if antlr_model {
-                let parsed = ParsedAntlrDocument::collect(profile, &input, &components, identity)
-                    .map_err(err)?;
-                let document = parsed.assemble().map_err(err)?;
-                let batch = assemble_graph_antlr(
-                    AstGraphAntlrInput {
-                        document: &document,
-                        source: match &physical {
-                            Some(capture) => NativeNnSource::Physical {
-                                capture,
-                                raw: &indexed,
-                            },
-                            None => NativeNnSource::Indexed(&indexed),
-                        },
-                    },
-                    original,
-                )
-                .map_err(err)?;
-
-                let rows = graphit_ast::semantic_graph::oracle::collect_oracle_graph_rows(
-                    &document, &batch, original,
-                )
-                .map_err(err)?;
-                graph = super::graph::append_oracle(
-                    graph, batch, rows, scip_index, text, &mut file, original,
-                )?;
-                nn_file.antlr_document(
-                    &document,
-                    &match &physical {
-                        Some(capture) => NativeNnSource::Physical {
-                            capture,
-                            raw: &indexed,
-                        },
-                        None => NativeNnSource::Indexed(&indexed),
-                    },
-                )?;
-            }
+                .map_err(|error| match error {
+                    // Keep parser-resource causes such as Unsupported grammars visible.
+                    graphit_ast::semantic_graph::AstGraphError::Operation(error) => error,
+                    error => err(error),
+                })?;
+            super::graph::append(
+                graph,
+                batch,
+                rows,
+                compiler_image.is_some(),
+                self.scip_index,
+                text,
+                &mut file,
+                original,
+            )?;
             recheck()?;
         }
-        indexed.source(original).map_err(err)?;
-        if let Some(source) = physical {
-            source.check_request(original).map_err(err)?;
-        }
+        source.recheck(original)?;
         recheck()?;
         file.projections = nn_file.finish();
         file.scip_compiler = compiler_image.map(str::to_owned);
         if compiler_image.is_some() {
-            file.pending_compiler = Some(scip_index.prepared_parser_file(&graph, path, original)?);
+            file.pending_compiler = Some(
+                self.scip_index
+                    .prepared_parser_file(graph, path, original)?,
+            );
         }
-        Ok((graph, file))
+        Ok(file)
     }
 }
 
@@ -1128,121 +870,117 @@ impl<'a> GenericNnFile<'a> {
         self.batches
     }
 
-    pub(super) fn ts_document(
+    fn push(
         &mut self,
-        document: &graphit_ast::tree_sitter_model::TreeSitterSemanticDocument<'_, '_, '_, '_, '_>,
-        source: &NativeNnSource<'_>,
+        indices: impl FnOnce() -> io::Result<Vec<usize>>,
+        prepare: impl FnOnce(&[usize]) -> Result<RecordBatch, graphit_ast::native_nn::NativeNnError>,
     ) -> io::Result<()> {
         if !self.enabled {
             return Ok(());
         }
         self.original.check()?;
-        let indices = document
-            .code_projections()
-            .map_err(err)?
-            .iter()
-            .filter_map(|projection| match projection {
-                TsProjection::Available(projection) => Some(projection.entity_index),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        let batch = graphit_ast::native_nn::prepare_native_nn_ts(
-            document,
-            generic::source_copy(source),
-            &indices,
-            self.original,
-        )
-        .map_err(err)?;
+        let batch = prepare(&indices()?).map_err(err)?;
         self.batches.push(batch);
         Ok(())
+    }
+
+    pub(super) fn ts_document(
+        &mut self,
+        document: &graphit_ast::tree_sitter_model::TreeSitterSemanticDocument<'_, '_, '_, '_, '_>,
+        source: NativeNnSource<'_>,
+    ) -> io::Result<()> {
+        let original = self.original;
+        self.push(
+            || {
+                Ok(document
+                    .code_projections()
+                    .map_err(err)?
+                    .iter()
+                    .filter_map(|projection| match projection {
+                        TsProjection::Available(projection) => Some(projection.entity_index),
+                        _ => None,
+                    })
+                    .collect())
+            },
+            |indices| {
+                graphit_ast::native_nn::prepare_native_nn_ts(document, source, indices, original)
+            },
+        )
     }
 
     pub(super) fn json_document(
         &mut self,
         document: &graphit_ast::semantic_model::JsonSemanticDocument<'_, '_, '_, '_, '_>,
-        source: &NativeNnSource<'_>,
+        source: NativeNnSource<'_>,
     ) -> io::Result<()> {
-        if !self.enabled {
-            return Ok(());
-        }
-        self.original.check()?;
-        let indices = document
-            .code_projections()
-            .map_err(err)?
-            .iter()
-            .filter_map(|projection| match projection {
-                JsonProjection::Available(projection) => Some(projection.entity_index),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        let batch = graphit_ast::native_nn::prepare_native_nn_json(
-            document,
-            generic::source_copy(source),
-            &indices,
-            self.original,
+        let original = self.original;
+        self.push(
+            || {
+                Ok(document
+                    .code_projections()
+                    .map_err(err)?
+                    .iter()
+                    .filter_map(|projection| match projection {
+                        JsonProjection::Available(projection) => Some(projection.entity_index),
+                        _ => None,
+                    })
+                    .collect())
+            },
+            |indices| {
+                graphit_ast::native_nn::prepare_native_nn_json(document, source, indices, original)
+            },
         )
-        .map_err(err)?;
-        self.batches.push(batch);
-        Ok(())
     }
 
     pub(super) fn antlr_document(
         &mut self,
         document: &graphit_ast::antlr_engine::model::AntlrSemanticDocument<'_, '_, '_, '_, '_>,
-        source: &NativeNnSource<'_>,
+        source: NativeNnSource<'_>,
     ) -> io::Result<()> {
-        if !self.enabled {
-            return Ok(());
-        }
-        self.original.check()?;
-        let indices = document
-            .code_projections()
-            .map_err(err)?
-            .iter()
-            .filter_map(|projection| match projection {
-                AntlrProjection::Available(projection) => Some(projection.entity_index),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        let batch = graphit_ast::native_nn::prepare_native_nn_antlr(
-            document,
-            generic::source_copy(source),
-            &indices,
-            self.original,
+        let original = self.original;
+        self.push(
+            || {
+                Ok(document
+                    .code_projections()
+                    .map_err(err)?
+                    .iter()
+                    .filter_map(|projection| match projection {
+                        AntlrProjection::Available(projection) => Some(projection.entity_index),
+                        _ => None,
+                    })
+                    .collect())
+            },
+            |indices| {
+                graphit_ast::native_nn::prepare_native_nn_antlr(document, source, indices, original)
+            },
         )
-        .map_err(err)?;
-        self.batches.push(batch);
-        Ok(())
     }
 
     pub(super) fn antlr_generic_document(
         &mut self,
         document: &ParsedGenericAntlrDocument<'_, '_, '_, '_>,
-        source: &NativeNnSource<'_>,
+        source: NativeNnSource<'_>,
     ) -> io::Result<()> {
-        if !self.enabled {
-            return Ok(());
-        }
-        self.original.check()?;
-        let indices = native_nn_antlr_generic_projections(document, self.original)
-            .map_err(err)?
-            .iter()
-            .filter_map(|projection| match projection {
-                NativeNnAntlrGenericProjection::Available { entity_index, .. } => {
-                    Some(*entity_index)
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        let batch = graphit_ast::native_nn::prepare_native_nn_antlr_generic(
-            document,
-            generic::source_copy(source),
-            &indices,
-            self.original,
+        let original = self.original;
+        self.push(
+            || {
+                Ok(native_nn_antlr_generic_projections(document, original)
+                    .map_err(err)?
+                    .iter()
+                    .filter_map(|projection| match projection {
+                        NativeNnAntlrGenericProjection::Available { entity_index, .. } => {
+                            Some(*entity_index)
+                        }
+                        _ => None,
+                    })
+                    .collect())
+            },
+            |indices| {
+                graphit_ast::native_nn::prepare_native_nn_antlr_generic(
+                    document, source, indices, original,
+                )
+            },
         )
-        .map_err(err)?;
-        self.batches.push(batch);
-        Ok(())
     }
 
     pub(super) fn generic_document(
@@ -1254,33 +992,32 @@ impl<'a> GenericNnFile<'a> {
             '_,
             '_,
         >,
-        source: &NativeNnSource<'_>,
+        source: NativeNnSource<'_>,
     ) -> io::Result<()> {
-        if !self.enabled {
-            return Ok(());
-        }
-        self.original.check()?;
-        let indices = document
-            .code_projections()
-            .map_err(err)?
-            .iter()
-            .filter_map(|projection| match projection {
-                graphit_ast::tree_sitter_generic_model::GenericCodeProjection::Available {
-                    entity_index,
-                    ..
-                } => Some(*entity_index),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        let batch = graphit_ast::native_nn::prepare_native_nn_generic(
-            document,
-            generic::source_copy(source),
-            &indices,
-            self.original,
+        let original = self.original;
+        self.push(
+            || {
+                Ok(document
+                    .code_projections()
+                    .map_err(err)?
+                    .iter()
+                    .filter_map(|projection| {
+                        match projection {
+                        graphit_ast::tree_sitter_generic_model::GenericCodeProjection::Available {
+                            entity_index,
+                            ..
+                        } => Some(*entity_index),
+                        _ => None,
+                    }
+                    })
+                    .collect())
+            },
+            |indices| {
+                graphit_ast::native_nn::prepare_native_nn_generic(
+                    document, source, indices, original,
+                )
+            },
         )
-        .map_err(err)?;
-        self.batches.push(batch);
-        Ok(())
     }
 }
 

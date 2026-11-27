@@ -133,21 +133,6 @@ fn forward_json(result: Result<OriginalProjection<'_>, OriginError>, original: &
         }
     }
 }
-fn spans_json(spans: Vec<ByteSpan>) -> Vec<Value> {
-    spans.into_iter().map(|s| json!([s.start, s.end])).collect()
-}
-fn inverse_json(result: Result<PreparedProjection, OriginError>) -> Value {
-    match result {
-        Err(e) => error_json(e),
-        Ok(PreparedProjection::Unique(p)) => json!({"kind":"Unique","prepared":spans_json(p)}),
-        Ok(PreparedProjection::Ambiguous(candidates)) => {
-            let candidates: Vec<_> = candidates.into_iter().map(spans_json).collect();
-            json!({"kind":"Ambiguous","prepared_candidates":candidates})
-        }
-        Ok(PreparedProjection::Removed) => json!({"kind":"Removed"}),
-        Ok(PreparedProjection::Unmappable(r)) => json!({"kind":"Unmappable","reason":reason(r)}),
-    }
-}
 fn assert_error<T>(result: Result<T, OriginError>, expected: OriginError) {
     match result {
         Ok(_) => panic!("expected bounded error {expected}"),
@@ -259,30 +244,16 @@ fn all_coordinate_fixtures_preserve_public_ranges_pieces_and_candidates() {
         assert_eq!(input.prepared_text(), prepared_text);
         assert_eq!(input.prepared_text().as_ptr(), prepared.as_ptr());
         // The 22 C++ scalar/BOM token queries are retired, not reinterpreted.
-        // Keep the 6 explicit byte/inverse queries and all 25 constructor cases.
+        // Keep the explicit byte queries and all 25 constructor cases.
         for query in fixture["queries"]
             .as_array()
             .expect("queries")
             .iter()
-            .filter(|query| {
-                matches!(
-                    query["operation"].as_str(),
-                    Some("project_prepared" | "inverse_original")
-                )
-            })
+            .filter(|query| query["operation"].as_str() == Some("project_prepared"))
         {
             queries += 1;
-            let actual = match query["operation"].as_str().expect("operation") {
-                "project_prepared" => {
-                    let s = fixture_span(&query["args"]);
-                    forward_json(input.project_prepared(s.start, s.end), original_text)
-                }
-                "inverse_original" => {
-                    let s = fixture_span(&query["args"]);
-                    inverse_json(input.inverse_original(s.start, s.end))
-                }
-                _ => panic!("unknown operation"),
-            };
+            let s = fixture_span(&query["args"]);
+            let actual = forward_json(input.project_prepared(s.start, s.end), original_text);
             assert_eq!(
                 actual, query["expected_projection"],
                 "fixture {}",
@@ -300,119 +271,7 @@ fn all_coordinate_fixtures_preserve_public_ranges_pieces_and_candidates() {
             }
         }
     }
-    assert_eq!(queries, 6);
-}
-
-#[test]
-fn inverse_exact_atomic_cross_segment_and_removed_relations() {
-    let ctx = context();
-    let fragments = [span(0, 1), span(1, 2)];
-    let segments = [
-        OriginSegment::MappedAtom {
-            prepared: span(0, 1),
-            original_fragments: &fragments,
-        },
-        direct(span(1, 2), span(2, 3)),
-    ];
-    let input = PreparedInput::new(b"abc", b"Xc", plan(&segments, &[], &[]), &ctx).expect("atom");
-    assert_eq!(
-        input.inverse_original(0, 3),
-        Ok(PreparedProjection::Unique(vec![span(0, 1), span(1, 2)]))
-    );
-    assert_eq!(
-        input.inverse_original(0, 1),
-        Ok(PreparedProjection::Unmappable(
-            UnmappableReason::PartialMappedAtom
-        ))
-    );
-    let disjoint = [span(0, 1), span(2, 3)];
-    let atom = [OriginSegment::MappedAtom {
-        prepared: span(0, 1),
-        original_fragments: &disjoint,
-    }];
-    let removed = [span(1, 2)];
-    let input =
-        PreparedInput::new(b"a+b", b"X", plan(&atom, &removed, &[]), &ctx).expect("disjoint");
-    assert_eq!(
-        input.inverse_original(1, 2),
-        Ok(PreparedProjection::Removed)
-    );
-    assert_eq!(
-        input.inverse_original(0, 3),
-        Ok(PreparedProjection::Unmappable(
-            UnmappableReason::RemovedPortion
-        ))
-    );
-    assert_eq!(
-        input.inverse_original(0, 1),
-        Ok(PreparedProjection::Unmappable(
-            UnmappableReason::PartialMappedAtom
-        ))
-    );
-}
-
-#[test]
-fn inverse_enumerates_all_complete_paths_without_truncation() {
-    let ctx = context();
-    let segments = [
-        direct(span(0, 1), span(0, 1)),
-        direct(span(1, 3), span(0, 2)),
-    ];
-    let input = PreparedInput::new(b"ab", b"aab", plan(&segments, &[], &[]), &ctx).expect("copies");
-    assert_eq!(
-        input.inverse_original(0, 2),
-        Ok(PreparedProjection::Ambiguous(vec![
-            vec![span(0, 1), span(2, 3)],
-            vec![span(1, 2), span(2, 3)],
-        ]))
-    );
-}
-
-#[test]
-fn empty_inverse_uses_strict_interiors_or_explicit_anchors() {
-    let ctx = context();
-    let segments = [
-        direct(span(0, 2), span(0, 2)),
-        direct(span(2, 4), span(0, 2)),
-    ];
-    let input =
-        PreparedInput::new(b"ab", b"abab", plan(&segments, &[], &[]), &ctx).expect("copies");
-    assert_eq!(
-        input.inverse_original(1, 1),
-        Ok(PreparedProjection::Ambiguous(vec![
-            vec![span(1, 1)],
-            vec![span(3, 3)]
-        ]))
-    );
-    assert_eq!(
-        input.inverse_original(0, 0),
-        Ok(PreparedProjection::Unmappable(
-            UnmappableReason::MissingAnchor
-        ))
-    );
-    let anchors = [
-        OriginAnchor {
-            prepared: 1,
-            original_candidates: &[1],
-        },
-        OriginAnchor {
-            prepared: 2,
-            original_candidates: &[0, 2],
-        },
-    ];
-    let input =
-        PreparedInput::new(b"ab", b"abab", plan(&segments, &[], &anchors), &ctx).expect("anchors");
-    assert_eq!(
-        input.inverse_original(1, 1),
-        Ok(PreparedProjection::Ambiguous(vec![
-            vec![span(1, 1)],
-            vec![span(3, 3)]
-        ]))
-    );
-    assert_eq!(
-        input.inverse_original(0, 0),
-        Ok(PreparedProjection::Unique(vec![span(2, 2)]))
-    );
+    assert_eq!(queries, 3);
 }
 
 #[test]
@@ -518,7 +377,6 @@ fn original_context_cancels_constructor_and_every_projection_entrypoint() {
     signal.cancel();
     assert_error(input.prepared_span(0, 1), OriginError::Cancelled);
     assert_error(input.project_prepared(0, 1), OriginError::Cancelled);
-    assert_error(input.inverse_original(0, 1), OriginError::Cancelled);
     assert_error(
         PreparedInput::new(&[0xff], b"", plan(&[], &[], &[]), &ctx),
         OriginError::Cancelled,

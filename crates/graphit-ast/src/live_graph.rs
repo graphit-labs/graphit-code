@@ -22,20 +22,12 @@ mod snapshot;
 #[cfg(test)]
 #[path = "live_graph/tests.rs"]
 mod tests;
-mod validation;
 use portable::{Catalog, FileFacts, Index};
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct LiveGraphSchema {
     pub revision: u64,
     pub nodes: BTreeMap<String, BTreeMap<String, String>>,
     pub relationships: BTreeMap<String, BTreeSet<(String, String)>>,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum LiveGraphDirection {
-    Incoming,
-    Outgoing,
-    Both,
 }
 
 pub struct LiveFileInput<'a> {
@@ -377,59 +369,5 @@ impl LiveGraph {
         let result = read(&graph);
         original.check()?;
         Ok(result)
-    }
-    /// Schema inspection shares the native graph capture without a query.
-    pub fn with_schema<T>(
-        &self,
-        original: &Arc<SnapshotContext>,
-        read: impl FnOnce(&graphit_data::GraphSchema<'_>) -> T,
-    ) -> io::Result<T> {
-        self.with_graph(original, |graph| {
-            let schema = graph.schema().map_err(io::Error::other)?;
-            Ok(read(&schema))
-        })?
-    }
-    pub fn sample(
-        &self,
-        limit: usize,
-        options: QueryOptions,
-        original: &Arc<SnapshotContext>,
-    ) -> io::Result<QueryResult> {
-        if limit == 0 || limit > options.max_rows {
-            return Err(invalid("invalid graph sample size"));
-        }
-        self.query(
-            "MATCH (n) RETURN n LIMIT $limit",
-            &BTreeMap::from([("limit".into(), limit.into())]),
-            options,
-            original,
-        )
-    }
-    pub fn neighborhood(
-        &self,
-        label: &str,
-        key: &str,
-        direction: LiveGraphDirection,
-        limit: usize,
-        options: QueryOptions,
-        original: &Arc<SnapshotContext>,
-    ) -> io::Result<QueryResult> {
-        if limit == 0 || limit > options.max_rows {
-            return Err(invalid("invalid graph neighborhood size"));
-        }
-        let pattern = match direction {
-            LiveGraphDirection::Outgoing => "-[r]->(m)",
-            LiveGraphDirection::Incoming => "<-[r]-(m)",
-            LiveGraphDirection::Both => "-[r]-(m)",
-        };
-        self.query(
-            &format!(
-                "MATCH (n:{} {{entity_key:$key}}){pattern} RETURN n,r,m LIMIT $limit",
-                ident(label)?
-            ),
-            &BTreeMap::from([("key".into(), key.into()), ("limit".into(), limit.into())]),
-            options,
-            original,
-        )
     }
 }

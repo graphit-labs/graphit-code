@@ -3,10 +3,6 @@ use crate::ecma_names::{EcmaNameDialect, decode_ecma_identifier_name};
 
 mod local;
 
-pub(super) fn is_ecma_language(language: &str) -> bool {
-    matches!(language, "javascript" | "typescript" | "tsx")
-}
-
 pub(super) fn details_agree(
     a: &Option<TsEcmaDeclarationDetails<'_, '_>>,
     b: &Option<TsEcmaDeclarationDetails<'_, '_>>,
@@ -36,32 +32,6 @@ pub(super) fn details_agree(
 }
 
 impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'request> {
-    pub(super) fn is_ecma(&self) -> Result<bool, TreeSitterModelError> {
-        Ok(is_ecma_language(
-            self.parsed
-                .context
-                .observations()?
-                .profile
-                .language()
-                .value(),
-        ))
-    }
-
-    fn ecma_native(
-        &self,
-        index: usize,
-    ) -> Result<TsNativeSyntax<'doc, 'o, 'v>, TreeSitterModelError> {
-        self.parsed.original.check()?;
-        let origin = self.parsed.origin(index)?;
-        Ok(TsNativeSyntax {
-            node_index: index,
-            kind: &self.parsed.node(index)?.kind,
-            prepared: origin.prepared,
-            original: &origin.original,
-            raw: exact_range(&origin.original),
-        })
-    }
-
     pub(super) fn ecma_declaration(
         &self,
         name: usize,
@@ -461,7 +431,7 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
             );
             return Ok(TsDeclaredType::Unavailable);
         }
-        Ok(TsDeclaredType::Native(self.ecma_native(index)?))
+        Ok(TsDeclaredType::Native(self.native(index)?))
     }
 
     pub(super) fn ecma_value(
@@ -529,11 +499,11 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
             }
             captures.push(TsValueCapture {
                 capture_index,
-                syntax: self.ecma_native(index)?,
+                syntax: self.native(index)?,
                 binding,
             });
         }
-        let native_initializer = initializer.map(|i| self.ecma_native(i)).transpose()?;
+        let native_initializer = initializer.map(|i| self.native(i)).transpose()?;
         Ok(TsDeclaredValue::Native {
             subject_ordinal: 0,
             subject_count: 1,
@@ -851,33 +821,6 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
         })
     }
 
-    fn ecma_signature_field(
-        &self,
-        callable: usize,
-        role: &'static str,
-        issues: &mut Vec<TsCallableIssue<'doc, 'o>>,
-    ) -> Result<Option<TsNativeSyntax<'doc, 'o, 'v>>, TreeSitterModelError> {
-        let Some(index) = self.parsed.field(callable, role)? else {
-            return Ok(None);
-        };
-        let syntax = self.ecma_native(index)?;
-        if recovered(self.parsed.origin(index)?.recovery) {
-            issues.push(TsCallableIssue {
-                node_index: index,
-                original: Some(syntax.original),
-                kind: TsCallableIssueKind::Recovery { role },
-            });
-        }
-        if syntax.raw.is_none() {
-            issues.push(TsCallableIssue {
-                node_index: index,
-                original: Some(syntax.original),
-                kind: TsCallableIssueKind::NonExact { role },
-            });
-        }
-        Ok(Some(syntax))
-    }
-
     pub(super) fn ecma_function_details(
         &self,
         declaration: usize,
@@ -908,8 +851,8 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
             });
         }
         let parameters = self
-            .ecma_signature_field(callable, "parameters", &mut issues)?
-            .or(self.ecma_signature_field(callable, "parameter", &mut issues)?);
+            .signature_field(callable, "parameters", false, &mut issues)?
+            .or(self.signature_field(callable, "parameter", false, &mut issues)?);
         if parameters.is_none() {
             issues.push(TsCallableIssue {
                 node_index: callable,
@@ -919,8 +862,13 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
         }
         let ecma = TsEcmaSignature {
             parameters,
-            type_parameters: self.ecma_signature_field(callable, "type_parameters", &mut issues)?,
-            return_type: self.ecma_signature_field(callable, "return_type", &mut issues)?,
+            type_parameters: self.signature_field(
+                callable,
+                "type_parameters",
+                false,
+                &mut issues,
+            )?,
+            return_type: self.signature_field(callable, "return_type", false, &mut issues)?,
         };
         let owner = self.ecma_attachment_owner(declaration)?;
         let attachments = self.ecma_attachments(owner, &mut issues)?;

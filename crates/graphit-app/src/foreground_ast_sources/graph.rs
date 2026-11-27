@@ -6,40 +6,24 @@ mod scip_index;
 use graphit_data::graph_writer::{GraphEdge, GraphNode, GraphValue, IcebugWriter};
 pub(super) use scip_index::ScipIndex;
 
+type OracleRows = graphit_ast::semantic_graph::oracle::AstOracleGraphRows;
+
 /// Publish syntax from the current FILE without waiting for a compiler index.
+/// Only a FILE awaiting a compiler stages its parser rows for later enrichment.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn append(
-    writer: IcebugWriter,
+    writer: &IcebugWriter,
     batch: AstSemanticGraphBatch,
+    rows: Option<OracleRows>,
+    stage: bool,
     index: &ScipIndex,
     text: &str,
     live: &mut super::progressive::FilePublication,
     original: &Arc<SnapshotContext>,
-) -> io::Result<IcebugWriter> {
-    stage_syntax(writer, batch, None, index, text, live, original)
-}
-
-pub(super) fn append_oracle(
-    writer: IcebugWriter,
-    batch: AstSemanticGraphBatch,
-    rows: graphit_ast::semantic_graph::oracle::AstOracleGraphRows,
-    index: &ScipIndex,
-    text: &str,
-    live: &mut super::progressive::FilePublication,
-    original: &Arc<SnapshotContext>,
-) -> io::Result<IcebugWriter> {
-    stage_syntax(writer, batch, Some(rows), index, text, live, original)
-}
-
-fn stage_syntax(
-    writer: IcebugWriter,
-    batch: AstSemanticGraphBatch,
-    rows: Option<graphit_ast::semantic_graph::oracle::AstOracleGraphRows>,
-    index: &ScipIndex,
-    text: &str,
-    live: &mut super::progressive::FilePublication,
-    original: &Arc<SnapshotContext>,
-) -> io::Result<IcebugWriter> {
-    index.stage(&writer, &batch, rows.as_ref(), original)?;
+) -> io::Result<()> {
+    if stage {
+        index.stage(writer, &batch, rows.as_ref(), original)?;
+    }
     // Only this parser profile owns its deferred Oracle outcomes.
     let oracle_outcomes = rows
         .as_ref()
@@ -54,26 +38,10 @@ fn stage_syntax(
             )
         })
         .collect::<BTreeSet<_>>();
-    if let Some(rows) = rows {
-        if !rows.references().is_empty() {
-            live.oracle_file = Some(batch.file_observation().clone());
-        }
-        if !rows.references().is_empty() || !rows.endpoints().is_empty() {
-            live.oracle.push(rows);
-        }
-    }
+    push_oracle(oracle_file(&batch, rows.as_ref()), rows, live);
     let (consumed, document) = index.syntax(batch.into_parts(), text, original)?;
     live.scip_document = Some(document);
-    let parts = consumed.parts;
     live.identity_changes.extend(consumed.identity_changes);
-    if parts.association.path() != live.path
-        || parts.association.source_sha256() != &live.source_sha256
-    {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    live.search.push(graphit_ast::entity_search::encode_file(
-        &parts, text, original,
-    )?);
     live.definitions.extend(consumed.definitions);
     live.references
         .extend(consumed.references.into_iter().filter(|reference| {
@@ -83,26 +51,16 @@ fn stage_syntax(
                 reference.capture_index,
             ))
         }));
-    live.nodes.extend(parts.nodes.into_iter().map(node));
-    live.edges.extend(parts.edges.into_iter().map(|edge| {
-        let (kind, source_key, target_key, uid) = edge.into_parts();
-        GraphEdge {
-            kind,
-            source_key,
-            target_key,
-            uid,
-        }
-    }));
-    live.nodes.push(node(parts.file_observation));
-    Ok(writer)
+    push_parts(consumed.parts, text, live, original)
 }
 
 /// Materialize the original parser rows once, after compiler observations are ready.
 /// The SQLite staging retains their original node order and Source association.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn materialize(
-    writer: IcebugWriter,
+    writer: &IcebugWriter,
     batch: AstSemanticGraphBatch,
-    oracle_rows: Option<graphit_ast::semantic_graph::oracle::AstOracleGraphRows>,
+    rows: Option<OracleRows>,
     index: &ScipIndex,
     text: &str,
     nn_source: Option<(
@@ -111,35 +69,56 @@ pub(super) fn materialize(
     )>,
     live: &mut super::progressive::FilePublication,
     original: &Arc<SnapshotContext>,
-) -> io::Result<IcebugWriter> {
-    if oracle_rows
-        .as_ref()
-        .is_some_and(|rows| !rows.references().is_empty())
-    {
-        live.oracle_file = Some(batch.file_observation().clone());
-    }
+) -> io::Result<()> {
+    let oracle_file = oracle_file(&batch, rows.as_ref());
     let parts = index.consume(
-        &writer,
+        writer,
         batch.into_parts(),
         text,
         nn_source,
-        oracle_rows.as_ref(),
+        rows.as_ref(),
         live,
         original,
     )?;
+    push_oracle(oracle_file, rows, live);
+    push_parts(parts, text, live, original)
+}
+
+/// The FILE observation that Oracle references resolve against, when any exist.
+fn oracle_file(batch: &AstSemanticGraphBatch, rows: Option<&OracleRows>) -> Option<AstGraphNode> {
+    rows.filter(|rows| !rows.references().is_empty())
+        .map(|_| batch.file_observation().clone())
+}
+
+fn push_oracle(
+    file: Option<AstGraphNode>,
+    rows: Option<OracleRows>,
+    live: &mut super::progressive::FilePublication,
+) {
+    if file.is_some() {
+        live.oracle_file = file;
+    }
+    if let Some(rows) =
+        rows.filter(|rows| !rows.references().is_empty() || !rows.endpoints().is_empty())
+    {
+        live.oracle.push(rows);
+    }
+}
+
+fn push_parts(
+    parts: graphit_ast::semantic_graph::AstGraphParts,
+    text: &str,
+    live: &mut super::progressive::FilePublication,
+    original: &Arc<SnapshotContext>,
+) -> io::Result<()> {
     if parts.association.path() != live.path
         || parts.association.source_sha256() != &live.source_sha256
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let lexical = graphit_ast::entity_search::encode_file(&parts, text, original)?;
-    live.search.push(lexical);
-
-    if let Some(rows) = oracle_rows
-        && (!rows.references().is_empty() || !rows.endpoints().is_empty())
-    {
-        live.oracle.push(rows);
-    }
+    live.search.push(graphit_ast::entity_search::encode_file(
+        &parts, text, original,
+    )?);
     live.nodes.extend(parts.nodes.into_iter().map(node));
     live.edges.extend(parts.edges.into_iter().map(|edge| {
         let (kind, source_key, target_key, uid) = edge.into_parts();
@@ -151,7 +130,7 @@ pub(super) fn materialize(
         }
     }));
     live.nodes.push(node(parts.file_observation));
-    Ok(writer)
+    Ok(())
 }
 
 pub(super) fn node(node: AstGraphNode) -> GraphNode {

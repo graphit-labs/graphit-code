@@ -87,9 +87,6 @@ type Result<T> = std::result::Result<T, AstScipSyntaxError>;
 fn invalid(reason: &'static str) -> AstScipSyntaxError {
     AstScipSyntaxError::InvalidGraph(reason)
 }
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
 fn string<'a>(node: &'a AstGraphNode, key: &str) -> Result<&'a str> {
     match node.properties().get(key) {
         Some(AstGraphValue::String(value)) => Ok(value),
@@ -212,7 +209,7 @@ fn syntax_symbol(input: &AstScipSyntaxInput<'_>, node: &AstGraphNode) -> Result<
         ..Default::default()
     })
     .chain(std::iter::once(types::Descriptor {
-        name: hex(&Sha256::digest(node.key().as_bytes())),
+        name: crate::hex(&Sha256::digest(node.key().as_bytes())),
         suffix: descriptor::Suffix::Term.into(),
         ..Default::default()
     }))
@@ -380,7 +377,7 @@ pub fn produce_scip_syntax_document(
             return Err(AstScipSyntaxError::SourceMismatch);
         }
         let source = SourceText::new(input.source.as_bytes(), input.source.len().max(1))?;
-        let hash = hex(graph.association.source_sha256());
+        let hash = crate::hex(graph.association.source_sha256());
         let mut document = types::Document {
             relative_path: path.into(),
             language: string(&graph.file_observation, "lang")?.into(),

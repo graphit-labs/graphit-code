@@ -33,30 +33,6 @@ pub(super) fn details_agree(
 }
 
 impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'request> {
-    pub(super) fn is_python(&self) -> Result<bool, TreeSitterModelError> {
-        Ok(self
-            .parsed
-            .context
-            .observations()?
-            .profile
-            .language()
-            .value()
-            == "python")
-    }
-    fn python_native(
-        &self,
-        index: usize,
-    ) -> Result<TsNativeSyntax<'doc, 'o, 'v>, TreeSitterModelError> {
-        self.parsed.original.check()?;
-        let origin = self.parsed.origin(index)?;
-        Ok(TsNativeSyntax {
-            node_index: index,
-            kind: &self.parsed.node(index)?.kind,
-            prepared: origin.prepared,
-            original: &origin.original,
-            raw: exact_range(&origin.original),
-        })
-    }
     fn python_inner(&self, declaration: usize) -> Result<usize, TreeSitterModelError> {
         if self.parsed.node(declaration)?.kind == "decorated_definition" {
             return self.parsed.field(declaration, "definition")?.ok_or(
@@ -457,11 +433,11 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
             }
             captures.push(TsValueCapture {
                 capture_index,
-                syntax: self.python_native(index)?,
+                syntax: self.native(index)?,
                 binding,
             });
         }
-        let native_initializer = initializer.map(|i| self.python_native(i)).transpose()?;
+        let native_initializer = initializer.map(|i| self.native(i)).transpose()?;
         Ok(TsDeclaredValue::Native {
             subject_ordinal: 0,
             subject_count: 1,
@@ -708,7 +684,7 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
             );
             return Ok(TsDeclaredType::Unavailable);
         }
-        Ok(TsDeclaredType::Native(self.python_native(index)?))
+        Ok(TsDeclaredType::Native(self.native(index)?))
     }
     pub(super) fn python_callable_kind(
         &self,
@@ -806,7 +782,7 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
                 self.parsed.node(index)?.kind.as_str(),
                 "string" | "concatenated_string"
             ) {
-                return self.python_native(index).map(Some);
+                return self.native(index).map(Some);
             }
         }
         Ok(None)
@@ -828,32 +804,6 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
             leading_string: self.python_leading_string(declaration)?,
             issues,
         })
-    }
-    fn python_signature_field(
-        &self,
-        callable: usize,
-        role: &'static str,
-        issues: &mut Vec<TsCallableIssue<'doc, 'o>>,
-    ) -> Result<Option<TsNativeSyntax<'doc, 'o, 'v>>, TreeSitterModelError> {
-        let Some(index) = self.parsed.field(callable, role)? else {
-            return Ok(None);
-        };
-        let origin = self.parsed.origin(index)?;
-        if recovered(origin.recovery) {
-            issues.push(TsCallableIssue {
-                node_index: index,
-                original: Some(&origin.original),
-                kind: TsCallableIssueKind::Recovery { role },
-            });
-        }
-        if exact_range(&origin.original).is_none() {
-            issues.push(TsCallableIssue {
-                node_index: index,
-                original: Some(&origin.original),
-                kind: TsCallableIssueKind::NonExact { role },
-            });
-        }
-        self.python_native(index).map(Some)
     }
     pub(super) fn python_function_details(
         &self,
@@ -884,7 +834,7 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
                 kind: TsCallableIssueKind::NonExact { role: "signature" },
             });
         }
-        let parameters = self.python_signature_field(callable, "parameters", &mut issues)?;
+        let parameters = self.signature_field(callable, "parameters", false, &mut issues)?;
         if parameters.is_none() {
             issues.push(TsCallableIssue {
                 node_index: callable,
@@ -894,12 +844,13 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
         }
         let python = TsPythonSignature {
             parameters,
-            type_parameters: self.python_signature_field(
+            type_parameters: self.signature_field(
                 callable,
                 "type_parameters",
+                false,
                 &mut issues,
             )?,
-            return_type: self.python_signature_field(callable, "return_type", &mut issues)?,
+            return_type: self.signature_field(callable, "return_type", false, &mut issues)?,
         };
         let attachments =
             self.python_attachments(self.python_wrapper(declaration)?, &mut issues)?;

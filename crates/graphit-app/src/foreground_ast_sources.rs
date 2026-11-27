@@ -73,6 +73,11 @@ type NnFileGate = (
     tokio::sync::oneshot::Receiver<()>,
 );
 
+/// Read limits for one Source file of at most `max` bytes.
+pub(crate) fn read_limits(max: usize) -> io::Result<SourceReadLimits> {
+    SourceReadLimits::new(max, 64 * 1024, max as u64)
+}
+
 pub(super) struct ForegroundAstSources {
     index_observations: std::sync::Mutex<Option<Arc<crate::index_control::IndexControl>>>,
     auth: Arc<DaemonAuth>,
@@ -1025,7 +1030,7 @@ impl ForegroundAstSources {
         } else {
             None
         };
-        let mut graph = prepare_graph
+        let graph = prepare_graph
             .then(|| graphit_data::graph_writer::IcebugWriter::new(Arc::clone(request.snapshot())))
             .transpose()?;
         let scip_index = graph
@@ -1081,7 +1086,7 @@ impl ForegroundAstSources {
                     },
                 },
                 selection_limits,
-                SourceReadLimits::new(max, 64 * 1024, max as u64)?,
+                read_limits(max)?,
                 request.snapshot(),
             )?;
             let affected = BTreeSet::from([relative_path]);
@@ -1183,26 +1188,23 @@ impl ForegroundAstSources {
                 if let graphit_ast::catalog::Selection::Candidates(file_profiles) =
                     profiles.resolve(Path::new(&literal), request.snapshot())?
                 {
-                    let (next, file) = semantic::SyntaxPreparation {
+                    let file = semantic::SyntaxPreparation {
                         owner: self,
                         project_capture,
-                        profiles: &profiles,
                         original: request.snapshot(),
                         identity: identity.ok_or(io::ErrorKind::InvalidData)?,
                         embedding: ModuleSettings::resolve(&config)?.enabled(Module::Embedding),
                         scip_index: scip_index.as_ref().ok_or(io::ErrorKind::InvalidData)?,
                     }
                     .prepare(
-                        graph.take().ok_or(io::ErrorKind::InvalidData)?,
+                        graph.as_ref().ok_or(io::ErrorKind::InvalidData)?,
                         &literal,
                         file_profiles,
                         indexed,
                         embedded_models.as_mut().ok_or(io::ErrorKind::InvalidData)?,
                         compiler_image.as_deref(),
                         &recheck,
-                    )
-                    .await?;
-                    graph = Some(next);
+                    )?;
                     live.publish_file(file, &recheck).await?;
                     if let Some((_, sender, _)) = progressive_mode {
                         let _ = sender.send(literal.clone());

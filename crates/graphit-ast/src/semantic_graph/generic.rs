@@ -22,31 +22,7 @@ pub fn assemble_graph_generic(
         }
         let identity = document.identity_document()?;
         let source = document.source()?;
-        let (path, hash) = associated_source(&input.source, identity, source.as_str(), original)?;
-        let empty = source.as_str().is_empty();
-        let source_observation = match &input.source {
-            NativeNnSource::Indexed(_) => AstGraphSourceObservation::IndexedStored { empty },
-            NativeNnSource::Physical { .. } => {
-                AstGraphSourceObservation::PhysicalTextNotStored { empty }
-            }
-        };
-        let raw = match input.source {
-            NativeNnSource::Indexed(raw) | NativeNnSource::Physical { raw, .. } => raw,
-        };
-        let observed = raw.branch_observation();
-        let association = AstGraphAssociation {
-            path: path.clone(),
-            relative_components: identity
-                .relative_components()
-                .iter()
-                .map(|s| (*s).into())
-                .collect(),
-            raw_version: raw.version(),
-            source_sha256: hash,
-            source_observation,
-            physical_branch: observed.and_then(|o| o.physical_branch).map(str::to_owned),
-            inherited_target: observed.and_then(|o| o.inherited_target).map(str::to_owned),
-        };
+        let file = FileContext::new(input.source, identity, source.as_str(), original)?;
         let observations = document.observations()?;
         let profile = observations.profile;
         let mut nodes = Vec::new();
@@ -54,43 +30,12 @@ pub fn assemble_graph_generic(
             original.check()?;
             let uid = entity.identity().uid().as_str();
             let name = entity.name();
-            let mut properties = BTreeMap::new();
-            for (key, value) in [
-                ("uid", uid),
-                ("data_key", entity.data_key()),
-                ("name", name.display()),
-                ("raw_name", name.raw().text()),
-                ("path", path.as_str()),
-                ("lang", profile.language().value().as_str()),
-                ("grammar", profile.grammar().value().as_str()),
-            ] {
-                properties.insert(key.into(), AstGraphValue::String(value.into()));
-            }
-            properties.insert(
-                "raw_version".into(),
-                AstGraphValue::String(raw.version().to_string()),
-            );
-            properties.insert(
-                "source_sha256".into(),
-                AstGraphValue::String(hash.iter().map(|b| format!("{b:02x}")).collect()),
-            );
-            properties.insert(
-                "line_number".into(),
-                AstGraphValue::Int64(line(name.raw().start_point().row)?),
-            );
+            let mut properties =
+                file.entity_properties(uid, entity.data_key(), name.display(), name.raw())?;
             properties.insert(
                 "name_representation".into(),
                 AstGraphValue::String(format!("{:?}", name.representation())),
             );
-            properties.insert(
-                "source_stored".into(),
-                AstGraphValue::Bool(matches!(
-                    source_observation,
-                    AstGraphSourceObservation::IndexedStored { .. }
-                )),
-            );
-            properties.insert("source_empty".into(), AstGraphValue::Bool(empty));
-            add_range(&mut properties, "name_", name.raw())?;
             add_range(&mut properties, "display_", name.display_range())?;
             let extent_status = if let Some(extent) = entity.extent() {
                 add_range(&mut properties, "", extent.range())?;
@@ -163,18 +108,6 @@ pub fn assemble_graph_generic(
                     "properties":matched.properties.iter().map(|p|json!({"key":p.key,"value":p.value,"capture_id":p.capture_id})).collect::<Vec<_>>()}));
             }
             properties.insert("metadata_json".into(), AstGraphValue::String(serde_json::to_string(&json!({"contributions":contributions,"conflicts":format!("{:?}",entity.conflicts()),"export":format!("{:?}",document.exports()?[entity_index]),"complexity":format!("{:?}",document.complexities()?[entity_index]),"owners":entity.owners()}))?));
-            if let Some(branch) = association.physical_branch() {
-                properties.insert(
-                    "physical_branch".into(),
-                    AstGraphValue::String(branch.into()),
-                );
-            }
-            if let Some(target) = association.inherited_target() {
-                properties.insert(
-                    "inherited_target".into(),
-                    AstGraphValue::String(target.into()),
-                );
-            }
             nodes.push(AstGraphNode {
                 label: entity.identity().label().into(),
                 key: syntax_key(entity.identity(), entity.data_key())?,
@@ -183,7 +116,8 @@ pub fn assemble_graph_generic(
         }
         let mut edges = Vec::new();
         let mut edge_keys = BTreeSet::new();
-        let mut relation_occurrences = LogicalRelationOccurrences::new(logical_file(&association)?);
+        let mut relation_occurrences =
+            LogicalRelationOccurrences::new(logical_file(&file.association)?);
         let mut push_edge = |kind: &str,
                              from: usize,
                              to: usize,
@@ -316,7 +250,7 @@ pub fn assemble_graph_generic(
         let diagnostics_json = serde_json::to_string(&diagnostics)?;
         let capabilities_json = serde_json::to_string(&observations.groups.iter().enumerate().map(|(index,group)|json!({"query_index":index,"adapter":"GenericSemanticDocument","query_kind":format!("{:?}",group.query.value().r#type().value()),"matches":group.matches.len(),"policy":query_json(group.query.value())})).collect::<Vec<_>>())?;
         let file_observation = file_observation_node(
-            &association,
+            &file.association,
             identity.language(),
             identity.grammar(),
             &outcomes,
@@ -326,7 +260,7 @@ pub fn assemble_graph_generic(
         )?;
         Ok(AstSemanticGraphBatch {
             file_observation,
-            association,
+            association: file.association,
             nodes,
             edges,
             outcomes,

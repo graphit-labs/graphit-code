@@ -12,17 +12,6 @@ struct GoBinding {
 }
 
 impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'request> {
-    pub(super) fn is_go(&self) -> Result<bool, TreeSitterModelError> {
-        Ok(self
-            .parsed
-            .context
-            .observations()?
-            .profile
-            .language()
-            .value()
-            == "go")
-    }
-
     pub(super) fn go_declaration(
         &self,
         name: usize,
@@ -164,7 +153,7 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
             );
             return Ok(TsDeclaredType::Unavailable);
         }
-        Ok(TsDeclaredType::Native(self.go_native(index)?))
+        Ok(TsDeclaredType::Native(self.native(index)?))
     }
 
     pub(super) fn go_value(
@@ -267,19 +256,19 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
             }
             captures.push(TsValueCapture {
                 capture_index,
-                syntax: self.go_native(index)?,
+                syntax: self.native(index)?,
                 binding,
             });
         }
         let expressions = expression_indices
             .into_iter()
-            .map(|i| self.go_native(i))
+            .map(|i| self.native(i))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(TsDeclaredValue::Native {
             subject_ordinal: ordinal,
             subject_count: names.len(),
             initializer: initializer_index
-                .map(|i| self.go_native(i))
+                .map(|i| self.native(i))
                 .transpose()?
                 .map(Box::new),
             expressions,
@@ -459,7 +448,7 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
         let alias = if node.kind == "import_spec" {
             self.parsed
                 .field(declaration, "name")?
-                .map(|i| self.go_native(i))
+                .map(|i| self.native(i))
                 .transpose()?
         } else {
             None
@@ -529,56 +518,6 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
         })
     }
 
-    pub(super) fn go_native(
-        &self,
-        index: usize,
-    ) -> Result<TsNativeSyntax<'doc, 'o, 'v>, TreeSitterModelError> {
-        let origin = self.parsed.origin(index)?;
-        Ok(TsNativeSyntax {
-            node_index: index,
-            kind: self.parsed.node(index)?.kind.as_str(),
-            prepared: origin.prepared,
-            original: &origin.original,
-            raw: exact_range(&origin.original),
-        })
-    }
-
-    fn go_signature_field(
-        &self,
-        declaration: usize,
-        role: &'static str,
-        required: bool,
-        issues: &mut Vec<TsCallableIssue<'doc, 'o>>,
-    ) -> Result<Option<TsNativeSyntax<'doc, 'o, 'v>>, TreeSitterModelError> {
-        let Some(index) = self.parsed.field(declaration, role)? else {
-            if required {
-                issues.push(TsCallableIssue {
-                    node_index: declaration,
-                    original: None,
-                    kind: TsCallableIssueKind::MissingField { role },
-                });
-            }
-            return Ok(None);
-        };
-        let observation = self.go_native(index)?;
-        let origin = self.parsed.origin(index)?;
-        if recovered(origin.recovery) {
-            issues.push(TsCallableIssue {
-                node_index: index,
-                original: Some(observation.original),
-                kind: TsCallableIssueKind::Recovery { role },
-            });
-        }
-        if observation.raw.is_none() {
-            issues.push(TsCallableIssue {
-                node_index: index,
-                original: Some(observation.original),
-                kind: TsCallableIssueKind::NonExact { role },
-            });
-        }
-        Ok(Some(observation))
-    }
-
     pub(super) fn go_function_details(
         &self,
         declaration: usize,
@@ -604,20 +543,20 @@ impl<'doc, 'profile: 'o, 'o, 'v, 'request> Assembly<'doc, 'profile, 'o, 'v, 'req
             });
         }
         let native = TsGoSignature {
-            receiver: self.go_signature_field(
+            receiver: self.signature_field(
                 declaration,
                 "receiver",
                 kind == TsCallableKind::MethodGo,
                 &mut issues,
             )?,
-            type_parameters: self.go_signature_field(
+            type_parameters: self.signature_field(
                 declaration,
                 "type_parameters",
                 false,
                 &mut issues,
             )?,
-            parameters: self.go_signature_field(declaration, "parameters", true, &mut issues)?,
-            result: self.go_signature_field(declaration, "result", false, &mut issues)?,
+            parameters: self.signature_field(declaration, "parameters", true, &mut issues)?,
+            result: self.signature_field(declaration, "result", false, &mut issues)?,
         };
         let attachments = self.go_attachments(declaration, &mut issues)?;
         let complexity = self.complexity(declaration, body, &mut issues)?;

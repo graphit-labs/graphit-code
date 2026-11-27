@@ -257,6 +257,113 @@ impl AstSemanticGraphBatch {
     }
 }
 
+/// Properties every row of one Source association shares.
+fn association_properties(
+    association: &AstGraphAssociation,
+    language: &str,
+    grammar: &str,
+) -> BTreeMap<String, AstGraphValue> {
+    let (stored, empty) = match association.source_observation {
+        AstGraphSourceObservation::IndexedStored { empty } => (true, empty),
+        AstGraphSourceObservation::PhysicalTextNotStored { empty } => (false, empty),
+    };
+    let mut properties = BTreeMap::from([
+        (
+            "path".into(),
+            AstGraphValue::String(association.path.clone()),
+        ),
+        ("lang".into(), AstGraphValue::String(language.into())),
+        ("grammar".into(), AstGraphValue::String(grammar.into())),
+        (
+            "raw_version".into(),
+            AstGraphValue::String(association.raw_version.to_string()),
+        ),
+        (
+            "source_sha256".into(),
+            AstGraphValue::String(crate::hex(&association.source_sha256)),
+        ),
+        ("source_stored".into(), AstGraphValue::Bool(stored)),
+        ("source_empty".into(), AstGraphValue::Bool(empty)),
+    ]);
+    for (key, value) in [
+        ("physical_branch", association.physical_branch()),
+        ("inherited_target", association.inherited_target()),
+    ] {
+        if let Some(value) = value {
+            properties.insert(key.into(), AstGraphValue::String(value.into()));
+        }
+    }
+    properties
+}
+
+/// One FILE's checked Source association, built once and shared by its entity rows.
+pub(crate) struct FileContext {
+    pub(crate) association: AstGraphAssociation,
+    shared: BTreeMap<String, AstGraphValue>,
+}
+
+impl FileContext {
+    pub(crate) fn new(
+        source: NativeNnSource<'_>,
+        identity: &crate::symbols::IdentityDocument<'_, '_>,
+        text: &str,
+        original: &Arc<SnapshotContext>,
+    ) -> Result<Self, AstGraphError> {
+        let (path, source_sha256) = associated_source(&source, identity, text, original)?;
+        let empty = text.is_empty();
+        let raw = source.raw();
+        let branch = raw.branch_observation();
+        let association = AstGraphAssociation {
+            source_observation: match source {
+                NativeNnSource::Indexed(_) => AstGraphSourceObservation::IndexedStored { empty },
+                NativeNnSource::Physical { .. } => {
+                    AstGraphSourceObservation::PhysicalTextNotStored { empty }
+                }
+            },
+            path,
+            relative_components: identity
+                .relative_components()
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+            raw_version: raw.version(),
+            source_sha256,
+            physical_branch: branch.and_then(|b| b.physical_branch).map(str::to_owned),
+            inherited_target: branch.and_then(|b| b.inherited_target).map(str::to_owned),
+        };
+        let shared = association_properties(&association, identity.language(), identity.grammar());
+        Ok(Self {
+            association,
+            shared,
+        })
+    }
+
+    /// FILE properties plus one entity's identity, name and name location.
+    pub(crate) fn entity_properties(
+        &self,
+        uid: &str,
+        data_key: &str,
+        name: &str,
+        raw: SourceRange<'_>,
+    ) -> Result<BTreeMap<String, AstGraphValue>, AstGraphError> {
+        let mut properties = self.shared.clone();
+        for (key, value) in [
+            ("uid", uid),
+            ("data_key", data_key),
+            ("name", name),
+            ("raw_name", raw.text()),
+        ] {
+            properties.insert(key.into(), AstGraphValue::String(value.into()));
+        }
+        properties.insert(
+            "line_number".into(),
+            AstGraphValue::Int64(line(raw.start_point().row)?),
+        );
+        add_range(&mut properties, "name_", raw)?;
+        Ok(properties)
+    }
+}
+
 fn file_observation_node(
     association: &AstGraphAssociation,
     language: &str,
@@ -266,14 +373,11 @@ fn file_observation_node(
     capabilities_json: &str,
     original: &SnapshotContext,
 ) -> Result<AstGraphNode, AstGraphError> {
-    let mut properties = BTreeMap::new();
+    let mut properties = association_properties(association, language, grammar);
     properties.insert("is_file_observation".into(), AstGraphValue::Bool(true));
     properties.insert("model_available".into(), AstGraphValue::Bool(true));
     for (key, value) in [
         ("name", association.path()),
-        ("path", association.path()),
-        ("lang", language),
-        ("grammar", grammar),
         ("diagnostics_json", diagnostics_json),
         ("capabilities_json", capabilities_json),
     ] {
@@ -283,34 +387,6 @@ fn file_observation_node(
         "relative_components_json".into(),
         AstGraphValue::String(serde_json::to_string(&association.relative_components)?),
     );
-    properties.insert(
-        "raw_version".into(),
-        AstGraphValue::String(association.raw_version().to_string()),
-    );
-    properties.insert(
-        "source_sha256".into(),
-        AstGraphValue::String(
-            association
-                .source_sha256
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect(),
-        ),
-    );
-    let (stored, empty) = match association.source_observation {
-        AstGraphSourceObservation::IndexedStored { empty } => (true, empty),
-        AstGraphSourceObservation::PhysicalTextNotStored { empty } => (false, empty),
-    };
-    properties.insert("source_stored".into(), AstGraphValue::Bool(stored));
-    properties.insert("source_empty".into(), AstGraphValue::Bool(empty));
-    for (key, value) in [
-        ("physical_branch", association.physical_branch()),
-        ("inherited_target", association.inherited_target()),
-    ] {
-        if let Some(value) = value {
-            properties.insert(key.into(), AstGraphValue::String(value.into()));
-        }
-    }
     let mut resolved = Vec::with_capacity(outcomes.len());
     for outcome in outcomes {
         original.check()?;
@@ -342,112 +418,6 @@ fn file_observation_node(
         ]))?,
         properties,
     })
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub enum AstGraphModelUnavailableReason {
-    NoNativeSemanticModel,
-    UnsupportedNativeContext,
-}
-pub struct AstGraphUnavailableFileInput<'a> {
-    pub profile: &'a crate::catalog::EffectiveProfile,
-    pub source: NativeNnSource<'a>,
-    pub reason: AstGraphModelUnavailableReason,
-    pub identity_limits: crate::symbols::IdentityLimits,
-}
-/// Observe a selected FILE whose semantic model did not run. No syntax model is constructed.
-pub fn observe_unavailable_graph_file(
-    input: AstGraphUnavailableFileInput<'_>,
-    original: &Arc<SnapshotContext>,
-) -> Result<AstGraphNode, AstGraphError> {
-    original.check()?;
-    let result = (|| {
-        let raw = match &input.source {
-            NativeNnSource::Indexed(raw) | NativeNnSource::Physical { raw, .. } => *raw,
-        };
-        let source = match &input.source {
-            NativeNnSource::Indexed(raw) => {
-                match raw.source(original).map_err(NativeNnError::Source)? {
-                    crate::source_inspection::IndexedSource::Available(source) => source,
-                    crate::source_inspection::IndexedSource::Missing => {
-                        return Err(NativeNnError::InvalidInput.into());
-                    }
-                }
-            }
-            NativeNnSource::Physical { capture, .. } => capture
-                .source(original)
-                .map_err(|e| NativeNnError::PhysicalSource(Box::new(e)))?,
-        };
-        let components: Vec<_> = raw.path().split('/').collect();
-        let profile = input.profile;
-        // The pure identity kernel binds genuine Source bytes/path/Original only; no symbol is made.
-        let identity = crate::symbols::IdentityDocument::new(
-            crate::symbols::IdentityDocumentInput {
-                relative_components: &components,
-                language: profile.language().value(),
-                grammar: profile.grammar().value(),
-                original_bytes: source.as_bytes(),
-            },
-            input.identity_limits,
-            original,
-        )
-        .map_err(TreeSitterModelError::Identity)?;
-        let (path, hash) = associated_source(&input.source, &identity, source, original)?;
-        let source_observation = match &input.source {
-            NativeNnSource::Indexed(_) => AstGraphSourceObservation::IndexedStored {
-                empty: source.is_empty(),
-            },
-            NativeNnSource::Physical { .. } => AstGraphSourceObservation::PhysicalTextNotStored {
-                empty: source.is_empty(),
-            },
-        };
-        let branch = raw.branch_observation();
-        let association = AstGraphAssociation {
-            path,
-            relative_components: components.iter().map(|s| (*s).into()).collect(),
-            raw_version: raw.version(),
-            source_sha256: hash,
-            source_observation,
-            physical_branch: branch.and_then(|b| b.physical_branch).map(str::to_owned),
-            inherited_target: branch.and_then(|b| b.inherited_target).map(str::to_owned),
-        };
-        let reason = format!("{:?}", input.reason);
-        let diagnostics = serde_json::to_string(
-            &json!([{"scope":"file","issue":"SemanticModelUnavailable","reason":reason}]),
-        )?;
-        let mut capabilities = Vec::new();
-        for (query_index, query) in profile.queries().value().iter().enumerate() {
-            original.check()?;
-            capabilities.push(json!({"query_index":query_index,"policy":query_json(query.value()),"state":"NotEvaluated","model_available":false,"reason":reason}));
-        }
-        let capabilities = serde_json::to_string(&capabilities)?;
-        let mut observation = file_observation_node(
-            &association,
-            profile.language().value(),
-            profile.grammar().value(),
-            &[],
-            &diagnostics,
-            &capabilities,
-            original,
-        )?;
-        observation
-            .properties
-            .insert("model_available".into(), AstGraphValue::Bool(false));
-        observation.properties.insert(
-            "model_unavailable_reason".into(),
-            AstGraphValue::String(reason),
-        );
-        Ok(observation)
-    })();
-    let revalidation = match &input.source {
-        NativeNnSource::Indexed(_) => Ok(()),
-        NativeNnSource::Physical { capture, .. } => capture
-            .check_request(original)
-            .map_err(|e| NativeNnError::PhysicalSource(Box::new(e))),
-    };
-    original.check()?;
-    revalidation?;
-    result
 }
 
 pub struct AstGraphTsInput<'a, 'doc, 'profile, 'o, 'v, 'request> {
@@ -769,46 +739,17 @@ pub fn assemble_graph_ts(
             return Err(NativeNnError::RequestMismatch.into());
         }
         let identity = document.identity_document()?;
-        let (path, hash) = associated_source(
-            &input.source,
+        let file = FileContext::new(
+            input.source,
             identity,
             document.source()?.as_str(),
             original,
         )?;
-        let empty = document.source()?.as_str().is_empty();
-        let source_observation = match &input.source {
-            NativeNnSource::Indexed(_) => AstGraphSourceObservation::IndexedStored { empty },
-            NativeNnSource::Physical { .. } => {
-                AstGraphSourceObservation::PhysicalTextNotStored { empty }
-            }
-        };
-        let raw = match input.source {
-            NativeNnSource::Indexed(raw) | NativeNnSource::Physical { raw, .. } => raw,
-        };
-        let observation = raw.branch_observation();
-        let association = AstGraphAssociation {
-            source_observation,
-            path: path.clone(),
-            relative_components: identity
-                .relative_components()
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect(),
-            raw_version: raw.version(),
-            source_sha256: hash,
-            physical_branch: observation
-                .and_then(|o| o.physical_branch)
-                .map(str::to_owned),
-            inherited_target: observation
-                .and_then(|o| o.inherited_target)
-                .map(str::to_owned),
-        };
         let parsed = document.parsed()?;
         let observations = parsed
             .context_document()?
             .observations()
             .map_err(TreeSitterModelError::from)?;
-        let profile = observations.profile;
         let mut nodes = Vec::new();
         let mut diagnostics = Vec::new();
         for d in document.diagnostics()? {
@@ -822,38 +763,8 @@ pub fn assemble_graph_ts(
             original.check()?;
             let uid = e.identity().uid().as_str();
             let key = syntax_key(e.identity(), e.data_key())?;
-            let mut properties = BTreeMap::new();
-            for (name, value) in [
-                ("uid", uid),
-                ("data_key", e.data_key()),
-                ("name", e.name()),
-                ("raw_name", e.name_raw().text()),
-                ("path", path.as_str()),
-                ("lang", profile.language().value().as_str()),
-                ("grammar", profile.grammar().value().as_str()),
-            ] {
-                properties.insert(name.to_owned(), AstGraphValue::String(value.to_owned()));
-            }
-            properties.insert(
-                "raw_version".into(),
-                AstGraphValue::String(raw.version().to_string()),
-            );
-            properties.insert(
-                "source_sha256".into(),
-                AstGraphValue::String(hash.iter().map(|b| format!("{b:02x}")).collect()),
-            );
-            properties.insert(
-                "source_stored".into(),
-                AstGraphValue::Bool(matches!(
-                    source_observation,
-                    AstGraphSourceObservation::IndexedStored { .. }
-                )),
-            );
-            properties.insert("source_empty".into(), AstGraphValue::Bool(empty));
-            properties.insert(
-                "line_number".into(),
-                AstGraphValue::Int64(line(e.name_raw().start_point().row)?),
-            );
+            let mut properties =
+                file.entity_properties(uid, e.data_key(), e.name(), e.name_raw())?;
             properties.insert(
                 "name_representation".into(),
                 AstGraphValue::String(
@@ -864,7 +775,6 @@ pub fn assemble_graph_ts(
                     .into(),
                 ),
             );
-            add_range(&mut properties, "name_", e.name_raw())?;
             let extent_status = match e.extent() {
                 TsEntityExtent::Exact(extent) => {
                     add_range(&mut properties, "", extent.range())?;
@@ -901,18 +811,6 @@ pub fn assemble_graph_ts(
                 "metadata_json".into(),
                 AstGraphValue::String(serde_json::to_string(&metadata)?),
             );
-            if let Some(value) = association.physical_branch() {
-                properties.insert(
-                    "physical_branch".into(),
-                    AstGraphValue::String(value.into()),
-                );
-            }
-            if let Some(value) = association.inherited_target() {
-                properties.insert(
-                    "inherited_target".into(),
-                    AstGraphValue::String(value.into()),
-                );
-            }
             nodes.push(AstGraphNode {
                 label: e.identity().label().into(),
                 key,
@@ -921,7 +819,8 @@ pub fn assemble_graph_ts(
         }
         let mut edges = Vec::new();
         let mut edge_keys = BTreeSet::new();
-        let mut relation_occurrences = LogicalRelationOccurrences::new(logical_file(&association)?);
+        let mut relation_occurrences =
+            LogicalRelationOccurrences::new(logical_file(&file.association)?);
         let mut outcomes = Vec::new();
         for (relation_index, r) in document.relations()?.iter().enumerate() {
             original.check()?;
@@ -1071,7 +970,7 @@ pub fn assemble_graph_ts(
         let diagnostics_json = serde_json::to_string(&diagnostics)?;
         let capabilities_json = serde_json::to_string(&document.capabilities()?.iter().map(|c|json!({"query_index":c.query_index,"policy":query_json(c.query.value()),"state":format!("{:?}",c.state)})).collect::<Vec<_>>())?;
         let file_observation = file_observation_node(
-            &association,
+            &file.association,
             identity.language(),
             identity.grammar(),
             &outcomes,
@@ -1081,7 +980,7 @@ pub fn assemble_graph_ts(
         )?;
         Ok(AstSemanticGraphBatch {
             file_observation,
-            association,
+            association: file.association,
             nodes,
             edges,
             outcomes,

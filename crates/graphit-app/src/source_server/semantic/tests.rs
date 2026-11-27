@@ -348,9 +348,8 @@ impl Fixture {
             original,
         )
         .unwrap();
-        pin = graphit_ast::live_search::prepare_file(&pin, path, encoded, original)
+        pin = prepare_file(&pin, path, encoded)
             .await
-            .unwrap()
             .commit()
             .await
             .unwrap();
@@ -687,6 +686,27 @@ impl Fixture {
     }
 }
 
+async fn prepare_file(
+    snapshot: &graphit_data::lance_branch_store::BranchSnapshot,
+    path: &str,
+    batch: RecordBatch,
+) -> graphit_data::lance_branch_store::PreparedDelta {
+    let stream = Box::pin(
+        graphit_data::lance_module_store::RecordBatchStreamAdapter::new(
+            batch.schema(),
+            tokio_stream::iter([Ok(batch)]),
+        ),
+    );
+    snapshot
+        .prepare_replace_paths_stream(
+            &[path.to_owned()],
+            stream,
+            vec!["uid".into(), "data_key".into()],
+        )
+        .await
+        .unwrap()
+}
+
 fn source_path(
     source: &super::super::test_fixture::Fixture,
     project: usize,
@@ -827,10 +847,7 @@ async fn publish_graph_for_source(
         original,
     )
     .unwrap();
-    let prepared =
-        graphit_ast::live_search::prepare_file(&fts, parts.association.path(), lexical, original)
-            .await
-            .unwrap();
+    let prepared = prepare_file(&fts, parts.association.path(), lexical).await;
     let nodes = parts
         .nodes
         .into_iter()

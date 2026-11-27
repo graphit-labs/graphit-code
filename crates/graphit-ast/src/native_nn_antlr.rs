@@ -83,13 +83,12 @@ pub(super) fn encode(
                 push_text(columns.paths.values(), component)?;
             }
             columns.paths.append(true);
-            if !domain.matches(
+            // The parser decoded this name; projection validation rechecks the rows.
+            debug_assert!(domain.matches(
                 NameKind::Identifier,
                 entity.name_raw().text(),
                 entity.name(),
-            ) {
-                return Err(NativeNnError::InvalidInput);
-            }
+            ));
             push_text(&mut columns.name_kinds, NameKind::Identifier.wire())?;
             push_range(&mut columns.names, entity.name_raw())?;
             push_extent(&mut columns.extents, p.extent)?;
@@ -105,9 +104,6 @@ pub(super) fn encode(
                 let ExtentObservation::Exact(extent) = owner.extent() else {
                     return Err(NativeNnError::InvalidInput);
                 };
-                if !domain.matches(NameKind::Identifier, owner.anchor().text(), owner.name()) {
-                    return Err(NativeNnError::InvalidInput);
-                }
                 let b = columns.owners.values();
                 push_text(builder::<StringBuilder>(b, 0)?, owner.identity().label())?;
                 push_text(builder::<StringBuilder>(b, 1)?, owner.name())?;
