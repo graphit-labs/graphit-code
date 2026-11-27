@@ -86,10 +86,7 @@ pub fn encode_file(
         let full =
             array::<FixedSizeBinaryArray>(&prepared, "full_source_sha256")?.value(projection);
         let observed = array::<StringArray>(&lexical, "source_sha256")?;
-        let expected_hex = full
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let expected_hex = crate::hex(full);
         if observed.is_null(row) || observed.value(row) != expected_hex {
             return Err(invalid());
         }

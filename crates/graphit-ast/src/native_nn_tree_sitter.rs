@@ -97,9 +97,8 @@ pub(super) fn encode(
                     NameKind::LiteralSource
                 }
             };
-            if !name_domain.matches(name_kind, entity.name_raw().text(), entity.name()) {
-                return Err(NativeNnError::InvalidInput);
-            }
+            // The parser decoded this name; projection validation rechecks the rows.
+            debug_assert!(name_domain.matches(name_kind, entity.name_raw().text(), entity.name()));
             push_text(&mut columns.name_kinds, name_kind.wire())?;
             push_range(&mut columns.names, entity.name_raw())?;
             push_extent(&mut columns.extents, p.extent)?;

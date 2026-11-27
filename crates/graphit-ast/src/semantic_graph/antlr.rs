@@ -385,31 +385,7 @@ pub fn assemble_graph_antlr(
             return Err(NativeNnError::RequestMismatch.into());
         }
         let identity = parsed.identity_document();
-        let (path, hash) = associated_source(&input.source, identity, parsed.source(), original)?;
-        let empty = parsed.source().is_empty();
-        let source_observation = match &input.source {
-            NativeNnSource::Indexed(_) => AstGraphSourceObservation::IndexedStored { empty },
-            NativeNnSource::Physical { .. } => {
-                AstGraphSourceObservation::PhysicalTextNotStored { empty }
-            }
-        };
-        let raw = match input.source {
-            NativeNnSource::Indexed(raw) | NativeNnSource::Physical { raw, .. } => raw,
-        };
-        let observed = raw.branch_observation();
-        let association = AstGraphAssociation {
-            path: path.clone(),
-            relative_components: identity
-                .relative_components()
-                .iter()
-                .map(|s| (*s).into())
-                .collect(),
-            raw_version: raw.version(),
-            source_sha256: hash,
-            source_observation,
-            physical_branch: observed.and_then(|o| o.physical_branch).map(str::to_owned),
-            inherited_target: observed.and_then(|o| o.inherited_target).map(str::to_owned),
-        };
+        let file = FileContext::new(input.source, identity, parsed.source(), original)?;
         let observations = parsed.observations();
         let profile = observations.profile;
         let mut nodes = Vec::new();
@@ -417,40 +393,12 @@ pub fn assemble_graph_antlr(
             original.check()?;
             let uid = entity.identity().uid().as_str();
             let key = syntax_key(entity.identity(), entity.data_key())?;
-            let mut properties = BTreeMap::new();
-            for (key, value) in [
-                ("uid", uid),
-                ("data_key", entity.data_key()),
-                ("name", entity.name()),
-                ("raw_name", entity.name_raw().text()),
-                ("path", path.as_str()),
-                ("lang", profile.language().value().as_str()),
-                ("grammar", profile.grammar().value().as_str()),
-                ("name_representation", "Identifier"),
-            ] {
-                properties.insert(key.into(), AstGraphValue::String(value.into()));
-            }
+            let mut properties =
+                file.entity_properties(uid, entity.data_key(), entity.name(), entity.name_raw())?;
             properties.insert(
-                "raw_version".into(),
-                AstGraphValue::String(raw.version().to_string()),
+                "name_representation".into(),
+                AstGraphValue::String("Identifier".into()),
             );
-            properties.insert(
-                "source_sha256".into(),
-                AstGraphValue::String(hash.iter().map(|b| format!("{b:02x}")).collect()),
-            );
-            properties.insert(
-                "line_number".into(),
-                AstGraphValue::Int64(line(entity.name_raw().start_point().row)?),
-            );
-            properties.insert(
-                "source_stored".into(),
-                AstGraphValue::Bool(matches!(
-                    source_observation,
-                    AstGraphSourceObservation::IndexedStored { .. }
-                )),
-            );
-            properties.insert("source_empty".into(), AstGraphValue::Bool(empty));
-            add_range(&mut properties, "name_", entity.name_raw())?;
             let extent_status = match entity.extent() {
                 AntlrEntityExtent::Exact(extent) => {
                     add_range(&mut properties, "", extent.range())?;
@@ -502,18 +450,6 @@ pub fn assemble_graph_antlr(
                 "metadata_json".into(),
                 AstGraphValue::String(serde_json::to_string(&metadata)?),
             );
-            if let Some(value) = association.physical_branch() {
-                properties.insert(
-                    "physical_branch".into(),
-                    AstGraphValue::String(value.into()),
-                );
-            }
-            if let Some(value) = association.inherited_target() {
-                properties.insert(
-                    "inherited_target".into(),
-                    AstGraphValue::String(value.into()),
-                );
-            }
             nodes.push(AstGraphNode {
                 label: entity.identity().label().into(),
                 key,
@@ -541,7 +477,8 @@ pub fn assemble_graph_antlr(
         let mut outcomes = Vec::new();
         let mut edges = Vec::new();
         let mut edge_keys = std::collections::BTreeSet::new();
-        let mut relation_occurrences = LogicalRelationOccurrences::new(logical_file(&association)?);
+        let mut relation_occurrences =
+            LogicalRelationOccurrences::new(logical_file(&file.association)?);
         for &index in document.unresolved_relations() {
             original.check()?;
             let occurrence =
@@ -660,7 +597,7 @@ pub fn assemble_graph_antlr(
         let diagnostics_json = serde_json::to_string(&diagnostics)?;
         let capabilities_json = serde_json::to_string(&capabilities)?;
         let file_observation = file_observation_node(
-            &association,
+            &file.association,
             identity.language(),
             identity.grammar(),
             &outcomes,
@@ -670,7 +607,7 @@ pub fn assemble_graph_antlr(
         )?;
         Ok(AstSemanticGraphBatch {
             file_observation,
-            association,
+            association: file.association,
             nodes,
             edges,
             outcomes,

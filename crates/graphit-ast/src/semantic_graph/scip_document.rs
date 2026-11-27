@@ -370,14 +370,7 @@ fn new_definition(
     );
     properties.insert(
         "source_sha256".into(),
-        AstGraphValue::String(
-            parts
-                .association
-                .source_sha256()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect(),
-        ),
+        AstGraphValue::String(crate::hex(parts.association.source_sha256())),
     );
     properties.insert(
         "raw_version".into(),
@@ -580,22 +573,8 @@ pub fn assemble_scip_source(
 ) -> Result<AstSemanticGraphBatch, AstGraphError> {
     original.check()?;
     let result = (|| {
-        let raw = match &source {
-            NativeNnSource::Indexed(raw) | NativeNnSource::Physical { raw, .. } => *raw,
-        };
-        let text = match &source {
-            NativeNnSource::Indexed(raw) => {
-                match raw.source(original).map_err(NativeNnError::Source)? {
-                    crate::source_inspection::IndexedSource::Available(text) => text,
-                    crate::source_inspection::IndexedSource::Missing => {
-                        return Err(NativeNnError::InvalidInput.into());
-                    }
-                }
-            }
-            NativeNnSource::Physical { capture, .. } => capture
-                .source(original)
-                .map_err(|error| NativeNnError::PhysicalSource(Box::new(error)))?,
-        };
+        let raw = source.raw();
+        let text = source.text(original)?;
         if document.relative_path != raw.path()
             || (!document.text.is_empty() && document.text != text)
         {
@@ -615,29 +594,12 @@ pub fn assemble_scip_source(
             original,
         )
         .map_err(io::Error::other)?;
-        let (path, source_sha256) = associated_source(&source, &identity, text, original)?;
-        let empty = text.is_empty();
-        let source_observation = match &source {
-            NativeNnSource::Indexed(_) => AstGraphSourceObservation::IndexedStored { empty },
-            NativeNnSource::Physical { .. } => {
-                AstGraphSourceObservation::PhysicalTextNotStored { empty }
-            }
-        };
-        let branch = raw.branch_observation();
-        let association = AstGraphAssociation {
-            path,
-            relative_components: components.iter().map(|s| (*s).to_owned()).collect(),
-            raw_version: raw.version(),
-            source_sha256,
-            source_observation,
-            physical_branch: branch.and_then(|b| b.physical_branch).map(str::to_owned),
-            inherited_target: branch.and_then(|b| b.inherited_target).map(str::to_owned),
-        };
+        let file = FileContext::new(source, &identity, text, original)?;
         let diagnostics_json = "[]".to_owned();
         let capabilities_json =
             json!([{"producer":"scip-compiler","index_format":"scip"}]).to_string();
         let mut file_observation = file_observation_node(
-            &association,
+            &file.association,
             identity.language(),
             identity.grammar(),
             &[],
@@ -650,7 +612,7 @@ pub fn assemble_scip_source(
             .insert("index_format".into(), AstGraphValue::String("scip".into()));
         Ok(AstSemanticGraphBatch {
             file_observation,
-            association,
+            association: file.association,
             nodes: Vec::new(),
             edges: Vec::new(),
             outcomes: Vec::new(),
@@ -1189,12 +1151,7 @@ pub fn apply_scip_document_resolutions(
                 }
                 continue;
             };
-            let digest: String = reference
-                .association
-                .source_sha256()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
+            let digest = crate::hex(reference.association.source_sha256());
             if reference.path != reference.association.path()
                 || text(file, "path") != Some(reference.path.as_str())
                 || text(file, "raw_version")

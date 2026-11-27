@@ -16,36 +16,14 @@ pub fn prepare_native_nn_scip(
 ) -> Result<RecordBatch, NativeNnError> {
     check(original)?;
     let result = (|| {
-        let raw = match &source {
-            NativeNnSource::Indexed(raw) | NativeNnSource::Physical { raw, .. } => *raw,
-        };
-        let text = match &source {
-            NativeNnSource::Indexed(raw) => {
-                match raw.source(original).map_err(NativeNnError::Source)? {
-                    IndexedSource::Available(text) => text,
-                    IndexedSource::Missing => return Err(NativeNnError::InvalidInput),
-                }
-            }
-            NativeNnSource::Physical { capture, .. } => capture
-                .source(original)
-                .map_err(|error| NativeNnError::PhysicalSource(Box::new(error)))?,
-        };
+        let raw = source.raw();
+        let text = source.text(original)?;
         let source_text =
             SourceText::new(text.as_bytes(), text.len().max(1)).map_err(NativeNnError::Range)?;
         // Reuse the official producer to verify occurrence coordinates, symbols,
         // UIDs and extents against this same retained Raw/physical Source.
-        let associated = assemble_scip_source(
-            document,
-            match &source {
-                NativeNnSource::Indexed(raw) => NativeNnSource::Indexed(raw),
-                NativeNnSource::Physical { capture, raw } => {
-                    NativeNnSource::Physical { capture, raw }
-                }
-            },
-            limits,
-            original,
-        )
-        .map_err(graph_error)?;
+        let associated =
+            assemble_scip_source(document, source, limits, original).map_err(graph_error)?;
         let captured = associated.association();
         let file = &graph.parts.association;
         if captured.path() != file.path()

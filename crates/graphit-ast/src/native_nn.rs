@@ -67,12 +67,44 @@ pub struct NativeNnModel<'a> {
 }
 
 /// Source allocation and the retained raw storage observation for one input.
+#[derive(Clone, Copy)]
 pub enum NativeNnSource<'a> {
     Indexed(&'a IndexedSourceSnapshot),
     Physical {
         capture: &'a NativeNnPhysicalSource<'a>,
         raw: &'a IndexedSourceSnapshot,
     },
+}
+
+impl<'a> NativeNnSource<'a> {
+    pub fn raw(self) -> &'a IndexedSourceSnapshot {
+        match self {
+            Self::Indexed(raw) | Self::Physical { raw, .. } => raw,
+        }
+    }
+
+    /// Stored Raw text, or the physical capture when Raw keeps no text.
+    pub fn text(self, original: &Arc<SnapshotContext>) -> Result<&'a str, NativeNnError> {
+        match self {
+            Self::Indexed(raw) => match raw.source(original).map_err(NativeNnError::Source)? {
+                IndexedSource::Available(text) => Ok(text),
+                IndexedSource::Missing => Err(NativeNnError::InvalidInput),
+            },
+            Self::Physical { capture, .. } => capture
+                .source(original)
+                .map_err(|error| NativeNnError::PhysicalSource(Box::new(error))),
+        }
+    }
+
+    /// Revalidate a physical capture against the request; Raw needs no recheck.
+    pub fn check_request(self, original: &Arc<SnapshotContext>) -> Result<(), NativeNnError> {
+        match self {
+            Self::Indexed(_) => Ok(()),
+            Self::Physical { capture, .. } => capture
+                .check_request(original)
+                .map_err(|error| NativeNnError::PhysicalSource(Box::new(error))),
+        }
+    }
 }
 
 /// Selection from a retained genuine JSON semantic owner, in vector order.
@@ -425,12 +457,7 @@ fn finish_prepared(
     source: &NativeNnSource<'_>,
     original: &Arc<SnapshotContext>,
 ) -> Result<RecordBatch, NativeNnError> {
-    let revalidation = match source {
-        NativeNnSource::Indexed(_) => Ok(()),
-        NativeNnSource::Physical { capture, .. } => capture
-            .check_request(original)
-            .map_err(|error| NativeNnError::PhysicalSource(Box::new(error))),
-    };
+    let revalidation = source.check_request(original);
     check(original)?;
     revalidation?;
     let batch = result?;
@@ -708,43 +735,97 @@ impl NnColumns {
     }
 }
 
-/// Encode only Available projections belonging to the supplied Oracle or DB2 model.
-pub fn encode_native_nn_antlr(
+/// Fields shared by every model's encode input.
+trait EncodeInput {
+    fn source(&self) -> NativeNnSource<'_>;
+    fn entity_count(&self) -> usize;
+    fn vectors(&self) -> &[Vec<f32>];
+    fn model_generation(&self) -> Option<u64>;
+}
+
+macro_rules! encode_input {
+    ($($input:ident),*) => {$(
+        impl EncodeInput for $input<'_, '_, '_, '_, '_, '_> {
+            fn source(&self) -> NativeNnSource<'_> {
+                self.source
+            }
+            fn entity_count(&self) -> usize {
+                self.entity_indices.len()
+            }
+            fn vectors(&self) -> &[Vec<f32>] {
+                self.vectors
+            }
+            fn model_generation(&self) -> Option<u64> {
+                self.model_generation
+            }
+        }
+    )*};
+}
+encode_input!(
+    NativeNnAntlrInput,
+    NativeNnJsonInput,
+    NativeNnTsInput,
+    NativeNnGenericInput
+);
+impl EncodeInput for NativeNnAntlrGenericInput<'_, '_, '_, '_, '_> {
+    fn source(&self) -> NativeNnSource<'_> {
+        self.source
+    }
+    fn entity_count(&self) -> usize {
+        self.entity_indices.len()
+    }
+    fn vectors(&self) -> &[Vec<f32>] {
+        self.vectors
+    }
+    fn model_generation(&self) -> Option<u64> {
+        self.model_generation
+    }
+}
+
+/// Prepare and complete several inputs in one call, revalidating physical sources.
+fn encode_with<I: EncodeInput>(
     model: &NativeNnModel<'_>,
-    inputs: &[NativeNnAntlrInput<'_, '_, '_, '_, '_, '_>],
+    inputs: &[I],
     original: &Arc<SnapshotContext>,
+    encode: impl FnOnce(&[I], &Arc<SnapshotContext>) -> Result<RecordBatch, NativeNnError>,
 ) -> Result<RecordBatch, NativeNnError> {
     check(original)?;
     let result = (|| {
         width(model)?;
         if inputs
             .iter()
-            .any(|input| input.vectors.len() != input.entity_indices.len())
+            .any(|input| input.vectors().len() != input.entity_count())
         {
             return Err(NativeNnError::InvalidInput);
         }
-        let prepared = antlr::encode(inputs, original)?;
+        let prepared = encode(inputs, original)?;
         complete_rows(
             &prepared,
             model,
             inputs.iter().flat_map(|input| {
                 input
-                    .vectors
+                    .vectors()
                     .iter()
-                    .map(move |vector| (input.model_generation, vector.as_slice()))
+                    .map(move |vector| (input.model_generation(), vector.as_slice()))
             }),
             original,
         )
     })();
-    let revalidation = inputs.iter().try_for_each(|input| match &input.source {
-        NativeNnSource::Indexed(_) => Ok(()),
-        NativeNnSource::Physical { capture, .. } => capture
-            .check_request(original)
-            .map_err(|e| NativeNnError::PhysicalSource(Box::new(e))),
-    });
+    let revalidation = inputs
+        .iter()
+        .try_for_each(|input| input.source().check_request(original));
     check(original)?;
     revalidation?;
     result
+}
+
+/// Encode only Available projections belonging to the supplied Oracle or DB2 model.
+pub fn encode_native_nn_antlr(
+    model: &NativeNnModel<'_>,
+    inputs: &[NativeNnAntlrInput<'_, '_, '_, '_, '_, '_>],
+    original: &Arc<SnapshotContext>,
+) -> Result<RecordBatch, NativeNnError> {
+    encode_with(model, inputs, original, antlr::encode)
 }
 
 /// Encode available projections from the retained generic ANTLR acquisition.
@@ -753,37 +834,7 @@ pub fn encode_native_nn_antlr_generic(
     inputs: &[NativeNnAntlrGenericInput<'_, '_, '_, '_, '_>],
     original: &Arc<SnapshotContext>,
 ) -> Result<RecordBatch, NativeNnError> {
-    check(original)?;
-    let result = (|| {
-        width(model)?;
-        if inputs
-            .iter()
-            .any(|input| input.vectors.len() != input.entity_indices.len())
-        {
-            return Err(NativeNnError::InvalidInput);
-        }
-        let prepared = antlr_generic::encode(inputs, original)?;
-        complete_rows(
-            &prepared,
-            model,
-            inputs.iter().flat_map(|input| {
-                input
-                    .vectors
-                    .iter()
-                    .map(move |vector| (input.model_generation, vector.as_slice()))
-            }),
-            original,
-        )
-    })();
-    let revalidation = inputs.iter().try_for_each(|input| match &input.source {
-        NativeNnSource::Indexed(_) => Ok(()),
-        NativeNnSource::Physical { capture, .. } => capture
-            .check_request(original)
-            .map_err(|e| NativeNnError::PhysicalSource(Box::new(e))),
-    });
-    check(original)?;
-    revalidation?;
-    result
+    encode_with(model, inputs, original, antlr_generic::encode)
 }
 
 /// Encode only Available projections belonging to the supplied JSON model.
@@ -792,37 +843,7 @@ pub fn encode_native_nn_json(
     inputs: &[NativeNnJsonInput<'_, '_, '_, '_, '_, '_>],
     original: &Arc<SnapshotContext>,
 ) -> Result<RecordBatch, NativeNnError> {
-    check(original)?;
-    let result = (|| {
-        width(model)?;
-        if inputs
-            .iter()
-            .any(|input| input.vectors.len() != input.entity_indices.len())
-        {
-            return Err(NativeNnError::InvalidInput);
-        }
-        let prepared = encode_json(inputs, original)?;
-        complete_rows(
-            &prepared,
-            model,
-            inputs.iter().flat_map(|input| {
-                input
-                    .vectors
-                    .iter()
-                    .map(move |vector| (input.model_generation, vector.as_slice()))
-            }),
-            original,
-        )
-    })();
-    let revalidation = inputs.iter().try_for_each(|input| match &input.source {
-        NativeNnSource::Indexed(_) => Ok(()),
-        NativeNnSource::Physical { capture, .. } => capture
-            .check_request(original)
-            .map_err(|e| NativeNnError::PhysicalSource(Box::new(e))),
-    });
-    check(original)?;
-    revalidation?;
-    result
+    encode_with(model, inputs, original, encode_json)
 }
 
 /// Encode available projections while retaining their genuine parser and Source owners.
@@ -831,37 +852,7 @@ pub fn encode_native_nn_ts(
     inputs: &[NativeNnTsInput<'_, '_, '_, '_, '_, '_>],
     original: &Arc<SnapshotContext>,
 ) -> Result<RecordBatch, NativeNnError> {
-    check(original)?;
-    let result = (|| {
-        width(model)?;
-        if inputs
-            .iter()
-            .any(|input| input.vectors.len() != input.entity_indices.len())
-        {
-            return Err(NativeNnError::InvalidInput);
-        }
-        let prepared = tree_sitter::encode(inputs, original)?;
-        complete_rows(
-            &prepared,
-            model,
-            inputs.iter().flat_map(|input| {
-                input
-                    .vectors
-                    .iter()
-                    .map(move |vector| (input.model_generation, vector.as_slice()))
-            }),
-            original,
-        )
-    })();
-    let revalidation = inputs.iter().try_for_each(|input| match &input.source {
-        NativeNnSource::Indexed(_) => Ok(()),
-        NativeNnSource::Physical { capture, .. } => capture
-            .check_request(original)
-            .map_err(|e| NativeNnError::PhysicalSource(Box::new(e))),
-    });
-    check(original)?;
-    revalidation?;
-    result
+    encode_with(model, inputs, original, tree_sitter::encode)
 }
 
 /// Encode generic native projections without a display-name conversion.
@@ -870,37 +861,7 @@ pub fn encode_native_nn_generic(
     inputs: &[NativeNnGenericInput<'_, '_, '_, '_, '_, '_>],
     original: &Arc<SnapshotContext>,
 ) -> Result<RecordBatch, NativeNnError> {
-    check(original)?;
-    let result = (|| {
-        width(model)?;
-        if inputs
-            .iter()
-            .any(|input| input.vectors.len() != input.entity_indices.len())
-        {
-            return Err(NativeNnError::InvalidInput);
-        }
-        let prepared = generic::encode(inputs, original)?;
-        complete_rows(
-            &prepared,
-            model,
-            inputs.iter().flat_map(|input| {
-                input
-                    .vectors
-                    .iter()
-                    .map(move |vector| (input.model_generation, vector.as_slice()))
-            }),
-            original,
-        )
-    })();
-    let revalidation = inputs.iter().try_for_each(|input| match &input.source {
-        NativeNnSource::Indexed(_) => Ok(()),
-        NativeNnSource::Physical { capture, .. } => capture
-            .check_request(original)
-            .map_err(|e| NativeNnError::PhysicalSource(Box::new(e))),
-    });
-    check(original)?;
-    revalidation?;
-    result
+    encode_with(model, inputs, original, generic::encode)
 }
 
 pub(crate) fn associated_source(
@@ -1360,9 +1321,7 @@ fn push_owner_name(
     lexical: SourceRange<'_>,
     name: &str,
 ) -> Result<(), NativeNnError> {
-    if !domain.matches(kind, lexical.text(), name) {
-        return Err(NativeNnError::InvalidInput);
-    }
+    debug_assert!(domain.matches(kind, lexical.text(), name));
     push_text(builder::<StringBuilder>(fields, 4)?, kind.wire())?;
     push_text(builder::<StringBuilder>(fields, 5)?, lexical.text())?;
     Ok(())

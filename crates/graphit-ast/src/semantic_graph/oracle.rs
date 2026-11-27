@@ -409,11 +409,7 @@ pub fn apply_oracle_graph_resolution(
         Some(AstGraphValue::String(s)) => Some(s.as_str()),
         _ => None,
     };
-    let digest: String = association
-        .source_sha256
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let digest = crate::hex(&association.source_sha256);
     let expected_key = serde_json::to_string(&json!([
         "file_observation",
         association.path,
