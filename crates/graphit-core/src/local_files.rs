@@ -1,8 +1,4 @@
-//! Shared I/O for bounded local metadata, under the caller's lock and policy.
-//!
-//! These helpers convey no artifact ownership. Paths use normal OS resolution;
-//! atomic replacement syncs the file,
-//! not the parent directory, and does not promise power-loss durability.
+//! Bounded local reads and the one atomic-replace helper used for local files.
 
 use crate::file_lock::Cancellation;
 use secrecy::zeroize::Zeroizing;
@@ -81,11 +77,7 @@ pub fn read_regular(
     Ok(Some((bytes, metadata.permissions())))
 }
 
-/// Replace a regular metadata file under the caller's lock.
-///
-/// On Unix, supplied permissions take precedence over the existing mode.
-/// Windows uses normal native creation/replacement attributes; it does not
-/// clone destination metadata. Credentials use the private-document producer.
+/// Atomically replace `path` with `bytes`. Unix permissions default to the existing file's.
 pub fn atomic_replace(
     path: &Path,
     bytes: &[u8],
@@ -97,20 +89,52 @@ pub fn atomic_replace(
     })
 }
 
-/// Write a local file incrementally and publish it after the callback succeeds.
+/// Write a file through `write` into a sibling temporary and rename it over `path`.
 ///
-/// The callback must finish its encoder before returning. Its value is returned
-/// only after file synchronization and atomic replacement; an error drops the
-/// temporary file. The caller owns coordination and cancellation during writing.
-/// This has the same filesystem guarantees as [`atomic_replace`].
+/// The callback must finish its encoder before returning; an error or cancellation
+/// drops the temporary and leaves `path` unchanged. A file symlink is resolved so
+/// its target is replaced and the link kept.
 pub fn atomic_replace_with<T>(
     path: &Path,
     unix_permissions: Option<Permissions>,
     cancellation: &Cancellation,
     write: impl FnOnce(&mut File) -> io::Result<T>,
 ) -> io::Result<T> {
-    check_cancelled(cancellation)?;
-    // Resolve a configured file link once so replacement updates its target and preserves the link.
+    replace(path, unix_permissions, false, Some(cancellation), write)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteMode {
+    /// Default (or existing) permissions; no fsync.
+    Normal,
+    /// Owner-only (0600 on Unix) and fsynced before the rename.
+    Secret,
+}
+
+/// Atomically replace `path` with `bytes`.
+pub fn write_atomic(path: &Path, bytes: &[u8], mode: WriteMode) -> io::Result<()> {
+    let secret = mode == WriteMode::Secret;
+    #[cfg(unix)]
+    let permissions = secret.then(|| {
+        use std::os::unix::fs::PermissionsExt;
+        Permissions::from_mode(0o600)
+    });
+    #[cfg(not(unix))]
+    let permissions = None;
+    replace(path, permissions, secret, None, |file| {
+        file.write_all(bytes)
+    })
+}
+
+fn replace<T>(
+    path: &Path,
+    unix_permissions: Option<Permissions>,
+    sync: bool,
+    cancellation: Option<&Cancellation>,
+    write: impl FnOnce(&mut File) -> io::Result<T>,
+) -> io::Result<T> {
+    let check = || cancellation.map_or(Ok(()), check_cancelled);
+    check()?;
     let resolved;
     let path = if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
         resolved = fs::canonicalize(path)?;
@@ -129,27 +153,23 @@ pub fn atomic_replace_with<T>(
         .ok_or_else(|| invalid_input("file has no parent"))?;
     let mut temporary = temporary_file(directory, permissions.as_ref())?;
     let value = write(temporary.as_file_mut())?;
-    // These are attributes of newly created output, not repairs to the destination.
     #[cfg(not(windows))]
     if let Some(permissions) = permissions {
         temporary.as_file().set_permissions(permissions)?;
     }
-    temporary.as_file().sync_all()?;
-    persist_temporary(temporary, path, cancellation)?;
+    if sync {
+        temporary.as_file().sync_all()?;
+    }
+    check()?;
+    persist_temporary(temporary, path)?;
     Ok(value)
 }
 
-fn persist_temporary(
-    temporary: tempfile::NamedTempFile,
-    path: &Path,
-    cancellation: &Cancellation,
-) -> io::Result<()> {
-    check_cancelled(cancellation)?;
+fn persist_temporary(temporary: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
         let mut temporary = temporary;
         // std's native rename supports readers holding share-delete handles.
-        // Disarm pathname cleanup only after the publication has succeeded.
         fs::rename(temporary.path(), path)?;
         temporary.disable_cleanup(true);
     }
@@ -168,7 +188,7 @@ fn temporary_file(
     {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
-        // Access to the existing destination is decided by the native rename.
+        // Avoid tempfile's FILE_ATTRIBUTE_TEMPORARY on the published file.
         builder.make_in(directory, |path| {
             fs::OpenOptions::new()
                 .read(true)
@@ -256,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_before_write_and_after_sync_preserves_the_destination() {
+    fn cancellation_before_write_preserves_the_destination() {
         let root = tempfile::tempdir().unwrap();
         let destination = root.path().join("target");
         fs::write(&destination, "user content").unwrap();
@@ -269,17 +289,6 @@ mod tests {
         });
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
         assert_eq!(fs::read_to_string(&destination).unwrap(), "user content");
-        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
-        let mut temporary = temporary_file(root.path(), None).unwrap();
-        temporary.write_all(b"replacement").unwrap();
-        temporary.as_file().sync_all().unwrap();
-        assert_eq!(
-            persist_temporary(temporary, &destination, &cancellation)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::Interrupted
-        );
-        assert_eq!(fs::read_to_string(destination).unwrap(), "user content");
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     }
 
@@ -304,15 +313,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut temporary = temporary_file(root.path(), None).unwrap();
         temporary.write_all(b"replacement").unwrap();
-        temporary.as_file().sync_all().unwrap();
-        assert!(
-            persist_temporary(
-                temporary,
-                &root.path().join("missing/target"),
-                &Cancellation::default()
-            )
-            .is_err()
-        );
+        assert!(persist_temporary(temporary, &root.path().join("missing/target")).is_err());
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
     }
 

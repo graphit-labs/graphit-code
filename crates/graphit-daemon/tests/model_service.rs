@@ -989,7 +989,6 @@ async fn interruption_before_first_client_poll_preserves_context_error_without_c
     let issuer = f.issuer(&setup, ServicePurpose::Embedding, auth::cpu());
     let borrow = f.runtime.check(setup.snapshot()).unwrap();
     let runtime_secret = Zeroizing::new(*borrow.secret(setup.snapshot()).unwrap());
-    drop(borrow);
     for expire in [false, true] {
         let cancel = Cancellation::default();
         let now = Instant::now();

@@ -36,6 +36,14 @@ impl<'de> Deserialize<'de> for NativePath {
     }
 }
 
+/// A non-empty relative path made only of normal components (no root, `.` or `..`).
+pub fn is_normal_relative(path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+}
+
 pub(crate) fn valid_native(path: &Path) -> io::Result<()> {
     let text = path
         .to_str()

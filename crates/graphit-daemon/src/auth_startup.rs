@@ -176,12 +176,6 @@ impl DaemonAuth {
     pub fn runtime(&self) -> &Arc<RuntimeKeyOwner> {
         &self.runtime
     }
-    pub fn maintain(
-        &self,
-        original: &SnapshotContext,
-    ) -> Result<RuntimeKeyEffect, RuntimeKeyError> {
-        self.runtime.maintain(original)
-    }
     /// Call after admissions stop and all service consumers have joined. Drop alone only unlocks.
     pub fn remove_runtime(
         &self,

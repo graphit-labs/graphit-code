@@ -1,4 +1,4 @@
-//! Short content CAS and atomic replacement of auth.json.
+//! Compare-and-swap publication of auth.json under the writer lock.
 use super::*;
 pub(super) const LOCK: &str = ".auth.json.lock";
 pub const AUTH_PRIVATE_NAMES: [&str; 2] = ["auth.json", LOCK];
@@ -53,9 +53,8 @@ impl AuthDocumentStore {
         }
         #[cfg(feature = "auth-test-support")]
         test_support::trigger_before_replace(self, original);
-        private_document::write_atomic(
+        private_document::write(
             &self.root.join("auth.json"),
-            expected.bytes(),
             body,
             self.limits.bytes,
             original,

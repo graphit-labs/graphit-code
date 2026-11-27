@@ -10,26 +10,11 @@ mod exclusive_rename;
 pub use exclusive_rename::rename_exclusive;
 
 mod private_file;
-#[cfg(windows)]
-pub use private_file::{create_private_database_directory, verify_private_database_directory};
 pub use private_file::{
-    create_private_database_file, create_private_directory, create_private_file,
-    create_private_lock_file, verify_private_database_directory_path, verify_private_directory,
-    verify_private_directory_path, verify_private_file, verify_private_file_path,
+    create_private_database_directory, create_private_database_file, create_private_directory,
+    create_private_file, verify_private_database_directory_path, verify_private_file,
+    verify_private_file_path,
 };
-#[cfg(target_os = "macos")]
-mod macos_private_file;
-#[cfg(target_os = "macos")]
-mod macos_private_sdk;
-#[cfg(windows)]
-mod windows_private_file;
-
-#[cfg(target_os = "macos")]
-mod macos_access;
-#[cfg(any(target_os = "macos", test))]
-mod macos_access_buffer;
-#[cfg(target_os = "macos")]
-pub(crate) use macos_access::macos_access_snapshot;
 
 #[cfg(any(windows, test))]
 mod junction_buffer;

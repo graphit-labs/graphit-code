@@ -6,7 +6,7 @@ use graphit_core::{
     file_lock::Cancellation,
     project_paths::{InstallationPaths, ProjectPaths},
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 mod command_hooks;
 mod opencode_plugin;
 

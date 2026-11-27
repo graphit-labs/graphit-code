@@ -22,14 +22,6 @@ async fn real_web_project_file_publication_browser_probe() {
     let probe = std::path::PathBuf::from(
         std::env::var_os("GRAPHIT_UI_BROWSER_PROBE_FILE").expect("explicit browser probe path"),
     );
-    let parent = checked(
-        std::fs::File::open(probe.parent().expect("private browser probe parent")),
-        "browser probe parent handle",
-    );
-    checked(
-        graphit_fs::verify_private_directory(&parent),
-        "private browser probe parent",
-    );
     for path in [
         probe.clone(),
         probe.with_extension("credentials.json"),

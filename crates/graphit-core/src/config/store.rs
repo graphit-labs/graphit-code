@@ -10,7 +10,7 @@ use crate::local_files::{
 use crate::project_identity::{ProjectIdentity, project_document_lock};
 use crate::project_paths::{InstallationPaths, ProjectPaths};
 use crate::{file_io::SnapshotContext, private_document};
-use secrecy::{ExposeSecret, zeroize::Zeroizing};
+use secrecy::ExposeSecret;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -66,22 +66,17 @@ impl ConfigStore {
     pub fn load(&self) -> io::Result<ConfigDocument> {
         if self.source == ConfigSource::Global {
             let context = SnapshotContext::service(Cancellation::default());
-            self.read_global(&context).map(|(document, _)| document)
+            self.read_global(&context)
         } else {
             self.read_project().map(|(document, _, _)| document)
         }
     }
 
-    fn read_global(
-        &self,
-        context: &SnapshotContext,
-    ) -> io::Result<(ConfigDocument, Option<Zeroizing<Vec<u8>>>)> {
-        let original = private_document::read(&self.path(), FILE_LIMIT, context)?;
-        let document = match &original {
-            Some(bytes) => ConfigDocument::decode(&self.brand, self.source, bytes)?,
-            None => ConfigDocument::new(&self.brand, self.source, [])?,
-        };
-        Ok((document, original))
+    fn read_global(&self, context: &SnapshotContext) -> io::Result<ConfigDocument> {
+        match private_document::read(&self.path(), FILE_LIMIT, context)? {
+            Some(bytes) => ConfigDocument::decode(&self.brand, self.source, &bytes),
+            None => ConfigDocument::new(&self.brand, self.source, []),
+        }
     }
 
     pub fn writer(
@@ -207,9 +202,7 @@ impl ConfigWriter {
         check_cancelled(&self.cancellation)?;
         if self.store.source == ConfigSource::Global {
             let context = SnapshotContext::service(self.cancellation.clone());
-            self.store
-                .read_global(&context)
-                .map(|(document, _)| document)
+            self.store.read_global(&context)
         } else {
             self.store.load()
         }
@@ -223,14 +216,11 @@ impl ConfigWriter {
         // Config's timeout only bounds lock waiting. This context carries the
         // writer's existing cancellation for I/O, with no TTL or Auth authority.
         let context = SnapshotContext::service(self.cancellation.clone());
-        let (current, permissions, identity, original) =
-            if self.store.source == ConfigSource::Global {
-                let (current, original) = self.store.read_global(&context)?;
-                (current, None, None, original)
-            } else {
-                let (current, permissions, identity) = self.store.read_project()?;
-                (current, permissions, identity, None)
-            };
+        let (current, permissions, identity) = if self.store.source == ConfigSource::Global {
+            (self.store.read_global(&context)?, None, None)
+        } else {
+            self.store.read_project()?
+        };
         if self.store.source == ConfigSource::Project && identity.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -263,13 +253,7 @@ impl ConfigWriter {
         };
         let bytes = desired.encode_with_identity(identity.as_ref())?;
         if self.store.source == ConfigSource::Global {
-            private_document::write_atomic(
-                &self.store.path(),
-                original.as_deref().map(Vec::as_slice),
-                &bytes,
-                FILE_LIMIT,
-                &context,
-            )?;
+            private_document::write(&self.store.path(), &bytes, FILE_LIMIT, &context)?;
         } else {
             atomic_replace(&self.store.path(), &bytes, permissions, &self.cancellation)?;
         }

@@ -54,9 +54,6 @@ impl<'a> LiveSink<'a> {
         }
     }
     fn check(&self, original: &SnapshotContext) -> io::Result<()> {
-        if !self.access.original().snapshot().same_request(original) {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
         self.access.write()?;
         if !(self.allowed)() {
             return Err(io::ErrorKind::PermissionDenied.into());

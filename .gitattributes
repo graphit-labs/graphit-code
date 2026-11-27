@@ -22,7 +22,6 @@ crates/graphit-ast/tests/fixtures/symbols/unicode-crlf.js text eol=crlf
 crates/graphit-app/assets/ui/index.html linguist-generated=true -whitespace
 
 # The qualified SDK projection is hashed identically on every checkout.
-crates/graphit-fs/src/macos_private_sdk.rs text eol=lf
 
 # Compiled instructions and byte-for-byte role snapshots use LF on every host.
 templates/agent-instructions/** text eol=lf

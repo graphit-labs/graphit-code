@@ -10,7 +10,6 @@ fn desired_private_modes_match_exclusive_native_outputs() {
 
     let directory_path = temporary.path().join("private-output");
     let directory = graphit_fs::create_private_directory(&directory_path).unwrap();
-    graphit_fs::verify_private_directory(&directory).unwrap();
     assert!(
         PayloadMode::from_permissions(&directory.metadata().unwrap().permissions()).unwrap()
             == directory_mode

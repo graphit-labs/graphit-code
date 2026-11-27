@@ -18,7 +18,7 @@ fn failure<T>(result: Result<T, RuntimeKeyError>) -> RuntimeKeyError {
 }
 
 #[test]
-fn real_owner_has_private_random_secret_and_excludes_another_owner() {
+fn real_owner_has_private_random_secret() {
     let (_temp, root) = fixture();
     let request = original();
     let owner = RuntimeKeyOwner::start(root.clone(), &request).unwrap();
@@ -33,52 +33,35 @@ fn real_owner_has_private_random_secret_and_excludes_another_owner() {
         fs::read(root.join("daemon/mcp.key")).unwrap(),
         key.secret(&request).unwrap().as_slice()
     );
-    assert_eq!(
-        failure(RuntimeKeyOwner::start(root.clone(), &request)),
-        RuntimeKeyError::Busy
-    );
-    assert_eq!(owner.maintain(&request), Ok(RuntimeKeyEffect::NotApplied));
     let file = fs::File::open(root.join("daemon/mcp.key")).unwrap();
     graphit_fs::verify_private_file(&file).unwrap();
 }
 
 #[test]
-fn missing_key_republication_changes_generation_and_removal_allows_explicit_restart() {
+fn removal_invalidates_borrows_and_allows_restart() {
     let (_temp, root) = fixture();
     let request = original();
     let owner = RuntimeKeyOwner::start(root.clone(), &request).unwrap();
     let old = owner.check(&request).unwrap();
-    fs::remove_file(root.join("daemon/mcp.key")).unwrap();
-    assert_eq!(owner.maintain(&request), Ok(RuntimeKeyEffect::Applied));
-    assert_eq!(old.recheck(&request), Err(RuntimeKeyError::Conflict));
-    assert_eq!(owner.check(&request).unwrap().generation(), 2);
+    assert_eq!(
+        read_runtime_key(&root).unwrap().unwrap().as_slice(),
+        old.secret(&request).unwrap().as_slice()
+    );
     assert_eq!(owner.remove(&request), Ok(RuntimeKeyEffect::Applied));
+    assert_eq!(old.recheck(&request), Err(RuntimeKeyError::Conflict));
     assert_eq!(failure(owner.check(&request)), RuntimeKeyError::Conflict);
     assert!(!root.join("daemon/mcp.key").exists());
-    drop(old);
+    assert!(read_runtime_key(&root).unwrap().is_none());
     drop(owner);
     let restarted = RuntimeKeyOwner::start(root, &request).unwrap();
     restarted.check(&request).unwrap();
 }
 
 #[test]
-fn foreign_content_is_neither_overwritten_nor_removed() {
+fn original_cancellation_is_preserved() {
     let (_temp, root) = fixture();
     let request = original();
     let owner = RuntimeKeyOwner::start(root.clone(), &request).unwrap();
-    fs::write(root.join("daemon/mcp.key"), [0; KEY]).unwrap();
-    assert_eq!(owner.maintain(&request), Err(RuntimeKeyError::Conflict));
-    assert_eq!(owner.remove(&request), Err(RuntimeKeyError::Conflict));
-    assert_eq!(fs::read(root.join("daemon/mcp.key")).unwrap(), [0; KEY]);
-}
-
-#[test]
-fn original_cancellation_and_borrow_identity_are_preserved() {
-    let (_temp, root) = fixture();
-    let request = original();
-    let owner = RuntimeKeyOwner::start(root.clone(), &request).unwrap();
-    let borrow = owner.check(&request).unwrap();
-    assert_eq!(borrow.recheck(&original()), Err(RuntimeKeyError::Conflict));
     request.cancellation().cancel();
     assert_eq!(owner.remove(&request), Err(RuntimeKeyError::Cancelled));
     assert!(root.join("daemon/mcp.key").exists());

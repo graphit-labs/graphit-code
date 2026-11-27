@@ -527,7 +527,6 @@ async fn actual_tcp_http_sha_tar_and_private_stage_support_all_package_targets()
             *ready.digest(),
             <[u8; 32]>::from(Sha256::digest(archive(target, Mode::Good, None)))
         );
-        graphit_fs::verify_private_directory(&ready._private_directory).unwrap();
         let container = ready._container.path().to_owned();
         assert!(!format!("{ready:?}").contains(&container.display().to_string()));
         let requests = fixture.requests.lock().unwrap().clone();

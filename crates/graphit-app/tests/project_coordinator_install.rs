@@ -210,7 +210,6 @@ impl Fixture {
         .unwrap();
         let key = auth.runtime().check(ctx.snapshot()).unwrap();
         let raw = String::from_utf8(key.secret(ctx.snapshot()).unwrap().to_vec()).unwrap();
-        drop(key);
         let projects = projects
             .into_iter()
             .enumerate()

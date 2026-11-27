@@ -1,4 +1,4 @@
-//! Live session history, serialized as private JSON with atomic content replacement.
+//! Live session history, serialized as JSON with atomic replacement.
 use super::wire::{CreateRequest, Event, EventData, Replay, ReplayCursor, Session, SessionState};
 use graphit_core::{
     artifact_store::{PublicationScope, StoreOwner},
@@ -10,7 +10,7 @@ use std::{
     collections::BTreeMap,
     fmt,
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read},
     num::NonZeroUsize,
     path::PathBuf,
     sync::Arc,
@@ -199,32 +199,17 @@ impl Journal {
     }
     fn bytes(&self, current: &SnapshotContext) -> io::Result<Option<Vec<u8>>> {
         current.check()?;
-        // Inspect the selected file type before opening; special files are not JSON history.
-        match fs::metadata(self.path()) {
-            Ok(m) if !m.is_file() => return Err(io::ErrorKind::InvalidData.into()),
-            Ok(_) => (),
+        let file = match File::open(self.path()) {
+            Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
-        }
-        let mut file = File::open(self.path())?;
-        graphit_fs::verify_private_file(&file)?;
+        };
+        let limit = self.limits.json_bytes.get();
         let mut output = Vec::new();
-        let mut block = [0; 64 * 1024];
-        loop {
-            current.check()?;
-            let count = file.read(&mut block)?;
-            if count == 0 {
-                break;
-            }
-            if count > self.limits.json_bytes.get().saturating_sub(output.len()) {
-                return Err(io::ErrorKind::FileTooLarge.into());
-            }
-            output
-                .try_reserve(count)
-                .map_err(|_| io::ErrorKind::OutOfMemory)?;
-            output.extend_from_slice(&block[..count]);
+        file.take(limit as u64 + 1).read_to_end(&mut output)?;
+        if output.len() > limit {
+            return Err(io::ErrorKind::FileTooLarge.into());
         }
-        current.check()?;
         Ok(Some(output))
     }
     fn body(bytes: Option<&[u8]>) -> io::Result<Body> {
@@ -351,31 +336,15 @@ impl Journal {
         })?;
         access().map_err(Failure::before)?;
         current.check().map_err(Failure::before)?;
-        if self.bytes(current).map_err(Failure::before)? != before {
-            return Err(Failure::before(io::ErrorKind::AlreadyExists));
-        }
         let effect = if before.as_deref() == Some(writer.bytes.as_slice()) {
             HistoryEffect::Unchanged
         } else {
-            let mut temporary = tempfile::Builder::new()
-                .prefix(".live-history-")
-                .make_in(&self.parent, graphit_fs::create_private_file)
-                .map_err(Failure::before)?;
-            for chunk in writer.bytes.chunks(64 * 1024) {
-                current.check().map_err(Failure::before)?;
-                temporary.write_all(chunk).map_err(Failure::before)?;
-            }
-            temporary.as_file().sync_all().map_err(Failure::before)?;
-            // Detect uncoordinated edits to history content, without path/identity receipts.
-            if self.bytes(current).map_err(Failure::before)? != before {
-                return Err(Failure::before(io::ErrorKind::AlreadyExists));
-            }
-            access().map_err(Failure::before)?;
-            current.check().map_err(Failure::before)?;
-            temporary
-                .into_temp_path()
-                .persist(self.path())
-                .map_err(|e| Failure::before(e.error))?;
+            graphit_core::local_files::write_atomic(
+                &self.path(),
+                &writer.bytes,
+                graphit_core::local_files::WriteMode::Normal,
+            )
+            .map_err(Failure::before)?;
             HistoryEffect::Applied
         };
         if let Err(cause) = access().and_then(|()| current.check()) {
@@ -465,7 +434,6 @@ mod tests {
         let current = Arc::new(SnapshotContext::service(Cancellation::default()));
         journal.change(&current, || Ok(()), |_| Ok(())).unwrap();
         let before = fs::read(journal.path()).unwrap();
-        graphit_fs::verify_private_file(&File::open(journal.path()).unwrap()).unwrap();
         journal.limits.json_bytes = NonZeroUsize::new(before.len() - 1).unwrap();
         let error = journal.change(&current, || Ok(()), |_| Ok(())).unwrap_err();
         assert_eq!(error.cause.kind(), io::ErrorKind::FileTooLarge);

@@ -1,8 +1,8 @@
-//! Process-owned private runtime secret at a configured conventional path.
+//! The daemon's runtime secret (daemon/mcp.key): created at start, kept in memory,
+//! removed on stop. The daemon singleton lock guarantees a single owner.
 use crate::{
-    file_io::{RequestIdentity, SnapshotContext},
-    file_lock::FileLock,
-    private_document,
+    file_io::SnapshotContext,
+    local_files::{WriteMode, write_atomic},
 };
 use secrecy::zeroize::Zeroizing;
 use std::{
@@ -11,7 +11,7 @@ use std::{
     sync::RwLock,
 };
 
-pub const RUNTIME_PRIVATE_NAMES: [&str; 2] = ["mcp.key", "mcp.owner.lock"];
+pub const RUNTIME_PRIVATE_NAMES: [&str; 1] = ["mcp.key"];
 const KEY: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,16 +66,14 @@ struct KeyState {
 pub struct RuntimeKeyOwner {
     root: PathBuf,
     key_path: PathBuf,
-    _owner_lock: FileLock,
     secret: Zeroizing<[u8; KEY]>,
     state: RwLock<KeyState>,
 }
 
-/// A borrow of the actual process secret, bound to its owner generation and request.
+/// A borrow of the process secret, bound to its owner generation.
 pub struct RuntimeKeyBorrow<'a> {
     owner: &'a RuntimeKeyOwner,
     generation: u64,
-    request: RequestIdentity,
 }
 impl RuntimeKeyBorrow<'_> {
     pub fn root(&self) -> &Path {
@@ -83,14 +81,11 @@ impl RuntimeKeyBorrow<'_> {
     }
     pub fn recheck(&self, original: &SnapshotContext) -> Result<(), RuntimeKeyError> {
         original.check()?;
-        if !self.request.matches(original) {
-            return Err(RuntimeKeyError::Conflict);
-        }
         let state = self.owner.state.read().map_err(|_| RuntimeKeyError::Io)?;
-        if self.generation != state.generation {
+        if !state.present || self.generation != state.generation {
             return Err(RuntimeKeyError::Conflict);
         }
-        self.owner.verify(&state, original)
+        Ok(())
     }
     pub fn secret(&self, original: &SnapshotContext) -> Result<&[u8; KEY], RuntimeKeyError> {
         self.recheck(original)?;
@@ -102,32 +97,21 @@ impl RuntimeKeyBorrow<'_> {
 }
 
 impl RuntimeKeyOwner {
+    /// Write a fresh key (0600). The caller holds the daemon singleton lock.
     pub fn start(root: PathBuf, original: &SnapshotContext) -> Result<Self, RuntimeKeyError> {
         original.check()?;
-        private_document::private_directory(&root)?;
         let directory = root.join("daemon");
         match graphit_fs::create_private_directory(&directory) {
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
         }
-        private_document::private_directory(&directory)?;
-        let owner_lock = private_document::try_lock(&directory.join("mcp.owner.lock"), original)?
-            .ok_or(RuntimeKeyError::Busy)?;
         let key_path = directory.join("mcp.key");
-        let previous = private_document::read(&key_path, KEY, original)?;
         let secret = entropy()?;
-        private_document::write_atomic(
-            &key_path,
-            previous.as_deref().map(Vec::as_slice),
-            &secret[..],
-            KEY,
-            original,
-        )?;
+        write_atomic(&key_path, &secret[..], WriteMode::Secret)?;
         Ok(Self {
             root,
             key_path,
-            _owner_lock: owner_lock,
             secret,
             state: RwLock::new(KeyState {
                 generation: 1,
@@ -138,66 +122,41 @@ impl RuntimeKeyOwner {
     pub fn root(&self) -> &Path {
         &self.root
     }
-    fn verify(&self, state: &KeyState, original: &SnapshotContext) -> Result<(), RuntimeKeyError> {
-        original.check()?;
-        if !state.present {
-            return Err(RuntimeKeyError::Conflict);
-        }
-        let current = private_document::read(&self.key_path, KEY, original)?;
-        if current.as_deref().map(Vec::as_slice) != Some(&self.secret[..]) {
-            return Err(RuntimeKeyError::Conflict);
-        }
-        Ok(())
-    }
     pub fn check(
         &self,
         original: &SnapshotContext,
     ) -> Result<RuntimeKeyBorrow<'_>, RuntimeKeyError> {
         original.check()?;
         let state = self.state.read().map_err(|_| RuntimeKeyError::Io)?;
-        self.verify(&state, original)?;
+        if !state.present {
+            return Err(RuntimeKeyError::Conflict);
+        }
         Ok(RuntimeKeyBorrow {
             owner: self,
             generation: state.generation,
-            request: original.request_identity(),
         })
     }
-    pub fn maintain(
-        &self,
-        original: &SnapshotContext,
-    ) -> Result<RuntimeKeyEffect, RuntimeKeyError> {
+    pub fn remove(&self, original: &SnapshotContext) -> Result<RuntimeKeyEffect, RuntimeKeyError> {
         original.check()?;
         let mut state = self.state.write().map_err(|_| RuntimeKeyError::Io)?;
         if !state.present {
             return Err(RuntimeKeyError::Conflict);
         }
-        let current = private_document::read(&self.key_path, KEY, original)?;
-        if current.is_some() {
-            self.verify(&state, original)?;
-            return Ok(RuntimeKeyEffect::NotApplied);
+        match fs::remove_file(&self.key_path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
-        let generation = state
-            .generation
-            .checked_add(1)
-            .ok_or(RuntimeKeyError::Limit)?;
-        private_document::write_atomic(&self.key_path, None, &self.secret[..], KEY, original)?;
-        state.generation = generation;
-        Ok(RuntimeKeyEffect::Applied)
-    }
-    pub fn remove(&self, original: &SnapshotContext) -> Result<RuntimeKeyEffect, RuntimeKeyError> {
-        original.check()?;
-        let mut state = self.state.write().map_err(|_| RuntimeKeyError::Io)?;
-        self.verify(&state, original)?;
-        let generation = state
-            .generation
-            .checked_add(1)
-            .ok_or(RuntimeKeyError::Limit)?;
-        original.check()?;
-        fs::remove_file(&self.key_path)?;
         state.present = false;
-        state.generation = generation;
+        state.generation += 1;
         Ok(RuntimeKeyEffect::Applied)
     }
+}
+
+/// Read the daemon key written by [`RuntimeKeyOwner::start`]; `None` when absent.
+pub fn read_runtime_key(root: &Path) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    let original = SnapshotContext::service(Default::default());
+    crate::private_document::read(&root.join("daemon/mcp.key"), KEY, &original)
 }
 
 fn entropy() -> Result<Zeroizing<[u8; KEY]>, RuntimeKeyError> {

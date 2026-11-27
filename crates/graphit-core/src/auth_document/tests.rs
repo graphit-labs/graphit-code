@@ -204,27 +204,3 @@ fn configured_directory_symlink_and_private_hardlinks_are_supported() {
     assert_eq!(fs::read(root.join("kept")).unwrap(), b"old");
     assert_eq!(fs::read(root.join("auth.json")).unwrap(), b"new");
 }
-
-#[cfg(unix)]
-#[test]
-fn public_credential_bytes_are_denied_without_permission_repair() {
-    use std::os::unix::fs::PermissionsExt;
-    let (_temp, root) = fixture();
-    let request = original();
-    let store = store(&root, 3, &request);
-    store
-        .lock_latest(&request)
-        .unwrap()
-        .publish(b"old")
-        .unwrap();
-    fs::set_permissions(root.join("auth.json"), fs::Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(failure(store.read(&request)), AuthDocumentError::Denied);
-    assert_eq!(
-        fs::metadata(root.join("auth.json"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o644
-    );
-}

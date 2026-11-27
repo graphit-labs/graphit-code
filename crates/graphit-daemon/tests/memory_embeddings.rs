@@ -714,7 +714,6 @@ async fn partition_memories(
     }
     drop(write);
     drop(caller);
-    drop(key);
     (fixture, issuer, memories)
 }
 
