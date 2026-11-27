@@ -597,9 +597,7 @@ mod tests {
         let task = summary();
         let encoded = id(task.id.get());
         let key = format!("task/{encoded}");
-        let location = TaskLexicalMatchLocation::Specification {
-            revision: task.revision,
-        };
+        let location = TaskLexicalMatchLocation::Specification { revision: 4 };
         let expected = HashMap::from([(key.clone(), (task.id, location))]);
         let summaries = HashMap::from([(task.id, task)]);
         let q = query();

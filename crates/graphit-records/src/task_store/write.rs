@@ -375,6 +375,7 @@ fn session_rows(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NoteTarget {
     Task(Task),
+    Comment { task: Task, comment: TaskComment },
     Session(Session),
 }
 
@@ -659,6 +660,7 @@ impl NativeTaskStore {
                 let mut task = stored.record;
                 context.references.apply(&mut task.references);
                 let mut rows = Vec::new();
+                let mut added = None;
                 let kind = if note.kind == NoteKind::Progress {
                     task.progress = Some(progress(
                         task.progress.as_ref(),
@@ -713,6 +715,7 @@ impl NativeTaskStore {
                         revision: task.specification.revision,
                     };
                     comment.validate().map_err(TaskStoreError::Invalid)?;
+                    added = Some(comment.clone());
                     rows.push(rows::Row::TaskComment(rows::StoredComment {
                         record: comment,
                         references_update: context.references.clone(),
@@ -725,7 +728,10 @@ impl NativeTaskStore {
                     &context,
                 ));
                 commit(capture, original, admission, rows).await?;
-                Ok(NoteTarget::Task(task))
+                Ok(match added {
+                    Some(comment) => NoteTarget::Comment { task, comment },
+                    None => NoteTarget::Task(task),
+                })
             }
             Some(rows::Row::Session(stored)) => {
                 if note.kind != NoteKind::Progress {

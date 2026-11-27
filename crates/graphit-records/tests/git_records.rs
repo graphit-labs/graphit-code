@@ -17,7 +17,6 @@ use graphit_records::{
     memory_store as memory_api,
     memory_store::*,
     reference_projection::AuthoredReferencesField,
-    task_spec::CheckKind,
     task_store::{self, NativeTaskStore, TaskReadView},
 };
 use std::{
@@ -150,8 +149,7 @@ async fn new_task(
     let session = NativeTaskStore::create_session(
         original,
         write,
-        task_store::CreateSession {
-            idempotency_key: format!("session-{key}"),
+        task_store::NewSession {
             title: key.into(),
             description: "Current work".into(),
             strategy: "Implement actual behavior".into(),
@@ -164,9 +162,8 @@ async fn new_task(
     NativeTaskStore::create_task(
         original,
         write,
-        task_store::CreateTask {
+        task_store::NewTask {
             commit: None,
-            idempotency_key: format!("task-{key}"),
             session_id: session.id,
             parent_id: None,
             depends_on: vec![],
@@ -175,16 +172,7 @@ async fn new_task(
             task_type: "feature".into(),
             priority: 2,
             schedule: None,
-            checks: vec![
-                task_store::CreateCheck {
-                    kind: CheckKind::Acceptance,
-                    text: "Requested behavior works".into(),
-                },
-                task_store::CreateCheck {
-                    kind: CheckKind::Test,
-                    text: "Affected consumer passes".into(),
-                },
-            ],
+            acceptance: vec!["Requested behavior works".into()],
         },
         AuthoredReferencesField::Omitted,
         task_limits(),

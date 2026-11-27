@@ -1280,9 +1280,8 @@ mod tests {
             cursor: None,
         }
     }
-    fn input() -> CreateSession {
-        CreateSession {
-            idempotency_key: "session".into(),
+    fn input() -> NewSession {
+        NewSession {
             title: "Session".into(),
             description: "Actual native references".into(),
             strategy: "Implement".into(),
@@ -1312,7 +1311,7 @@ mod tests {
         let captured = write::acquire(original, admission, write_limits(), false)
             .await
             .unwrap();
-        write::commit(captured, original, admission, vec![row], None)
+        write::commit(captured, original, admission, vec![row])
             .await
             .unwrap();
     }
@@ -1343,11 +1342,16 @@ mod tests {
                 ProjectWriteOperation::CoordinateTask,
             )
             .unwrap();
-        NativeTaskStore::claim_session(
+        NativeTaskStore::add_note(
             ctx.snapshot(),
             &coordinate,
-            session.id,
-            std::time::Duration::from_secs(120),
+            session.id.into(),
+            Note {
+                kind: NoteKind::Progress,
+                body: "Coordinating".into(),
+                next_step: None,
+            },
+            kernel::AuthoredReferencesField::Omitted,
             write_limits(),
         )
         .await
@@ -1412,7 +1416,6 @@ mod tests {
             &write,
             rows::Row::Session(rows::Stored {
                 record: session.clone(),
-                fence: None,
             }),
         )
         .await;
@@ -1777,7 +1780,11 @@ mod tests {
     fn session_reads_the_legacy_revision_field_and_still_requires_references() {
         let session = Session {
             id: SessionId::new(NonZeroU128::new(1).unwrap()),
-            input: input(),
+            input: SessionInput {
+                title: "Session".into(),
+                description: String::new(),
+                strategy: String::new(),
+            },
             revision: 1,
             references: vec![],
             status: crate::gates::TaskStatus::Open,
@@ -1793,7 +1800,6 @@ mod tests {
         let ctx = request(&original);
         let row = rows::Row::Session(rows::Stored {
             record: session.clone(),
-            fence: None,
         });
         let mut legacy = serde_json::to_value(&row).unwrap();
         legacy["record"]["record"]["reference_generation"] = serde_json::json!(session.revision);

@@ -25,7 +25,7 @@ use graphit_core::{
     project_paths::InstallationPaths,
 };
 use graphit_http::client::{ClientPolicy, Limits as NetworkLimits};
-use graphit_records::task_store::{CreateSession, NativeTaskStore, TaskStoreError};
+use graphit_records::task_store::{NativeTaskStore, NewSession, TaskStoreError};
 use serde_json::{Value, json};
 use std::{
     panic::AssertUnwindSafe,
@@ -335,8 +335,7 @@ async fn broker_task_project_acl_preserves_original_and_denies_before_storage_io
     let session = NativeTaskStore::create_session(
         original.snapshot(),
         &write,
-        CreateSession {
-            idempotency_key: "broker-read".into(),
+        NewSession {
             title: "Broker-visible session".into(),
             description: "Persisted through legitimate Task write authority".into(),
             strategy: "Read through independently verified Broker access".into(),
@@ -410,10 +409,14 @@ async fn broker_task_project_acl_preserves_original_and_denies_before_storage_io
             .unwrap();
         let foreign = fixture::request(&cancel);
         assert!(matches!(
-            NativeTaskStore::read_session(
+            NativeTaskStore::read_record(
                 foreign.snapshot(),
                 &read,
-                graphit_records::task_store::SessionGetInput::current(session.id),
+                graphit_records::task_store::RecordGet {
+                    id: session.id.into(),
+                    history: false,
+                    comments: false,
+                },
                 read_limits()
             )
             .await,
@@ -428,10 +431,14 @@ async fn broker_task_project_acl_preserves_original_and_denies_before_storage_io
         std::fs::rename(&index, index.with_extension("saved")).unwrap();
         std::fs::write(&index, b"not a dataset").unwrap();
         assert!(matches!(
-            NativeTaskStore::read_session(
+            NativeTaskStore::read_record(
                 original.snapshot(),
                 &memory_read,
-                graphit_records::task_store::SessionGetInput::current(session.id),
+                graphit_records::task_store::RecordGet {
+                    id: session.id.into(),
+                    history: false,
+                    comments: false,
+                },
                 read_limits()
             )
             .await,

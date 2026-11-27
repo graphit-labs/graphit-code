@@ -1,8 +1,6 @@
 use super::*;
-use graphit_records::{
-    reference_projection::*,
-    task_spec::{CheckStatus, FieldUpdate},
-};
+use graphit_core::file_io::SnapshotContext;
+use graphit_records::reference_projection::*;
 fn limits() -> TaskStoreReadLimits {
     read_limits()
 }
@@ -387,197 +385,79 @@ async fn references_input_preflight_entire_batch_bounds_auth_and_no_birth() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn references_retry_patch_identity_ref_only_revision_preserves_checks_and_older_clear_never_resurrects()
- {
+async fn references_follow_every_write_and_omission_preserves_authored_edges() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
     admissions!(f, ctx, issuer, authority, grant, read, write);
-    let own = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::OwnTask)
-        .unwrap();
-    let entries = [candidate("memory", "first", "supports")];
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
-        session_input("s"),
+        session_input("generations"),
         AuthoredReferencesField::Omitted,
         write_limits(),
     )
     .await
     .unwrap();
-    assert!(matches!(
-        NativeTaskStore::create_session(
-            ctx.snapshot(),
-            &write,
-            session_input("s"),
-            AuthoredReferencesField::Sequence(&[]),
-            write_limits()
-        )
-        .await,
-        Err(TaskStoreError::IdempotencyConflict)
-    ));
-    let create = task_input(session.id, "t");
+    let authored = [candidate("memory", "kept", "supports")];
     let task = NativeTaskStore::create_task(
         ctx.snapshot(),
         &write,
-        create.clone(),
-        AuthoredReferencesField::Sequence(&entries),
+        task_input(session.id, "generations"),
+        AuthoredReferencesField::Sequence(&authored),
         write_limits(),
     )
     .await
     .unwrap();
-    let initial_references = task.references.clone();
-    let claim = NativeTaskStore::claim_task(
-        ctx.snapshot(),
-        &own,
-        task.specification.id,
-        Duration::from_secs(120),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let token = claim.token;
-    let mut task = claim.record;
-    task = NativeTaskStore::verify_task_check(
-        ctx.snapshot(),
-        &own,
-        task.specification.id,
-        CheckUpdate {
-            claim: owner_input(&token, &task),
-            lease: Duration::from_secs(120),
-            check_id: task.specification.checks[0].id,
-            passed: true,
-            evidence: "Actual proof",
-        },
-        AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let checks = task.specification.checks.clone();
-    assert_eq!(checks[0].status, CheckStatus::Passed);
-    let update = RevisionUpdate {
-        claim: owner_input(&token, &task),
-        lease: Duration::from_secs(120),
-        reason: "Clear authored only",
-        title: FieldUpdate::Keep,
-        description: FieldUpdate::Keep,
-        task_type: FieldUpdate::Keep,
-        priority: None,
-        schedule: FieldUpdate::Keep,
-        add_checks: &[],
+    let focus = TaskReferenceRecord::Task(task.specification.id);
+    let outgoing = |page: &TaskReferencePage| {
+        page.results
+            .iter()
+            .map(|edge| (edge.reference.id.clone(), edge.source_revision))
+            .collect::<Vec<_>>()
     };
-    task = NativeTaskStore::revise_task(
-        ctx.snapshot(),
-        &own,
-        task.specification.id,
-        update,
-        AuthoredReferencesField::Sequence(&[]),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    assert!(task.references.is_empty());
-    assert_eq!(task.specification.checks, checks);
-    let retry = NativeTaskStore::create_task(
-        ctx.snapshot(),
+    let (_, out, _, _) = refs(ctx.snapshot(), &read, focus).await;
+    assert!(outgoing(&out).contains(&("kept".into(), 1)));
+    // A progress note and a comment omit references: the authored edge survives.
+    let NoteTarget::Task(noted) = note(
+        &ctx,
         &write,
-        create,
-        AuthoredReferencesField::Sequence(&entries),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(retry, task); // immutable creation identity, current head, no replay
-    let comment = || TaskCommentUpdate {
-        claim: owner_input(&token, &task),
-        lease: Duration::from_secs(120),
-        idempotency_key: "comment".into(),
-        kind: TaskCommentKind::Note,
-        body: "literal body".into(),
-    };
-    let TaskCommentOutcome::Created {
-        task: mut current, ..
-    } = NativeTaskStore::add_task_comment(
-        ctx.snapshot(),
-        &own,
         task.specification.id,
-        comment(),
-        AuthoredReferencesField::Sequence(&entries),
-        write_limits(),
+        NoteKind::Progress,
+        "Working",
     )
     .await
-    .unwrap()
     else {
-        panic!("created")
+        panic!("task")
     };
-    current = NativeTaskStore::progress_task(
-        ctx.snapshot(),
-        &own,
-        current.specification.id,
-        ProgressUpdate {
-            claim: owner_input(&token, &current),
-            lease: Duration::from_secs(120),
-            summary: "Clear".into(),
-            next_step: "Observe".into(),
-        },
-        AuthoredReferencesField::Sequence(&[]),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        NativeTaskStore::add_task_comment(
-            ctx.snapshot(),
-            &own,
-            current.specification.id,
-            comment(),
-            AuthoredReferencesField::Omitted,
-            write_limits()
-        )
-        .await,
-        Err(TaskStoreError::IdempotencyConflict)
-    ));
-    let TaskCommentOutcome::Existing { task: retry, .. } = NativeTaskStore::add_task_comment(
-        ctx.snapshot(),
-        &own,
-        current.specification.id,
-        comment(),
-        AuthoredReferencesField::Sequence(&entries),
-        write_limits(),
-    )
-    .await
-    .unwrap() else {
-        panic!("existing")
-    };
-    assert_eq!(retry, current);
-    assert!(retry.references.is_empty());
-    let (_, outgoing, _, _) = refs(
-        ctx.snapshot(),
-        &read,
-        TaskReferenceRecord::Task(current.specification.id),
+    note(
+        &ctx,
+        &write,
+        task.specification.id,
+        NoteKind::Lesson,
+        "Learned",
     )
     .await;
-    assert_eq!(outgoing.total, 1);
-    assert_eq!(outgoing.results[0].reference.relation, "session");
-    assert!(outgoing.complete);
-    let detail = NativeTaskStore::read_task(
+    let (_, out, _, _) = refs(ctx.snapshot(), &read, focus).await;
+    assert!(outgoing(&out).contains(&("kept".into(), noted.specification.revision + 1)));
+    // An explicit empty list clears authored edges; structural ones remain.
+    let cleared = NativeTaskStore::update_task(
         ctx.snapshot(),
-        &read,
-        graphit_records::task_store::TaskGetInput::current(current.specification.id),
-        read_limits(),
+        &write,
+        task.specification.id,
+        TaskPatch::default(),
+        AuthoredReferencesField::Sequence(&[]),
+        write_limits(),
     )
     .await
-    .unwrap()
     .unwrap();
-    assert_eq!(
-        detail.creation.references_update,
-        TaskReferenceUpdate::Replace(initial_references)
-    );
-    assert_eq!(
-        detail.last_event.as_ref().unwrap().references_update,
-        TaskReferenceUpdate::Replace(vec![])
+    assert!(cleared.references.is_empty());
+    let (_, out, _, _) = refs(ctx.snapshot(), &read, focus).await;
+    assert!(!outgoing(&out).iter().any(|(id, _)| id == "kept"));
+    assert!(
+        out.results
+            .iter()
+            .all(|edge| edge.source_revision == cleared.specification.revision)
     );
 }
 
@@ -736,463 +616,6 @@ async fn references_full_eof_and_named_source_version() {
         NativeTaskStore::references(ctx.snapshot(), &read, query(focus, 101), limits())
             .await
             .is_err()
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn references_all_mutators_claim_renew_noop_and_audit_generations_use_actual_sdk() {
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
-    let own = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::OwnTask)
-        .unwrap();
-    let coordinate = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::CoordinateTask)
-        .unwrap();
-    let entries = [candidate("memory", "every-mutator", "supports")];
-    let field = AuthoredReferencesField::Sequence(&entries);
-    let session = NativeTaskStore::create_session(
-        ctx.snapshot(),
-        &write,
-        session_input("all"),
-        field,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let original = NativeTaskStore::create_task(
-        ctx.snapshot(),
-        &write,
-        task_input(session.id, "task"),
-        field,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let expected = original.references.clone();
-    let parent = NativeTaskStore::create_task(
-        ctx.snapshot(),
-        &write,
-        task_input(session.id, "parent"),
-        AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let claim = NativeTaskStore::claim_task(
-        ctx.snapshot(),
-        &own,
-        original.specification.id,
-        Duration::from_secs(120),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let mut token = claim.token;
-    let mut task = claim.record;
-    let (g, _, _, _) = refs(
-        ctx.snapshot(),
-        &read,
-        TaskReferenceRecord::Task(task.specification.id),
-    )
-    .await;
-    let same = NativeTaskStore::claim_task(
-        ctx.snapshot(),
-        &own,
-        task.specification.id,
-        Duration::from_secs(120),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(same.record, task);
-    let (again, _, _, _) = refs(
-        ctx.snapshot(),
-        &read,
-        TaskReferenceRecord::Task(task.specification.id),
-    )
-    .await;
-    assert_eq!(g, again);
-    macro_rules! checked {
-        ($future:expr) => {{
-            let next = $future.await.unwrap();
-            assert_eq!(next.references, expected);
-
-            let (_, page, _, _) = refs(
-                ctx.snapshot(),
-                &read,
-                TaskReferenceRecord::Task(next.specification.id),
-            )
-            .await;
-            assert!(page.complete);
-            assert_eq!(page.results.last().unwrap().reference.id, "every-mutator");
-            assert!(
-                page.results
-                    .iter()
-                    .all(|e| e.source_revision == next.specification.revision)
-            );
-            next
-        }};
-    }
-    task = checked!(NativeTaskStore::heartbeat_task(
-        ctx.snapshot(),
-        &own,
-        task.specification.id,
-        owner_input(&token, &task),
-        Duration::from_secs(180),
-        write_limits()
-    ));
-    task = checked!(NativeTaskStore::verify_task_check(
-        ctx.snapshot(),
-        &own,
-        task.specification.id,
-        CheckUpdate {
-            claim: owner_input(&token, &task),
-            lease: Duration::from_secs(120),
-            check_id: task.specification.checks[0].id,
-            passed: true,
-            evidence: "Actual pass"
-        },
-        field,
-        write_limits()
-    ));
-    task = checked!(NativeTaskStore::supersede_task_check(
-        ctx.snapshot(),
-        &own,
-        task.specification.id,
-        SupersessionUpdate {
-            claim: owner_input(&token, &task),
-            lease: Duration::from_secs(120),
-            check_id: task.specification.checks[1].id,
-            reason: "Replace evidence check",
-            replacement: Some(ReplacementInput {
-                text: "Replacement functional check",
-                kind: None
-            })
-        },
-        field,
-        write_limits()
-    ));
-    task = checked!(NativeTaskStore::revise_task(
-        ctx.snapshot(),
-        &own,
-        task.specification.id,
-        RevisionUpdate {
-            claim: owner_input(&token, &task),
-            lease: Duration::from_secs(120),
-            reason: "Update title",
-            title: FieldUpdate::Set("Updated title"),
-            description: FieldUpdate::Keep,
-            task_type: FieldUpdate::Keep,
-            priority: None,
-            schedule: FieldUpdate::Keep,
-            add_checks: &[]
-        },
-        field,
-        write_limits()
-    ));
-    let TaskCommentOutcome::Created { task: next, .. } = NativeTaskStore::add_task_comment(
-        ctx.snapshot(),
-        &own,
-        task.specification.id,
-        TaskCommentUpdate {
-            claim: owner_input(&token, &task),
-            lease: Duration::from_secs(120),
-            idempotency_key: "comment".into(),
-            kind: TaskCommentKind::Note,
-            body: "Actual comment".into(),
-        },
-        field,
-        write_limits(),
-    )
-    .await
-    .unwrap() else {
-        panic!("comment")
-    };
-    task = next;
-    assert_eq!(task.references, expected);
-    task = checked!(NativeTaskStore::progress_task(
-        ctx.snapshot(),
-        &own,
-        task.specification.id,
-        ProgressUpdate {
-            claim: owner_input(&token, &task),
-            lease: Duration::from_secs(120),
-            summary: "Progress".into(),
-            next_step: "Flag".into()
-        },
-        field,
-        write_limits()
-    ));
-    task = checked!(NativeTaskStore::set_task_flag(
-        ctx.snapshot(),
-        &own,
-        task.specification.id,
-        TaskFlagUpdate {
-            claim: owner_input(&token, &task),
-            lease: Duration::from_secs(120),
-            flagged: true,
-            reason: "Flag"
-        },
-        field,
-        write_limits()
-    ));
-    task = checked!(NativeTaskStore::set_task_flag(
-        ctx.snapshot(),
-        &own,
-        task.specification.id,
-        TaskFlagUpdate {
-            claim: owner_input(&token, &task),
-            lease: Duration::from_secs(120),
-            flagged: false,
-            reason: "Unflag"
-        },
-        field,
-        write_limits()
-    ));
-    task = checked!(NativeTaskStore::update_task_links(
-        ctx.snapshot(),
-        &own,
-        task.specification.id,
-        TaskLinksUpdate {
-            claim: owner_input(&token, &task),
-            lease: Duration::from_secs(120),
-            parent_id: FieldUpdate::Set(Some(parent.specification.id)),
-            depends_on: None,
-            reason: "Parent"
-        },
-        field,
-        write_limits()
-    ));
-    task = checked!(NativeTaskStore::release_task(
-        ctx.snapshot(),
-        &own,
-        task.specification.id,
-        ReleaseUpdate {
-            claim: owner_input(&token, &task),
-            summary: "Release".into(),
-            next_step: "Reclaim".into()
-        },
-        field,
-        write_limits()
-    ));
-    let claim = NativeTaskStore::claim_task(
-        ctx.snapshot(),
-        &own,
-        task.specification.id,
-        Duration::from_secs(120),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    token = claim.token;
-    task = claim.record;
-    let ids = task
-        .specification
-        .checks
-        .iter()
-        .filter(|c| c.status != CheckStatus::Superseded)
-        .map(|c| c.id)
-        .collect::<Vec<_>>();
-    for id in ids {
-        task = checked!(NativeTaskStore::verify_task_check(
-            ctx.snapshot(),
-            &own,
-            task.specification.id,
-            CheckUpdate {
-                claim: owner_input(&token, &task),
-                lease: Duration::from_secs(120),
-                check_id: id,
-                passed: true,
-                evidence: "Final actual pass"
-            },
-            field,
-            write_limits()
-        ));
-    }
-    task = checked!(NativeTaskStore::complete_task(
-        ctx.snapshot(),
-        &own,
-        task.specification.id,
-        owner_input(&token, &task),
-        field,
-        write_limits()
-    ));
-    let cancelled = NativeTaskStore::cancel_task(
-        ctx.snapshot(),
-        &write,
-        parent.specification.id,
-        TaskCancellation {
-            claim: None,
-            reason: "Parent cancelled",
-        },
-        field,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(cancelled.references, expected);
-    let (_, page, _, _) = refs(
-        ctx.snapshot(),
-        &read,
-        TaskReferenceRecord::Task(cancelled.specification.id),
-    )
-    .await;
-    assert_eq!(page.results.last().unwrap().reference.id, "every-mutator");
-    let claim = NativeTaskStore::claim_session(
-        ctx.snapshot(),
-        &coordinate,
-        session.id,
-        Duration::from_secs(120),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let mut current = claim.record;
-    let mut stoken = claim.token;
-    current = NativeTaskStore::heartbeat_session(
-        ctx.snapshot(),
-        &coordinate,
-        current.id,
-        ClaimUpdate {
-            token: &stoken,
-            expected_revision: current.revision,
-        },
-        Duration::from_secs(180),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(current.references, expected);
-    current = NativeTaskStore::checkpoint_session(
-        ctx.snapshot(),
-        &coordinate,
-        current.id,
-        ProgressUpdate {
-            claim: ClaimUpdate {
-                token: &stoken,
-                expected_revision: current.revision,
-            },
-            lease: Duration::from_secs(120),
-            summary: "Checkpoint".into(),
-            next_step: "Release".into(),
-        },
-        field,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(current.references, expected);
-    current = NativeTaskStore::release_session(
-        ctx.snapshot(),
-        &coordinate,
-        current.id,
-        ReleaseUpdate {
-            claim: ClaimUpdate {
-                token: &stoken,
-                expected_revision: current.revision,
-            },
-            summary: "Release".into(),
-            next_step: "Close".into(),
-        },
-        field,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(current.references, expected);
-    let claim = NativeTaskStore::claim_session(
-        ctx.snapshot(),
-        &coordinate,
-        current.id,
-        Duration::from_secs(120),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    current = claim.record;
-    stoken = claim.token;
-    current = NativeTaskStore::complete_session(
-        ctx.snapshot(),
-        &coordinate,
-        current.id,
-        ClaimUpdate {
-            token: &stoken,
-            expected_revision: current.revision,
-        },
-        field,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(current.references, expected);
-
-    let (_, page, incoming, _) = refs(
-        ctx.snapshot(),
-        &read,
-        TaskReferenceRecord::Session(current.id),
-    )
-    .await;
-    assert_eq!(page.total, 1);
-    assert!(page.complete && incoming.complete);
-    let detail = NativeTaskStore::read_task(
-        ctx.snapshot(),
-        &read,
-        graphit_records::task_store::TaskGetInput {
-            id: task.specification.id,
-            history: Some(graphit_records::task_store::TaskDetailPageInput {
-                page_size: std::num::NonZeroUsize::new(64).unwrap(),
-                cursor: None,
-            }),
-            comments: None,
-        },
-        read_limits(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(detail.history.as_ref().unwrap().next_cursor.is_none());
-    assert_eq!(
-        detail.history.as_ref().unwrap().events.len() as u64 + 1,
-        task.specification.revision
-    );
-    let detail = NativeTaskStore::read_session(
-        ctx.snapshot(),
-        &read,
-        graphit_records::task_store::SessionGetInput {
-            id: current.id,
-            history: Some(graphit_records::task_store::SessionDetailPageInput {
-                page_size: std::num::NonZeroUsize::new(64).unwrap(),
-                cursor: None,
-            }),
-        },
-        read_limits(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(detail.history.as_ref().unwrap().next_cursor.is_none());
-    assert_eq!(
-        detail.history.as_ref().unwrap().events.len() as u64 + 1,
-        current.revision
-    );
-    // A real persisted projection exists for every head/event revision, same SDK corpus.
-    let pin = super::lexical_index::pin(&f).await;
-    let mut scan = pin.scan();
-    scan.filter("kind = 'reference_projection'").unwrap();
-    use futures::TryStreamExt;
-    let batches: Vec<_> = scan
-        .try_into_stream()
-        .await
-        .unwrap()
-        .try_collect()
-        .await
-        .unwrap();
-    assert_eq!(
-        batches.iter().map(|b| b.num_rows()).sum::<usize>() as u64,
-        task.specification.revision + current.revision + cancelled.specification.revision
     );
 }
 
@@ -1386,148 +809,5 @@ async fn references_actual_expired_original_denies_before_read_and_cursor_root_a
         NativeTaskStore::references(short.snapshot(), &short_read, query(focus, 20), limits())
             .await
             .is_err()
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn references_competing_creation_and_fenced_writes_keep_one_head_audit_and_marker() {
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
-    let one = [candidate("memory", "one", "supports")];
-    let two = [candidate("memory", "two", "supports")];
-    let field_one = AuthoredReferencesField::Sequence(&one);
-    let field_two = AuthoredReferencesField::Sequence(&two);
-    let input = session_input("race");
-    let (a, b) = tokio::join!(
-        NativeTaskStore::create_session(
-            ctx.snapshot(),
-            &write,
-            input.clone(),
-            field_one,
-            write_limits()
-        ),
-        NativeTaskStore::create_session(ctx.snapshot(), &write, input, field_two, write_limits())
-    );
-    let session = match (a, b) {
-        (Ok(winner), Err(TaskStoreError::IdempotencyConflict))
-        | (Err(TaskStoreError::IdempotencyConflict), Ok(winner)) => winner,
-        _ => panic!("one creation only"),
-    };
-    let (g, page, _, _) = refs(
-        ctx.snapshot(),
-        &read,
-        TaskReferenceRecord::Session(session.id),
-    )
-    .await;
-    assert_eq!(page.results.len(), 1);
-    assert_eq!(page.results[0].reference, session.references[0]);
-    let pin = super::lexical_index::pin(&f).await;
-    use futures::TryStreamExt;
-    let batches: Vec<_> = pin
-        .scan()
-        .try_into_stream()
-        .await
-        .unwrap()
-        .try_collect()
-        .await
-        .unwrap();
-    assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 3);
-    assert_eq!(pin.version(), g.version);
-    let task = NativeTaskStore::create_task(
-        ctx.snapshot(),
-        &write,
-        task_input(session.id, "task"),
-        AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let own = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::OwnTask)
-        .unwrap();
-    let claim = NativeTaskStore::claim_task(
-        ctx.snapshot(),
-        &own,
-        task.specification.id,
-        Duration::from_secs(120),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let current = claim.record;
-    let update = || ProgressUpdate {
-        claim: owner_input(&claim.token, &current),
-        lease: Duration::from_secs(120),
-        summary: "Race".into(),
-        next_step: "Observe actual winner".into(),
-    };
-    let (a, b) = tokio::join!(
-        NativeTaskStore::progress_task(
-            ctx.snapshot(),
-            &own,
-            current.specification.id,
-            update(),
-            field_one,
-            write_limits()
-        ),
-        NativeTaskStore::progress_task(
-            ctx.snapshot(),
-            &own,
-            current.specification.id,
-            update(),
-            field_two,
-            write_limits()
-        )
-    );
-    let winner = match (a, b) {
-        (Ok(winner), Err(TaskStoreError::RevisionConflict))
-        | (Err(TaskStoreError::RevisionConflict), Ok(winner)) => winner,
-        _ => panic!("one fenced write only"),
-    };
-    assert_eq!(
-        winner.specification.revision,
-        current.specification.revision + 1
-    );
-    let (_, page, _, _) = refs(
-        ctx.snapshot(),
-        &read,
-        TaskReferenceRecord::Task(winner.specification.id),
-    )
-    .await;
-    assert_eq!(page.total, 2);
-    assert_eq!(page.results[1].reference, winner.references[0]);
-    assert_eq!(
-        page.results[1].source_revision,
-        winner.specification.revision
-    );
-    let detail = NativeTaskStore::read_task(
-        ctx.snapshot(),
-        &read,
-        graphit_records::task_store::TaskGetInput::current(winner.specification.id),
-        read_limits(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(detail.last_event.as_ref().unwrap().record, winner);
-    assert_eq!(
-        detail.last_event.as_ref().unwrap().references_update,
-        TaskReferenceUpdate::Replace(winner.references.clone())
-    );
-    let pin = super::lexical_index::pin(&f).await;
-    let mut scan = pin.scan();
-    scan.filter("kind = 'reference_projection'").unwrap();
-    let batches: Vec<_> = scan
-        .try_into_stream()
-        .await
-        .unwrap()
-        .try_collect()
-        .await
-        .unwrap();
-    assert_eq!(
-        batches.iter().map(|b| b.num_rows()).sum::<usize>() as u64,
-        winner.specification.revision + session.revision
     );
 }
