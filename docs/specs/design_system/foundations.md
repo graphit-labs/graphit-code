@@ -1,8 +1,8 @@
 # Foundations and tokens
 
-[Design system](../design_system.md) · [Patterns](patterns.md) · [Evolution](evolution.md) · [Workspaces](workspaces.md)
+[Design system](../design_system.md) · [Patterns](patterns.md)
 
-Audience: designers, frontend contributors and agents selecting visual values. Baseline: 2026-09-20. Tables below record actual source values. Guidelines that are not yet shared CSS variables are explicitly marked as design rules.
+Tables record actual source values. Guidelines that are not shared CSS variables are marked as design rules.
 
 ## Color roles
 
@@ -49,8 +49,6 @@ Use foreground/background pairs together. `muted` is a surface in Code; `muted-f
   <a className="mt-4 inline-flex text-primary" href="/task/explorer">Open tasks</a>
 </section>
 ```
-
-This is a composition example, not a new exported component or API.
 
 ### Broker administration: exact tokens
 
@@ -127,8 +125,6 @@ Code imports Public Sans and IBM Plex Mono through Google Fonts in CSS; the site
 
 Current Code work headings use tracking `-0.04em`; site headings `-0.05em`; auth `-0.04em`. Keep monospace text at normal tracking. Use sentence case for user-facing labels, preserve conventional acronyms (AI, API, AST, CLI), and reserve small uppercase captions for established patterns.
 
-Code base typography and the Tailwind `font-sans` utility both use Public Sans with system fallbacks; monospace content uses IBM Plex Mono.
-
 ## Spacing, density and shape
 
 **Design rule for new work:** start with a 4px spacing rhythm: 4/8 for tightly related elements, 12/16 for control groups, 24/32 for panels and 48/64 for major sections. These are recommended composition values, not exported `--space-*` tokens. Existing optical values such as 18, 21 and 27px remain in the baseline; do not describe an exact universal spacing scale that does not exist.
@@ -159,7 +155,7 @@ Breakpoints are based on each surface's composition. They are **not a single sha
 | Broker auth | Workspace max-width 1000px; transaction/header/card max-width 650px; card padding 34px 42px, reduced to 26px 22px at ≤600px |
 | Site | Main wrap max-width 1200px and width `calc(100% - 96px)`; adjustments at ≤1150px, mobile composition/menu at ≤800px, small-screen adjustments at ≤420px |
 
-Code/Broker declare a 320px minimum. Treat 320px as a review case, not certification that every existing route already fits. At 390px, preserve primary actions, wrap explanatory copy, and put unavoidable horizontal scrolling inside tables/code. At 200% zoom, reflow should expose the same work. Test actual available workspace width; a 1280px viewport does not leave 1280px after navigation.
+Code/Broker declare a 320px minimum; review it as an edge case. At 390px, preserve primary actions, wrap explanatory copy, and put unavoidable horizontal scrolling inside tables/code. At 200% zoom, reflow should expose the same work. Test actual available workspace width; a 1280px viewport does not leave 1280px after navigation.
 
 ## Layering and motion
 

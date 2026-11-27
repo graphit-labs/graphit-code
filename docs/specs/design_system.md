@@ -1,96 +1,116 @@
 # Graphit design system
 
-The shared design reference for **Graphit Code, Graphit Broker and the public GitHub Pages site**. Use it when designing a screen, changing a component, writing product copy or reviewing a contribution, including work performed by AI agents.
+Shared visual and interaction reference for **Graphit Code** (the `ui/` app), **Graphit Broker**
+(administration and sign-in, separate repository) and the **public site** (`docs/site/`). Use it
+when designing a screen, changing a component or reviewing UI work.
 
-Baseline: the enterprise redesign of 2026-09-20. This reference describes the source in the accompanying repositories, not a promise that the same revision is deployed everywhere. Documentation is maintained in English, following the repository convention.
+- [Foundations and tokens](design_system/foundations.md) — color, typography, spacing, layout, motion, icons.
+- [Components and patterns](design_system/patterns.md) — navigation, page compositions, shared primitives, forms, dialogs, states, accessibility.
+- Code routes and app structure: [UI architecture](../architecture/ui.md).
 
-## Read the system
+There is no shared component package: each surface implements the rules locally, using the same
+semantic roles.
 
-| Your next decision | Reference |
-| --- | --- |
-| Understand the product, choose a journey and design a screen | Principles and screen brief below |
-| Choose color, typography, spacing, shape, iconography or responsive dimensions | [Foundations and tokens](design_system/foundations.md) |
-| Choose a page journey, find a route owner or use shared work primitives | [Workspaces and page contracts](design_system/workspaces.md) |
-| Build navigation, forms, tables, explorers, feedback or authentication | [Components and interaction patterns](design_system/patterns.md) |
-| Extend the system, verify a change or find the owning source | [Evolution, ownership and validation](design_system/evolution.md) |
-| Understand Code routes and backend contracts | [UI specification](ui_dashboard.md) |
+## Product frame
 
-**How to interpret this reference:** “Current baseline” records verified implementation. “Design rule” is the expectation for new or changed UI. “Adoption gap” identifies an existing difference; documenting a rule does not imply every legacy component already satisfies it. There is no shared component package or automatic token distribution across the three surfaces today.
+Graphit surrounds a probabilistic model with an engineering layer: source-backed context,
+durable decisions, explicit ownership and resumable work. The UI follows that sequence:
 
-## Product concept
+| Stage | Question for the user | Evidence shown |
+|---|---|---|
+| Context | What code, knowledge and prior decisions apply here? | AST/source, Knowledge pages, project/personal Memory |
+| Execution | What are we delivering, who owns it, what's next? | Sessions, tasks, ownership, next actions |
+| Evidence | Why is this work considered complete? | Checks, lifecycle history, linked records |
 
-Graphit enables AI software engineering for an individual, a team or an enterprise. Its differentiator is the engineering layer around the model: source-backed context, durable decisions, explicit ownership, resumable work and evidence attached to completion. The LLM remains probabilistic. Describe determinism in the lifecycle and control rules; never imply that a model's output becomes deterministic or that generated software is guaranteed correct.
-
-The core sequence is **establish context → coordinate execution → inspect evidence**. This is a journey through connected capabilities, not a claim that all work follows a rigid three-step wizard.
-
-The product's goal is software engineering, not optimizing token counts. Knowledge acquired with AI represents an investment: preserved decisions, maintained documentation and verified work let an individual, team or enterprise build progressively on what is already known. Explain the concrete recording and maintenance mechanisms; do not promise automatic retention of everything a model has seen. Token savings are neither the primary value proposition nor a guaranteed outcome.
-
-| Stage | Question the user needs answered | Product evidence |
-| --- | --- | --- |
-| Context | What code, knowledge and prior decisions apply here? | AST/source, maintained knowledge, project/personal memory |
-| Execution | What are we delivering, who owns it and what happens next? | Sessions, task scope, claims, checkpoints and next actions |
-| Evidence | Why is this work considered complete? | Checks, lifecycle history, linked tasks and preserved decisions |
-
-### Surface responsibilities
-
-| Surface | Primary job | Composition |
-| --- | --- | --- |
-| Code | Inspect and coordinate engineering work in a project/ecosystem | Persistent navigation, project context, work area, job-specific catalogues, reading dossiers, investigation and execution tools |
-| Broker | Govern identity, resource access and shared services | Authorized inventory first, scoped administration, explicit editing forms |
-| Site | Explain the value, boundaries and adoption path | Product proposition, engineering model, Code/Broker responsibilities, solo/team/enterprise, installation and docs |
-| Broker authentication | Complete the current identity step | Compact brand bar, transaction progress and one focused server-rendered step |
-
-Solo, team and enterprise share the same engineering model. Enterprise introduces coordination and governance needs; it is not a different decorative theme. The site should explain these differences without inventing product tiers or entitlements.
+| Surface | Job | Composition |
+|---|---|---|
+| Code | inspect and coordinate engineering work | persistent navigation and project context, catalogues, reading dossiers, investigation tools |
+| Broker admin | govern identity, access and shared services | authorized inventory first, then scoped editors |
+| Broker sign-in | complete one identity step | brand bar, transaction context, one server-rendered form |
+| Site | explain value and adoption | editorial sections, install and docs links |
 
 ## Design rules
 
-1. **Start from the work.** Define the user's decision, the source of truth and the next action before choosing a layout.
-2. **Make context persistent.** Keep project, scope and identity visible where they affect an operation. A display name is not a substitute for an immutable identifier in an exact operation.
-3. **Show evidence, not implied confidence.** Every status, count and completion claim must come from domain data. Label illustrative workflows; do not present sample statistics as live telemetry.
-4. **Keep continuity visible.** Intent, owner, next step, decisions and checks must be inspectable across sessions. A chat transcript is not the information architecture.
-5. **Use hierarchy to manage density.** Navigation → page purpose → current context → primary work → supporting detail. Use spacing, alignment, borders and typography before extra colors or cards.
-6. **Make state changes legible.** Distinguish selection, editing, pending submission, confirmed completion and failure. Keep backend permissions and lifecycle rules authoritative.
-7. **Use one visual language, adapted to the job.** Code can be dense, Broker deliberate, and the site spacious. Roles, mark, content principles and interaction expectations stay consistent.
-8. **Preserve access to the work.** Responsive layouts may change composition; they must retain core actions, readable content and keyboard access.
+1. **Start from the work.** Define the user's decision, source of truth and next action before
+   choosing a layout.
+2. **Keep context visible.** Project, version, scope and identity stay visible where they affect
+   an operation. Display names never replace exact identifiers in exact operations.
+3. **Show evidence, not implied confidence.** Statuses, counts and completion come from domain
+   data; illustrative content is labelled.
+4. **Make continuity inspectable.** Intent, owner, next step, decisions and checks are readable
+   across sessions; a chat transcript is not the information architecture.
+5. **Manage density with hierarchy.** Navigation → page purpose → context → primary work →
+   supporting detail. Prefer spacing, alignment and type over extra colors or cards.
+6. **Make state changes legible.** Distinguish selection, editing, pending, confirmed and failed.
+   The backend stays authoritative for permissions and lifecycle.
+7. **One visual language, adapted to the job.** Code is dense, Broker deliberate, the site
+   spacious; roles, mark and interaction rules are shared.
+8. **Preserve access.** Responsive layouts may recompose but keep core actions, readable content
+   and keyboard access.
 
-## Brand and expression
+## Brand
 
-The visual direction is calm, precise and editorial: navy structure, cobalt action, cool neutral surfaces and a restrained bracket mark. Engineering relationships are the visual subject. The new layout does not depend on ornamental gradients, glows, glass effects, stock AI imagery or artificial activity feeds.
+Calm, precise, editorial: navy structure (`#142449`), cobalt action (`#3155D9`), cool neutral
+surfaces (`#F3F6FC`), ink text (`#202D45`), teal success (`#16806A`). No ornamental gradients,
+glows, glass effects or stock AI imagery.
 
-The mark uses opposing brackets to express bounded context. Use the supplied SVG or the existing CSS glyph; do not redraw it per screen. Preserve aspect ratio and white bracket geometry. The small application tile is 34px with an 8px corner radius in the current chrome. For new placements, keep at least one bracket-stroke width of internal breathing room and a quarter-mark width clear of adjacent unrelated content; these are placement rules, not a new asset generator.
+The mark is a pair of opposing brackets ("bounded context"). Use the supplied assets; do not
+redraw it. Product chrome uses a 34 px tile with 8 px radius.
 
-Use “Graphit” for the umbrella, “Graphit Code” and “Graphit Broker” for product references. “Observatory” still appears in legacy Code titles/documentation; it is not a separate design system. Do not rename public routes or contracts as a side effect of a copy change.
+| Asset | Source |
+|---|---|
+| Code logo / favicon | `ui/public/logo.svg`, `ui/public/favicon.svg` |
+| Site logo | `docs/site/assets/logo.svg` |
+| Broker favicon | Broker `crates/broker-server/assets/favicon.svg` |
 
-| Asset | Maintained source |
-| --- | --- |
-| Code logo | [logo.svg](../../ui/public/logo.svg) |
-| Code favicon | [favicon.svg](../../ui/public/favicon.svg) |
-| Site logo | [logo.svg](../site/assets/logo.svg) |
-| Broker favicon | Graphit Broker: `crates/broker-server/assets/favicon.svg` |
-| Product navigation glyphs | Code `index.css`; Broker embedded admin/auth CSS |
+Naming: "Graphit" for the umbrella, "Graphit Code" and "Graphit Broker" for products.
 
-Use diagrams when they explain actual relationships. Label conceptual diagrams as illustrations and give them a readable text equivalent. Product screenshots must represent the current layout, use non-sensitive data and state when fixtures are shown. Raster imagery is optional and must clarify the product rather than replace its explanation.
+## Source ownership
 
-## Screen brief: required before implementation
+| Concern | Source |
+|---|---|
+| Code tokens and global CSS | `ui/src/index.css`, `ui/tailwind.config.js` |
+| Code shell and routes | `ui/src/App.tsx`, `components/layout/{AppShell,Sidebar,WorkspaceSelectors,WorkspaceRefresh}.tsx` |
+| Code work-surface primitives | `components/shared/EngineeringUI.tsx`, `engineering.css` |
+| Code dialogs, toasts, selects | `components/shared/ModalPortal.tsx`, `Toast.tsx`, `StyledSelect.tsx` |
+| Code theme | `ui/src/hooks/useTheme.ts` |
+| Site | `docs/site/index.html`, `styles.css`, `site.js` |
+| Broker admin | Broker `crates/broker-presence/assets/admin/index.html` |
+| Broker sign-in | Broker `crates/broker-presence/src/templates/oauth/` |
 
-Fill this out in the implementation task or design proposal; do not create a separate permanent document for every small screen.
+`components/` paths are relative to `ui/src/`.
+
+## Themes
+
+| Surface | Selector | Persistence |
+|---|---|---|
+| Code | `.dark` / `.light` on the root element | `localStorage['graphit-theme']`, then system preference; `graphit-theme-change` event syncs controls |
+| Broker admin | `body.dark` | `graphit-broker-theme`, default light |
+| Site | `html[data-theme="dark"]` | `graphit-site-theme`, default light |
+| Broker sign-in | light only | — |
+
+Theme preferences are not shared across surfaces.
+
+## Screen brief
+
+Before implementing a new screen, answer:
 
 ```text
 User and goal:
 Starting state and prerequisites:
 Project / identity / resource scope:
 Authoritative data and allowed actions:
-Question this screen answers:
 Primary action and observable completion:
 Supporting information and progressive disclosure:
 Loading / empty / filtered-empty / error / forbidden / stale states:
 Keyboard, narrow-screen and long-content behavior:
-Evidence and validation required:
 Existing pattern to reuse; any justified exception:
 ```
 
-Example — inspect task evidence: start from a selected project and a bounded task catalogue; open exact task detail; show scope, owner, state, checks and history; distinguish missing selection from no matching results and failed retrieval. At narrow widths, present catalogue and detail sequentially. Do not invent a “quality score” or move completion authority into the view. Domain behavior remains in the [Task specification](task_module.md).
+## Changing the system
 
-## Change policy
-
-The canonical reference lives here and in its linked reference pages. Broker documentation links to it; avoid maintaining a divergent prose copy. Each change updates implementation, this reference and its validation evidence in the same delivery. Differences that cannot yet be removed must remain explicit in [adoption gaps](design_system/evolution.md#adoption-gaps).
+1. Reuse an existing pattern's semantic role and behavior; add a new pattern only when none fits.
+2. Specify keyboard, focus, narrow-screen, both themes, pending/empty/error and long content.
+3. A token or mark change is reviewed on every consuming surface (Code, Broker admin, Broker
+   sign-in, site) and both themes.
+4. Update the token tables and patterns here in the same change as the code.
