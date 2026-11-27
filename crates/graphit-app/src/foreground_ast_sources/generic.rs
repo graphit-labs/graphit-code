@@ -1,35 +1,49 @@
-//! Native embedded composition while every parent/child parse owner remains alive.
+//! Native model composition while every parent/child parse owner remains alive.
+//! Models are prepared once per profile and reused by every FILE of a job.
 use crate::ast_parser_resources::AstParserResources;
 use graphit_ast::{
-    antlr_engine::model::ParsedAntlrDocument,
-    catalog::EffectiveProfile,
+    antlr_engine::{
+        generic_model::ParsedGenericAntlrDocument,
+        model::ParsedAntlrDocument,
+        preprocessing::{detect_cobol_format, prepare_cobol},
+    },
+    catalog::{EffectiveProfile, ModelKind},
     native_nn::NativeNnSource,
     prepared_input::{OriginPiece, OriginalProjection, PreparedInput},
-    profiles::ProfileParser,
     semantic_graph::{
         AstGraphAntlrInput, AstGraphEmbeddedComposition, AstGraphError, AstGraphGenericInput,
-        AstGraphJsonInput, AstGraphTsInput, AstSemanticGraphBatch, assemble_graph_antlr,
-        assemble_graph_generic, assemble_graph_json, assemble_graph_ts,
+        AstGraphJsonInput, AstGraphTsInput, AstSemanticGraphBatch,
+        antlr_generic::{AstGraphAntlrGenericInput, assemble_graph_antlr_generic},
+        assemble_graph_antlr, assemble_graph_generic, assemble_graph_json, assemble_graph_ts,
         bind_graph_generic_embedded_host, merge_graph_embedded, observe_graph_embedded,
+        oracle::{AstOracleGraphRows, collect_oracle_graph_rows},
     },
     semantic_model::ParsedJsonDocument,
     symbols::IdentityLimits,
     tree_sitter_context::PreparedTreeSitterContexts,
+    tree_sitter_engine::ParseControl,
     tree_sitter_generic_model::{
         GenericEmbeddedBlock, GenericEmbeddedLanguage, GenericModelError, GenericSemanticDocument,
         ParsedGenericTreeSitterDocument, PreparedGenericTreeSitterModel,
     },
     tree_sitter_model::ParsedTreeSitterDocument,
+    tree_sitter_profile::PreparedTreeSitterProfile,
 };
 use graphit_core::file_io::SnapshotContext;
 use serde_json::json;
 use std::{collections::HashMap, io, sync::Arc};
 
+use super::GenericNnFile;
+
 enum Model<'profile> {
-    Generic(PreparedGenericTreeSitterModel<'profile>),
-    Specialized(PreparedTreeSitterContexts<'profile>),
+    TreeSitter(PreparedTreeSitterContexts<'profile>),
     Json(PreparedTreeSitterContexts<'profile>),
+    Generic(PreparedGenericTreeSitterModel<'profile>),
     Antlr(&'profile EffectiveProfile),
+    GenericAntlr {
+        profile: &'profile EffectiveProfile,
+        postgresql_body: Option<PreparedTreeSitterProfile<'profile>>,
+    },
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -42,13 +56,6 @@ pub(in crate::foreground_ast_sources) struct Models<'profile> {
     parsers: &'profile AstParserResources,
     profiles: &'profile [EffectiveProfile],
     prepared: HashMap<usize, Model<'profile>>,
-}
-
-pub(super) fn source_copy<'a>(source: &NativeNnSource<'a>) -> NativeNnSource<'a> {
-    match source {
-        NativeNnSource::Indexed(raw) => NativeNnSource::Indexed(raw),
-        NativeNnSource::Physical { capture, raw } => NativeNnSource::Physical { capture, raw },
-    }
 }
 
 fn intervals(projection: &OriginalProjection<'_>) -> Option<Vec<(usize, usize)>> {
@@ -91,94 +98,101 @@ impl<'profile> Models<'profile> {
             let profile = self
                 .profiles
                 .get(index)
-                .ok_or(AstGraphError::NativeContract(
-                    "foreign embedded profile index",
-                ))?;
-            let model = match (
-                profile.parser().value(),
-                profile.language().value().as_str(),
-            ) {
-                (
-                    ProfileParser::TreeSitter,
-                    "rust" | "go" | "javascript" | "typescript" | "tsx" | "python",
-                ) => Model::Specialized(self.parsers.contexts(profile, original)?),
-                (ProfileParser::TreeSitter, "json") => {
-                    Model::Json(self.parsers.contexts(profile, original)?)
+                .ok_or(AstGraphError::NativeContract("foreign profile index"))?;
+            let model = match profile.model_kind() {
+                ModelKind::TreeSitter => {
+                    Model::TreeSitter(self.parsers.contexts(profile, original)?)
                 }
-                (ProfileParser::TreeSitter, _) => {
+                ModelKind::Json => Model::Json(self.parsers.contexts(profile, original)?),
+                ModelKind::GenericTreeSitter => {
                     Model::Generic(PreparedGenericTreeSitterModel::prepare(
                         profile,
                         self.parsers.contexts(profile, original)?,
                         original,
                     )?)
                 }
-                (ProfileParser::Antlr4, "db2" | "plsql") => Model::Antlr(profile),
-                _ => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        format!(
-                            "embedded native semantic model unavailable for {}",
-                            profile.grammar().value()
-                        ),
-                    )
-                    .into());
+                ModelKind::Antlr => Model::Antlr(profile),
+                ModelKind::GenericAntlr => {
+                    let postgresql_body = if profile.grammar().value() == "antlr-postgresql" {
+                        let body = self
+                            .profiles
+                            .iter()
+                            .find(|candidate| candidate.language().value() == "plpgsql")
+                            .ok_or_else(|| {
+                                io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    "PostgreSQL requires its shipped PL/pgSQL body profile",
+                                )
+                            })?;
+                        Some(self.parsers.profile(body, original)?)
+                    } else {
+                        None
+                    };
+                    Model::GenericAntlr {
+                        profile,
+                        postgresql_body,
+                    }
                 }
             };
             self.prepared.insert(index, model);
         }
         self.prepared
             .get(&index)
-            .ok_or(AstGraphError::NativeContract(
-                "prepared embedded model disappeared",
-            ))
+            .ok_or(AstGraphError::NativeContract("prepared model disappeared"))
     }
 
+    /// Parse one top-level FILE with its profile's prepared model, composing
+    /// embedded generic blocks. Oracle rows are produced only for ANTLR models.
     #[allow(clippy::too_many_arguments)]
-    pub fn append<'o, 'v, 'request>(
+    pub fn file<'o, 'request>(
         &mut self,
-        parsed: &ParsedGenericTreeSitterDocument<'_, 'profile, 'o, 'v, '_, 'request>,
-        document: &GenericSemanticDocument<'_, 'profile, 'o, 'v, 'request>,
-        batch: AstSemanticGraphBatch,
-        source: &NativeNnSource<'_>,
+        profile: &'profile EffectiveProfile,
+        input: &PreparedInput<'o, 'o, '_, 'request>,
+        source: NativeNnSource<'_>,
         components: &'o [&'o str],
         limits: IdentityLimits,
         original: &Arc<SnapshotContext>,
-        nn: Option<&mut super::GenericNnFile<'_>>,
-    ) -> Result<AstSemanticGraphBatch, AstGraphError>
+        nn: &mut GenericNnFile<'_>,
+    ) -> Result<(AstSemanticGraphBatch, Option<AstOracleGraphRows>), AstGraphError>
     where
         'profile: 'o,
     {
-        let profile = parsed.observations()?.profile;
         let profile_index = self
             .profiles
             .iter()
             .position(|candidate| std::ptr::eq(candidate, profile))
             .ok_or(AstGraphError::NativeContract(
-                "host profile is outside the loaded inventory",
+                "profile is outside the loaded inventory",
             ))?;
-        let source_length = document.original_text()?.len();
         let mut chain = vec![CycleKey {
             profile_index,
-            original_intervals: vec![(0, source_length)],
+            original_intervals: vec![(0, input.original_text().len())],
         }];
-        let batch = AstGraphEmbeddedComposition::new(batch, original)?;
-        self.append_inner(
-            parsed, document, batch, source, components, limits, original, &mut chain, nn,
+        self.parse(
+            profile_index,
+            input,
+            components,
+            limits,
+            source,
+            original,
+            &mut chain,
+            None,
+            Some(nn),
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn append_inner<'o, 'v, 'request>(
+    fn append_embedded<'o, 'v, 'request>(
         &mut self,
         parsed: &ParsedGenericTreeSitterDocument<'_, 'profile, 'o, 'v, '_, 'request>,
         document: &GenericSemanticDocument<'_, 'profile, 'o, 'v, 'request>,
         mut batch: AstGraphEmbeddedComposition,
-        source: &NativeNnSource<'_>,
+        source: NativeNnSource<'_>,
         components: &'o [&'o str],
         limits: IdentityLimits,
         original: &Arc<SnapshotContext>,
         chain: &mut Vec<CycleKey>,
-        mut nn: Option<&mut super::GenericNnFile<'_>>,
+        mut nn: Option<&mut GenericNnFile<'_>>,
     ) -> Result<AstSemanticGraphBatch, AstGraphError>
     where
         'profile: 'o,
@@ -244,7 +258,7 @@ impl<'profile> Models<'profile> {
             };
             chain.push(key);
             let child = prepared.with_input(|input| {
-                let result = self.child(
+                let result = self.parse(
                     *profile_index,
                     input,
                     components,
@@ -262,7 +276,7 @@ impl<'profile> Models<'profile> {
                 result
             });
             chain.pop();
-            let child = child?;
+            let (child, _) = child?;
             merge_graph_embedded(
                 &mut batch,
                 child,
@@ -274,26 +288,26 @@ impl<'profile> Models<'profile> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn child<'o, 'v, 'p, 'request>(
+    fn parse<'o, 'v, 'p, 'request>(
         &mut self,
         profile_index: usize,
         input: &PreparedInput<'o, 'v, 'p, 'request>,
         components: &'o [&'o str],
         limits: IdentityLimits,
-        source: &NativeNnSource<'_>,
+        source: NativeNnSource<'_>,
         original: &Arc<SnapshotContext>,
         chain: &mut Vec<CycleKey>,
         host: Option<(
             &GenericSemanticDocument<'_, '_, '_, '_, '_>,
             &GenericEmbeddedBlock<'_, '_, '_>,
         )>,
-        mut nn: Option<&mut super::GenericNnFile<'_>>,
-    ) -> Result<AstSemanticGraphBatch, AstGraphError>
+        mut nn: Option<&mut GenericNnFile<'_>>,
+    ) -> Result<(AstSemanticGraphBatch, Option<AstOracleGraphRows>), AstGraphError>
     where
         'profile: 'o,
     {
-        match self.prepare(profile_index, original)? {
-            Model::Specialized(factory) => {
+        let batch = match self.prepare(profile_index, original)? {
+            Model::TreeSitter(factory) => {
                 let parsed = ParsedTreeSitterDocument::collect(factory, input, components, limits)?;
                 let document = parsed.assemble()?;
                 if let Some(nn) = nn.as_deref_mut() {
@@ -302,10 +316,10 @@ impl<'profile> Models<'profile> {
                 assemble_graph_ts(
                     AstGraphTsInput {
                         document: &document,
-                        source: source_copy(source),
+                        source,
                     },
                     original,
-                )
+                )?
             }
             Model::Json(factory) => {
                 let parsed = ParsedJsonDocument::collect(factory, input, components, limits)
@@ -317,10 +331,10 @@ impl<'profile> Models<'profile> {
                 assemble_graph_json(
                     AstGraphJsonInput {
                         document: &document,
-                        source: source_copy(source),
+                        source,
                     },
                     original,
-                )
+                )?
             }
             Model::Antlr(profile) => {
                 let parsed = ParsedAntlrDocument::collect(profile, input, components, limits)?;
@@ -328,13 +342,79 @@ impl<'profile> Models<'profile> {
                 if let Some(nn) = nn.as_deref_mut() {
                     nn.antlr_document(&document, source)?;
                 }
-                assemble_graph_antlr(
+                let batch = assemble_graph_antlr(
                     AstGraphAntlrInput {
                         document: &document,
-                        source: source_copy(source),
+                        source,
                     },
                     original,
-                )
+                )?;
+                // Oracle references resolve across FILEs; embedded bodies keep only local rows.
+                if host.is_none() {
+                    let rows = collect_oracle_graph_rows(&document, &batch, original)?;
+                    return Ok((batch, Some(rows)));
+                }
+                batch
+            }
+            Model::GenericAntlr {
+                profile,
+                postgresql_body,
+            } => {
+                if host.is_some() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        format!(
+                            "embedded native semantic model unavailable for {}",
+                            profile.grammar().value()
+                        ),
+                    )
+                    .into());
+                }
+                // COBOL parses its prepared text; the document borrows it.
+                let prepared;
+                let document = if profile.grammar().value() == "antlr-cobol85" {
+                    let text = input.original_text();
+                    prepared = prepare_cobol(text, detect_cobol_format(text), original)
+                        .map_err(io::Error::other)?;
+                    prepared.with_origin_plan(|plan| {
+                        let input = PreparedInput::new(
+                            text.as_bytes(),
+                            prepared.text().as_bytes(),
+                            plan,
+                            original,
+                        )
+                        .map_err(io::Error::other)?;
+                        ParsedGenericAntlrDocument::collect(profile, &input, components, limits)
+                            .map_err(io::Error::other)
+                    })?
+                } else if let Some(body) = postgresql_body {
+                    ParsedGenericAntlrDocument::collect_postgresql(
+                        profile,
+                        body,
+                        input,
+                        components,
+                        limits,
+                        ParseControl {
+                            cancellation: None,
+                            deadline: original.deadline(),
+                        },
+                    )
+                    .map_err(io::Error::other)?
+                } else {
+                    ParsedGenericAntlrDocument::collect(profile, input, components, limits)
+                        .map_err(io::Error::other)?
+                };
+                let batch = assemble_graph_antlr_generic(
+                    AstGraphAntlrGenericInput {
+                        document: &document,
+                        source,
+                    },
+                    original,
+                )?;
+                if let Some(nn) = nn.as_deref_mut() {
+                    nn.antlr_generic_document(&document, source)?;
+                }
+                batch
             }
             Model::Generic(factory) => {
                 let parsed = factory.collect(input, components, limits)?;
@@ -345,7 +425,7 @@ impl<'profile> Models<'profile> {
                 let batch = assemble_graph_generic(
                     AstGraphGenericInput {
                         document: &document,
-                        source: source_copy(source),
+                        source,
                     },
                     original,
                 )?;
@@ -353,10 +433,11 @@ impl<'profile> Models<'profile> {
                 if let Some((host, block)) = host {
                     bind_graph_generic_embedded_host(host, block, &document, &mut batch, original)?;
                 }
-                self.append_inner(
+                self.append_embedded(
                     &parsed, &document, batch, source, components, limits, original, chain, nn,
-                )
+                )?
             }
-        }
+        };
+        Ok((batch, None))
     }
 }

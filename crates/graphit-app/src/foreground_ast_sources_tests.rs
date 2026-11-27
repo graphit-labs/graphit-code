@@ -249,7 +249,7 @@ async fn raw_ignored_build_churn_publishes_and_selected_change_preserves_previou
                 },
             },
             limits,
-            SourceReadLimits::new(max, 64 * 1024, max as u64)?,
+            crate::foreground_ast_sources::read_limits(max)?,
             request.snapshot(),
         )
     };

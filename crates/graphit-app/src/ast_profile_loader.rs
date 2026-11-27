@@ -12,7 +12,7 @@ use graphit_ast::{
     scalar_policy::{RegexLimits, ScalarPolicy},
 };
 use graphit_core::{
-    artifact_store::{CapturedSourceReader, CopyPolicy, SnapshotContext, SourceReadLimits},
+    artifact_store::{CapturedSourceReader, CopyPolicy, SnapshotContext},
     config::{ConfigKey, ConfigSnapshot, ConfigSource, ConfigStore},
     project_paths::{InstallationPaths, ProjectPaths},
 };
@@ -222,7 +222,7 @@ impl AstProfileLoader {
                 &path,
                 graphit_fs::NodeKind::File,
                 &self.policy.snapshot_policy(CopyPolicy::FollowLinks, [])?,
-                SourceReadLimits::new(max, 64 * 1024, max as u64)?,
+                crate::foreground_ast_sources::read_limits(max)?,
                 Arc::clone(original),
             )?;
             let file = reader.open_file(Path::new(""))?;
