@@ -337,7 +337,13 @@ async fn explicit_task_context_uses_current_records_over_root_mcp_and_cli() {
     .unwrap();
     let repeated = String::from_utf8(bytes).unwrap();
     let current = projection(&repeated);
-    assert_eq!(current["session"], payload["session"]);
+    // The session view embeds its task heads, so only those may change.
+    for field in ["id", "title", "strategy", "status", "progress", "revision"] {
+        assert_eq!(
+            current["session"][field], payload["session"][field],
+            "{field}"
+        );
+    }
     assert_eq!(current["tasks"][0], payload["tasks"][0]);
     assert!(repeated.contains("New checkpoint after context compaction α"));
     assert!(!first.contains("New checkpoint after context compaction α"));

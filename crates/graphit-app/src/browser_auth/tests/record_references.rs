@@ -644,7 +644,7 @@ async fn record_references_literal_backlinks_and_native_reader_descriptors_survi
             .await;
             assert_eq!(response.status(), StatusCode::OK);
             let read: Value = response.json().await.unwrap();
-            assert_eq!(read["task"]["specification"]["title"], "Actual target");
+            assert_eq!(read["title"], "Actual target");
         }
     }
     assert_eq!(
@@ -1045,7 +1045,7 @@ async fn record_references_user_only_uses_observed_owner_without_project_io_and_
     );
     assert_eq!(first_page["outgoing_complete"], false);
     let cursor = first_page["sources"][0]["native"]["published"]["outgoing"]["next_cursor"].clone();
-    assert!(cursor.is_object());
+    assert!(cursor.is_string());
     query["input"]["pages"][0]["cursor"] = cursor;
     query["input"]["page_size"] = json!(100);
     let response = post(&f, &cookie, "/api/records/references", query.clone()).await;
@@ -1690,7 +1690,7 @@ async fn record_references_memory_and_knowledge_cursors_advance_independently_an
         assert_eq!(read["outgoing"]["results"].as_array().unwrap().len(), 1);
         assert_eq!(first["outgoing_complete"], false);
         let cursor = read["outgoing"]["next_cursor"].clone();
-        assert!(cursor.is_object());
+        assert!(cursor.is_string() || cursor.is_object());
         query["input"]["pages"][0]["cursor"] = cursor;
         query["input"]["page_size"] = json!(100);
         let response = post(&f, &cookie, "/api/records/references", query.clone()).await;

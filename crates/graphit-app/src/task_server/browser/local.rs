@@ -338,14 +338,14 @@ impl TaskServer {
             } else {
                 None
             };
-            let mut value = bounded_value(
+            let value = bounded_value(
                 execute_task_read(&self.0, paths, query, original, &admission, service)
                     .await
                     .map_err(ReadFailure::task)?,
                 self.0.policy.content.max_output_bytes,
             )
             .map_err(|_| fail("response_limit"))?;
-            BrowserReadOutput::Json(value["result"].take())
+            BrowserReadOutput::Json(value)
         };
         admission
             .recheck()

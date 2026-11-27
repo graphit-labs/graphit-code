@@ -310,7 +310,7 @@ async fn fresh_project_denial_provider_removal_and_browser_boundaries_precede_st
     let cookie = fixture.login().await;
     let empty = fixture.task_read(&cookie, "session-heads", json!({})).await;
     assert_eq!(empty.status(), StatusCode::OK);
-    assert_eq!(empty.json::<Value>().await.unwrap(), "NoCorpus");
+    assert_eq!(empty.json::<Value>().await.unwrap(), json!({"items":[]}));
     fixture.issuer.project_grant.store(false, Ordering::Release);
     let denied = fixture.task_read(&cookie, "session-heads", json!({})).await;
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);

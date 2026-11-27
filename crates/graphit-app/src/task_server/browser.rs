@@ -997,17 +997,18 @@ impl TaskServer {
                     super::execute_task_read(&self.0, paths, *input, original, &admission, service)
                         .await
                         .map_err(ReadFailure::task)?;
-                super::bounded_value(output, self.0.policy.content.max_output_bytes).map_err(
-                    |error| {
-                        failure(
-                            if error.io_error_kind() == Some(std::io::ErrorKind::FileTooLarge) {
-                                "response_limit"
-                            } else {
-                                "response_encoding_failed"
-                            },
-                        )
-                    },
-                )?
+                let output = super::bounded_value(output, self.0.policy.content.max_output_bytes)
+                    .map_err(|error| {
+                    failure(
+                        if error.io_error_kind() == Some(std::io::ErrorKind::FileTooLarge) {
+                            "response_limit"
+                        } else {
+                            "response_encoding_failed"
+                        },
+                    )
+                })?;
+                // Lean task reads are the whole response body.
+                json!({ "result": output })
             }
             Some(BrowserReadInput::References(query)) => crate::foreground_task_references::read(
                 original.snapshot(),
@@ -1138,7 +1139,7 @@ mod response_tests {
             .unwrap();
         assert_eq!(
             serde_json::from_slice::<Value>(&body).unwrap(),
-            json!({"error":{"code":"incomplete_corpus"}})
+            json!({"error":{"code":"incomplete_corpus","message":"memory store failure"}})
         );
     }
 }

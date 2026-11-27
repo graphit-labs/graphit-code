@@ -351,10 +351,7 @@ async fn reopened_current_creation_full_history_filters_and_deleted_are_canonica
         detail["native"]["memory"],
         serde_json::to_value(&changed).unwrap()
     );
-    assert_eq!(
-        detail["native"]["creation"]["input"]["idempotency_key"],
-        "ordinary"
-    );
+    assert_eq!(detail["native"]["creation"]["input"]["title"], "ordinary");
     assert_eq!(
         detail["native"]["creation"]["memory"],
         serde_json::to_value(&ordinary).unwrap()
