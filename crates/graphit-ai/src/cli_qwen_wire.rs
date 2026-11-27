@@ -108,10 +108,6 @@ pub enum QwenEventData<'a> {
     Control,
 }
 pub type QwenEvent<'a> = StreamEvent<'a, QwenEventData<'a>>;
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Keep audited native frames borrowed inline without allocating each event."
-)]
 #[derive(Deserialize)]
 struct Content<'a> {
     #[serde(borrow)]

@@ -536,10 +536,11 @@ fn canonical_schema_requires_native_parent_ids_usage_and_result_without_flat_ali
         let e=decode_qwen_frame(bytes,&policy.wire,&c).err().unwrap();
         assert!(!format!("{e:?}").contains("flat"));
     }
-    assert!(matches!(
-        decode_qwen_frame(br#"{"type":"new-kind","native":1e-4}"#, &policy.wire, &c).unwrap(),
-        None
-    ));
+    assert!(
+        decode_qwen_frame(br#"{"type":"new-kind","native":1e-4}"#, &policy.wire, &c)
+            .unwrap()
+            .is_none()
+    );
     let Some(e) = decode_qwen_frame(TOOLS, &policy.wire, &c).unwrap() else {
         panic!("known")
     };

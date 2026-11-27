@@ -1500,7 +1500,7 @@ pub(crate) mod tests {
         let mut decision =
             crate::knowledge_conversation::ConversationDecisionGuard::new(Arc::clone(&entry));
         let mut request = <Claude as StreamCli>::request(
-            &service,
+            service,
             temp.path(),
             "fixture-model",
             "fixture prompt".into(),
@@ -1601,7 +1601,7 @@ pub(crate) mod tests {
             entered: Some(entered),
         };
         let mut request = <Claude as StreamCli>::request(
-            &service,
+            service,
             temp.path(),
             "fixture-model",
             "fixture prompt".into(),

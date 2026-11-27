@@ -96,10 +96,6 @@ pub enum ClaudeEventData<'a> {
     RateLimit,
 }
 pub type ClaudeEvent<'a> = StreamEvent<'a, ClaudeEventData<'a>>;
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Keep the audited native frame borrowed inline without allocating each event."
-)]
 #[derive(Deserialize)]
 struct Content<'a> {
     #[serde(borrow)]

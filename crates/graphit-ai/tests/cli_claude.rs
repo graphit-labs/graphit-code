@@ -505,10 +505,11 @@ fn canonical_schema_rejects_flat_delta_invalid_ids_and_tool_input_and_keeps_unkn
         br#"{"type":"assistant","message":{"model":"m","content":[{"type":"tool_use","id":"i","name":"Read","input":[]}]}}"#,
         br#"{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"duration_api_ms":1,"num_turns":1,"session_id":"session","origin":{"kind":null}}"#,
     ] {let e=decode_claude_frame(bytes,&policy.wire,&c).err().unwrap();assert!(!format!("{e:?}").contains("flat"));}
-    assert!(matches!(
-        decode_claude_frame(br#"{"type":"new-kind","native":1e-4}"#, &policy.wire, &c).unwrap(),
-        None
-    ));
+    assert!(
+        decode_claude_frame(br#"{"type":"new-kind","native":1e-4}"#, &policy.wire, &c)
+            .unwrap()
+            .is_none()
+    );
     let event = decode_claude_frame(TOOLS, &policy.wire, &c).unwrap();
     let Some(event) = event else { panic!("known") };
     assert_eq!(event.native.get().as_bytes(), TOOLS);
