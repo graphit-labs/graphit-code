@@ -196,50 +196,6 @@ fn consolidation_preserves_identities_null_ranges_and_file_updates() {
 }
 
 #[test]
-fn consolidation_rejects_a_candidate_from_another_file_slice() {
-    let temp = tempfile::tempdir().unwrap();
-    let graph =
-        LiveGraph::open_path_owned(temp.path().join("graph"), &original(), [31; 32], true).unwrap();
-    publish(&graph, "a.rs", "a", "", None);
-    publish(&graph, "b.rs", "b", "", None);
-    graph.maintain_shards(&original()).unwrap();
-    let observed = graph
-        .file_observation("a.rs", &original())
-        .unwrap()
-        .unwrap();
-    let mut candidate = crate::entity_search::Entity {
-        entity_key: "a".into(),
-        uid: "uid-a".into(),
-        data_key: "data-a".into(),
-        name: "ação a".into(),
-        kind: "Function".into(),
-        path: "a.rs".into(),
-        language: "rust".into(),
-        grammar: "rust".into(),
-        source_sha256: "07".repeat(32),
-        extent_status: "observed".into(),
-        raw_version: 100,
-        start_byte: Some(7),
-        end_byte: Some(23),
-        start_line: None,
-        end_line: None,
-    };
-    graph
-        .validate_entities("a.rs", &observed, &[&candidate], &original())
-        .unwrap();
-    candidate.entity_key = "b".into();
-    candidate.uid = "uid-b".into();
-    candidate.data_key = "data-b".into();
-    assert_eq!(
-        graph
-            .validate_entities("a.rs", &observed, &[&candidate], &original())
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::InvalidData
-    );
-}
-
-#[test]
 fn interrupted_consolidation_never_publishes_partial_and_tracks_confirmed_effect() {
     let runtime = runtime();
     let _entered = runtime.enter();

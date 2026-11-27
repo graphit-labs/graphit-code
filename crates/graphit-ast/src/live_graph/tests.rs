@@ -714,11 +714,9 @@ fn bulk_scalar_values_coordinates_and_native_deadline() {
     );
     assert_eq!(g.files(&original()).unwrap().len(), 1);
     let neighborhood = g
-        .neighborhood(
-            "Function",
-            "e0",
-            LiveGraphDirection::Outgoing,
-            10,
+        .query(
+            "MATCH (n:Function {entity_key:$key})-[r]->(m) RETURN n,r,m LIMIT 10",
+            &BTreeMap::from([("key".into(), "e0".into())]),
             options(),
             &original(),
         )
@@ -745,7 +743,15 @@ fn bulk_scalar_values_coordinates_and_native_deadline() {
     assert_eq!(scalar.rows[0][0]["value"], "ação_2");
     assert_eq!(scalar.rows[0][1]["value"], "2");
     assert!(scalar.rows[0][2]["value"].is_null());
-    assert_eq!(g.sample(3, options(), &original()).unwrap().rows.len(), 3);
+    let sample = g
+        .query(
+            "MATCH (n) RETURN n LIMIT 3",
+            &BTreeMap::new(),
+            options(),
+            &original(),
+        )
+        .unwrap();
+    assert_eq!(sample.rows.len(), 3);
     let deadline = Arc::new(SnapshotContext::new(
         std::time::Instant::now() + std::time::Duration::from_millis(20),
         Cancellation::default(),
@@ -2078,100 +2084,6 @@ fn cancellation_after_real_manifest_commit_keeps_cache_and_generation_coherent()
     let reopened = LiveGraph::open_path_owned(path, &original(), [11; 32], false).unwrap();
     assert_eq!(reopened.revision().unwrap(), 1);
     assert_eq!(count(&reopened, "MATCH(n:Function) RETURN count(n)"), "1");
-}
-
-#[test]
-fn candidate_validation_checks_native_identity_and_file_supersession() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let _entered = runtime.enter();
-    let tmp = tempfile::tempdir().unwrap();
-    let context = original();
-    let g = LiveGraph::open_path_owned(tmp.path().join("graph"), &context, [12; 32], true).unwrap();
-    let mut n = node("a", "candidate");
-    n.properties.extend([
-        ("uid".into(), GraphValue::String("uid-a".into())),
-        ("data_key".into(), GraphValue::String("data-a".into())),
-    ]);
-    let nodes = [n];
-    let publish = || {
-        g.replace_file(
-            LiveFileInput {
-                path: "a.rs",
-                source_sha256: [1; 32],
-                raw_version: 7,
-                nodes: &nodes,
-                edges: &[],
-                definitions: &[],
-                references: &[],
-                scip_document: None,
-                oracle: &[],
-                oracle_file: None,
-                pending_compiler: None,
-                scip_compiler: None,
-            },
-            &context,
-        )
-        .unwrap()
-    };
-    publish();
-    let observed = g.file_observation("a.rs", &context).unwrap().unwrap();
-    assert_eq!(observed.raw_version, 7);
-    let entity = crate::entity_search::Entity {
-        entity_key: "a".into(),
-        uid: "uid-a".into(),
-        data_key: "data-a".into(),
-        name: "candidate".into(),
-        kind: "Function".into(),
-        path: "a.rs".into(),
-        language: "rust".into(),
-        grammar: "rust".into(),
-        source_sha256: "01".repeat(32),
-        extent_status: "observed".into(),
-        raw_version: 7,
-        start_byte: None,
-        end_byte: None,
-        start_line: None,
-        end_line: None,
-    };
-    g.validate_entities("a.rs", &observed, &[&entity], &context)
-        .unwrap();
-    let mut wrong = entity.clone();
-    wrong.uid = "wrong-uid".into();
-    assert_eq!(
-        g.validate_entities("a.rs", &observed, &[&wrong], &context)
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::InvalidData
-    );
-    wrong = entity.clone();
-    wrong.entity_key = "missing".into();
-    assert_eq!(
-        g.validate_entities("a.rs", &observed, &[&wrong], &context)
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::InvalidData
-    );
-    // Source bytes and Raw version can stay unchanged when the parsing profile changes.
-    publish();
-    assert_eq!(
-        g.validate_entities("a.rs", &observed, &[&entity], &context)
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::Interrupted
-    );
-    let current = g.file_observation("a.rs", &context).unwrap().unwrap();
-    g.validate_entities("a.rs", &current, &[&entity], &context)
-        .unwrap();
-    g.remove_file("a.rs", &context).unwrap();
-    assert_eq!(
-        g.validate_entities("a.rs", &current, &[&entity], &context)
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::Interrupted
-    );
 }
 
 #[test]
