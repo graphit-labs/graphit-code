@@ -78,7 +78,7 @@ pub struct AuthDocumentStore {
     identity: Arc<()>,
 }
 
-/// Current bytes and the short publisher lock; dropping performs no publication.
+/// Current bytes under the publisher lock; dropping performs no publication.
 #[must_use]
 pub struct AuthDocumentMutation<'a> {
     store: &'a AuthDocumentStore,
@@ -99,7 +99,10 @@ impl AuthDocumentStore {
             #[cfg(feature = "auth-test-support")]
             identity: Arc::new(()),
         };
-        store.check(original)?;
+        original.check()?;
+        if !std::fs::metadata(&store.root)?.is_dir() {
+            return Err(AuthDocumentError::Unavailable);
+        }
         Ok(store)
     }
     pub fn root(&self) -> &Path {
@@ -139,7 +142,6 @@ impl AuthDocumentStore {
     }
     fn check(&self, original: &SnapshotContext) -> Result<(), AuthDocumentError> {
         original.check()?;
-        private_document::private_directory(&self.root)?;
         Ok(())
     }
 }

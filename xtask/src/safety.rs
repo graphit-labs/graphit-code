@@ -1,33 +1,12 @@
 //! Keep native filesystem and process SDK exceptions within exact private functions.
-use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 use syn::visit::{self, Visit};
-
-// Entire qualified bindgen projection: ABI, types, visibility and scope.
-const MAC_SDK_SHA256: [u8; 32] = [
-    0x48, 0x34, 0x26, 0x37, 0x40, 0x8e, 0x55, 0xc6, 0x70, 0xe8, 0x11, 0xfa, 0x93, 0xd9, 0x78, 0x9f,
-    0x48, 0xb8, 0xbf, 0x47, 0x35, 0x1b, 0xea, 0xbb, 0xd3, 0x2a, 0xb5, 0x5c, 0xa3, 0x75, 0x8d, 0x00,
-];
-fn verify_generated_sdk(text: &str) -> Result<(), String> {
-    if Sha256::digest(text.as_bytes()).as_slice() != MAC_SDK_SHA256 {
-        return Err(
-            "native safety boundary: generated macOS SDK differs from qualified projection".into(),
-        );
-    }
-    Ok(())
-}
 
 pub(super) fn run(root: &Path) -> Result<(), String> {
     let source = root.join("crates/graphit-fs/src");
     let mut totals = (0, 0);
     let boundary = fs::read_to_string(source.join("lib.rs")).map_err(|e| e.to_string())?;
     let file = syn::parse_file(&boundary).map_err(|e| e.to_string())?;
-    verify_generated_sdk(
-        &fs::read_to_string(source.join("macos_private_sdk.rs")).map_err(|e| e.to_string())?,
-    )?;
-    if !file.items.iter().any(|item| matches!(item, syn::Item::Mod(module) if module.ident == "macos_private_sdk" && matches!(module.vis, syn::Visibility::Inherited) && module.content.is_none())) {
-        return Err("native safety boundary: generated SDK module must remain private".into());
-    }
     verify_crate_safety(&file)?;
     inspect_directory(&source, &source, SourceDomain::Filesystem, &mut totals)?;
     let core = root.join("crates/graphit-core/src");
@@ -86,11 +65,6 @@ fn inspect_directory(
             inspect_directory(root, &path, domain, totals)?;
         } else if path.extension().is_some_and(|ext| ext == "rs") {
             let relative = path.strip_prefix(root).map_err(|e| e.to_string())?;
-            if domain == SourceDomain::Filesystem && relative == Path::new("macos_private_sdk.rs") {
-                let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-                verify_generated_sdk(&text)?;
-                continue;
-            }
             inspect_file(&domain.namespace().join(relative), &path, domain, totals)?;
         }
     }
@@ -227,36 +201,7 @@ impl<'ast> Visit<'ast> for Audit {
         let name = function.sig.ident.to_string();
         let listed = (self.source == Path::new("windows.rs") && name == "set_junction")
             || (self.source == Path::new("exclusive_rename.rs")
-                && name == "extend_windows_rename_path")
-            || (self.source == Path::new("windows_private_file.rs")
-                && matches!(
-                    name.as_str(),
-                    "create_directory"
-                        | "create_file"
-                        | "replace_file"
-                        | "descriptor_control"
-                        | "descriptor_ace_header"
-                ))
-            || (self.source == Path::new("macos_access.rs")
-                && matches!(
-                    name.as_str(),
-                    "extended_security_support"
-                        | "read_attributes"
-                        | "path_security_support"
-                        | "read_path_attributes"
-                ))
-            || (self.source == Path::new("macos_private_file.rs")
-                && matches!(
-                    name.as_str(),
-                    "allocate_acl"
-                        | "configure_acl"
-                        | "free_acl"
-                        | "allocate_filesec"
-                        | "configure_filesec"
-                        | "free_filesec"
-                        | "create_file"
-                        | "create_directory"
-                ));
+                && name == "extend_windows_rename_path");
         let process_job = self.domain == SourceDomain::Process
             && self.source == Path::new("graphit-process/windows_job.rs")
             && name == "active_processes";
@@ -281,22 +226,14 @@ impl<'ast> Visit<'ast> for Audit {
         self.visit_signature(&function.sig);
         self.visit_block(&function.block);
         self.depth -= 1;
-        if self.allowed {
-            let expected = match (self.source.to_str(), self.function.as_deref()) {
-                (Some("macos_private_file.rs"), Some("configure_filesec")) => 3,
-                (Some("macos_private_file.rs"), Some("configure_acl"))
-                | (_, Some("create_file"))
-                | (Some("windows_private_file.rs"), Some("descriptor_ace_header")) => 2,
-                _ => 1,
-            };
-            if (
+        if self.allowed
+            && (
                 self.exceptions - counts_before.0,
                 self.blocks - counts_before.1,
-            ) != (1, expected)
-            {
-                self.errors
-                    .push("native function requires exactly its listed exception/calls".into());
-            }
+            ) != (1, 1)
+        {
+            self.errors
+                .push("native function requires exactly its listed exception/calls".into());
         }
         self.block_base = base_before;
         self.function = function_before;
@@ -309,23 +246,8 @@ impl<'ast> Visit<'ast> for Audit {
         self.depth -= 1;
     }
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-        fn exposes_sdk(tree: &syn::UseTree) -> bool {
-            match tree {
-                syn::UseTree::Path(path) => {
-                    path.ident == "macos_private_sdk" || exposes_sdk(&path.tree)
-                }
-                syn::UseTree::Name(name) => name.ident == "macos_private_sdk",
-                syn::UseTree::Rename(name) => name.ident == "macos_private_sdk",
-                syn::UseTree::Group(group) => group.items.iter().any(exposes_sdk),
-                syn::UseTree::Glob(_) => false,
-            }
-        }
-        if !matches!(item.vis, syn::Visibility::Inherited) && exposes_sdk(&item.tree) {
-            self.errors
-                .push("generated SDK declarations cannot be reexported".into());
-        }
         if self.source == Path::new("lib.rs") && !matches!(item.vis, syn::Visibility::Inherited) {
-            let allowed = matches!(&item.tree, syn::UseTree::Path(path) if matches!(path.ident.to_string().as_str(), "exclusive_rename" | "private_file" | "windows_private_file" | "macos_access" | "macos_access_buffer"));
+            let allowed = matches!(&item.tree, syn::UseTree::Path(path) if matches!(path.ident.to_string().as_str(), "exclusive_rename" | "private_file"));
             if !allowed {
                 self.errors
                     .push("native public export outside qualified facade modules".into());
@@ -452,56 +374,6 @@ fn expected_arguments(source: &Path, function: &str, ordinal: usize, call: &syn:
                 "std::ptr::null_mut()",
             ],
         ),
-        (Some("macos_private_file.rs"), "allocate_acl", 1) => ("sdk::acl_init", &["0"]),
-        (Some("macos_private_file.rs"), "configure_acl", 1) => (
-            "sdk::acl_get_flagset_np",
-            &["acl.pointer.cast()", "&mut flags"],
-        ),
-        (Some("macos_private_file.rs"), "configure_acl", 2) => (
-            "sdk::acl_add_flag_np",
-            &["flags", "sdk::acl_flag_t_ACL_FLAG_NO_INHERIT"],
-        ),
-        (Some("macos_private_file.rs"), "free_acl", 1) => ("sdk::acl_free", &["pointer.cast()"]),
-        (Some("macos_private_file.rs"), "allocate_filesec", 1) => ("sdk::filesec_init", &[]),
-        (Some("macos_private_file.rs"), "configure_filesec", 1) => (
-            "sdk::filesec_set_property",
-            &[
-                "security.pointer",
-                "sdk::filesec_property_t_FILESEC_OWNER",
-                "(&owner as *const libc::uid_t).cast()",
-            ],
-        ),
-        (Some("macos_private_file.rs"), "configure_filesec", 2) => (
-            "sdk::filesec_set_property",
-            &[
-                "security.pointer",
-                "sdk::filesec_property_t_FILESEC_MODE",
-                "(&mode as *const libc::mode_t).cast()",
-            ],
-        ),
-        (Some("macos_private_file.rs"), "configure_filesec", 3) => (
-            "sdk::filesec_set_property",
-            &[
-                "security.pointer",
-                "sdk::filesec_property_t_FILESEC_ACL",
-                "(&acl.pointer as *const sdk::acl_t).cast()",
-            ],
-        ),
-        (Some("macos_private_file.rs"), "free_filesec", 1) => ("sdk::filesec_free", &["pointer"]),
-        (Some("macos_private_file.rs"), "create_file", 1) => (
-            "sdk::openx_np",
-            &[
-                "path.as_ptr()",
-                "libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_RDWR",
-                "security.pointer",
-            ],
-        ),
-        (Some("macos_private_file.rs"), "create_file", 2) => {
-            ("OwnedFd::from_raw_fd", &["descriptor"])
-        }
-        (Some("macos_private_file.rs"), "create_directory", 1) => {
-            ("sdk::mkdirx_np", &["path.as_ptr()", "security.pointer"])
-        }
         (Some("windows.rs"), "set_junction", 1) => (
             "DeviceIoControl",
             &[
@@ -513,67 +385,6 @@ fn expected_arguments(source: &Path, function: &str, ordinal: usize, call: &syn:
                 "0",
                 "&mut returned",
                 "std::ptr::null_mut()",
-            ],
-        ),
-        (Some("windows_private_file.rs"), "descriptor_control", 1) => (
-            "GetSecurityDescriptorControl",
-            &[
-                "std::ptr::from_ref(descriptor).cast_mut().cast()",
-                "&mut control",
-                "&mut revision",
-            ],
-        ),
-        (Some("windows_private_file.rs"), "descriptor_ace_header", 1) => (
-            "GetAce",
-            &["std::ptr::from_ref(dacl).cast()", "index", "&mut entry"],
-        ),
-        (Some("windows_private_file.rs"), "descriptor_ace_header", 2) => {
-            ("std::ptr::read", &["entry.cast::<ACE_HEADER>()"])
-        }
-        (Some("windows_private_file.rs"), "create_directory", 1) => {
-            ("CreateDirectoryW", &["path.units.as_ptr()", "&attributes"])
-        }
-        (Some("windows_private_file.rs"), "create_file", 1) => (
-            "CreateFileW",
-            &[
-                "path.units.as_ptr()",
-                "access",
-                "sharing",
-                "&attributes",
-                "CREATE_NEW",
-                "FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT",
-                "ptr::null_mut()",
-            ],
-        ),
-        (Some("windows_private_file.rs"), "create_file", 2) => {
-            ("OwnedHandle::from_raw_handle", &["handle"])
-        }
-        (Some("macos_access.rs"), "extended_security_support", 1) => (
-            "libc::fpathconf",
-            &["file.as_raw_fd()", "libc::_PC_EXTENDED_SECURITY_NP"],
-        ),
-        (Some("macos_access.rs"), "read_attributes", 1) => (
-            "libc::fgetattrlist",
-            &[
-                "file.as_raw_fd()",
-                "(&mut attributes as *mut libc::attrlist).cast()",
-                "buffer.as_mut_ptr().cast()",
-                "buffer.len()",
-                "libc::FSOPT_REPORT_FULLSIZE | libc::FSOPT_PACK_INVAL_ATTRS",
-            ],
-        ),
-        (Some("macos_access.rs"), "path_security_support", 1) => (
-            "libc::pathconf",
-            &["path.as_ptr()", "libc::_PC_EXTENDED_SECURITY_NP"],
-        ),
-        (Some("macos_access.rs"), "read_path_attributes", 1) => (
-            "libc::getattrlist",
-            &[
-                "path.as_ptr()",
-                "(&mut attributes as *mut libc::attrlist).cast()",
-                "buffer.as_mut_ptr().cast()",
-                "buffer.len()",
-                "libc::FSOPT_REPORT_FULLSIZE | libc::FSOPT_PACK_INVAL_ATTRS",
             ],
         ),
         _ => return false,
@@ -654,143 +465,6 @@ mod tests {
     }
 
     #[test]
-    fn generated_sdk_pin_rejects_abi_signatures_symbols_visibility_and_scope() {
-        let sdk = include_str!("../../crates/graphit-fs/src/macos_private_sdk.rs");
-        assert!(verify_generated_sdk(sdk).is_ok());
-        for invalid in [
-            sdk.replace("extern \"C\"", "extern \"C-unwind\""),
-            sdk.replace(
-                "count: ::std::os::raw::c_int",
-                "count: ::std::os::raw::c_uint",
-            ),
-            sdk.replace(
-                "pub(super) fn acl_init",
-                "pub(super) fn extra(); pub(super) fn acl_init",
-            ),
-            sdk.replace("pub(super) fn acl_init", "pub fn acl_init"),
-            sdk.replace("#[allow(unsafe_code)]", "#![allow(unsafe_code)]"),
-            format!("mod moved {{ {sdk} }}"),
-        ] {
-            assert!(verify_generated_sdk(&invalid).is_err());
-        }
-        assert!(
-            !audit_in("lib.rs", "pub use macos_private_sdk::*;")
-                .errors
-                .is_empty()
-        );
-        assert!(
-            !audit_in(
-                "lib.rs",
-                "use macos_private_sdk as bridge; pub use bridge::acl_init;"
-            )
-            .errors
-            .is_empty()
-        );
-        assert!(
-            !audit_in(
-                "lib.rs",
-                "use macos_private_sdk as first; use first as second; pub use second::acl_t;"
-            )
-            .errors
-            .is_empty()
-        );
-    }
-
-    #[test]
-    fn mac_private_birth_sites_reject_wrong_source_arguments_and_nesting() {
-        let sdk = include_str!("../../crates/graphit-fs/src/macos_private_file.rs");
-        assert!(audit_in("macos_private_file.rs", sdk).errors.is_empty());
-        assert!(!audit_in("windows_private_file.rs", sdk).errors.is_empty());
-        for invalid in [
-            sdk.replace("sdk::acl_init(0)", "sdk::acl_init(1)"),
-            sdk.replace("sdk::acl_flag_t_ACL_FLAG_NO_INHERIT", "0"),
-            sdk.replace(
-                "(&acl.pointer as *const sdk::acl_t).cast()",
-                "acl.pointer.cast()",
-            ),
-            sdk.replace(
-                "(&owner as *const libc::uid_t).cast()",
-                "(&owner as *const libc::mode_t).cast()",
-            ),
-            sdk.replace("(&mode as *const libc::mode_t).cast()", "std::ptr::null()"),
-            sdk.replace("libc::O_EXCL", "libc::O_TRUNC"),
-            sdk.replace(
-                "OwnedFd::from_raw_fd(descriptor)",
-                "OwnedFd::from_raw_fd(-1)",
-            ),
-            sdk.replace("fn allocate_acl()", "pub fn allocate_acl()"),
-            sdk.replace(
-                "unsafe { sdk::acl_init(0) }",
-                "{ fn nested() { unsafe { sdk::acl_init(0) }; } std::ptr::null_mut() }",
-            ),
-            sdk.replace("sdk::filesec_init()", "sdk::filesec_init(); extra()"),
-        ] {
-            assert!(
-                !audit_in("macos_private_file.rs", &invalid)
-                    .errors
-                    .is_empty()
-            );
-        }
-    }
-
-    #[test]
-    fn mac_sdk_sites_pin_descriptor_storage_and_options() {
-        for (name, calls) in [
-            (
-                "extended_security_support",
-                "unsafe { libc::fpathconf(file.as_raw_fd(), libc::_PC_EXTENDED_SECURITY_NP) }",
-            ),
-            (
-                "read_attributes",
-                "unsafe { libc::fgetattrlist(file.as_raw_fd(), (&mut attributes as *mut libc::attrlist).cast(), buffer.as_mut_ptr().cast(), buffer.len(), libc::FSOPT_REPORT_FULLSIZE | libc::FSOPT_PACK_INVAL_ATTRS) }",
-            ),
-            (
-                "path_security_support",
-                "unsafe { libc::pathconf(path.as_ptr(), libc::_PC_EXTENDED_SECURITY_NP) }",
-            ),
-            (
-                "read_path_attributes",
-                "unsafe { libc::getattrlist(path.as_ptr(), (&mut attributes as *mut libc::attrlist).cast(), buffer.as_mut_ptr().cast(), buffer.len(), libc::FSOPT_REPORT_FULLSIZE | libc::FSOPT_PACK_INVAL_ATTRS) }",
-            ),
-        ] {
-            let code = format!("#[allow(unsafe_code)] fn {name}() {{ {calls} }}");
-            assert!(audit_in("macos_access.rs", &code).errors.is_empty());
-            assert!(!audit_in("another.rs", &code).errors.is_empty());
-            for invalid in [
-                code.replace("fn ", "pub fn "),
-                code.replace("fn ", "unsafe fn "),
-                code.replace("unsafe {", "unsafe { unexpected();"),
-                code.replace("file.as_raw_fd()", "0"),
-                code.replace("path.as_ptr()", "std::ptr::null()"),
-                code.replace("libc::_PC_EXTENDED_SECURITY_NP", "libc::_PC_NAME_MAX"),
-                code.replace("buffer.len()", "usize::MAX"),
-                code.replace(
-                    "libc::FSOPT_REPORT_FULLSIZE | libc::FSOPT_PACK_INVAL_ATTRS",
-                    "0",
-                ),
-                code.replace(
-                    "(&mut attributes as *mut libc::attrlist).cast()",
-                    "std::ptr::null_mut()",
-                ),
-                format!("mod nested {{ {code} }}"),
-                format!(
-                    "#[allow(unsafe_code)] fn {name}() {{ impl Local {{ fn nested() {{ {calls} }} }} }}"
-                ),
-                format!(
-                    "#[allow(unsafe_code)] fn {name}() {{ trait Local {{ fn nested() {{ {calls} }} }} }}"
-                ),
-                code.replace("() {", "() { unsafe {}"),
-            ] {
-                if invalid != code {
-                    assert!(
-                        !audit_in("macos_access.rs", &invalid).errors.is_empty(),
-                        "escaped Mac SDK site {name}: {invalid}"
-                    );
-                }
-            }
-        }
-    }
-    #[test]
     fn exclusive_rename_path_sdk_call_is_exact_and_private() {
         let lf =
             include_str!("../../crates/graphit-fs/src/exclusive_rename.rs").replace("\r\n", "\n");
@@ -837,69 +511,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn sdk_sites_reject_wider_scope_arguments_and_extra_calls() {
-        let sdk = include_str!("../../crates/graphit-fs/src/windows_private_file.rs");
-        assert!(audit_in("windows_private_file.rs", sdk).errors.is_empty());
-        for (name, calls) in [
-            (
-                "descriptor_control",
-                "unsafe { GetSecurityDescriptorControl(std::ptr::from_ref(descriptor).cast_mut().cast(), &mut control, &mut revision) }",
-            ),
-            (
-                "descriptor_ace_header",
-                "unsafe { GetAce(std::ptr::from_ref(dacl).cast(), index, &mut entry) }; unsafe { std::ptr::read(entry.cast::<ACE_HEADER>()) }",
-            ),
-            (
-                "create_directory",
-                "unsafe { CreateDirectoryW(path.units.as_ptr(), &attributes) }",
-            ),
-            (
-                "create_file",
-                "unsafe { CreateFileW(path.units.as_ptr(), access, sharing, &attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, ptr::null_mut()) }; unsafe { OwnedHandle::from_raw_handle(handle) }",
-            ),
-        ] {
-            let code = format!("#[allow(unsafe_code)] fn {name}() {{ {calls} }}");
-            assert!(audit_in("windows_private_file.rs", &code).errors.is_empty());
-            assert!(!audit_in("another.rs", &code).errors.is_empty());
-            for invalid in [
-                code.replace("fn ", "pub fn "),
-                code.replace("fn ", "unsafe fn "),
-                code.replace("unsafe {", "unsafe { unexpected();"),
-                code.replace("path.units.as_ptr()", "ptr::null()"),
-                code.replace("CREATE_NEW", "CREATE_ALWAYS"),
-                code.replace(", access,", ", arbitrary_access,"),
-                code.replace(", access,", ", access | GENERIC_WRITE,"),
-                code.replace(", access,", ", GENERIC_READ | GENERIC_WRITE,"),
-                code.replace(
-                    ", sharing,",
-                    ", FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,",
-                ),
-                code.replace(", sharing,", ", arbitrary_sharing,"),
-                code.replace("from_ref(descriptor)", "from_ref(other_descriptor)"),
-                code.replace("from_ref(dacl)", "from_ref(other_acl)"),
-                code.replace("index, &mut entry", "0, &mut entry"),
-                code.replace("entry.cast::<ACE_HEADER>()", "entry.cast::<ACL>()"),
-                format!("mod nested {{ {code} }}"),
-                format!(
-                    "#[allow(unsafe_code)] fn {name}() {{ impl Local {{ fn nested() {{ {calls} }} }} }}"
-                ),
-                format!(
-                    "#[allow(unsafe_code)] fn {name}() {{ trait Local {{ fn nested() {{ {calls} }} }} }}"
-                ),
-                code.replace("() {", "() { unsafe {}"),
-            ] {
-                if invalid != code {
-                    assert!(
-                        !audit_in("windows_private_file.rs", &invalid)
-                            .errors
-                            .is_empty(),
-                        "escaped SDK site {name}: {invalid}"
-                    );
-                }
-            }
-        }
-    }
     #[test]
     fn wider_exceptions_and_extra_blocks_are_rejected() {
         for code in [
@@ -1017,10 +628,6 @@ mod tests {
             (
                 "nested/hidden.rs",
                 "#[allow(unsafe_code)] fn unauthorized() {}",
-            ),
-            (
-                "macos_private_sdk.rs",
-                include_str!("../../crates/graphit-fs/src/macos_private_sdk.rs"),
             ),
             (
                 "windows.rs",

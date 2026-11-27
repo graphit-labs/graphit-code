@@ -1,4 +1,4 @@
-//! Private prepared files owned until the real native process has quiesced.
+//! Prepared files kept until the native process has quiesced.
 use super::Access;
 use graphit_core::{
     artifact_store::{CapturedSourceReader, StoreOwner},
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -37,9 +37,7 @@ impl Workspace {
         let parent = owner_root(access)?.join("knowledge-live");
         fs::create_dir_all(&parent)?;
         let root = parent.join(format!("work-{}", super::service::generation()?));
-        // The leaf holds prepared prompts. Privacy applies to the actual resource,
-        // without retaining directory handles or imposing rules on configured parents.
-        drop(graphit_fs::create_private_directory(&root)?);
+        fs::create_dir(&root)?;
         Ok(Self {
             root,
             removed: false,
@@ -99,11 +97,7 @@ impl Workspace {
     }
     /// Destination locators from external artifacts cannot escape the workspace.
     pub(super) fn relative(path: &Path) -> io::Result<()> {
-        if path.as_os_str().is_empty()
-            || path
-                .components()
-                .any(|c| !matches!(c, Component::Normal(_)))
-        {
+        if !graphit_core::native_path::is_normal_relative(path) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         Ok(())
@@ -117,22 +111,10 @@ impl Workspace {
     }
     fn directory(&self, relative: &Path, current: &SnapshotContext) -> io::Result<()> {
         self.ready(current)?;
-        let mut path = self.root.clone();
-        for component in relative.components() {
-            let Component::Normal(name) = component else {
-                return Err(io::ErrorKind::InvalidInput.into());
-            };
-            path.push(name);
-            match graphit_fs::create_private_directory(&path) {
-                Ok(_) => (),
-                Err(error)
-                    if error.kind() == io::ErrorKind::AlreadyExists
-                        && fs::metadata(&path)?.is_dir() => {}
-                Err(error) => return Err(error),
-            }
-            current.check()?;
+        if !relative.as_os_str().is_empty() {
+            Self::relative(relative)?;
         }
-        Ok(())
+        fs::create_dir_all(self.root.join(relative))
     }
     fn file(&self, relative: &Path, current: &SnapshotContext) -> io::Result<File> {
         Self::relative(relative)?;
@@ -140,7 +122,7 @@ impl Workspace {
             relative.parent().ok_or(io::ErrorKind::InvalidInput)?,
             current,
         )?;
-        graphit_fs::create_private_file(&self.root.join(relative))
+        File::create_new(self.root.join(relative))
     }
     pub fn write(
         &mut self,
@@ -149,11 +131,7 @@ impl Workspace {
         current: &Arc<SnapshotContext>,
     ) -> io::Result<()> {
         self.ready(current)?;
-        let mut output = self.file(relative, current)?;
-        for block in bytes.chunks(64 * 1024) {
-            current.check()?;
-            output.write_all(block)?;
-        }
+        self.file(relative, current)?.write_all(bytes)?;
         current.check()
     }
     pub fn copy_assets(
@@ -178,16 +156,7 @@ impl Workspace {
                 NodeKind::File => {
                     let input = reader.open_file(node.relative())?;
                     let mut stream = input.stream(0)?;
-                    let mut output = self.file(&destination, current)?;
-                    let mut block = [0; 64 * 1024];
-                    loop {
-                        current.check()?;
-                        let count = stream.read(&mut block)?;
-                        if count == 0 {
-                            break;
-                        }
-                        output.write_all(&block[..count])?;
-                    }
+                    io::copy(&mut stream, &mut self.file(&destination, current)?)?;
                 }
             }
         }
@@ -196,9 +165,7 @@ impl Workspace {
     fn open(&self, relative: &Path, current: &SnapshotContext) -> io::Result<File> {
         Self::relative(relative)?;
         self.ready(current)?;
-        let file = File::open(self.root.join(relative))?;
-        graphit_fs::verify_private_file(&file)?;
-        Ok(file)
+        File::open(self.root.join(relative))
     }
     pub fn matches(
         &self,

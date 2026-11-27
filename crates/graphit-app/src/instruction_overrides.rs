@@ -2,7 +2,6 @@
 use crate::source_server::SourcePolicy;
 use graphit_auth::{AuthenticatedCaller, RoleIssuer};
 use graphit_core::{
-    file_lock::FileLock,
     local_files::{atomic_replace, read_regular},
     project_paths::{InstallationPaths, ProjectPaths},
 };
@@ -36,8 +35,6 @@ pub(crate) async fn sync(
     let Some(origin) = issuer.instruction_broker_origin(original)? else {
         return Ok(serde_json::json!({"status":"local_provider"}));
     };
-    let _lock =
-        FileLock::try_acquire(installation.global_path(&["broker-agent-instructions.lock"])?)?;
     let response = caller
         .fetch_broker_instructions(&origin, MAX_BYTES, allow_loopback_http)
         .await?;

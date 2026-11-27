@@ -1,12 +1,9 @@
 //! Native per-user service operations. Daemon PID/listener/job lifecycle belongs to the entrypoint.
-use crate::services::{
-    ServiceCommands, ServiceDefinition, ServiceFailure, ServicePlatform, installation_lock,
-};
-use graphit_core::file_io::SnapshotContext;
+use crate::services::{ServiceCommands, ServiceDefinition, ServiceFailure, ServicePlatform};
+use graphit_core::{file_io::SnapshotContext, local_files};
 use graphit_process::Outcome;
 use std::{
-    fs,
-    io::{self, Write},
+    fs, io,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -130,7 +127,6 @@ impl UserService<'_> {
         login: bool,
     ) -> Result<(), ServiceFailure> {
         self.validate()?;
-        let _lock = installation_lock(&self.files.control_root)?;
         original.check().map_err(io::Error::other)?;
         let old = read_optional(&self.files.registration)?;
         let document = self.definition.document(self.commands.platform(), false)?;
@@ -271,7 +267,6 @@ impl UserService<'_> {
         login: bool,
     ) -> Result<(), ServiceFailure> {
         self.validate()?;
-        let _lock = installation_lock(&self.files.control_root)?;
         original.check().map_err(io::Error::other)?;
         match self.commands.platform() {
             ServicePlatform::Systemd => {
@@ -292,7 +287,6 @@ impl UserService<'_> {
     }
     pub async fn uninstall(&self, original: &Arc<SnapshotContext>) -> Result<(), ServiceFailure> {
         self.validate()?;
-        let _lock = installation_lock(&self.files.control_root)?;
         if !self.files.registration.try_exists()?
             && self
                 .files
@@ -366,12 +360,8 @@ fn restore(path: &Path, old: Option<&[u8]>) -> io::Result<()> {
     }
 }
 fn atomic_write(path: &Path, contents: &[u8]) -> io::Result<()> {
-    let parent = path.parent().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "service file parent missing")
-    })?;
-    fs::create_dir_all(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    file.write_all(contents)?;
-    file.persist(path).map_err(|error| error.error)?;
-    Ok(())
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    local_files::write_atomic(path, contents, local_files::WriteMode::Normal)
 }

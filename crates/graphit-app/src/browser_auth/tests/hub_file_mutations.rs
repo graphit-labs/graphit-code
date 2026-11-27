@@ -476,14 +476,6 @@ async fn run_file_mutation_fixture(
 ) {
     use futures_util::FutureExt;
     if let Some(probe) = browser_probe.as_ref() {
-        let parent = checked(
-            std::fs::File::open(probe.parent().expect("private browser probe parent")),
-            "browser probe parent handle",
-        );
-        checked(
-            graphit_fs::verify_private_directory(&parent),
-            "private browser probe parent",
-        );
         for path in [
             probe.clone(),
             probe.with_extension("credentials.json"),

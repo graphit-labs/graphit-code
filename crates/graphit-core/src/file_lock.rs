@@ -63,20 +63,12 @@ pub struct FileLock {
 }
 
 impl FileLock {
+    /// Try once, creating the lock file (and its parent) when absent.
     pub fn try_acquire(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref();
         let file = open(path, true)?;
-        Self::try_acquire_owned_file(file, path.to_owned())
-    }
-
-    /// Try once on the exact handle already qualified by a native caller.
-    pub(crate) fn try_acquire_owned_file(file: File, path: PathBuf) -> io::Result<Self> {
         try_lock(&file)?;
-        Ok(Self {
-            file,
-            path,
-            locked: true,
-        })
+        Ok(Self::held(file, path))
     }
 
     /// Attempts immediately, then waits at most `timeout` for contention.
@@ -86,102 +78,54 @@ impl FileLock {
         timeout: Duration,
         cancellation: &Cancellation,
     ) -> io::Result<Self> {
-        Self::acquire_with_parent(path.as_ref(), timeout, cancellation, true)
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "timeout is too large"))?;
+        Self::wait(path.as_ref(), true, Some(deadline), cancellation, try_lock)
     }
 
-    /// A qualified control root must never be recreated by lock acquisition.
-    pub(crate) fn acquire_in_existing_parent(
-        path: &Path,
-        timeout: Duration,
-        cancellation: &Cancellation,
-    ) -> io::Result<Self> {
-        Self::acquire_with_parent(path, timeout, cancellation, false)
-    }
-
-    /// Wait against the original deadline without recreating the lock parent.
+    /// Wait until `deadline` (none: until cancelled) without creating the parent.
     pub fn acquire_in_existing_parent_until(
         path: &Path,
         deadline: Option<Instant>,
         cancellation: &Cancellation,
     ) -> io::Result<Self> {
-        if cancellation.is_cancelled() {
-            return Err(cancelled());
-        }
-        let file = open(path, false)?;
-        Self::acquire_owned_file(file, path.to_owned(), deadline, cancellation)
+        Self::wait(path, false, deadline, cancellation, try_lock)
     }
 
-    fn acquire_with_parent(
+    /// Shared variant of [`Self::acquire_in_existing_parent_until`].
+    pub(crate) fn acquire_shared_until(
         path: &Path,
-        timeout: Duration,
-        cancellation: &Cancellation,
-        create_parent: bool,
-    ) -> io::Result<Self> {
-        let deadline = Instant::now()
-            .checked_add(timeout)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "timeout is too large"))?;
-        if cancellation.is_cancelled() {
-            return Err(cancelled());
-        }
-        let file = open(path, create_parent)?;
-        Self::acquire_owned_file(file, path.to_owned(), Some(deadline), cancellation)
-    }
-
-    /// Internal callers qualify the exact handle before handing over ownership.
-    pub(crate) fn acquire_owned_file(
-        file: File,
-        path: PathBuf,
         deadline: Option<Instant>,
         cancellation: &Cancellation,
     ) -> io::Result<Self> {
-        Self::acquire_owned_file_checked(file, path, deadline, cancellation, &mut || Ok(()))
-    }
-
-    /// One physical acquisition loop; native callers admit every attempt and wait
-    /// against the original request before either action. No deadline is renewed.
-    pub(crate) fn acquire_owned_file_checked(
-        file: File,
-        path: PathBuf,
-        deadline: Option<Instant>,
-        cancellation: &Cancellation,
-        before: &mut impl FnMut() -> io::Result<()>,
-    ) -> io::Result<Self> {
-        Self::acquire_owned_file_with(file, path, deadline, cancellation, before, try_lock)
-    }
-
-    /// Readers share the publisher's lock; exclusive publication still excludes them.
-    pub(crate) fn acquire_shared_owned_file(
-        file: File,
-        path: PathBuf,
-        deadline: Option<Instant>,
-        cancellation: &Cancellation,
-    ) -> io::Result<Self> {
-        Self::acquire_owned_file_with(file, path, deadline, cancellation, &mut || Ok(()), |file| {
+        Self::wait(path, false, deadline, cancellation, |file| {
             file.try_lock_shared().map_err(lock_error)
         })
     }
 
-    fn acquire_owned_file_with(
-        file: File,
-        path: PathBuf,
+    fn held(file: File, path: &Path) -> Self {
+        Self {
+            file,
+            path: path.to_owned(),
+            locked: true,
+        }
+    }
+
+    fn wait(
+        path: &Path,
+        create_parent: bool,
         deadline: Option<Instant>,
         cancellation: &Cancellation,
-        before: &mut impl FnMut() -> io::Result<()>,
         try_lock: impl Fn(&File) -> io::Result<()>,
     ) -> io::Result<Self> {
+        if cancellation.is_cancelled() {
+            return Err(cancelled());
+        }
+        let file = open(path, create_parent)?;
         loop {
-            before()?;
-            if cancellation.is_cancelled() {
-                return Err(cancelled());
-            }
             match try_lock(&file) {
-                Ok(()) => {
-                    return Ok(Self {
-                        file,
-                        path,
-                        locked: true,
-                    });
-                }
+                Ok(()) => return Ok(Self::held(file, path)),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 Err(error) => return Err(error),
             }
@@ -196,14 +140,9 @@ impl FileLock {
             if remaining.is_some_and(|remaining| remaining.is_zero()) {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "lock wait expired"));
             }
-            before()?;
-            if cancellation.wait(remaining.map_or(Duration::from_millis(50), |remaining| {
-                remaining.min(Duration::from_millis(50))
-            })) {
+            let step = Duration::from_millis(50);
+            if cancellation.wait(remaining.map_or(step, |remaining| remaining.min(step))) {
                 return Err(cancelled());
-            }
-            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "lock wait expired"));
             }
         }
     }
@@ -357,9 +296,9 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let parent = fixture.path().join("missing");
         let path = parent.join("lock");
-        let error = FileLock::acquire_in_existing_parent(
+        let error = FileLock::acquire_in_existing_parent_until(
             &path,
-            Duration::from_secs(1),
+            Some(Instant::now() + Duration::from_secs(1)),
             &Cancellation::default(),
         )
         .unwrap_err();
@@ -386,69 +325,25 @@ mod tests {
 }
 
 #[cfg(test)]
-mod native_original_acquisition_tests {
+mod deadline_tests {
     use super::*;
-    use crate::file_io::SnapshotContext;
-
-    fn request(cancellation: Cancellation) -> std::sync::Arc<crate::file_io::SnapshotContext> {
-        Arc::new(SnapshotContext::new(
-            Instant::now() + Duration::from_secs(30),
-            cancellation,
-        ))
-    }
 
     #[test]
-    fn original_cancel_denies_before_first_kernel_attempt() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("fixture.lock");
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .unwrap();
-        let cancellation = Cancellation::default();
-        let original = request(cancellation.clone());
-        cancellation.cancel();
-        let result = FileLock::acquire_owned_file_checked(
-            file,
-            path.clone(),
-            original.deadline(),
-            original.cancellation(),
-            &mut || original.check(),
-        );
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
-        let guard = FileLock::try_acquire(&path).unwrap();
-        drop(guard);
-    }
-
-    #[test]
-    fn service_contention_waits_without_deadline_and_cancellation_wakes_it() {
+    fn service_wait_has_no_deadline_and_cancellation_wakes_it() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("service.lock");
         let held = FileLock::try_acquire(&path).unwrap();
-        let original = Arc::new(SnapshotContext::service(Cancellation::default()));
-        let signal = original.cancellation().clone();
+        let cancellation = Cancellation::default();
+        let signal = cancellation.clone();
         let (ready, waiting) = std::sync::mpsc::channel();
         let worker_path = path.clone();
         let worker = std::thread::spawn(move || {
-            let file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&worker_path)
-                .unwrap();
             BEFORE_WAIT.with(|hook| {
                 *hook.borrow_mut() = Some(Box::new(move || {
                     ready.send(()).unwrap();
                 }))
             });
-            FileLock::acquire_owned_file_checked(
-                file,
-                worker_path,
-                original.deadline(),
-                original.cancellation(),
-                &mut || original.check(),
-            )
+            FileLock::acquire_in_existing_parent_until(&worker_path, None, &cancellation)
         });
         waiting.recv_timeout(Duration::from_secs(1)).unwrap();
         assert!(!worker.is_finished());
@@ -461,29 +356,36 @@ mod native_original_acquisition_tests {
         drop(held);
         assert!(!FileLock::is_locked(&path).unwrap());
     }
+
     #[test]
-    fn actual_contention_observes_deadline_and_preserves_held_lock() {
+    fn contention_observes_deadline_and_preserves_held_lock() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("fixture.lock");
         let held = FileLock::try_acquire(&path).unwrap();
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path)
-            .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(20);
-        let original = Arc::new(SnapshotContext::new(deadline, Cancellation::default()));
-        let result = FileLock::acquire_owned_file_checked(
-            file,
-            path.clone(),
+        let deadline = Instant::now() + Duration::from_millis(20);
+        let result = FileLock::acquire_in_existing_parent_until(
+            &path,
             Some(deadline),
-            original.cancellation(),
-            &mut || original.check(),
+            &Cancellation::default(),
         );
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
-        assert_eq!(original.deadline(), Some(deadline));
         assert!(FileLock::is_locked(&path).unwrap());
         drop(held);
+        assert!(!FileLock::is_locked(&path).unwrap());
+    }
+
+    #[test]
+    fn shared_holders_coexist_and_exclude_writers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("shared.lock");
+        let first = FileLock::try_acquire(&path).unwrap();
+        drop(first);
+        let deadline = Some(Instant::now() + Duration::from_secs(1));
+        let cancellation = Cancellation::default();
+        let a = FileLock::acquire_shared_until(&path, deadline, &cancellation).unwrap();
+        let b = FileLock::acquire_shared_until(&path, deadline, &cancellation).unwrap();
+        assert!(FileLock::is_locked(&path).unwrap());
+        drop((a, b));
         assert!(!FileLock::is_locked(&path).unwrap());
     }
 }

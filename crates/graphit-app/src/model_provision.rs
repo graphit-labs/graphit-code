@@ -426,7 +426,7 @@ impl ModelProvisioner {
             .prefix(".model-stage-")
             .tempdir_in(self.paths.models_directory())?;
         self.check(gate)?;
-        let mut output = graphit_fs::create_private_file(&stage.path().join(model.file()))?;
+        let mut output = fs::File::create_new(stage.path().join(model.file()))?;
         match source {
             InstallSource::Remote => self.fetch(model, &mut output, gate).await?,
             InstallSource::Captured { reader, relative } => {
@@ -470,9 +470,7 @@ impl ModelProvisioner {
             if body.len() > self.limits.manifest.max_manifest_bytes {
                 return Err(ProvisionError::Configuration);
             }
-            let mut manifest = graphit_fs::create_private_file(&stage.path().join(name))?;
-            manifest.write_all(&body)?;
-            manifest.sync_all()?;
+            fs::write(stage.path().join(name), &body)?;
             self.check(gate)?;
         }
         let staged = self.reader(stage.path(), gate)?;

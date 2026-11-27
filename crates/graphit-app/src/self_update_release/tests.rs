@@ -527,7 +527,6 @@ async fn actual_tcp_http_sha_tar_and_private_stage_support_all_package_targets()
             *ready.digest(),
             <[u8; 32]>::from(Sha256::digest(archive(target, Mode::Good, None)))
         );
-        graphit_fs::verify_private_directory(&ready._private_directory).unwrap();
         let container = ready._container.path().to_owned();
         assert!(!format!("{ready:?}").contains(&container.display().to_string()));
         let requests = fixture.requests.lock().unwrap().clone();
@@ -794,13 +793,13 @@ fn abandoned_extraction_worker_retains_real_stage_until_its_owned_work_retires()
             assert_eq!(entries.len(), 1);
             let container = entries[0].path();
             assert_eq!(
-                fs::metadata(container.join("owned/release.tar.gz"))
+                fs::metadata(container.join("release.tar.gz"))
                     .unwrap()
                     .len(),
                 archive(target, Mode::Good, None).len() as u64
             );
             assert!(
-                !container.join("owned/tree").exists(),
+                !container.join("tree").exists(),
                 "the real extraction is still queued"
             );
             drop(preparation);

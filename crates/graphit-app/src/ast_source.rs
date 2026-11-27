@@ -19,7 +19,7 @@ use rmcp::{
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{
     collections::HashMap,
-    io::{self, Read, Write},
+    io::{self, Write},
     net::SocketAddr,
     sync::Arc,
     time::Instant,
@@ -616,53 +616,36 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(value).map(Some)
 }
 
-/// Read the live private key without creating directories, keys or issuer owners.
+/// Bearer headers from the live daemon key; never creates the key.
 pub async fn runtime_headers(
     installation: &InstallationPaths,
     original: &RequestContext<'_>,
 ) -> io::Result<HashMap<HeaderName, HeaderValue>> {
     original.snapshot().check()?;
-    let directory = installation.global_path(&["daemon"])?;
-    let snapshot = original.snapshot().clone();
-    let headers = tokio::task::spawn_blocking(move || {
-        snapshot.check()?;
-        let path = directory.join("mcp.key");
-        if !std::fs::metadata(&path)?.is_file() {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let file = std::fs::File::open(path)?;
-        graphit_fs::verify_private_file(&file)?;
-        let mut bytes = Zeroizing::new(Vec::new());
-        file.take(65).read_to_end(&mut bytes)?;
-        snapshot.check()?;
-        if bytes.len() != 64
-            || !bytes
-                .iter()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid private runtime key",
-            ));
-        }
-        let mut bearer = Zeroizing::new(Vec::with_capacity(71));
-        bearer.extend_from_slice(b"Bearer ");
-        bearer.extend_from_slice(&bytes);
-        let mut authorization = HeaderValue::from_bytes(&bearer).map_err(io::Error::other)?;
-        authorization.set_sensitive(true);
-        snapshot.check()?;
-        Ok(HashMap::from([
-            (AUTHORIZATION, authorization),
-            (
-                HeaderName::from_static("x-graphit-auth-origin"),
-                HeaderValue::from_static("runtime"),
-            ),
-        ]))
-    })
-    .await
-    .map_err(io::Error::other)??;
-    original.snapshot().check()?;
-    Ok(headers)
+    let bytes = graphit_core::runtime_key::read_runtime_key(installation.root())?
+        .ok_or(io::ErrorKind::NotFound)?;
+    if bytes.len() != 64
+        || !bytes
+            .iter()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid private runtime key",
+        ));
+    }
+    let mut bearer = Zeroizing::new(Vec::with_capacity(71));
+    bearer.extend_from_slice(b"Bearer ");
+    bearer.extend_from_slice(&bytes);
+    let mut authorization = HeaderValue::from_bytes(&bearer).map_err(io::Error::other)?;
+    authorization.set_sensitive(true);
+    Ok(HashMap::from([
+        (AUTHORIZATION, authorization),
+        (
+            HeaderName::from_static("x-graphit-auth-origin"),
+            HeaderValue::from_static("runtime"),
+        ),
+    ]))
 }
 
 /// A private SDK connection per operation; the reqwest transport pool is shared.

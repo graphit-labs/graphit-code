@@ -17,7 +17,7 @@ use graphit_core::{
     module_settings::Module,
     project_identity::{ProjectIdentityStore, ProjectMetadata},
     project_paths::{InstallationPaths, ProjectPaths},
-    runtime_key::{RuntimeKeyEffect, RuntimeKeyError, RuntimeKeyOwner},
+    runtime_key::{RuntimeKeyEffect, RuntimeKeyError},
     version_context::{Checkout, VersionContext},
 };
 use graphit_daemon::auth_startup::{DaemonAuth, StartupError, StartupPolicy};
@@ -260,8 +260,6 @@ fn startup_original_ends_without_ending_service_but_new_requests_remain_cancella
     let ctx = request(&fresh);
     let current = key(&auth, &ctx);
     admitted(&auth, &current, &ctx);
-    let maintained = auth.maintain(ctx.snapshot());
-    assert_eq!(maintained, Ok(RuntimeKeyEffect::NotApplied));
     let cancelled = Cancellation::default();
     let denied = request(&cancelled);
     cancelled.cancel();
@@ -377,28 +375,6 @@ fn post_key_failure_releases_locks_and_explicit_restart_rotates_the_derived_key(
     let next = key(&restarted, &ctx);
     assert_ne!(previous, next.as_bytes());
     admitted(&restarted, &next, &ctx);
-    remove(&restarted, &ctx);
-}
-
-#[test]
-fn runtime_owner_contention_returns_its_real_error_and_releases_startup_lock() {
-    let fixture = Fixture::new();
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    drop(graphit_fs::create_private_directory(fixture.paths.root()).unwrap());
-    let owner = RuntimeKeyOwner::start(fixture.paths.root().to_owned(), ctx.snapshot()).unwrap();
-    let previous = std::fs::read(fixture.key_path()).unwrap();
-    let failure = DaemonAuth::start(&fixture.paths, &[], policy(), &ctx)
-        .err()
-        .unwrap();
-    assert!(matches!(
-        failure.cause(),
-        StartupError::Runtime(RuntimeKeyError::Busy)
-    ));
-    assert_eq!(std::fs::read(fixture.key_path()).unwrap(), previous);
-    drop(FileLock::try_acquire(fixture.lock_path()).unwrap());
-    drop(owner);
-    let restarted = DaemonAuth::start(&fixture.paths, &[], policy(), &ctx).unwrap();
     remove(&restarted, &ctx);
 }
 

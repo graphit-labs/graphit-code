@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Component, Path, PathBuf},
 };
 
@@ -63,7 +63,6 @@ pub(crate) fn usage(request: &RequestContext<'_>) -> io::Result<Option<Usage>> {
     }
     let owners = match graphit_core::local_files::read_regular(&root.join(OWNERS), 256 * 1024)? {
         Some((bytes, _)) => {
-            graphit_fs::verify_private_file_path(&root.join(OWNERS))?;
             serde_json::from_slice::<Vec<Owner>>(&bytes).map_err(io::Error::other)?
         }
         None => Vec::new(),
@@ -119,18 +118,12 @@ impl Usage {
     }
 
     fn persist(&self) -> io::Result<()> {
-        let path = self.root.join(OWNERS);
-        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        let mut stage = tempfile::Builder::new()
-            .prefix(".installation-roots-")
-            .make_in(parent, graphit_fs::create_private_file)?;
-        serde_json::to_writer(&mut stage, &self.owners).map_err(io::Error::other)?;
-        stage.flush()?;
-        stage.as_file().sync_all()?;
-        stage
-            .into_temp_path()
-            .persist(path)
-            .map_err(|error| error.error)
+        let bytes = serde_json::to_vec(&self.owners).map_err(io::Error::other)?;
+        graphit_core::local_files::write_atomic(
+            &self.root.join(OWNERS),
+            &bytes,
+            graphit_core::local_files::WriteMode::Normal,
+        )
     }
 
     pub(super) fn plan_uninstall(

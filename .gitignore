@@ -50,8 +50,6 @@ ui/coverage/
 /validation/
 /tmp/
 /docs/.graphit-recovered/
-/docs/development/validation-rust/
-/docs/development/evidence/
 /docs/evidence/
 __pycache__/
 *.py[cod]

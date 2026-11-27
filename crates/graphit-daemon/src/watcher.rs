@@ -21,6 +21,10 @@ use std::{
 use tokio::sync::{Notify, mpsc};
 
 const QUEUED_BATCHES: usize = 16;
+// inotify has no recursive mode, so Linux watches each visible directory. Other
+// backends (FSEvents, ReadDirectoryChangesW) watch the root recursively and the
+// visible-directory map filters events.
+const PER_DIRECTORY: bool = cfg!(target_os = "linux");
 const PATHS_PER_BATCH: usize = 256;
 type NativeWatcher = Debouncer<CheckoutWatcher, NoCache>;
 type Scopes = [IgnoreScope; 2];
@@ -463,6 +467,16 @@ impl NativeState {
     }
 
     fn add_tree(&mut self, path: PathBuf, scopes: Scopes) -> io::Result<ChangeBatch> {
+        self.add_tree_with(path, scopes, &HashMap::new())
+    }
+
+    /// Walk visible directories; `watched` already hold a native watch.
+    fn add_tree_with(
+        &mut self,
+        path: PathBuf,
+        scopes: Scopes,
+        watched: &HashMap<PathBuf, Scopes>,
+    ) -> io::Result<ChangeBatch> {
         let root = self.project_config()?.root.clone();
         let mut batch = ChangeBatch::default();
         let mut pending = vec![(path, scopes)];
@@ -475,12 +489,14 @@ impl NativeState {
             else {
                 continue;
             };
-            let watched = self
-                .watcher()?
-                .watch(&directory, RecursiveMode::NonRecursive)
-                .map_err(native_error);
-            if readable_subtree(&root, &directory, watched, &mut batch)?.is_none() {
-                continue;
+            if PER_DIRECTORY && !watched.contains_key(&directory) {
+                let result = self
+                    .watcher()?
+                    .watch(&directory, RecursiveMode::NonRecursive)
+                    .map_err(native_error);
+                if readable_subtree(&root, &directory, result, &mut batch)?.is_none() {
+                    continue;
+                }
             }
             self.directories.insert(directory.clone(), scopes.clone());
             for entry in entries {
@@ -525,7 +541,7 @@ impl NativeState {
         let mut failure = None;
         for directory in removed {
             self.directories.remove(&directory);
-            if self.external_watches.contains(&directory) {
+            if !PER_DIRECTORY || self.external_watches.contains(&directory) {
                 continue;
             }
             // Backends may already have removed watches after directory deletion.
@@ -538,18 +554,38 @@ impl NativeState {
         failure.map_or(Ok(()), Err)
     }
 
+    /// Reload ignore rules and re-walk; unchanged directories keep their native watch.
     fn rebuild(&mut self) -> io::Result<ChangeBatch> {
         let config = self.project_config()?.clone();
         let root = config.root.clone();
-        self.remove_tree(&root)?;
         let ast = config.ast.load(&root)?;
         let wiki = if config.ast == config.wiki {
             ast.clone()
         } else {
             config.wiki.load(&root)?
         };
-        let scopes = [ast, wiki];
-        self.add_tree(root, scopes)
+        if !PER_DIRECTORY && self.directories.is_empty() {
+            self.watcher()?
+                .watch(&root, RecursiveMode::Recursive)
+                .map_err(native_error)?;
+        }
+        let previous = std::mem::take(&mut self.directories);
+        let batch = self.add_tree_with(root, [ast, wiki], &previous)?;
+        if PER_DIRECTORY {
+            for directory in previous.keys() {
+                if self.directories.contains_key(directory)
+                    || self.external_watches.contains(directory)
+                {
+                    continue;
+                }
+                match self.watcher()?.unwatch(directory) {
+                    Ok(()) => {}
+                    Err(error) if matches!(error.kind, notify::ErrorKind::WatchNotFound) => {}
+                    Err(error) => return Err(native_error(error)),
+                }
+            }
+        }
+        Ok(batch)
     }
 
     fn control_file(&self, path: &Path) -> bool {
@@ -855,16 +891,9 @@ impl ProjectWatcher {
     pub fn watch_external(&mut self, external: ExternalControls) -> io::Result<()> {
         for path in external.files.iter().chain(&external.directories) {
             if !path.is_absolute()
-                || path.components().any(|p| {
-                    matches!(
-                        p,
-                        std::path::Component::ParentDir | std::path::Component::CurDir
-                    )
-                })
-                || path.as_os_str().as_encoded_bytes().contains(&0)
-                || path.components().count() > 256
-                || path.as_os_str().as_encoded_bytes().len()
-                    > graphit_core::native_path::MAX_PATH_BYTES
+                || path
+                    .components()
+                    .any(|p| matches!(p, std::path::Component::ParentDir))
             {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
@@ -925,14 +954,7 @@ fn validate_controls(config: &WatchConfig) -> io::Result<()> {
         .iter()
         .chain(&config.control_directories)
     {
-        if path.as_os_str().is_empty()
-            || !path
-                .components()
-                .all(|p| matches!(p, std::path::Component::Normal(_)))
-            || path.as_os_str().as_encoded_bytes().contains(&0)
-            || path.components().count() > 256
-            || path.as_os_str().as_encoded_bytes().len() > graphit_core::native_path::MAX_PATH_BYTES
-        {
+        if !graphit_core::native_path::is_normal_relative(path) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
     }
@@ -982,20 +1004,14 @@ fn readable_subtree<T>(
             batch.failed(error);
             Ok(None)
         }
+        // A subtree removed while walking: the next event or rescan reconciles it.
+        // A missing entry inside a directory that still exists is a real error.
         Err(error) if path != root && error.kind() == io::ErrorKind::NotFound => {
-            match fs::symlink_metadata(path) {
-                Err(missing) if missing.kind() == io::ErrorKind::NotFound => {
-                    let metadata = fs::symlink_metadata(root)?;
-                    if !metadata.is_dir() || metadata.file_type().is_symlink() {
-                        return Err(error);
-                    }
-                    fs::read_dir(root)?;
-                    batch.rescan = true;
-                    Ok(None)
-                }
-                Ok(_) => Err(error),
-                Err(cause) => Err(cause),
+            if fs::symlink_metadata(path).is_ok() {
+                return Err(error);
             }
+            batch.rescan = true;
+            Ok(None)
         }
         Err(error) => Err(error),
     }
@@ -2029,7 +2045,7 @@ mod tests {
     }
 
     #[test]
-    fn removed_child_does_not_hide_missing_root_or_control() {
+    fn removed_child_requests_rescan_without_hiding_missing_root_or_control() {
         let temp = TempDir::new().unwrap();
         let root = temp.path().join("checkout");
         let child = root.join("child");
@@ -2044,19 +2060,18 @@ mod tests {
         );
         assert!(!batch.rescan);
         fs::remove_dir_all(&root).unwrap();
-        assert_eq!(
+        assert!(
             readable_subtree(&root, &child, fs::read_dir(&child), &mut batch)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::NotFound
+                .unwrap()
+                .is_none()
         );
+        assert!(batch.rescan);
         assert_eq!(
             readable_subtree(&root, &root, fs::read_dir(&root), &mut batch)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::NotFound
         );
-        assert!(!batch.rescan);
         assert!(batch.error.is_none());
     }
 

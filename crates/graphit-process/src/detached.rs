@@ -378,19 +378,11 @@ fn reap(state: Shared, receiver: mpsc::Receiver<Reap>, grace: Duration) {
             if group_absent {
                 cancellation_delivered = true;
             } else {
-                let endpoint = Instant::now().checked_add(grace).unwrap_or_else(|| {
+                // The group gets its full grace; leader exit does not end it early.
+                if Instant::now().checked_add(grace).is_some() {
+                    thread::sleep(grace);
+                } else {
                     error.get_or_insert_with(|| io::ErrorKind::InvalidInput.into());
-                    Instant::now()
-                });
-                while Instant::now() < endpoint {
-                    if let Err(cause) = child.try_wait() {
-                        error.get_or_insert(cause);
-                    }
-                    thread::sleep(
-                        endpoint
-                            .saturating_duration_since(Instant::now())
-                            .min(Duration::from_millis(10)),
-                    );
                 }
                 // Always kill the owned group after grace, including when the leader exited.
                 match child.start_kill() {

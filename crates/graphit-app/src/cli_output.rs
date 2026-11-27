@@ -199,16 +199,6 @@ pub fn render(out: &mut impl Write, value: &Value, command: &str) -> io::Result<
         if let Some(log) = value.pointer("/package/failure_log") {
             field(out, "Deferred cleanup error log", log, 2)?;
         }
-        if let Some(preserved) = value["local_data"]["preserved"].as_array() {
-            for directory in preserved {
-                field(
-                    out,
-                    "Preserved directory without ownership receipt",
-                    directory,
-                    2,
-                )?;
-            }
-        }
         if let Some(projects) = value["projects"].as_array() {
             for project in projects.iter().filter(|project| {
                 matches!(

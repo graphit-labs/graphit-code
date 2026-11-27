@@ -573,21 +573,25 @@ async fn semantic_guarded<T>(
     write: Option<&ProjectWriteAdmission<'_>>,
 ) -> Result<T, KnowledgeSemanticError> {
     check_admissions(original, read, write)?;
-    tokio::pin!(future);
-    let mut timer = tokio::time::interval(std::time::Duration::from_millis(25));
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        tokio::select! {
-            value = &mut future => {
-                check_admissions(original, read, write)?;
-                return Ok(value);
-            }
-            _ = original.cancellation().cancelled() => {
-                check_admissions(original, read, write)?;
-            }
-            _ = timer.tick() => {
-                check_admissions(original, read, write)?;
-            }
+    let deadline = async {
+        match original.deadline() {
+            Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        value = future => {
+            check_admissions(original, read, write)?;
+            Ok(value)
+        }
+        // Report the admission's own cause for cancellation or expiry.
+        () = original.cancellation().cancelled() => {
+            check_admissions(original, read, write)?;
+            Err(io::Error::from(io::ErrorKind::Interrupted).into())
+        }
+        () = deadline => {
+            check_admissions(original, read, write)?;
+            Err(io::Error::from(io::ErrorKind::TimedOut).into())
         }
     }
 }

@@ -275,9 +275,9 @@ pub(crate) fn project_document_lock(
     timeout: Duration,
     cancellation: &Cancellation,
 ) -> io::Result<FileLock> {
-    FileLock::acquire_in_existing_parent(
+    FileLock::acquire_in_existing_parent_until(
         &parent_path.join(".project.json.lock"),
-        timeout,
+        std::time::Instant::now().checked_add(timeout),
         cancellation,
     )
 }

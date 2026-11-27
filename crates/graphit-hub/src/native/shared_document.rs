@@ -10,6 +10,7 @@ use super::{
 use crate::policy::{RequestContext, SharedWriteLimits};
 use graphit_core::{
     artifact_store::{ArtifactEffect, ArtifactStore, StoreOwner},
+    file_lock::FileLock,
     local_files,
     native_path::NativePath,
 };
@@ -17,10 +18,8 @@ use secrecy::zeroize::Zeroizing;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File, OpenOptions, TryLockError},
-    io::{self, Write},
+    fs, io,
     path::{Path, PathBuf},
-    time::Duration,
 };
 mod hooks;
 use hooks::CommandHookEntry;
@@ -100,7 +99,7 @@ pub struct SharedDocumentWriter<'r, 'c> {
     owner: Owner,
     request: &'r RequestContext<'c>,
     limits: SharedWriteLimits,
-    _lock: File,
+    _lock: FileLock,
 }
 struct Persistence {
     path: PathBuf,
@@ -195,7 +194,6 @@ impl SharedDocumentStore {
             let Some((bytes, _)) = local_files::read_regular(&path, limits.output_bytes)? else {
                 continue;
             };
-            graphit_fs::verify_private_file_path(&path)?;
             let state: State =
                 serde_json::from_slice(&bytes).map_err(|_| invalid("invalid shared state"))?;
             let destination = state.destination.as_path();
@@ -245,27 +243,16 @@ impl SharedDocumentStore {
             write!(&mut key, "{byte:02x}").expect("String write");
         }
         let lock_path = self.root.join(format!("{key}.lock"));
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(lock_path)?;
-        loop {
-            request.remaining()?;
-            match lock.try_lock() {
-                Ok(()) => break,
-                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
-                Err(TryLockError::Error(error)) => return Err(error),
-            }
-        }
+        let snapshot = request.snapshot();
+        let lock = FileLock::acquire_in_existing_parent_until(
+            &lock_path,
+            snapshot.deadline(),
+            snapshot.cancellation(),
+        )?;
         let path = self.root.join(format!("{key}.json"));
         let state = match local_files::read_regular(&path, limits.output_bytes)? {
-            Some((bytes, _)) => {
-                graphit_fs::verify_private_file(&File::open(&path)?)?;
-                serde_json::from_slice::<State>(&bytes)
-                    .map_err(|_| invalid("invalid shared state"))?
-            }
+            Some((bytes, _)) => serde_json::from_slice::<State>(&bytes)
+                .map_err(|_| invalid("invalid shared state"))?,
             None => State {
                 destination: identity.clone(),
                 entries: Vec::new(),
@@ -309,19 +296,7 @@ impl Persistence {
         Ok(bytes)
     }
     fn save_bytes(&self, bytes: &[u8]) -> io::Result<()> {
-        let mut stage = tempfile::Builder::new()
-            .prefix(".graphit-shared-")
-            .make_in(
-                self.path.parent().ok_or(io::ErrorKind::InvalidInput)?,
-                graphit_fs::create_private_file,
-            )?;
-        stage.write_all(bytes)?;
-        stage.as_file().sync_all()?;
-        stage
-            .into_temp_path()
-            .persist(&self.path)
-            .map_err(|error| error.error)?;
-        Ok(())
+        local_files::write_atomic(&self.path, bytes, local_files::WriteMode::Secret)
     }
 }
 impl SharedDocumentWriter<'_, '_> {

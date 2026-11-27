@@ -1,6 +1,6 @@
 //! Atomic catalogue persistence, serialized only while a writer updates its entries.
 use super::*;
-use std::io::{Read, Write};
+use std::io::Read;
 pub(super) fn read(store: &ArtifactStore) -> io::Result<Option<Document>> {
     let file = match fs::File::open(store.manifest_path()) {
         Ok(f) => f,
@@ -24,9 +24,9 @@ pub(super) fn save(store: &ArtifactStore, document: &Document) -> io::Result<()>
     if bytes.len() > store.limits.max_document_bytes {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
-    let mut temp = tempfile::NamedTempFile::new_in(store.runtime_root())?;
-    temp.write_all(&bytes)?;
-    temp.as_file().sync_all()?;
-    temp.persist(store.manifest_path()).map_err(|e| e.error)?;
-    Ok(())
+    crate::local_files::write_atomic(
+        &store.manifest_path(),
+        &bytes,
+        crate::local_files::WriteMode::Normal,
+    )
 }

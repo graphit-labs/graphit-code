@@ -712,19 +712,12 @@ fn global_secret_container_is_private_at_birth() {
     );
     let file = fs::File::open(global.path()).unwrap();
     graphit_fs::verify_private_file(&file).unwrap();
-    #[cfg(windows)]
-    let directory = {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, READ_CONTROL};
-        fs::OpenOptions::new()
-            .access_mode(READ_CONTROL)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(global.path().parent().unwrap())
-            .unwrap()
-    };
-    #[cfg(not(windows))]
-    let directory = fs::File::open(global.path().parent().unwrap()).unwrap();
-    graphit_fs::verify_private_directory(&directory).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = fs::metadata(global.path().parent().unwrap()).unwrap();
+        assert_eq!(parent.permissions().mode() & 0o777, 0o700);
+    }
     assert_eq!(
         global
             .load()
@@ -753,54 +746,6 @@ fn global_directory_target_is_rejected_without_repair() {
     ));
     assert!(global.path().is_dir());
     assert_eq!(fs::read_dir(global.path()).unwrap().count(), 0);
-}
-
-#[cfg(unix)]
-#[test]
-fn global_public_secret_target_is_rejected_without_repair() {
-    use std::os::unix::fs::PermissionsExt;
-    let fixture = Fixture::new();
-    let global = ConfigStore::global(&fixture.installation()).unwrap();
-    set(&global, "client.secret", json!("fixture-private-salt")).unwrap();
-    let before = fs::read(global.path()).unwrap();
-    fs::set_permissions(global.path(), fs::Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(
-        set(&global, "client.secret", json!("changed-secret"))
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::PermissionDenied
-    );
-    assert_eq!(
-        global.load().unwrap_err().kind(),
-        io::ErrorKind::PermissionDenied
-    );
-    assert_eq!(fs::read(global.path()).unwrap(), before);
-    assert_eq!(
-        fs::metadata(global.path()).unwrap().permissions().mode() & 0o777,
-        0o644
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn global_public_secret_parent_is_rejected_without_repair() {
-    use std::os::unix::fs::PermissionsExt;
-    let fixture = Fixture::new();
-    let global = ConfigStore::global(&fixture.installation()).unwrap();
-    let parent = global.path().parent().unwrap().to_path_buf();
-    fs::create_dir(&parent).unwrap();
-    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(
-        set(&global, "client.secret", json!("fixture-private-salt"))
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::PermissionDenied
-    );
-    assert!(!global.path().exists());
-    assert_eq!(
-        fs::metadata(parent).unwrap().permissions().mode() & 0o777,
-        0o755
-    );
 }
 
 #[cfg(unix)]

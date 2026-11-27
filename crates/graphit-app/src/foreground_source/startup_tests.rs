@@ -175,7 +175,6 @@ fn fixture_projects(
     );
     let key = owner.auth.runtime().check(original.snapshot())?;
     let raw = Zeroizing::new(std::str::from_utf8(key.secret(original.snapshot())?)?.to_owned());
-    drop(key);
     Ok((directory, owner, raw))
 }
 

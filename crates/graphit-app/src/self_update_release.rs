@@ -72,7 +72,6 @@ pub struct PreparedRelease {
     digest: [u8; 32],
     package: PathBuf,
     root_assets: Vec<String>,
-    _private_directory: File,
     _container: TempDir,
 }
 impl std::fmt::Debug for PreparedRelease {
@@ -194,10 +193,12 @@ async fn prepare_from(
     let container = tempfile::Builder::new()
         .prefix(".graphit-release-")
         .tempdir_in(staging_parent)?;
-    let owned = container.path().join("owned");
-    let private_directory = graphit_fs::create_private_directory(&owned)?;
-    let archive_path = owned.join("release.tar.gz");
-    let mut archive = graphit_fs::create_private_file(&archive_path)?;
+    let owned = container.path().to_owned();
+    let mut archive = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(owned.join("release.tar.gz"))?;
     let actual = receive(
         &source,
         release.archive.url,
@@ -217,7 +218,7 @@ async fn prepare_from(
     // ownership until its bounded, Original-checked work ends. Drop is not a join receipt.
     tokio::task::spawn_blocking(move || {
         let tree = owned.join("tree");
-        let _tree_handle = graphit_fs::create_private_directory(&tree)?;
+        fs::create_dir(&tree)?;
         let root_assets = extract(archive, &tree, release.target, &original, limits)?;
         original.check()?;
         Ok(Preparation::Ready(PreparedRelease {
@@ -226,7 +227,6 @@ async fn prepare_from(
             digest: actual,
             package: tree.join(release.target.root_name()),
             root_assets,
-            _private_directory: private_directory,
             _container: container,
         }))
     })
@@ -405,9 +405,8 @@ impl<R: Read> Read for CheckedRead<'_, R> {
     }
 }
 fn normal(path: &Path) -> bool {
-    !path.as_os_str().is_empty()
-        && !path.as_os_str().as_encoded_bytes().contains(&b'\\')
-        && path.components().all(|p| matches!(p, Component::Normal(_)))
+    !path.as_os_str().as_encoded_bytes().contains(&b'\\')
+        && graphit_core::native_path::is_normal_relative(path)
 }
 fn extract(
     archive: File,
@@ -849,11 +848,7 @@ struct PlatformRuntimeExecutable {
     minimum_macos: Option<String>,
 }
 fn normal_runtime_name(value: &str) -> bool {
-    !value.is_empty()
-        && !value.contains('\\')
-        && Path::new(value)
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
+    normal(Path::new(value))
 }
 #[derive(serde::Deserialize)]
 struct RuntimeLibraries {

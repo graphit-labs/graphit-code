@@ -805,7 +805,7 @@ async fn native_gguf_source_two_projects_and_long_document() {
         lease.check().unwrap();
         original.check().unwrap();
         // A new RPC gets its own original deadline from the unchanged product policy.
-        drop(binding); drop(caller); drop(runtime);
+        drop(binding); drop(caller);
         let original = fixture.policy.request_context(Instant::now(), &cancellation).unwrap();
         let runtime = auth.runtime().check(original.snapshot()).unwrap();
         let caller = issuer.authenticate_runtime(std::str::from_utf8(runtime.secret(original.snapshot()).unwrap()).unwrap(), &original).unwrap();
@@ -821,7 +821,7 @@ async fn native_gguf_source_two_projects_and_long_document() {
         assert!(output.vectors[0].iter().all(|n| n.is_finite()));
         assert!((output.vectors[0].iter().map(|n| n*n).sum::<f32>().sqrt()-1.0).abs() < 1e-5);
         println!("source_gguf_long_query_native_token_limit=true document_vectors=1 dimensions=768 default_max_tokens=8192 model_generation={}", output.generation);
-        drop(binding); drop(caller); drop(runtime);
+        drop(binding); drop(caller);
         let cancel = Cancellation::default();
         let original = fixture.policy.request_context(Instant::now(), &cancel).unwrap();
         let arguments = json!({
