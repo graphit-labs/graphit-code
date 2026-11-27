@@ -1,6 +1,6 @@
 use graphit_ai::{
-    cohere_rerank::CohereReranker,
     context::{ContextError, InferenceContext},
+    http_rerank::{HttpReranker, RerankApi},
     native_rerank::{IndexScore, NativeRerankError, NativeRerankLimits, validate_results},
     ranking::{RankingLimits, rank_order},
 };
@@ -193,16 +193,22 @@ async fn real_cohere_scores_feed_existing_rank_order_with_caller_indices_and_zer
     let endpoint = format!("{origin}/v2/rerank");
     let cancel = Cancellation::default();
     let policy = NativeRerankLimits::new(5, 5, 1000, 1000, 1000).unwrap();
-    let scores = CohereReranker::new(&client, &endpoint, "fixture-model", policy)
-        .unwrap()
-        .score(
-            "q",
-            &["a", "b", "c", "d", "e"],
-            &SecretString::from("synthetic-key"),
-            ctx(&cancel),
-        )
-        .await
-        .unwrap();
+    let scores = HttpReranker::new(
+        RerankApi::Cohere,
+        &client,
+        &endpoint,
+        "fixture-model",
+        policy,
+    )
+    .unwrap()
+    .score(
+        "q",
+        &["a", "b", "c", "d", "e"],
+        &SecretString::from("synthetic-key"),
+        ctx(&cancel),
+    )
+    .await
+    .unwrap();
     assert_eq!(scores, [0.5000000000001, -0.0, 0.0, 0.0, -2.0]);
     assert!(scores[1].is_sign_negative());
     let indices = [9, 4, 2, 2, 0];

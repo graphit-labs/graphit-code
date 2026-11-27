@@ -1,18 +1,15 @@
 //! Cursor print-mode NDJSON; native payloads remain borrowed and never diagnostics.
-pub use crate::cli_codex_wire::CodexWireLimits as CursorWireLimits;
-use crate::cli_codex_wire::{CodexWireError, audit_json_frame};
+use crate::cli_stream::StreamWireLimits;
+use crate::cli_stream_wire::{
+    Discriminator, StreamEvent, StreamWireError, check, identifier, native_frame, object, parse,
+};
 use graphit_core::file_io::SnapshotContext;
 use serde::{
     Deserialize, Deserializer,
     de::{self, SeqAccess, Visitor},
 };
 use serde_json::value::RawValue;
-use std::{borrow::Cow, fmt, io};
-#[derive(Deserialize)]
-struct Discriminator<'a> {
-    #[serde(rename = "type", borrow)]
-    kind: Cow<'a, str>,
-}
+use std::{borrow::Cow, fmt};
 #[derive(Deserialize)]
 pub struct CursorInit<'a> {
     #[serde(borrow)]
@@ -64,110 +61,7 @@ pub enum CursorEventData<'a> {
     ToolCall(CursorToolCall<'a>),
     Result(CursorResult<'a>),
 }
-pub struct CursorEvent<'a> {
-    pub native: &'a RawValue,
-    pub data: CursorEventData<'a>,
-}
-pub enum CursorDecodedFrame<'a> {
-    Ignored,
-    Known(CursorEvent<'a>),
-}
-pub type CursorEventView<'a> = &'a CursorEvent<'a>;
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CursorWireReason {
-    Policy,
-    Audit,
-    Schema,
-    Context,
-}
-enum Cause {
-    Audit(CodexWireError),
-    Json(serde_json::Error),
-    Io(io::Error),
-}
-pub struct CursorWireError {
-    reason: CursorWireReason,
-    cause: Option<Cause>,
-}
-impl CursorWireError {
-    pub fn reason(&self) -> CursorWireReason {
-        self.reason
-    }
-    fn policy() -> Self {
-        Self {
-            reason: CursorWireReason::Policy,
-            cause: None,
-        }
-    }
-    fn schema() -> Self {
-        Self {
-            reason: CursorWireReason::Schema,
-            cause: None,
-        }
-    }
-    fn json(e: serde_json::Error) -> Self {
-        Self {
-            reason: CursorWireReason::Schema,
-            cause: Some(Cause::Json(e)),
-        }
-    }
-    fn audit(e: CodexWireError) -> Self {
-        Self {
-            reason: CursorWireReason::Audit,
-            cause: Some(Cause::Audit(e)),
-        }
-    }
-    fn context(e: io::Error) -> Self {
-        Self {
-            reason: CursorWireReason::Context,
-            cause: Some(Cause::Io(e)),
-        }
-    }
-}
-impl fmt::Debug for CursorWireError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut d = f.debug_struct("CursorWireError");
-        d.field("reason", &self.reason);
-        match &self.cause {
-            Some(Cause::Audit(e)) => {
-                d.field("audit", e);
-            }
-            Some(Cause::Json(e)) => {
-                d.field("category", &e.classify())
-                    .field("line", &e.line())
-                    .field("column", &e.column());
-            }
-            Some(Cause::Io(e)) => {
-                d.field("io_kind", &e.kind());
-            }
-            None => {}
-        }
-        d.finish()
-    }
-}
-impl fmt::Display for CursorWireError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
-    }
-}
-impl std::error::Error for CursorWireError {}
-fn parse<'a, T: Deserialize<'a>>(text: &'a str) -> Result<T, CursorWireError> {
-    serde_json::from_str(text).map_err(CursorWireError::json)
-}
-fn identifier(text: &str, limits: &CursorWireLimits) -> Result<(), CursorWireError> {
-    if text.is_empty() || text.len() > limits.id_bytes {
-        Err(CursorWireError::policy())
-    } else {
-        Ok(())
-    }
-}
-fn object(value: &RawValue) -> Result<(), CursorWireError> {
-    if value.get().starts_with('{') {
-        Ok(())
-    } else {
-        Err(CursorWireError::schema())
-    }
-}
+pub type CursorEvent<'a> = StreamEvent<'a, CursorEventData<'a>>;
 
 #[derive(Deserialize)]
 struct Content<'a> {
@@ -185,7 +79,7 @@ struct Block<'a> {
 }
 struct Blocks<'a> {
     original: &'a SnapshotContext,
-    cause: &'a mut Option<CursorWireError>,
+    cause: &'a mut Option<StreamWireError>,
 }
 impl<'de> Visitor<'de> for Blocks<'_> {
     type Value = ();
@@ -195,10 +89,10 @@ impl<'de> Visitor<'de> for Blocks<'_> {
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
         while let Some(raw) = seq.next_element::<&RawValue>()? {
             let check = (|| {
-                self.original.check().map_err(CursorWireError::context)?;
+                check(self.original)?;
                 let block: Block<'_> = parse(raw.get())?;
                 if block.kind == "text" && block.text.is_none() {
-                    return Err(CursorWireError::schema());
+                    return Err(StreamWireError::schema());
                 }
                 Ok(())
             })();
@@ -213,14 +107,14 @@ impl<'de> Visitor<'de> for Blocks<'_> {
 fn message(
     e: &CursorMessage<'_>,
     role: &str,
-    limits: &CursorWireLimits,
+    limits: &StreamWireLimits,
     original: &SnapshotContext,
-) -> Result<(), CursorWireError> {
+) -> Result<(), StreamWireError> {
     identifier(&e.session_id, limits)?;
     object(e.message)?;
     let content: Content<'_> = parse(e.message.get())?;
     if content.role != role {
-        return Err(CursorWireError::schema());
+        return Err(StreamWireError::schema());
     }
     let mut cause = None;
     let mut d = serde_json::Deserializer::from_str(content.content.get());
@@ -231,21 +125,15 @@ fn message(
     if let Some(cause) = cause {
         return Err(cause);
     }
-    parsed.map_err(CursorWireError::json)?;
-    d.end().map_err(CursorWireError::json)
-}
-pub(crate) fn validate_cursor_limits(limits: &CursorWireLimits) -> Result<(), CursorWireError> {
-    limits.validate().map_err(CursorWireError::audit)
+    parsed.map_err(StreamWireError::json)?;
+    d.end().map_err(StreamWireError::json)
 }
 pub fn decode_cursor_frame<'a>(
     frame: &'a [u8],
-    limits: &CursorWireLimits,
+    limits: &StreamWireLimits,
     original: &SnapshotContext,
-) -> Result<CursorDecodedFrame<'a>, CursorWireError> {
-    original.check().map_err(CursorWireError::context)?;
-    validate_cursor_limits(limits)?;
-    audit_json_frame(frame, limits, original).map_err(CursorWireError::audit)?;
-    let native: &RawValue = serde_json::from_slice(frame).map_err(CursorWireError::json)?;
+) -> Result<Option<CursorEvent<'a>>, StreamWireError> {
+    let native = native_frame(frame, limits, original)?;
     let d: Discriminator<'_> = parse(native.get())?;
     let data = match d.kind.as_ref() {
         "system" => {
@@ -256,7 +144,7 @@ pub fn decode_cursor_frame<'a>(
             }
             let system: System<'_> = parse(native.get())?;
             if system.subtype != "init" {
-                return Ok(CursorDecodedFrame::Ignored);
+                return Ok(None);
             }
             let e: CursorInit<'_> = parse(native.get())?;
             identifier(&e.session_id, limits)?;
@@ -278,7 +166,7 @@ pub fn decode_cursor_frame<'a>(
             identifier(&e.call_id, limits)?;
             object(e.tool_call)?;
             if !matches!(e.subtype.as_ref(), "started" | "completed") {
-                return Ok(CursorDecodedFrame::Ignored);
+                return Ok(None);
             }
             CursorEventData::ToolCall(e)
         }
@@ -290,8 +178,8 @@ pub fn decode_cursor_frame<'a>(
             }
             CursorEventData::Result(e)
         }
-        _ => return Ok(CursorDecodedFrame::Ignored),
+        _ => return Ok(None),
     };
-    original.check().map_err(CursorWireError::context)?;
-    Ok(CursorDecodedFrame::Known(CursorEvent { native, data }))
+    check(original)?;
+    Ok(Some(StreamEvent { native, data }))
 }

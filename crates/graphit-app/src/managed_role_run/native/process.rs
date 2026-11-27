@@ -1,12 +1,13 @@
 //! Existing CLI adapters for a single authorized Role child.
 use crate::cli_launch_policy::CliLaunchPolicy;
 use graphit_ai::{
-    cli_antigravity::{self, AntigravityLimits, AntigravitySink},
-    cli_claude::{self, ClaudeLimits, ClaudeSink},
+    cli_antigravity, cli_claude,
     cli_codex::{self, CodexSink, CodexStreamLimits},
-    cli_cursor::{self, CursorLimits, CursorSink},
+    cli_cursor,
     cli_kimi_print::{self, KimiPrintEvent, KimiPrintEventData, KimiPrintSink},
-    cli_qwen::{self, QwenLimits, QwenSink},
+    cli_qwen,
+    cli_stream::{StreamLimits, StreamProtocol, StreamSink},
+    cli_stream_wire::StreamEvent,
     codex_completion::{AttemptPurpose, CodexCompletionRun, CompletionOutcome},
 };
 use graphit_core::file_io::SnapshotContext;
@@ -103,46 +104,10 @@ impl CodexSink for Sink<'_> {
             .map_err(|_| SinkFailure::ConsumerFailed)
     }
 }
-impl ClaudeSink for Sink<'_> {
-    async fn push<'a>(
+impl<P: StreamProtocol + 'static> StreamSink<P> for Sink<'_> {
+    async fn push<'a, 'e>(
         &'a mut self,
-        _: graphit_ai::cli_claude_wire::ClaudeEventView<'a>,
-        original: &'a SnapshotContext,
-    ) -> Result<(), SinkFailure> {
-        original
-            .check()
-            .and_then(|()| (self.0)())
-            .map_err(|_| SinkFailure::ConsumerFailed)
-    }
-}
-impl CursorSink for Sink<'_> {
-    async fn push<'a>(
-        &'a mut self,
-        _: graphit_ai::cli_cursor_wire::CursorEventView<'a>,
-        original: &'a SnapshotContext,
-    ) -> Result<(), SinkFailure> {
-        original
-            .check()
-            .and_then(|()| (self.0)())
-            .map_err(|_| SinkFailure::ConsumerFailed)
-    }
-}
-impl QwenSink for Sink<'_> {
-    async fn push<'a>(
-        &'a mut self,
-        _: graphit_ai::cli_qwen_wire::QwenEventView<'a>,
-        original: &'a SnapshotContext,
-    ) -> Result<(), SinkFailure> {
-        original
-            .check()
-            .and_then(|()| (self.0)())
-            .map_err(|_| SinkFailure::ConsumerFailed)
-    }
-}
-impl AntigravitySink for Sink<'_> {
-    async fn push<'a>(
-        &'a mut self,
-        _: graphit_ai::cli_antigravity_wire::AntigravityEventView<'a>,
+        _: &'a StreamEvent<'e, P::Data<'e>>,
         original: &'a SnapshotContext,
     ) -> Result<(), SinkFailure> {
         original
@@ -398,14 +363,18 @@ pub(super) async fn run(
                 }
             }
             NativeBinding::Claude => {
-                let limits = ClaudeLimits {
+                let limits = StreamLimits {
                     wire: policy.wire,
                     stdout_bytes: policy.process.stdout_bytes,
                     stderr_bytes: policy.process.stderr_bytes,
                     frames: 65536,
                     response_bytes: policy.completion.max_response_bytes,
                 };
-                match cli_claude::run_claude(original, host, request, limits, &mut sink).await {
+                match graphit_ai::cli_stream::run_stream::<cli_claude::Claude, _>(
+                    original, host, request, limits, &mut sink,
+                )
+                .await
+                {
                     Ok(mut receipt) => {
                         process.retain(receipt.process_mut());
                         answer = receipt.answer().map(str::to_owned);
@@ -417,14 +386,18 @@ pub(super) async fn run(
                 }
             }
             NativeBinding::Cursor => {
-                let limits = CursorLimits {
+                let limits = StreamLimits {
                     wire: policy.wire,
                     stdout_bytes: policy.process.stdout_bytes,
                     stderr_bytes: policy.process.stderr_bytes,
                     frames: 65536,
                     response_bytes: policy.completion.max_response_bytes,
                 };
-                match cli_cursor::run_cursor(original, host, request, limits, &mut sink).await {
+                match graphit_ai::cli_stream::run_stream::<cli_cursor::Cursor, _>(
+                    original, host, request, limits, &mut sink,
+                )
+                .await
+                {
                     Ok(mut receipt) => {
                         process.retain(receipt.process_mut());
                         answer = receipt.answer().map(str::to_owned);
@@ -436,14 +409,18 @@ pub(super) async fn run(
                 }
             }
             NativeBinding::Qwen => {
-                let limits = QwenLimits {
+                let limits = StreamLimits {
                     wire: policy.wire,
                     stdout_bytes: policy.process.stdout_bytes,
                     stderr_bytes: policy.process.stderr_bytes,
                     frames: 65536,
                     response_bytes: policy.completion.max_response_bytes,
                 };
-                match cli_qwen::run_qwen(original, host, request, limits, &mut sink).await {
+                match graphit_ai::cli_stream::run_stream::<cli_qwen::Qwen, _>(
+                    original, host, request, limits, &mut sink,
+                )
+                .await
+                {
                     Ok(mut receipt) => {
                         process.retain(receipt.process_mut());
                         answer = receipt.answer().map(str::to_owned);
@@ -482,15 +459,17 @@ pub(super) async fn run(
                 }
             }
             NativeBinding::Antigravity => {
-                let limits = AntigravityLimits {
+                let limits = StreamLimits {
                     wire: policy.wire,
                     stdout_bytes: policy.process.stdout_bytes,
                     stderr_bytes: policy.process.stderr_bytes,
                     frames: 65536,
                     response_bytes: policy.completion.max_response_bytes,
                 };
-                match cli_antigravity::run_antigravity(original, host, request, limits, &mut sink)
-                    .await
+                match graphit_ai::cli_stream::run_stream::<cli_antigravity::Antigravity, _>(
+                    original, host, request, limits, &mut sink,
+                )
+                .await
                 {
                     Ok(mut receipt) => {
                         process.retain(receipt.process_mut());

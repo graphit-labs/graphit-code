@@ -1,16 +1,13 @@
 //! Grok's native streaming-json frames; opaque payloads remain borrowed.
-pub use crate::cli_codex_wire::CodexWireLimits as GrokWireLimits;
-use crate::cli_codex_wire::{CodexWireError, audit_json_frame};
+use crate::cli_stream::StreamWireLimits;
+use crate::cli_stream_wire::{
+    Discriminator, StreamEvent, StreamWireError, check, identifier, native_frame, parse, shape,
+};
 use graphit_core::file_io::SnapshotContext;
 use serde::Deserialize;
 use serde_json::value::RawValue;
-use std::{borrow::Cow, fmt, io};
+use std::borrow::Cow;
 
-#[derive(Deserialize)]
-struct Discriminator<'a> {
-    #[serde(borrow, rename = "type")]
-    kind: Cow<'a, str>,
-}
 #[derive(Deserialize)]
 pub struct GrokText<'a> {
     #[serde(borrow)]
@@ -42,88 +39,34 @@ pub enum GrokEventData<'a> {
     MaxTurnsReached,
     Progress,
 }
-pub struct GrokEvent<'a> {
-    pub native: &'a RawValue,
-    pub data: GrokEventData<'a>,
-}
-pub type GrokEventView<'a> = &'a GrokEvent<'a>;
-pub enum GrokWireError {
-    Context(io::Error),
-    Audit(CodexWireError),
-    Json(serde_json::Error),
-    Schema,
-}
-impl fmt::Debug for GrokWireError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Context(error) => f.debug_tuple("Context").field(&error.kind()).finish(),
-            Self::Audit(error) => f.debug_tuple("Audit").field(error).finish(),
-            Self::Json(error) => f
-                .debug_struct("Json")
-                .field("category", &error.classify())
-                .field("line", &error.line())
-                .field("column", &error.column())
-                .finish(),
-            Self::Schema => f.write_str("Schema"),
-        }
-    }
-}
-impl fmt::Display for GrokWireError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
-    }
-}
-impl std::error::Error for GrokWireError {}
-fn parse<'a, T: Deserialize<'a>>(native: &'a RawValue) -> Result<T, GrokWireError> {
-    serde_json::from_str(native.get()).map_err(GrokWireError::Json)
-}
-fn identifier(value: &str, limits: &GrokWireLimits) -> Result<(), GrokWireError> {
-    if value.is_empty() || value.len() > limits.id_bytes {
-        Err(GrokWireError::Schema)
-    } else {
-        Ok(())
-    }
-}
-fn shape(value: &RawValue, opening: char) -> Result<(), GrokWireError> {
-    if value.get().starts_with(opening) {
-        Ok(())
-    } else {
-        Err(GrokWireError::Schema)
-    }
-}
-pub(crate) fn validate_grok_limits(limits: &GrokWireLimits) -> Result<(), GrokWireError> {
-    limits.validate().map_err(GrokWireError::Audit)
-}
+pub type GrokEvent<'a> = StreamEvent<'a, GrokEventData<'a>>;
 pub fn decode_grok_frame<'a>(
     frame: &'a [u8],
-    limits: &GrokWireLimits,
+    limits: &StreamWireLimits,
     original: &SnapshotContext,
-) -> Result<Option<GrokEvent<'a>>, GrokWireError> {
-    original.check().map_err(GrokWireError::Context)?;
-    validate_grok_limits(limits)?;
-    audit_json_frame(frame, limits, original).map_err(GrokWireError::Audit)?;
-    let native: &RawValue = serde_json::from_slice(frame).map_err(GrokWireError::Json)?;
-    let discriminator: Discriminator<'_> = parse(native)?;
+) -> Result<Option<GrokEvent<'a>>, StreamWireError> {
+    let native = native_frame(frame, limits, original)?;
+    let discriminator: Discriminator<'_> = parse(native.get())?;
     let data = match discriminator.kind.as_ref() {
-        "text" => GrokEventData::Text(parse(native)?),
+        "text" => GrokEventData::Text(parse(native.get())?),
         "thought" => {
-            let _: GrokText<'_> = parse(native)?;
+            let _: GrokText<'_> = parse(native.get())?;
             GrokEventData::Progress
         }
         "end" => {
-            let end: GrokEnd<'_> = parse(native)?;
+            let end: GrokEnd<'_> = parse(native.get())?;
             identifier(&end.stop_reason, limits)?;
             identifier(&end.session_id, limits)?;
             // Upstream emits an empty requestId when its prompt response lacks one.
             if end.request_id.len() > limits.id_bytes {
-                return Err(GrokWireError::Schema);
+                return Err(StreamWireError::schema());
             }
             for value in [end.usage, end.model_usage].into_iter().flatten() {
                 shape(value, '{')?;
             }
             GrokEventData::End(end)
         }
-        "error" => GrokEventData::Error(parse(native)?),
+        "error" => GrokEventData::Error(parse(native.get())?),
         "max_turns_reached" => GrokEventData::MaxTurnsReached,
         "tool_call" | "tool_call_update" => {
             #[derive(Deserialize)]
@@ -135,7 +78,7 @@ pub fn decode_grok_frame<'a>(
                 #[serde(borrow)]
                 locations: &'a RawValue,
             }
-            let tool: Tool<'_> = parse(native)?;
+            let tool: Tool<'_> = parse(native.get())?;
             identifier(&tool.id, limits)?;
             shape(tool.content, '[')?;
             shape(tool.locations, '[')?;
@@ -147,7 +90,7 @@ pub fn decode_grok_frame<'a>(
                 #[serde(borrow, default)]
                 usage: Option<&'a RawValue>,
             }
-            if let Some(usage) = parse::<Usage<'_>>(native)?.usage {
+            if let Some(usage) = parse::<Usage<'_>>(native.get())?.usage {
                 shape(usage, '{')?;
             }
             GrokEventData::Progress
@@ -165,6 +108,6 @@ pub fn decode_grok_frame<'a>(
         | "memory_capture_activity" => GrokEventData::Progress,
         _ => return Ok(None),
     };
-    original.check().map_err(GrokWireError::Context)?;
-    Ok(Some(GrokEvent { native, data }))
+    check(original)?;
+    Ok(Some(StreamEvent { native, data }))
 }

@@ -1,7 +1,7 @@
 use graphit_ai::{
     context::{ContextError, InferenceContext},
-    embedding::{EmbeddingError, EmbeddingLimits},
-    voyage_embedding::{VoyageEmbeddings, VoyageInput},
+    embedding::{EmbeddingError, EmbeddingInput, EmbeddingLimits},
+    http_embedding::{EmbeddingApi, HttpEmbeddings},
 };
 use graphit_core::file_lock::Cancellation;
 use graphit_http::client::{BoundedClient, ClientPolicy, Limits, NetworkError};
@@ -164,8 +164,16 @@ fn adapter<'a>(
     client: &'a BoundedClient,
     endpoint: &'a str,
     policy: EmbeddingLimits,
-) -> VoyageEmbeddings<'a> {
-    VoyageEmbeddings::new(client, endpoint, "fixture-model", 2, policy).unwrap()
+) -> HttpEmbeddings<'a> {
+    HttpEmbeddings::new(
+        EmbeddingApi::Voyage,
+        client,
+        endpoint,
+        "fixture-model",
+        2,
+        policy,
+    )
+    .unwrap()
 }
 fn error<T>(result: Result<T, EmbeddingError>) -> EmbeddingError {
     match result {
@@ -200,7 +208,7 @@ async fn exact_wire_and_indexed_document_query_use_per_call_credentials() {
     let output = adapter
         .embed(
             &["fixture-input-canary", "second"],
-            VoyageInput::Document,
+            EmbeddingInput::Document,
             &key(),
             context(&cancel),
         )
@@ -212,7 +220,7 @@ async fn exact_wire_and_indexed_document_query_use_per_call_credentials() {
     let output = adapter
         .embed(
             &["query"],
-            VoyageInput::Query,
+            EmbeddingInput::Query,
             &SecretString::from("second-synthetic-key"),
             context(&cancel),
         )
@@ -267,7 +275,7 @@ async fn batch_cap_is_1000_and_policy_can_lower_it() {
         let cancel = Cancellation::default();
         let texts = vec!["x"; count];
         let result = adapter
-            .embed(&texts, VoyageInput::Document, &key(), context(&cancel))
+            .embed(&texts, EmbeddingInput::Document, &key(), context(&cancel))
             .await
             .unwrap();
         assert_eq!(result.vectors().len(), count);
@@ -298,7 +306,7 @@ async fn empty_and_preflight_failures_have_zero_socket_effects() {
     let adapter = adapter(&client, &endpoint, limits());
     assert!(
         adapter
-            .embed(&[], VoyageInput::Document, &key(), context(&cancel))
+            .embed(&[], EmbeddingInput::Document, &key(), context(&cancel))
             .await
             .unwrap()
             .vectors()
@@ -309,7 +317,7 @@ async fn empty_and_preflight_failures_have_zero_socket_effects() {
     assert_eq!(
         error(
             small
-                .embed(&["abc"], VoyageInput::Document, &key(), context(&cancel))
+                .embed(&["abc"], EmbeddingInput::Document, &key(), context(&cancel))
                 .await
         ),
         EmbeddingError::Limit
@@ -319,7 +327,7 @@ async fn empty_and_preflight_failures_have_zero_socket_effects() {
             small
                 .embed(
                     &["x", "y", "z"],
-                    VoyageInput::Document,
+                    EmbeddingInput::Document,
                     &key(),
                     context(&cancel)
                 )
@@ -336,7 +344,7 @@ async fn empty_and_preflight_failures_have_zero_socket_effects() {
             narrow
                 .embed(
                     &["x", "\u{1}".repeat(20).as_str()],
-                    VoyageInput::Document,
+                    EmbeddingInput::Document,
                     &key(),
                     context(&cancel)
                 )
@@ -349,7 +357,7 @@ async fn empty_and_preflight_failures_have_zero_socket_effects() {
             adapter
                 .embed(
                     &["x"],
-                    VoyageInput::Document,
+                    EmbeddingInput::Document,
                     &SecretString::from(""),
                     context(&cancel)
                 )
@@ -362,7 +370,7 @@ async fn empty_and_preflight_failures_have_zero_socket_effects() {
             adapter
                 .embed(
                     &["x"],
-                    VoyageInput::Document,
+                    EmbeddingInput::Document,
                     &SecretString::from("bad\r\nkey"),
                     context(&cancel)
                 )
@@ -375,13 +383,19 @@ async fn empty_and_preflight_failures_have_zero_socket_effects() {
     assert_eq!(
         error(
             tensor_bounded
-                .embed(&["a", "b"], VoyageInput::Document, &key(), context(&cancel))
+                .embed(
+                    &["a", "b"],
+                    EmbeddingInput::Document,
+                    &key(),
+                    context(&cancel)
+                )
                 .await
         ),
         EmbeddingError::Limit
     );
     assert_eq!(
-        error(VoyageEmbeddings::new(
+        error(HttpEmbeddings::new(
+            EmbeddingApi::Voyage,
             &client,
             &endpoint,
             "fixture-model",
@@ -394,7 +408,7 @@ async fn empty_and_preflight_failures_have_zero_socket_effects() {
     assert_eq!(
         error(
             adapter
-                .embed(&[], VoyageInput::Document, &key(), expired)
+                .embed(&[], EmbeddingInput::Document, &key(), expired)
                 .await
         ),
         EmbeddingError::Context(ContextError::Deadline)
@@ -403,7 +417,7 @@ async fn empty_and_preflight_failures_have_zero_socket_effects() {
     assert_eq!(
         error(
             adapter
-                .embed(&["x"], VoyageInput::Document, &key(), context(&cancel))
+                .embed(&["x"], EmbeddingInput::Document, &key(), context(&cancel))
                 .await
         ),
         EmbeddingError::Context(ContextError::Cancelled)
@@ -418,7 +432,7 @@ fn adapter_fn<'a>(
     client: &'a BoundedClient,
     endpoint: &'a str,
     limits: EmbeddingLimits,
-) -> VoyageEmbeddings<'a> {
+) -> HttpEmbeddings<'a> {
     adapter(client, endpoint, limits)
 }
 #[tokio::test]
@@ -460,7 +474,7 @@ async fn malformed_or_incomplete_responses_return_only_errors() {
             adapter(&client, &endpoint, limits())
                 .embed(
                     &["fixture-input-canary"],
-                    VoyageInput::Document,
+                    EmbeddingInput::Document,
                     &key(),
                     context(&cancel),
                 )
@@ -483,7 +497,12 @@ async fn malformed_or_incomplete_responses_return_only_errors() {
     assert_eq!(
         error(
             adapter(&client, &endpoint, limits())
-                .embed(&["a", "b"], VoyageInput::Document, &key(), context(&cancel))
+                .embed(
+                    &["a", "b"],
+                    EmbeddingInput::Document,
+                    &key(),
+                    context(&cancel)
+                )
                 .await
         ),
         EmbeddingError::Shape
@@ -506,7 +525,7 @@ async fn real_status_transport_origin_and_response_limits_remain_typed() {
             adapter(&client, &endpoint, limits())
                 .embed(
                     &["fixture-input-canary"],
-                    VoyageInput::Document,
+                    EmbeddingInput::Document,
                     &key(),
                     context(&cancel),
                 )
@@ -527,7 +546,7 @@ async fn real_status_transport_origin_and_response_limits_remain_typed() {
     let cancel = Cancellation::default();
     let e = error(
         adapter(&client, &endpoint, limits())
-            .embed(&["x"], VoyageInput::Document, &key(), context(&cancel))
+            .embed(&["x"], EmbeddingInput::Document, &key(), context(&cancel))
             .await,
     );
     assert_eq!(e, EmbeddingError::Network(NetworkError::Connection));
@@ -536,7 +555,7 @@ async fn real_status_transport_origin_and_response_limits_remain_typed() {
     assert_eq!(
         error(
             adapter(&client, &wrong, limits())
-                .embed(&["x"], VoyageInput::Document, &key(), context(&cancel))
+                .embed(&["x"], EmbeddingInput::Document, &key(), context(&cancel))
                 .await
         ),
         EmbeddingError::Network(NetworkError::Origin)
@@ -548,7 +567,7 @@ async fn real_status_transport_origin_and_response_limits_remain_typed() {
     assert_eq!(
         error(
             adapter(&client, &endpoint, policy)
-                .embed(&["x"], VoyageInput::Document, &key(), context(&cancel))
+                .embed(&["x"], EmbeddingInput::Document, &key(), context(&cancel))
                 .await
         ),
         EmbeddingError::Limit
@@ -578,7 +597,7 @@ async fn later_batch_failure_exposes_no_partial_result_and_stops_requests() {
             adapter(&client, &endpoint, policy)
                 .embed(
                     &["first", "second", "third"],
-                    VoyageInput::Document,
+                    EmbeddingInput::Document,
                     &key(),
                     context(&cancel)
                 )
@@ -612,7 +631,7 @@ async fn stalled_body_observes_shared_cancellation_and_original_deadline() {
         let context = InferenceContext::new(&cancel, Instant::now() + budget);
         let e = error(
             adapter(&client, &endpoint, limits())
-                .embed(&["x"], VoyageInput::Document, &key(), context)
+                .embed(&["x"], EmbeddingInput::Document, &key(), context)
                 .await,
         );
         assert_eq!(
@@ -644,7 +663,7 @@ async fn stalled_body_observes_shared_cancellation_and_original_deadline() {
     assert_eq!(
         error(
             adapter(&client, &endpoint, policy)
-                .embed(&["a", "b", "c"], VoyageInput::Document, &key(), context)
+                .embed(&["a", "b", "c"], EmbeddingInput::Document, &key(), context)
                 .await
         ),
         EmbeddingError::Network(NetworkError::Deadline)
@@ -662,7 +681,7 @@ async fn exact_byte_and_tensor_bounds_accept_then_reject_next_value() {
         let cancel = Cancellation::default();
         let policy = EmbeddingLimits::new(1, 2, 2, 2, 1, request_bytes, response_cap).unwrap();
         let result = adapter(&client, &endpoint, policy)
-            .embed(&["é"], VoyageInput::Document, &key(), context(&cancel))
+            .embed(&["é"], EmbeddingInput::Document, &key(), context(&cancel))
             .await;
         if response_cap == response_bytes {
             assert_eq!(result.unwrap().vectors(), &[vec![0.0, 1.0]]);
@@ -682,7 +701,7 @@ async fn exact_byte_and_tensor_bounds_accept_then_reject_next_value() {
         assert_eq!(
             error(
                 bounded
-                    .embed(&texts, VoyageInput::Document, &key(), context(&cancel))
+                    .embed(&texts, EmbeddingInput::Document, &key(), context(&cancel))
                     .await
             ),
             EmbeddingError::Limit
@@ -692,7 +711,7 @@ async fn exact_byte_and_tensor_bounds_accept_then_reject_next_value() {
     assert_eq!(
         error(
             adapter(&client, &endpoint, smaller)
-                .embed(&["é"], VoyageInput::Document, &key(), context(&cancel))
+                .embed(&["é"], EmbeddingInput::Document, &key(), context(&cancel))
                 .await
         ),
         EmbeddingError::Limit
@@ -709,7 +728,8 @@ async fn exact_byte_and_tensor_bounds_accept_then_reject_next_value() {
         (endpoint.as_str(), "", 2, EmbeddingError::InvalidRequest),
     ] {
         assert_eq!(
-            error(VoyageEmbeddings::new(
+            error(HttpEmbeddings::new(
+                EmbeddingApi::Voyage,
                 &client,
                 endpoint_value,
                 model,
@@ -756,7 +776,12 @@ async fn measure_voyage_loopback_fixture() {
     for _ in 0..128 {
         let start = Instant::now();
         let output = adapter
-            .embed(&["x"; 8], VoyageInput::Document, &key(), context(&cancel))
+            .embed(
+                &["x"; 8],
+                EmbeddingInput::Document,
+                &key(),
+                context(&cancel),
+            )
             .await
             .unwrap();
         assert_eq!(output.vectors().len(), 8);

@@ -1,11 +1,9 @@
 use crate::rerank_http as wire;
 use graphit_ai::{
-    cohere_rerank::CohereReranker,
     context::InferenceContext,
     graphit_rerank::GraphitReranker,
-    jina_rerank::JinaReranker,
+    http_rerank::{HttpReranker, RerankApi},
     native_rerank::{GuardedRerankError, NativeRerankError, NativeRerankLimits},
-    voyage_rerank::VoyageReranker,
 };
 use graphit_auth::broker::{BrokerModelIdentity, BrokerRerankService};
 use graphit_core::file_lock::Cancellation;
@@ -55,9 +53,9 @@ fn context(cancel: &Cancellation) -> InferenceContext<'_> {
 
 #[tokio::test]
 async fn existing_adapters_borrow_custom_headers_and_allow_no_key() {
-    for family in ["cohere", "voyage", "jina"] {
+    for api in [RerankApi::Cohere, RerankApi::Voyage, RerankApi::Jina] {
         let rows = json!([{"index":1,"relevance_score":-0.0},{"index":0,"relevance_score":0.7}]);
-        let response = if family == "voyage" {
+        let response = if api == RerankApi::Voyage {
             json!({"data":rows})
         } else {
             json!({"results":rows})
@@ -72,27 +70,11 @@ async fn existing_adapters_borrow_custom_headers_and_allow_no_key() {
         );
         for headers in [&custom, &HeaderMap::new()] {
             let mut gate = || Ok::<(), Infallible>(());
-            let scores = match family {
-                "cohere" => {
-                    CohereReranker::new(&client, &tcp.origin, "model", limits(2))
-                        .unwrap()
-                        .score_guarded("query", &["a", "b"], headers, context(&cancel), &mut gate)
-                        .await
-                }
-                "voyage" => {
-                    VoyageReranker::new(&client, &tcp.origin, "model", limits(2))
-                        .unwrap()
-                        .score_guarded("query", &["a", "b"], headers, context(&cancel), &mut gate)
-                        .await
-                }
-                _ => {
-                    JinaReranker::new(&client, &tcp.origin, "model", limits(2))
-                        .unwrap()
-                        .score_guarded("query", &["a", "b"], headers, context(&cancel), &mut gate)
-                        .await
-                }
-            }
-            .unwrap();
+            let scores = HttpReranker::new(api, &client, &tcp.origin, "model", limits(2))
+                .unwrap()
+                .score_guarded("query", &["a", "b"], headers, context(&cancel), &mut gate)
+                .await
+                .unwrap();
             assert_eq!(scores, [0.7, -0.0]);
         }
         let requests = tcp.server.await.unwrap();

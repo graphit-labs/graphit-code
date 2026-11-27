@@ -1,17 +1,18 @@
-//! Grok continuation borrows the actual Incoming USER and PROJECT admissions.
-use super::super::knowledge_ask::grok::{ProgressEvent, private_prompt, receipt_value};
+//! Conversation continuation over any stream-JSON CLI; borrows the actual
+//! Incoming USER and PROJECT admissions.
+use super::super::knowledge_ask::stream::{ProgressEvent, receipt_value};
 use super::*;
 use crate::{
-    knowledge_ask_service::AskService,
+    knowledge_ask_service::{AskService, StreamCli},
     knowledge_conversation::ConversationDecisionGuard,
     knowledge_question::{DocumentaryQuestionContent, check_read, prepare_documentary_question},
 };
 use graphit_ai::{
-    cli_grok::{GrokSink, run_grok},
-    cli_grok_wire::{GrokEventData, GrokEventView},
+    cli_stream::{StreamSink, run_stream},
+    cli_stream_wire::StreamEvent,
 };
 use graphit_auth::{ProjectReadAdmission, UserKnowledgeReadAdmission, UserKnowledgeWriteAdmission};
-use std::path::Path;
+use std::{marker::PhantomData, path::Path};
 
 pub(super) struct Invocation<'a, 'user, 'project> {
     pub service: &'a AskService,
@@ -32,7 +33,7 @@ pub(super) struct Invocation<'a, 'user, 'project> {
     pub project_version: &'a str,
     pub progress: knowledge_ask::ProgressSink<'static>,
 }
-pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
+pub(super) async fn execute<P: StreamCli>(input: Invocation<'_, '_, '_>) -> CallToolResult {
     let slugs: Vec<_> = input.selected_slugs.iter().map(String::as_str).collect();
     let prepared = match prepare_documentary_question(
         input.original.snapshot(),
@@ -66,8 +67,8 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
         };
     };
     let metadata = ConversationBinding {
-        provider: "grok".into(),
-        engine: ConversationEngine::Grok,
+        provider: P::PROVIDER.into(),
+        engine: P::ENGINE,
         model: input.model.into(),
         program: input.service.program().to_owned(),
         project_id: input.project_id,
@@ -98,14 +99,16 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
     else {
         unreachable!()
     };
-    let mut sink = Sink {
+    let mut sink = Sink::<P> {
         original: input.original.snapshot(),
         project: input.project,
         user_read: input.user_read,
         user_write: input.user_write,
         stop: input.stop,
         custody: None,
+        initialized: false,
         progress: input.progress,
+        protocol: PhantomData,
     };
     if sink.check().is_err() {
         return failure("Knowledge conversation authorization changed before execution");
@@ -114,11 +117,11 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
         Ok(host) => host,
         Err(error) => return failure(&format!("Knowledge conversation host: {:?}", error.kind())),
     };
-    let prompt_file = match private_prompt(&prompt) {
-        Ok(file) => file,
-        Err(error) => return failure(&format!("Grok prompt input: {:?}", error.kind())),
+    let (mut request, prompt_file) = match P::request(input.service, input.cwd, input.model, prompt)
+    {
+        Ok(launch) => launch,
+        Err(error) => return failure(&format!("{}: {:?}", P::INPUT_ERROR, error.kind())),
     };
-    drop(prompt);
     let turn = match if input.creating {
         input
             .store
@@ -133,11 +136,12 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
     };
     let custody = input.service.hold_conversation_turn(turn);
     let mut decision = ConversationDecisionGuard::new(Arc::clone(&custody));
-    let mut request = input
-        .service
-        .grok_request(input.cwd, input.model, prompt_file.as_ref());
-    if let Err(error) = custody.configure_grok(&mut request, prompt_file, input.original.snapshot())
-    {
+    if let Err(error) = P::configure(
+        &custody,
+        &mut request,
+        prompt_file,
+        input.original.snapshot(),
+    ) {
         custody.release_unsubmitted();
         decision.decided();
         return failure(&error.to_string());
@@ -151,21 +155,21 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
     }
     sink.custody = Some(Arc::clone(&custody));
     decision.submitted();
-    let mut execution = run_grok(
+    let mut execution = run_stream::<P, _>(
         input.original.snapshot(),
         &host,
         request,
-        input.service.grok_limits(),
+        input.service.stream_limits(),
         &mut sink,
     )
     .await;
     // No projection or await may precede transfer of the actual Process receipt.
     match &mut execution {
-        Ok(receipt) => custody.retain_grok(receipt),
-        Err(error) => custody.retain_grok(error.receipt_mut()),
+        Ok(receipt) => custody.retain_stream(receipt),
+        Err(error) => custody.retain_stream(error.receipt_mut()),
     }
     if let Err(error) = &execution {
-        custody.release_pre_submit_grok_failure(error);
+        custody.release_pre_submit_stream_failure(error);
     }
     let allowed = execution.is_ok() && sink.check().is_ok();
     let persistence = custody.finish(input.original.snapshot(), allowed);
@@ -225,16 +229,18 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
         response
     }
 }
-struct Sink<'a, 'user, 'project> {
+struct Sink<'a, 'user, 'project, P> {
     original: &'a Arc<graphit_core::file_io::SnapshotContext>,
     project: &'a ProjectReadAdmission<'project>,
     user_read: &'a UserKnowledgeReadAdmission<'user>,
     user_write: &'a UserKnowledgeWriteAdmission<'user>,
     stop: &'a CancellationToken,
     custody: Option<Arc<ConversationCustodyEntry>>,
+    initialized: bool,
     progress: knowledge_ask::ProgressSink<'static>,
+    protocol: PhantomData<fn() -> P>,
 }
-impl Sink<'_, '_, '_> {
+impl<P> Sink<'_, '_, '_, P> {
     fn check(&self) -> Result<(), SinkFailure> {
         if self.stop.is_cancelled() {
             return Err(SinkFailure::Closed);
@@ -244,26 +250,35 @@ impl Sink<'_, '_, '_> {
         check_read(self.original, self.project).map_err(|_| SinkFailure::Closed)
     }
 }
-impl GrokSink for Sink<'_, '_, '_> {
-    async fn push<'a>(
+impl<P: StreamCli> StreamSink<P> for Sink<'_, '_, '_, P> {
+    async fn push<'a, 'e>(
         &'a mut self,
-        event: GrokEventView<'a>,
+        event: &'a StreamEvent<'e, P::Data<'e>>,
         original: &'a graphit_core::file_io::SnapshotContext,
     ) -> Result<(), SinkFailure> {
         if !std::ptr::eq(self.original.as_ref(), original) {
             return Err(SinkFailure::Closed);
         }
         self.check()?;
-        if let GrokEventData::End(end) = &event.data
-            && !self
-                .custody
-                .as_ref()
-                .expect("turn held before native execution")
-                .observe_grok(&end.session_id, self.original)
-        {
-            return Err(SinkFailure::ConsumerFailed);
+        match P::session(&event.data) {
+            Some(id) => {
+                let custody = self
+                    .custody
+                    .as_ref()
+                    .expect("turn held before native execution");
+                if !P::observe_session(custody, id, self.original) {
+                    return Err(SinkFailure::ConsumerFailed);
+                }
+                self.initialized = true;
+            }
+            None if P::INIT_FIRST && !self.initialized => {
+                return Err(SinkFailure::ConsumerFailed);
+            }
+            None => {}
         }
-        self.progress.emit(&ProgressEvent(event), original).await?;
+        self.progress
+            .emit(&ProgressEvent::<P>::new(event.native), original)
+            .await?;
         self.check()
     }
 }

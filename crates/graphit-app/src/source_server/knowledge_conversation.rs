@@ -1,12 +1,8 @@
 //! Incoming MCP-only USER conversation operations using service-owned native turns.
-mod antigravity;
-mod claude;
 mod copilot;
-mod cursor;
-mod grok;
 mod kimi;
 mod opencode;
-mod qwen;
+mod stream;
 use super::*;
 use crate::{
     knowledge_conversation::{
@@ -593,8 +589,15 @@ async fn execute(
         })
         .await;
     }
-    if conversation_engine == ConversationEngine::Claude {
-        return claude::execute(claude::Invocation {
+    if matches!(
+        conversation_engine,
+        ConversationEngine::Claude
+            | ConversationEngine::Qwen
+            | ConversationEngine::Cursor
+            | ConversationEngine::Antigravity
+            | ConversationEngine::Grok
+    ) {
+        let input = stream::Invocation {
             service,
             original: &original,
             project: &project_read,
@@ -612,99 +615,21 @@ async fn execute(
             project_id: id.to_string(),
             project_version: version.version(),
             progress,
-        })
-        .await;
-    }
-    if conversation_engine == ConversationEngine::Qwen {
-        return qwen::execute(qwen::Invocation {
-            service,
-            original: &original,
-            project: &project_read,
-            user_read: &read,
-            user_write: write.as_ref().expect("mutation admitted"),
-            stop: &state.stop,
-            store: &store,
-            creating,
-            conversation_id,
-            model,
-            query,
-            selected_slugs,
-            instruction: &instruction,
-            cwd: paths.root(),
-            project_id: id.to_string(),
-            project_version: version.version(),
-            progress,
-        })
-        .await;
-    }
-    if conversation_engine == ConversationEngine::Cursor {
-        return cursor::execute(cursor::Invocation {
-            service,
-            original: &original,
-            project: &project_read,
-            user_read: &read,
-            user_write: write.as_ref().expect("mutation admitted"),
-            stop: &state.stop,
-            store: &store,
-            creating,
-            conversation_id,
-            model,
-            query,
-            selected_slugs,
-            instruction: &instruction,
-            cwd: paths.root(),
-            project_id: id.to_string(),
-            project_version: version.version(),
-            progress,
-        })
-        .await;
-    }
-    if conversation_engine == ConversationEngine::Antigravity {
-        return antigravity::execute(antigravity::Invocation {
-            service,
-            original: &original,
-            project: &project_read,
-            user_read: &read,
-            user_write: write.as_ref().expect("mutation admitted"),
-            stop: &state.stop,
-            store: &store,
-            creating,
-            conversation_id,
-            model,
-            query,
-            selected_slugs,
-            instruction: &instruction,
-            cwd: paths.root(),
-            project_id: id.to_string(),
-            project_version: version.version(),
-            progress,
-        })
-        .await;
+        };
+        use graphit_ai::{
+            cli_antigravity::Antigravity, cli_claude::Claude, cli_cursor::Cursor, cli_grok::Grok,
+            cli_qwen::Qwen,
+        };
+        return match conversation_engine {
+            ConversationEngine::Claude => stream::execute::<Claude>(input).await,
+            ConversationEngine::Qwen => stream::execute::<Qwen>(input).await,
+            ConversationEngine::Cursor => stream::execute::<Cursor>(input).await,
+            ConversationEngine::Antigravity => stream::execute::<Antigravity>(input).await,
+            _ => stream::execute::<Grok>(input).await,
+        };
     }
     if conversation_engine == ConversationEngine::Kimi {
         return kimi::execute(kimi::Invocation {
-            service,
-            original: &original,
-            project: &project_read,
-            user_read: &read,
-            user_write: write.as_ref().expect("mutation admitted"),
-            stop: &state.stop,
-            store: &store,
-            creating,
-            conversation_id,
-            model,
-            query,
-            selected_slugs,
-            instruction: &instruction,
-            cwd: paths.root(),
-            project_id: id.to_string(),
-            project_version: version.version(),
-            progress,
-        })
-        .await;
-    }
-    if conversation_engine == ConversationEngine::Grok {
-        return grok::execute(grok::Invocation {
             service,
             original: &original,
             project: &project_read,

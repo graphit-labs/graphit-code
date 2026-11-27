@@ -1,17 +1,26 @@
 //! Captured completion launch inputs and durable custody of the existing Process owners.
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
+use crate::knowledge_conversation::ConversationCustodyEntry;
 use crate::knowledge_question::KnowledgeQuestionLimits;
 use graphit_ai::{
-    cli_antigravity::{AntigravityLimits, AntigravityReceipt},
-    cli_claude::{ClaudeLimits, ClaudeReceipt},
+    cli_antigravity::Antigravity,
+    cli_antigravity_wire::AntigravityEventData,
+    cli_claude::Claude,
+    cli_claude_wire::ClaudeEventData,
     cli_codex::CodexReceipt,
     cli_codex_wire::CodexWireLimits,
-    cli_cursor::{CursorLimits, CursorReceipt},
-    cli_grok::{GrokLimits, GrokReceipt},
+    cli_cursor::Cursor,
+    cli_cursor_wire::CursorEventData,
+    cli_grok::Grok,
+    cli_grok_wire::GrokEventData,
     cli_provider::CliCompletionProvider,
-    cli_qwen::{QwenLimits, QwenReceipt},
+    cli_qwen::Qwen,
+    cli_qwen_wire::QwenEventData,
+    cli_stream::{ObservedInit, StreamLimits, StreamProtocol, StreamReceipt},
     codex_completion::CompletionLimits,
+    knowledge_conversation::{ConversationEngine, ConversationError},
 };
+use graphit_core::file_io::SnapshotContext;
 use graphit_core::file_lock::Cancellation;
 use graphit_data::knowledge_index::{KnowledgeIndexContentLimits, KnowledgeIndexReadLimits};
 use graphit_hub::{NativeBinding, policy::RequestContext};
@@ -686,102 +695,43 @@ impl AskService {
     pub(crate) fn is_claude(&self) -> bool {
         self.provider == CliCompletionProvider::Claude
     }
-    pub(crate) fn claude_request(&self, cwd: &Path, model: &str, prompt: String) -> Request {
-        Request {
-            program: self.program.clone(),
-            args: [
-                "-p",
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "--include-partial-messages",
-                "--model",
-                model,
-            ]
-            .into_iter()
-            .map(OsString::from)
-            .collect(),
-            cwd: cwd.to_owned(),
-            environment: self.environment.clone(),
-            stdin: Some(prompt.into_bytes().into()),
-            limits: self.policy.process,
-        }
-    }
-    pub(crate) fn claude_limits(&self) -> ClaudeLimits {
-        ClaudeLimits {
-            wire: self.policy.wire,
-            stdout_bytes: self.policy.process.stdout_bytes,
-            stderr_bytes: self.policy.process.stderr_bytes,
-            frames: 65536,
-            response_bytes: self.policy.completion.max_response_bytes,
-        }
-    }
-    pub(crate) fn retain_claude(&self, receipt: &mut ClaudeReceipt) {
-        self.retain_process(receipt.process_mut());
-    }
     pub(crate) fn is_cursor(&self) -> bool {
         self.provider == CliCompletionProvider::Cursor
     }
-    pub(crate) fn cursor_request(&self, cwd: &Path, model: &str, prompt: String) -> Request {
-        let mut args: Vec<OsString> = [
-            "--print",
-            "--output-format",
-            "stream-json",
-            "--model",
-            model,
-            "--mode",
-            "ask",
-        ]
-        .into_iter()
-        .map(OsString::from)
-        .collect();
-        args.push(prompt.into());
+    pub(crate) fn is_grok(&self) -> bool {
+        self.provider == CliCompletionProvider::Grok
+    }
+    pub(crate) fn is_antigravity(&self) -> bool {
+        self.provider == CliCompletionProvider::Antigravity
+    }
+    pub(crate) fn is_qwen(&self) -> bool {
+        self.provider == CliCompletionProvider::Qwen
+    }
+    fn stream_request(&self, cwd: &Path, args: Vec<OsString>, stdin: Option<Vec<u8>>) -> Request {
         Request {
             program: self.program.clone(),
             args,
             cwd: cwd.to_owned(),
             environment: self.environment.clone(),
-            stdin: None,
+            stdin: stdin.map(Into::into),
             limits: self.policy.process,
         }
-    }
-    pub(crate) fn cursor_limits(&self) -> CursorLimits {
-        CursorLimits {
-            wire: self.policy.wire,
-            stdout_bytes: self.policy.process.stdout_bytes,
-            stderr_bytes: self.policy.process.stderr_bytes,
-            frames: 65536,
-            response_bytes: self.policy.completion.max_response_bytes,
-        }
-    }
-    pub(crate) fn retain_cursor(&self, receipt: &mut CursorReceipt) {
-        self.retain_process(receipt.process_mut());
-    }
-    pub(crate) fn is_grok(&self) -> bool {
-        self.provider == CliCompletionProvider::Grok
     }
     pub(crate) fn grok_request(&self, cwd: &Path, model: &str, prompt_file: &Path) -> Request {
-        Request {
-            program: self.program.clone(),
-            args: vec![
-                "--prompt-file".into(),
-                prompt_file.as_os_str().to_owned(),
-                "--output-format".into(),
-                "streaming-json".into(),
-                "--model".into(),
-                model.into(),
-                "--verbatim".into(),
-                "--deny".into(),
-                "*".into(),
-            ],
-            cwd: cwd.to_path_buf(),
-            environment: self.environment.clone(),
-            stdin: None,
-            limits: self.policy.process,
-        }
+        let mut args = vec!["--prompt-file".into(), prompt_file.as_os_str().to_owned()];
+        args.extend(stream_args(&[
+            "--output-format",
+            "streaming-json",
+            "--model",
+            model,
+            "--verbatim",
+            "--deny",
+            "*",
+        ]));
+        self.stream_request(cwd, args, None)
     }
-    pub(crate) fn grok_limits(&self) -> GrokLimits {
-        GrokLimits {
+    pub(crate) fn stream_limits(&self) -> StreamLimits {
+        StreamLimits {
             wire: self.policy.wire,
             stdout_bytes: self.policy.process.stdout_bytes,
             stderr_bytes: self.policy.process.stderr_bytes,
@@ -789,99 +739,13 @@ impl AskService {
             response_bytes: self.policy.completion.max_response_bytes,
         }
     }
-    pub(crate) fn retain_grok(&self, receipt: &mut GrokReceipt, prompt_file: tempfile::TempPath) {
-        let remaining = match receipt.process_mut() {
-            Some(Ok(process)) => process.remaining.take(),
-            Some(Err(process)) => process.remaining.take(),
-            None => None,
-        };
-        if let Some(remaining) = remaining {
-            self.remaining
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .push(RetainedProcess {
-                    process: Arc::new(tokio::sync::Mutex::new(remaining)),
-                    _prompt_file: Some(prompt_file),
-                });
-        }
-    }
-    pub(crate) fn is_antigravity(&self) -> bool {
-        self.provider == CliCompletionProvider::Antigravity
-    }
-    pub(crate) fn antigravity_request(
+    /// Transfer immediately; a prompt file lives as long as its process.
+    pub(crate) fn retain_stream<P: StreamProtocol>(
         &self,
-        cwd: &Path,
-        model: &str,
-        prompt: String,
-    ) -> io::Result<Request> {
-        let input = graphit_ai::cli_antigravity_wire::encode_antigravity_prompt(&prompt)
-            .map_err(io::Error::other)?;
-        Ok(Request {
-            program: self.program.clone(),
-            args: [
-                "--input-format",
-                "stream-json",
-                "--output-format",
-                "stream-json",
-                "--model",
-                model,
-            ]
-            .into_iter()
-            .map(OsString::from)
-            .collect(),
-            cwd: cwd.to_path_buf(),
-            environment: self.environment.clone(),
-            stdin: Some(input.into()),
-            limits: self.policy.process,
-        })
-    }
-    pub(crate) fn antigravity_limits(&self) -> AntigravityLimits {
-        AntigravityLimits {
-            wire: self.policy.wire,
-            stdout_bytes: self.policy.process.stdout_bytes,
-            stderr_bytes: self.policy.process.stderr_bytes,
-            frames: 65536,
-            response_bytes: self.policy.completion.max_response_bytes,
-        }
-    }
-    pub(crate) fn retain_antigravity(&self, receipt: &mut AntigravityReceipt) {
-        self.retain_process(receipt.process_mut());
-    }
-    pub(crate) fn is_qwen(&self) -> bool {
-        self.provider == CliCompletionProvider::Qwen
-    }
-    pub(crate) fn qwen_request(&self, cwd: &Path, model: &str, prompt: String) -> Request {
-        Request {
-            program: self.program.clone(),
-            args: [
-                "--input-format",
-                "text",
-                "--output-format",
-                "stream-json",
-                "--include-partial-messages",
-                "--model",
-                model,
-            ]
-            .into_iter()
-            .map(OsString::from)
-            .collect(),
-            cwd: cwd.to_owned(),
-            environment: self.environment.clone(),
-            stdin: Some(prompt.into_bytes().into()),
-            limits: self.policy.process,
-        }
-    }
-    pub(crate) fn qwen_limits(&self) -> QwenLimits {
-        QwenLimits {
-            wire: self.policy.wire,
-            stdout_bytes: self.policy.process.stdout_bytes,
-            stderr_bytes: self.policy.process.stderr_bytes,
-            frames: 65536,
-            response_bytes: self.policy.completion.max_response_bytes,
-        }
-    }
-    pub(crate) fn retain_qwen(&self, receipt: &mut QwenReceipt) {
-        self.retain_process(receipt.process_mut());
+        receipt: &mut StreamReceipt<P>,
+        prompt_file: Option<tempfile::TempPath>,
+    ) {
+        self.retain_owned(receipt.process_mut(), prompt_file);
     }
     pub async fn ready(&self, original: &RequestContext<'_>) -> io::Result<()> {
         let deadline = original.snapshot().required_deadline()?;
@@ -929,6 +793,13 @@ impl AskService {
         &self,
         process: Option<&mut Result<graphit_process::Outcome, graphit_process::Failure>>,
     ) {
+        self.retain_owned(process, None);
+    }
+    fn retain_owned(
+        &self,
+        process: Option<&mut Result<graphit_process::Outcome, graphit_process::Failure>>,
+        prompt_file: Option<tempfile::TempPath>,
+    ) {
         let remaining = match process {
             Some(Ok(process)) => process.remaining.take(),
             Some(Err(process)) => process.remaining.take(),
@@ -940,7 +811,7 @@ impl AskService {
                 .unwrap_or_else(|error| error.into_inner())
                 .push(RetainedProcess {
                     process: Arc::new(tokio::sync::Mutex::new(remaining)),
-                    _prompt_file: None,
+                    _prompt_file: prompt_file,
                 });
         }
     }
@@ -1460,14 +1331,14 @@ pub(crate) mod tests {
     #[cfg(unix)]
     async fn claude_busy_host_pre_submit_failure_releases_writer_without_receipt_fabrication() {
         use graphit_ai::{
-            cli_claude::{ClaudeReason, ClaudeSink, run_claude},
-            cli_claude_wire::ClaudeEventView,
+            cli_claude_wire::ClaudeEvent,
+            cli_stream::{StreamReason, StreamSink, run_stream},
         };
         struct Ignore;
-        impl ClaudeSink for Ignore {
-            async fn push<'a>(
+        impl StreamSink<Claude> for Ignore {
+            async fn push<'a, 'e>(
                 &'a mut self,
-                _: ClaudeEventView<'a>,
+                _: &'a ClaudeEvent<'e>,
                 _: &'a SnapshotContext,
             ) -> Result<(), graphit_process::SinkFailure> {
                 panic!("pre-submit busy must not emit a native event")
@@ -1516,25 +1387,28 @@ pub(crate) mod tests {
         let (first_stop, first) = graphit_process::operation(&original, &host).unwrap();
         let (second_stop, second) = graphit_process::operation(&original, &host).unwrap();
 
-        let mut request = service.claude_request(
+        let mut request = <Claude as StreamCli>::request(
+            &service,
             scope.user_root().unwrap(),
             "fixture-model",
             "fixture prompt".into(),
-        );
+        )
+        .unwrap()
+        .0;
         entry.configure_claude(&mut request, &original).unwrap();
-        let mut failure = run_claude(
+        let mut failure = run_stream::<Claude, _>(
             &original,
             &host,
             request,
-            service.claude_limits(),
+            service.stream_limits(),
             &mut Ignore,
         )
         .await
         .expect_err("actual host capacity denial");
-        assert!(matches!(failure.reason(), ClaudeReason::Admission(_)));
+        assert!(matches!(failure.reason(), StreamReason::Admission(_)));
         assert!(failure.receipt().process().is_none());
-        entry.retain_claude(failure.receipt_mut());
-        entry.release_pre_submit_claude_failure(&failure);
+        entry.retain_stream(failure.receipt_mut());
+        entry.release_pre_submit_stream_failure(&failure);
         assert!(entry.released());
         assert!(matches!(
             entry.finish(&original, true),
@@ -1561,8 +1435,8 @@ pub(crate) mod tests {
     #[cfg(unix)]
     async fn claude_conversation_guard_survives_future_drop_until_actual_host_join() {
         use graphit_ai::{
-            cli_claude::{ClaudeSink, run_claude},
-            cli_claude_wire::{ClaudeEventData, ClaudeEventView},
+            cli_claude_wire::ClaudeEvent,
+            cli_stream::{StreamSink, run_stream},
         };
         let temp = tempfile::tempdir().unwrap();
         let program = temp.path().join("claude");
@@ -1605,10 +1479,10 @@ pub(crate) mod tests {
             entry: Arc<crate::knowledge_conversation::ConversationCustodyEntry>,
             original: &'a Arc<SnapshotContext>,
         }
-        impl ClaudeSink for Observe<'_> {
-            async fn push<'a>(
+        impl StreamSink<Claude> for Observe<'_> {
+            async fn push<'a, 'e>(
                 &'a mut self,
-                event: ClaudeEventView<'a>,
+                event: &'a ClaudeEvent<'e>,
                 _: &'a SnapshotContext,
             ) -> Result<(), graphit_process::SinkFailure> {
                 if let ClaudeEventData::Init(init) = &event.data {
@@ -1625,15 +1499,21 @@ pub(crate) mod tests {
         };
         let mut decision =
             crate::knowledge_conversation::ConversationDecisionGuard::new(Arc::clone(&entry));
-        let mut request =
-            service.claude_request(temp.path(), "fixture-model", "fixture prompt".into());
+        let mut request = <Claude as StreamCli>::request(
+            service,
+            temp.path(),
+            "fixture-model",
+            "fixture prompt".into(),
+        )
+        .unwrap()
+        .0;
         entry.configure_claude(&mut request, &original).unwrap();
         decision.submitted();
-        let mut execution = Box::pin(run_claude(
+        let mut execution = Box::pin(run_stream::<Claude, _>(
             &original,
             &host,
             request,
-            service.claude_limits(),
+            service.stream_limits(),
             &mut sink,
         ));
         tokio::select! { ()=started.notified()=>(), _=&mut execution=>panic!("transport unexpectedly returned before controlled drop") }
@@ -1655,8 +1535,8 @@ pub(crate) mod tests {
     #[cfg(unix)]
     async fn claude_reap_receipt_releases_writer_only_after_observed_cleanup() {
         use graphit_ai::{
-            cli_claude::{ClaudeSink, run_claude},
-            cli_claude_wire::{ClaudeEventData, ClaudeEventView},
+            cli_claude_wire::ClaudeEvent,
+            cli_stream::{StreamSink, run_stream},
         };
         use std::os::unix::process::ExitStatusExt;
 
@@ -1701,10 +1581,10 @@ pub(crate) mod tests {
             original: &'a Arc<SnapshotContext>,
             entered: Option<tokio::sync::oneshot::Sender<()>>,
         }
-        impl ClaudeSink for ObserveInit<'_> {
-            async fn push<'a>(
+        impl StreamSink<Claude> for ObserveInit<'_> {
+            async fn push<'a, 'e>(
                 &'a mut self,
-                event: ClaudeEventView<'a>,
+                event: &'a ClaudeEvent<'e>,
                 _: &'a SnapshotContext,
             ) -> Result<(), graphit_process::SinkFailure> {
                 if let ClaudeEventData::Init(init) = &event.data {
@@ -1720,15 +1600,21 @@ pub(crate) mod tests {
             original: &original,
             entered: Some(entered),
         };
-        let mut request =
-            service.claude_request(temp.path(), "fixture-model", "fixture prompt".into());
+        let mut request = <Claude as StreamCli>::request(
+            service,
+            temp.path(),
+            "fixture-model",
+            "fixture prompt".into(),
+        )
+        .unwrap()
+        .0;
         entry.configure_claude(&mut request, &original).unwrap();
         decision.submitted();
-        let mut execution = Box::pin(run_claude(
+        let mut execution = Box::pin(run_stream::<Claude, _>(
             &original,
             &host,
             request,
-            service.claude_limits(),
+            service.stream_limits(),
             &mut sink,
         ));
         tokio::select! {
@@ -1758,7 +1644,7 @@ pub(crate) mod tests {
             assert_eq!(process.pipes.stdout, graphit_process::PipeEnd::Eof);
             assert_eq!(process.pipes.stderr, graphit_process::PipeEnd::Eof);
         }
-        entry.retain_claude(failure.receipt_mut());
+        entry.retain_stream(failure.receipt_mut());
         assert_eq!(entry.remaining().is_some(), has_remaining);
         assert!(matches!(
             entry.finish(&original, false),
@@ -2279,6 +2165,299 @@ pub(crate) mod tests {
             2
         );
         service.shutdown().await.unwrap();
+    }
+}
+
+/// Launch, conversation binding and receipt projection of one stream-JSON CLI.
+pub(crate) trait StreamCli: StreamProtocol + 'static {
+    /// Public provider name in receipts, progress events and conversation bindings.
+    const PROVIDER: &'static str;
+    const ENGINE: ConversationEngine;
+    /// Whether receipts report frame classification.
+    const CLASSIFIED: bool = true;
+    /// Whether events before the native init frame are rejected by conversations.
+    const INIT_FIRST: bool = false;
+    /// Diagnostic prefix when preparing native input fails.
+    const INPUT_ERROR: &'static str = "";
+    /// The one-shot request; a returned prompt file must outlive the process.
+    fn request(
+        service: &AskService,
+        cwd: &Path,
+        model: &str,
+        prompt: String,
+    ) -> io::Result<(Request, Option<tempfile::TempPath>)>;
+    /// Bind the request to the held conversation turn.
+    fn configure(
+        custody: &ConversationCustodyEntry,
+        request: &mut Request,
+        prompt_file: Option<tempfile::TempPath>,
+        original: &Arc<SnapshotContext>,
+    ) -> Result<(), ConversationError>;
+    /// The native session id an event announces, if any.
+    fn session<'e>(data: &'e Self::Data<'_>) -> Option<&'e str>;
+    /// Record the announced session on the held turn; false fails the run.
+    fn observe_session(
+        custody: &ConversationCustodyEntry,
+        id: &str,
+        original: &Arc<SnapshotContext>,
+    ) -> bool;
+    /// Provider observations added to every receipt projection.
+    fn project(_receipt: &StreamReceipt<Self>, _value: &mut serde_json::Value) {}
+    /// Observations added only to one-shot Ask receipts.
+    fn project_ask(_receipt: &StreamReceipt<Self>, _value: &mut serde_json::Value) {}
+}
+fn stream_args(items: &[&str]) -> Vec<OsString> {
+    items.iter().map(OsString::from).collect()
+}
+fn project_init(init: Option<&ObservedInit>, value: &mut serde_json::Value) {
+    if let Some(init) = init {
+        value["observed_init"] =
+            serde_json::json!({"session_id":init.session_id,"model":init.model});
+    }
+}
+fn private_prompt(prompt: &str) -> io::Result<tempfile::TempPath> {
+    use std::io::Write;
+    let mut file = tempfile::Builder::new()
+        .prefix("graphit-grok-")
+        .tempfile()?;
+    file.write_all(prompt.as_bytes())?;
+    Ok(file.into_temp_path())
+}
+impl StreamCli for Claude {
+    const PROVIDER: &'static str = "claude";
+    const ENGINE: ConversationEngine = ConversationEngine::Claude;
+    fn request(
+        service: &AskService,
+        cwd: &Path,
+        model: &str,
+        prompt: String,
+    ) -> io::Result<(Request, Option<tempfile::TempPath>)> {
+        let args = stream_args(&[
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--model",
+            model,
+        ]);
+        Ok((
+            service.stream_request(cwd, args, Some(prompt.into_bytes())),
+            None,
+        ))
+    }
+    fn configure(
+        custody: &ConversationCustodyEntry,
+        request: &mut Request,
+        _: Option<tempfile::TempPath>,
+        original: &Arc<SnapshotContext>,
+    ) -> Result<(), ConversationError> {
+        custody.configure_claude(request, original)
+    }
+    fn observe_session(
+        custody: &ConversationCustodyEntry,
+        id: &str,
+        original: &Arc<SnapshotContext>,
+    ) -> bool {
+        custody.observe_claude(id, original)
+    }
+    fn session<'e>(data: &'e ClaudeEventData<'_>) -> Option<&'e str> {
+        match data {
+            ClaudeEventData::Init(init) => Some(&init.session_id),
+            _ => None,
+        }
+    }
+    fn project(receipt: &StreamReceipt<Self>, value: &mut serde_json::Value) {
+        project_init(receipt.observed_init(), value);
+    }
+}
+impl StreamCli for Qwen {
+    const PROVIDER: &'static str = "qwen";
+    const ENGINE: ConversationEngine = ConversationEngine::Qwen;
+    fn request(
+        service: &AskService,
+        cwd: &Path,
+        model: &str,
+        prompt: String,
+    ) -> io::Result<(Request, Option<tempfile::TempPath>)> {
+        let args = stream_args(&[
+            "--input-format",
+            "text",
+            "--output-format",
+            "stream-json",
+            "--include-partial-messages",
+            "--model",
+            model,
+        ]);
+        Ok((
+            service.stream_request(cwd, args, Some(prompt.into_bytes())),
+            None,
+        ))
+    }
+    fn configure(
+        custody: &ConversationCustodyEntry,
+        request: &mut Request,
+        _: Option<tempfile::TempPath>,
+        original: &Arc<SnapshotContext>,
+    ) -> Result<(), ConversationError> {
+        custody.configure_qwen(request, original)
+    }
+    fn observe_session(
+        custody: &ConversationCustodyEntry,
+        id: &str,
+        original: &Arc<SnapshotContext>,
+    ) -> bool {
+        custody.observe_qwen(id, original)
+    }
+    fn session<'e>(data: &'e QwenEventData<'_>) -> Option<&'e str> {
+        match data {
+            QwenEventData::Init(init) => Some(&init.session_id),
+            _ => None,
+        }
+    }
+    fn project(receipt: &StreamReceipt<Self>, value: &mut serde_json::Value) {
+        project_init(receipt.observed_init(), value);
+    }
+}
+impl StreamCli for Cursor {
+    const PROVIDER: &'static str = "cursor";
+    const ENGINE: ConversationEngine = ConversationEngine::Cursor;
+    fn request(
+        service: &AskService,
+        cwd: &Path,
+        model: &str,
+        prompt: String,
+    ) -> io::Result<(Request, Option<tempfile::TempPath>)> {
+        let mut args = stream_args(&[
+            "--print",
+            "--output-format",
+            "stream-json",
+            "--model",
+            model,
+            "--mode",
+            "ask",
+        ]);
+        args.push(prompt.into());
+        Ok((service.stream_request(cwd, args, None), None))
+    }
+    fn configure(
+        custody: &ConversationCustodyEntry,
+        request: &mut Request,
+        _: Option<tempfile::TempPath>,
+        original: &Arc<SnapshotContext>,
+    ) -> Result<(), ConversationError> {
+        custody.configure_cursor(request, original)
+    }
+    fn observe_session(
+        custody: &ConversationCustodyEntry,
+        id: &str,
+        original: &Arc<SnapshotContext>,
+    ) -> bool {
+        custody.observe_cursor(id, original)
+    }
+    fn session<'e>(data: &'e CursorEventData<'_>) -> Option<&'e str> {
+        match data {
+            CursorEventData::Init(init) => Some(&init.session_id),
+            _ => None,
+        }
+    }
+    fn project(receipt: &StreamReceipt<Self>, value: &mut serde_json::Value) {
+        project_init(receipt.observed_init(), value);
+    }
+    fn project_ask(receipt: &StreamReceipt<Self>, value: &mut serde_json::Value) {
+        if let Some(result) = receipt.observed_result() {
+            value["observed_result"] = serde_json::json!({"duration_ms":result.duration_ms,
+                "duration_api_ms":result.duration_api_ms, "request_id":result.request_id});
+        }
+    }
+}
+impl StreamCli for Grok {
+    const PROVIDER: &'static str = "grok";
+    const ENGINE: ConversationEngine = ConversationEngine::Grok;
+    const CLASSIFIED: bool = false;
+    const INPUT_ERROR: &'static str = "Grok prompt input";
+    fn request(
+        service: &AskService,
+        cwd: &Path,
+        model: &str,
+        prompt: String,
+    ) -> io::Result<(Request, Option<tempfile::TempPath>)> {
+        let file = private_prompt(&prompt)?;
+        drop(prompt);
+        Ok((service.grok_request(cwd, model, &file), Some(file)))
+    }
+    fn configure(
+        custody: &ConversationCustodyEntry,
+        request: &mut Request,
+        prompt_file: Option<tempfile::TempPath>,
+        original: &Arc<SnapshotContext>,
+    ) -> Result<(), ConversationError> {
+        custody.configure_grok(request, prompt_file.expect("Grok prompt file"), original)
+    }
+    fn observe_session(
+        custody: &ConversationCustodyEntry,
+        id: &str,
+        original: &Arc<SnapshotContext>,
+    ) -> bool {
+        custody.observe_grok(id, original)
+    }
+    fn session<'e>(data: &'e GrokEventData<'_>) -> Option<&'e str> {
+        match data {
+            GrokEventData::End(end) => Some(&end.session_id),
+            _ => None,
+        }
+    }
+}
+impl StreamCli for Antigravity {
+    const PROVIDER: &'static str = "antigravity";
+    const ENGINE: ConversationEngine = ConversationEngine::Antigravity;
+    const CLASSIFIED: bool = false;
+    const INIT_FIRST: bool = true;
+    const INPUT_ERROR: &'static str = "Antigravity input";
+    fn request(
+        service: &AskService,
+        cwd: &Path,
+        model: &str,
+        prompt: String,
+    ) -> io::Result<(Request, Option<tempfile::TempPath>)> {
+        let input = graphit_ai::cli_antigravity_wire::encode_antigravity_prompt(&prompt)
+            .map_err(io::Error::other)?;
+        let args = stream_args(&[
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--model",
+            model,
+        ]);
+        Ok((service.stream_request(cwd, args, Some(input)), None))
+    }
+    fn configure(
+        custody: &ConversationCustodyEntry,
+        request: &mut Request,
+        _: Option<tempfile::TempPath>,
+        original: &Arc<SnapshotContext>,
+    ) -> Result<(), ConversationError> {
+        custody.configure_antigravity(request, original)
+    }
+    fn observe_session(
+        custody: &ConversationCustodyEntry,
+        id: &str,
+        original: &Arc<SnapshotContext>,
+    ) -> bool {
+        custody.observe_antigravity(id, original)
+    }
+    fn session<'e>(data: &'e AntigravityEventData<'_>) -> Option<&'e str> {
+        match data {
+            AntigravityEventData::Init(init) => Some(&init.conversation_id),
+            _ => None,
+        }
+    }
+    fn project(receipt: &StreamReceipt<Self>, value: &mut serde_json::Value) {
+        if let Some(init) = receipt.observed_init() {
+            value["observed_init"] =
+                serde_json::json!({"session_id":init.session_id,"model":init.model});
+        }
     }
 }
 

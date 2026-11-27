@@ -1,7 +1,8 @@
 use super::*;
 use graphit_ai::{
-    cli_grok::{GrokReceipt, GrokSink, run_grok},
-    cli_grok_wire::{GrokEventData, GrokEventView},
+    cli_grok::Grok,
+    cli_grok_wire::{GrokEvent, GrokEventData},
+    cli_stream::{StreamReceipt, StreamSink, run_stream},
 };
 use graphit_core::file_io::SnapshotContext;
 use std::io::Write;
@@ -9,10 +10,10 @@ use std::io::Write;
 struct CancelAfterText<'a> {
     prompt: &'a Path,
 }
-impl GrokSink for CancelAfterText<'_> {
-    async fn push<'a>(
+impl StreamSink<Grok> for CancelAfterText<'_> {
+    async fn push<'a, 'e>(
         &'a mut self,
-        event: GrokEventView<'a>,
+        event: &'a GrokEvent<'e>,
         original: &'a SnapshotContext,
     ) -> Result<(), graphit_process::SinkFailure> {
         assert!(matches!(&event.data, GrokEventData::Text(text) if text.data == "native prefix"));
@@ -26,7 +27,7 @@ impl GrokSink for CancelAfterText<'_> {
     }
 }
 
-fn cancelled_process_has_remaining(receipt: &GrokReceipt) -> bool {
+fn cancelled_process_has_remaining(receipt: &StreamReceipt<Grok>) -> bool {
     assert_eq!(receipt.frames(), 1);
     assert!(receipt.answer().is_none());
     let process = receipt
@@ -88,11 +89,11 @@ async fn grok_cancelled_process_keeps_prompt_until_actual_observation() {
     // A short observation can return Remaining or consume an already reaped child.
     request.limits.cleanup = Duration::from_nanos(2);
     request.limits.termination_grace = Duration::from_nanos(1);
-    let mut execution = run_grok(
+    let mut execution = run_stream::<Grok, _>(
         &original,
         &host,
         request,
-        service.grok_limits(),
+        service.stream_limits(),
         &mut CancelAfterText { prompt: &path },
     )
     .await;
@@ -101,7 +102,7 @@ async fn grok_cancelled_process_keeps_prompt_until_actual_observation() {
         .expect_err("cancelled Grok must not deliver a final answer")
         .receipt_mut();
     let pending = cancelled_process_has_remaining(receipt);
-    service.retain_grok(receipt, file);
+    service.retain_stream(receipt, Some(file));
     assert_eq!(
         path.exists(),
         pending,
@@ -198,10 +199,10 @@ async fn grok_conversation_guard_retains_prompt_and_writer_until_real_join() {
             started: &'a tokio::sync::Notify,
             cancel: bool,
         }
-        impl GrokSink for Observe<'_> {
-            async fn push<'a>(
+        impl StreamSink<Grok> for Observe<'_> {
+            async fn push<'a, 'e>(
                 &'a mut self,
-                event: GrokEventView<'a>,
+                event: &'a GrokEvent<'e>,
                 original: &'a SnapshotContext,
             ) -> Result<(), graphit_process::SinkFailure> {
                 assert!(
@@ -220,11 +221,11 @@ async fn grok_conversation_guard_retains_prompt_and_writer_until_real_join() {
             started: &started,
             cancel: cancelled,
         };
-        let mut execution = Box::pin(run_grok(
+        let mut execution = Box::pin(run_stream::<Grok, _>(
             &original,
             &host,
             request,
-            service.grok_limits(),
+            service.stream_limits(),
             &mut sink,
         ));
         let pending = if cancelled {
@@ -234,7 +235,7 @@ async fn grok_conversation_guard_retains_prompt_and_writer_until_real_join() {
                 .expect_err("cancelled Grok must not deliver a final answer")
                 .receipt_mut();
             let pending = cancelled_process_has_remaining(receipt);
-            entry.retain_grok(receipt);
+            entry.retain_stream(receipt);
             assert!(matches!(
                 entry.finish(&original, false),
                 crate::knowledge_conversation::ConversationPersistence::Denied

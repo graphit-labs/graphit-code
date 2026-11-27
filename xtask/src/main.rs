@@ -427,7 +427,7 @@ const REGISTERED_TESTS: &[FastTest] = &[
     FastTest::Integration {
         package: "graphit-ai",
         target: "integration",
-        filter: Some("cohere_reranking::"),
+        filter: Some("http_reranking::"),
     },
     FastTest::Library {
         package: "graphit-core",

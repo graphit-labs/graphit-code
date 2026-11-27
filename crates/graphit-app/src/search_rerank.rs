@@ -22,7 +22,13 @@ use graphit_daemon::{
 };
 use graphit_http::client::{BoundedClient, ClientPolicy, Limits, NetworkEffect};
 use graphit_hub::policy::{HubResourcePolicy, ResourceSetting};
-use std::{error::Error, fmt, io, net::SocketAddr, sync::Arc};
+use std::{
+    collections::HashMap,
+    error::Error,
+    fmt, io,
+    net::SocketAddr,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
+};
 use zeroize::Zeroizing;
 
 pub(crate) struct LocalRerankResources<'a> {
@@ -38,12 +44,14 @@ pub(crate) fn configured(snapshot: &graphit_core::config::ConfigSnapshot) -> io:
 }
 
 /// Use the selected service's actual origin. Embedding and reranking may select
-/// different endpoints; a pool pinned to one is not a pool for the other.
+/// different endpoints; a pool pinned to one is not a pool for the other. Clients
+/// are reused per origin and transport policy so connections and TLS state persist
+/// across requests; `TransportInflight` therefore bounds all requests to an origin.
 pub(crate) fn http_client(
     selection: &mut ServiceSelection<'_>,
     config: &graphit_core::config::ConfigSnapshot,
     policy: &HubResourcePolicy,
-) -> io::Result<Option<BoundedClient>> {
+) -> io::Result<Option<Arc<BoundedClient>>> {
     let endpoint = match selection.binding().map_err(io::Error::other)? {
         ServiceBindingView::Local {
             purpose: ServicePurpose::Embedding | ServicePurpose::Rerank,
@@ -63,14 +71,31 @@ pub(crate) fn http_client(
     };
     let number = |setting| usize::try_from(policy.limit(setting).value).map_err(io::Error::other);
     let transport = number(ResourceSetting::TransportBytes)?;
-    BoundedClient::new(
+    let in_flight = number(ResourceSetting::TransportInflight)?;
+    let allow_loopback_http = config
+        .get::<bool>(&graphit_core::config::ConfigKey::new(
+            "broker.allow_loopback_http",
+        )?)?
+        .unwrap_or(false);
+    type Key = (String, bool, usize, usize);
+    static CLIENTS: OnceLock<Mutex<HashMap<Key, Arc<BoundedClient>>>> = OnceLock::new();
+    let key = (
+        endpoint.to_owned(),
+        allow_loopback_http,
+        transport,
+        in_flight,
+    );
+    let mut clients = CLIENTS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(client) = clients.get(&key) {
+        return Ok(Some(Arc::clone(client)));
+    }
+    let client = BoundedClient::new(
         ClientPolicy {
             origin: endpoint,
-            allow_loopback_http: config
-                .get::<bool>(&graphit_core::config::ConfigKey::new(
-                    "broker.allow_loopback_http",
-                )?)?
-                .unwrap_or(false),
+            allow_loopback_http,
             proxy: None,
             additional_roots: &[],
         },
@@ -80,15 +105,21 @@ pub(crate) fn http_client(
             url_bytes: 8192,
             header_bytes: 65536,
             header_count: 32,
-            max_in_flight: number(ResourceSetting::TransportInflight)?,
+            max_in_flight: in_flight,
             max_idle_per_host: 1,
             idle_timeout: std::time::Duration::from_secs(30),
             max_certificates: 8,
             max_certificate_bytes: 65536,
         },
     )
-    .map(Some)
-    .map_err(io::Error::other)
+    .map(Arc::new)
+    .map_err(io::Error::other)?;
+    // Origins come from configuration; the bound only guards against churn.
+    if clients.len() >= 16 {
+        clients.clear();
+    }
+    clients.insert(key, Arc::clone(&client));
+    Ok(Some(client))
 }
 
 /// Borrowed composition data; constructing these references loads no model.
@@ -519,7 +550,7 @@ pub(crate) async fn run(
                     address: *address,
                 },
             ),
-        http: http.as_ref(),
+        http: http.as_deref(),
         verifiers,
         broker: descriptor.as_ref(),
         limits,

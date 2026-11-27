@@ -1172,9 +1172,7 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
         .issuer()
         .capture_service(&caller, graphit_auth::ServicePurpose::Embedding)
         .unwrap();
-    let http = crate::search_rerank::http_client(&mut service, &config, &policy)
-        .unwrap()
-        .map(Arc::new);
+    let http = crate::search_rerank::http_client(&mut service, &config, &policy).unwrap();
     let resources = Arc::new(
         MemoryJobResources::remote(
             Arc::clone(&owner.auth),

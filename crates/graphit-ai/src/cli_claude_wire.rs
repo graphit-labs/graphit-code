@@ -1,19 +1,16 @@
 //! Claude Code print-mode JSONL. Native payloads are borrowed and never diagnostics.
-pub use crate::cli_codex_wire::CodexWireLimits as ClaudeWireLimits;
-use crate::cli_codex_wire::{CodexWireError, audit_json_frame};
+use crate::cli_stream::StreamWireLimits;
+use crate::cli_stream_wire::{
+    Discriminator, StreamEvent, StreamWireError, check, identifier, native_frame, object, parse,
+};
 use graphit_core::file_io::SnapshotContext;
 use serde::{
     Deserialize, Deserializer,
     de::{self, SeqAccess, Visitor},
 };
 use serde_json::value::RawValue;
-use std::{borrow::Cow, fmt, io};
+use std::{borrow::Cow, fmt};
 
-#[derive(Deserialize)]
-struct Discriminator<'a> {
-    #[serde(rename = "type", borrow)]
-    kind: Cow<'a, str>,
-}
 #[derive(Deserialize)]
 pub struct ClaudeInit<'a> {
     #[serde(borrow)]
@@ -98,115 +95,7 @@ pub enum ClaudeEventData<'a> {
     Result(ClaudeResult<'a>),
     RateLimit,
 }
-pub struct ClaudeEvent<'a> {
-    pub native: &'a RawValue,
-    pub data: ClaudeEventData<'a>,
-}
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Keep the audited native frame borrowed inline without allocating each event."
-)]
-pub enum ClaudeDecodedFrame<'a> {
-    Ignored,
-    Known(ClaudeEvent<'a>),
-}
-pub type ClaudeEventView<'a> = &'a ClaudeEvent<'a>;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ClaudeWireReason {
-    Policy,
-    Audit,
-    Schema,
-    Context,
-}
-enum Cause {
-    Audit(CodexWireError),
-    Json(serde_json::Error),
-    Io(io::Error),
-}
-pub struct ClaudeWireError {
-    reason: ClaudeWireReason,
-    cause: Option<Cause>,
-}
-impl ClaudeWireError {
-    pub fn reason(&self) -> ClaudeWireReason {
-        self.reason
-    }
-    fn policy() -> Self {
-        Self {
-            reason: ClaudeWireReason::Policy,
-            cause: None,
-        }
-    }
-    fn schema() -> Self {
-        Self {
-            reason: ClaudeWireReason::Schema,
-            cause: None,
-        }
-    }
-    fn json(e: serde_json::Error) -> Self {
-        Self {
-            reason: ClaudeWireReason::Schema,
-            cause: Some(Cause::Json(e)),
-        }
-    }
-    fn audit(e: CodexWireError) -> Self {
-        Self {
-            reason: ClaudeWireReason::Audit,
-            cause: Some(Cause::Audit(e)),
-        }
-    }
-    fn context(e: io::Error) -> Self {
-        Self {
-            reason: ClaudeWireReason::Context,
-            cause: Some(Cause::Io(e)),
-        }
-    }
-}
-impl fmt::Debug for ClaudeWireError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut d = f.debug_struct("ClaudeWireError");
-        d.field("reason", &self.reason);
-        match &self.cause {
-            Some(Cause::Audit(e)) => {
-                d.field("audit", e);
-            }
-            Some(Cause::Json(e)) => {
-                d.field("category", &e.classify())
-                    .field("line", &e.line())
-                    .field("column", &e.column());
-            }
-            Some(Cause::Io(e)) => {
-                d.field("io_kind", &e.kind());
-            }
-            None => {}
-        }
-        d.finish()
-    }
-}
-impl fmt::Display for ClaudeWireError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
-    }
-}
-impl std::error::Error for ClaudeWireError {}
-fn parse<'a, T: Deserialize<'a>>(text: &'a str) -> Result<T, ClaudeWireError> {
-    serde_json::from_str(text).map_err(ClaudeWireError::json)
-}
-fn identifier(text: &str, limits: &ClaudeWireLimits) -> Result<(), ClaudeWireError> {
-    if text.is_empty() || text.len() > limits.id_bytes {
-        Err(ClaudeWireError::policy())
-    } else {
-        Ok(())
-    }
-}
-fn object(value: &RawValue) -> Result<(), ClaudeWireError> {
-    if value.get().starts_with('{') {
-        Ok(())
-    } else {
-        Err(ClaudeWireError::schema())
-    }
-}
+pub type ClaudeEvent<'a> = StreamEvent<'a, ClaudeEventData<'a>>;
 #[derive(Deserialize)]
 struct Content<'a> {
     #[serde(borrow)]
@@ -235,8 +124,8 @@ struct Block<'a> {
 }
 struct Blocks<'a> {
     original: &'a SnapshotContext,
-    limits: &'a ClaudeWireLimits,
-    cause: &'a mut Option<ClaudeWireError>,
+    limits: &'a StreamWireLimits,
+    cause: &'a mut Option<StreamWireError>,
 }
 impl<'de> Visitor<'de> for Blocks<'_> {
     type Value = ();
@@ -246,29 +135,29 @@ impl<'de> Visitor<'de> for Blocks<'_> {
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
         while let Some(raw) = seq.next_element::<&RawValue>()? {
             let result = (|| {
-                self.original.check().map_err(ClaudeWireError::context)?;
+                check(self.original)?;
                 let block: Block<'_> = parse(raw.get())?;
                 match block.kind.as_ref() {
-                    "text" if block.text.is_none() => return Err(ClaudeWireError::schema()),
+                    "text" if block.text.is_none() => return Err(StreamWireError::schema()),
                     "thinking" if block.thinking.is_none() || block.signature.is_none() => {
-                        return Err(ClaudeWireError::schema());
+                        return Err(StreamWireError::schema());
                     }
                     "tool_use" | "server_tool_use" => {
                         identifier(
-                            block.id.as_deref().ok_or_else(ClaudeWireError::schema)?,
+                            block.id.as_deref().ok_or_else(StreamWireError::schema)?,
                             self.limits,
                         )?;
                         identifier(
-                            block.name.as_deref().ok_or_else(ClaudeWireError::schema)?,
+                            block.name.as_deref().ok_or_else(StreamWireError::schema)?,
                             self.limits,
                         )?;
-                        object(block.input.ok_or_else(ClaudeWireError::schema)?)?;
+                        object(block.input.ok_or_else(StreamWireError::schema)?)?;
                     }
                     "tool_result" | "advisor_tool_result" => identifier(
                         block
                             .tool_use_id
                             .as_deref()
-                            .ok_or_else(ClaudeWireError::schema)?,
+                            .ok_or_else(StreamWireError::schema)?,
                         self.limits,
                     )?,
                     _ => {}
@@ -286,9 +175,9 @@ impl<'de> Visitor<'de> for Blocks<'_> {
 fn message(
     e: &ClaudeMessage<'_>,
     assistant: bool,
-    limits: &ClaudeWireLimits,
+    limits: &StreamWireLimits,
     original: &SnapshotContext,
-) -> Result<(), ClaudeWireError> {
+) -> Result<(), StreamWireError> {
     if let Some(id) = &e.parent_tool_use_id {
         identifier(id, limits)?;
     }
@@ -301,7 +190,7 @@ fn message(
             content
                 .model
                 .as_deref()
-                .ok_or_else(ClaudeWireError::schema)?,
+                .ok_or_else(StreamWireError::schema)?,
             limits,
         )?;
     }
@@ -319,8 +208,8 @@ fn message(
     if let Some(error) = cause {
         return Err(error);
     }
-    result.map_err(ClaudeWireError::json)?;
-    d.end().map_err(ClaudeWireError::json)
+    result.map_err(StreamWireError::json)?;
+    d.end().map_err(StreamWireError::json)
 }
 #[derive(Deserialize)]
 struct Partial<'a> {
@@ -346,18 +235,12 @@ struct Delta<'a> {
     #[serde(borrow, default)]
     signature: Option<Cow<'a, str>>,
 }
-pub(crate) fn validate_claude_limits(limits: &ClaudeWireLimits) -> Result<(), ClaudeWireError> {
-    limits.validate().map_err(ClaudeWireError::audit)
-}
 pub fn decode_claude_frame<'a>(
     frame: &'a [u8],
-    limits: &ClaudeWireLimits,
+    limits: &StreamWireLimits,
     original: &SnapshotContext,
-) -> Result<ClaudeDecodedFrame<'a>, ClaudeWireError> {
-    original.check().map_err(ClaudeWireError::context)?;
-    limits.validate().map_err(ClaudeWireError::audit)?;
-    audit_json_frame(frame, limits, original).map_err(ClaudeWireError::audit)?;
-    let native: &RawValue = serde_json::from_slice(frame).map_err(ClaudeWireError::json)?;
+) -> Result<Option<ClaudeEvent<'a>>, StreamWireError> {
+    let native = native_frame(frame, limits, original)?;
     let d: Discriminator<'_> = parse(native.get())?;
     let data = match d.kind.as_ref() {
         "system" => {
@@ -394,13 +277,13 @@ pub fn decode_claude_frame<'a>(
             }
             let partial: Partial<'_> = parse(e.event.get())?;
             match partial.kind.as_ref() {
-                "message_start" => object(partial.message.ok_or_else(ClaudeWireError::schema)?)?,
+                "message_start" => object(partial.message.ok_or_else(StreamWireError::schema)?)?,
                 "content_block_start" => {
-                    object(partial.content_block.ok_or_else(ClaudeWireError::schema)?)?
+                    object(partial.content_block.ok_or_else(StreamWireError::schema)?)?
                 }
                 "content_block_delta" => {
                     let delta: Delta<'_> =
-                        parse(partial.delta.ok_or_else(ClaudeWireError::schema)?.get())?;
+                        parse(partial.delta.ok_or_else(StreamWireError::schema)?.get())?;
                     let missing = match delta.kind.as_ref() {
                         "text_delta" => delta.text.is_none(),
                         "thinking_delta" => delta.thinking.is_none(),
@@ -409,7 +292,7 @@ pub fn decode_claude_frame<'a>(
                         _ => false,
                     };
                     if missing {
-                        return Err(ClaudeWireError::schema());
+                        return Err(StreamWireError::schema());
                     }
                 }
                 _ => {}
@@ -428,7 +311,7 @@ pub fn decode_claude_frame<'a>(
             if let Some(cost) = e.total_cost_usd {
                 let cost: f64 = parse(cost.get())?;
                 if !cost.is_finite() || cost < 0.0 {
-                    return Err(ClaudeWireError::schema());
+                    return Err(StreamWireError::schema());
                 }
             }
             ClaudeEventData::Result(e)
@@ -444,10 +327,10 @@ pub fn decode_claude_frame<'a>(
             ClaudeEventData::RateLimit
         }
         _ => {
-            original.check().map_err(ClaudeWireError::context)?;
-            return Ok(ClaudeDecodedFrame::Ignored);
+            check(original)?;
+            return Ok(None);
         }
     };
-    original.check().map_err(ClaudeWireError::context)?;
-    Ok(ClaudeDecodedFrame::Known(ClaudeEvent { native, data }))
+    check(original)?;
+    Ok(Some(StreamEvent { native, data }))
 }

@@ -1,5 +1,5 @@
 use crate::cli_control as control;
-use graphit_ai::{cli_grok::*, cli_grok_wire::*};
+use graphit_ai::{cli_grok::*, cli_grok_wire::*, cli_stream::*};
 use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
 use graphit_process::{
     Cleanup, HostLimits, HostReadiness, HostShutdown, HostShutdownObservation, Limits, PipeEnd,
@@ -38,7 +38,7 @@ impl Host {
             _service: service,
         }
     }
-    async fn finish(self, result: &mut Result<GrokReceipt, GrokFailure>) {
+    async fn finish(self, result: &mut Result<StreamReceipt<Grok>, StreamFailure<Grok>>) {
         let receipt = match result {
             Ok(r) => r,
             Err(e) => e.receipt_mut(),
@@ -155,9 +155,9 @@ fn line(bytes: &[u8]) -> Vec<u8> {
 fn transcript(parts: &[&[u8]]) -> Vec<u8> {
     parts.iter().flat_map(|b| line(b)).collect()
 }
-fn limits() -> GrokLimits {
-    GrokLimits {
-        wire: GrokWireLimits {
+fn limits() -> StreamLimits {
+    StreamLimits {
+        wire: StreamWireLimits {
             frame_bytes: 8192,
             depth: 16,
             nodes: 1000,
@@ -199,10 +199,10 @@ impl<'n> Sink<'n> {
         }
     }
 }
-impl GrokSink for Sink<'_> {
-    async fn push<'a>(
+impl StreamSink<Grok> for Sink<'_> {
+    async fn push<'a, 'e>(
         &'a mut self,
-        event: GrokEventView<'a>,
+        event: &'a GrokEvent<'e>,
         original: &'a SnapshotContext,
     ) -> Result<(), SinkFailure> {
         assert!(std::ptr::eq(original, self.original));
@@ -297,7 +297,7 @@ async fn native_complete_messages_before_exit_preserve_tool_lexemes_and_backpres
             .map(|v| (true, v.as_slice()))
             .collect::<Vec<_>>(),
     );
-    let mut result = run_grok(&c, &host.host, req, limits(), &mut sink).await;
+    let mut result = run_stream::<Grok, _>(&c, &host.host, req, limits(), &mut sink).await;
     let r = result.as_ref().unwrap();
     assert!(sink.backpressure);
     assert_eq!(sink.seen.len(), 6);
@@ -341,7 +341,7 @@ async fn split_crlf_unknown_json_and_final_unterminated_frame_wait_for_native_eo
     let req = sequence(dir.path(), &l, 0, &writes);
     let mut sink = Sink::new(&c);
     let (mut result, ()) = tokio::join!(
-        run_grok(&c, &host.host, req, limits(), &mut sink),
+        run_stream::<Grok, _>(&c, &host.host, req, limits(), &mut sink),
         drive(&l, &c, writes.len())
     );
     let r = result.as_ref().unwrap();
@@ -389,7 +389,7 @@ async fn missing_error_stop_duplicate_and_postterminal_never_answer() {
         let mut sink = Sink::new(&c);
         let req = raw(dir.path(), &l, true, &bytes);
         let (mut result, ()) = tokio::join!(
-            run_grok(&c, &host.host, req, limits(), &mut sink),
+            run_stream::<Grok, _>(&c, &host.host, req, limits(), &mut sink),
             release(&l, 1)
         );
         let e = result.as_ref().unwrap_err();
@@ -450,7 +450,7 @@ async fn schema_and_concrete_output_response_json_limits_preserve_native_custody
         let mut sink = Sink::new(&c);
         let req = raw(dir.path(), &l, out, data);
         let (mut result, ()) = tokio::join!(
-            run_grok(&c, &host.host, req, cap, &mut sink),
+            run_stream::<Grok, _>(&c, &host.host, req, cap, &mut sink),
             release(&l, 1)
         );
         let e = result.as_ref().unwrap_err();
@@ -466,7 +466,7 @@ async fn schema_and_concrete_output_response_json_limits_preserve_native_custody
     let mut sink = Sink::new(&c);
     let mut policy = limits();
     policy.frames = 0;
-    let mut result = run_grok(
+    let mut result = run_stream::<Grok, _>(
         &c,
         &host.host,
         raw(dir.path(), &l, true, THOUGHT),
@@ -476,7 +476,7 @@ async fn schema_and_concrete_output_response_json_limits_preserve_native_custody
     .await;
     assert!(matches!(
         result.as_ref().unwrap_err().reason(),
-        GrokReason::Policy
+        StreamReason::Policy
     ));
     assert!(result.as_ref().unwrap_err().receipt().process().is_none());
     host.finish(&mut result).await;
@@ -507,8 +507,10 @@ async fn pending_native_progress_cancel_and_real_deadline_keep_cleanup_and_origi
                 c.cancellation().cancel();
             }
         };
-        let (mut result, ()) =
-            tokio::join!(run_grok(&c, &host.host, req, limits(), &mut sink), cancel);
+        let (mut result, ()) = tokio::join!(
+            run_stream::<Grok, _>(&c, &host.host, req, limits(), &mut sink),
+            cancel
+        );
         assert!(result.is_err());
         assert_eq!(sink.dropped, 1);
         assert!(sink.seen.is_empty());
@@ -534,7 +536,7 @@ async fn final_eof_callback_cancel_is_observed_once_and_never_becomes_answer() {
         c.cancellation().cancel();
     };
     let (mut result, (), ()) = tokio::join!(
-        run_grok(&c, &host.host, req, limits(), &mut sink),
+        run_stream::<Grok, _>(&c, &host.host, req, limits(), &mut sink),
         release(&l, 1),
         cancel
     );
@@ -562,7 +564,7 @@ async fn native_nonzero_and_cancellation_at_terminal_cannot_promote_result() {
             &[(true, bytes.as_slice())],
         );
         let (mut result, ()) = tokio::join!(
-            run_grok(&c, &host.host, req, limits(), &mut sink),
+            run_stream::<Grok, _>(&c, &host.host, req, limits(), &mut sink),
             release(&l, 1)
         );
         assert!(result.is_err());
@@ -571,7 +573,7 @@ async fn native_nonzero_and_cancellation_at_terminal_cannot_promote_result() {
         if !cancelled {
             assert!(matches!(
                 result.as_ref().unwrap_err().reason(),
-                GrokReason::NonzeroExit
+                StreamReason::NonzeroExit
             ));
         }
         host.finish(&mut result).await;

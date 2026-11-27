@@ -1,7 +1,7 @@
 use graphit_ai::{
     context::{ContextError, InferenceContext},
-    embedding::{EmbeddingError, EmbeddingLimits, GuardedEmbeddingError},
-    google_embedding::{GoogleEmbeddings, GoogleEndpoints, GoogleFamily, GoogleInput},
+    embedding::{EmbeddingError, EmbeddingInput, EmbeddingLimits, GuardedEmbeddingError},
+    google_embedding::{GoogleEmbeddings, GoogleEndpoints, GoogleFamily},
 };
 use graphit_core::file_lock::Cancellation;
 use graphit_http::client::{BoundedClient, ClientPolicy, Limits, NetworkEffect, NetworkError};
@@ -219,10 +219,10 @@ fn redacted(e: EmbeddingError) {
         assert!(!diagnostic.contains(canary));
     }
 }
-fn config(family: GoogleFamily, input: GoogleInput) -> Value {
+fn config(family: GoogleFamily, input: EmbeddingInput) -> Value {
     let mut config = json!({"outputDimensionality":2});
     if family == GoogleFamily::Gemini1 {
-        config["taskType"] = json!(if input == GoogleInput::Document {
+        config["taskType"] = json!(if input == EmbeddingInput::Document {
             "RETRIEVAL_DOCUMENT"
         } else {
             "RETRIEVAL_QUERY"
@@ -230,17 +230,17 @@ fn config(family: GoogleFamily, input: GoogleInput) -> Value {
     }
     config
 }
-fn text(family: GoogleFamily, input: GoogleInput, raw: &str) -> String {
+fn text(family: GoogleFamily, input: EmbeddingInput, raw: &str) -> String {
     let prefix = if family == GoogleFamily::Gemini1 {
         ""
-    } else if input == GoogleInput::Document {
+    } else if input == EmbeddingInput::Document {
         "title: none | text: "
     } else {
         "task: search result | query: "
     };
     format!("{prefix}{raw}")
 }
-fn request(family: GoogleFamily, input: GoogleInput, texts: &[&str]) -> Value {
+fn request(family: GoogleFamily, input: EmbeddingInput, texts: &[&str]) -> Value {
     let items: Vec<_> = texts.iter().map(|raw| json!({"model":"models/fixture-model","content":{"parts":[{"text":text(family,input,raw)}]},"embedContentConfig":config(family,input)})).collect();
     if items.len() == 1 {
         json!({"content":items[0]["content"],"embedContentConfig":items[0]["embedContentConfig"]})
@@ -260,7 +260,7 @@ async fn exact_single_batch_family_document_query_and_per_call_credentials() {
         let output = adapter
             .embed(
                 &["fixture-input-canary", "second"],
-                GoogleInput::Document,
+                EmbeddingInput::Document,
                 &key(),
                 context(&cancel),
             )
@@ -272,7 +272,7 @@ async fn exact_single_batch_family_document_query_and_per_call_credentials() {
         let output = adapter
             .embed(
                 &["query"],
-                GoogleInput::Query,
+                EmbeddingInput::Query,
                 &SecretString::from("second-synthetic-key"),
                 context(&cancel),
             )
@@ -283,14 +283,14 @@ async fn exact_single_batch_family_document_query_and_per_call_credentials() {
         for (r, input, texts, key_value, operation) in [
             (
                 &requests[0],
-                GoogleInput::Document,
+                EmbeddingInput::Document,
                 vec!["fixture-input-canary", "second"],
                 "fixture-key-canary",
                 "batchEmbedContents",
             ),
             (
                 &requests[1],
-                GoogleInput::Query,
+                EmbeddingInput::Query,
                 vec!["query"],
                 "second-synthetic-key",
                 "embedContent",
@@ -313,8 +313,8 @@ async fn exact_single_batch_family_document_query_and_per_call_credentials() {
         let endpoints = endpoints(&fixture.origin);
         let cancel = Cancellation::default();
         for (texts, input) in [
-            (vec!["q1", "q2"], GoogleInput::Query),
-            (vec!["doc"], GoogleInput::Document),
+            (vec!["q1", "q2"], EmbeddingInput::Query),
+            (vec!["doc"], EmbeddingInput::Document),
         ] {
             adapter(&client, &endpoints, limits(), family)
                 .embed(&texts, input, &key(), context(&cancel))
@@ -322,8 +322,8 @@ async fn exact_single_batch_family_document_query_and_per_call_credentials() {
                 .unwrap();
         }
         let requests = fixture.server.await.unwrap();
-        assert!(requests[0].body == request(family, GoogleInput::Query, &["q1", "q2"]));
-        assert!(requests[1].body == request(family, GoogleInput::Document, &["doc"]));
+        assert!(requests[0].body == request(family, EmbeddingInput::Query, &["q1", "q2"]));
+        assert!(requests[1].body == request(family, EmbeddingInput::Document, &["doc"]));
     }
 }
 #[tokio::test]
@@ -342,7 +342,12 @@ async fn captured_batch_policy_100_101_102_and_lower_caps() {
         let texts: Vec<_> = (0..count).map(|i| format!("input-{i}")).collect();
         let borrowed: Vec<_> = texts.iter().map(String::as_str).collect();
         let output = adapter(&client, &endpoints, policy, GoogleFamily::Gemini1)
-            .embed(&borrowed, GoogleInput::Document, &key(), context(&cancel))
+            .embed(
+                &borrowed,
+                EmbeddingInput::Document,
+                &key(),
+                context(&cancel),
+            )
             .await
             .unwrap();
         let expected: Vec<_> = chunks
@@ -358,7 +363,7 @@ async fn captured_batch_policy_100_101_102_and_lower_caps() {
                 r.body
                     == request(
                         GoogleFamily::Gemini1,
-                        GoogleInput::Document,
+                        EmbeddingInput::Document,
                         &borrowed[offset..offset + n]
                     )
             );
@@ -377,7 +382,7 @@ async fn empty_preflight_context_credentials_and_late_encoding_have_zero_sockets
     assert!(
         a.embed(
             &[],
-            GoogleInput::Document,
+            EmbeddingInput::Document,
             &SecretString::from(""),
             context(&cancel)
         )
@@ -391,7 +396,7 @@ async fn empty_preflight_context_credentials_and_late_encoding_have_zero_sockets
             error(
                 a.embed(
                     &["x"],
-                    GoogleInput::Document,
+                    EmbeddingInput::Document,
                     &SecretString::from(key_value),
                     context(&cancel)
                 )
@@ -400,7 +405,7 @@ async fn empty_preflight_context_credentials_and_late_encoding_have_zero_sockets
             EmbeddingError::Credential
         );
     }
-    let cap = request(GoogleFamily::Gemini1, GoogleInput::Document, &["x"])
+    let cap = request(GoogleFamily::Gemini1, EmbeddingInput::Document, &["x"])
         .to_string()
         .len();
     let policy = EmbeddingLimits::new(3, 100, 2, 6, 1, cap, 1000).unwrap();
@@ -409,7 +414,7 @@ async fn empty_preflight_context_credentials_and_late_encoding_have_zero_sockets
             adapter(&client, &endpoints, policy, GoogleFamily::Gemini1)
                 .embed(
                     &["x", "\n\n\n\n\n"],
-                    GoogleInput::Document,
+                    EmbeddingInput::Document,
                     &key(),
                     context(&cancel)
                 )
@@ -421,20 +426,28 @@ async fn empty_preflight_context_credentials_and_late_encoding_have_zero_sockets
     assert_eq!(
         error(
             adapter(&client, &endpoints, policy, GoogleFamily::Gemini1)
-                .embed(&["x", "y"], GoogleInput::Document, &key(), context(&cancel))
+                .embed(
+                    &["x", "y"],
+                    EmbeddingInput::Document,
+                    &key(),
+                    context(&cancel)
+                )
                 .await
         ),
         EmbeddingError::Limit
     );
     let expired = InferenceContext::new(&cancel, Instant::now());
     assert_eq!(
-        error(a.embed(&[], GoogleInput::Document, &key(), expired).await),
+        error(
+            a.embed(&[], EmbeddingInput::Document, &key(), expired)
+                .await
+        ),
         EmbeddingError::Context(ContextError::Deadline)
     );
     cancel.cancel();
     assert_eq!(
         error(
-            a.embed(&["x"], GoogleInput::Document, &key(), context(&cancel))
+            a.embed(&["x"], EmbeddingInput::Document, &key(), context(&cancel))
                 .await
         ),
         EmbeddingError::Context(ContextError::Cancelled)
@@ -495,7 +508,7 @@ async fn required_null_duplicate_count_width_and_nonfinite_responses_fail() {
             let cancel = Cancellation::default();
             let e = error(
                 adapter(&client, &endpoints, limits(), GoogleFamily::Gemini1)
-                    .embed(&texts, GoogleInput::Document, &key(), context(&cancel))
+                    .embed(&texts, EmbeddingInput::Document, &key(), context(&cancel))
                     .await,
             );
             assert!(matches!(
@@ -523,7 +536,7 @@ async fn status_transport_origin_response_caps_and_redacted_errors() {
             adapter(&client, &endpoints, limits(), GoogleFamily::Gemini1)
                 .embed(
                     &["fixture-input-canary"],
-                    GoogleInput::Document,
+                    EmbeddingInput::Document,
                     &key(),
                     context(&cancel),
                 )
@@ -544,7 +557,7 @@ async fn status_transport_origin_response_caps_and_redacted_errors() {
     let cancel = Cancellation::default();
     let e = error(
         adapter(&client, &endpoints, limits(), GoogleFamily::Gemini1)
-            .embed(&["x"], GoogleInput::Document, &key(), context(&cancel))
+            .embed(&["x"], EmbeddingInput::Document, &key(), context(&cancel))
             .await,
     );
     assert_eq!(e, EmbeddingError::Network(NetworkError::Connection));
@@ -556,7 +569,7 @@ async fn status_transport_origin_response_caps_and_redacted_errors() {
     assert_eq!(
         error(
             adapter(&client, &wrong, limits(), GoogleFamily::Gemini1)
-                .embed(&["x"], GoogleInput::Document, &key(), context(&cancel))
+                .embed(&["x"], EmbeddingInput::Document, &key(), context(&cancel))
                 .await
         ),
         EmbeddingError::Network(NetworkError::Origin)
@@ -568,7 +581,7 @@ async fn status_transport_origin_response_caps_and_redacted_errors() {
     assert_eq!(
         error(
             adapter(&client, &endpoints, policy, GoogleFamily::Gemini1)
-                .embed(&["x"], GoogleInput::Document, &key(), context(&cancel))
+                .embed(&["x"], EmbeddingInput::Document, &key(), context(&cancel))
                 .await
         ),
         EmbeddingError::Limit
@@ -601,7 +614,7 @@ async fn later_failure_has_no_partial_result_or_third_request() {
             adapter(&client, &endpoints, policy, GoogleFamily::Gemini1)
                 .embed(
                     &["first", "second", "third"],
-                    GoogleInput::Document,
+                    EmbeddingInput::Document,
                     &key(),
                     context(&cancel)
                 )
@@ -635,7 +648,7 @@ async fn shared_cancellation_stalled_body_and_original_interbatch_deadline() {
         let context = InferenceContext::new(&cancel, Instant::now() + budget);
         let e = error(
             adapter(&client, &endpoints, limits(), GoogleFamily::Gemini1)
-                .embed(&["x"], GoogleInput::Document, &key(), context)
+                .embed(&["x"], EmbeddingInput::Document, &key(), context)
                 .await,
         );
         assert_eq!(
@@ -666,7 +679,7 @@ async fn shared_cancellation_stalled_body_and_original_interbatch_deadline() {
     assert_eq!(
         error(
             adapter(&client, &endpoints, policy, GoogleFamily::Gemini1)
-                .embed(&["a", "b", "c"], GoogleInput::Document, &key(), context)
+                .embed(&["a", "b", "c"], EmbeddingInput::Document, &key(), context)
                 .await
         ),
         EmbeddingError::Network(NetworkError::Deadline)
@@ -676,9 +689,9 @@ async fn shared_cancellation_stalled_body_and_original_interbatch_deadline() {
 #[tokio::test]
 async fn exact_prefix_utf8_json_response_tensor_and_endpoint_bounds() {
     for (family, input) in [
-        (GoogleFamily::Gemini1, GoogleInput::Document),
-        (GoogleFamily::Gemini2, GoogleInput::Document),
-        (GoogleFamily::Gemini2, GoogleInput::Query),
+        (GoogleFamily::Gemini1, EmbeddingInput::Document),
+        (GoogleFamily::Gemini2, EmbeddingInput::Document),
+        (GoogleFamily::Gemini2, EmbeddingInput::Query),
     ] {
         let request_bytes = request(family, input, &["é"]).to_string().len();
         let response_bytes = rows(1).to_string().len();
@@ -846,7 +859,12 @@ async fn measure_google_loopback_fixture() {
     for _ in 0..128 {
         let start = Instant::now();
         let output = adapter
-            .embed(&["x"; 8], GoogleInput::Document, &key(), context(&cancel))
+            .embed(
+                &["x"; 8],
+                EmbeddingInput::Document,
+                &key(),
+                context(&cancel),
+            )
             .await
             .unwrap();
         assert_eq!(output.vectors().len(), 8);
@@ -877,7 +895,7 @@ async fn guarded_admission_denies_before_send_and_after_response_without_vectors
     let failure = sdk
         .embed_guarded(
             &["text"],
-            GoogleInput::Query,
+            EmbeddingInput::Query,
             &auth,
             context(&cancel),
             &mut denied,
@@ -914,7 +932,7 @@ async fn guarded_admission_denies_before_send_and_after_response_without_vectors
     };
     let call = sdk.embed_guarded(
         &["text"],
-        GoogleInput::Query,
+        EmbeddingInput::Query,
         &auth,
         context(&cancel),
         &mut gate,
@@ -972,7 +990,7 @@ async fn configured_output_dimensions_are_optional_for_both_google_families() {
                 let cancel = Cancellation::default();
                 sdk.embed(
                     &["a", "b"][..count],
-                    GoogleInput::Query,
+                    EmbeddingInput::Query,
                     &key(),
                     context(&cancel),
                 )

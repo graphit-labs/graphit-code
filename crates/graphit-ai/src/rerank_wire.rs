@@ -1,9 +1,9 @@
 //! Private bounded wire pipeline used by native reranking adapters.
 use crate::{
-    context::InferenceContext,
+    context::{EncodeStop, InferenceContext, encode_json},
     native_rerank::{
-        IndexScore, NativeRerankError, NativeRerankLimits, RerankFailure, check_admission,
-        validate_results,
+        GuardedRerankError, IndexScore, NativeRerankError, NativeRerankLimits, RerankFailure,
+        check_admission, validate_results,
     },
 };
 use graphit_auth::broker::BrokerModelIdentity;
@@ -16,12 +16,7 @@ use serde::{
     Deserialize, Serialize,
     de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor},
 };
-use std::{
-    cell::Cell,
-    fmt,
-    io::{self, Write},
-    mem::size_of,
-};
+use std::{cell::Cell, fmt, mem::size_of};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Envelope<'a> {
@@ -42,17 +37,90 @@ pub(crate) fn encode_request<T: Serialize>(
     context: InferenceContext<'_>,
 ) -> Result<Zeroizing<Vec<u8>>, NativeRerankError> {
     context.check()?;
-    let mut writer = BoundedWriter {
-        bytes: Zeroizing::new(Vec::new()),
-        cap: limits.max_request_json,
-        context,
-        failure: None,
-    };
-    if serde_json::to_writer(&mut writer, request).is_err() {
-        return Err(writer.failure.unwrap_or(NativeRerankError::Encoding));
+    encode_json(request, limits.max_request_json, context).map_err(|stop| match stop {
+        EncodeStop::Context(error) => error.into(),
+        EncodeStop::Limit => NativeRerankError::Limit,
+        EncodeStop::Allocation => NativeRerankError::Allocation,
+        EncodeStop::Codec => NativeRerankError::Encoding,
+    })
+}
+
+/// One endpoint scored in fixed-size batches; every batch is encoded once
+/// before the first network effect so request limits fail without sending.
+pub(crate) struct BatchScorer<'a> {
+    pub(crate) client: &'a BoundedClient,
+    pub(crate) endpoint: &'a str,
+    pub(crate) envelope: Envelope<'a>,
+    pub(crate) batch: usize,
+    pub(crate) limits: NativeRerankLimits,
+}
+impl BatchScorer<'_> {
+    pub(crate) async fn score<G, E>(
+        &self,
+        query: &str,
+        documents: &[&str],
+        headers: Result<&HeaderMap, NativeRerankError>,
+        context: InferenceContext<'_>,
+        gate: &mut G,
+        encode: impl Fn(&[&str]) -> Result<Zeroizing<Vec<u8>>, NativeRerankError>,
+    ) -> Result<Vec<f64>, GuardedRerankError<E>>
+    where
+        G: FnMut() -> Result<(), E>,
+    {
+        let mut effect = NetworkEffect::NotSent;
+        let result: Result<Vec<f64>, RerankFailure<E>> = async {
+            check_admission(gate, context)?;
+            self.limits.validate_input(query, documents, context)?;
+            if documents.is_empty() {
+                check_admission(gate, context)?;
+                return Ok(Vec::new());
+            }
+            for chunk in documents.chunks(self.batch) {
+                check_admission(gate, context)?;
+                encode(chunk)?;
+            }
+            let mut scores = Vec::new();
+            scores
+                .try_reserve_exact(documents.len())
+                .map_err(|_| NativeRerankError::Allocation)?;
+            for chunk in documents.chunks(self.batch) {
+                check_admission(gate, context)?;
+                let chunk_scores = request_scores(
+                    self.client,
+                    self.endpoint,
+                    WireBatch {
+                        body: encode(chunk)?,
+                        expected_count: chunk.len(),
+                        envelope: self.envelope,
+                    },
+                    headers,
+                    self.limits,
+                    context,
+                    CallAdmission {
+                        gate,
+                        effect: &mut effect,
+                    },
+                )
+                .await?;
+                check_admission(gate, context)?;
+                let end = scores
+                    .len()
+                    .checked_add(chunk_scores.len())
+                    .ok_or(NativeRerankError::Limit)?;
+                if end > documents.len() {
+                    return Err(NativeRerankError::Shape.into());
+                }
+                scores.extend(chunk_scores);
+            }
+            check_admission(gate, context)?;
+            if scores.len() != documents.len() {
+                return Err(NativeRerankError::Shape.into());
+            }
+            Ok(scores)
+        }
+        .await;
+        result.map_err(|error| error.with_effect(effect))
     }
-    context.check()?;
-    Ok(writer.bytes)
 }
 
 pub(crate) struct CallAdmission<'a, G> {
@@ -64,7 +132,8 @@ pub(crate) async fn request_scores<G, E>(
     client: &BoundedClient,
     endpoint: &str,
     batch: WireBatch<'_>,
-    credentials: Credentials<'_>,
+    // A bearer-key error surfaces only once a batch is about to be sent.
+    headers: Result<&HeaderMap, NativeRerankError>,
     limits: NativeRerankLimits,
     context: InferenceContext<'_>,
     admission: CallAdmission<'_, G>,
@@ -86,12 +155,7 @@ where
     {
         return Err(NativeRerankError::Limit.into());
     }
-    let headers = match credentials {
-        Credentials::Configured(headers) => configured_headers(headers, limits, context)?,
-        Credentials::Bearer(key) => {
-            configured_headers(&credential_headers(key, limits, context)?, limits, context)?
-        }
-    };
+    let headers = configured_headers(headers?, limits, context)?;
     let response_result = client
         .execute_guarded(
             NetworkRequest {
@@ -166,12 +230,6 @@ pub(crate) fn credential_headers(
     Ok(headers)
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Credentials<'a> {
-    Configured(&'a HeaderMap),
-    Bearer(&'a str),
-}
-
 fn configured_headers(
     headers: &HeaderMap,
     limits: NativeRerankLimits,
@@ -208,51 +266,6 @@ fn configured_headers(
     );
     context.check()?;
     Ok(result)
-}
-
-struct BoundedWriter<'a> {
-    bytes: Zeroizing<Vec<u8>>,
-    cap: usize,
-    context: InferenceContext<'a>,
-    failure: Option<NativeRerankError>,
-}
-impl Write for BoundedWriter<'_> {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        let result = (|| {
-            self.context.check()?;
-            let required = self
-                .bytes
-                .len()
-                .checked_add(data.len())
-                .ok_or(NativeRerankError::Limit)?;
-            if required > self.cap {
-                return Err(NativeRerankError::Limit);
-            }
-            if required > self.bytes.capacity() {
-                let target = self
-                    .bytes
-                    .capacity()
-                    .max(data.len())
-                    .checked_mul(2)
-                    .unwrap_or(self.cap)
-                    .min(self.cap)
-                    .max(required);
-                let additional = target - self.bytes.len();
-                self.bytes
-                    .try_reserve_exact(additional)
-                    .map_err(|_| NativeRerankError::Allocation)?;
-            }
-            self.bytes.extend_from_slice(data);
-            Ok(data.len())
-        })();
-        result.map_err(|e| {
-            self.failure = Some(e);
-            io::Error::other("rerank encoding failed")
-        })
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -551,12 +564,13 @@ mod guarded_tests {
         let cancellation = Cancellation::default();
         let context = InferenceContext::new(&cancellation, Instant::now() + Duration::from_secs(5));
         let mut effect = NetworkEffect::NotSent;
+        let headers = credential_headers("private-fixture-key", policy(), context).unwrap();
         let mut valid = || Ok::<(), Denied>(());
         let first = request_scores(
             &client,
             &tcp.origin,
             batch(context),
-            Credentials::Bearer("private-fixture-key"),
+            Ok(&headers),
             policy(),
             context,
             CallAdmission {
@@ -572,7 +586,7 @@ mod guarded_tests {
             &client,
             &tcp.origin,
             batch(context),
-            Credentials::Bearer("private-fixture-key"),
+            Ok(&headers),
             policy(),
             context,
             CallAdmission {

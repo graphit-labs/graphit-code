@@ -1,17 +1,18 @@
-//! Claude one-shot Ask with the real borrowed PROJECT admission and Process custody.
+//! One-shot Ask over any stream-JSON CLI with the real borrowed PROJECT admission
+//! and Process custody.
 use super::*;
 use crate::{
-    knowledge_ask_service::AskService,
+    knowledge_ask_service::{AskService, StreamCli},
     knowledge_question::{DocumentaryQuestionContent, PreparedDocumentaryQuestion, check_read},
 };
 use graphit_ai::{
-    cli_claude::{ClaudeReceipt, ClaudeSink, run_claude},
-    cli_claude_wire::ClaudeEventView,
+    cli_stream::{StreamReceipt, StreamSink, run_stream},
+    cli_stream_wire::StreamEvent,
 };
 use graphit_auth::ProjectReadAdmission;
-use std::{path::Path, sync::Arc};
+use std::{marker::PhantomData, path::Path, sync::Arc};
 
-pub(super) async fn execute(
+pub(super) async fn execute<P: StreamCli>(
     service: &AskService,
     original: &RequestContext<'_>,
     admission: &ProjectReadAdmission<'_>,
@@ -38,27 +39,37 @@ pub(super) async fn execute(
     if let Err(error) = check_read(original.snapshot(), admission) {
         return failure(&error.to_string());
     }
+    let (request, prompt_file) = match P::request(service, cwd, &input.model, prompt) {
+        Ok(launch) => launch,
+        Err(error) => return failure(&format!("{}: {:?}", P::INPUT_ERROR, error.kind())),
+    };
+    if prompt_file.is_some()
+        && let Err(error) = check_read(original.snapshot(), admission)
+    {
+        return failure(&error.to_string());
+    }
     let host = match service.host() {
         Ok(host) => host,
         Err(error) => return failure(&format!("Knowledge Ask host: {:?}", error.kind())),
     };
-    let mut sink = AuthoritySink {
+    let mut sink = AuthoritySink::<P> {
         original: original.snapshot(),
         admission,
         progress,
+        protocol: PhantomData,
     };
-    let mut execution = run_claude(
+    let mut execution = run_stream::<P, _>(
         original.snapshot(),
         &host,
-        service.claude_request(cwd, &input.model, prompt),
-        service.claude_limits(),
+        request,
+        service.stream_limits(),
         &mut sink,
     )
     .await;
     // Transfer actual Remaining before formatting an error or projecting any native data.
     match &mut execution {
-        Ok(receipt) => service.retain_claude(receipt),
-        Err(error) => service.retain_claude(error.receipt_mut()),
+        Ok(receipt) => service.retain_stream(receipt, prompt_file),
+        Err(error) => service.retain_stream(error.receipt_mut(), prompt_file),
     }
     let (receipt, error) = match &execution {
         Ok(receipt) => (receipt, None),
@@ -80,6 +91,7 @@ pub(super) async fn execute(
         completion["answer"] = json!(answer);
     }
     let mut value = receipt_value(receipt);
+    P::project_ask(receipt, &mut value);
     value["completion"] = completion;
     let payload = json!({"status":status,"generation":generation_value(&generation),
         "provided_slugs":documents.iter().map(|document| document.slug.as_str()).collect::<Vec<_>>(),
@@ -95,45 +107,62 @@ pub(super) async fn execute(
         _ => delivery_denied(result, "ProjectDeliveryDenied"),
     }
 }
-fn receipt_value(receipt: &ClaudeReceipt) -> Value {
+/// The receipt projection shared by Ask and conversation turns.
+pub(in crate::source_server) fn receipt_value<P: StreamCli>(receipt: &StreamReceipt<P>) -> Value {
     let counts = receipt.accepted();
-    let mut value = json!({"provider":"claude","known_events":receipt.known_events(),
-        "frames":receipt.frames(),"classification":format!("{:?}",receipt.classification()),
+    let mut value = json!({"provider":P::PROVIDER,"known_events":receipt.known_events(),
+        "frames":receipt.frames(),
         "accepted":{"stdout":counts.stdout,"stderr":counts.stderr},
         "native_result_json":receipt.native_result_json()});
-    if let Some(init) = receipt.observed_init() {
-        value["observed_init"] = json!({"session_id":init.session_id,"model":init.model});
+    if P::CLASSIFIED {
+        value["classification"] = json!(format!("{:?}", receipt.classification()));
     }
+    P::project(receipt, &mut value);
     if let Some(process) = receipt.process() {
         value["process"] = process_value(process);
     }
     value
 }
-struct AuthoritySink<'a, 'admission, 'sink> {
+struct AuthoritySink<'a, 'admission, 'sink, P> {
     original: &'a Arc<SnapshotContext>,
     admission: &'a ProjectReadAdmission<'admission>,
     progress: &'a mut ProgressSink<'sink>,
+    protocol: PhantomData<fn() -> P>,
 }
-impl ClaudeSink for AuthoritySink<'_, '_, '_> {
-    async fn push<'a>(
+impl<P: StreamCli> StreamSink<P> for AuthoritySink<'_, '_, '_, P> {
+    async fn push<'a, 'e>(
         &'a mut self,
-        event: ClaudeEventView<'a>,
+        event: &'a StreamEvent<'e, P::Data<'e>>,
         original: &'a SnapshotContext,
     ) -> Result<(), SinkFailure> {
         if !std::ptr::eq(self.original.as_ref(), original) {
             return Err(SinkFailure::Closed);
         }
         check_read(self.original, self.admission).map_err(|_| SinkFailure::Closed)?;
-        self.progress.emit(&ProgressEvent(event), original).await?;
+        self.progress
+            .emit(&ProgressEvent::<P>::new(event.native), original)
+            .await?;
         check_read(self.original, self.admission).map_err(|_| SinkFailure::Closed)
     }
 }
-struct ProgressEvent<'a, 'native>(&'a graphit_ai::cli_claude_wire::ClaudeEvent<'native>);
-impl Serialize for ProgressEvent<'_, '_> {
+/// The byte-preserved native event, tagged with its provider.
+pub(in crate::source_server) struct ProgressEvent<'a, P> {
+    native: &'a serde_json::value::RawValue,
+    protocol: PhantomData<fn() -> P>,
+}
+impl<'a, P> ProgressEvent<'a, P> {
+    pub(in crate::source_server) fn new(native: &'a serde_json::value::RawValue) -> Self {
+        Self {
+            native,
+            protocol: PhantomData,
+        }
+    }
+}
+impl<P: StreamCli> Serialize for ProgressEvent<'_, P> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(Some(2))?;
-        map.serialize_entry("provider", "claude")?;
-        map.serialize_entry("event", self.0.native)?;
+        map.serialize_entry("provider", P::PROVIDER)?;
+        map.serialize_entry("event", self.native)?;
         map.end()
     }
 }

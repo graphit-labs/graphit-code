@@ -1,19 +1,16 @@
 //! Qwen Code headless text-input JSONL. Native payloads are borrowed and never diagnostics.
-pub use crate::cli_codex_wire::CodexWireLimits as QwenWireLimits;
-use crate::cli_codex_wire::{CodexWireError, audit_json_frame};
+use crate::cli_stream::StreamWireLimits;
+use crate::cli_stream_wire::{
+    Discriminator, StreamEvent, StreamWireError, check, identifier, native_frame, object, parse,
+};
 use graphit_core::file_io::SnapshotContext;
 use serde::{
     Deserialize, Deserializer,
     de::{self, SeqAccess, Visitor},
 };
 use serde_json::value::RawValue;
-use std::{borrow::Cow, fmt, io};
+use std::{borrow::Cow, fmt};
 
-#[derive(Deserialize)]
-struct Discriminator<'a> {
-    #[serde(rename = "type", borrow)]
-    kind: Cow<'a, str>,
-}
 #[derive(Deserialize)]
 pub struct QwenInit<'a> {
     #[serde(borrow)]
@@ -110,115 +107,7 @@ pub enum QwenEventData<'a> {
     Result(QwenResult<'a>),
     Control,
 }
-pub struct QwenEvent<'a> {
-    pub native: &'a RawValue,
-    pub data: QwenEventData<'a>,
-}
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Keep audited native frames borrowed inline without allocating each event."
-)]
-pub enum QwenDecodedFrame<'a> {
-    Ignored,
-    Known(QwenEvent<'a>),
-}
-pub type QwenEventView<'a> = &'a QwenEvent<'a>;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QwenWireReason {
-    Policy,
-    Audit,
-    Schema,
-    Context,
-}
-enum Cause {
-    Audit(CodexWireError),
-    Json(serde_json::Error),
-    Io(io::Error),
-}
-pub struct QwenWireError {
-    reason: QwenWireReason,
-    cause: Option<Cause>,
-}
-impl QwenWireError {
-    pub fn reason(&self) -> QwenWireReason {
-        self.reason
-    }
-    fn policy() -> Self {
-        Self {
-            reason: QwenWireReason::Policy,
-            cause: None,
-        }
-    }
-    fn schema() -> Self {
-        Self {
-            reason: QwenWireReason::Schema,
-            cause: None,
-        }
-    }
-    fn json(e: serde_json::Error) -> Self {
-        Self {
-            reason: QwenWireReason::Schema,
-            cause: Some(Cause::Json(e)),
-        }
-    }
-    fn audit(e: CodexWireError) -> Self {
-        Self {
-            reason: QwenWireReason::Audit,
-            cause: Some(Cause::Audit(e)),
-        }
-    }
-    fn context(e: io::Error) -> Self {
-        Self {
-            reason: QwenWireReason::Context,
-            cause: Some(Cause::Io(e)),
-        }
-    }
-}
-impl fmt::Debug for QwenWireError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut d = f.debug_struct("QwenWireError");
-        d.field("reason", &self.reason);
-        match &self.cause {
-            Some(Cause::Audit(e)) => {
-                d.field("audit", e);
-            }
-            Some(Cause::Json(e)) => {
-                d.field("category", &e.classify())
-                    .field("line", &e.line())
-                    .field("column", &e.column());
-            }
-            Some(Cause::Io(e)) => {
-                d.field("io_kind", &e.kind());
-            }
-            None => {}
-        }
-        d.finish()
-    }
-}
-impl fmt::Display for QwenWireError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
-    }
-}
-impl std::error::Error for QwenWireError {}
-fn parse<'a, T: Deserialize<'a>>(text: &'a str) -> Result<T, QwenWireError> {
-    serde_json::from_str(text).map_err(QwenWireError::json)
-}
-fn identifier(text: &str, limits: &QwenWireLimits) -> Result<(), QwenWireError> {
-    if text.is_empty() || text.len() > limits.id_bytes {
-        Err(QwenWireError::policy())
-    } else {
-        Ok(())
-    }
-}
-fn object(value: &RawValue) -> Result<(), QwenWireError> {
-    if value.get().starts_with('{') {
-        Ok(())
-    } else {
-        Err(QwenWireError::schema())
-    }
-}
+pub type QwenEvent<'a> = StreamEvent<'a, QwenEventData<'a>>;
 #[derive(Deserialize)]
 struct Content<'a> {
     #[serde(borrow)]
@@ -247,18 +136,18 @@ struct Block<'a> {
     #[serde(borrow, default)]
     tool_use_id: Option<Cow<'a, str>>,
 }
-fn parent(raw: &RawValue, limits: &QwenWireLimits) -> Result<(), QwenWireError> {
+fn parent(raw: &RawValue, limits: &StreamWireLimits) -> Result<(), StreamWireError> {
     if raw.get() == "null" {
         return Ok(());
     }
     let id: Cow<'_, str> = parse(raw.get())?;
     identifier(&id, limits)
 }
-fn block(raw: &RawValue, limits: &QwenWireLimits) -> Result<(), QwenWireError> {
+fn block(raw: &RawValue, limits: &StreamWireLimits) -> Result<(), StreamWireError> {
     let value: Block<'_> = parse(raw.get())?;
     match value.kind.as_ref() {
-        "text" if value.text.is_none() => return Err(QwenWireError::schema()),
-        "thinking" if value.thinking.is_none() => return Err(QwenWireError::schema()),
+        "text" if value.text.is_none() => return Err(StreamWireError::schema()),
+        "thinking" if value.thinking.is_none() => return Err(StreamWireError::schema()),
         "tool_use" => {
             #[derive(Deserialize)]
             struct Tool<'a> {
@@ -279,7 +168,7 @@ fn block(raw: &RawValue, limits: &QwenWireLimits) -> Result<(), QwenWireError> {
             value
                 .tool_use_id
                 .as_deref()
-                .ok_or_else(QwenWireError::schema)?,
+                .ok_or_else(StreamWireError::schema)?,
             limits,
         )?,
         _ => {}
@@ -289,8 +178,8 @@ fn block(raw: &RawValue, limits: &QwenWireLimits) -> Result<(), QwenWireError> {
 }
 struct Blocks<'a> {
     original: &'a SnapshotContext,
-    limits: &'a QwenWireLimits,
-    cause: &'a mut Option<QwenWireError>,
+    limits: &'a StreamWireLimits,
+    cause: &'a mut Option<StreamWireError>,
 }
 impl<'de> Visitor<'de> for Blocks<'_> {
     type Value = ();
@@ -302,7 +191,7 @@ impl<'de> Visitor<'de> for Blocks<'_> {
             let result = self
                 .original
                 .check()
-                .map_err(QwenWireError::context)
+                .map_err(StreamWireError::context)
                 .and_then(|()| block(raw, self.limits));
             if let Err(error) = result {
                 *self.cause = Some(error);
@@ -315,9 +204,9 @@ impl<'de> Visitor<'de> for Blocks<'_> {
 fn message(
     e: &QwenMessage<'_>,
     assistant: bool,
-    limits: &QwenWireLimits,
+    limits: &StreamWireLimits,
     original: &SnapshotContext,
-) -> Result<(), QwenWireError> {
+) -> Result<(), StreamWireError> {
     parent(e.parent_tool_use_id, limits)?;
     identifier(&e.session_id, limits)?;
     if let Some(uuid) = &e.uuid {
@@ -325,21 +214,27 @@ fn message(
     }
     let content: Content<'_> = parse(e.message.get())?;
     if assistant {
-        identifier(e.uuid.as_deref().ok_or_else(QwenWireError::schema)?, limits)?;
         identifier(
-            content.id.as_deref().ok_or_else(QwenWireError::schema)?,
+            e.uuid.as_deref().ok_or_else(StreamWireError::schema)?,
             limits,
         )?;
         identifier(
-            content.model.as_deref().ok_or_else(QwenWireError::schema)?,
+            content.id.as_deref().ok_or_else(StreamWireError::schema)?,
+            limits,
+        )?;
+        identifier(
+            content
+                .model
+                .as_deref()
+                .ok_or_else(StreamWireError::schema)?,
             limits,
         )?;
         if content.kind.as_deref() != Some("message") || content.role != "assistant" {
-            return Err(QwenWireError::schema());
+            return Err(StreamWireError::schema());
         }
-        let _: QwenUsage = parse(content.usage.ok_or_else(QwenWireError::schema)?.get())?;
+        let _: QwenUsage = parse(content.usage.ok_or_else(StreamWireError::schema)?.get())?;
     } else if content.role != "user" {
-        return Err(QwenWireError::schema());
+        return Err(StreamWireError::schema());
     }
     if !assistant && content.content.get().starts_with('"') {
         let _: Cow<'_, str> = parse(content.content.get())?;
@@ -355,13 +250,13 @@ fn message(
     if let Some(error) = cause {
         return Err(error);
     }
-    result.map_err(QwenWireError::json)?;
-    d.end().map_err(QwenWireError::json)
+    result.map_err(StreamWireError::json)?;
+    d.end().map_err(StreamWireError::json)
 }
 struct Denials<'a> {
     original: &'a SnapshotContext,
-    limits: &'a QwenWireLimits,
-    cause: &'a mut Option<QwenWireError>,
+    limits: &'a StreamWireLimits,
+    cause: &'a mut Option<StreamWireError>,
 }
 impl<'de> Visitor<'de> for Denials<'_> {
     type Value = ();
@@ -380,7 +275,7 @@ impl<'de> Visitor<'de> for Denials<'_> {
         }
         while let Some(raw) = seq.next_element::<&RawValue>()? {
             let result = (|| {
-                self.original.check().map_err(QwenWireError::context)?;
+                check(self.original)?;
                 let denial: Denial<'_> = parse(raw.get())?;
                 identifier(&denial.tool_name, self.limits)?;
                 identifier(&denial.tool_use_id, self.limits)?;
@@ -397,9 +292,9 @@ impl<'de> Visitor<'de> for Denials<'_> {
 }
 fn denials(
     raw: &RawValue,
-    limits: &QwenWireLimits,
+    limits: &StreamWireLimits,
     original: &SnapshotContext,
-) -> Result<(), QwenWireError> {
+) -> Result<(), StreamWireError> {
     let mut cause = None;
     let mut d = serde_json::Deserializer::from_str(raw.get());
     let parsed = d.deserialize_seq(Denials {
@@ -410,8 +305,8 @@ fn denials(
     if let Some(error) = cause {
         return Err(error);
     }
-    parsed.map_err(QwenWireError::json)?;
-    d.end().map_err(QwenWireError::json)
+    parsed.map_err(StreamWireError::json)?;
+    d.end().map_err(StreamWireError::json)
 }
 #[derive(Deserialize)]
 struct Partial<'a> {
@@ -442,18 +337,12 @@ struct Delta<'a> {
     #[serde(borrow, default)]
     partial_json: Option<Cow<'a, str>>,
 }
-pub(crate) fn validate_qwen_limits(limits: &QwenWireLimits) -> Result<(), QwenWireError> {
-    limits.validate().map_err(QwenWireError::audit)
-}
 pub fn decode_qwen_frame<'a>(
     frame: &'a [u8],
-    limits: &QwenWireLimits,
+    limits: &StreamWireLimits,
     original: &SnapshotContext,
-) -> Result<QwenDecodedFrame<'a>, QwenWireError> {
-    original.check().map_err(QwenWireError::context)?;
-    limits.validate().map_err(QwenWireError::audit)?;
-    audit_json_frame(frame, limits, original).map_err(QwenWireError::audit)?;
-    let native: &RawValue = serde_json::from_slice(frame).map_err(QwenWireError::json)?;
+) -> Result<Option<QwenEvent<'a>>, StreamWireError> {
+    let native = native_frame(frame, limits, original)?;
     let d: Discriminator<'_> = parse(native.get())?;
     let data = match d.kind.as_ref() {
         "system" => {
@@ -497,41 +386,41 @@ pub fn decode_qwen_frame<'a>(
                         content: [(); 0],
                     }
                     let start: Start<'_> =
-                        parse(partial.message.ok_or_else(QwenWireError::schema)?.get())?;
+                        parse(partial.message.ok_or_else(StreamWireError::schema)?.get())?;
                     identifier(&start.id, limits)?;
                     identifier(&start.model, limits)?;
                     if start.role != "assistant" {
-                        return Err(QwenWireError::schema());
+                        return Err(StreamWireError::schema());
                     }
                     let _ = start.content;
                 }
                 "content_block_start" => {
-                    partial.index.ok_or_else(QwenWireError::schema)?;
+                    partial.index.ok_or_else(StreamWireError::schema)?;
                     block(
-                        partial.content_block.ok_or_else(QwenWireError::schema)?,
+                        partial.content_block.ok_or_else(StreamWireError::schema)?,
                         limits,
                     )?;
                 }
                 "content_block_stop" => {
-                    partial.index.ok_or_else(QwenWireError::schema)?;
+                    partial.index.ok_or_else(StreamWireError::schema)?;
                 }
                 "tool_progress" => {
                     identifier(
                         partial
                             .tool_use_id
                             .as_deref()
-                            .ok_or_else(QwenWireError::schema)?,
+                            .ok_or_else(StreamWireError::schema)?,
                         limits,
                     )?;
-                    object(partial.content.ok_or_else(QwenWireError::schema)?)?;
+                    object(partial.content.ok_or_else(StreamWireError::schema)?)?;
                 }
                 "goal_state" => {
-                    object(partial.goal_state.ok_or_else(QwenWireError::schema)?)?;
+                    object(partial.goal_state.ok_or_else(StreamWireError::schema)?)?;
                 }
                 "content_block_delta" => {
-                    partial.index.ok_or_else(QwenWireError::schema)?;
+                    partial.index.ok_or_else(StreamWireError::schema)?;
                     let delta: Delta<'_> =
-                        parse(partial.delta.ok_or_else(QwenWireError::schema)?.get())?;
+                        parse(partial.delta.ok_or_else(StreamWireError::schema)?.get())?;
                     let missing = match delta.kind.as_ref() {
                         "text_delta" => delta.text.is_none(),
                         "thinking_delta" => delta.thinking.is_none(),
@@ -539,7 +428,7 @@ pub fn decode_qwen_frame<'a>(
                         _ => false,
                     };
                     if missing {
-                        return Err(QwenWireError::schema());
+                        return Err(StreamWireError::schema());
                     }
                 }
                 _ => {}
@@ -552,7 +441,7 @@ pub fn decode_qwen_frame<'a>(
             identifier(&e.session_id, limits)?;
             identifier(&e.subtype, limits)?;
             if !e.is_error && (!e.successful() || e.result.is_none()) {
-                return Err(QwenWireError::schema());
+                return Err(StreamWireError::schema());
             }
             let _: QwenUsage = parse(e.usage.get())?;
             if let Some(usage) = e.model_usage {
@@ -632,10 +521,10 @@ pub fn decode_qwen_frame<'a>(
             QwenEventData::Control
         }
         _ => {
-            original.check().map_err(QwenWireError::context)?;
-            return Ok(QwenDecodedFrame::Ignored);
+            check(original)?;
+            return Ok(None);
         }
     };
-    original.check().map_err(QwenWireError::context)?;
-    Ok(QwenDecodedFrame::Known(QwenEvent { native, data }))
+    check(original)?;
+    Ok(Some(StreamEvent { native, data }))
 }

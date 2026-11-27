@@ -1,36 +1,22 @@
 //! Graphit embeddings v1 through the existing guarded HTTP and vector decoder.
 use crate::{
-    context::InferenceContext,
+    context::{InferenceContext, encode_json},
     embedding::{
-        EmbeddingBatch, EmbeddingError, EmbeddingFailure, EmbeddingLimits, GuardedEmbeddingError,
-        check_embedding_admission, configured_headers,
+        EmbeddingBatch, EmbeddingCall, EmbeddingError, EmbeddingInput, EmbeddingLimits,
+        EmbeddingWire, GuardedEmbeddingError,
     },
     embedding_wire::{self, Decoded, Format},
 };
 use graphit_auth::broker::BrokerEmbeddingService;
-use graphit_http::client::{
-    BoundedClient, GuardedNetworkError, NetworkEffect, NetworkRequest, NetworkRequestContext,
-};
-use http::{HeaderMap, Method};
+use graphit_http::client::BoundedClient;
+use http::HeaderMap;
 use secrecy::zeroize::Zeroizing;
 use serde::{
     Deserialize, Deserializer, Serialize,
     de::{self, DeserializeSeed, IgnoredAny, SeqAccess, Visitor},
 };
 use serde_json::value::RawValue;
-use std::{
-    borrow::Cow,
-    collections::BTreeMap,
-    fmt,
-    io::{self, Write},
-};
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GraphitEmbeddingInput {
-    Query,
-    Document,
-}
+use std::{borrow::Cow, collections::BTreeMap, fmt};
 
 /// The descriptor is checked configuration data; the caller must independently
 /// retain and recheck its real Auth lease through `embed_guarded`'s gate.
@@ -86,7 +72,7 @@ impl<'a> GraphitEmbeddings<'a> {
     pub async fn embed_guarded<G, E>(
         &self,
         texts: &[&str],
-        input: GraphitEmbeddingInput,
+        input: EmbeddingInput,
         headers: &HeaderMap,
         context: InferenceContext<'_>,
         gate: &mut G,
@@ -94,118 +80,23 @@ impl<'a> GraphitEmbeddings<'a> {
     where
         G: FnMut() -> Result<(), E>,
     {
-        let mut effect = NetworkEffect::NotSent;
-        let mut completed = Vec::new();
-        let mut usage = Vec::new();
-        let result: Result<(), EmbeddingFailure<E>> = async {
-            check_embedding_admission(gate, context)?;
-            self.limits.validate_input(texts, self.width, context)?;
-            if texts.is_empty() {
-                check_embedding_admission(gate, context)?;
-                return Ok(());
-            }
-            let headers = configured_headers(headers, self.limits, context)?;
-            // Validate every planned request before the first network effect.
-            let mut start = 0;
-            while start < texts.len() {
-                check_embedding_admission(gate, context)?;
-                let end = self.batch_end(texts, start, context)?;
-                self.encode(&texts[start..end], input, context)?;
-                start = end;
-            }
-            texts
-                .len()
-                .checked_mul(self.limits.response_json_bytes)
-                .filter(|n| *n <= isize::MAX as usize)
-                .ok_or(EmbeddingError::Limit)?;
-            completed
-                .try_reserve_exact(texts.len())
-                .map_err(|_| EmbeddingError::Allocation)?;
-            usage
-                .try_reserve_exact(texts.len())
-                .map_err(|_| EmbeddingError::Allocation)?;
-            start = 0;
-            while start < texts.len() {
-                check_embedding_admission(gate, context)?;
-                let end = self.batch_end(texts, start, context)?;
-                let body = self.encode(&texts[start..end], input, context)?;
-                let response = self
-                    .client
-                    .execute_guarded(
-                        NetworkRequest {
-                            method: Method::POST,
-                            url: &self.service.endpoint,
-                            headers: &headers,
-                            body: &body,
-                        },
-                        NetworkRequestContext::new(context.deadline(), context.cancellation()),
-                        gate,
-                    )
-                    .await;
-                let response = match response {
-                    Ok(response) => {
-                        effect = NetworkEffect::MayHaveApplied;
-                        response
-                    }
-                    Err(error) => {
-                        if error.effect() == NetworkEffect::MayHaveApplied {
-                            effect = NetworkEffect::MayHaveApplied;
-                        }
-                        return Err(match error {
-                            GuardedNetworkError::Network { source, .. } => {
-                                EmbeddingFailure::Embedding(source.into())
-                            }
-                            GuardedNetworkError::Admission { source, .. } => {
-                                EmbeddingFailure::Admission(source)
-                            }
-                        });
-                    }
-                };
-                check_embedding_admission(gate, context)?;
-                if !response.status().is_success() {
-                    return Err(EmbeddingError::Status(response.status()).into());
-                }
-                if response.body().len() > self.limits.response_json_bytes {
-                    return Err(EmbeddingError::Limit.into());
-                }
-                let decoded = decode_response(
-                    response.body(),
-                    response.headers(),
-                    self.service,
-                    end - start,
-                    self.width,
-                    context,
-                );
-                let admitted = check_embedding_admission(gate, context);
-                context.check()?;
-                let decoded = decoded?;
-                admitted?;
-                completed.extend(
-                    decoded
-                        .entries
-                        .into_iter()
-                        .map(|(index, vector)| (start + index, vector)),
-                );
-                if let Some(observed) = decoded.usage {
-                    usage.push(observed);
-                }
-                if let Some(error) = decoded.failure {
-                    return Err(error.into());
-                }
-                start = end;
-            }
-            check_embedding_admission(gate, context)
+        EmbeddingCall {
+            client: self.client,
+            model: &self.service.identity.model,
+            dimensions: self.width,
+            limits: self.limits,
         }
-        .await;
-        match result {
-            Ok(()) => Ok(EmbeddingBatch::new(
-                &self.service.identity.model,
-                self.width,
-                completed.into_iter().map(|(_, vector)| vector).collect(),
-            )
-            .with_usage(usage)),
-            Err(error) => Err(error.with_effect(effect).with_completed(completed, usage)),
-        }
+        .run(
+            &Wire {
+                graphit: self,
+                input,
+            },
+            texts,
+            headers,
+            context,
+            gate,
+        )
+        .await
     }
 
     fn batch_end(
@@ -236,27 +127,62 @@ impl<'a> GraphitEmbeddings<'a> {
     fn encode(
         &self,
         input: &[&str],
-        input_type: GraphitEmbeddingInput,
+        input_type: EmbeddingInput,
         context: InferenceContext<'_>,
     ) -> Result<Zeroizing<Vec<u8>>, EmbeddingError> {
-        let mut writer = BoundedWriter {
-            bytes: Zeroizing::new(Vec::new()),
-            cap: self.limits.request_json_bytes,
+        Ok(encode_json(
+            &Request { input, input_type },
+            self.limits.request_json_bytes,
             context,
-            failure: None,
-        };
-        if serde_json::to_writer(&mut writer, &Request { input, input_type }).is_err() {
-            return Err(writer.failure.unwrap_or(EmbeddingError::Codec));
-        }
-        context.check()?;
-        Ok(writer.bytes)
+        )?)
+    }
+}
+
+struct Wire<'w, 'a> {
+    graphit: &'w GraphitEmbeddings<'a>,
+    input: EmbeddingInput,
+}
+impl EmbeddingWire for Wire<'_, '_> {
+    fn batch_end(
+        &self,
+        texts: &[&str],
+        start: usize,
+        context: InferenceContext<'_>,
+    ) -> Result<usize, EmbeddingError> {
+        self.graphit.batch_end(texts, start, context)
+    }
+    fn encode(
+        &self,
+        texts: &[&str],
+        context: InferenceContext<'_>,
+    ) -> Result<Zeroizing<Vec<u8>>, EmbeddingError> {
+        self.graphit.encode(texts, self.input, context)
+    }
+    fn endpoint(&self, _count: usize) -> &str {
+        &self.graphit.service.endpoint
+    }
+    fn decode(
+        &self,
+        body: &[u8],
+        headers: &HeaderMap,
+        count: usize,
+        context: InferenceContext<'_>,
+    ) -> Result<Decoded, EmbeddingError> {
+        decode_response(
+            body,
+            headers,
+            self.graphit.service,
+            count,
+            self.graphit.width,
+            context,
+        )
     }
 }
 
 #[derive(Serialize)]
 struct Request<'a> {
     input: &'a [&'a str],
-    input_type: GraphitEmbeddingInput,
+    input_type: EmbeddingInput,
 }
 
 #[derive(Deserialize)]
@@ -384,51 +310,6 @@ impl<'de> Visitor<'de> for ObjectRows<'_> {
     }
 }
 
-struct BoundedWriter<'a> {
-    bytes: Zeroizing<Vec<u8>>,
-    cap: usize,
-    context: InferenceContext<'a>,
-    failure: Option<EmbeddingError>,
-}
-impl Write for BoundedWriter<'_> {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        let result = (|| {
-            self.context.check()?;
-            let required = self
-                .bytes
-                .len()
-                .checked_add(data.len())
-                .ok_or(EmbeddingError::Limit)?;
-            if required > self.cap {
-                return Err(EmbeddingError::Limit);
-            }
-            if required > self.bytes.capacity() {
-                let target = self
-                    .bytes
-                    .capacity()
-                    .max(data.len())
-                    .checked_mul(2)
-                    .unwrap_or(self.cap)
-                    .min(self.cap)
-                    .max(required);
-                let additional = target - self.bytes.len();
-                self.bytes
-                    .try_reserve_exact(additional)
-                    .map_err(|_| EmbeddingError::Allocation)?;
-            }
-            self.bytes.extend_from_slice(data);
-            Ok(data.len())
-        })();
-        result.map_err(|error| {
-            self.failure = Some(error);
-            io::Error::other("Graphit embedding encoding failed")
-        })
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 use crate::rerank_http as http_fixture;
 
@@ -437,7 +318,7 @@ mod tests {
     use super::*;
     use graphit_auth::broker::BrokerModelIdentity;
     use graphit_core::file_lock::Cancellation;
-    use graphit_http::client::{ClientPolicy, Limits};
+    use graphit_http::client::{ClientPolicy, Limits, NetworkEffect};
     use serde_json::{Value, json};
     use std::time::{Duration, Instant};
 
@@ -538,7 +419,7 @@ mod tests {
         let output = model
             .embed_guarded(
                 &["dup", "dup", "third", "last"],
-                GraphitEmbeddingInput::Document,
+                EmbeddingInput::Document,
                 &HeaderMap::new(),
                 context(&cancel),
                 &mut || {
@@ -590,7 +471,7 @@ mod tests {
         let error = model
             .embed_guarded(
                 &["one", "two", "three", "four"],
-                GraphitEmbeddingInput::Query,
+                EmbeddingInput::Query,
                 &HeaderMap::new(),
                 context(&cancel),
                 &mut || Ok::<(), ()>(()),
@@ -622,7 +503,7 @@ mod tests {
         assert_eq!(model.batch_end(&texts, 0, context(&cancel)).unwrap(), 2);
         assert_eq!(model.batch_end(&texts, 2, context(&cancel)).unwrap(), 3);
         let body = model
-            .encode(&texts[..2], GraphitEmbeddingInput::Query, context(&cancel))
+            .encode(&texts[..2], EmbeddingInput::Query, context(&cancel))
             .unwrap();
         assert_eq!(
             serde_json::from_slice::<Value>(&body).unwrap(),

@@ -2,6 +2,7 @@
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 use graphit_ai::{
     cli_codex::CodexReceipt,
+    cli_stream::{StreamFailure, StreamProtocol, StreamReason, StreamReceipt},
     knowledge_conversation::{
         ConversationError, ConversationLimits, ConversationTurn, PublicConversation,
     },
@@ -270,33 +271,6 @@ impl ConversationCustodyEntry {
         }
         true
     }
-    /// Take the actual Claude Process receipt before projection, persistence or another await.
-    pub(crate) fn retain_claude(&self, receipt: &mut graphit_ai::cli_claude::ClaudeReceipt) {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(process) = receipt.process_mut() {
-            let (cleanup, remaining) = match process {
-                Ok(p) => (p.cleanup, p.remaining.take()),
-                Err(p) => (p.cleanup, p.remaining.take()),
-            };
-            state.terminal =
-                remaining.is_none() && matches!(cleanup, Cleanup::Complete | Cleanup::NotSpawned);
-            state.remaining = remaining.map(|p| Arc::new(tokio::sync::Mutex::new(p)));
-        }
-    }
-    pub(crate) fn release_pre_submit_claude_failure(
-        &self,
-        failure: &graphit_ai::cli_claude::ClaudeFailure,
-    ) {
-        use graphit_ai::cli_claude::ClaudeReason;
-        if failure.receipt().process().is_none()
-            && matches!(
-                failure.reason(),
-                ClaudeReason::Context(_) | ClaudeReason::Policy | ClaudeReason::Admission(_)
-            )
-        {
-            self.release_unsubmitted();
-        }
-    }
     pub(crate) fn configure_antigravity(
         &self,
         request: &mut Request,
@@ -325,38 +299,6 @@ impl ConversationCustodyEntry {
             return false;
         }
         true
-    }
-    /// Take the actual Antigravity Process receipt before projection, persistence or another await.
-    pub(crate) fn retain_antigravity(
-        &self,
-        receipt: &mut graphit_ai::cli_antigravity::AntigravityReceipt,
-    ) {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(process) = receipt.process_mut() {
-            let (cleanup, remaining) = match process {
-                Ok(p) => (p.cleanup, p.remaining.take()),
-                Err(p) => (p.cleanup, p.remaining.take()),
-            };
-            state.terminal =
-                remaining.is_none() && matches!(cleanup, Cleanup::Complete | Cleanup::NotSpawned);
-            state.remaining = remaining.map(|p| Arc::new(tokio::sync::Mutex::new(p)));
-        }
-    }
-    pub(crate) fn release_pre_submit_antigravity_failure(
-        &self,
-        failure: &graphit_ai::cli_antigravity::AntigravityFailure,
-    ) {
-        use graphit_ai::cli_antigravity::AntigravityReason;
-        if failure.receipt().process().is_none()
-            && matches!(
-                failure.reason(),
-                AntigravityReason::Context(_)
-                    | AntigravityReason::Policy
-                    | AntigravityReason::Admission(_)
-            )
-        {
-            self.release_unsubmitted();
-        }
     }
     pub(crate) fn configure_qwen(
         &self,
@@ -387,33 +329,6 @@ impl ConversationCustodyEntry {
         }
         true
     }
-    /// Take the actual Qwen Process receipt before projection, persistence or another await.
-    pub(crate) fn retain_qwen(&self, receipt: &mut graphit_ai::cli_qwen::QwenReceipt) {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(process) = receipt.process_mut() {
-            let (cleanup, remaining) = match process {
-                Ok(p) => (p.cleanup, p.remaining.take()),
-                Err(p) => (p.cleanup, p.remaining.take()),
-            };
-            state.terminal =
-                remaining.is_none() && matches!(cleanup, Cleanup::Complete | Cleanup::NotSpawned);
-            state.remaining = remaining.map(|p| Arc::new(tokio::sync::Mutex::new(p)));
-        }
-    }
-    pub(crate) fn release_pre_submit_qwen_failure(
-        &self,
-        failure: &graphit_ai::cli_qwen::QwenFailure,
-    ) {
-        use graphit_ai::cli_qwen::QwenReason;
-        if failure.receipt().process().is_none()
-            && matches!(
-                failure.reason(),
-                QwenReason::Context(_) | QwenReason::Policy | QwenReason::Admission(_)
-            )
-        {
-            self.release_unsubmitted();
-        }
-    }
     pub(crate) fn configure_cursor(
         &self,
         request: &mut Request,
@@ -442,33 +357,6 @@ impl ConversationCustodyEntry {
             return false;
         }
         true
-    }
-    /// Take the actual Cursor Process receipt before projection, persistence or another await.
-    pub(crate) fn retain_cursor(&self, receipt: &mut graphit_ai::cli_cursor::CursorReceipt) {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(process) = receipt.process_mut() {
-            let (cleanup, remaining) = match process {
-                Ok(p) => (p.cleanup, p.remaining.take()),
-                Err(p) => (p.cleanup, p.remaining.take()),
-            };
-            state.terminal =
-                remaining.is_none() && matches!(cleanup, Cleanup::Complete | Cleanup::NotSpawned);
-            state.remaining = remaining.map(|p| Arc::new(tokio::sync::Mutex::new(p)));
-        }
-    }
-    pub(crate) fn release_pre_submit_cursor_failure(
-        &self,
-        failure: &graphit_ai::cli_cursor::CursorFailure,
-    ) {
-        use graphit_ai::cli_cursor::CursorReason;
-        if failure.receipt().process().is_none()
-            && matches!(
-                failure.reason(),
-                CursorReason::Context(_) | CursorReason::Policy | CursorReason::Admission(_)
-            )
-        {
-            self.release_unsubmitted();
-        }
     }
     pub(crate) fn configure_grok(
         &self,
@@ -502,8 +390,8 @@ impl ConversationCustodyEntry {
         }
         true
     }
-    /// Take the actual Grok Process receipt before projection, persistence or another await.
-    pub(crate) fn retain_grok(&self, receipt: &mut graphit_ai::cli_grok::GrokReceipt) {
+    /// Take the actual Process receipt before projection, persistence or another await.
+    pub(crate) fn retain_stream<P: StreamProtocol>(&self, receipt: &mut StreamReceipt<P>) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(process) = receipt.process_mut() {
             let (cleanup, remaining) = match process {
@@ -518,15 +406,14 @@ impl ConversationCustodyEntry {
             }
         }
     }
-    pub(crate) fn release_pre_submit_grok_failure(
+    pub(crate) fn release_pre_submit_stream_failure<P: StreamProtocol>(
         &self,
-        failure: &graphit_ai::cli_grok::GrokFailure,
+        failure: &StreamFailure<P>,
     ) {
-        use graphit_ai::cli_grok::GrokReason;
         if failure.receipt().process().is_none()
             && matches!(
                 failure.reason(),
-                GrokReason::Context(_) | GrokReason::Policy | GrokReason::Admission(_)
+                StreamReason::Context(_) | StreamReason::Policy | StreamReason::Admission(_)
             )
         {
             self.release_unsubmitted();
