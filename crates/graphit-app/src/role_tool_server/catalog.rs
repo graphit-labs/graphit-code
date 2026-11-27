@@ -319,7 +319,7 @@ const OPERATIONS: &[(&str, Operation, &str)] = &[
         "Search the admitted PROJECT entity index using FTS or the shared embedding service.",
     ),
 ];
-const TASK_WRITE: &[&str] = &["add_task_comment", "progress_task"];
+const TASK_WRITE: &[&str] = &["note"];
 pub(super) fn task_operation(brand: &Brand, name: &str) -> Option<(&'static str, bool)> {
     crate::task_server::catalog::OPERATIONS
         .iter()

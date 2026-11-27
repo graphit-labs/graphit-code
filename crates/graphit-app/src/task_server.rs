@@ -456,12 +456,8 @@ impl TaskServer {
         {
             return Err(Failure::new("selection_unavailable"));
         }
-        let changes_public_text = matches!(&operation, Operation::Write(input) if matches!(input,
-            graphit_records::task_protocol::WriteRequest::CreateTask(_) |
-            graphit_records::task_protocol::WriteRequest::ReviseTask(_) |
-            graphit_records::task_protocol::WriteRequest::VerifyTaskCheck(_) |
-            graphit_records::task_protocol::WriteRequest::SupersedeTaskCheck(_) |
-            graphit_records::task_protocol::WriteRequest::AddTaskComment(_)));
+        // Saves can change public text; notes can append a public comment.
+        let changes_public_text = matches!(&operation, Operation::Write(_));
         let cancel = Cancellation::default();
         let _guard = CancelOnDrop(cancel.clone());
         let state = Arc::clone(&self.0);
@@ -551,29 +547,21 @@ impl Drop for CancelOnDrop {
     }
 }
 
+/// One error shape for MCP and HTTP: `{"code","message"}` under `error`.
 #[derive(Serialize)]
 pub(crate) struct Failure {
     code: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    confirmed_version: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    cause: Option<Box<Failure>>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    message: std::borrow::Cow<'static, str>,
+    /// The write committed before the failure; its derived publication still runs.
+    #[serde(skip)]
     committed: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    index_publication: Option<Box<Value>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    recovery_key: Option<Box<graphit_data::lance_branch_store::DeltaRecoveryKey>>,
 }
 impl Failure {
     fn new(code: &'static str) -> Self {
         Self {
             code,
-            confirmed_version: None,
-            cause: None,
+            message: code.replace('_', " ").into(),
             committed: false,
-            index_publication: None,
-            recovery_key: None,
         }
     }
     fn auth(_: AuthError) -> Self {
@@ -581,28 +569,32 @@ impl Failure {
     }
     pub(crate) fn store(error: TaskStoreError) -> Self {
         let code = match error {
-            TaskStoreError::Confirmed { version, cause } => {
-                return Self {
-                    code: "write_confirmed",
-                    confirmed_version: Some(version),
-                    cause: Some(Box::new(Self::store(*cause))),
-                    committed: true,
-                    index_publication: None,
-                    recovery_key: None,
-                };
+            TaskStoreError::Confirmed { cause, .. } => {
+                let mut failure = Self::store(*cause);
+                failure.code = "write_confirmed";
+                failure.committed = true;
+                return failure;
             }
-            TaskStoreError::LexicalIndexConfirmed { publication, cause } => {
-                return Self {
-                    code: "index_confirmed",
-                    confirmed_version: Some(publication.generation.version),
-                    cause: Some(Box::new(Self::store(*cause))),
-                    committed: true,
-                    index_publication: Some(Box::new(json!({
-                        "generation":publication.generation,
-                        "recovery_key":publication.recovery_key,
-                    }))),
-                    recovery_key: None,
-                };
+            TaskStoreError::LexicalIndexConfirmed { cause, .. } => {
+                let mut failure = Self::store(*cause);
+                failure.code = "index_confirmed";
+                failure.committed = true;
+                return failure;
+            }
+            TaskStoreError::Invalid(reason) => {
+                let mut failure = Self::new("invalid_native_input");
+                failure.message = reason.into();
+                return failure;
+            }
+            TaskStoreError::Specification(error) => {
+                let mut failure = Self::new("invalid_specification");
+                failure.message = error.to_string().into();
+                return failure;
+            }
+            TaskStoreError::Gate(error) => {
+                let mut failure = Self::new("invalid_task_links");
+                failure.message = error.to_string().into();
+                return failure;
             }
             TaskStoreError::Auth(_) => "authentication_or_permission_denied",
             TaskStoreError::Request(error) => request_failure_code(&error),
@@ -613,27 +605,15 @@ impl Failure {
             TaskStoreError::DifferentRequest => "different_original_request",
             TaskStoreError::WrongAdmission => "wrong_admission",
             TaskStoreError::IncompleteCorpus => "incomplete_corpus",
-            TaskStoreError::IdempotencyConflict => "idempotency_conflict",
             TaskStoreError::MissingSession => "session_not_found",
             TaskStoreError::MissingTask => "task_not_found",
             TaskStoreError::InvalidCursor => "invalid_cursor",
-            TaskStoreError::AlreadyClaimed => "already_claimed",
-            TaskStoreError::LeaseExpired => "lease_expired",
-            TaskStoreError::FenceMismatch => "fence_mismatch",
-            TaskStoreError::RevisionConflict => "revision_conflict",
             TaskStoreError::CountsUnavailable => "counts_unavailable",
-            TaskStoreError::Specification(_) => "invalid_specification",
-            TaskStoreError::Gate(_) => "gate_blocked",
-            TaskStoreError::Invalid(_) => "invalid_native_input",
             TaskStoreError::Arrow(_) => "arrow_failure",
             TaskStoreError::Json(_) => "persisted_json_failure",
             TaskStoreError::Store(_) => "store_failure",
             TaskStoreError::Branch(_) => "branch_failure",
-            TaskStoreError::Commit(cause) => {
-                let mut failure = Self::new("commit_failure");
-                failure.recovery_key = Some(Box::new(cause.recovery_key().clone()));
-                return failure;
-            }
+            TaskStoreError::Commit(_) => "commit_failure",
             TaskStoreError::WriterAcquisition(_) => "writer_acquisition_failure",
             TaskStoreError::Random(_) => "random_source_failure",
             TaskStoreError::VectorDistance(_) => "vector_distance_failure",
@@ -649,7 +629,12 @@ impl Failure {
             "invalid_arguments"
             | "invalid_selection"
             | "selection_ambiguous"
-            | "invalid_cursor" => StatusCode::BAD_REQUEST,
+            | "invalid_cursor"
+            | "invalid_native_input"
+            | "invalid_specification"
+            | "invalid_task_links"
+            | "wrong_admission" => StatusCode::BAD_REQUEST,
+            "task_not_found" | "session_not_found" => StatusCode::NOT_FOUND,
             "selection_unavailable" => StatusCode::NOT_FOUND,
             "cancelled" | "deadline" | "request_cancelled_or_expired" => {
                 StatusCode::REQUEST_TIMEOUT
@@ -756,14 +741,22 @@ async fn execute(
                         .admit_read(&grant, original, ProjectReadModule::Task)
                         .map_err(Failure::auth)?;
                     check_live_request(state, paths, *id, version, original)?;
-                    let semantic = matches!(&input, graphit_records::task_protocol::ReadRequest::Search(query)
-                        if query.mode != graphit_records::task_store::TaskSearchMode::Fts);
+                    let semantic = input.semantic();
                     let service = if semantic {
-                        Some(issuer.capture_role_service(&grant, graphit_auth::ServicePurpose::Embedding)
-                            .map_err(|_| Failure::new("authentication_or_permission_denied"))?)
-                    } else { None };
+                        Some(
+                            issuer
+                                .capture_role_service(
+                                    &grant,
+                                    graphit_auth::ServicePurpose::Embedding,
+                                )
+                                .map_err(|_| Failure::new("authentication_or_permission_denied"))?,
+                        )
+                    } else {
+                        None
+                    };
                     bounded_value(
-                        execute_task_read(state, paths, input, original, &admission, service).await?,
+                        execute_task_read(state, paths, input, original, &admission, service)
+                            .await?,
                         state.policy.content.max_output_bytes,
                     )
                 }
@@ -799,14 +792,19 @@ async fn execute(
                         .admit_authenticated_read(&caller, original, scope, ProjectReadModule::Task)
                         .map_err(Failure::auth)?;
                     check_live_request(state, paths, *id, version, original)?;
-                    let semantic = matches!(&input, graphit_records::task_protocol::ReadRequest::Search(query)
-                        if query.mode != graphit_records::task_store::TaskSearchMode::Fts);
+                    let semantic = input.semantic();
                     let service = if semantic {
-                        Some(issuer.capture_service(&caller, graphit_auth::ServicePurpose::Embedding)
-                            .map_err(|_| Failure::new("authentication_or_permission_denied"))?)
-                    } else { None };
+                        Some(
+                            issuer
+                                .capture_service(&caller, graphit_auth::ServicePurpose::Embedding)
+                                .map_err(|_| Failure::new("authentication_or_permission_denied"))?,
+                        )
+                    } else {
+                        None
+                    };
                     bounded_value(
-                        execute_task_read(state, paths, input, original, &admission, service).await?,
+                        execute_task_read(state, paths, input, original, &admission, service)
+                            .await?,
                         state.policy.content.max_output_bytes,
                     )
                 }
@@ -859,7 +857,7 @@ async fn execute_task_read(
     admission: &graphit_auth::ProjectReadAdmission<'_>,
     mut service: Option<graphit_auth::ServiceSelection<'_>>,
 ) -> Result<graphit_records::task_protocol::ReadResponse, Failure> {
-    if let graphit_records::task_protocol::ReadRequest::Search(query) = input {
+    if let Some(query) = input.search().map_err(Failure::store)? {
         let semantic = query.mode != graphit_records::task_store::TaskSearchMode::Fts;
         let resources = if semantic {
             let (installation, hook) = state
@@ -894,7 +892,7 @@ async fn execute_task_read(
             service.as_mut(),
         )
         .await
-        .map(graphit_records::task_protocol::ReadResponse::Search);
+        .map(|read| graphit_records::task_protocol::ReadResponse::Find(read.into()));
     }
     execute_read(
         input,

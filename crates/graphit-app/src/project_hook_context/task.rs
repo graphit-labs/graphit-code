@@ -1,11 +1,9 @@
 //! Explicit Graphit Task selection; it supplies data, never authority.
 use super::*;
 use graphit_records::{
+    task_protocol::RecordView,
     task_spec::TaskId,
-    task_store::{
-        NativeTaskStore, SelectedSessionRead, SessionGetInput, SessionId, TaskGetInput,
-        TaskGetRead, TaskStoreReadLimits,
-    },
+    task_store::{NativeTaskStore, RecordGet, RecordRead, SessionId, TaskStoreReadLimits},
 };
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -42,8 +40,27 @@ impl TaskContextSelection {
 
 #[derive(Serialize)]
 pub(super) struct TaskContext {
-    session: SelectedSessionRead,
-    tasks: Vec<TaskGetRead>,
+    session: RecordView,
+    tasks: Vec<RecordView>,
+}
+async fn record(
+    original: &RequestContext<'_>,
+    admission: &ProjectReadAdmission<'_>,
+    id: graphit_records::task_store::RecordId,
+    limits: TaskStoreReadLimits,
+) -> Result<Option<RecordRead>, HookContextError> {
+    NativeTaskStore::read_record(
+        original.snapshot(),
+        admission,
+        RecordGet {
+            id,
+            history: false,
+            comments: false,
+        },
+        limits,
+    )
+    .await
+    .map_err(|e| HookContextError::Task(Box::new(e)))
 }
 pub(super) async fn read(
     original: &RequestContext<'_>,
@@ -51,33 +68,27 @@ pub(super) async fn read(
     admission: &ProjectReadAdmission<'_>,
     limits: TaskStoreReadLimits,
 ) -> Result<TaskContext, HookContextError> {
-    let session = NativeTaskStore::read_session(
-        original.snapshot(),
-        admission,
-        SessionGetInput::current(selection.session_id),
-        limits,
-    )
-    .await
-    .map_err(|e| HookContextError::Task(Box::new(e)))?
-    .ok_or(HookContextError::MissingTaskSession)?;
+    let session = match record(original, admission, selection.session_id.into(), limits).await? {
+        Some(session @ RecordRead::Session(_)) => session,
+        _ => return Err(HookContextError::MissingTaskSession),
+    };
     let mut tasks = Vec::new();
     tasks
         .try_reserve_exact(selection.task_ids.len())
         .map_err(|_| HookContextError::Instruction(InstructionError::Allocation))?;
     for id in &selection.task_ids {
-        let detail = NativeTaskStore::read_task(
-            original.snapshot(),
-            admission,
-            TaskGetInput::current(*id),
-            limits,
-        )
-        .await
-        .map_err(|e| HookContextError::Task(Box::new(e)))?
-        .ok_or(HookContextError::MissingTask)?;
+        let Some(RecordRead::Task(detail)) =
+            record(original, admission, (*id).into(), limits).await?
+        else {
+            return Err(HookContextError::MissingTask);
+        };
         if detail.task.session_id != selection.session_id {
             return Err(HookContextError::TaskSessionMismatch);
         }
-        tasks.push(detail);
+        tasks.push(RecordRead::Task(detail).into());
     }
-    Ok(TaskContext { session, tasks })
+    Ok(TaskContext {
+        session: session.into(),
+        tasks,
+    })
 }

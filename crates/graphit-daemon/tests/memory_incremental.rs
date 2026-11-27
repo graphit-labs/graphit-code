@@ -77,7 +77,6 @@ async fn project_batches_are_searchable_before_completion_and_resume_without_rei
         MemoryHybridSearchRead::NoCorpus
     );
     let input = |key: &str| CreateMemory {
-        idempotency_key: key.into(),
         title: key.into(),
         body: "incremental document".into(),
         attributes: graphit_records::memory_attributes::MemoryAttributes {
@@ -177,9 +176,6 @@ async fn project_batches_are_searchable_before_completion_and_resume_without_rei
         .unwrap();
     assert_eq!(resumed, 1);
     let mut flags = UpdateMemory {
-        expected_revision: a.revision,
-        idempotency_key: "metadata".into(),
-        reason: "metadata only".into(),
         title: None,
         body: None,
         classification: None,
@@ -237,8 +233,6 @@ async fn project_batches_are_searchable_before_completion_and_resume_without_rei
             .get(),
         a2.revision
     );
-    flags.expected_revision = a2.revision;
-    flags.idempotency_key = "text-change".into();
     flags.body = Some("actually changed input".into());
     NativeMemoryStore::update(ctx.snapshot(), &write, a.id, flags, project::write_limits())
         .await
@@ -420,7 +414,6 @@ async fn project_query_keeps_its_snapshot_when_source_changes_during_inference()
         ctx.snapshot(),
         &write,
         CreateMemory {
-            idempotency_key: "captured".into(),
             title: "captured".into(),
             body: "original".into(),
             attributes: graphit_records::memory_attributes::MemoryAttributes {
@@ -463,9 +456,6 @@ async fn project_query_keeps_its_snapshot_when_source_changes_during_inference()
                         write,
                         memory.id,
                         UpdateMemory {
-                            expected_revision: 1,
-                            idempotency_key: "during-inference".into(),
-                            reason: "concurrent edit".into(),
                             title: None,
                             body: Some("changed".into()),
                             classification: None,
@@ -578,9 +568,6 @@ async fn user_query_keeps_its_snapshot_when_source_changes_during_inference() {
                         write,
                         memory.id,
                         UpdateMemory {
-                            expected_revision: 1,
-                            idempotency_key: "during-inference".into(),
-                            reason: "concurrent edit".into(),
                             title: None,
                             body: Some("changed".into()),
                             classification: None,

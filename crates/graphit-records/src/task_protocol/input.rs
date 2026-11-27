@@ -165,6 +165,24 @@ pub enum ReadRequest {
     SessionHeads,
 }
 
+impl ReadRequest {
+    /// The ranked task search this request performs, if any. Hosts run semantic
+    /// and hybrid modes themselves because they need an embedding model.
+    pub fn search(&self) -> Result<Option<TaskLexicalQuery>, TaskStoreError> {
+        match self {
+            Self::Find(find) => find.search_query(),
+            _ => Ok(None),
+        }
+    }
+    /// True when the search needs an embedding model.
+    pub fn semantic(&self) -> bool {
+        self.search()
+            .ok()
+            .flatten()
+            .is_some_and(|query| query.mode != TaskSearchMode::Fts)
+    }
+}
+
 /// Native writes only; inputs cannot choose an actor, scope, branch or admission class.
 #[derive(Serialize, Deserialize)]
 #[serde(

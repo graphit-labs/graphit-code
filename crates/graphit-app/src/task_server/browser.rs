@@ -981,8 +981,7 @@ impl TaskServer {
                 unreachable!("Memory was handled before Task adaptation")
             }
             Some(BrowserReadInput::Protocol(input)) => {
-                let semantic = matches!(input.as_ref(), graphit_records::task_protocol::ReadRequest::Search(query)
-                    if query.mode != graphit_records::task_store::TaskSearchMode::Fts);
+                let semantic = input.semantic();
                 let service = if semantic {
                     Some(
                         self.0

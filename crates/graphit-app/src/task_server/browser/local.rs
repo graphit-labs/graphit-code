@@ -326,7 +326,7 @@ impl TaskServer {
             else {
                 unreachable!()
             };
-            let semantic = matches!(&query,graphit_records::task_protocol::ReadRequest::Search(input) if input.mode != graphit_records::task_store::TaskSearchMode::Fts);
+            let semantic = query.semantic();
             let service = if semantic {
                 Some(
                     self.0
