@@ -60,13 +60,12 @@ impl Serialize for SessionDetailCursor {
             section: self.section,
             after_revision: self.after_revision,
         };
-        crate::storage::encode_cursor(&fields, serializer)
+        graphit_core::opaque_cursor::serialize(&fields, serializer)
     }
 }
 impl<'de> Deserialize<'de> for SessionDetailCursor {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let fields: CursorFields =
-            crate::storage::decode_cursor(deserializer, "noncanonical Session detail cursor")?;
+        let fields: CursorFields = graphit_core::opaque_cursor::deserialize(deserializer)?;
         Ok(Self {
             binding: fields.binding,
             section: fields.section,

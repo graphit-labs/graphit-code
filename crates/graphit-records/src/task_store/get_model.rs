@@ -69,13 +69,12 @@ impl Serialize for TaskDetailCursor {
             after_revision: self.after_revision,
             after_sequence: self.after_sequence,
         };
-        crate::storage::encode_cursor(&fields, serializer)
+        graphit_core::opaque_cursor::serialize(&fields, serializer)
     }
 }
 impl<'de> Deserialize<'de> for TaskDetailCursor {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let fields: CursorFields =
-            crate::storage::decode_cursor(deserializer, "noncanonical Task detail cursor")?;
+        let fields: CursorFields = graphit_core::opaque_cursor::deserialize(deserializer)?;
         Ok(Self {
             binding: fields.binding,
             section: fields.section,

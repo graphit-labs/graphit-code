@@ -16,6 +16,7 @@ pub mod installation_identity;
 pub mod local_files;
 pub mod module_settings;
 pub mod native_path;
+pub mod opaque_cursor;
 pub mod pagination;
 mod private_document;
 mod process;

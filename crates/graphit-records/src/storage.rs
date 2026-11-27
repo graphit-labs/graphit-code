@@ -29,29 +29,6 @@ pub(crate) trait StoreFault: From<io::Error> + From<AuthError> {
     fn invalid(reason: &'static str) -> Self;
 }
 
-/// Opaque cursor text: canonical unpadded URL-safe base64 of the JSON fields.
-pub(crate) fn encode_cursor<T: serde::Serialize, S: serde::Serializer>(
-    fields: &T,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    let bytes = serde_json::to_vec(fields).map_err(serde::ser::Error::custom)?;
-    serializer.serialize_str(&URL_SAFE_NO_PAD.encode(bytes))
-}
-pub(crate) fn decode_cursor<'de, T: serde::de::DeserializeOwned, D: serde::Deserializer<'de>>(
-    deserializer: D,
-    noncanonical: &'static str,
-) -> Result<T, D::Error> {
-    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    use serde::{Deserialize, de::Error};
-    let text = String::deserialize(deserializer)?;
-    let bytes = URL_SAFE_NO_PAD.decode(&text).map_err(D::Error::custom)?;
-    if URL_SAFE_NO_PAD.encode(&bytes) != text {
-        return Err(D::Error::custom(noncanonical));
-    }
-    serde_json::from_slice(&bytes).map_err(D::Error::custom)
-}
-
 /// Wall-clock milliseconds since the Unix epoch.
 pub(crate) fn now_millis<E: StoreFault>() -> Result<u64, E> {
     u64::try_from(
