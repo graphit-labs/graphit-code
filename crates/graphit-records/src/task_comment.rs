@@ -33,13 +33,12 @@ pub enum TaskCommentKind {
     Knowledge,
 }
 
+/// Persisted comment. Legacy idempotency keys in older rows are ignored.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct TaskComment {
     pub id: TaskCommentId,
     pub task_id: TaskId,
     pub session_id: SessionId,
-    pub idempotency_key: String,
     pub sequence: NonZeroU64,
     pub kind: TaskCommentKind,
     pub body: String,
@@ -49,9 +48,6 @@ pub struct TaskComment {
 }
 impl TaskComment {
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
-        if self.idempotency_key.is_empty() || self.idempotency_key.trim() != self.idempotency_key {
-            return Err("comment idempotency key");
-        }
         if self.body.trim().is_empty() {
             return Err("blank comment body");
         }
@@ -74,7 +70,6 @@ mod tests {
             id: TaskCommentId::new(NonZeroU128::new(1).unwrap()),
             task_id: TaskId::new(NonZeroU128::new(2).unwrap()),
             session_id: SessionId::new(NonZeroU128::new(3).unwrap()),
-            idempotency_key: "key".into(),
             sequence: NonZeroU64::new(1).unwrap(),
             kind: TaskCommentKind::Knowledge,
             body: "  **literal**\n\n    code\n".into(),
@@ -96,9 +91,13 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<TaskCommentId>(serde_json::json!(bad)).is_err());
         }
-        let mut extra = value.clone();
-        extra["token"] = serde_json::json!("forbidden");
-        assert!(serde_json::from_value::<TaskComment>(extra).is_err());
+        // Rows written before the simplification carried an idempotency key.
+        let mut legacy = value.clone();
+        legacy["idempotency_key"] = serde_json::json!("key");
+        assert_eq!(
+            serde_json::from_value::<TaskComment>(legacy).unwrap(),
+            comment
+        );
         let mut unknown = value;
         unknown["kind"] = serde_json::json!("unknown");
         assert!(serde_json::from_value::<TaskComment>(unknown).is_err());

@@ -1,9 +1,5 @@
 use super::{TaskStoreError, model::*};
-use crate::{
-    gates::TaskStatus,
-    task_schedule::TaskSchedule,
-    task_spec::{CheckKind, CheckStatus},
-};
+use crate::{gates::TaskStatus, task_schedule::TaskSchedule};
 use arrow_array::{Array, ArrayRef, BooleanArray, RecordBatch, StringArray, UInt64Array};
 use arrow_schema::{DataType, Field, Schema};
 use serde::{Deserialize, Serialize};
@@ -116,26 +112,13 @@ pub(super) fn batch_for(rows: &[Row], actual: &Schema) -> Result<RecordBatch, Ta
     Ok(RecordBatch::try_new(Arc::new(actual.clone()), columns)?)
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct CheckProjection {
-    pub kind: CheckKind,
-    pub status: CheckStatus,
-    pub evidence: Option<String>,
-}
+/// A current head. A legacy `fence` field in older rows is ignored.
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Stored<T> {
     pub record: T,
-    pub fence: Option<[u8; 32]>,
 }
 #[derive(Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    content = "record",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[serde(tag = "kind", content = "record", rename_all = "snake_case")]
 pub(super) enum Row {
     Embedding(super::embeddings::StoredTaskEmbedding),
     TaskComment(StoredComment),
@@ -148,7 +131,6 @@ pub(super) enum Row {
     SessionCreation(Creation<Session>),
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct StoredComment {
     pub record: TaskComment,
     pub references_update: super::references::TaskReferenceUpdate,
@@ -248,12 +230,12 @@ pub(super) fn batch(rows: &[Row]) -> Result<RecordBatch, TaskStoreError> {
         rows.iter()
             .map(|r| {
                 if matches!(r, Row::ReferenceProjection(_) | Row::Embedding(_)) {
-                    return "";
+                    return String::new();
                 }
                 r.comment()
-                    .map(|c| c.idempotency_key.as_str())
-                    .or_else(|| r.task().map(|t| t.idempotency_key.as_str()))
-                    .unwrap_or_else(|| r.session().unwrap().input.idempotency_key.as_str())
+                    .map(|c| id(c.id.get()))
+                    .or_else(|| r.task().map(|t| id(t.specification.id.get())))
+                    .unwrap_or_else(|| id(r.session().unwrap().id.get()))
             })
             .collect::<Vec<_>>(),
     )));
@@ -335,20 +317,7 @@ pub(super) fn batch(rows: &[Row]) -> Result<RecordBatch, TaskStoreError> {
                     .or_else(|| s.and_then(|x| x.progress.as_ref()))
                     .map(|x| serde_json::to_string(&x.observation))
                     .transpose()?,
-                "checks" => Some(serde_json::to_string(
-                    &t.map(|x| {
-                        x.specification
-                            .checks
-                            .iter()
-                            .map(|c| CheckProjection {
-                                kind: c.kind,
-                                status: c.status,
-                                evidence: c.verification.as_ref().map(|v| v.evidence.clone()),
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default(),
-                )?),
+                "checks" => Some("[]".into()),
                 _ => None,
             })
         };
@@ -397,25 +366,13 @@ pub(super) fn batch(rows: &[Row]) -> Result<RecordBatch, TaskStoreError> {
                             "priority" => {
                                 Some(t.map(|x| u64::from(x.specification.priority)).unwrap_or(0))
                             }
-                            "claim_epoch" => Some(
-                                t.map(|x| x.ownership.claim_epoch)
-                                    .unwrap_or_else(|| s.unwrap().ownership.claim_epoch),
-                            ),
+                            "claim_epoch" => Some(0),
                             "claimed_at" => {
                                 t.map(|x| &x.ownership)
                                     .unwrap_or_else(|| &s.unwrap().ownership)
                                     .claimed_at
                             }
-                            "heartbeat_at" => {
-                                t.map(|x| &x.ownership)
-                                    .unwrap_or_else(|| &s.unwrap().ownership)
-                                    .heartbeat_at
-                            }
-                            "lease_expires_at" => {
-                                t.map(|x| &x.ownership)
-                                    .unwrap_or_else(|| &s.unwrap().ownership)
-                                    .lease_expires_at
-                            }
+                            "heartbeat_at" | "lease_expires_at" => None,
                             "revision" => Some(
                                 t.map(|x| x.specification.revision)
                                     .unwrap_or_else(|| s.unwrap().revision),
@@ -518,6 +475,17 @@ fn decode_payload(raw: &str) -> Result<(Row, bool), TaskStoreError> {
     Ok((serde_json::from_value(value)?, legacy))
 }
 
+/// Columns whose projection changed when fences, leases, idempotency keys and
+/// evidence-gated checks were removed. Rows written earlier keep their old values.
+const LEGACY_TOLERANT: &[&str] = &[
+    "idempotency_key",
+    "claim_epoch",
+    "heartbeat_at",
+    "lease_expires_at",
+    "checks",
+    "public_search",
+];
+
 pub(super) fn decode(
     batch: &RecordBatch,
     row: usize,
@@ -531,9 +499,7 @@ pub(super) fn decode(
                 .map_err(|_| TaskStoreError::Invalid("invalid task commit"))?;
         }
         super::references::validate_authored(original, &task.references)?;
-        task.ownership.validate()?;
         validate_progress(task.progress.as_ref())?;
-        super::canonical(&task.idempotency_key)?;
         if task.updated_at < task.created_at
             || task.parent_id == Some(task.specification.id)
             || task.depends_on.contains(&task.specification.id)
@@ -550,16 +516,8 @@ pub(super) fn decode(
     };
     let validate_session = |session: &Session| -> Result<(), TaskStoreError> {
         super::references::validate_authored(original, &session.references)?;
-        session.ownership.validate()?;
         validate_progress(session.progress.as_ref())?;
-        for text in [
-            &session.input.idempotency_key,
-            &session.input.title,
-            &session.input.description,
-            &session.input.strategy,
-        ] {
-            super::canonical(text)?;
-        }
+        super::canonical(&session.input.title)?;
         if session.revision == 0 || session.updated_at < session.created_at {
             return Err(TaskStoreError::Invalid("session record"));
         }
@@ -573,17 +531,8 @@ pub(super) fn decode(
         }
     };
     let validate_event = |kind: &LifecycleKind, status: TaskStatus| -> Result<(), TaskStoreError> {
-        match kind {
-            LifecycleKind::Revised { reason }
-            | LifecycleKind::CheckSuperseded { reason, .. }
-            | LifecycleKind::LinksUpdated { reason }
-            | LifecycleKind::FlagUpdated { reason, .. }
-            | LifecycleKind::CommitUpdated { reason }
-            | LifecycleKind::Cancelled { reason } => super::canonical(reason)?,
-            _ => {}
-        }
         if matches!(kind, LifecycleKind::Completed) && status != TaskStatus::Completed
-            || matches!(kind, LifecycleKind::Cancelled { .. }) && status != TaskStatus::Cancelled
+            || matches!(kind, LifecycleKind::Cancelled {}) && status != TaskStatus::Cancelled
         {
             return Err(TaskStoreError::Invalid("terminal event status"));
         }
@@ -596,14 +545,8 @@ pub(super) fn decode(
             c.validate().map_err(TaskStoreError::Invalid)?;
             validate_update(original, &c.references_update)?;
         }
-        Row::Task(t) => {
-            validate_task(&t.record)?;
-            validate_fence(&t.record.ownership, t.fence.as_ref())?;
-        }
-        Row::Session(s) => {
-            validate_session(&s.record)?;
-            validate_fence(&s.record.ownership, s.fence.as_ref())?;
-        }
+        Row::Task(t) => validate_task(&t.record)?,
+        Row::Session(s) => validate_session(&s.record)?,
         Row::TaskEvent(e) => {
             validate_update(original, &e.references_update)?;
             validate_task(&e.record)?;
@@ -618,18 +561,6 @@ pub(super) fn decode(
             validate_session(&e.record)?;
             validate_actor(&e.actor)?;
             validate_event(&e.kind, e.record.status)?;
-            if !matches!(
-                &e.kind,
-                LifecycleKind::Claimed
-                    | LifecycleKind::Renewed
-                    | LifecycleKind::Progress
-                    | LifecycleKind::Released
-                    | LifecycleKind::Revised { .. }
-                    | LifecycleKind::Completed
-                    | LifecycleKind::Cancelled { .. }
-            ) {
-                return Err(TaskStoreError::Invalid("non-session lifecycle event"));
-            }
             if e.observed_at != e.record.updated_at {
                 return Err(TaskStoreError::Invalid("event timestamp"));
             }
@@ -687,7 +618,8 @@ pub(super) fn decode(
         .take(schema().fields().len())
         .enumerate()
     {
-        if legacy_payload && batch.schema().field(index).name() == "payload" {
+        let name = batch.schema().field(index).name().clone();
+        if legacy_payload && name == "payload" || LEGACY_TOLERANT.contains(&name.as_str()) {
             continue;
         }
         if actual.slice(row, 1).as_ref() != expected.as_ref() {
@@ -703,16 +635,8 @@ pub(super) fn validate_progress(p: Option<&Progress>) -> Result<(), TaskStoreErr
             return Err(TaskStoreError::Invalid("progress sequence"));
         }
         super::canonical(&p.summary)?;
-        super::canonical(&p.next_step)?;
     }
     Ok(())
-}
-fn validate_fence(o: &Ownership, f: Option<&[u8; 32]>) -> Result<(), TaskStoreError> {
-    if o.owner.is_some() != f.is_some() {
-        Err(TaskStoreError::Invalid("private claim fence"))
-    } else {
-        Ok(())
-    }
 }
 pub(super) fn optional_number(
     batch: &RecordBatch,
@@ -726,15 +650,10 @@ pub(super) fn optional_number(
     Ok((!a.is_null(row)).then(|| a.value(row)))
 }
 pub(super) fn ownership(batch: &RecordBatch, row: usize) -> Result<Ownership, TaskStoreError> {
-    let o = Ownership {
+    Ok(Ownership {
         owner: text(batch, "owner", row)?.map(str::to_owned),
-        claim_epoch: number(batch, "claim_epoch", row)?,
         claimed_at: optional_number(batch, "claimed_at", row)?,
-        heartbeat_at: optional_number(batch, "heartbeat_at", row)?,
-        lease_expires_at: optional_number(batch, "lease_expires_at", row)?,
-    };
-    o.validate()?;
-    Ok(o)
+    })
 }
 pub(super) fn progress(
     batch: &RecordBatch,

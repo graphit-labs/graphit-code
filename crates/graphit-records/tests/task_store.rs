@@ -2994,9 +2994,6 @@ async fn session_progress_excludes_cancelled_without_removing_inventory() {
     }
 }
 
-#[path = "task_store/query.rs"]
-mod query;
-
 #[path = "task_store/get_pages.rs"]
 mod get_pages;
 

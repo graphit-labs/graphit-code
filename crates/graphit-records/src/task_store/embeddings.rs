@@ -690,7 +690,7 @@ impl NativeTaskStore {
         if rows.is_empty() {
             return Ok(publication);
         }
-        let mut capture = write::materialize(capture, original, admission, None).await?;
+        let mut capture = write::materialize(capture, original, admission).await?;
         capture.pin = capture
             .pin
             .add_nullable_columns(rows::vector_schema(), original)

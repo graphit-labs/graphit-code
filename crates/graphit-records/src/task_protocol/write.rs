@@ -1,16 +1,92 @@
 use super::*;
-use crate::{task_spec::FieldUpdate, task_store::*};
+use crate::{
+    gates::TaskStatus,
+    reference_projection::AuthoredReferencesField,
+    task_spec::{FieldUpdate, TaskId},
+    task_store::*,
+};
 use graphit_auth::ProjectWriteAdmission;
 use graphit_core::file_io::SnapshotContext;
 use std::sync::Arc;
 
-fn text(input: &FieldUpdate<String>) -> FieldUpdate<&str> {
-    match input {
-        FieldUpdate::Keep => FieldUpdate::Keep,
-        FieldUpdate::Set(value) => FieldUpdate::Set(value.as_str()),
+fn forbid(present: bool, message: &'static str) -> Result<(), TaskStoreError> {
+    if present {
+        Err(TaskStoreError::Invalid(message))
+    } else {
+        Ok(())
     }
 }
-/// Dispatches classified native writes without recreating authority or retrying a stale decision.
+fn task_patch(input: &SaveInput) -> Result<TaskPatch, TaskStoreError> {
+    forbid(input.strategy.is_some(), "strategy applies to sessions")?;
+    forbid(
+        input.session_id.is_some(),
+        "a task cannot move to another session",
+    )?;
+    Ok(TaskPatch {
+        title: input.title.clone(),
+        description: input.description.clone(),
+        task_type: input.task_type.clone(),
+        priority: input.priority,
+        schedule: input.schedule,
+        acceptance: input.acceptance.clone(),
+        status: input.status,
+        flagged: input.flagged,
+        commit: input.commit.clone(),
+        parent_id: input.parent_id,
+        depends_on: input.depends_on.clone(),
+    })
+}
+fn session_patch(input: &SaveInput) -> Result<SessionPatch, TaskStoreError> {
+    forbid(
+        input.session_id.is_some()
+            || !matches!(input.parent_id, FieldUpdate::Keep)
+            || input.depends_on.is_some()
+            || input.task_type.is_some()
+            || input.priority.is_some()
+            || !matches!(input.schedule, FieldUpdate::Keep)
+            || input.acceptance.is_some()
+            || input.flagged.is_some()
+            || !matches!(input.commit, FieldUpdate::Keep),
+        "only title, description, strategy, status and references apply to sessions",
+    )?;
+    Ok(SessionPatch {
+        title: input.title.clone(),
+        description: input.description.clone(),
+        strategy: input.strategy.clone(),
+        status: input.status,
+    })
+}
+fn new_task(input: SaveInput) -> Result<NewTask, TaskStoreError> {
+    forbid(input.strategy.is_some(), "strategy applies to sessions")?;
+    forbid(input.status.is_some(), "a new task starts open")?;
+    forbid(input.flagged.is_some(), "a new task starts unflagged")?;
+    let set = |update| match update {
+        FieldUpdate::Set(value) => value,
+        FieldUpdate::Keep => None,
+    };
+    Ok(NewTask {
+        session_id: input.session_id.ok_or(TaskStoreError::Invalid(
+            "session_id is required to create a task",
+        ))?,
+        parent_id: match input.parent_id {
+            FieldUpdate::Set(parent) => parent,
+            FieldUpdate::Keep => None,
+        },
+        depends_on: input.depends_on.unwrap_or_default(),
+        title: input.title.unwrap_or_default(),
+        description: input.description.unwrap_or_default(),
+        task_type: input.task_type.unwrap_or_else(|| "task".into()),
+        priority: input.priority.unwrap_or(2),
+        schedule: match input.schedule {
+            FieldUpdate::Set(schedule) => schedule,
+            FieldUpdate::Keep => None,
+        },
+        acceptance: input.acceptance.unwrap_or_default(),
+        commit: set(input.commit),
+    })
+}
+
+/// Dispatches classified native writes without recreating authority.
 pub async fn execute_write(
     mut request: WriteRequest,
     original: &Arc<SnapshotContext>,
@@ -22,348 +98,107 @@ pub async fn execute_write(
         return Err(TaskStoreError::DifferentRequest);
     }
     admission.recheck()?;
-    if admission.operation() != request.required_operation() {
+    if !request.accepts(admission.operation()) {
         return Err(TaskStoreError::WrongAdmission);
     }
     let references = request.take_references();
     let entries = reference_entries(&references, original, limits.references)?;
-    let authored = match &references {
-        FieldUpdate::Keep => crate::reference_projection::AuthoredReferencesField::Omitted,
-        FieldUpdate::Set(serde_json::Value::Null) => {
-            crate::reference_projection::AuthoredReferencesField::Null
-        }
+    let authored = || match &references {
+        FieldUpdate::Keep => AuthoredReferencesField::Omitted,
+        FieldUpdate::Set(serde_json::Value::Null) => AuthoredReferencesField::Null,
         FieldUpdate::Set(serde_json::Value::Array(_)) => {
-            crate::reference_projection::AuthoredReferencesField::Sequence(&entries)
+            AuthoredReferencesField::Sequence(&entries)
         }
-        FieldUpdate::Set(_) => crate::reference_projection::AuthoredReferencesField::NonSequence,
+        FieldUpdate::Set(_) => AuthoredReferencesField::NonSequence,
     };
-    use WriteResponse::{Session, SessionClaim, Task, TaskClaim};
+    let saved = |id: RecordId, status: TaskStatus| WriteResponse::Saved { id, status };
     Ok(match request {
-        WriteRequest::SetTaskCommit(input) => {
-            let FieldUpdate::Set(commit) = &input.commit else {
+        WriteRequest::Save(input) => match (input.id, input.kind) {
+            (None, None) => {
                 return Err(TaskStoreError::Invalid(
-                    "commit field is required; null clears it",
+                    "kind is required to create a record",
                 ));
-            };
-            Task(
-                Box::pin(NativeTaskStore::set_task_commit(
+            }
+            (None, Some(RecordKind::Session)) => {
+                session_patch(&input)?;
+                forbid(input.status.is_some(), "a new session starts open")?;
+                let session = Box::pin(NativeTaskStore::create_session(
                     original,
                     admission,
-                    input.id,
-                    TaskCommitUpdate {
-                        expected_revision: input.expected_revision,
-                        claim: input.claim.as_ref().map(Fence::update),
-                        commit: commit.as_deref(),
-                        reason: &input.reason,
+                    NewSession {
+                        title: input.title.unwrap_or_default(),
+                        description: input.description.unwrap_or_default(),
+                        strategy: input.strategy.unwrap_or_default(),
                     },
+                    authored(),
                     limits,
                 ))
-                .await?,
-            )
-        }
-        WriteRequest::AddTaskComment(input) => WriteResponse::Comment(Box::new(
-            Box::pin(NativeTaskStore::add_task_comment(
+                .await?;
+                saved(session.id.into(), session.status)
+            }
+            (None, Some(RecordKind::Task)) => {
+                let task = Box::pin(NativeTaskStore::create_task(
+                    original,
+                    admission,
+                    new_task(input)?,
+                    authored(),
+                    limits,
+                ))
+                .await?;
+                saved(task.specification.id.into(), task.status)
+            }
+            (Some(id), kind) => {
+                // Without `kind`, a field that only fits a session selects the session.
+                let patch = match task_patch(&input) {
+                    Err(_) if kind.is_none() => None,
+                    patch => (kind != Some(RecordKind::Session))
+                        .then_some(patch)
+                        .transpose()?,
+                };
+                if let Some(patch) = patch {
+                    let task = Box::pin(NativeTaskStore::update_task(
+                        original,
+                        admission,
+                        TaskId::new(id.get()),
+                        patch,
+                        authored(),
+                        limits,
+                    ))
+                    .await;
+                    match task {
+                        Ok(task) => return Ok(saved(id, task.status)),
+                        Err(TaskStoreError::MissingTask) if kind.is_none() => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                let session = Box::pin(NativeTaskStore::update_session(
+                    original,
+                    admission,
+                    SessionId::new(id.get()),
+                    session_patch(&input)?,
+                    authored(),
+                    limits,
+                ))
+                .await?;
+                saved(id, session.status)
+            }
+        },
+        WriteRequest::Note(input) => {
+            Box::pin(NativeTaskStore::add_note(
                 original,
                 admission,
-                input.target.id,
-                TaskCommentUpdate {
-                    claim: input.target.claim.update(),
-                    lease: input.lease_ms.duration(),
-                    idempotency_key: input.idempotency_key,
+                input.id,
+                Note {
                     kind: input.kind,
                     body: input.body,
-                },
-                authored,
-                limits,
-            ))
-            .await?,
-        )),
-        WriteRequest::CreateTask(input) => Task(
-            Box::pin(NativeTaskStore::create_task(
-                original,
-                admission,
-                input.into_native(),
-                authored,
-                limits,
-            ))
-            .await?,
-        ),
-        WriteRequest::CreateSession(input) => Session(
-            Box::pin(NativeTaskStore::create_session(
-                original,
-                admission,
-                input.into_native(),
-                authored,
-                limits,
-            ))
-            .await?,
-        ),
-        WriteRequest::ClaimTask(input) => TaskClaim(
-            Box::pin(NativeTaskStore::claim_task(
-                original,
-                admission,
-                input.id,
-                input.lease_ms.duration(),
-                limits,
-            ))
-            .await?
-            .into(),
-        ),
-        WriteRequest::ClaimSession(input) => SessionClaim(
-            Box::pin(NativeTaskStore::claim_session(
-                original,
-                admission,
-                input.id,
-                input.lease_ms.duration(),
-                limits,
-            ))
-            .await?
-            .into(),
-        ),
-        WriteRequest::HeartbeatTask(input) => Task(
-            Box::pin(NativeTaskStore::heartbeat_task(
-                original,
-                admission,
-                input.target.id,
-                input.target.claim.update(),
-                input.lease_ms.duration(),
-                limits,
-            ))
-            .await?,
-        ),
-        WriteRequest::HeartbeatSession(input) => Session(
-            Box::pin(NativeTaskStore::heartbeat_session(
-                original,
-                admission,
-                input.target.id,
-                input.target.claim.update(),
-                input.lease_ms.duration(),
-                limits,
-            ))
-            .await?,
-        ),
-        WriteRequest::ProgressTask(input) => Task(
-            Box::pin(NativeTaskStore::progress_task(
-                original,
-                admission,
-                input.target.id,
-                ProgressUpdate {
-                    claim: input.target.claim.update(),
-                    lease: input.lease_ms.duration(),
-                    summary: input.summary,
                     next_step: input.next_step,
                 },
-                authored,
+                authored(),
                 limits,
             ))
-            .await?,
-        ),
-        WriteRequest::CheckpointSession(input) => Session(
-            Box::pin(NativeTaskStore::checkpoint_session(
-                original,
-                admission,
-                input.target.id,
-                ProgressUpdate {
-                    claim: input.target.claim.update(),
-                    lease: input.lease_ms.duration(),
-                    summary: input.summary,
-                    next_step: input.next_step,
-                },
-                authored,
-                limits,
-            ))
-            .await?,
-        ),
-        WriteRequest::ReleaseTask(input) => Task(
-            Box::pin(NativeTaskStore::release_task(
-                original,
-                admission,
-                input.target.id,
-                ReleaseUpdate {
-                    claim: input.target.claim.update(),
-                    summary: input.summary,
-                    next_step: input.next_step,
-                },
-                authored,
-                limits,
-            ))
-            .await?,
-        ),
-        WriteRequest::ReleaseSession(input) => Session(
-            Box::pin(NativeTaskStore::release_session(
-                original,
-                admission,
-                input.target.id,
-                ReleaseUpdate {
-                    claim: input.target.claim.update(),
-                    summary: input.summary,
-                    next_step: input.next_step,
-                },
-                authored,
-                limits,
-            ))
-            .await?,
-        ),
-        WriteRequest::ReviseTask(input) => Task(
-            Box::pin(NativeTaskStore::revise_task(
-                original,
-                admission,
-                input.target.id,
-                RevisionUpdate {
-                    claim: input.target.claim.update(),
-                    lease: input.lease_ms.duration(),
-                    reason: &input.reason,
-                    title: text(&input.title),
-                    description: text(&input.description),
-                    task_type: text(&input.task_type),
-                    priority: input.priority,
-                    schedule: input.schedule,
-                    add_checks: &input.add_checks,
-                },
-                authored,
-                limits,
-            ))
-            .await?,
-        ),
-        WriteRequest::ReviseSession(input) => Session(
-            Box::pin(NativeTaskStore::revise_session(
-                original,
-                admission,
-                input.target.id,
-                SessionRevisionUpdate {
-                    claim: input.target.claim.update(),
-                    lease: input.lease_ms.duration(),
-                    reason: &input.reason,
-                    title: text(&input.title),
-                    description: text(&input.description),
-                    strategy: text(&input.strategy),
-                },
-                authored,
-                limits,
-            ))
-            .await?,
-        ),
-        WriteRequest::VerifyTaskCheck(input) => Task(
-            Box::pin(NativeTaskStore::verify_task_check(
-                original,
-                admission,
-                input.target.id,
-                CheckUpdate {
-                    claim: input.target.claim.update(),
-                    lease: input.lease_ms.duration(),
-                    check_id: input.check_id,
-                    passed: input.passed,
-                    evidence: &input.evidence,
-                },
-                authored,
-                limits,
-            ))
-            .await?,
-        ),
-        WriteRequest::SupersedeTaskCheck(input) => Task(
-            Box::pin(NativeTaskStore::supersede_task_check(
-                original,
-                admission,
-                input.target.id,
-                SupersessionUpdate {
-                    claim: input.target.claim.update(),
-                    lease: input.lease_ms.duration(),
-                    check_id: input.check_id,
-                    reason: &input.reason,
-                    replacement: input.replacement.as_ref().map(|value| ReplacementInput {
-                        text: &value.text,
-                        kind: value.kind,
-                    }),
-                },
-                authored,
-                limits,
-            ))
-            .await?,
-        ),
-        WriteRequest::UpdateTaskLinks(input) => Task(
-            Box::pin(NativeTaskStore::update_task_links(
-                original,
-                admission,
-                input.target.id,
-                TaskLinksUpdate {
-                    claim: input.target.claim.update(),
-                    lease: input.lease_ms.duration(),
-                    parent_id: input.parent_id,
-                    depends_on: input.depends_on.as_deref(),
-                    reason: &input.reason,
-                },
-                authored,
-                limits,
-            ))
-            .await?,
-        ),
-        WriteRequest::SetTaskFlag(input) => Task(
-            Box::pin(NativeTaskStore::set_task_flag(
-                original,
-                admission,
-                input.target.id,
-                TaskFlagUpdate {
-                    claim: input.target.claim.update(),
-                    lease: input.lease_ms.duration(),
-                    flagged: input.flagged,
-                    reason: &input.reason,
-                },
-                authored,
-                limits,
-            ))
-            .await?,
-        ),
-        WriteRequest::CompleteTask(input) => Task(
-            Box::pin(NativeTaskStore::complete_task(
-                original,
-                admission,
-                input.id,
-                input.claim.update(),
-                authored,
-                limits,
-            ))
-            .await?,
-        ),
-        WriteRequest::CancelTask(input) => Task(
-            Box::pin(NativeTaskStore::cancel_task(
-                original,
-                admission,
-                input.id,
-                TaskCancellation {
-                    claim: input.claim.as_ref().map(Fence::update),
-                    reason: &input.reason,
-                },
-                authored,
-                limits,
-            ))
-            .await?,
-        ),
-        WriteRequest::CancelSession(input) => Session(
-            Box::pin(NativeTaskStore::cancel_session(
-                original,
-                admission,
-                input.id,
-                SessionCancellation {
-                    expected_revision: input.expected_revision,
-                    claim: input.claim.as_ref().map(Fence::update),
-                    reason: &input.reason,
-                },
-                authored,
-                limits,
-            ))
-            .await?,
-        ),
-        WriteRequest::CompleteSession(input) => Session(
-            Box::pin(NativeTaskStore::complete_session(
-                original,
-                admission,
-                input.id,
-                input.claim.update(),
-                authored,
-                limits,
-            ))
-            .await?,
-        ),
+            .await?;
+            WriteResponse::Noted { id: input.id }
+        }
     })
 }
 

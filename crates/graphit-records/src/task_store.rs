@@ -2,35 +2,23 @@
 mod catalogue;
 mod embeddings;
 pub use embeddings::*;
-mod comments;
 mod get;
-mod get_model;
 pub(crate) mod git;
 mod lexical_index;
 mod lexical_model;
 mod lexical_search;
-mod lifecycle;
 mod model;
 mod native;
 mod observation;
 mod public_search;
-mod query;
-mod query_model;
 mod read;
 mod references;
 mod rows;
-mod session_get;
-mod session_get_model;
-mod specification;
 #[cfg(test)]
 #[path = "../tests/task_store/fixture.rs"]
 mod test_fixture;
 mod write;
 use crate::task_spec::TaskSpecError;
-pub use get_model::{
-    TaskCommentsPage, TaskDetailCursor, TaskDetailPageInput, TaskGetInput, TaskGetRead,
-    TaskHistoryPage,
-};
 use graphit_auth::AuthError;
 use graphit_data::{
     lance_branch_store::{BranchError, DeltaCommitFailure},
@@ -41,7 +29,6 @@ pub use lexical_model::{
     TaskSearchCursor, TaskSearchFilter, TaskSearchMode,
 };
 pub use model::*;
-pub use query_model::*;
 pub use references::{
     TaskReference, TaskReferenceBacklinksCursor, TaskReferenceBacklinksPage,
     TaskReferenceBacklinksQuery, TaskReferenceBacklinksRead, TaskReferenceEdge, TaskReferenceKind,
@@ -50,11 +37,8 @@ pub use references::{
     TaskReferencesCursor, TaskReferencesInputLimits, TaskReferencesQuery, TaskReferencesRead,
     TaskReferencesWarning,
 };
-pub use session_get_model::{
-    SelectedSessionRead, SessionDetailCursor, SessionDetailPageInput, SessionGetInput,
-    SessionHistoryPage,
-};
 use std::{error::Error, fmt, io, num::NonZeroU32};
+pub use write::NoteTarget;
 
 #[derive(Clone, Copy)]
 pub struct TaskStoreReadLimits {
@@ -84,14 +68,9 @@ pub enum TaskStoreError {
     DifferentRequest,
     WrongAdmission,
     IncompleteCorpus,
-    IdempotencyConflict,
     MissingSession,
     MissingTask,
     InvalidCursor,
-    AlreadyClaimed,
-    LeaseExpired,
-    FenceMismatch,
-    RevisionConflict,
     CountsUnavailable,
     Random(getrandom::Error),
     VectorDistance(graphit_data::vector_distance::VectorDistanceError),
