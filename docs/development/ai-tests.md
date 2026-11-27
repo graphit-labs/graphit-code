@@ -33,7 +33,7 @@ cargo xtask cargo test --locked --offline -p graphit-ai --test integration -- --
 
 | Boundary | Module prefixes |
 |---|---|
-| Native completion processes | `cli_antigravity::`, `cli_claude::`, `cli_codex::`, `cli_copilot::`, `cli_cursor::`, `cli_grok::`, `cli_kimi::`, `cli_kimi_print::`, `cli_kiro::`, `cli_opencode::`, `cli_plain::`, `cli_qwen::` |
+| Native completion processes | `cli_antigravity::`, `cli_claude::`, `cli_codex::`, `cli_copilot::`, `cli_cursor::`, `cli_grok::`, `cli_kimi::`, `cli_kimi_print::`, `cli_kiro::`, `cli_opencode::`, `cli_qwen::` |
 | Embedding SDKs and Auth leases | `cohere_embeddings::`, `voyage_embeddings::`, `direct_embeddings::`, `google_embeddings::`, `direct_embedding_leases::` |
 | Reranking, wire and validation | `cohere_reranking::`, `voyage_reranking::`, `jina_reranking::`, `graphit_reranking::`, `direct_native_rerank::`, `native_rerank::`, `ranking::` |
 | Private conversation records | `knowledge_conversation::`, including its provider submodules |

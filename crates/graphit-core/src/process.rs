@@ -65,6 +65,8 @@ impl<'a> Budget<'a> {
                 .spawn_scoped(scope, move || read_limited(stdout, overflow))?;
             let err = std::thread::Builder::new()
                 .spawn_scoped(scope, move || read_limited(stderr, overflow))?;
+            // Back off from 1 ms to 20 ms: short Git calls stay fast, long ones stop spinning.
+            let mut pause = Duration::from_millis(1);
             let status = loop {
                 self.check()?;
                 if overflow.load(Ordering::Acquire) {
@@ -73,11 +75,8 @@ impl<'a> Budget<'a> {
                 if let Some(status) = child.0.try_wait()? {
                     break status;
                 }
-                std::thread::sleep(
-                    self.deadline
-                        .saturating_duration_since(Instant::now())
-                        .min(Duration::from_millis(1)),
-                );
+                std::thread::sleep(self.remaining().min(pause));
+                pause = (pause * 2).min(Duration::from_millis(20));
             };
             let stdout = out
                 .join()

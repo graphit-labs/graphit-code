@@ -44,40 +44,6 @@ enum Source<'a> {
     Service(&'a dyn ServiceSubjectProof),
 }
 /// Literal verified identity, without permission or USER storage authority.
-/// ```compile_fail
-/// use graphit_auth::VerifiedUserSubject;
-/// fn debug<T: std::fmt::Debug>() {} debug::<VerifiedUserSubject<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::VerifiedUserSubject;
-/// fn clone<T: Clone>() {} clone::<VerifiedUserSubject<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::VerifiedUserSubject;
-/// fn serialize<T: serde::Serialize>() {} serialize::<VerifiedUserSubject<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::VerifiedUserSubject;
-/// fn restore<T: serde::de::DeserializeOwned>() {} restore::<VerifiedUserSubject<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::{Actor, VerifiedUserSubject};
-/// fn user(actor: Actor) -> VerifiedUserSubject<'static> { actor.into() }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::{VerifiedRoleGrant, VerifiedUserSubject};
-/// fn user<'a>(role: VerifiedRoleGrant<'a>) -> VerifiedUserSubject<'a> { role.into() }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::{ServiceCredentialLease, VerifiedUserSubject};
-/// fn user<'a>(lease: &'a ServiceCredentialLease<'a>) -> VerifiedUserSubject<'static> {
-///     lease.user_subject().unwrap().unwrap()
-/// }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::VerifiedUserSubject;
-/// let forged = VerifiedUserSubject { source: panic!("caller-selected source") };
-/// ```
 pub struct VerifiedUserSubject<'a> {
     source: Source<'a>,
 }

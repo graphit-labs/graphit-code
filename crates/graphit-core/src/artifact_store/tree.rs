@@ -434,7 +434,6 @@ impl SourcePlan {
                         "source content changed during copying",
                     ));
                 }
-                output.sync_all()?;
             }
         }
         for node in self.nodes.iter().rev() {

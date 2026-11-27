@@ -369,7 +369,6 @@ impl ValidatedPayloadPlan {
                             "source content changed during publication",
                         ));
                     }
-                    output.sync_all()?;
                 }
                 Data::Inline { bytes, .. } => {
                     let mut output = std::fs::OpenOptions::new()
@@ -380,7 +379,6 @@ impl ValidatedPayloadPlan {
                         context.check()?;
                         output.write_all(chunk)?;
                     }
-                    output.sync_all()?;
                 }
             }
         }

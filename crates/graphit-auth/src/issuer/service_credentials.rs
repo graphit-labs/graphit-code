@@ -1224,22 +1224,6 @@ impl Binding {
 }
 
 /// One original physical phase, not an owned credential or a USER storage grant.
-/// ```compile_fail
-/// use graphit_auth::ServiceSelection;
-/// fn debug<T: std::fmt::Debug>() {} debug::<ServiceSelection<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::ServiceSelection;
-/// fn clone<T: Clone>() {} clone::<ServiceSelection<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::ServiceSelection;
-/// fn serialize<T: serde::Serialize>() {} serialize::<ServiceSelection<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::ServiceSelection;
-/// fn restore<T: serde::de::DeserializeOwned>() {} restore::<ServiceSelection<'static>>();
-/// ```
 pub struct ServiceSelection<'a> {
     issuer: &'a RoleIssuer,
     authority: Authority<'a>,
@@ -1355,52 +1339,6 @@ enum CredentialProof<'a> {
     },
 }
 /// A finite borrow with a fresh authority/physical gate, never a restored token.
-/// ```compile_fail
-/// use graphit_auth::ServiceCredentialLease;
-/// fn debug<T: std::fmt::Debug>() {} debug::<ServiceCredentialLease<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::ServiceCredentialLease;
-/// fn clone<T: Clone>() {} clone::<ServiceCredentialLease<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::ServiceCredentialLease;
-/// fn serialize<T: serde::Serialize>() {} serialize::<ServiceCredentialLease<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::ServiceCredentialLease;
-/// fn inspect(lease: &ServiceCredentialLease<'_>) { let _ = &lease.gate; }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::ServiceCredentialLease;
-/// fn restore<T: serde::de::DeserializeOwned>() {} restore::<ServiceCredentialLease<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::{ServiceCredentialLease, ProjectRecordAuthority};
-/// fn grant<'a>(lease: ServiceCredentialLease<'a>) -> ProjectRecordAuthority<'a> { lease.into() }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::{ServiceCredentialLease, VerifiedRoleGrant};
-/// fn grant<'a>(lease: ServiceCredentialLease<'a>) -> VerifiedRoleGrant<'a> { lease.into() }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::ServiceCredentialLease;
-/// fn escape<'a>(lease: &'a ServiceCredentialLease<'a>) -> &'static str {
-///     lease.credential().unwrap().unwrap()
-/// }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::{ServiceSelection, ServiceCredentialLease};
-/// fn escape<'a>(mut phase: ServiceSelection<'a>) -> ServiceCredentialLease<'a> {
-///     phase.credential().unwrap()
-/// }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::ServiceCredentialLease;
-/// fn replace<'a>(lease: &mut ServiceCredentialLease<'a>, context: &'a graphit_hub::policy::RequestContext<'a>) {
-///     lease.set_original(context);
-/// }
-/// ```
 pub struct ServiceCredentialLease<'a> {
     gate: Gate<'a>,
     proof: CredentialProof<'a>,

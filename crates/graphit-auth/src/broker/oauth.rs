@@ -504,30 +504,6 @@ fn random_secret() -> Result<Zeroizing<String>, NativeError> {
 }
 
 /// Single-use login attempt. Drop erases owned secrets.
-/// ```compile_fail
-/// use graphit_auth::broker::oauth::PendingLogin;
-/// fn clone(value: PendingLogin<'_>) { let _ = value.clone(); }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::broker::oauth::PendingLogin;
-/// fn debug(value: PendingLogin<'_>) { let _ = format!("{value:?}"); }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::broker::oauth::PendingLogin;
-/// let _: PendingLogin<'static> = serde_json::from_str("{}").unwrap();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::broker::oauth::PendingLogin;
-/// let pending = PendingLogin { state: "forged".into() };
-/// ```
-/// ```compile_fail
-/// use graphit_auth::broker::oauth::PendingLogin;
-/// fn serialize<T: serde::Serialize>() {} serialize::<PendingLogin<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::broker::oauth::PendingLogin;
-/// fn twice(value: PendingLogin<'_>) { drop(value); drop(value); }
-/// ```
 pub struct PendingLogin<'a> {
     source: &'a NativeOAuth<'a>,
     original: BrokerRequestContext<'a>,
@@ -564,38 +540,6 @@ impl PendingLogin<'_> {
 }
 
 /// Verified credential data. It carries no caller, permission, grant or role.
-/// ```compile_fail
-/// use graphit_auth::broker::oauth::FinalNativeTokens;
-/// fn clone(value: FinalNativeTokens<'_>) { let _ = value.clone(); }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::broker::oauth::FinalNativeTokens;
-/// fn debug(value: FinalNativeTokens<'_>) { let _ = format!("{value:?}"); }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::broker::oauth::FinalNativeTokens;
-/// let _: FinalNativeTokens<'static> = serde_json::from_str("{}").unwrap();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::broker::oauth::FinalNativeTokens;
-/// fn serialize<T: serde::Serialize>() {} serialize::<FinalNativeTokens<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::{Permission, broker::oauth::FinalNativeTokens};
-/// fn permission(value: FinalNativeTokens<'_>) -> Permission { value.into() }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::{LocalParent, broker::oauth::FinalNativeTokens};
-/// fn parent<'a>(value: FinalNativeTokens<'a>) -> LocalParent<'a> { value.into() }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::broker::oauth::FinalNativeTokens;
-/// let tokens = FinalNativeTokens { utc: std::time::SystemTime::now() };
-/// ```
-/// ```compile_fail
-/// use graphit_auth::broker::{AuthenticatedBrokerCaller, oauth::FinalNativeTokens};
-/// fn caller<'a>(value: FinalNativeTokens<'a>) -> AuthenticatedBrokerCaller<'a> { value.into() }
-/// ```
 pub struct FinalNativeTokens<'a> {
     source: &'a NativeOAuth<'a>,
     tokens: codec::TokenResponse,

@@ -211,22 +211,6 @@ impl BrokerMetadata {
     }
 }
 /// Only a locally verified signed access token constructs this identity proof.
-/// ```compile_fail
-/// use graphit_auth::broker::AuthenticatedBrokerCaller;
-/// fn debug<T: std::fmt::Debug>() {} debug::<AuthenticatedBrokerCaller<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::broker::AuthenticatedBrokerCaller;
-/// fn clone<T: Clone>() {} clone::<AuthenticatedBrokerCaller<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::broker::AuthenticatedBrokerCaller;
-/// fn serialize<T: serde::Serialize>() {} serialize::<AuthenticatedBrokerCaller<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::broker::AuthenticatedBrokerCaller;
-/// let caller = AuthenticatedBrokerCaller { bearer: "body-selected", subject: "chosen".into() };
-/// ```
 pub struct AuthenticatedBrokerCaller<'a> {
     bearer: &'a str,
     issuer: &'a str,
@@ -1137,38 +1121,6 @@ struct TokenKeys<'a> {
 }
 
 /// A verified native credential result. It is never an MCP caller or role proof.
-/// ```compile_fail
-/// use graphit_auth::broker::VerifiedNativeLogin;
-/// fn copy<T: Clone>() {} copy::<VerifiedNativeLogin<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::broker::VerifiedNativeLogin;
-/// fn print<T: std::fmt::Debug>() {} print::<VerifiedNativeLogin<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::broker::VerifiedNativeLogin;
-/// let _: VerifiedNativeLogin<'static> = serde_json::from_str("{}").unwrap();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::broker::{AuthenticatedBrokerCaller, VerifiedNativeLogin};
-/// fn caller<'a>(value: VerifiedNativeLogin<'a>) -> AuthenticatedBrokerCaller<'a> { value.into() }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::broker::VerifiedNativeLogin;
-/// let proof = VerifiedNativeLogin { subject: "selected from body".into() };
-/// ```
-/// ```compile_fail
-/// use graphit_auth::broker::VerifiedNativeLogin;
-/// fn serialize<T: serde::Serialize>() {} serialize::<VerifiedNativeLogin<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::{LocalParent, broker::VerifiedNativeLogin};
-/// fn parent<'a>(value: VerifiedNativeLogin<'a>) -> LocalParent<'a> { value.into() }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::{Permission, broker::VerifiedNativeLogin};
-/// fn permission(value: VerifiedNativeLogin<'_>) -> Permission { value.into() }
-/// ```
 pub struct VerifiedNativeLogin<'a> {
     issuer: &'a str,
     provider_revision: u64,

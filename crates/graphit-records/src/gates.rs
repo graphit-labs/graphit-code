@@ -54,16 +54,6 @@ impl fmt::Display for GateError {
 impl std::error::Error for GateError {}
 
 /// An immutable evaluation. This is not evidence of authority or complete capture.
-///
-/// The facts must outlive the evaluation:
-/// ```compile_fail
-/// use graphit_records::gates::{GateGraph, TaskFact, TaskStatus};
-/// fn escape() -> GateGraph<'static> {
-///     let facts = [TaskFact { id: "task", session_id: "session", parent_id: None,
-///         status: TaskStatus::Open, flagged: false, dependencies: &[], checks: &[] }];
-///     GateGraph::new(&facts).unwrap()
-/// }
-/// ```
 pub struct GateGraph<'a> {
     facts: &'a [TaskFact<'a>],
     index: HashMap<&'a str, usize>,

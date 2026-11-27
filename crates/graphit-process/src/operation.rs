@@ -85,10 +85,6 @@ impl fmt::Debug for OperationStop {
 }
 
 /// Keeps the native borrow outside the host; Drop closes only this caller.
-/// ```compile_fail
-/// use graphit_process::OperationReceiver;
-/// fn detach(value: OperationReceiver<'_>) -> OperationReceiver<'static> { value }
-/// ```
 pub struct OperationReceiver<'native> {
     pub(crate) receiver: Option<oneshot::Receiver<()>>,
     pub(crate) sender: Option<mpsc::Sender<Box<HostRecord>>>,

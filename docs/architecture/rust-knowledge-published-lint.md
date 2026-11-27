@@ -118,7 +118,7 @@ O marker prevalece sobre idade. A API não usa `stale_after` por página como
 política, não fabrica data de expiração/since nem adiciona duração ao timestamp.
 Ausência de finding não prova que fontes atuais estejam fresh.
 `SourceChanged`, `SourceRemoved` e `Dependency` pertencem à
-[avaliação de staleness com observações atuais](rust-knowledge-staleness-projection.md),
+avaliação de staleness com observações atuais,
 que requer corpus/observações completos e a fronteira de captura do caller.
 
 ## Limites e cancelamento

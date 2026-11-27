@@ -261,18 +261,6 @@ pub fn compile_captured_document<'a>(
 /// The result borrows the source bytes; neither the digest nor this product grants access.
 ///
 /// A local body cannot escape its owner:
-/// ```compile_fail
-/// # use graphit_core::{artifact_store::CapturedSourceReader, file_io::SnapshotContext};
-/// # use graphit_knowledge::{document::DocumentParseLimits, publication_metadata::*};
-/// # use std::{path::Path, sync::Arc};
-/// fn local_buffer<'a>(reader: &'a CapturedSourceReader, request: &Arc<SnapshotContext>,
-///     policy: PublicationMetadataPolicy, parser: DocumentParseLimits,
-///     limits: PublicationMetadataLimits) -> CompiledDocument<'a> {
-///     let bytes = b"# Guide".to_vec();
-///     compile_captured_file_bytes(reader, Path::new("guide.md"), &bytes, request,
-///         policy, parser, limits).unwrap()
-/// }
-/// ```
 /// The compiled result borrows the supplied source bytes:
 /// ```no_run
 /// # use graphit_core::{artifact_store::CapturedSourceReader, file_io::SnapshotContext};

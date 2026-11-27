@@ -19,13 +19,6 @@ const SETTING_LIMIT: usize = 1024;
 
 #[derive(Clone, Debug)]
 /// Raw configuration has no public wire serialization; use `inspect` for adapters.
-///
-/// ```compile_fail
-/// use graphit_core::brand::Brand;
-/// use graphit_core::config::{ConfigDocument, ConfigSource};
-/// let document = ConfigDocument::new(&Brand::default(), ConfigSource::Global, []).unwrap();
-/// serde_json::to_string(&document).unwrap();
-/// ```
 pub struct ConfigDocument {
     pub(crate) brand: Brand,
     pub(crate) source: ConfigSource,

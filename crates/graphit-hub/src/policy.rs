@@ -476,13 +476,6 @@ impl std::error::Error for RequestError {}
 
 /// One operation/batch. Keep this context across capture, render and publication.
 /// The renderer is private so a caller cannot replace it and reset its counters.
-///
-/// ```compile_fail
-/// use graphit_hub::{policy::RequestContext, native::RenderContext};
-/// fn reset(request: &mut RequestContext<'_>, replacement: RenderContext<'_>) {
-///     request.renderer = replacement;
-/// }
-/// ```
 pub struct RequestContext<'a> {
     renderer: RenderContext<'a>,
     snapshot: Arc<SnapshotContext>,

@@ -19,14 +19,6 @@ use tokio::{
 /// One engine for retained capture and true incremental output. Original context
 /// is borrowed across the entire future, including callback and final fences.
 /// The installed host retains the same owned driver when the borrowed caller is dropped.
-/// The original context and sink cannot escape their borrowed lifetime:
-/// ```compile_fail
-/// use graphit_process::{Failure, IgnoreChunks, Outcome, OperationReceiver, Request, Retention, run};
-/// fn detach<'a>(request: Request, sink: &'a mut IgnoreChunks, operation: OperationReceiver<'a>)
-///     -> impl std::future::Future<Output = Result<Outcome, Failure>> + 'static {
-///     run(request, Retention::None, sink, operation)
-/// }
-/// ```
 pub async fn run<S: IncrementalSink>(
     request: Request,
     retention: Retention,

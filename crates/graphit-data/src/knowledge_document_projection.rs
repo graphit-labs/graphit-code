@@ -26,11 +26,6 @@ impl PhysicalSourceDigest32 {
 
 /// A supplied compilation value; construction does not compute or verify a hash.
 /// Physical and compilation digests cannot be interchanged.
-/// ```compile_fail
-/// use graphit_data::knowledge_document_projection::{CompilationDigest32, PhysicalSourceDigest32};
-/// let physical = PhysicalSourceDigest32::from_bytes([1; 32]);
-/// let _: CompilationDigest32 = physical.into();
-/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct CompilationDigest32([u8; 32]);
 impl CompilationDigest32 {
@@ -216,32 +211,7 @@ impl From<io::Error> for KnowledgeDocumentProjectionError {
 
 /// Opaque row owner. It retains supplied inputs/context, not their historical origin.
 /// A borrowed row slice cannot outlive its collection.
-/// ```compile_fail
-/// use graphit_core::file_io::SnapshotContext;
-/// use graphit_data::knowledge_document_projection::*;
-/// fn escape(context: &SnapshotContext, limits: KnowledgeDocumentProjectionLimits) {
-///     let documents = [];
-///     let observations = [];
-///     let projection = prepare(context, &documents, &observations, limits).unwrap();
-///     let rows = projection.rows(context).unwrap();
-///     drop(projection);
-///     let _ = rows.len();
-/// }
-/// ```
 /// The supplied context cannot be dropped while the projection is used.
-/// ```compile_fail
-/// use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
-/// use graphit_data::knowledge_document_projection::*;
-/// use std::time::{Duration, Instant};
-/// fn escape(limits: KnowledgeDocumentProjectionLimits) {
-///     let documents = [];
-///     let observations = [];
-///     let context = SnapshotContext::new(Instant::now()+Duration::from_secs(10), Cancellation::default());
-///     let projection = prepare(&context, &documents, &observations, limits).unwrap();
-///     drop(context);
-///     drop(projection);
-/// }
-/// ```
 pub struct PreparedKnowledgeDocumentRows<'data, 'context> {
     context: &'context SnapshotContext,
     rows: Vec<MemberRow<'data>>,

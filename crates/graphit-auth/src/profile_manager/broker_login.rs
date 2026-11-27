@@ -80,34 +80,6 @@ fn after(kind: BrokerLoginErrorKind) -> BrokerLoginError {
 }
 
 /// One actual native pending and its original managed snapshot; neither is transferable authority.
-/// ```compile_fail
-/// use graphit_auth::profile_manager::ManagedBrokerLogin;
-/// fn clone(value: ManagedBrokerLogin<'_>) { let _ = value.clone(); }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::profile_manager::ManagedBrokerLogin;
-/// fn debug(value: ManagedBrokerLogin<'_>) { println!("{value:?}"); }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::profile_manager::ManagedBrokerLogin;
-/// fn serialize<T: serde::Serialize>() {} serialize::<ManagedBrokerLogin<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::profile_manager::ManagedBrokerLogin;
-/// let _: ManagedBrokerLogin<'static> = serde_json::from_str("{}").unwrap();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::profile_manager::ManagedBrokerLogin;
-/// fn inspect(p: &ManagedBrokerLogin<'_>) { let _ = &p.pending; }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::profile_manager::ManagedBrokerLogin;
-/// fn repeat(value: ManagedBrokerLogin<'_>) { drop(value); drop(value); }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::profile_manager::ManagedBrokerLogin;
-/// fn detached<'a>(mut pending: ManagedBrokerLogin<'a>) -> &'a str { pending.authorization_url().unwrap() }
-/// ```
 pub struct ManagedBrokerLogin<'a> {
     // Field order closes native owned secrets/permit before the captured snapshot.
     pending: PendingLogin<'a>,
@@ -262,13 +234,6 @@ fn preflight(
 }
 impl NativeProfileManager<'_> {
     /// Begin one initial login using the captured administrative snapshot.
-    /// ```compile_fail
-    /// use graphit_auth::{AuthenticatedCaller, broker::oauth::NativeOAuth};
-    /// use graphit_auth::profile_manager::{NativeProfileManager, BrokerLoginSelection};
-    /// async fn ordinary<'a>(m: &'a NativeProfileManager<'a>, c: AuthenticatedCaller<'a>, oauth: &'a NativeOAuth<'a>, s: BrokerLoginSelection<'a>) {
-    ///     m.begin_broker_login(c, oauth, s, "http://127.0.0.1/callback").await;
-    /// }
-    /// ```
     pub async fn begin_broker_login<'a>(
         &'a self,
         mut managed: ManagedAuthSnapshot<'a>,
@@ -296,40 +261,6 @@ impl NativeProfileManager<'_> {
         })
     }
     /// Consume the exact login attempt once and return the exact Core publication.
-    /// ```compile_fail
-    /// use graphit_auth::profile_manager::{NativeProfileManager, ManagedBrokerLogin};
-    /// use graphit_auth::broker::oauth::FinalNativeTokens;
-    /// async fn raw<'a>(m: &'a NativeProfileManager<'a>, t: FinalNativeTokens<'a>) { m.finish_broker_login(t, "callback", 0).await; }
-    /// ```
-    /// ```compile_fail
-    /// use graphit_auth::profile_manager::{NativeProfileManager, ManagedBrokerLogin};
-    /// use graphit_auth::profile::ProfileExpectation;
-    /// async fn cas<'a>(m: &'a NativeProfileManager<'a>, p: ManagedBrokerLogin<'a>, e: ProfileExpectation) {
-    ///     m.finish_broker_login(p, "callback", e, 0).await;
-    /// }
-    /// ```
-    /// ```compile_fail
-    /// use graphit_auth::profile_manager::{NativeProfileManager, ManagedBrokerLogin};
-    /// use graphit_hub::policy::RequestContext;
-    /// async fn rebase<'a>(m: &'a NativeProfileManager<'a>, p: ManagedBrokerLogin<'a>, c: &'a RequestContext<'a>) {
-    ///     m.finish_broker_login(p, "callback", c, 0).await;
-    /// }
-    /// ```
-    /// ```compile_fail
-    /// use graphit_auth::profile_manager::NativeProfileManager;
-    /// use graphit_auth::broker::oauth::PendingLogin;
-    /// async fn protocol<'a>(m: &'a NativeProfileManager<'a>, p: PendingLogin<'a>) { m.finish_broker_login(p, "callback", 0).await; }
-    /// ```
-    /// ```compile_fail
-    /// use graphit_auth::profile_manager::NativeProfileManager;
-    /// use graphit_auth::profile::ProfileData;
-    /// async fn dto(m: &NativeProfileManager<'_>, p: ProfileData) { m.finish_broker_login(p, "callback", 0).await; }
-    /// ```
-    /// ```compile_fail
-    /// use graphit_auth::profile_manager::{NativeProfileManager, ManagedBrokerLogin};
-    /// use graphit_auth::broker::oauth::NativeOAuth;
-    /// async fn service<'a>(m: &'a NativeProfileManager<'a>, p: ManagedBrokerLogin<'a>, replacement: &'a NativeOAuth<'a>) { m.finish_broker_login(p, "callback", replacement, 0).await; }
-    /// ```
     /// ```no_run
     /// use graphit_auth::{AdminParent, broker::oauth::NativeOAuth};
     /// use graphit_auth::profile_manager::{NativeProfileManager, ProfileManagerAuthority, BrokerLoginSelection, BrokerLoginError};

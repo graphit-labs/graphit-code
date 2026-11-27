@@ -9,9 +9,6 @@ use std::{fmt, io, path::Path};
 mod exclusive_rename;
 pub use exclusive_rename::rename_exclusive;
 
-mod native_principal;
-pub use native_principal::{NativePrincipalError, NativePrincipalObservation};
-
 mod private_file;
 #[cfg(windows)]
 pub use private_file::{create_private_database_directory, verify_private_database_directory};

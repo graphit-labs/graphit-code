@@ -74,10 +74,6 @@ pub fn write_file_nodes(
             .ok_or_else(|| invalid("missing FILE node shard"))?
             .to_owned();
         std::fs::copy(output.directory().join(&file), directory.join(&file))?;
-        OpenOptions::new()
-            .write(true)
-            .open(directory.join(&file))?
-            .sync_all()?;
         let columns = table["columns"]
             .as_array()
             .ok_or_else(|| invalid("missing FILE columns"))?
@@ -237,7 +233,6 @@ pub fn write_fact_rows(
         group.close().map_err(io::Error::other)?;
     }
     writer.close().map_err(io::Error::other)?;
-    OpenOptions::new().write(true).open(path)?.sync_all()?;
     original.check()
 }
 
@@ -333,14 +328,6 @@ pub fn write_csr_shard(
         ("", "", ""),
         original,
     )?;
-    OpenOptions::new()
-        .write(true)
-        .open(directory.join("edges.indices"))?
-        .sync_all()?;
-    OpenOptions::new()
-        .write(true)
-        .open(directory.join("edges.indptr"))?
-        .sync_all()?;
     original.check()?;
     Ok(count)
 }

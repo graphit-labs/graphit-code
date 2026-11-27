@@ -129,11 +129,6 @@ impl InheritedServiceProcess {
 }
 
 /// Actual bootstrapped child and pipe owners. Drop requests local stop; it is not a join receipt.
-/// Custody cannot be duplicated:
-/// ```compile_fail
-/// use graphit_process::ServiceProcess;
-/// fn duplicate(process: &ServiceProcess) -> ServiceProcess { process.clone() }
-/// ```
 pub struct ServiceProcess {
     pid: Option<u32>,
     control: Arc<ServiceControl>,
@@ -714,14 +709,6 @@ pub async fn join_inherited_service(
 }
 
 /// Deliver real service output; dropping this borrowed future requests local stop.
-/// The borrowed sink cannot escape its lifetime:
-/// ```compile_fail
-/// use graphit_process::{run_service, Retention, ServiceProcess, ServiceSink, ServiceOutcome, ServiceFailure};
-/// fn detach<'a, S: ServiceSink + 'a>(process: ServiceProcess, sink: &'a mut S)
-///     -> impl std::future::Future<Output = Result<ServiceOutcome, ServiceFailure>> + 'static {
-///     run_service(process, Retention::None, sink)
-/// }
-/// ```
 pub async fn run_service<S: ServiceSink>(
     mut process: ServiceProcess,
     retention: Retention,

@@ -1,5 +1,4 @@
 //! Inference consumers with explicit execution context and finite policies.
-pub mod cli_plain;
 pub mod cohere_embedding;
 pub mod cohere_rerank;
 pub mod context;

@@ -161,7 +161,7 @@ cargo clippy --offline --locked -p graphit-knowledge --lib --test compilation_fi
 A API está integrada ao Knowledge principal. Em Linux, os testes públicos de
 fingerprint e metadados (19), suas unidades (10), Clippy com `-D warnings` e
 formatação passaram no código principal. A avaliação de staleness tem sua
-[API própria](rust-knowledge-staleness-projection.md). Outras plataformas e a
+API própria. Outras plataformas e a
 persistência documental permanecem em suas entregas próprias.
 
 ## Freshness, outras receitas e publicação

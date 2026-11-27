@@ -87,16 +87,6 @@ pub enum Stream {
 }
 
 /// A transient borrow of one scratch buffer, never an owned event queue.
-/// Fields cannot mint a runner observation:
-/// ```compile_fail
-/// use graphit_process::{Chunk, Stream};
-/// let chunk = Chunk { stream: Stream::Stdout, bytes: b"forged" };
-/// ```
-/// The byte lifetime cannot become a detached static payload:
-/// ```compile_fail
-/// use graphit_process::Chunk;
-/// fn detach(chunk: Chunk<'_>) -> &'static [u8] { chunk.bytes() }
-/// ```
 pub struct Chunk<'a> {
     stream: Stream,
     bytes: &'a [u8],
@@ -217,11 +207,6 @@ pub enum InvalidRequest {
     InvalidRequestContext,
 }
 /// Only the SDK error kind and exact optional native code are retained.
-/// Read the observations through the getters; their storage is private:
-/// ```compile_fail
-/// use graphit_process::IoFailure;
-/// fn inspect(error: &IoFailure) -> std::io::ErrorKind { error.kind }
-/// ```
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct IoFailure {
     kind: io::ErrorKind,

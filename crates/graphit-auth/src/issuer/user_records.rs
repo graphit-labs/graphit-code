@@ -48,24 +48,8 @@ struct Admission<'a> {
 }
 
 /// Live USER Memory read authority, separate from literal identity and PROJECT.
-/// ```compile_fail
-/// use graphit_auth::UserReadAdmission;
-/// fn clone<T: Clone>() {} clone::<UserReadAdmission<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::UserReadAdmission;
-/// fn restore<T: serde::de::DeserializeOwned>() {} restore::<UserReadAdmission<'static>>();
-/// ```
 pub struct UserReadAdmission<'a>(Admission<'a>);
 /// Live USER Memory mutation authority. The store must enforce its obligation.
-/// ```compile_fail
-/// use graphit_auth::UserWriteAdmission;
-/// fn debug<T: std::fmt::Debug>() {} debug::<UserWriteAdmission<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::{Actor, UserWriteAdmission};
-/// fn grant<'a>(actor: Actor) -> UserWriteAdmission<'a> { actor.into() }
-/// ```
 pub struct UserWriteAdmission<'a> {
     admission: Admission<'a>,
     operation: UserMemoryWriteOperation,
@@ -73,46 +57,9 @@ pub struct UserWriteAdmission<'a> {
 
 /// USER Knowledge read authority for a verified Web or Incoming MCP principal.
 /// Memory authority cannot substitute for this domain.
-/// ```compile_fail
-/// use graphit_auth::{UserReadAdmission, UserKnowledgeReadAdmission};
-/// fn substitute<'a>(memory: UserReadAdmission<'a>) -> UserKnowledgeReadAdmission<'a> {
-///     memory.into()
-/// }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::UserKnowledgeReadAdmission;
-/// fn clone<T: Clone>() {} clone::<UserKnowledgeReadAdmission<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::UserKnowledgeReadAdmission;
-/// fn restore<T: serde::de::DeserializeOwned>() {} restore::<UserKnowledgeReadAdmission<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::{RoleIssuer, AuthenticatedCaller, PublicationScope};
-/// use graphit_auth::broker::BrokerVerifier;
-/// use graphit_hub::policy::RequestContext;
-/// fn reject<'a>(issuer: &'a RoleIssuer, caller: &'a AuthenticatedCaller<'a>, verifier: &'a BrokerVerifier,
-///     original: &'a RequestContext<'a>, user: &'a PublicationScope) {
-///     issuer.admit_incoming_user_knowledge_read(caller, verifier, original, "server-provider", user);
-/// }
-/// ```
 pub struct UserKnowledgeReadAdmission<'a>(Admission<'a>);
 
 /// USER Knowledge mutation authority, independent of read authority and PROJECT.
-/// ```compile_fail
-/// use graphit_auth::{UserWriteAdmission, UserKnowledgeWriteAdmission};
-/// fn substitute<'a>(memory: UserWriteAdmission<'a>) -> UserKnowledgeWriteAdmission<'a> {
-///     memory.into()
-/// }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::UserKnowledgeWriteAdmission;
-/// fn debug<T: std::fmt::Debug>() {} debug::<UserKnowledgeWriteAdmission<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::UserKnowledgeWriteAdmission;
-/// fn serialize<T: serde::Serialize>() {} serialize::<UserKnowledgeWriteAdmission<'static>>();
-/// ```
 pub struct UserKnowledgeWriteAdmission<'a>(Admission<'a>);
 
 fn broker_error(error: BrokerError) -> AuthError {

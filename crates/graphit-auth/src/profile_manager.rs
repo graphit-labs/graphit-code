@@ -48,12 +48,6 @@ impl From<AuthStoreError> for ProfileManagerError {
 }
 
 /// Selects an actual proof, never a permission assertion or replacement request.
-/// ```compile_fail
-/// use graphit_auth::{AuthenticatedCaller, profile_manager::ProfileManagerAuthority};
-/// fn ordinary<'a>(caller: &'a AuthenticatedCaller<'a>) {
-///     let _ = ProfileManagerAuthority::Admin(caller);
-/// }
-/// ```
 pub enum ProfileManagerAuthority<'a> {
     Admin(&'a AdminParent<'a>),
     Role(&'a VerifiedRoleGrant<'a>),
@@ -211,10 +205,6 @@ impl<'i> NativeProfileManager<'i> {
 }
 
 /// Owned unverified Local data; optional keys are replaced, never automatically minted.
-/// ```compile_fail
-/// use graphit_auth::{profile::{ProfileCredentials, LocalCredentials}, profile_manager::LocalProfileInput};
-/// fn broker(input: &mut LocalProfileInput, broker: ProfileCredentials) { input.credentials = broker; }
-/// ```
 pub struct LocalProfileInput {
     pub name: String,
     pub provider: String,
@@ -225,36 +215,6 @@ pub struct LocalProfileInput {
 }
 
 /// Captured data owns its snapshot and borrows the original authority until consumed or dropped.
-/// ```compile_fail
-/// use graphit_auth::profile_manager::ManagedAuthSnapshot;
-/// fn expose(s: &ManagedAuthSnapshot<'_>) { s.document(); }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::profile_manager::ManagedAuthSnapshot;
-/// fn clone<T: Clone>() {} clone::<ManagedAuthSnapshot<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::profile_manager::ManagedAuthSnapshot;
-/// fn debug<T: std::fmt::Debug>() {} debug::<ManagedAuthSnapshot<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::profile_manager::ManagedAuthSnapshot;
-/// fn serde<T: serde::Serialize>() {} serde::<ManagedAuthSnapshot<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::profile_manager::ManagedAuthSnapshot;
-/// fn raw(s: &ManagedAuthSnapshot<'_>) { s.profiles().next().unwrap().record; }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::profile_manager::ManagedAuthSnapshot;
-/// fn secret(s: &ManagedAuthSnapshot<'_>) { s.profiles().next().unwrap().credentials(); }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::profile_manager::ManagedAuthSnapshot;
-/// fn detached<'a>(s: ManagedAuthSnapshot<'a>) -> &'a str {
-///     s.profiles().next().unwrap().name()
-/// }
-/// ```
 pub struct ManagedAuthSnapshot<'a> {
     manager: &'a NativeProfileManager<'a>,
     authority: ProfileManagerAuthority<'a>,

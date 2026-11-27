@@ -219,7 +219,7 @@ e formatação. Estes resultados cobrem o contrato puro de compilação; publica
 e persistência têm suas entregas próprias. Windows e macOS não foram executados
 nesta unidade. Ver [parser](rust-knowledge-document-parser.md),
 [fingerprint](rust-knowledge-compilation-fingerprint.md) e
-[avaliação de staleness](rust-knowledge-staleness-projection.md).
+avaliação de staleness.
 
 ## Qualificação histórica Core65
 

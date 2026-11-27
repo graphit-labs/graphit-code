@@ -325,7 +325,7 @@ impl<'ast> Visit<'ast> for Audit {
                 .push("generated SDK declarations cannot be reexported".into());
         }
         if self.source == Path::new("lib.rs") && !matches!(item.vis, syn::Visibility::Inherited) {
-            let allowed = matches!(&item.tree, syn::UseTree::Path(path) if matches!(path.ident.to_string().as_str(), "native_principal" | "exclusive_rename" | "private_file" | "windows_private_file" | "macos_access" | "macos_access_buffer"));
+            let allowed = matches!(&item.tree, syn::UseTree::Path(path) if matches!(path.ident.to_string().as_str(), "exclusive_rename" | "private_file" | "windows_private_file" | "macos_access" | "macos_access_buffer"));
             if !allowed {
                 self.errors
                     .push("native public export outside qualified facade modules".into());
@@ -900,37 +900,6 @@ mod tests {
             }
         }
     }
-    #[test]
-    fn principal_facade_is_exact_and_does_not_allow_raw_sdk_exports() {
-        assert!(
-            audit_in(
-                "lib.rs",
-                "pub use native_principal::{NativePrincipalError, NativePrincipalObservation};"
-            )
-            .errors
-            .is_empty()
-        );
-        for code in [
-            "pub use native_principal_raw::*;",
-            "pub use winsafe::*;",
-            "pub use windows_facts::*;",
-            "pub use rustix::process::*;",
-        ] {
-            assert!(
-                !audit_in("lib.rs", code).errors.is_empty(),
-                "escaped principal facade: {code}"
-            );
-        }
-        assert!(
-            !audit_in(
-                "native_principal/windows.rs",
-                "fn token() { unsafe { raw_token(); } }"
-            )
-            .errors
-            .is_empty()
-        );
-    }
-
     #[test]
     fn wider_exceptions_and_extra_blocks_are_rejected() {
         for code in [

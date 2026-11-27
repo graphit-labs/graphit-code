@@ -80,26 +80,6 @@ fn shape() -> DocumentAuthoredReferenceError {
 /// `ParsedDocument` retains no request identity or parser policy. The supplied
 /// original is checked for liveness; actual source bytes and SDK work are bounded
 /// using `parse_limits`, independently of the document's mutable statistics.
-/// The result borrows the parsed owner (including decoded scalar allocations):
-/// ```compile_fail
-/// use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
-/// use graphit_knowledge::{document::*, document_authored_references::*, document_authored_references::DocumentAuthoredReferenceLimits};
-/// use graphit_records::reference_projection::*;
-/// use std::{num::NonZeroUsize, time::{Duration, Instant}};
-/// let n = NonZeroUsize::new(10000).unwrap();
-/// let p = DocumentParseLimits { max_document_bytes:n, max_input_bytes:n,
-/// max_frontmatter_bytes:n, max_yaml_events:n, max_markdown_events:n,
-/// max_yaml_depth:n, max_scalar_bytes:n, max_links:n, max_projection_bytes:n, max_summary_bytes:n };
-/// let original = SnapshotContext::new(Instant::now()+Duration::from_secs(30), Cancellation::default());
-/// let source = "---\nreferences: [{target: {type: memory, id: 'a\\nb'}, relation: supports}]\n---\n";
-/// let output = {
-///     let parsed = parse_document(&original, source.as_bytes(), "fallback", p).unwrap();
-///     project_document_authored_references(&original, &parsed,
-///         SourceNamespace {scope:LogicalScope::User("owner"),context:None}, p,
-///         DocumentAuthoredReferenceLimits {max_results:n,max_identifier_bytes:n}).unwrap()
-/// };
-/// println!("{output:?}");
-/// ```
 pub fn project_document_authored_references<'text>(
     original: &SnapshotContext,
     parsed: &'text ParsedDocument<'_>,

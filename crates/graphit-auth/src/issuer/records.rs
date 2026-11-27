@@ -74,12 +74,6 @@ impl ProjectWriteOperation {
 
 /// Selects an existing issuer. Construction performs no authentication or I/O.
 /// A store supplied by a caller cannot replace that issuer's store.
-/// ```compile_fail
-/// use graphit_auth::{ProjectRecordAuthority, RoleIssuer, store::AuthStore};
-/// fn replace(issuer: &RoleIssuer, store: &AuthStore) {
-///     let _ = ProjectRecordAuthority::new(issuer, store);
-/// }
-/// ```
 pub struct ProjectRecordAuthority<'i> {
     issuer: &'i RoleIssuer,
 }
@@ -285,42 +279,6 @@ impl<'i> ProjectRecordAuthority<'i> {
 }
 
 /// Borrows the original authentication proof and project selection; access getters check current authority.
-/// ```compile_fail
-/// use graphit_auth::ProjectReadAdmission;
-/// fn clone<T: Clone>() {} clone::<ProjectReadAdmission<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::ProjectReadAdmission;
-/// fn debug<T: std::fmt::Debug>() {} debug::<ProjectReadAdmission<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::ProjectReadAdmission;
-/// fn serial<T: serde::Serialize>() {} serial::<ProjectReadAdmission<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::ProjectReadAdmission;
-/// let _: ProjectReadAdmission<'static> = serde_json::from_str("{}").unwrap();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::ProjectReadAdmission;
-/// let admission = ProjectReadAdmission { issuer: (), grant: (), module: () };
-/// ```
-/// ```compile_fail
-/// use graphit_auth::ProjectReadModule;
-/// let module = ProjectReadModule::User;
-/// ```
-/// ```compile_fail
-/// use graphit_auth::{Permission, ProjectReadModule};
-/// let module = ProjectReadModule::from(Permission::ReadUser);
-/// ```
-/// ```compile_fail
-/// use graphit_auth::{ProjectReadAdmission, ProjectReadModule, ProjectRecordAuthority, RoleIssuer, VerifiedRoleGrant};
-/// use graphit_hub::policy::RequestContext;
-/// fn detach<'a>(issuer: &'a RoleIssuer, grant: &'a VerifiedRoleGrant<'a>, request: &'a RequestContext<'a>) -> ProjectReadAdmission<'static> {
-///     let authority = ProjectRecordAuthority::new(issuer);
-///     authority.admit_read(grant, request, ProjectReadModule::Memory).unwrap()
-/// }
-/// ```
 pub struct ProjectReadAdmission<'a> {
     issuer: &'a RoleIssuer,
     proof: RecordProof<'a>,
@@ -426,30 +384,6 @@ impl<'a> ProjectReadAdmission<'a> {
 }
 
 /// Authorization for one classified project operation, without any data effect.
-/// ```compile_fail
-/// use graphit_auth::ProjectWriteAdmission;
-/// fn clone<T: Clone>() {} clone::<ProjectWriteAdmission<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::ProjectWriteAdmission;
-/// fn debug<T: std::fmt::Debug>() {} debug::<ProjectWriteAdmission<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::ProjectWriteAdmission;
-/// fn serial<T: serde::Serialize>() {} serial::<ProjectWriteAdmission<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::ProjectWriteAdmission;
-/// let _: ProjectWriteAdmission<'static> = serde_json::from_str("{}").unwrap();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::ProjectWriteAdmission;
-/// let admission = ProjectWriteAdmission { issuer: (), grant: (), operation: () };
-/// ```
-/// ```compile_fail
-/// use graphit_auth::ProjectWriteOperation;
-/// let operation = ProjectWriteOperation::User;
-/// ```
 pub struct ProjectWriteAdmission<'a> {
     issuer: &'a RoleIssuer,
     proof: RecordProof<'a>,

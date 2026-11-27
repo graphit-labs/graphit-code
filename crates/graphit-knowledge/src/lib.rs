@@ -51,7 +51,6 @@ pub mod settings;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod source_stream;
 pub mod staleness;
-pub mod staleness_projection;
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod search;

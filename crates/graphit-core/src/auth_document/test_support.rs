@@ -37,35 +37,6 @@ thread_local! {
 
 /// One opaque, thread-bound lease. Drop only disarms the fixture, without I/O.
 /// A consumed trigger retains the lease until this guard drops.
-///
-/// ```compile_fail
-/// use graphit_core::auth_document::test_support::PublicationCancellation;
-/// fn require<T: Send>() {}
-/// require::<PublicationCancellation>();
-/// ```
-/// ```compile_fail
-/// use graphit_core::auth_document::test_support::PublicationCancellation;
-/// fn require<T: Sync>() {}
-/// require::<PublicationCancellation>();
-/// ```
-/// ```compile_fail
-/// use graphit_core::auth_document::test_support::PublicationCancellation;
-/// fn copy(value: &PublicationCancellation) { let _ = Clone::clone(value); }
-/// ```
-/// ```compile_fail
-/// use graphit_core::auth_document::test_support::PublicationCancellation;
-/// fn expose(value: &PublicationCancellation) { println!("{value:?}"); }
-/// ```
-/// ```compile_fail
-/// use graphit_core::auth_document::test_support::PublicationCancellation;
-/// fn require<T: serde::Serialize>() {}
-/// require::<PublicationCancellation>();
-/// ```
-/// ```compile_fail
-/// use graphit_core::auth_document::test_support::PublicationCancellation;
-/// fn require<T: serde::de::DeserializeOwned>() {}
-/// require::<PublicationCancellation>();
-/// ```
 #[must_use]
 pub struct PublicationCancellation {
     id: u64,

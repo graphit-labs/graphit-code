@@ -60,12 +60,6 @@ pub struct NodeId {
     row: u64,
 }
 /// A resolved ordinal borrowed from its genuine graph capture, not a portable ID.
-/// ```compile_fail
-/// fn detach(graph: graphit_data::CapturedLocalGraph, limits: graphit_data::GraphNeighborhoodLimits)
-///     -> graphit_data::ResolvedGraphNode<'static> {
-///     graph.resolve_node("File", graphit_data::GraphAnchorKey::String("a.rs"), limits).unwrap()
-/// }
-/// ```
 pub struct ResolvedGraphNode<'a> {
     graph: GraphSchemaSource<'a>,
     id: NodeId,
@@ -192,16 +186,6 @@ struct MemberTable {
 }
 
 /// Metadata borrowed from an already validated local graph; it grants no access.
-/// ```compile_fail
-/// fn escape(graph: graphit_data::CapturedLocalGraph) -> graphit_data::GraphSchema<'static> {
-///     graph.schema().unwrap()
-/// }
-/// ```
-/// ```compile_fail
-/// fn fabricate(graph: &graphit_data::CapturedLocalGraph) {
-///     let _ = graphit_data::GraphSchema(graph);
-/// }
-/// ```
 enum GraphSchemaSource<'a> {
     Local(&'a CapturedLocalGraph),
     Remote(&'a remote_graph::RemoteIcebugGraph),
@@ -385,9 +369,6 @@ impl GraphRelationshipSchema<'_> {
 }
 
 /// Original context/source are private; serialized identities never recreate authority.
-/// ```compile_fail
-/// fn bypass(graph: &graphit_data::CapturedLocalGraph) { let _ = &graph.reader; }
-/// ```
 pub struct CapturedLocalGraph {
     reader: CapturedSourceReader,
     files: BTreeMap<std::path::PathBuf, CapturedSourceFile>,

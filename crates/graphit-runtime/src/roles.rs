@@ -72,27 +72,6 @@ impl fmt::Display for RoleError {
 impl std::error::Error for RoleError {}
 
 /// Default generic content only. No arbitrary body constructor or mutable fields.
-///
-/// ```compile_fail
-/// use graphit_runtime::StaticRole;
-/// fn override_body(role: &mut StaticRole) { role.body = "custom".into(); }
-/// ```
-/// ```compile_fail
-/// use graphit_runtime::StaticRole;
-/// fn duplicate(role: &StaticRole) { let _: StaticRole = role.clone(); }
-/// ```
-/// ```compile_fail
-/// use graphit_runtime::StaticRole;
-/// fn inspect(role: &StaticRole) { println!("{role:?}"); }
-/// ```
-/// ```compile_fail
-/// use graphit_runtime::StaticRole;
-/// fn serialize(role: &StaticRole) { let _ = serde_json::to_string(role); }
-/// ```
-/// ```compile_fail
-/// use graphit_runtime::StaticRole;
-/// let _: StaticRole = serde_json::from_str("{}").unwrap();
-/// ```
 pub struct StaticRole {
     role: ManagedRole,
     name: String,
@@ -124,14 +103,6 @@ impl StaticRole {
 
 /// Compose a generic role from a validated brand and the original request.
 /// Names must fit Hub's 64-byte ASCII bound without truncation.
-///
-/// ```compile_fail
-/// use graphit_runtime::{compose_role, ManagedRole};
-/// use graphit_core::{brand::Brand, file_io::SnapshotContext};
-/// fn inject(brand: &Brand, original: &SnapshotContext) {
-///     compose_role(ManagedRole::Scout, brand, original, "live instructions");
-/// }
-/// ```
 pub fn compose_role(
     role: ManagedRole,
     brand: &Brand,

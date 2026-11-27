@@ -203,7 +203,6 @@ fn read_files(
                 .write(true)
                 .open(&path)?;
             let copied = copy_checked(&mut file, &mut output, remaining, context)?;
-            output.sync_all()?;
             set_mode(&path, entry.mode)?;
             copied
         } else {

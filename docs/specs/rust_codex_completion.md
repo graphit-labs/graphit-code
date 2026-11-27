@@ -214,8 +214,7 @@ policy, RSS or other platforms.
 ## Qualification and scope
 
 The affected suites are the ported wire/state corpus,
-[`tests/cli_codex.rs`](../../crates/graphit-ai/tests/cli_codex.rs) and the existing
-[`tests/cli_plain.rs`](../../crates/graphit-ai/tests/cli_plain.rs) regression.
+[`tests/cli_codex.rs`](../../crates/graphit-ai/tests/cli_codex.rs).
 The native tests reuse the existing `ai-cli-plain-fixture` binary and real
 ProcessHost. Fixture TCP ACKs control each native write; incomplete frames use a
 separate test-control ACK and do not depend on a callback or an OS read boundary.

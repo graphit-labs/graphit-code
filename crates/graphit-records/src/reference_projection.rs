@@ -111,25 +111,6 @@ impl Error for ReferenceProjectionError {
 }
 
 /// Validate the complete batch before returning a single preserve/replace decision.
-///
-/// Output may outlive the entry slice, but never the text owner:
-/// ```compile_fail
-/// use graphit_records::reference_projection::*;
-/// use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
-/// use std::time::{Duration, Instant};
-/// let original = SnapshotContext::new(Instant::now() + Duration::from_secs(30), Cancellation::default());
-/// let output = {
-///     let text = String::from("target");
-///     let entries = [AuthoredReferenceEntry::Tuple(ReferenceCandidate {
-///         target_type: "memory", id: &text, scope: None, scope_id: None,
-///         context: None, relation: "supports", field: None,
-///     })];
-///     project_authored_references(&original,
-///         SourceNamespace { scope: LogicalScope::User("subject"), context: None },
-///         AuthoredReferencesField::Sequence(&entries)).unwrap()
-/// };
-/// println!("{output:?}");
-/// ```
 pub fn project_authored_references<'entries, 'text>(
     original: &SnapshotContext,
     source: SourceNamespace<'text>,

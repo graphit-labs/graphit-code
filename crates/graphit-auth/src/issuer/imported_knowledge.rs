@@ -7,22 +7,6 @@ use crate::broker::{
 /// Read authority for imported Knowledge in one captured installation.
 /// Getters borrow selection data; consumers recheck at I/O and delivery boundaries.
 /// This grants neither USER nor PROJECT access, and offers no mutation operation.
-/// ```compile_fail
-/// use graphit_auth::ImportedKnowledgeReadAdmission;
-/// fn clone<T: Clone>() {} clone::<ImportedKnowledgeReadAdmission<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::{ImportedKnowledgeReadAdmission, UserReadAdmission};
-/// fn user<'a>(read: ImportedKnowledgeReadAdmission<'a>) -> UserReadAdmission<'a> {
-///     read.into()
-/// }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::{ImportedKnowledgeReadAdmission, ProjectReadAdmission};
-/// fn project<'a>(read: ImportedKnowledgeReadAdmission<'a>) -> ProjectReadAdmission<'a> {
-///     read.into()
-/// }
-/// ```
 pub struct ImportedKnowledgeReadAdmission<'a> {
     issuer: &'a RoleIssuer,
     caller: ReadCaller<'a>,

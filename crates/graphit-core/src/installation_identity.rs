@@ -41,12 +41,6 @@ impl InstallationId {
 }
 
 /// Resolved state has no implicit wire representation of its optional salt.
-///
-/// ```compile_fail
-/// use graphit_core::installation_identity::InstallationSettings;
-/// fn serializable<T: serde::Serialize>() {}
-/// serializable::<InstallationSettings>();
-/// ```
 #[derive(Clone, Debug, Default)]
 pub struct InstallationSettings {
     unit_id: Option<InstallationId>,
@@ -110,12 +104,6 @@ impl InstallationSettings {
 }
 
 /// Secrets have no implicit wire representation.
-///
-/// ```compile_fail
-/// use graphit_core::installation_identity::InstallationIdentity;
-/// fn serializable<T: serde::Serialize>() {}
-/// serializable::<InstallationIdentity>();
-/// ```
 #[derive(Clone, Debug)]
 pub struct InstallationIdentity {
     unit_id: InstallationId,

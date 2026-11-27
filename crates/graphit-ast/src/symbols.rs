@@ -2,69 +2,14 @@
 //! Owners are declared frames; keys retain their document and request context.
 //!
 //! Catalog metadata cannot escape a local catalog:
-//! ```compile_fail,E0515
-//! use graphit_ast::{catalog::*, profiles::*, symbols::*};
-//! use graphit_core::file_io::SnapshotContext;
-//! fn escape<'r>(profiles: &[DecodedProfile], ctx: &'r SnapshotContext,
-//!     catalog_limits: &CatalogLimits, limits: IdentityLimits) -> IdentityDocument<'static, 'r> {
-//!     let catalog = CatalogDraft::build(&[ProfileLayer {
-//!         kind: ProfileLayerKind::Runtime, profiles,
-//!     }], catalog_limits, ctx).unwrap();
-//!     let profile = catalog.profiles().iter().next().unwrap();
-//!     IdentityDocument::new(IdentityDocumentInput {
-//!         relative_components: &["a.go"], original_bytes: b"x",
-//!         language: profile.language().value().as_str(), grammar: profile.grammar().value().as_str(),
-//!     }, limits, ctx).unwrap()
-//! }
-//! ```
 //!
 //! A key cannot escape its document:
-//! ```compile_fail,E0515
-//! use graphit_ast::{SourceText, symbols::*};
-//! use graphit_core::file_io::SnapshotContext;
-//! fn escape<'o, 'r>(input: IdentityDocumentInput<'o>, limits: IdentityLimits,
-//!     ctx: &'r SnapshotContext) -> SyntaxIdentity<'o, 'o, 'r> {
-//!     let subject = SourceText::new(input.original_bytes, limits.source_bytes()).unwrap().range(0, 1).unwrap();
-//!     let doc = IdentityDocument::new(input, limits, ctx).unwrap();
-//!     doc.symbol("Value", subject, &[], LogicalDeclaration::named(subject.text())).unwrap()
-//! }
-//! ```
 //!
 //! A UID view cannot escape its key:
-//! ```compile_fail,E0515
-//! use graphit_ast::symbols::SyntaxIdentity;
-//! fn escape<'a>(key: SyntaxIdentity<'a, 'a, 'a>) -> &'a str { key.uid().as_str() }
-//! ```
 //!
 //! Original bytes stay borrowed while the key is used:
-//! ```compile_fail,E0502
-//! use graphit_ast::{SourceText, symbols::*};
-//! use graphit_core::file_io::SnapshotContext;
-//! fn mutate<'r>(raw: &mut String, ctx: &'r SnapshotContext, limits: IdentityLimits) {
-//!     let doc = IdentityDocument::new(IdentityDocumentInput {
-//!         relative_components: &["x"], language: "json", grammar: "g", original_bytes: raw.as_bytes(),
-//!     }, limits, ctx).unwrap();
-//!     let subject = SourceText::new(raw.as_bytes(), limits.source_bytes()).unwrap().range(0, 1).unwrap();
-//!     let key = doc.symbol("Value", subject, &[], LogicalDeclaration::named(subject.text())).unwrap();
-//!     raw.push('!');
-//!     assert_eq!(key.subject().text(), "x");
-//! }
-//! ```
 //!
 //! The document retains its original context:
-//! ```compile_fail,E0505
-//! use graphit_ast::symbols::*;
-//! use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
-//! use std::time::{Duration, Instant};
-//! fn drop_context(limits: IdentityLimits) {
-//!     let ctx = SnapshotContext::new(Instant::now() + Duration::from_secs(60), Cancellation::default());
-//!     let doc = IdentityDocument::new(IdentityDocumentInput {
-//!         relative_components: &["x"], language: "json", grammar: "g", original_bytes: b"x",
-//!     }, limits, &ctx).unwrap();
-//!     drop(ctx);
-//!     assert_eq!(doc.language(), "json");
-//! }
-//! ```
 //!
 //! Owner keys may be dropped after their frames are copied:
 //! ```

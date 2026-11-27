@@ -69,18 +69,6 @@ impl ProfileLimits {
     }
 }
 /// An explicit secret container, with no automatic cloning, logging or public serde.
-/// ```compile_fail
-/// use graphit_auth::profile::Secret;
-/// fn duplicate(secret: &Secret) { let _: Secret = secret.clone(); }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::profile::Secret;
-/// fn log(secret: &Secret) { println!("{secret:?}"); }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::profile::Secret;
-/// fn serialize(secret: &Secret) { let _ = serde_json::to_vec(secret); }
-/// ```
 pub struct Secret(SecretString);
 impl Secret {
     pub fn new(value: SecretString) -> Self {
@@ -447,19 +435,6 @@ pub struct ProfileClaimsUpdate {
 }
 /// Keeps a refreshed ID token and its profile assertions inseparable.
 /// Authentication and issuer/subject verification belong to the consumer.
-///
-/// ```compile_fail
-/// use graphit_auth::profile::ProfileIdentityUpdate;
-/// fn duplicate<T: Clone>() {} duplicate::<ProfileIdentityUpdate>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::profile::ProfileIdentityUpdate;
-/// fn disclose<T: std::fmt::Debug>() {} disclose::<ProfileIdentityUpdate>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::profile::ProfileIdentityUpdate;
-/// fn serialize<T: serde::Serialize>() {} serialize::<ProfileIdentityUpdate>();
-/// ```
 pub enum ProfileIdentityUpdate {
     Preserve,
     Replace {

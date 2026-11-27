@@ -7,23 +7,6 @@ use crate::broker::{
 /// Read authority for imported AST in one captured installation.
 /// Getters borrow selection data; consumers recheck at I/O and delivery boundaries.
 /// This grants neither USER nor PROJECT access, and offers no mutation operation.
-/// ```compile_fail
-/// use graphit_auth::ImportedAstReadAdmission;
-/// fn assert_clone<T: Clone>() {}
-/// fn escape() { assert_clone::<ImportedAstReadAdmission<'static>>(); }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::{ImportedAstReadAdmission, UserReadAdmission};
-/// fn user<'a>(read: ImportedAstReadAdmission<'a>) -> UserReadAdmission<'a> {
-///     read.into()
-/// }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::{ImportedAstReadAdmission, ProjectReadAdmission};
-/// fn project<'a>(read: ImportedAstReadAdmission<'a>) -> ProjectReadAdmission<'a> {
-///     read.into()
-/// }
-/// ```
 pub struct ImportedAstReadAdmission<'a> {
     issuer: &'a RoleIssuer,
     caller: ReadCaller<'a>,

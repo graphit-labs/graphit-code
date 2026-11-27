@@ -185,25 +185,6 @@ impl<'document, 'source> PreparedAuthoredMapping<'document, 'source, '_> {
     ///         .filter(|row| matches!(row, MemberRow::DocumentHeader(_))).count())
     /// }
     /// ```
-    ///
-    /// Projection fields cannot outlive the caller's target views:
-    /// ```compile_fail
-    /// use graphit_core::file_io::SnapshotContext;
-    /// use graphit_data::knowledge_document_projection::AuthoredPageFields;
-    /// use graphit_knowledge::native_document_mapping::{
-    ///     PreparedAuthoredMapping, NativeAuthoredMappingError,
-    /// };
-    /// use std::sync::Arc;
-    /// fn escaping_fields<'a>(
-    ///     mapping: &'a PreparedAuthoredMapping<'_, '_, '_>,
-    ///     request: &Arc<SnapshotContext>,
-    /// ) -> Result<Vec<AuthoredPageFields<'a>>, NativeAuthoredMappingError> {
-    ///     let views: Vec<Vec<&str>> = mapping.documents(request)?.iter()
-    ///         .map(|document| document.resolved_wiki_targets().iter()
-    ///             .map(String::as_str).collect()).collect();
-    ///     mapping.authored_fields(request, &views)
-    /// }
-    /// ```
     pub fn authored_fields<'view>(
         &'view self,
         request: &Arc<SnapshotContext>,

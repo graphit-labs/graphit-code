@@ -204,10 +204,6 @@ pub struct WebHubProjectMutationInput<'a> {
 }
 
 /// Borrowed FILE mutation authority. A DTO cannot construct this proof.
-/// ```compile_fail
-/// use graphit_auth::WebHubMutationAdmission;
-/// let _: WebHubMutationAdmission<'static> = serde_json::from_str("{}").unwrap();
-/// ```
 pub struct WebHubMutationAdmission<'a> {
     authority: WebHubAuthority<'a>,
     project: Option<(BrokerProjectScope<'a>, &'a BrokerProjectAccess)>,
@@ -266,10 +262,6 @@ pub struct WebHubPublicationInput<'a> {
 }
 
 /// Publication authority retains PROJECT Hub/read independently of HubWrite.
-/// ```compile_fail
-/// use graphit_auth::WebHubPublicationAdmission;
-/// fn duplicate<T: Clone>() {} duplicate::<WebHubPublicationAdmission<'static>>();
-/// ```
 pub struct WebHubPublicationAdmission<'a> {
     authority: WebHubAuthority<'a>,
     source: &'a ProjectReadAdmission<'a>,

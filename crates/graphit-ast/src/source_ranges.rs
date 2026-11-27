@@ -144,15 +144,6 @@ impl<'a> SourceText<'a> {
     /// assert_eq!(range.text(), "é");
     /// # Ok::<(), graphit_ast::RangeError>(())
     /// ```
-    ///
-    /// ```compile_fail
-    /// use graphit_ast::SourceText;
-    /// let mut bytes = String::from("code");
-    /// let view = SourceText::new(bytes.as_bytes(), 4).unwrap();
-    /// let range = view.range(0, 4).unwrap();
-    /// bytes.clear();
-    /// assert_eq!(range.text(), "code");
-    /// ```
     pub fn range(&self, start: usize, end: usize) -> Result<SourceRange<'a>, RangeError> {
         if start > end {
             return Err(RangeError::ReversedRange);

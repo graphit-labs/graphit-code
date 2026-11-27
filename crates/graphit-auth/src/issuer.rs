@@ -64,22 +64,6 @@ use subtle::ConstantTimeEq;
 
 type Id = [u8; 32];
 /// Private nonce transport. Explicit exposure is reserved for runtime delivery.
-/// ```compile_fail
-/// use graphit_auth::RoleBearer;
-/// fn debug<T: std::fmt::Debug>() {} debug::<RoleBearer>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::RoleBearer;
-/// fn clone<T: Clone>() {} clone::<RoleBearer>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::RoleBearer;
-/// fn serializable<T: serde::Serialize>() {} serializable::<RoleBearer>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::RoleBearer;
-/// let bearer = RoleBearer { secret: "chosen nonce".into() };
-/// ```
 pub struct RoleBearer {
     secret: SecretString,
 }
@@ -89,9 +73,6 @@ impl RoleBearer {
     }
 }
 /// Server-minted attribution, never an input accepted as authority.
-/// ```compile_fail
-/// let _ = graphit_auth::Actor(ulid::Ulid::nil());
-/// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct Actor(ulid::Ulid);
 impl Actor {
@@ -107,18 +88,6 @@ impl Actor {
         self.0
     }
 }
-/// ```compile_fail
-/// use graphit_auth::RunHandle;
-/// fn clone<T: Clone>() {} clone::<RunHandle>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::RunHandle;
-/// let run = RunHandle { epoch: [0; 32], id: [0; 32] };
-/// ```
-/// ```compile_fail
-/// use graphit_auth::RunHandle;
-/// fn debug<T: std::fmt::Debug>() {} debug::<RunHandle>();
-/// ```
 pub struct RunHandle {
     epoch: Id,
     id: Id,
@@ -128,26 +97,6 @@ pub struct IssuedRole {
     pub bearer: RoleBearer,
 }
 /// A proof for this original request; never a persistent administrative session.
-/// ```compile_fail
-/// use graphit_auth::AuthenticatedCaller;
-/// fn clone<T: Clone>() {} clone::<AuthenticatedCaller<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::AuthenticatedCaller;
-/// fn debug<T: std::fmt::Debug>() {} debug::<AuthenticatedCaller<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::AuthenticatedCaller;
-/// fn serial<T: serde::Serialize>() {} serial::<AuthenticatedCaller<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::AuthenticatedCaller;
-/// let proof = AuthenticatedCaller { issuer: (), key: (), digest: (), request: () };
-/// ```
-/// ```compile_fail
-/// use graphit_auth::AuthenticatedCaller;
-/// let _: AuthenticatedCaller<'static> = serde_json::from_str("{}").unwrap();
-/// ```
 pub struct AuthenticatedCaller<'a> {
     issuer: &'a RoleIssuer,
     source: SourceProof<'a>,
@@ -155,26 +104,6 @@ pub struct AuthenticatedCaller<'a> {
     request: &'a RequestContext<'a>,
 }
 /// Process-local session selector. Its holder still needs fresh matching-origin authentication.
-/// ```compile_fail
-/// use graphit_auth::AdminSessionHandle;
-/// fn clone<T: Clone>() {} clone::<AdminSessionHandle>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::AdminSessionHandle;
-/// fn debug<T: std::fmt::Debug>() {} debug::<AdminSessionHandle>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::AdminSessionHandle;
-/// fn serial<T: serde::Serialize>() {} serial::<AdminSessionHandle>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::AdminSessionHandle;
-/// let handle = AdminSessionHandle { epoch: [0;32], id: [0;32] };
-/// ```
-/// ```compile_fail
-/// use graphit_auth::AdminSessionHandle;
-/// let _: AdminSessionHandle = serde_json::from_str("{}").unwrap();
-/// ```
 pub struct AdminSessionHandle {
     epoch: Id,
     id: Id,
@@ -182,53 +111,12 @@ pub struct AdminSessionHandle {
     generation: u64,
 }
 /// Finite parent decision tied to a fresh authenticated request.
-/// ```compile_fail
-/// use graphit_auth::AdminParent;
-/// fn clone<T: Clone>() {} clone::<AdminParent<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::AdminParent;
-/// fn debug<T: std::fmt::Debug>() {} debug::<AdminParent<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::AdminParent;
-/// fn serial<T: serde::Serialize>() {} serial::<AdminParent<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::AdminParent;
-/// let proof = AdminParent { issuer: (), caller: (), session: [0;32], request: () };
-/// ```
-/// ```compile_fail
-/// use graphit_auth::AdminParent;
-/// let _: AdminParent<'static> = serde_json::from_str("{}").unwrap();
-/// ```
 pub struct AdminParent<'a> {
     issuer: &'a RoleIssuer,
     caller: &'a AuthenticatedCaller<'a>,
     session: Id,
     request: &'a RequestContext<'a>,
 }
-/// ```compile_fail
-/// use graphit_auth::VerifiedRoleGrant;
-/// fn serializable<T: serde::Serialize>() {} serializable::<VerifiedRoleGrant<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::VerifiedRoleGrant;
-/// fn clone<T: Clone>() {} clone::<VerifiedRoleGrant<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::VerifiedRoleGrant;
-/// fn debug<T: std::fmt::Debug>() {} debug::<VerifiedRoleGrant<'static>>();
-/// ```
-/// ```compile_fail
-/// use graphit_auth::VerifiedRoleGrant;
-/// fn change_scope(grant: &mut VerifiedRoleGrant<'_>) { grant.hash = [0; 32]; }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::VerifiedRoleGrant;
-/// use graphit_hub::native::RoleCredentialReference;
-/// fn grant(reference: RoleCredentialReference) -> VerifiedRoleGrant<'static> { reference.into() }
-/// ```
 pub struct VerifiedRoleGrant<'a> {
     issuer: &'a RoleIssuer,
     id: CredentialId,

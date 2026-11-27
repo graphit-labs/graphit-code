@@ -154,7 +154,6 @@ impl Workspace {
             current.check()?;
             output.write_all(block)?;
         }
-        output.sync_all()?;
         current.check()
     }
     pub fn copy_assets(
@@ -189,7 +188,6 @@ impl Workspace {
                         }
                         output.write_all(&block[..count])?;
                     }
-                    output.sync_all()?;
                 }
             }
         }

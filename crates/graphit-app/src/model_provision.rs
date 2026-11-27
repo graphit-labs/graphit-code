@@ -464,7 +464,6 @@ impl ModelProvisioner {
             }
         }
         self.check(gate)?;
-        output.sync_all()?;
         drop(output);
         for (name, body) in model.manifests()? {
             self.check(gate)?;

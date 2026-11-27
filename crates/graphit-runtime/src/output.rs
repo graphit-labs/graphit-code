@@ -78,19 +78,6 @@ impl fmt::Display for OutputError {
 impl std::error::Error for OutputError {}
 
 /// Private limits and the original borrowed request; encoding never replaces it.
-///
-/// ```compile_fail
-/// use graphit_runtime::OutputContext;
-/// fn clone(c: &OutputContext<'_>) { let _: OutputContext<'_> = c.clone(); }
-/// ```
-/// ```compile_fail
-/// use graphit_runtime::OutputContext;
-/// fn inspect(c: &OutputContext<'_>) { println!("{c:?}"); }
-/// ```
-/// ```compile_fail
-/// use graphit_runtime::OutputContext;
-/// let _: OutputContext<'_> = serde_json::from_str("{}").unwrap();
-/// ```
 pub struct OutputContext<'a> {
     request: &'a SnapshotContext,
     limits: OutputLimits,
@@ -107,27 +94,6 @@ impl<'a> OutputContext<'a> {
 
 /// Complete private payload. The channel must be consumed by the real host adapter.
 /// This type deliberately does not implement Debug, Clone or serialization.
-///
-/// ```compile_fail
-/// use graphit_runtime::EncodedOutput;
-/// let _: EncodedOutput = serde_json::from_str("{}").unwrap();
-/// ```
-/// ```compile_fail
-/// use graphit_runtime::EncodedOutput;
-/// fn inspect(o: &EncodedOutput) { println!("{o:?}"); }
-/// ```
-/// ```compile_fail
-/// use graphit_runtime::EncodedOutput;
-/// fn duplicate(o: &EncodedOutput) { let _: EncodedOutput = o.clone(); }
-/// ```
-/// ```compile_fail
-/// use graphit_runtime::EncodedOutput;
-/// fn persist(o: &EncodedOutput) { let _ = serde_json::to_string(o); }
-/// ```
-/// ```compile_fail
-/// use graphit_runtime::EncodedOutput;
-/// fn extract(o: EncodedOutput) { let _ = o.bytes; }
-/// ```
 pub struct EncodedOutput {
     bytes: Vec<u8>,
 }

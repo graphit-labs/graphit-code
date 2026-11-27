@@ -55,7 +55,6 @@ to guides and the module contracts they link. Dated evidence retains its origina
 - [Adapter hook enforcement](../architecture/adapter-hook-enforcement.md)
 - [System Architecture Overview](../architecture/architecture_overview.md) — Current Rust process topology, data planes, storage, authorization and module ownership.
 - [Rust agent instruction templates](../architecture/rust-agent-instruction-templates.md)
-- [Rust AI Plain with the native ProcessHost](../architecture/rust-ai-plain-native-process-host.md)
 - [Rust Dream consolidation instructions](../architecture/rust-dream-instructions.md)
 - [Consulta documental e LiveSearch](../architecture/rust-knowledge-ai-live.md)
 - [Referências authored de documentos Knowledge em Rust](../architecture/rust-knowledge-authored-references.md) — Adapter puro e limitado entre metadata documental admitida e referências lógicas Records.
@@ -84,7 +83,6 @@ to guides and the module contracts they link. Dated evidence retains its origina
 - [Projeção semântica Knowledge em Rust](../architecture/rust-knowledge-semantic-pipeline.md)
 - [Configuração tipada Knowledge em Rust](../architecture/rust-knowledge-settings.md) — Resolução pura de docs_dir, README e extensões com origem, limites e contexto Core.
 - [Leitura autenticada de fonte Knowledge no App](../architecture/rust-knowledge-source-admission.md)
-- [Avaliação documental Knowledge com referências e staleness em Rust](../architecture/rust-knowledge-staleness-projection.md) — Composição de rows documentais com kernels reais e clock explícito.
 - [Knowledge e Wiki](../architecture/rust-knowledge-wiki.md) — Contratos documentais ativos, produtores Rust e fronteiras de integração.
 - [Rust policy instructions](../architecture/rust-policy-instructions.md)
 - [Rust skill instructions](../architecture/rust-skill-instructions.md)
@@ -149,7 +147,6 @@ to guides and the module contracts they link. Dated evidence retains its origina
 - [Embeddings Memory PROJECT nativos: contrato planejado](../specs/native_memory_embeddings.md)
 - [Índice lexical Memory PROJECT nativo](../specs/native_memory_search.md)
 - [Native PROJECT Memory creation and current metadata](../specs/native_memory_store.md)
-- [Native process principal observation](../specs/native_process_principal.md)
 - [Native profile manager](../specs/native_profile_manager.md)
 - [Shared native host document transactions](../specs/native_shared_documents.md)
 - [Native Task textual and semantic search](../specs/native_task_search.md)
@@ -208,7 +205,6 @@ to guides and the module contracts they link. Dated evidence retains its origina
 - [Rust Claude one-shot completion](../specs/rust_claude_completion.md)
 - [Rust CLI help](../specs/rust_cli_help.md) — Public help, compiled version and native package commands through one Clap parser.
 - [Rust CLI model installation and selection](../specs/rust_cli_models.md) — Typed model commands in the Rust executable with native installation paths and cancellation.
-- [Rust incremental plain CLI text](../specs/rust_cli_plain.md) — Strict bounded UTF-8 text from the original Process invocation.
 - [Rust CLI version](../specs/rust_cli_version.md)
 - [Rust Codex completion stream](../specs/rust_codex_completion.md) — Consume the pinned Codex JSONL protocol incrementally through the existing ProcessHost and caller's original context.
 - [Rust Cohere text embeddings](../specs/rust_cohere_embeddings.md) — Explicit positional Cohere embeddings with bounded transport and the original execution context.

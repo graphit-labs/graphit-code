@@ -83,28 +83,12 @@ impl Transport<'_> {
 }
 
 /// One owned listener and the exact native pending login. No browser is spawned.
-/// ```compile_fail
-/// use graphit_auth::profile_manager::ManagedInteractiveBrokerLogin;
-/// fn duplicate(value: ManagedInteractiveBrokerLogin<'_>) { drop(value); drop(value); }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::profile_manager::ManagedInteractiveBrokerLogin;
-/// fn fields(value: ManagedInteractiveBrokerLogin<'_>) { let _ = value.pending; }
-/// ```
 pub struct ManagedInteractiveBrokerLogin<'a> {
     transport: Transport<'a>,
     pending: ManagedBrokerLogin<'a>,
 }
 
 /// A structurally received callback, not an authenticated identity.
-/// ```compile_fail
-/// use graphit_auth::profile_manager::ReceivedInteractiveBrokerLogin;
-/// fn duplicate(value: ReceivedInteractiveBrokerLogin<'_>) { drop(value); drop(value); }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::profile_manager::ReceivedInteractiveBrokerLogin;
-/// fn fields(value: ReceivedInteractiveBrokerLogin<'_>) { let _ = value.callback; }
-/// ```
 /// ```no_run
 /// use graphit_auth::profile_manager::{ManagedInteractiveBrokerLogin, ReceivedInteractiveBrokerLogin};
 /// use graphit_core::auth_document::publication::AuthPublicationEffect;

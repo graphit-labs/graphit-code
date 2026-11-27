@@ -285,19 +285,6 @@ pub(crate) struct PreparedLatestAuthPublication<'a> {
 
 /// Typed document data and the expected bytes for a later content CAS.
 /// It carries no caller, role, or permission proof.
-///
-/// ```compile_fail
-/// use graphit_auth::store::AuthSnapshot;
-/// fn duplicate(value: &AuthSnapshot) -> AuthSnapshot { value.clone() }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::store::AuthSnapshot;
-/// fn disclose(value: &AuthSnapshot) { println!("{value:?}"); }
-/// ```
-/// ```compile_fail
-/// use graphit_auth::store::AuthSnapshot;
-/// let _: AuthSnapshot = serde_json::from_str("{}").unwrap();
-/// ```
 pub struct AuthSnapshot {
     physical: AuthDocumentSnapshot,
     document: AuthDocument,

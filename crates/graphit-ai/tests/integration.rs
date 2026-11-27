@@ -19,7 +19,6 @@ mod cli_kimi;
 mod cli_kimi_print;
 mod cli_kiro;
 mod cli_opencode;
-mod cli_plain;
 mod cli_qwen;
 mod cohere_embeddings;
 mod cohere_reranking;

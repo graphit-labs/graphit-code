@@ -35,7 +35,7 @@ HTTP peer is not an authenticated vendor deployment.
 |---|---|
 | Parsing, authored fields and exact bytes | `document`, `document_authored_references`, `compilation_fingerprint`, `publication_metadata`, `native_document_mapping`, `project_document` |
 | Capture, initial publication and file lifecycle | `desired_corpus`, `desired_reconciliation`, `authored_first_publication`, `native_index_publication`, `document_republication`, `source_stream`, `branch_materialization`, `ignore_policy` |
-| References, domains and freshness | `references`, `native_reference_query`, `document_communities`, `published_lint`, `published_metadata_lint`, `staleness`, `staleness_projection`, `embedding_projection` |
+| References, domains and freshness | `references`, `native_reference_query`, `document_communities`, `published_lint`, `published_metadata_lint`, `staleness`, `embedding_projection` |
 | Read, export and imported sources | `document_source`, `preview`, `markdown_export`, `okf_export`, `imported_knowledge`, `imported_reference_query`, `imported_semantic`, `settings` |
 
 | Boundary | Data integration targets |

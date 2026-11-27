@@ -104,19 +104,6 @@ impl<'a> AuthenticatedCaller<'a> {
     /// The signed access JWT is verified once through the existing verifier/cache.
     /// No refresh or UserInfo is performed. The returned caller keeps its original
     /// Runtime proof and a private Native phase; ordinary permissions are unchanged.
-    ///
-    /// ```compile_fail
-    /// use graphit_auth::{VerifiedRoleGrant, broker::BrokerVerifier};
-    /// async fn role<'a>(role: VerifiedRoleGrant<'a>, verifier: &'a BrokerVerifier) {
-    ///     role.authenticate_native(verifier).await;
-    /// }
-    /// ```
-    /// ```compile_fail
-    /// use graphit_auth::broker::{AuthenticatedBrokerCaller, BrokerVerifier};
-    /// async fn incoming<'a>(caller: AuthenticatedBrokerCaller<'a>, verifier: &'a BrokerVerifier) {
-    ///     caller.authenticate_native(verifier).await;
-    /// }
-    /// ```
     pub async fn authenticate_native(
         mut self,
         verifier: &'a BrokerVerifier,

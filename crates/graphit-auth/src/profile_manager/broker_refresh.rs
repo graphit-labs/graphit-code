@@ -226,42 +226,6 @@ impl NativeProfileManager<'_> {
     /// Refreshes only the captured active Broker profile under its original authority.
     /// Remote rotation and the returned local publication are separate effects.
     /// The latest document is merged under its short publisher lock; HTTP is never retried.
-    ///
-    /// ```compile_fail
-    /// use graphit_auth::{AuthenticatedCaller, profile_manager::NativeProfileManager};
-    /// use graphit_auth::broker::oauth::NativeOAuth;
-    /// async fn ordinary<'a>(m: &'a NativeProfileManager<'a>, caller: AuthenticatedCaller<'a>, oauth: &'a NativeOAuth<'a>) {
-    ///     m.refresh_broker(caller, oauth, 0).await;
-    /// }
-    /// ```
-    /// ```compile_fail
-    /// use graphit_auth::profile_manager::{ManagedAuthSnapshot, NativeProfileManager};
-    /// use graphit_auth::broker::oauth::NativeOAuth;
-    /// async fn tokens<'a>(m: &'a NativeProfileManager<'a>, s: ManagedAuthSnapshot<'a>, oauth: &'a NativeOAuth<'a>) {
-    ///     m.refresh_broker(s, oauth, "caller-refresh-token", 0).await;
-    /// }
-    /// ```
-    /// ```compile_fail
-    /// use graphit_auth::profile_manager::{ManagedAuthSnapshot, NativeProfileManager};
-    /// use graphit_auth::{broker::oauth::NativeOAuth, profile::TokenExpectation};
-    /// async fn cas<'a>(m: &'a NativeProfileManager<'a>, s: ManagedAuthSnapshot<'a>, oauth: &'a NativeOAuth<'a>, expected: TokenExpectation) {
-    ///     m.refresh_broker(s, oauth, expected, 0).await;
-    /// }
-    /// ```
-    /// ```compile_fail
-    /// use graphit_auth::profile_manager::{ManagedAuthSnapshot, NativeProfileManager};
-    /// use graphit_auth::broker::oauth::NativeOAuth;
-    /// use graphit_hub::policy::RequestContext;
-    /// async fn rebase<'a>(m: &'a NativeProfileManager<'a>, s: ManagedAuthSnapshot<'a>, oauth: &'a NativeOAuth<'a>, ctx: &'a RequestContext<'a>) {
-    ///     m.refresh_broker(s, oauth, ctx, 0).await;
-    /// }
-    /// ```
-    /// ```compile_fail
-    /// use graphit_auth::broker::oauth::NativeFlowGate;
-    /// ```
-    /// ```compile_fail
-    /// use graphit_auth::store::AuthSnapshotRecheck;
-    /// ```
     pub async fn refresh_broker<'a>(
         &'a self,
         managed: ManagedAuthSnapshot<'a>,

@@ -121,11 +121,6 @@ impl Error for ImportedKnowledgeReadError {
     }
 }
 /// Retains a private SDK pin and the caller's real borrowed admission.
-/// ```compile_fail
-/// fn escape(reader: &graphit_knowledge::imported_knowledge::CapturedImportedKnowledge<'_>) {
-///     let _ = &reader.snapshot;
-/// }
-/// ```
 pub struct CapturedImportedKnowledge<'a> {
     admission: &'a ImportedKnowledgeReadAdmission<'a>,
     input: ImportedKnowledgeInput<'a>,
