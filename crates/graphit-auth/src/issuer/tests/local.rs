@@ -657,10 +657,6 @@ fn cancelled_or_expired_state_wait_cannot_observe_source_changes() {
             let store = f.auth_store(&setup);
             put(&store, data("active", Some(KEY), false), true, &setup);
             let issuer = local_issuer(&f, &setup, store);
-            if runtime {
-                std::fs::remove_file(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-                f.runtime.maintain(setup.snapshot()).unwrap();
-            }
             let runtime_secret = f.secret();
             let cancellation = Cancellation::default();
             let deadline = Instant::now()

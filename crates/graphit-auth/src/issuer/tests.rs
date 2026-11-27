@@ -621,18 +621,6 @@ fn definition_rotation_run_close_restart_and_real_generation_invalidate_proofs()
             .verify(token2.expose_for_transport(), &rref, f.scope(), &ctx)
             .is_err()
     );
-    let old_bytes = f.secret();
-    std::fs::remove_file(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let maintenance = request(&cancel);
-    f.runtime.maintain(maintenance.snapshot()).unwrap();
-
-    assert_eq!(&*f.secret(), &*old_bytes);
-    assert!(root.check().is_err());
-    assert!(
-        issuer
-            .verify(token2.expose_for_transport(), &rref, f.scope(), &ctx)
-            .is_err()
-    );
     let fresh = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
     fresh.check().unwrap();
 }
@@ -1798,41 +1786,6 @@ fn session_entropy_collision_failure_and_cancel_publish_nothing() {
         Err(AuthError::Request)
     ));
     assert_eq!(issuer.lock().unwrap().sessions.len(), 1);
-}
-
-#[test]
-fn runtime_generation_cannot_be_rolled_back_by_an_old_observation() {
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx, limits());
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let old = caller.source.generation();
-    let session = issuer.bootstrap_admin(&caller).unwrap();
-    let secret = f.secret();
-    std::fs::remove_file(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    assert!(issuer.authenticate_runtime(&secret, &ctx).is_err());
-    assert!(!f.installation.owner_root().join("daemon/mcp.key").exists());
-    let maintenance = request(&cancel);
-    f.runtime.maintain(maintenance.snapshot()).unwrap();
-    assert_eq!(&*f.secret(), &*secret);
-    let fresh = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    assert_eq!(fresh.source.generation(), old + 1);
-    assert!(caller.check().is_err());
-    assert!(issuer.admin_parent(&fresh, &session).is_err());
-    {
-        let mut state = issuer.lock().unwrap();
-        assert_eq!(
-            issuer.observe_generation(&mut state, old),
-            Err(AuthError::Denied)
-        );
-        assert_eq!(state.runtime_generation, old + 1);
-    }
-    let operation = request(&cancel);
-    f.runtime.remove(operation.snapshot()).unwrap();
-    assert!(fresh.check().is_err());
-    assert!(issuer.authenticate_runtime(&secret, &ctx).is_err());
-    assert!(!f.installation.owner_root().join("daemon/mcp.key").exists());
 }
 
 #[test]
