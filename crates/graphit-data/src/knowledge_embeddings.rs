@@ -97,18 +97,6 @@ pub fn native_knowledge_embedding_dimensions(
     index::semantic::dimensions(schema).map_err(KnowledgeEmbeddingError::from)
 }
 
-/// Observe an exact retained NN generation and validate its complete schema.
-/// This reads no vector rows and grants no authority to use the snapshot.
-pub fn knowledge_embedding_snapshot_metadata(
-    pin: &BranchSnapshot,
-) -> Result<(KnowledgeEmbeddingGeneration, NonZeroU32), KnowledgeEmbeddingError> {
-    let dimensions = u32::try_from(width(pin.schema())?)
-        .ok()
-        .and_then(NonZeroU32::new)
-        .ok_or(KnowledgeEmbeddingError::InvalidStored("dimensions"))?;
-    Ok((generation(pin), dimensions))
-}
-
 fn generation(pin: &BranchSnapshot) -> KnowledgeEmbeddingGeneration {
     KnowledgeEmbeddingGeneration {
         version: pin.version(),
