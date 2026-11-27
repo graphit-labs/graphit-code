@@ -818,7 +818,11 @@ impl<'profile> SyntaxPreparation<'profile, '_> {
                     original,
                     &mut nn_file,
                 )
-                .map_err(err)?;
+                .map_err(|error| match error {
+                    // Keep parser-resource causes such as Unsupported grammars visible.
+                    graphit_ast::semantic_graph::AstGraphError::Operation(error) => error,
+                    error => err(error),
+                })?;
             super::graph::append(
                 graph,
                 batch,
