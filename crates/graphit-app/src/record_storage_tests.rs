@@ -961,13 +961,11 @@ impl Client {
                     request.snapshot(),
                     &admission,
                     policy,
-                    selection,
                     *input,
                 )
                 .await
-                .map_err(|e| e.to_string())?
-                .encode()
-                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())
+                .and_then(|output| serde_json::to_vec(&output).map_err(|e| e.to_string()))?
             }
             crate::foreground_memory::Query::Search(input) => {
                 let admission = authority
@@ -1077,9 +1075,8 @@ impl Client {
                     .map_err(|e| e.to_string())?;
                 crate::foreground_memory::mutation::user(request.snapshot(), &write, policy, *input)
                     .await
-                    .map_err(|e| e.to_string())?
-                    .encode()
-                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())
+                    .and_then(|output| serde_json::to_vec(&output).map_err(|e| e.to_string()))?
             }
             query => {
                 let read = issuer

@@ -423,7 +423,6 @@ async fn verified_user_index_through_project_selected_proxy_preserves_subject_an
         request.snapshot(),
         &write,
         CreateMemory {
-            idempotency_key: "user-index".into(),
             title: "User index".into(),
             body: "userindexneedle belongs to verified subject".into(),
             attributes: graphit_records::memory_attributes::MemoryAttributes {

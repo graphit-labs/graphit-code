@@ -719,7 +719,6 @@ async fn seed<'a>(
         original.snapshot(),
         &task,
         CreateSession {
-            idempotency_key: format!("{name}-session"),
             title: name.into(),
             description: "PRIVATE_SESSION_BODY".into(),
             strategy: "actual native".into(),
@@ -852,7 +851,6 @@ async fn add_memory<'a>(
         original.snapshot(),
         &memory,
         CreateMemory {
-            idempotency_key: format!("{name}-memory"),
             title: name.into(),
             body: "PRIVATE_MEMORY_BODY".into(),
             attributes: MemoryAttributes {

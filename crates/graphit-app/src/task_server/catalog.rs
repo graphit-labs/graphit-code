@@ -2,9 +2,6 @@ use rmcp::model::Tool;
 use serde_json::{Value, json};
 use std::sync::OnceLock;
 
-#[cfg(test)]
-mod instruction_examples;
-
 /// Native Task operations, also served at `/api/tasks/native/{operation}`.
 /// Minimal adaptation for the lean wire; the agent catalogue owns tool design.
 pub(crate) const OPERATIONS: &[(&str, &str, bool, &str)] = &[

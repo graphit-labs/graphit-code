@@ -2,18 +2,54 @@
 use super::*;
 use graphit_auth::{Permission, ProjectWriteOperation};
 use graphit_records::{
+    gates::TaskStatus,
     reference_projection::AuthoredReferencesField,
-    task_spec::{CheckKind, TaskId},
+    task_protocol::RecordView,
+    task_spec::TaskId,
     task_store::{
-        ClaimToken, ClaimUpdate, CreateCheck, CreateSession, CreateTask, NativeTaskStore,
-        ProgressUpdate, SessionId, Task, TaskCommentKind, TaskCommentUpdate,
+        NativeTaskStore, NewSession, NewTask, Note, NoteKind, NoteTarget, RecordGet, SessionId,
+        Task, TaskPatch,
     },
 };
 
 struct Seed {
     session: SessionId,
     task: Task,
-    token: ClaimToken,
+}
+async fn view(
+    original: &RequestContext<'_>,
+    read: &graphit_auth::ProjectReadAdmission<'_>,
+    id: impl Into<graphit_records::task_store::RecordId>,
+    limits: graphit_records::task_store::TaskStoreReadLimits,
+) -> Value {
+    let read = NativeTaskStore::read_record(
+        original.snapshot(),
+        read,
+        RecordGet {
+            id: id.into(),
+            history: false,
+            comments: false,
+        },
+        limits,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    serde_json::to_value(RecordView::from(read)).unwrap()
+}
+fn new_task(session_id: SessionId, title: &str, description: &str) -> NewTask {
+    NewTask {
+        commit: None,
+        session_id,
+        parent_id: None,
+        depends_on: vec![],
+        title: title.into(),
+        description: description.into(),
+        task_type: "task".into(),
+        priority: 1,
+        schedule: None,
+        acceptance: vec!["Retain the complete acceptance.".into()],
+    }
 }
 async fn seed(
     fixture: &super::super::super::test_fixture::Fixture,
@@ -57,8 +93,7 @@ async fn seed(
     let session = NativeTaskStore::create_session(
         original.snapshot(),
         &write,
-        CreateSession {
-            idempotency_key: format!("session-{key}"),
+        NewSession {
             title: format!("Intent {key} ação"),
             description: "Full intent α {{ data }}".into(),
             strategy: "Strategy: preserve Original and complete history.".into(),
@@ -68,27 +103,14 @@ async fn seed(
     )
     .await
     .unwrap();
-    let claimed_session = NativeTaskStore::claim_session(
+    NativeTaskStore::add_note(
         original.snapshot(),
         &coordinate,
-        session.id,
-        Duration::from_secs(600),
-        limits.write,
-    )
-    .await
-    .unwrap();
-    NativeTaskStore::checkpoint_session(
-        original.snapshot(),
-        &coordinate,
-        session.id,
-        ProgressUpdate {
-            claim: ClaimUpdate {
-                token: &claimed_session.token,
-                expected_revision: claimed_session.record.revision,
-            },
-            lease: Duration::from_secs(600),
-            summary: "Session checkpoint with Unicode ação".into(),
-            next_step: "Recover explicit selected work.".into(),
+        session.id.into(),
+        Note {
+            kind: NoteKind::Progress,
+            body: "Session checkpoint with Unicode ação".into(),
+            next_step: Some("Recover explicit selected work.".into()),
         },
         AuthoredReferencesField::Omitted,
         limits.write,
@@ -98,69 +120,48 @@ async fn seed(
     let task = NativeTaskStore::create_task(
         original.snapshot(),
         &write,
-        CreateTask {
-            commit: None,
-            idempotency_key: format!("task-{key}"),
-            session_id: session.id,
-            parent_id: None,
-            depends_on: vec![],
-            title: format!("Work {key}"),
-            description: "Complete task specification\n{{ literal }} α".into(),
-            task_type: "task".into(),
-            priority: 1,
-            schedule: None,
-            checks: vec![
-                CreateCheck {
-                    kind: CheckKind::Acceptance,
-                    text: "Retain the complete checks.".into(),
-                },
-                CreateCheck {
-                    kind: CheckKind::Test,
-                    text: "Read the actual complete context.".into(),
-                },
-            ],
+        new_task(
+            session.id,
+            &format!("Work {key}"),
+            "Complete task specification\n{{ literal }} α",
+        ),
+        AuthoredReferencesField::Omitted,
+        limits.write,
+    )
+    .await
+    .unwrap();
+    NativeTaskStore::update_task(
+        original.snapshot(),
+        &write,
+        task.specification.id,
+        TaskPatch {
+            status: Some(TaskStatus::InProgress),
+            ..TaskPatch::default()
         },
         AuthoredReferencesField::Omitted,
         limits.write,
     )
     .await
     .unwrap();
-    let claim = NativeTaskStore::claim_task(
+    let NoteTarget::Comment { task, .. } = NativeTaskStore::add_note(
         original.snapshot(),
         &write,
-        task.specification.id,
-        Duration::from_secs(600),
-        limits.write,
-    )
-    .await
-    .unwrap();
-    let commented = NativeTaskStore::add_task_comment(
-        original.snapshot(),
-        &write,
-        task.specification.id,
-        TaskCommentUpdate {
-            claim: ClaimUpdate {
-                token: &claim.token,
-                expected_revision: claim.record.specification.revision,
-            },
-            lease: Duration::from_secs(600),
-            idempotency_key: format!("comment-{key}"),
-            kind: TaskCommentKind::Decision,
+        task.specification.id.into(),
+        Note {
+            kind: NoteKind::Decision,
             body: "Decisão completa α".into(),
+            next_step: None,
         },
         AuthoredReferencesField::Omitted,
         limits.write,
     )
     .await
-    .unwrap();
-    let task = match commented {
-        graphit_records::task_store::TaskCommentOutcome::Created { task, .. } => task,
-        _ => panic!("new native comment"),
+    .unwrap() else {
+        panic!("new native comment")
     };
     Seed {
         session: session.id,
         task,
-        token: claim.token,
     }
 }
 fn text(result: CallToolResult) -> String {
@@ -183,7 +184,7 @@ fn selected(seed: &Seed, event: &str) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn explicit_task_context_uses_current_records_and_page_cursors_over_root_mcp_and_cli() {
+async fn explicit_task_context_uses_current_records_over_root_mcp_and_cli() {
     let fixture = configured(
         &[
             Permission::Read(Module::Task),
@@ -231,70 +232,25 @@ async fn explicit_task_context_uses_current_records_and_page_cursors_over_root_m
     let extra = NativeTaskStore::create_task(
         original.snapshot(),
         &write,
-        CreateTask {
-            commit: None,
-            idempotency_key: "explicit-extra".into(),
-            session_id: seed.session,
-            parent_id: None,
-            depends_on: vec![],
-            title: "Second selected task".into(),
-            description: "Caller ordering must be preserved.".into(),
-            task_type: "task".into(),
-            priority: 1,
-            schedule: None,
-            checks: vec![
-                CreateCheck {
-                    kind: CheckKind::Acceptance,
-                    text: "Preserve caller order.".into(),
-                },
-                CreateCheck {
-                    kind: CheckKind::Test,
-                    text: "Compare the complete public detail.".into(),
-                },
-            ],
-        },
+        new_task(
+            seed.session,
+            "Second selected task",
+            "Caller ordering must be preserved.",
+        ),
         AuthoredReferencesField::Omitted,
         task_policy.write,
     )
     .await
     .unwrap();
-    let extra_detail = NativeTaskStore::read_task(
-        original.snapshot(),
+    let extra_view = view(&original, &read, extra.specification.id, task_policy.read).await;
+    let before_session = view(&original, &read, seed.session, task_policy.read).await;
+    let before_task = view(
+        &original,
         &read,
-        graphit_records::task_store::TaskGetInput::current(extra.specification.id),
+        seed.task.specification.id,
         task_policy.read,
     )
-    .await
-    .unwrap()
-    .unwrap();
-    let before_session = NativeTaskStore::read_session(
-        original.snapshot(),
-        &read,
-        graphit_records::task_store::SessionGetInput::current(seed.session),
-        task_policy.read,
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    let before_task = NativeTaskStore::read_task(
-        original.snapshot(),
-        &read,
-        graphit_records::task_store::TaskGetInput::current(seed.task.specification.id),
-        task_policy.read,
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(before_session.history.is_none());
-    assert!(before_task.history.is_none() && before_task.comments.is_none());
-    assert_eq!(
-        before_session.last_event.as_ref().unwrap().record,
-        before_session.session
-    );
-    assert_eq!(
-        before_task.last_event.as_ref().unwrap().record,
-        before_task.task
-    );
+    .await;
     let (connection, serving) = client(&fixture).await;
     let mut hook_input = selected(&seed, "SessionStart");
     hook_input["task_context"]["task_ids"] =
@@ -306,111 +262,34 @@ async fn explicit_task_context_uses_current_records_and_page_cursors_over_root_m
             .unwrap(),
     );
     assert!(first.contains("PROJECT Task state: loaded."));
-    assert!(first.contains("Task recovery below is observational."));
-    assert!(!first.contains("Task sessions and claims were not restored"));
     let payload = projection(&first);
+    assert_eq!(payload["session"], before_session);
+    assert_eq!(payload["tasks"], json!([extra_view, before_task]));
+    assert_eq!(payload["session"]["kind"], "session");
     assert_eq!(
-        payload["session"],
-        serde_json::to_value(&before_session).unwrap()
+        payload["session"]["progress"]["summary"],
+        "Session checkpoint with Unicode ação"
     );
-    assert_eq!(payload["tasks"], json!([extra_detail, before_task]));
-    assert!(payload["session"].get("events").is_none());
-    assert!(payload["session"]["history"].is_null());
-    assert!(payload["tasks"][1].get("events").is_none());
-    assert!(payload["tasks"][1]["history"].is_null());
-    assert!(payload["tasks"][1]["comments"].is_null());
-    assert!(payload["session"]["history_start_cursor"].is_string());
-    assert!(payload["tasks"][1]["history_start_cursor"].is_string());
-    assert!(payload["tasks"][1]["comments_start_cursor"].is_string());
-
-    let recovered_session = NativeTaskStore::read_session(
-        original.snapshot(),
-        &read,
-        graphit_records::task_store::SessionGetInput {
-            id: seed.session,
-            history: Some(graphit_records::task_store::SessionDetailPageInput {
-                page_size: std::num::NonZeroUsize::new(8).unwrap(),
-                cursor: Some(
-                    serde_json::from_value(payload["session"]["history_start_cursor"].clone())
-                        .unwrap(),
-                ),
-            }),
-        },
-        task_policy.read,
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    let session_history = recovered_session.history.unwrap();
-    assert_eq!(session_history.events.len(), 2);
-    assert!(session_history.next_cursor.is_none());
-    assert_eq!(
-        session_history.events.last().unwrap().record,
-        before_session.session
-    );
-    let recovered_comments = NativeTaskStore::read_task(
-        original.snapshot(),
-        &read,
-        graphit_records::task_store::TaskGetInput {
-            id: seed.task.specification.id,
-            history: None,
-            comments: Some(graphit_records::task_store::TaskDetailPageInput {
-                page_size: std::num::NonZeroUsize::new(8).unwrap(),
-                cursor: Some(
-                    serde_json::from_value(payload["tasks"][1]["comments_start_cursor"].clone())
-                        .unwrap(),
-                ),
-            }),
-        },
-        task_policy.read,
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    let comments = recovered_comments.comments.unwrap();
-    assert_eq!(comments.comments.len(), 1);
-    assert_eq!(comments.comments[0].body, "Decisão completa α");
-    assert!(comments.next_cursor.is_none());
-    assert!(!first.contains("claim_token"));
-    assert!(!first.contains("TransportToken"));
-    // The private token from a real write receipt is never part of the public models.
-    assert!(!first.contains(&serde_json::to_string(seed.token.as_bytes()).unwrap()));
-    assert_eq!(
-        NativeTaskStore::read_session(
-            original.snapshot(),
-            &read,
-            graphit_records::task_store::SessionGetInput::current(seed.session),
-            task_policy.read
-        )
-        .await
-        .unwrap()
-        .unwrap(),
-        before_session
-    );
-    assert_eq!(
-        NativeTaskStore::read_task(
-            original.snapshot(),
-            &read,
-            graphit_records::task_store::TaskGetInput::current(seed.task.specification.id),
-            task_policy.read
-        )
-        .await
-        .unwrap()
-        .unwrap(),
-        before_task
-    );
-    let changed = NativeTaskStore::progress_task(
+    for record in [&payload["session"], &payload["tasks"][1]] {
+        assert!(record.get("history").is_none());
+        assert!(record.get("comments").is_none());
+    }
+    for removed in [
+        "claim_token",
+        "lease_expires_at",
+        "idempotency_key",
+        "fence",
+    ] {
+        assert!(!first.contains(removed), "{removed}");
+    }
+    NativeTaskStore::add_note(
         original.snapshot(),
         &write,
-        seed.task.specification.id,
-        ProgressUpdate {
-            claim: ClaimUpdate {
-                token: &seed.token,
-                expected_revision: seed.task.specification.revision,
-            },
-            lease: Duration::from_secs(600),
-            summary: "New checkpoint after context compaction α".into(),
-            next_step: "Continue this exact Graphit task.".into(),
+        seed.task.specification.id.into(),
+        Note {
+            kind: NoteKind::Progress,
+            body: "New checkpoint after context compaction α".into(),
+            next_step: Some("Continue this exact Graphit task.".into()),
         },
         AuthoredReferencesField::Omitted,
         task_policy.write,
@@ -458,48 +337,18 @@ async fn explicit_task_context_uses_current_records_and_page_cursors_over_root_m
     .unwrap();
     let repeated = String::from_utf8(bytes).unwrap();
     let current = projection(&repeated);
-    assert_eq!(current["session"]["session"], payload["session"]["session"]);
-    assert_eq!(
-        current["session"]["creation"],
-        payload["session"]["creation"]
-    );
-    assert_eq!(
-        current["session"]["last_event"],
-        payload["session"]["last_event"]
-    );
-    // The new Task publication advances the shared dataset pin even for
-    // unchanged selected records; the hook must return fresh producer cursors.
-    assert_ne!(
-        current["session"]["generation"],
-        payload["session"]["generation"]
-    );
-    assert_ne!(
-        current["session"]["history_start_cursor"],
-        payload["session"]["history_start_cursor"]
-    );
-    assert_eq!(
-        current["tasks"][1]["task"],
-        serde_json::to_value(changed).unwrap()
-    );
-    assert_eq!(current["tasks"][0]["task"], payload["tasks"][0]["task"]);
-    assert_eq!(
-        current["tasks"][0]["creation"],
-        payload["tasks"][0]["creation"]
-    );
-    assert!(current["tasks"][0]["history"].is_null());
-    assert!(current["tasks"][0]["comments"].is_null());
+    assert_eq!(current["session"], payload["session"]);
+    assert_eq!(current["tasks"][0], payload["tasks"][0]);
     assert!(repeated.contains("New checkpoint after context compaction α"));
     assert!(!first.contains("New checkpoint after context compaction α"));
-    let after = NativeTaskStore::read_task(
-        original.snapshot(),
+    let after = view(
+        &original,
         &read,
-        graphit_records::task_store::TaskGetInput::current(seed.task.specification.id),
+        seed.task.specification.id,
         task_policy.read,
     )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(current["tasks"][1], serde_json::to_value(after).unwrap());
+    .await;
+    assert_eq!(current["tasks"][1], after);
     // A repeated prompt re-reads current work; it performs no ownership mutation.
     hook_input["event"] = json!("UserPromptSubmit");
     let again = text(connection.call_tool(request(hook_input)).await.unwrap());

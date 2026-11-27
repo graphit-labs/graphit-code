@@ -84,7 +84,6 @@ async fn memory(
         original.snapshot(),
         &write,
         CreateMemory {
-            idempotency_key: key.into(),
             title: key.into(),
             body: format!("memory {key}"),
             attributes: graphit_records::memory_attributes::MemoryAttributes {

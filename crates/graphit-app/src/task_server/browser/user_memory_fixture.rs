@@ -142,8 +142,8 @@ pub(crate) async fn seed(
                 .await
                 .unwrap()
         }
-        Seed::Delete(id, input) => {
-            NativeUserMemoryStore::delete(original.snapshot(), &admission, id, input, limits)
+        Seed::Delete(id) => {
+            NativeUserMemoryStore::delete(original.snapshot(), &admission, id, limits)
                 .await
                 .unwrap()
         }

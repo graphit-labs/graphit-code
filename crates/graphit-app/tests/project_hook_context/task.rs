@@ -4,10 +4,9 @@ use graphit_app::project_hook_context::TaskContextSelection;
 use graphit_core::version_context::ScopedPin;
 use graphit_records::{
     reference_projection::AuthoredReferencesField,
-    task_spec::CheckKind,
     task_store::{
-        CreateCheck, CreateSession, CreateTask, NativeTaskStore, TaskStoreError,
-        TaskStoreReadLimits, TaskStoreWriteLimits,
+        NativeTaskStore, NewSession, NewTask, RecordGet, TaskStoreError, TaskStoreReadLimits,
+        TaskStoreWriteLimits,
     },
 };
 
@@ -108,8 +107,7 @@ async fn task_context_preserves_real_admission_request_and_recipient_failures() 
     let foreign_session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &foreign_write,
-        CreateSession {
-            idempotency_key: "foreign-pair-session".into(),
+        NewSession {
             title: "Foreign real Task corpus".into(),
             description: "A genuine session in the other project.".into(),
             strategy: "Do not mix this with Memory A.".into(),
@@ -238,8 +236,7 @@ async fn selected_task_escaped_json_over_cap_is_causal_and_readonly() {
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
-        CreateSession {
-            idempotency_key: "bounded-session".into(),
+        NewSession {
             title: "Bounded full intent".into(),
             description: "Keep the whole session.".into(),
             strategy: "Fail instead of truncating.".into(),
@@ -252,9 +249,8 @@ async fn selected_task_escaped_json_over_cap_is_causal_and_readonly() {
     let task = NativeTaskStore::create_task(
         ctx.snapshot(),
         &write,
-        CreateTask {
+        NewTask {
             commit: None,
-            idempotency_key: "bounded-task".into(),
             session_id: session.id,
             parent_id: None,
             depends_on: vec![],
@@ -263,26 +259,21 @@ async fn selected_task_escaped_json_over_cap_is_causal_and_readonly() {
             task_type: "task".into(),
             priority: 1,
             schedule: None,
-            checks: vec![
-                CreateCheck {
-                    kind: CheckKind::Acceptance,
-                    text: "Return the whole context or fail.".into(),
-                },
-                CreateCheck {
-                    kind: CheckKind::Test,
-                    text: "No useful prefix.".into(),
-                },
-            ],
+            acceptance: vec!["Return the whole context or fail.".into()],
         },
         AuthoredReferencesField::Omitted,
         task_write_limits(),
     )
     .await
     .unwrap();
-    let before = NativeTaskStore::read_task(
+    let before = NativeTaskStore::read_record(
         ctx.snapshot(),
         &read,
-        graphit_records::task_store::TaskGetInput::current(task.specification.id),
+        RecordGet {
+            id: task.specification.id.into(),
+            history: false,
+            comments: false,
+        },
         task_read_limits(),
     )
     .await
@@ -327,11 +318,15 @@ async fn selected_task_escaped_json_over_cap_is_causal_and_readonly() {
     assert!(cause.source().is_some());
     assert!(!format!("{cause:?}").contains("Complete escaped task"));
     assert_eq!(
-        NativeTaskStore::read_task(
+        NativeTaskStore::read_record(
             ctx.snapshot(),
             &read,
-            graphit_records::task_store::TaskGetInput::current(task.specification.id),
-            task_read_limits()
+            RecordGet {
+                id: task.specification.id.into(),
+                history: false,
+                comments: false,
+            },
+            task_read_limits(),
         )
         .await
         .unwrap()
@@ -354,10 +349,14 @@ async fn selected_task_escaped_json_over_cap_is_causal_and_readonly() {
     assert!(body(&paired).contains("PROJECT Memory state: loaded."));
     assert!(body(&paired).contains("PROJECT paired-memory"));
     assert_eq!(
-        NativeTaskStore::read_task(
+        NativeTaskStore::read_record(
             ctx.snapshot(),
             &read,
-            graphit_records::task_store::TaskGetInput::current(task.specification.id),
+            RecordGet {
+                id: task.specification.id.into(),
+                history: false,
+                comments: false,
+            },
             task_read_limits(),
         )
         .await

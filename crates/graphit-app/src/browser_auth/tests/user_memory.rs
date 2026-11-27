@@ -7,7 +7,7 @@ use graphit_auth::{Permission, broker::BrokerPolicy};
 use graphit_core::module_settings::Module;
 use graphit_records::{
     memory_attributes::{MemoryAttributes, MemoryClass},
-    memory_store::{CreateMemory, DeleteMemory, UpdateMemory},
+    memory_store::{CreateMemory, UpdateMemory},
 };
 
 fn tasks(
@@ -24,7 +24,6 @@ const WRITE: [Permission; 4] = [
 ];
 fn input(key: &str, mandatory: bool) -> CreateMemory {
     CreateMemory {
-        idempotency_key: key.into(),
         title: key.into(),
         body: format!("literal body {key} β"),
         attributes: MemoryAttributes {
@@ -397,9 +396,6 @@ async fn persisted_current_creation_history_filters_delete_and_subject_isolation
         native::Seed::Update(
             first.id,
             UpdateMemory {
-                expected_revision: 1,
-                idempotency_key: "update".into(),
-                reason: "literal reason".into(),
                 title: None,
                 body: Some("updated body".into()),
                 classification: Some(MemoryClass::Decision),
@@ -487,20 +483,7 @@ async fn persisted_current_creation_history_filters_delete_and_subject_isolation
         .await
         .unwrap();
     assert!(other_read["native"].is_null());
-    native::seed(
-        server,
-        &verifier,
-        &token,
-        native::Seed::Delete(
-            first.id,
-            DeleteMemory {
-                expected_revision: 2,
-                idempotency_key: "delete".into(),
-                reason: "deleted".into(),
-            },
-        ),
-    )
-    .await;
+    native::seed(server, &verifier, &token, native::Seed::Delete(first.id)).await;
     let deleted: Value = read(&f, &cookie, "get", json!({"id":first.id}))
         .await
         .json()
@@ -518,14 +501,7 @@ async fn persisted_current_creation_history_filters_delete_and_subject_isolation
         server,
         &verifier,
         &token,
-        native::Seed::Delete(
-            mandatory.id,
-            DeleteMemory {
-                expected_revision: 1,
-                idempotency_key: "delete mandatory".into(),
-                reason: "empty live catalogue".into(),
-            },
-        ),
+        native::Seed::Delete(mandatory.id),
     )
     .await;
     let empty: Value = read(&f, &cookie, "list", json!({}))

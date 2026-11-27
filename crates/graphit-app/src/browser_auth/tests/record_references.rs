@@ -661,7 +661,6 @@ async fn record_references_literal_backlinks_and_native_reader_descriptors_survi
 
 fn memory(key: &str, references: Vec<MemoryReference>) -> CreateMemory {
     CreateMemory {
-        idempotency_key: key.into(),
         title: key.into(),
         body: format!("Complete body {key}"),
         attributes: MemoryAttributes {

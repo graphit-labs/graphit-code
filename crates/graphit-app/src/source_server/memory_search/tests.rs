@@ -326,9 +326,8 @@ fn write_limits(source: &SourceFixture) -> MemoryStoreWriteLimits {
         max_row_bytes: NonZeroUsize::new(2097152).unwrap(),
     }
 }
-fn input(key: &str, body: &str) -> CreateMemory {
+fn input(_key: &str, body: &str) -> CreateMemory {
     CreateMemory {
-        idempotency_key: key.into(),
         title: "Memory record".into(),
         body: body.into(),
         attributes: MemoryAttributes {
@@ -377,11 +376,8 @@ async fn update(
     .await
     .unwrap()
 }
-fn change(memory: &Memory, key: &str, body: &str) -> UpdateMemory {
+fn change(_memory: &Memory, _key: &str, body: &str) -> UpdateMemory {
     UpdateMemory {
-        expected_revision: memory.revision,
-        idempotency_key: key.into(),
-        reason: "fixture revision".into(),
         title: None,
         body: Some(body.into()),
         classification: None,
@@ -765,19 +761,9 @@ async fn actual_memory_modes_http_rpc_preserve_archive_channels_filters_and_unav
         admissions!(
             source, 0, cancel, request, _issuer, _caller, _authority, _read, write
         );
-        NativeMemoryStore::delete(
-            request.snapshot(),
-            &write,
-            third.id,
-            DeleteMemory {
-                expected_revision: third.revision,
-                idempotency_key: "delete-history".into(),
-                reason: "fixture deletion".into(),
-            },
-            write_limits(source),
-        )
-        .await
-        .unwrap();
+        NativeMemoryStore::delete(request.snapshot(), &write, third.id, write_limits(source))
+            .await
+            .unwrap();
     }
     let deleted = query(
         &runtime,

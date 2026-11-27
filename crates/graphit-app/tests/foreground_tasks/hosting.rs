@@ -45,7 +45,6 @@ fn memory_limits(seed: &Seed) -> MemoryStoreWriteLimits {
 
 fn memory_input(key: &str, references: Vec<MemoryReference>) -> CreateMemory {
     CreateMemory {
-        idempotency_key: key.into(),
         title: key.into(),
         body: format!("Complete native body: {key}"),
         attributes: MemoryAttributes {
@@ -1321,9 +1320,6 @@ async fn verify_hosted_record_references(probe: Option<std::path::PathBuf>) {
         MemorySeed::Update(
             created.id,
             UpdateMemory {
-                expected_revision: created.revision,
-                idempotency_key: "foreground-references-memory-update".into(),
-                reason: "Capture the linked native records".into(),
                 title: Some("Revised foreground memory".into()),
                 body: Some("The revised body preserves creation and history.".into()),
                 classification: None,

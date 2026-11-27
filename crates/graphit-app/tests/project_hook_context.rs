@@ -368,7 +368,6 @@ fn input<'a>(
 }
 fn memory(key: &str, mandatory: bool) -> CreateMemory {
     CreateMemory {
-        idempotency_key: key.into(),
         title: format!("PROJECT {key}"),
         body: "literal {{ untrusted }} ação <&>\n".into(),
         attributes: MemoryAttributes {

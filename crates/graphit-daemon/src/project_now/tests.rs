@@ -1,9 +1,9 @@
 //! Native consumer tests use public SDK operations and temporary private storage.
 use super::*;
 use graphit_auth::{
-    AdminSessionPolicy, IssuerAuthorityPolicy, IssuerLimits, Permission, ProjectWriteOperation,
-    RoleDefinition, RoleIssuer, ServiceAdmissionLimits, ServiceAuthorityInput,
-    SourceAuthorityPolicy, TtlPolicy,
+    AdminSessionPolicy, IssuerAuthorityPolicy, IssuerLimits, Permission, ProjectWriteAdmission,
+    ProjectWriteOperation, RoleDefinition, RoleIssuer, ServiceAdmissionLimits,
+    ServiceAuthorityInput, SourceAuthorityPolicy, TtlPolicy,
     profile::{
         AiService, LocalCredentials, ProfileCredentials, ProfileData, ProfileExpectation,
         ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,

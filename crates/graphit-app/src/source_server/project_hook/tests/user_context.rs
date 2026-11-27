@@ -15,8 +15,8 @@ use graphit_daemon::broker_verifiers::BrokerVerifierCache;
 use graphit_records::{
     memory_attributes::{MemoryAttributes, MemoryClass},
     memory_store::{
-        CreateMemory, DeleteMemory, Memory, MemoryListFilter, MemoryStoreWriteLimits,
-        NativeMemoryStore, UpdateMemory,
+        CreateMemory, Memory, MemoryListFilter, MemoryStoreWriteLimits, NativeMemoryStore,
+        UpdateMemory,
     },
     user_memory_store::{NativeUserMemoryStore, UserMemoryListRead},
 };
@@ -78,7 +78,6 @@ fn write_limits(source: &SourceFixture) -> MemoryStoreWriteLimits {
 }
 fn memory(key: &str, body: &str, mandatory: bool) -> CreateMemory {
     CreateMemory {
-        idempotency_key: key.into(),
         title: format!("Native USER {key} ação"),
         body: body.into(),
         attributes: MemoryAttributes {
@@ -206,19 +205,9 @@ async fn delete_user(
             UserMemoryWriteOperation::Memory,
         )
         .unwrap();
-    NativeUserMemoryStore::delete(
-        request.snapshot(),
-        &write,
-        current.id,
-        DeleteMemory {
-            expected_revision: current.revision,
-            idempotency_key: "remove-transient".into(),
-            reason: "Prepare actual published empty corpus.".into(),
-        },
-        write_limits(source),
-    )
-    .await
-    .unwrap();
+    NativeUserMemoryStore::delete(request.snapshot(), &write, current.id, write_limits(source))
+        .await
+        .unwrap();
 }
 async fn user_list(
     source: &SourceFixture,
@@ -284,9 +273,6 @@ async fn update_body(
         &write,
         current.id,
         UpdateMemory {
-            expected_revision: current.revision,
-            idempotency_key: "current-user-body".into(),
-            reason: "Refresh current USER context.".into(),
             title: None,
             body: Some(body.into()),
             classification: None,

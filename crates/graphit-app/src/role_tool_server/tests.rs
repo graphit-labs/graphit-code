@@ -2201,7 +2201,6 @@ async fn seed_role_prompt_memory(
             original.snapshot(),
             &admission,
             CreateMemory {
-                idempotency_key: format!("prompt-{selected}-{name}"),
                 title: format!("project {selected} {name}"),
                 body: format!(
                     "literal current PROJECT {selected} {name} ação <&> {{{{ data }}}}\n"

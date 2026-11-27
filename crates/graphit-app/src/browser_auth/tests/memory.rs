@@ -6,12 +6,11 @@ use crate::task_server::{
 };
 use graphit_records::{
     memory_attributes::{MemoryAttributes, MemoryClass},
-    memory_store::{CreateMemory, DeleteMemory, MemoryId, UpdateMemory},
+    memory_store::{CreateMemory, MemoryId, UpdateMemory},
 };
 
 fn input(key: &str, mandatory: bool, important: bool) -> CreateMemory {
     CreateMemory {
-        idempotency_key: key.into(),
         title: key.into(),
         body: format!("Body {key}"),
         attributes: MemoryAttributes {
@@ -38,9 +37,6 @@ fn body(selection: &Value, input: Value) -> Value {
 }
 fn update() -> UpdateMemory {
     UpdateMemory {
-        expected_revision: 1,
-        idempotency_key: "update".into(),
-        reason: "Revise current body".into(),
         title: None,
         body: Some("Updated body".into()),
         classification: Some(MemoryClass::Decision),
@@ -479,20 +475,7 @@ async fn reopened_current_creation_full_history_filters_and_deleted_are_canonica
         .await
         .unwrap();
     assert_eq!(foreign["native"], Value::Null);
-    memory_fixture::seed(
-        tasks,
-        raw,
-        1,
-        Seed::Delete(
-            only.id,
-            DeleteMemory {
-                expected_revision: 1,
-                idempotency_key: "other-project-delete".into(),
-                reason: "Empty this corpus".into(),
-            },
-        ),
-    )
-    .await;
+    memory_fixture::seed(tasks, raw, 1, Seed::Delete(only.id)).await;
     let empty: Value = read(&f, &cookie, "list", body(&other_project, json!({})))
         .await
         .error_for_status()
@@ -504,20 +487,7 @@ async fn reopened_current_creation_full_history_filters_and_deleted_are_canonica
     assert_eq!(empty["selection"], other_project);
     assert_eq!(empty["native"]["memories"], json!([]));
     let (tasks, raw) = f.tasks.as_ref().unwrap();
-    memory_fixture::seed(
-        tasks,
-        raw,
-        0,
-        Seed::Delete(
-            ordinary.id,
-            DeleteMemory {
-                expected_revision: 2,
-                idempotency_key: "delete".into(),
-                reason: "Remove selected fact".into(),
-            },
-        ),
-    )
-    .await;
+    memory_fixture::seed(tasks, raw, 0, Seed::Delete(ordinary.id)).await;
     let deleted: Value = read(&f, &cookie, "get", body(&mirror, json!({"id":ordinary.id})))
         .await
         .error_for_status()
