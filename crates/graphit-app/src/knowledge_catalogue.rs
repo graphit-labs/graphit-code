@@ -2,7 +2,9 @@
 use crate::{foreground_knowledge::Failure, task_server::TaskPolicy};
 use graphit_auth::ProjectReadAdmission;
 use graphit_core::file_io::SnapshotContext;
-use graphit_data::knowledge_index::{self, KnowledgeDocument, KnowledgeIndexRead};
+use graphit_data::knowledge_index::{
+    self, KnowledgeCatalogueEntry, KnowledgeHeadReadLimits, KnowledgeIndexRead,
+};
 use graphit_knowledge::{published_lint::*, published_metadata_lint::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -53,7 +55,7 @@ pub(crate) enum Query {
 fn positive(v: usize) -> NonZeroUsize {
     NonZeroUsize::new(v).expect("validated content policy")
 }
-fn document_value(doc: &KnowledgeDocument) -> Value {
+fn document_value(doc: &KnowledgeCatalogueEntry) -> Value {
     let timestamp = |value: Option<SystemTime>| {
         value.map(|time| match time.duration_since(std::time::UNIX_EPOCH) {
             Ok(age) => age.as_nanos().to_string(),
@@ -69,26 +71,26 @@ pub(crate) async fn read(
     query: Query,
     scope: Value,
 ) -> Result<Value, Failure> {
-    let read = knowledge_index::read_native_knowledge_index(
-        original,
-        admission,
-        crate::foreground_knowledge::limits(policy)?,
-    )
-    .await?;
-    let KnowledgeIndexRead::Published {
-        generation,
-        mut documents,
-    } = read
-    else {
-        if matches!(&query, Query::List(input) if input.cursor.is_some()) {
-            return Err(Failure::CatalogueInput("cursor_expired"));
-        }
-        return Ok(json!({"state":"no_corpus"}));
-    };
-    let native_generation = json!(generation);
-    documents.sort_by(|a, b| a.slug.cmp(&b.slug));
+    let limits = crate::foreground_knowledge::limits(policy)?;
     let value = match query {
         Query::List(input) => {
+            // Listing pages metadata only; bodies are never decoded here.
+            let read = knowledge_index::read_native_knowledge_catalogue(
+                original,
+                admission,
+                KnowledgeHeadReadLimits {
+                    max_slug_bytes: limits.content.max_identifier_bytes,
+                    batch_rows: limits.batch_rows,
+                },
+            )
+            .await?;
+            let Some((generation, documents)) = read else {
+                if input.cursor.is_some() {
+                    return Err(Failure::CatalogueInput("cursor_expired"));
+                }
+                return Ok(json!({"state":"no_corpus"}));
+            };
+            let native_generation = json!(generation);
             if input.page_size.get() > policy.content.max_collection_entries {
                 return Err(Failure::CatalogueInput("invalid_page_size"));
             }
@@ -147,6 +149,15 @@ pub(crate) async fn read(
             json!({"state":"published","generation":native_generation,"documents":rows.into_iter().map(document_value).collect::<Vec<_>>(),"next_cursor":cursor})
         }
         Query::Lint(input) => {
+            let KnowledgeIndexRead::Published {
+                generation,
+                mut documents,
+            } = knowledge_index::read_native_knowledge_index(original, admission, limits).await?
+            else {
+                return Ok(json!({"state":"no_corpus"}));
+            };
+            let native_generation = json!(generation);
+            documents.sort_by(|a, b| a.slug.cmp(&b.slug));
             if documents.is_empty() {
                 return Ok(
                     json!({"state":"published_empty","generation":native_generation,"issue_count":0,"findings":[]}),

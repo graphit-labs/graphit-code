@@ -131,6 +131,19 @@ pub enum KnowledgeHeadRead {
     },
 }
 
+/// Catalogue metadata of one Active document, read without bodies or vectors.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KnowledgeCatalogueEntry {
+    pub slug: String,
+    pub title: String,
+    pub kind: String,
+    pub description: Option<String>,
+    pub source_path: String,
+    pub updated_at: Option<SystemTime>,
+    pub stale_since: Option<SystemTime>,
+    pub stale_after: Option<Duration>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KnowledgeDocument {
     pub slug: String,
@@ -945,6 +958,84 @@ async fn read_native_heads_selected(
     limits: KnowledgeHeadReadLimits,
     selection: Option<KnowledgeHeadLookup<'_>>,
 ) -> Result<KnowledgeHeadRead, KnowledgeIndexError> {
+    Ok(
+        match read_native_heads_projected(
+            original,
+            admission,
+            limits,
+            selection,
+            &HEAD_COLUMNS,
+            |_, _, head| Ok(head),
+            |head: &KnowledgeHead| head.slug.as_str(),
+        )
+        .await?
+        {
+            None => KnowledgeHeadRead::NoCorpus,
+            Some((generation, heads)) => KnowledgeHeadRead::Published { generation, heads },
+        },
+    )
+}
+
+/// Page metadata of every Active document (sorted by slug), without bodies.
+/// `None` means no local corpus exists.
+pub async fn read_native_knowledge_catalogue(
+    original: &Arc<SnapshotContext>,
+    admission: &ProjectReadAdmission<'_>,
+    limits: KnowledgeHeadReadLimits,
+) -> Result<Option<(KnowledgeGeneration, Vec<KnowledgeCatalogueEntry>)>, KnowledgeIndexError> {
+    read_native_heads_projected(
+        original,
+        admission,
+        limits,
+        None,
+        &CATALOGUE_COLUMNS,
+        |batch, i, head| {
+            let text = |n| array::<StringArray>(batch, n);
+            let kinds = text(7)?;
+            let descriptions = text(8)?;
+            let sources = text(3)?;
+            let stale: &TimestampNanosecondArray = array(batch, 9)?;
+            let age: &DurationNanosecondArray = array(batch, 10)?;
+            let stale_after = if age.is_null(i) {
+                None
+            } else {
+                let value = u64::try_from(age.value(i))
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or(KnowledgeIndexError::InvalidField("stale_after"))?;
+                Some(Duration::from_nanos(value))
+            };
+            Ok(KnowledgeCatalogueEntry {
+                slug: head.slug,
+                title: head.title,
+                kind: kinds.value(i).to_owned(),
+                description: (!descriptions.is_null(i)).then(|| descriptions.value(i).to_owned()),
+                source_path: sources.value(i).to_owned(),
+                updated_at: head.updated_at,
+                stale_since: (!stale.is_null(i))
+                    .then(|| time(stale.value(i)))
+                    .transpose()?,
+                stale_after,
+            })
+        },
+        |entry: &KnowledgeCatalogueEntry| entry.slug.as_str(),
+    )
+    .await
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "projection, row builder and sort key define the head variant"
+)]
+async fn read_native_heads_projected<T>(
+    original: &Arc<SnapshotContext>,
+    admission: &ProjectReadAdmission<'_>,
+    limits: KnowledgeHeadReadLimits,
+    selection: Option<KnowledgeHeadLookup<'_>>,
+    columns: &[&str],
+    mut build: impl FnMut(&RecordBatch, usize, KnowledgeHead) -> Result<T, KnowledgeIndexError>,
+    slug_of: impl Fn(&T) -> &str,
+) -> Result<Option<(KnowledgeGeneration, Vec<T>)>, KnowledgeIndexError> {
     use futures::TryStreamExt;
     let project = check_read_project(original, admission)?;
     let scope = project.scope;
@@ -953,7 +1044,7 @@ async fn read_native_heads_selected(
     let corpus = local_corpus(scope)?;
     if !graphit_core::local_files::directory_exists(&corpus.path)? {
         check_read(original, admission)?;
-        return Ok(KnowledgeHeadRead::NoCorpus);
+        return Ok(None);
     };
     let before = || {
         check_read(original, admission)?;
@@ -963,7 +1054,7 @@ async fn read_native_heads_selected(
     before()?;
     let uri = corpus.uri.clone();
     let Some(pin) = open_local_index(&corpus, encoded_branch, &before).await? else {
-        return Ok(KnowledgeHeadRead::NoCorpus);
+        return Ok(None);
     };
     let generation = generation(&uri, &pin);
     let mut scanner = pin.scan();
@@ -978,7 +1069,7 @@ async fn read_native_heads_selected(
         );
     }
     scanner
-        .project(&HEAD_COLUMNS)
+        .project(columns)
         .map_err(lance_foundation::StoreError::from)?
         .batch_size(limits.batch_rows.get() as usize);
     let stream = scanner.try_into_stream().await;
@@ -1013,9 +1104,15 @@ async fn read_native_heads_selected(
                     return Err(KnowledgeIndexError::InvalidField("selected_membership"));
                 }
             }
-            decode_head_batch(&batch, limits, &mut counts, &mut heads, || {
-                original.check().map_err(KnowledgeIndexError::from)
-            })?;
+            decode_heads(
+                &batch,
+                columns,
+                limits,
+                &mut counts,
+                &mut heads,
+                &mut build,
+                || original.check().map_err(KnowledgeIndexError::from),
+            )?;
             let slugs: &StringArray = array(&batch, 0)?;
             for slug in slugs.iter() {
                 original.check()?;
@@ -1035,11 +1132,10 @@ async fn read_native_heads_selected(
     drop(scanner);
     drop(pin);
     before()?;
-    heads.sort_unstable_by(|a, b| a.slug.cmp(&b.slug));
+    heads.sort_unstable_by(|a, b| slug_of(a).cmp(slug_of(b)));
     let ordered = (|| -> Result<(), KnowledgeIndexError> {
         for pair in heads.windows(2) {
-            original.check()?;
-            if pair[0].slug == pair[1].slug {
+            if slug_of(&pair[0]) == slug_of(&pair[1]) {
                 return Err(KnowledgeIndexError::DuplicateSlug);
             }
         }
@@ -1047,7 +1143,7 @@ async fn read_native_heads_selected(
     })();
     before()?;
     ordered?;
-    Ok(KnowledgeHeadRead::Published { generation, heads })
+    Ok(Some((generation, heads)))
 }
 
 /// Exclusively publish a new corpus; an existing knowledge directory is never adopted.
@@ -1615,12 +1711,31 @@ pub(crate) const HEAD_COLUMNS: [&str; 7] = [
     "reference_projection",
 ];
 
+/// Head columns followed by the catalogue-only metadata.
+const CATALOGUE_COLUMNS: [&str; 11] = [
+    "slug",
+    "title",
+    "updated_at",
+    "source_path",
+    "resolved_wiki_targets",
+    "document_state",
+    "reference_projection",
+    "kind",
+    "description",
+    "stale_since",
+    "stale_after",
+];
+
 pub(crate) fn head_schema() -> Arc<Schema> {
+    projected_schema(&HEAD_COLUMNS)
+}
+fn projected_schema(columns: &[&str]) -> Arc<Schema> {
     let full = physical_schema();
     Arc::new(Schema::new(
-        HEAD_COLUMNS
+        columns
+            .iter()
             .map(|name| full.field_with_name(name).unwrap().clone())
-            .to_vec(),
+            .collect::<Vec<_>>(),
     ))
 }
 pub(crate) fn decode_head_batch(
@@ -1628,10 +1743,32 @@ pub(crate) fn decode_head_batch(
     limits: KnowledgeHeadReadLimits,
     counts: &mut NamespaceValidation,
     output: &mut Vec<KnowledgeHead>,
+    before: impl FnMut() -> Result<(), KnowledgeIndexError>,
+) -> Result<(), KnowledgeIndexError> {
+    decode_heads(
+        batch,
+        &HEAD_COLUMNS,
+        limits,
+        counts,
+        output,
+        |_, _, head| Ok(head),
+        before,
+    )
+}
+/// Decode the head prefix of a projection; `build` adds any further columns.
+fn decode_heads<T>(
+    batch: &RecordBatch,
+    columns: &[&str],
+    limits: KnowledgeHeadReadLimits,
+    counts: &mut NamespaceValidation,
+    output: &mut Vec<T>,
+    mut build: impl FnMut(&RecordBatch, usize, KnowledgeHead) -> Result<T, KnowledgeIndexError>,
     mut before: impl FnMut() -> Result<(), KnowledgeIndexError>,
 ) -> Result<(), KnowledgeIndexError> {
     before()?;
-    if without_legacy_reference_field(batch.schema().as_ref()).as_ref() != head_schema().as_ref() {
+    if without_legacy_reference_field(batch.schema().as_ref()).as_ref()
+        != projected_schema(columns).as_ref()
+    {
         return Err(KnowledgeIndexError::InvalidField("head_schema"));
     }
     for (field, col) in batch.schema().fields().iter().zip(batch.columns()) {
@@ -1685,15 +1822,15 @@ pub(crate) fn decode_head_batch(
         if state == KnowledgeDocumentState::Removed {
             continue;
         }
-        output.push(KnowledgeHead {
+        let head = KnowledgeHead {
             slug: slug.to_owned(),
             title: title.to_owned(),
             updated_at,
             source_path: logical_path(source_path.value(i))
                 .then(|| source_path.value(i).to_owned()),
-        });
+        };
+        output.push(build(batch, i, head)?);
     }
-    before()?;
     Ok(())
 }
 pub(crate) fn decode_batch(
