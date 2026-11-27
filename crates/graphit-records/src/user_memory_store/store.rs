@@ -15,12 +15,9 @@ use std::{
     collections::{HashMap, HashSet},
     num::NonZeroU128,
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
-fn literal(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
-}
+use crate::storage::literal;
 fn record_filter(id: MemoryId) -> String {
     format!("record_id = {}", literal(&id.to_string()))
 }
@@ -53,71 +50,8 @@ pub(super) async fn scan(
     )
     .await
 }
-pub(crate) struct Chain {
-    pub creation: UserCreationMemory,
-    pub current: Memory,
-    pub deleted: bool,
-    pub revisions: Vec<UserMemoryRevision>,
-}
-pub(crate) fn assemble(
-    found: Vec<rows::Row>,
-    before: impl Fn() -> Result<(), MemoryStoreError>,
-) -> Result<Option<Chain>, MemoryStoreError> {
-    if found.is_empty() {
-        before()?;
-        return Ok(None);
-    }
-    let (mut head, mut creation) = (None, None);
-    let mut events = vec![];
-    let mut attempts = HashSet::new();
-    for row in found {
-        before()?;
-        if row.kind != "head" && !attempts.insert((row.actor.clone(), row.key.clone())) {
-            return Err(MemoryStoreError::Invalid("duplicate USER chain attempt"));
-        }
-        match row.kind.as_str() {
-            "head" if head.is_none() => head = Some(row),
-            "creation" if creation.is_none() => creation = Some(row),
-            "revision" => events.push(row.revision.ok_or(MemoryStoreError::IncompleteCorpus)?),
-            _ => return Err(MemoryStoreError::Invalid("duplicate USER chain member")),
-        }
-    }
-    let (head, audit) = head
-        .zip(creation)
-        .ok_or(MemoryStoreError::IncompleteCorpus)?;
-    if head.key != audit.key || head.actor != audit.actor {
-        return Err(MemoryStoreError::Invalid("USER creation binding disagrees"));
-    }
-    let creation = audit.creation.ok_or(MemoryStoreError::IncompleteCorpus)?;
-    events.sort_by_key(|e| e.after.revision);
-    let mut current = &creation.memory;
-    let mut deleted = false;
-    for event in &events {
-        before()?;
-        if deleted {
-            return Err(MemoryStoreError::Invalid("USER revision after deletion"));
-        }
-        if current.revision.checked_add(1) != Some(event.after.revision) {
-            return Err(MemoryStoreError::IncompleteCorpus);
-        }
-        if event.before != *current {
-            return Err(MemoryStoreError::Invalid("USER history fork"));
-        }
-        current = &event.after;
-        deleted = event.operation.deleted();
-    }
-    if head.memory != *current || head.tombstone != deleted {
-        return Err(MemoryStoreError::Invalid("USER current/history disagrees"));
-    }
-    let current = current.clone();
-    before()?;
-    Ok(Some(Chain {
-        creation,
-        current,
-        deleted,
-        revisions: events,
-    }))
-}
+pub(crate) type Chain = domain::history::MemoryChain<UserCreationMemory, UserMemoryRevision>;
+pub(crate) use domain::history::assemble;
 pub(super) async fn chain(
     pin: &BranchSnapshot,
     original: &Arc<SnapshotContext>,
@@ -373,13 +307,7 @@ fn preserve_index_publication<T>(
     })
 }
 pub(super) fn now() -> Result<u64, MemoryStoreError> {
-    u64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| MemoryStoreError::Invalid("clock precedes epoch"))?
-            .as_millis(),
-    )
-    .map_err(|_| MemoryStoreError::Invalid("timestamp overflow"))
+    crate::storage::now_millis()
 }
 fn ordinary(operation: &MemoryMutation) -> Result<(), MemoryStoreError> {
     match operation {
@@ -974,4 +902,45 @@ pub(super) async fn reobserve_create_with_policy(
             None => MemoryCreateObservation::Unresolved,
         },
     )
+}
+impl domain::history::ChainRow for rows::Row {
+    type Creation = UserCreationMemory;
+    type Revision = UserMemoryRevision;
+    const ERRORS: [&'static str; 6] = [
+        "duplicate USER chain attempt",
+        "duplicate USER chain member",
+        "USER creation binding disagrees",
+        "USER revision after deletion",
+        "USER history fork",
+        "USER current/history disagrees",
+    ];
+    fn kind(&self) -> &str {
+        &self.kind
+    }
+    fn attempt(&self) -> (String, String, String) {
+        (String::new(), self.actor.clone(), self.key.clone())
+    }
+    fn binds(&self, creation: &Self) -> bool {
+        self.key == creation.key && self.actor == creation.actor
+    }
+    fn into_parts(
+        self,
+    ) -> (
+        Memory,
+        bool,
+        Option<UserCreationMemory>,
+        Option<UserMemoryRevision>,
+    ) {
+        (self.memory, self.tombstone, self.creation, self.revision)
+    }
+    fn creation_memory(creation: &UserCreationMemory) -> &Memory {
+        &creation.memory
+    }
+    fn step(revision: &UserMemoryRevision) -> (&Memory, &Memory, bool) {
+        (
+            &revision.before,
+            &revision.after,
+            revision.operation.deleted(),
+        )
+    }
 }

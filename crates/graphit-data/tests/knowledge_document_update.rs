@@ -675,7 +675,7 @@ async fn named_physical_updates_and_inherited_noop_without_materialization()
 }
 
 #[tokio::test]
-async fn full_eof_rejects_late_corruption_even_for_empty_updates() -> Result<(), Box<dyn Error>> {
+async fn requested_rows_reject_corruption() -> Result<(), Box<dyn Error>> {
     use arrow_array::UInt8Array;
     for defect in ["state", "duplicate", "removed_refs", "schema"] {
         let cancel = Cancellation::default();
@@ -741,14 +741,16 @@ async fn full_eof_rejects_late_corruption_even_for_empty_updates() -> Result<(),
         };
         let damaged = pin.prepare_overwrite(image).await?.commit().await?;
         let expected = generation(&first.corpus_uri, &damaged);
-        let empty = h::prepare(ctx.snapshot(), &[], &[], hlimits())?;
+        // A duplicate is observed through the slug it collides with.
+        let slug = if defect == "duplicate" { "a" } else { "z" };
+        let requested = h::prepare(ctx.snapshot(), &[page(slug, &[])], &[], hlimits())?;
         let error = update_existing_native_knowledge_documents(
             ctx.snapshot(),
             &read,
             &write,
             &expected,
-            &empty,
-            &[],
+            &requested,
+            &[preserve(slug)],
             limits(),
             |_, old, new| Ok(old == new),
         )

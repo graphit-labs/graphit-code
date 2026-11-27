@@ -38,7 +38,6 @@ pub async fn execute_read(
             ))
             .await?,
         ),
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         ReadRequest::Search(input) => ReadResponse::Search(
             Box::pin(NativeTaskStore::search_lexical(
                 original,

@@ -4,82 +4,43 @@ use graphit_auth::{
 };
 use graphit_core::{artifact_store::PublicationScope, file_io::SnapshotContext};
 use graphit_data::lance_branch_store::BranchSnapshot;
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{path::Path, sync::Arc};
+
+pub(super) use crate::storage::Selection;
 
 pub(super) fn check_read(
     original: &Arc<SnapshotContext>,
     admission: &ProjectReadAdmission<'_>,
 ) -> Result<(), TaskStoreError> {
-    original.check()?;
-    if admission.module() != ProjectReadModule::Task {
-        return Err(TaskStoreError::WrongAdmission);
-    }
-    if !Arc::ptr_eq(original, admission.request()?.snapshot()) {
-        return Err(TaskStoreError::DifferentRequest);
-    }
-    Ok(())
+    crate::storage::check_project_read(original, admission, ProjectReadModule::Task)
 }
 pub(super) fn check_write(
     original: &Arc<SnapshotContext>,
     admission: &ProjectWriteAdmission<'_>,
 ) -> Result<(), TaskStoreError> {
-    original.check()?;
-    if !matches!(
-        admission.operation(),
-        ProjectWriteOperation::Task
-            | ProjectWriteOperation::OwnTask
-            | ProjectWriteOperation::CoordinateTask
-    ) {
-        return Err(TaskStoreError::WrongAdmission);
-    }
-    if !Arc::ptr_eq(original, admission.request()?.snapshot()) {
-        return Err(TaskStoreError::DifferentRequest);
-    }
-    Ok(())
+    crate::storage::check_project_write(
+        original,
+        admission,
+        &[
+            ProjectWriteOperation::Task,
+            ProjectWriteOperation::OwnTask,
+            ProjectWriteOperation::CoordinateTask,
+        ],
+    )
 }
 pub(super) fn project_id(
     scope: &PublicationScope,
 ) -> Result<graphit_core::project_identity::ProjectId, TaskStoreError> {
-    match scope.owner() {
-        graphit_core::artifact_store::StoreOwner::Project { project_id } => Ok(*project_id),
-        _ => Err(TaskStoreError::WrongAdmission),
-    }
+    crate::storage::project_id(scope)
 }
 pub(super) fn uri(scope: &PublicationScope, relative: &Path) -> Result<String, TaskStoreError> {
-    scope
-        .runtime_root()
-        .join(relative)
-        .into_os_string()
-        .into_string()
-        .map_err(|_| TaskStoreError::Invalid("non-Unicode corpus path"))
+    crate::storage::uri(scope, relative)
 }
-/// Select the admitted authoritative URI without filesystem capture.
-pub(super) enum Selection {
-    Local { path: PathBuf, uri: String },
-    Remote(graphit_auth::RemoteRecordStorage),
-}
-impl Selection {
-    pub fn resolve(
-        remote: Option<graphit_auth::RemoteRecordStorage>,
-        scope: &PublicationScope,
-    ) -> Result<Self, TaskStoreError> {
-        if let Some(remote) = remote {
-            return Ok(Self::Remote(remote));
-        }
-        let relative = Path::new("task").join("index.lance");
-        let path = scope.runtime_root().join(&relative);
-        let uri = uri(scope, &relative)?;
-        Ok(Self::Local { path, uri })
-    }
-    pub fn uri(&self) -> &str {
-        match self {
-            Self::Local { uri, .. } => uri,
-            Self::Remote(storage) => &storage.uri,
-        }
-    }
+pub(super) fn selection(
+    remote: Option<graphit_auth::RemoteRecordStorage>,
+    scope: &PublicationScope,
+) -> Result<Selection, TaskStoreError> {
+    Selection::resolve(remote, scope, "task")
 }
 pub(super) struct ReadPin {
     pub pin: BranchSnapshot,

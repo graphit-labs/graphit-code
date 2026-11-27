@@ -84,28 +84,24 @@ struct Selected {
 #[derive(Clone, Copy)]
 pub(crate) enum HistoryView<'a> {
     Project(&'a history::Chain),
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     User(&'a crate::user_memory_store::store::Chain),
 }
 impl<'a> HistoryView<'a> {
     pub(crate) fn current(self) -> &'a Memory {
         match self {
             Self::Project(c) => &c.current,
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Self::User(c) => &c.current,
         }
     }
     pub(crate) fn creation(self) -> &'a Memory {
         match self {
             Self::Project(c) => &c.creation.memory,
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Self::User(c) => &c.creation.memory,
         }
     }
     pub(crate) fn deleted(self) -> bool {
         match self {
             Self::Project(c) => c.deleted,
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Self::User(c) => c.deleted,
         }
     }
@@ -116,7 +112,6 @@ impl<'a> HistoryView<'a> {
                 .binary_search_by_key(&number, |e| e.after.revision)
                 .ok()
                 .map(|i| &c.revisions[i].after),
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Self::User(c) => c
                 .revisions
                 .binary_search_by_key(&number, |e| e.after.revision)
@@ -127,7 +122,6 @@ impl<'a> HistoryView<'a> {
     pub(crate) fn sources(self) -> impl Iterator<Item = &'a Memory> {
         let length = match self {
             Self::Project(c) => c.revisions.len(),
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Self::User(c) => c.revisions.len(),
         };
         std::iter::once(self.creation()).chain((0..length).filter_map(move |i| match self {
@@ -135,7 +129,6 @@ impl<'a> HistoryView<'a> {
                 let e = &c.revisions[i];
                 (!e.operation.deleted()).then_some(&e.after)
             }
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Self::User(c) => {
                 let e = &c.revisions[i];
                 (!e.operation.deleted()).then_some(&e.after)
@@ -468,7 +461,7 @@ pub(crate) async fn search_candidates(
                         }
                     }
                 }
-                let chain = history::assemble(sources, project_id, check_cpu)?
+                let chain = history::assemble(sources, check_cpu)?
                     .ok_or(MemoryStoreError::IncompleteCorpus)?;
                 rank(HistoryView::Project(&chain))?;
             }

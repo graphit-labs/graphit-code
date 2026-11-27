@@ -1,4 +1,4 @@
-//! Authenticated replacement of existing Active Knowledge documents in one full image.
+//! Authenticated replacement of existing Active Knowledge documents in one SDK merge.
 //! The expected generation and recovery key are observations, never authority.
 
 use crate::{
@@ -8,7 +8,7 @@ use crate::{
         KnowledgeIndexWriteLimits,
     },
     knowledge_references::{self as refs, KnowledgeAuthoredReference, KnowledgeDocumentState},
-    lance_branch_store::{DeltaCommitFailure, DeltaRecoveryKey},
+    lance_branch_store::{DeltaCommitFailure, DeltaRecoveryKey, col, lit},
     lance_module_store::StoreError,
 };
 use arrow_array::{RecordBatch, StringArray, StructArray, UInt8Array};
@@ -110,7 +110,7 @@ fn check_authority(
 }
 
 /// Replace exactly the requested existing Active rows under both real admissions.
-/// Full18 validation reaches EOF before any preparation. Unchanged images create no
+/// Requested rows are validated before preparation. Unchanged documents create no
 /// transaction; changed inherited targets require a separate materialization effect.
 /// A confirmed commit followed by failed delivery checks returns `Published` with
 /// its actual generation/key. Preparation may leave unpublished SDK fragments.
@@ -249,14 +249,16 @@ async fn update_documents_inner(
             observed: generation,
         });
     }
+    // Read only the requested rows; unaffected rows are kept by the SDK merge.
     let mut scanner = pin.scan();
-    scanner.batch_size(limits.read.batch_rows.get() as usize);
+    scanner
+        .filter_expr(col("slug").in_list(headers.iter().map(|h| lit(h.slug)).collect(), false))
+        .batch_size(limits.read.batch_rows.get() as usize);
     let mut stream = scanner
         .try_into_stream()
         .await
         .map_err(StoreError::from)
         .map_err(KnowledgeIndexError::from)?;
-    before()?;
     let mut counts = index::NamespaceValidation::bound(Some(*project_id));
     let mut batches = Vec::new();
     let mut physical = BTreeMap::new();
@@ -267,16 +269,13 @@ async fn update_documents_inner(
             .await
             .map_err(StoreError::from)
             .map_err(KnowledgeIndexError::from)?;
-        before()?;
         let Some(batch) = next else {
             break;
         };
         index::validate_full_batch(&batch, limits.read.content, &mut counts, before)?;
         (observation.phase)(UpdatePhase::BatchValidated);
-        before()?;
         let slugs: &StringArray = index::array(&batch, 0)?;
         for (row, slug) in slugs.iter().enumerate() {
-            before()?;
             let slug = slug.ok_or(KnowledgeIndexError::InvalidField("slug"))?;
             if physical
                 .insert(slug.to_owned(), (batches.len(), row))
@@ -298,7 +297,6 @@ async fn update_documents_inner(
     reserve(&mut replacements, headers.len())?;
     let mut sync_changes = crate::knowledge_sync_history::KnowledgeSyncChanges::default();
     for (i, header) in headers.iter().enumerate() {
-        before()?;
         let &(batch, row) = physical
             .get(header.slug)
             .ok_or(KnowledgeDocumentUpdateError::UnknownSource)?;
@@ -332,29 +330,11 @@ async fn update_documents_inner(
         if replacement != old.slice(row, 1) {
             reserve(&mut sync_changes.updated, 1)?;
             sync_changes.updated.push(header.slug.to_owned());
+            replacements.push(replacement);
         }
-        replacements.push(replacement);
-    }
-    // Preserve every unaffected raw row, including Removed, without cloning bodies.
-    let mut image = Vec::new();
-    reserve(&mut image, physical.len().max(1))?;
-    for batch in &batches {
-        let slugs: &StringArray = index::array(batch, 0)?;
-        for row in 0..batch.num_rows() {
-            before()?;
-            image.push(match changes.get(slugs.value(row)) {
-                Some(i) => replacements[*i].clone(),
-                None => batch.slice(row, 1),
-            });
-        }
-    }
-    if image.is_empty() {
-        image.push(index::canonical_reference_batch(RecordBatch::new_empty(
-            Arc::new(pin.schema().clone()),
-        ))?);
     }
     let mut write_counts = index::NamespaceValidation::bound(Some(*project_id));
-    for batch in &image {
+    for batch in &replacements {
         index::validate_full_batch(batch, limits.write.content, &mut write_counts, before)?;
     }
     (observation.phase)(UpdatePhase::ImageValidated);
@@ -368,9 +348,11 @@ async fn update_documents_inner(
     if pin.inherited_target().is_some() {
         return Err(KnowledgeDocumentUpdateError::InheritedTarget);
     }
+    // The merge patch must match the physical schema, so drop a legacy witness first.
+    let pin = index::migrate_reference_schema(pin, original).await?;
     before()?;
     let mut prepared = pin
-        .prepare_overwrite(image)
+        .prepare_merge(replacements, vec!["slug".into()])
         .await
         .map_err(KnowledgeIndexError::from)?;
     prepared.set_transaction_property(

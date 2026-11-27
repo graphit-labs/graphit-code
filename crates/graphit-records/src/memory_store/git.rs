@@ -201,11 +201,8 @@ pub(crate) async fn compatible_vectors(
     let mut current = None;
     let mut found = Vec::new();
     let mut consume = |id: MemoryId, found: Vec<rows::Row>| -> Result<(), GitRecordsError> {
-        let Some(first) = found.first() else {
-            return Ok(());
-        };
-        let project = first.project_id;
-        let Some(chain) = history::assemble(found, project, || Ok(original.check()?))? else {
+        // Rows were decoded against the admitted project.
+        let Some(chain) = history::assemble(found, || Ok(original.check()?))? else {
             return Ok(());
         };
         if let Some(vectors) = groups.get(&id) {

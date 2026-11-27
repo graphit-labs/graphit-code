@@ -180,7 +180,7 @@ pub(super) async fn acquire_with_check(
     policy.check(original, admission)?;
     paired()?;
     let project = admission.project()?;
-    let selected = native::Selection::resolve(admission.record_storage().await?, project.scope)?;
+    let selected = native::selection(admission.record_storage().await?, project.scope)?;
     acquire_selected_with_check(original, admission, create, policy, paired, selected).await
 }
 pub(super) async fn acquire_selected(

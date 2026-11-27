@@ -4,12 +4,138 @@ use graphit_core::{file_io::SnapshotContext, project_identity::ProjectId};
 use graphit_data::lance_branch_store::BranchSnapshot;
 use std::{collections::HashSet, sync::Arc};
 
-pub(crate) struct Chain {
-    pub creation: CreationMemory,
+/// One validated revision chain; Project and USER layouts differ only in row types.
+pub(crate) struct MemoryChain<C, R> {
+    pub creation: C,
     pub current: Memory,
     pub deleted: bool,
-    pub revisions: Vec<MemoryRevision>,
+    pub revisions: Vec<R>,
 }
+pub(crate) type Chain = MemoryChain<CreationMemory, MemoryRevision>;
+
+/// Layout-specific accessors and error texts of one decoded chain row.
+pub(crate) trait ChainRow: Sized {
+    type Creation;
+    type Revision;
+    /// attempt, member, binding, after-delete, fork, current/history.
+    const ERRORS: [&'static str; 6];
+    fn kind(&self) -> &str;
+    fn attempt(&self) -> (String, String, String);
+    fn binds(&self, creation: &Self) -> bool;
+    fn into_parts(self) -> (Memory, bool, Option<Self::Creation>, Option<Self::Revision>);
+    fn creation_memory(creation: &Self::Creation) -> &Memory;
+    /// before, after, deleted.
+    fn step(revision: &Self::Revision) -> (&Memory, &Memory, bool);
+}
+impl ChainRow for super::rows::Row {
+    type Creation = CreationMemory;
+    type Revision = MemoryRevision;
+    const ERRORS: [&'static str; 6] = [
+        "duplicate Memory chain attempt",
+        "duplicate Memory chain member",
+        "Memory creation binding disagrees",
+        "revision after deleted Memory",
+        "Memory history fork",
+        "Memory current/history disagrees",
+    ];
+    fn kind(&self) -> &str {
+        &self.kind
+    }
+    fn attempt(&self) -> (String, String, String) {
+        (
+            self.operation_version.clone(),
+            self.actor.clone(),
+            self.key.clone(),
+        )
+    }
+    fn binds(&self, creation: &Self) -> bool {
+        self.operation_version == creation.operation_version
+            && self.key == creation.key
+            && self.actor == creation.actor
+    }
+    fn into_parts(self) -> (Memory, bool, Option<CreationMemory>, Option<MemoryRevision>) {
+        (self.memory, self.tombstone, self.creation, self.revision)
+    }
+    fn creation_memory(creation: &CreationMemory) -> &Memory {
+        &creation.memory
+    }
+    fn step(revision: &MemoryRevision) -> (&Memory, &Memory, bool) {
+        (
+            &revision.before,
+            &revision.after,
+            revision.operation.deleted(),
+        )
+    }
+}
+
+/// Validate already decoded rows of one record without rescanning.
+pub(crate) fn assemble<T: ChainRow>(
+    found: Vec<T>,
+    before: impl Fn() -> Result<(), MemoryStoreError>,
+) -> Result<Option<MemoryChain<T::Creation, T::Revision>>, MemoryStoreError> {
+    let [attempt, member, binding, after_delete, fork, disagrees] = T::ERRORS;
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let mut head = None;
+    let mut creation = None;
+    let mut revisions = Vec::new();
+    let mut attempts = HashSet::new();
+    for row in found {
+        if row.kind() != "head" && !attempts.insert(row.attempt()) {
+            return Err(MemoryStoreError::Invalid(attempt));
+        }
+        match row.kind() {
+            "head" if head.is_none() => head = Some(row),
+            "creation" if creation.is_none() => creation = Some(row),
+            "revision" => revisions.push(
+                row.into_parts()
+                    .3
+                    .ok_or(MemoryStoreError::IncompleteCorpus)?,
+            ),
+            _ => return Err(MemoryStoreError::Invalid(member)),
+        }
+    }
+    let (head, audit) = head
+        .zip(creation)
+        .ok_or(MemoryStoreError::IncompleteCorpus)?;
+    if !head.binds(&audit) {
+        return Err(MemoryStoreError::Invalid(binding));
+    }
+    let creation = audit
+        .into_parts()
+        .2
+        .ok_or(MemoryStoreError::IncompleteCorpus)?;
+    let mut current = T::creation_memory(&creation);
+    let mut deleted = false;
+    revisions.sort_by_key(|r| T::step(r).1.revision);
+    for event in &revisions {
+        before()?;
+        let (previous, after, removes) = T::step(event);
+        if deleted {
+            return Err(MemoryStoreError::Invalid(after_delete));
+        }
+        if current.revision.checked_add(1) != Some(after.revision) {
+            return Err(MemoryStoreError::IncompleteCorpus);
+        }
+        if previous != current {
+            return Err(MemoryStoreError::Invalid(fork));
+        }
+        current = after;
+        deleted = removes;
+    }
+    let (memory, tombstone, ..) = head.into_parts();
+    if &memory != current || tombstone != deleted {
+        return Err(MemoryStoreError::Invalid(disagrees));
+    }
+    Ok(Some(MemoryChain {
+        creation,
+        current: memory,
+        deleted,
+        revisions,
+    }))
+}
+
 pub(super) async fn chain(
     pin: &BranchSnapshot,
     original: &Arc<SnapshotContext>,
@@ -20,87 +146,7 @@ pub(super) async fn chain(
 ) -> Result<Option<Chain>, MemoryStoreError> {
     let filter = format!("record_id = {}", native::literal(&id.to_string()));
     let found = read::exact_rows(pin, &filter, original, project_id, limits, &before).await?;
-    let chain = assemble(found, project_id, || Ok(original.check()?))?;
-    before()?;
-    Ok(chain)
-}
-
-/// Validate already decoded rows without rescanning or resetting input limits.
-pub(super) fn assemble(
-    found: Vec<super::rows::Row>,
-    project_id: ProjectId,
-    before: impl Fn() -> Result<(), MemoryStoreError>,
-) -> Result<Option<Chain>, MemoryStoreError> {
-    if found.is_empty() {
-        before()?;
-        return Ok(None);
-    }
-    let mut head = None;
-    let mut creation = None;
-    let mut revisions = Vec::new();
-    let mut attempts = HashSet::new();
-    for row in found {
-        before()?;
-        if row.project_id != project_id {
-            return Err(MemoryStoreError::Invalid("foreign Memory project"));
-        }
-        if row.kind != "head"
-            && !attempts.insert((
-                row.operation_version.clone(),
-                row.actor.clone(),
-                row.key.clone(),
-            ))
-        {
-            return Err(MemoryStoreError::Invalid("duplicate Memory chain attempt"));
-        }
-        match row.kind.as_str() {
-            "head" if head.is_none() => head = Some(row),
-            "creation" if creation.is_none() => creation = Some(row),
-            "revision" => revisions.push(row.revision.ok_or(MemoryStoreError::IncompleteCorpus)?),
-            _ => return Err(MemoryStoreError::Invalid("duplicate Memory chain member")),
-        }
-    }
-    let (head, audit) = head
-        .zip(creation)
-        .ok_or(MemoryStoreError::IncompleteCorpus)?;
-    if head.operation_version != audit.operation_version
-        || head.key != audit.key
-        || head.actor != audit.actor
-    {
-        return Err(MemoryStoreError::Invalid(
-            "Memory creation binding disagrees",
-        ));
-    }
-    let creation = audit.creation.ok_or(MemoryStoreError::IncompleteCorpus)?;
-    let mut current = &creation.memory;
-    let mut deleted = false;
-    revisions.sort_by_key(|r| r.after.revision);
-    for event in &revisions {
-        before()?;
-        if deleted {
-            return Err(MemoryStoreError::Invalid("revision after deleted Memory"));
-        }
-        if current.revision.checked_add(1) != Some(event.after.revision) {
-            return Err(MemoryStoreError::IncompleteCorpus);
-        }
-        if &event.before != current {
-            return Err(MemoryStoreError::Invalid("Memory history fork"));
-        }
-        current = &event.after;
-        deleted = event.operation.deleted();
-    }
-    if &head.memory != current || head.tombstone != deleted {
-        return Err(MemoryStoreError::Invalid(
-            "Memory current/history disagrees",
-        ));
-    }
-    before()?;
-    Ok(Some(Chain {
-        creation,
-        current: head.memory,
-        deleted,
-        revisions,
-    }))
+    assemble(found, || Ok(original.check()?))
 }
 impl NativeMemoryStore {
     /// Validate the complete immutable chain, including the final deleted state.

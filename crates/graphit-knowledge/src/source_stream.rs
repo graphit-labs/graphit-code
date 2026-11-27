@@ -1,5 +1,4 @@
 //! Publish complete source files from a metadata capture without retaining a corpus.
-#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 use crate::{
     desired_corpus::{
         CapturedKnowledgeSources, DesiredCorpusError, KnowledgeSourceSelection, authored_id, bound,

@@ -1,5 +1,4 @@
 //! Actual captured FILE compilation and first-publication authored metadata.
-#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[path = "../../graphit-data/tests/support/knowledge_reference_fixture.rs"]
 mod support;
 use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};

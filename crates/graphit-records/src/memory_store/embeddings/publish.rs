@@ -215,8 +215,7 @@ impl NativeMemoryStore {
         let project = admission.project()?;
         let branch = project.version.lance_branch();
         let physical = (!branch.is_empty()).then_some(branch.as_str());
-        let selected =
-            native::Selection::resolve(admission.record_storage().await?, project.scope)?;
+        let selected = native::selection(admission.record_storage().await?, project.scope)?;
         if key.corpus_uri() != selected.uri() || key.physical_branch() != physical {
             return Err(BranchError::RecoveryBinding.into());
         }

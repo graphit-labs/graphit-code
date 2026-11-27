@@ -1,5 +1,4 @@
 //! Republication of explicit captured compiled documents through Data's Full18 CAS.
-#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 use crate::{
     document::parse_document,

@@ -261,7 +261,7 @@ pub(crate) async fn rank_groups(
                         }
                     }
                 }
-                let chain = history::assemble(sources, project_id, check_cpu)?
+                let chain = history::assemble(sources, check_cpu)?
                     .ok_or(MemoryStoreError::Invalid("orphan Memory embedding"))?;
                 score(HistoryView::Project(&chain))?;
             }

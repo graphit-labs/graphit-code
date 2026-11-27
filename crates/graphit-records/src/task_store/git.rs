@@ -48,7 +48,7 @@ pub(crate) async fn execute(
         limits,
         prepared.expected.is_none(),
         false,
-        native::Selection::resolve(
+        native::selection(
             admission.record_storage().await?,
             admission.project().map_err(TaskStoreError::Auth)?.scope,
         )?,

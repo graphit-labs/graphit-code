@@ -1,13 +1,146 @@
 //! Transport selection and SDK access for the authoritative record table.
 use arrow_schema::Schema;
-use graphit_auth::RemoteRecordStorage;
-use graphit_core::{file_io::SnapshotContext, file_lock::FileLock};
+use graphit_auth::{
+    AuthError, ProjectReadAdmission, ProjectReadModule, ProjectWriteAdmission,
+    ProjectWriteOperation, RemoteRecordStorage,
+};
+use graphit_core::{
+    artifact_store::{PublicationScope, StoreOwner},
+    file_io::SnapshotContext,
+    file_lock::FileLock,
+    project_identity::ProjectId,
+};
 use graphit_data::lance_branch_store::{BranchError, LanceBranchStore};
 use lance::dataset::{InsertBuilder, WriteMode, WriteParams};
 use lance_io::object_store::{ObjectStoreParams, StorageOptions, StorageOptionsAccessor};
 use lance_table::io::commit::commit_handler_from_url;
 use sha2::{Digest, Sha256};
-use std::{future::Future, io, path::Path, sync::Arc};
+use std::{
+    future::Future,
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+/// Error variants the Task and Memory stores share for admission and selection.
+pub(crate) trait StoreFault: From<io::Error> + From<AuthError> {
+    const WRONG_ADMISSION: Self;
+    const DIFFERENT_REQUEST: Self;
+    fn invalid(reason: &'static str) -> Self;
+}
+
+/// Opaque cursor text: canonical unpadded URL-safe base64 of the JSON fields.
+pub(crate) fn encode_cursor<T: serde::Serialize, S: serde::Serializer>(
+    fields: &T,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let bytes = serde_json::to_vec(fields).map_err(serde::ser::Error::custom)?;
+    serializer.serialize_str(&URL_SAFE_NO_PAD.encode(bytes))
+}
+pub(crate) fn decode_cursor<'de, T: serde::de::DeserializeOwned, D: serde::Deserializer<'de>>(
+    deserializer: D,
+    noncanonical: &'static str,
+) -> Result<T, D::Error> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use serde::{Deserialize, de::Error};
+    let text = String::deserialize(deserializer)?;
+    let bytes = URL_SAFE_NO_PAD.decode(&text).map_err(D::Error::custom)?;
+    if URL_SAFE_NO_PAD.encode(&bytes) != text {
+        return Err(D::Error::custom(noncanonical));
+    }
+    serde_json::from_slice(&bytes).map_err(D::Error::custom)
+}
+
+/// Wall-clock milliseconds since the Unix epoch.
+pub(crate) fn now_millis<E: StoreFault>() -> Result<u64, E> {
+    u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| E::invalid("clock precedes epoch"))?
+            .as_millis(),
+    )
+    .map_err(|_| E::invalid("timestamp overflow"))
+}
+
+/// Quote one SQL string literal for an SDK filter.
+pub(crate) fn literal(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+pub(crate) fn check_project_read<E: StoreFault>(
+    original: &Arc<SnapshotContext>,
+    admission: &ProjectReadAdmission<'_>,
+    module: ProjectReadModule,
+) -> Result<(), E> {
+    original.check()?;
+    if admission.module() != module {
+        return Err(E::WRONG_ADMISSION);
+    }
+    if !Arc::ptr_eq(original, admission.request()?.snapshot()) {
+        return Err(E::DIFFERENT_REQUEST);
+    }
+    Ok(())
+}
+
+pub(crate) fn check_project_write<E: StoreFault>(
+    original: &Arc<SnapshotContext>,
+    admission: &ProjectWriteAdmission<'_>,
+    allowed: &[ProjectWriteOperation],
+) -> Result<(), E> {
+    original.check()?;
+    if !allowed.contains(&admission.operation()) {
+        return Err(E::WRONG_ADMISSION);
+    }
+    if !Arc::ptr_eq(original, admission.request()?.snapshot()) {
+        return Err(E::DIFFERENT_REQUEST);
+    }
+    Ok(())
+}
+
+pub(crate) fn project_id<E: StoreFault>(scope: &PublicationScope) -> Result<ProjectId, E> {
+    match scope.owner() {
+        StoreOwner::Project { project_id } => Ok(*project_id),
+        _ => Err(E::WRONG_ADMISSION),
+    }
+}
+
+pub(crate) fn uri<E: StoreFault>(scope: &PublicationScope, relative: &Path) -> Result<String, E> {
+    scope
+        .runtime_root()
+        .join(relative)
+        .into_os_string()
+        .into_string()
+        .map_err(|_| E::invalid("non-Unicode corpus path"))
+}
+
+/// Select the admitted authoritative URI without filesystem capture.
+pub(crate) enum Selection {
+    Local { path: PathBuf, uri: String },
+    Remote(RemoteRecordStorage),
+}
+impl Selection {
+    /// `module` names the corpus directory under the runtime root.
+    pub(crate) fn resolve<E: StoreFault>(
+        remote: Option<RemoteRecordStorage>,
+        scope: &PublicationScope,
+        module: &str,
+    ) -> Result<Self, E> {
+        if let Some(remote) = remote {
+            return Ok(Self::Remote(remote));
+        }
+        let relative = Path::new(module).join("index.lance");
+        let path = scope.runtime_root().join(&relative);
+        let uri = uri::<E>(scope, &relative)?;
+        Ok(Self::Local { path, uri })
+    }
+    pub(crate) fn uri(&self) -> &str {
+        match self {
+            Self::Local { uri, .. } => uri,
+            Self::Remote(storage) => &storage.uri,
+        }
+    }
+}
 
 /// Serialize one local corpus write from its current SDK pin through commit.
 /// This lock is an operation guard, never filesystem identity or authorization.

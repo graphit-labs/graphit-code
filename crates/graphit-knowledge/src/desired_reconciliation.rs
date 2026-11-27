@@ -1,5 +1,4 @@
 //! Publish authorized source changes through the existing per-file producers.
-#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 use crate::{
     compilation_fingerprint::CompilationFingerprintLimits,

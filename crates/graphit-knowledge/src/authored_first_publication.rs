@@ -1,5 +1,4 @@
 //! First publication of captured compiled documents and explicit authored metadata.
-#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 use crate::{
     document::parse_document,

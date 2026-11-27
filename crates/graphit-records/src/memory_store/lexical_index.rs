@@ -59,7 +59,7 @@ async fn validate_corpus(
             .push(row);
     }
     for group in groups.into_values() {
-        history::assemble(group, project_id, || Ok(original.check()?))?
+        history::assemble(group, || Ok(original.check()?))?
             .ok_or(MemoryStoreError::IncompleteCorpus)?;
     }
     before()
@@ -169,8 +169,7 @@ impl NativeMemoryStore {
         let project = admission.project()?;
         let branch = project.version.lance_branch();
         let physical = (!branch.is_empty()).then_some(branch.as_str());
-        let selected =
-            native::Selection::resolve(admission.record_storage().await?, project.scope)?;
+        let selected = native::selection(admission.record_storage().await?, project.scope)?;
         if key.corpus_uri() != selected.uri() || key.physical_branch() != physical {
             return Err(BranchError::RecoveryBinding.into());
         }

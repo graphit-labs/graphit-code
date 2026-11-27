@@ -1,5 +1,4 @@
 //! Search formatting while each SDK hit still borrows its own batch.
-#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 use crate::preview::{MarkdownPreviewLimits, PreviewSource, preview_markdown};
 use graphit_auth::ProjectReadAdmission;
 use graphit_core::file_io::SnapshotContext;

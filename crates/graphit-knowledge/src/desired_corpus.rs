@@ -1,14 +1,9 @@
-//! Complete Knowledge selection and borrowed document preparation, without a Data effect.
+//! Knowledge source selection capture and authored-id parsing, without a Data effect.
 use crate::{
-    document::{
-        DocumentParseError, DocumentParseLimits, MetadataKind, ParsedDocument, parse_document,
-    },
+    document::{DocumentParseError, DocumentParseLimits, MetadataKind, ParsedDocument},
     ignore_policy::{KnowledgeIgnorePolicy, KnowledgeIgnorePolicyError},
-    native_document_mapping::{AuthoredDocumentInput, NativeAuthoredMappingLimits},
-    publication_metadata::{
-        CompilationMetadataError, CompiledDocument, PublicationMetadataLimits,
-        PublicationMetadataPolicy, compile_captured_document,
-    },
+    native_document_mapping::NativeAuthoredMappingLimits,
+    publication_metadata::{CompilationMetadataError, PublicationMetadataLimits},
     settings::{KnowledgeSettings, KnowledgeSettingsError, KnowledgeSettingsLimits},
 };
 use graphit_auth::{AuthError, ProjectReadAdmission, ProjectReadModule};
@@ -21,22 +16,18 @@ use graphit_core::{
     file_io::SnapshotContext,
     version_context::VersionContext,
 };
-use graphit_data::knowledge_document_lifecycle::{
-    KnowledgeSourceIdentity, KnowledgeSourceIdentityError,
-};
-use graphit_fs::NodeKind;
+use graphit_data::knowledge_document_lifecycle::KnowledgeSourceIdentityError;
 use serde::{
     Deserialize, Deserializer,
     de::{self, Visitor},
 };
 use std::{
-    collections::{HashMap, TryReserveError},
+    collections::TryReserveError,
     error::Error,
     fmt, io,
     num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, SystemTime},
 };
 
 #[derive(Clone, Copy)]
@@ -215,14 +206,6 @@ impl CapturedKnowledgeSources {
     pub fn settings(&self) -> &KnowledgeSettings {
         &self.settings
     }
-    pub fn reader<'view>(
-        &'view self,
-        original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
-    ) -> Result<&'view CapturedSourceReader> {
-        self.check_access(original, read)?;
-        self.checked_reader(original, read)
-    }
     pub(crate) fn checked_reader<'view>(
         &'view self,
         original: &Arc<SnapshotContext>,
@@ -240,29 +223,6 @@ fn borrowed_texts(values: &[String]) -> Result<Vec<&str>> {
     output.extend(values.iter().map(String::as_str));
     Ok(output)
 }
-/// Capture the complete configured selection through the real Core PROJECT producer.
-pub fn capture_knowledge_sources(
-    original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    config: &ConfigSnapshot,
-    index_path: Option<&str>,
-    limits: KnowledgeSourceCaptureLimits,
-) -> Result<CapturedKnowledgeSources> {
-    capture_sources(original, read, config, index_path, limits, false)
-}
-
-/// Capture selection metadata without retaining the selected corpus bodies.
-/// The manifest records the content digests observed by Core.
-pub fn capture_knowledge_source_metadata(
-    original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    config: &ConfigSnapshot,
-    index_path: Option<&str>,
-    limits: KnowledgeSourceCaptureLimits,
-) -> Result<CapturedKnowledgeSources> {
-    capture_sources(original, read, config, index_path, limits, true)
-}
-
 // Logical selection and the actual Original used by the capture worker.
 struct SourceCaptureWork {
     scope: PublicationScope,
@@ -298,10 +258,10 @@ fn source_capture_work(
     })
 }
 impl SourceCaptureWork {
+    /// Capture metadata of the requested changed paths under the frozen criteria.
     fn capture(
         &self,
-        metadata_only: bool,
-        changes: Option<&std::collections::BTreeSet<PathBuf>>,
+        changes: &std::collections::BTreeSet<PathBuf>,
     ) -> Result<CapturedKnowledgeSources> {
         self.original.check().map_err(DesiredCorpusError::Request)?;
         let extensions = borrowed_texts(self.settings.extensions())?;
@@ -317,29 +277,14 @@ impl SourceCaptureWork {
                 git_control: Some(self.ignore.git_filename()),
             },
         };
-        let reader = if let Some(changes) = changes {
-            CapturedSourceReader::capture_selected_project_changes_metadata(
-                &self.scope,
-                criteria,
-                changes,
-                self.limits.selection,
-                self.limits.read,
-                &self.original,
-            )
-        } else {
-            let capture = if metadata_only {
-                CapturedSourceReader::capture_selected_project_metadata
-            } else {
-                CapturedSourceReader::capture_selected_project
-            };
-            capture(
-                &self.scope,
-                criteria,
-                self.limits.selection,
-                self.limits.read,
-                &self.original,
-            )
-        }
+        let reader = CapturedSourceReader::capture_selected_project_changes_metadata(
+            &self.scope,
+            criteria,
+            changes,
+            self.limits.selection,
+            self.limits.read,
+            &self.original,
+        )
         .map_err(|cause| DesiredCorpusError::Source {
             operation: "selection_capture",
             relative: None,
@@ -353,19 +298,6 @@ impl SourceCaptureWork {
             settings: Arc::clone(&self.settings),
         })
     }
-}
-fn capture_sources(
-    original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    config: &ConfigSnapshot,
-    index_path: Option<&str>,
-    limits: KnowledgeSourceCaptureLimits,
-    metadata_only: bool,
-) -> Result<CapturedKnowledgeSources> {
-    let sources = source_capture_work(original, read, config, index_path, limits)?
-        .capture(metadata_only, None)?;
-    sources.check_access(original, read)?;
-    Ok(sources)
 }
 /// Frozen selection criteria and FILE names; payloads are captured only when used.
 #[derive(Clone)]
@@ -439,7 +371,7 @@ impl KnowledgeSourceSelection {
         &self,
         paths: &std::collections::BTreeSet<PathBuf>,
     ) -> Result<CapturedKnowledgeSources> {
-        self.work.capture(true, Some(paths))
+        self.work.capture(paths)
     }
 
     pub(crate) async fn capture_worker(
@@ -449,7 +381,7 @@ impl KnowledgeSourceSelection {
     ) -> Result<Arc<CapturedKnowledgeSources>> {
         let work = Arc::clone(&self.work);
         let paths = paths.clone();
-        let sources = tokio::task::spawn_blocking(move || work.capture(true, Some(&paths)))
+        let sources = tokio::task::spawn_blocking(move || work.capture(&paths))
             .await
             .map_err(DesiredCorpusError::CaptureWorker)??;
         sources.check_access(&self.work.original, read)?;
@@ -485,79 +417,6 @@ impl CapturedKnowledgeSources {
     }
 }
 
-pub struct DesiredKnowledgeDocument<'source> {
-    relative: PathBuf,
-    identity: KnowledgeSourceIdentity,
-    compiled: CompiledDocument<'source>,
-}
-impl<'source> DesiredKnowledgeDocument<'source> {
-    pub fn relative(&self) -> &Path {
-        &self.relative
-    }
-    pub fn slug(&self) -> &str {
-        self.identity.slug()
-    }
-    pub fn source_path(&self) -> &str {
-        self.identity.source_path()
-    }
-    pub fn compiled(&self) -> &CompiledDocument<'source> {
-        &self.compiled
-    }
-}
-pub struct DesiredKnowledgeCorpus<'source> {
-    sources: &'source CapturedKnowledgeSources,
-    documents: Vec<DesiredKnowledgeDocument<'source>>,
-}
-impl fmt::Debug for DesiredKnowledgeCorpus<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DesiredKnowledgeCorpus")
-            .field("documents", &self.documents.len())
-            .finish_non_exhaustive()
-    }
-}
-impl<'source> DesiredKnowledgeCorpus<'source> {
-    pub fn check_access(
-        &self,
-        original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
-    ) -> Result<()> {
-        self.sources.check_access(original, read)
-    }
-    pub fn documents<'view>(
-        &'view self,
-        original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
-    ) -> Result<&'view [DesiredKnowledgeDocument<'source>]> {
-        self.check_access(original, read)?;
-        Ok(&self.documents)
-    }
-    pub fn authored_inputs<'view>(
-        &'view self,
-        original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
-        updated_at: Option<SystemTime>,
-        stale_after: Option<Duration>,
-    ) -> Result<Vec<AuthoredDocumentInput<'view, 'source>>> {
-        self.check_access(original, read)?;
-        let mut output = Vec::new();
-        output
-            .try_reserve_exact(self.documents.len())
-            .map_err(DesiredCorpusError::Allocation)?;
-        for document in &self.documents {
-            self.sources.check_access(original, read)?;
-            output.push(AuthoredDocumentInput {
-                compiled: &document.compiled,
-                slug: document.slug(),
-                source_path: document.source_path(),
-                updated_at,
-                stale_since: None,
-                stale_after,
-            });
-        }
-        self.check_access(original, read)?;
-        Ok(output)
-    }
-}
 pub(crate) fn bound(bytes: usize, max: NonZeroUsize, label: &'static str) -> Result<()> {
     if bytes > max.get() {
         return Err(DesiredCorpusError::LimitExceeded(label));
@@ -572,15 +431,6 @@ pub(crate) fn copy_text(text: &str) -> Result<String> {
     result.push_str(text);
     Ok(result)
 }
-fn copy_path(path: &Path) -> Result<PathBuf> {
-    let mut result = PathBuf::new();
-    result
-        .try_reserve_exact(path.as_os_str().len())
-        .map_err(DesiredCorpusError::Allocation)?;
-    result.push(path);
-    Ok(result)
-}
-// String-only semantic validation. The arena supplies the literal text; no second owner is needed.
 struct StringType;
 impl<'de> Deserialize<'de> for StringType {
     fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
@@ -696,109 +546,4 @@ pub(crate) fn authored_id<'view>(
         return Ok(Some(value.as_ref()));
     }
     Ok(None)
-}
-/// Prepare every selected FILE before returning a complete borrowed corpus.
-pub fn prepare_desired_knowledge_corpus<'source>(
-    original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    sources: &'source CapturedKnowledgeSources,
-    kind_on_absent: &str,
-    limits: KnowledgeDesiredPreparationLimits,
-) -> Result<DesiredKnowledgeCorpus<'source>> {
-    sources.check_access(original, read)?;
-    let count = sources
-        .reader
-        .nodes()
-        .filter(|node| node.kind() == NodeKind::File)
-        .count();
-    bound(
-        kind_on_absent.len(),
-        limits.mapping.max_field_bytes,
-        "field bytes",
-    )?;
-    let mut documents = Vec::new();
-    documents
-        .try_reserve_exact(count)
-        .map_err(DesiredCorpusError::Allocation)?;
-    let mut slugs = HashMap::new();
-    slugs
-        .try_reserve(count)
-        .map_err(DesiredCorpusError::Allocation)?;
-    let mut origins = HashMap::new();
-    origins
-        .try_reserve(count)
-        .map_err(DesiredCorpusError::Allocation)?;
-    for node in sources
-        .reader
-        .nodes()
-        .filter(|node| node.kind() == NodeKind::File)
-    {
-        sources.check_access(original, read)?;
-        let relative = node.relative();
-        let bytes = sources
-            .reader
-            .retained(relative)
-            .ok_or(DesiredCorpusError::MissingRetainedFile)?;
-        let provisional_title = relative
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or("");
-        let parsed = parse_document(original, bytes, provisional_title, limits.parser)
-            .map_err(DesiredCorpusError::Parser)?;
-        let identity = KnowledgeSourceIdentity::from_relative_path(
-            relative,
-            authored_id(&parsed, limits.parser)?,
-            limits.mapping.max_field_bytes,
-        )
-        .map_err(DesiredCorpusError::Identity)?;
-        let fallback = relative
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or(identity.slug());
-        bound(
-            fallback.len(),
-            limits.mapping.max_field_bytes,
-            "field bytes",
-        )?;
-        let compiled = compile_captured_document(
-            &sources.reader,
-            relative,
-            original,
-            PublicationMetadataPolicy {
-                fallback_title: copy_text(fallback)?,
-                kind_on_absent: copy_text(kind_on_absent)?,
-            },
-            limits.parser,
-            limits.metadata,
-        )
-        .map_err(DesiredCorpusError::Compilation)?;
-        for field in [
-            identity.slug(),
-            identity.source_path(),
-            compiled.whole_source(),
-            compiled.title(),
-            compiled.kind(),
-            compiled.summary(),
-            compiled.description().unwrap_or(""),
-            &compiled.recipe_policy().fallback_title,
-            &compiled.recipe_policy().kind_on_absent,
-        ] {
-            bound(field.len(), limits.mapping.max_field_bytes, "field bytes")?;
-        }
-        let second = documents.len();
-        if let Some(first) = slugs.insert(copy_text(identity.slug())?, second) {
-            return Err(DesiredCorpusError::DuplicateSlug { first, second });
-        }
-        if let Some(first) = origins.insert(copy_text(identity.source_path())?, second) {
-            return Err(DesiredCorpusError::DuplicateOrigin { first, second });
-        }
-        documents.push(DesiredKnowledgeDocument {
-            relative: copy_path(relative)?,
-            identity,
-            compiled,
-        });
-    }
-    let corpus = DesiredKnowledgeCorpus { sources, documents };
-    corpus.check_access(original, read)?;
-    Ok(corpus)
 }

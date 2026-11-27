@@ -938,15 +938,6 @@ pub struct PreparedOverwrite {
     key: DeltaRecoveryKey,
 }
 impl PreparedOverwrite {
-    /// Attach domain metadata to the exact retained transaction executed at commit.
-    pub(crate) fn set_transaction_property(&mut self, key: String, value: String) {
-        let properties = self
-            .transaction
-            .transaction_properties
-            .get_or_insert_with(Default::default);
-        Arc::make_mut(properties).insert(key, value);
-    }
-
     /// Capture before commit so an uncertain SDK result can be resolved later.
     pub fn recovery_key(&self) -> &DeltaRecoveryKey {
         &self.key

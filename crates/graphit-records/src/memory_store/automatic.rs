@@ -4,11 +4,7 @@ use futures::TryStreamExt;
 use graphit_auth::{ProjectReadAdmission, ProjectWriteAdmission};
 use graphit_core::{file_io::SnapshotContext, project_identity::ProjectId};
 use graphit_data::{lance_branch_store::BranchSnapshot, lance_module_store::StoreError};
-use std::{
-    collections::HashSet,
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{collections::HashSet, sync::Arc};
 
 fn check_pair(
     original: &Arc<SnapshotContext>,
@@ -327,13 +323,7 @@ fn event(
     })
 }
 fn now() -> Result<u64, MemoryStoreError> {
-    u64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| MemoryStoreError::Invalid("clock precedes epoch"))?
-            .as_millis(),
-    )
-    .map_err(|_| MemoryStoreError::Invalid("timestamp overflow"))
+    crate::storage::now_millis()
 }
 async fn live_chain(
     pin: &BranchSnapshot,

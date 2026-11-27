@@ -3,28 +3,18 @@ use graphit_auth::{
     ProjectReadAdmission, ProjectReadModule, ProjectWriteAdmission, ProjectWriteOperation,
 };
 use graphit_core::{
-    artifact_store::{PublicationScope, StoreOwner},
-    file_io::SnapshotContext,
-    project_identity::ProjectId,
+    artifact_store::PublicationScope, file_io::SnapshotContext, project_identity::ProjectId,
 };
 use graphit_data::lance_branch_store::{BranchSnapshot, LanceBranchStore};
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{path::Path, sync::Arc};
+
+pub(super) use crate::storage::{Selection, literal};
 
 pub(super) fn check_read(
     original: &Arc<SnapshotContext>,
     admission: &ProjectReadAdmission<'_>,
 ) -> Result<(), MemoryStoreError> {
-    original.check()?;
-    if admission.module() != ProjectReadModule::Memory {
-        return Err(MemoryStoreError::WrongAdmission);
-    }
-    if !Arc::ptr_eq(original, admission.request()?.snapshot()) {
-        return Err(MemoryStoreError::DifferentRequest);
-    }
-    Ok(())
+    crate::storage::check_project_read(original, admission, ProjectReadModule::Memory)
 }
 /// Chooses the domain policy; every check still requires the original live admission.
 #[derive(Clone, Copy)]
@@ -38,17 +28,11 @@ impl WritePolicy {
         original: &Arc<SnapshotContext>,
         admission: &ProjectWriteAdmission<'_>,
     ) -> Result<(), MemoryStoreError> {
-        original.check()?;
         let operation = match self {
             Self::Ordinary => ProjectWriteOperation::Memory,
             Self::Fenced => ProjectWriteOperation::FencedMemory,
         };
-        if admission.operation() != operation {
-            return Err(MemoryStoreError::WrongAdmission);
-        }
-        if !Arc::ptr_eq(original, admission.request()?.snapshot()) {
-            return Err(MemoryStoreError::DifferentRequest);
-        }
+        crate::storage::check_project_write::<MemoryStoreError>(original, admission, &[operation])?;
         let obligation = admission.recheck()?;
         if matches!(self, Self::Fenced)
             && obligation != graphit_auth::Obligation::MemoryFenceRequired
@@ -65,43 +49,16 @@ pub(super) fn check_write(
     WritePolicy::Ordinary.check(original, admission)
 }
 pub(super) fn project_id(scope: &PublicationScope) -> Result<ProjectId, MemoryStoreError> {
-    match scope.owner() {
-        StoreOwner::Project { project_id } => Ok(*project_id),
-        _ => Err(MemoryStoreError::WrongAdmission),
-    }
+    crate::storage::project_id(scope)
 }
 pub(super) fn uri(scope: &PublicationScope, relative: &Path) -> Result<String, MemoryStoreError> {
-    scope
-        .runtime_root()
-        .join(relative)
-        .into_os_string()
-        .into_string()
-        .map_err(|_| MemoryStoreError::Invalid("non-Unicode corpus path"))
+    crate::storage::uri(scope, relative)
 }
-/// Select the admitted authoritative URI without filesystem capture.
-pub(super) enum Selection {
-    Local { path: PathBuf, uri: String },
-    Remote(graphit_auth::RemoteRecordStorage),
-}
-impl Selection {
-    pub fn resolve(
-        remote: Option<graphit_auth::RemoteRecordStorage>,
-        scope: &PublicationScope,
-    ) -> Result<Self, MemoryStoreError> {
-        if let Some(remote) = remote {
-            return Ok(Self::Remote(remote));
-        }
-        let relative = Path::new("memory").join("index.lance");
-        let path = scope.runtime_root().join(&relative);
-        let uri = uri(scope, &relative)?;
-        Ok(Self::Local { path, uri })
-    }
-    pub fn uri(&self) -> &str {
-        match self {
-            Self::Local { uri, .. } => uri,
-            Self::Remote(storage) => &storage.uri,
-        }
-    }
+pub(super) fn selection(
+    remote: Option<graphit_auth::RemoteRecordStorage>,
+    scope: &PublicationScope,
+) -> Result<Selection, MemoryStoreError> {
+    Selection::resolve(remote, scope, "memory")
 }
 pub(super) struct ReadPin {
     pub pin: BranchSnapshot,
@@ -184,7 +141,4 @@ pub(super) fn generation(
         physical_branch: pin.physical_branch().map(str::to_owned),
         inherited_target: pin.inherited_target().map(str::to_owned),
     }
-}
-pub(super) fn literal(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
 }

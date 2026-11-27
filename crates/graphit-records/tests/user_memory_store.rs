@@ -1,4 +1,3 @@
-#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[path = "user_memory_store/automatic.rs"]
 mod automatic;
 #[path = "user_memory_store/fenced.rs"]
