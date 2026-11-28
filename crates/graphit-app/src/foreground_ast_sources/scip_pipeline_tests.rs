@@ -3,7 +3,6 @@ use super::{ForegroundSource, foreground_memory_jobs_tests as support};
 use crate::{
     foreground_ast_sources::{ForegroundAstSourceConfig, ForegroundAstSources},
     foreground_memory_jobs::MemoryJobResources,
-    graph_entry::{Command, Query, Selection},
 };
 use arrow_array::{
     Array, FixedSizeBinaryArray, FixedSizeListArray, Float32Array, StringArray, UInt64Array,
@@ -868,16 +867,12 @@ async fn scenario(mode: Docker) -> TestResult {
         let commands: Vec<_> = QUERIES
             .iter()
             .map(|query| {
-                Command::Query(Query {
-                    selection: Selection {
-                        project_dir: Some(selected.0.root().to_owned()),
-                        project_version: Some(selected.2.version().into()),
-                        ..Default::default()
-                    },
-                    query: (*query).into(),
-                    parameters: Vec::new(),
-                    string_parameters: Vec::new(),
-                })
+                let dir = graphit_core::native_path::NativePath::new(selected.0.root().to_owned())
+                    .unwrap();
+                (
+                    "ast_query",
+                    serde_json::json!({"query":query,"project_dir":dir,"project_version":selected.2.version()}),
+                )
             })
             .collect();
         let results = fixture
@@ -1109,7 +1104,7 @@ async fn grammar_failure_acknowledgement_preserves_source_and_recovers_without_m
         entity_arguments["entity_type"] = json!("Function");
         let entity_arguments =
             serde_json::from_value::<crate::ast_source::SourceArguments>(entity_arguments)?;
-        let entity_source = crate::ast_source::call_source_result(
+        let entity_source = crate::ast_source::call_source_legacy(
             &owner.server.as_ref().unwrap().policy().installation,
             source_address,
             source_client,
@@ -1134,7 +1129,7 @@ async fn grammar_failure_acknowledgement_preserves_source_and_recovers_without_m
                     "project_dir": selected.0.root().to_str().unwrap(), "project_version": selected.2.version(), "path":"code.rs",
                 }),
             )?;
-            let current_source = crate::ast_source::call_source_result(
+            let current_source = crate::ast_source::call_source_legacy(
                 &owner.server.as_ref().unwrap().policy().installation,
                 source_address,
                 source_client,

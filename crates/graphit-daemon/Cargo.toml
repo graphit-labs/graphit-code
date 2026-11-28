@@ -19,6 +19,7 @@ cuda = ["graphit-ai/cuda"]
 postgres-qualification = []
 
 [dependencies]
+clap = { version = "=4.6.7", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 shell-escape = "=0.1.5"
 broker-now-wire.workspace = true
 graphit-process = { path = "../graphit-process" }

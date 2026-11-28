@@ -24,18 +24,20 @@ pub struct Arguments {
 }
 #[derive(clap::Subcommand)]
 pub enum Command {
-    Authored(crate::authored_resources::client::Arguments),
-    Install(crate::remote_file_install::client::InstallArguments),
+    /// Search installed artifacts, or a remote provider with --remote.
+    Search(crate::cli_catalog::HubSearch),
+    /// Read an installed artifact's manifest or one of its files.
+    Read(crate::cli_catalog::HubRead),
+    /// Install an artifact from a provider into the project.
+    Install(crate::cli_catalog::HubTarget),
+    /// Update an installed artifact to another version.
+    Update(crate::cli_catalog::HubTarget),
+    /// Remove an installed artifact from the project.
+    Remove(crate::cli_catalog::HubTarget),
     InstallLocal(crate::local_file_install::Arguments),
-    Update(crate::remote_file_install::client::UpdateArguments),
     /// Reapply all installed artifacts from their recorded sources and versions.
     Sync(crate::remote_file_install::client::UpdateAllArguments),
-    Remove(crate::remote_file_install::lifecycle::Arguments),
     Forget(crate::remote_file_install::lifecycle::Arguments),
-    Content(crate::remote_file_install::client::ContentArguments),
-    List(crate::remote_file_install::client::ListArguments),
-    Projects(crate::remote_hub_catalog::client::ProjectsArguments),
-    Search(crate::remote_hub_catalog::client::SearchArguments),
     Publish(crate::file_publication::client::Arguments),
     PublishNative(PublishArguments),
     /// Retract remote catalog references while preserving payloads and local installations.
@@ -43,48 +45,35 @@ pub enum Command {
     InstallNative(crate::native_hub_install::InstallArguments),
 }
 impl Command {
+    /// The catalogue call of `search`, `read`, `install`, `update` and `remove`.
+    pub fn catalog_call(&self) -> Option<io::Result<crate::cli_catalog::Call>> {
+        Some(match self {
+            Self::Search(input) => input.call(),
+            Self::Read(input) => input.call(),
+            Self::Install(input) => input.call("install"),
+            Self::Update(input) => input.call("update"),
+            Self::Remove(input) => input.call("remove"),
+            _ => return None,
+        })
+    }
     pub fn global(&self) -> bool {
-        use crate::remote_file_install::client::ContentCommand;
         match self {
-            Self::InstallNative(_) | Self::Projects(_) | Self::Search(_) | Self::Unpublish(_) => {
-                true
-            }
-            Self::Install(input) => input.global,
-            Self::Update(input) => input.target.global,
+            Self::InstallNative(_) | Self::Unpublish(_) => true,
             Self::Sync(input) => input.global,
-            Self::List(input) => input.global,
-            Self::Content(input) => match &input.command {
-                ContentCommand::Remote(_) => true,
-                ContentCommand::Installed(input) => input.global,
-            },
-            Self::Remove(input) | Self::Forget(input) => {
+            Self::Forget(input) => {
                 input.scope != crate::remote_file_install::lifecycle::Scope::Project
             }
-            Self::Publish(_)
-            | Self::PublishNative(_)
-            | Self::InstallLocal(_)
-            | Self::Authored(_) => false,
+            _ => false,
         }
     }
     pub fn project_dir(&self) -> Option<&Path> {
-        use crate::remote_file_install::client::ContentCommand;
         match self {
-            Self::Authored(input) => input.project_dir(),
-            Self::Install(input) => input.project_dir.as_deref(),
-            Self::Update(input) => input.target.project_dir.as_deref(),
             Self::Sync(input) => input.project_dir.as_deref(),
-            Self::List(input) => input.project_dir.as_deref(),
             Self::InstallLocal(input) => input.project_dir.as_deref(),
-            Self::Remove(input) | Self::Forget(input) => input.project_dir.as_deref(),
-            Self::Content(input) => match &input.command {
-                ContentCommand::Remote(_) => None,
-                ContentCommand::Installed(input) => input.project_dir.as_deref(),
-            },
+            Self::Forget(input) => input.project_dir.as_deref(),
             Self::Publish(input) => input.project_dir.as_deref(),
             Self::PublishNative(input) => input.project_dir.as_deref(),
-            Self::InstallNative(_) | Self::Projects(_) | Self::Search(_) | Self::Unpublish(_) => {
-                None
-            }
+            _ => None,
         }
     }
     pub fn prepare(
@@ -93,45 +82,25 @@ impl Command {
         policy: &HubResourcePolicy,
         original: &RequestContext<'_>,
     ) -> io::Result<CallToolRequestParams> {
-        use crate::remote_file_install::client::{self, ContentCommand};
+        use crate::remote_file_install::client;
         let version = project.and_then(|(_, version)| version);
         match self {
-            Self::Authored(input) => input.prepare(project, policy, original),
-            Self::Install(mut input) => {
-                if let Some((root, _)) = project {
-                    input.project_dir = Some(root.to_owned());
-                }
-                client::prepare_install(&input, false, version, policy, original)
-            }
+            Self::Search(_)
+            | Self::Read(_)
+            | Self::Install(_)
+            | Self::Update(_)
+            | Self::Remove(_) => Err(io::ErrorKind::Unsupported.into()),
             Self::Sync(mut input) => {
                 if let Some((root, _)) = project {
                     input.project_dir = Some(root.to_owned());
                 }
                 client::prepare_sync(&input, version, policy, original)
             }
-            Self::Update(mut input) => {
-                if let Some((root, _)) = project {
-                    input.target.project_dir = Some(root.to_owned());
-                }
-                client::prepare_update(&input, version, policy, original)
-            }
             Self::InstallLocal(mut input) => {
                 if let Some((root, _)) = project {
                     input.project_dir = Some(root.to_owned());
                 }
                 crate::local_file_install::prepare(&input, version, policy, original)
-            }
-            Self::Remove(mut input) => {
-                if let Some((root, _)) = project {
-                    input.project_dir = Some(root.to_owned());
-                }
-                crate::remote_file_install::lifecycle::prepare(
-                    &input,
-                    crate::remote_file_install::lifecycle::Operation::Remove,
-                    version,
-                    policy,
-                    original,
-                )
             }
             Self::Forget(mut input) => {
                 if let Some((root, _)) = project {
@@ -144,20 +113,6 @@ impl Command {
                     policy,
                     original,
                 )
-            }
-            Self::List(mut input) => {
-                if let Some((root, _)) = project {
-                    input.project_dir = Some(root.to_owned());
-                }
-                client::prepare_list(&input, version, policy, original)
-            }
-            Self::Content(mut input) => {
-                if let ContentCommand::Installed(input) = &mut input.command
-                    && let Some((root, _)) = project
-                {
-                    input.project_dir = Some(root.to_owned());
-                }
-                client::prepare_content(&input, version, policy, original)
             }
             Self::Publish(mut input) => {
                 if let Some((root, _)) = project {
@@ -176,18 +131,6 @@ impl Command {
                     return Err(io::ErrorKind::InvalidInput.into());
                 }
                 prepare_unpublish(input, policy, original)
-            }
-            Self::Projects(input) => {
-                if project.is_some() {
-                    return Err(io::ErrorKind::InvalidInput.into());
-                }
-                crate::remote_hub_catalog::client::prepare_projects(&input, policy, original)
-            }
-            Self::Search(input) => {
-                if project.is_some() {
-                    return Err(io::ErrorKind::InvalidInput.into());
-                }
-                crate::remote_hub_catalog::client::prepare_search(&input, policy, original)
             }
             Self::InstallNative(input) => {
                 if project.is_some() {
@@ -342,8 +285,6 @@ pub async fn call(
         .map_err(io::Error::other)?;
     let connection =
         crate::ast_source::connect_admin(installation, address, &client, original, ()).await?;
-    let catalog_request =
-        prepared.name == "graphit_hub_projects" || prepared.name == "graphit_hub_search";
     let lifecycle_request =
         crate::remote_file_install::lifecycle::Operation::from_tool(prepared.name.as_ref())
             .is_some();
@@ -357,14 +298,10 @@ pub async fn call(
     // Preserve the known Hub operation result even when delivery cleanup or the Original fails.
     let current = original.check();
     if result.is_error == Some(true) || joined.is_err() || current.is_err() {
-        let catalog_failure = catalog_request.then(|| {
-            crate::remote_hub_catalog::client::delivery_failure(&result, current.as_ref().err())
-        });
         let lifecycle_failure = lifecycle_request.then(|| {
             crate::remote_file_install::lifecycle::delivery_failure(&result, current.as_ref().err())
         });
         return Err(io::Error::other(PublicationDeliveryFailure {
-            catalog_failure,
             lifecycle_failure,
             result,
             cleanup: joined.err(),
@@ -383,7 +320,6 @@ pub async fn call(
 }
 #[derive(Debug)]
 pub(crate) struct PublicationDeliveryFailure {
-    catalog_failure: Option<crate::remote_hub_catalog::client::Failure>,
     lifecycle_failure: Option<crate::remote_file_install::lifecycle::DeliveryFailure>,
     pub(crate) result: CallToolResult,
     cleanup: Option<io::Error>,
@@ -391,9 +327,6 @@ pub(crate) struct PublicationDeliveryFailure {
 }
 impl std::fmt::Display for PublicationDeliveryFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.catalog_failure.is_some() {
-            return f.write_str("Hub catalog operation failed");
-        }
         write!(
             f,
             "Hub operation delivery failed: {}",
@@ -410,9 +343,6 @@ impl std::fmt::Display for PublicationDeliveryFailure {
 }
 impl std::error::Error for PublicationDeliveryFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        if let Some(cause) = &self.catalog_failure {
-            return Some(cause);
-        }
         if let Some(cause) = &self.lifecycle_failure {
             return Some(cause);
         }

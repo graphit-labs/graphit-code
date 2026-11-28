@@ -126,8 +126,7 @@ fn ui_path(path: &str) -> bool {
     path.starts_with("/auth/")
         || path == "/api/daemon/status"
         || path == "/api/dream/local/status"
-        || path == "/api/projects/local/list"
-        || path == "/api/projects/local/labels"
+        || path == "/api/projects"
         || path == "/api/records/references"
         || [
             "/api/tasks/",
@@ -184,10 +183,7 @@ pub(super) async fn dispatch(
     let owned_write = request.method() == Method::POST
         && matches!(
             request.uri().path(),
-            "/api/user-memory/create"
-                | "/api/user-memory/update"
-                | "/api/user-memory/delete"
-                | "/api/projects/local/labels"
+            "/api/user-memory/create" | "/api/user-memory/update" | "/api/user-memory/delete"
         );
     let source = ui.source.clone();
     let stop = source.0.stop.clone();
@@ -262,6 +258,23 @@ pub(super) async fn dispatch(
     }
     private(interrupted)
 }
+/// The service owner's runtime credential, authenticated for this request.
+/// `None` means the runtime credential is unavailable (401).
+fn runtime_caller<'a>(
+    ui: &'a LocalUi,
+    raw: &mut Option<Zeroizing<String>>,
+    original: &'a RequestContext<'a>,
+) -> Option<graphit_auth::AuthenticatedCaller<'a>> {
+    let key = ui.source.0.auth.runtime().check(original.snapshot()).ok()?;
+    let secret = key.secret(original.snapshot()).ok()?;
+    let secret = raw.insert(Zeroizing::new(std::str::from_utf8(secret).ok()?.to_owned()));
+    ui.source
+        .0
+        .auth
+        .issuer()
+        .authenticate_runtime(secret, original)
+        .ok()
+}
 async fn execute(
     ui: &LocalUi,
     request: Request,
@@ -282,6 +295,18 @@ async fn execute(
             }
             "/auth/providers" => Json(json!({"providers":[]})).into_response(),
             "/api/daemon/status" => Json(ui.source.daemon_status()).into_response(),
+            "/api/projects" => match runtime_caller(ui, &mut None, original) {
+                Some(caller) => match super::projects::items(
+                    &ui.source.0,
+                    super::projects::ItemArguments::default(),
+                    &caller,
+                    original,
+                ) {
+                    Ok(value) => Json(value).into_response(),
+                    Err(code) => failure(StatusCode::SERVICE_UNAVAILABLE, code),
+                },
+                None => failure(StatusCode::UNAUTHORIZED, "runtime_unavailable"),
+            },
             _ => failure(StatusCode::NOT_FOUND, "unknown_operation"),
         };
     }
@@ -310,60 +335,13 @@ async fn execute(
             return failure(StatusCode::REQUEST_TIMEOUT, "request_cancelled_or_expired");
         }
     };
-    let key = match ui.source.0.auth.runtime().check(original.snapshot()) {
-        Ok(key) => key,
-        Err(_) => return failure(StatusCode::UNAUTHORIZED, "runtime_unavailable"),
+    let mut secret = None;
+    let Some(caller) = runtime_caller(ui, &mut secret, original) else {
+        return failure(StatusCode::UNAUTHORIZED, "runtime_unavailable");
     };
-    let raw = match key
-        .secret(original.snapshot())
-        .ok()
-        .and_then(|v| std::str::from_utf8(v).ok())
-    {
-        Some(v) => v,
-        None => return failure(StatusCode::UNAUTHORIZED, "runtime_unavailable"),
-    };
-    let caller = match ui
-        .source
-        .0
-        .auth
-        .issuer()
-        .authenticate_runtime(raw, original)
-    {
-        Ok(v) => v,
-        Err(_) => return failure(StatusCode::UNAUTHORIZED, "runtime_unavailable"),
-    };
+    let raw = secret.as_deref().map(String::as_str).unwrap_or_default();
     if path == "/api/dream/local/status" {
         return dream_status(&ui.source, &bytes, &caller, original);
-    }
-    if matches!(
-        path.as_str(),
-        "/api/projects/local/list" | "/api/projects/local/labels"
-    ) {
-        let result = if path.ends_with("/list") {
-            super::projects::browser_list(&ui.source.0, &bytes, &caller, original)
-        } else {
-            super::projects::browser_labels(&ui.source.0, &bytes, &caller, original)
-        };
-        return match result {
-            Ok(value) => Json(value).into_response(),
-            Err(code) => failure(
-                match code {
-                    "authentication_or_permission_denied" | "checkout_not_active_or_denied" => {
-                        StatusCode::FORBIDDEN
-                    }
-                    "invalid_arguments" | "invalid_cursor" | "invalid_label_metadata" => {
-                        StatusCode::BAD_REQUEST
-                    }
-                    "cursor_expired"
-                    | "checkout_not_registered"
-                    | "checkout_selection_ambiguous"
-                    | "project_version_required" => StatusCode::CONFLICT,
-                    "request_cancelled_or_expired" => StatusCode::REQUEST_TIMEOUT,
-                    _ => StatusCode::SERVICE_UNAVAILABLE,
-                },
-                code,
-            ),
-        };
     }
     if path == "/api/ast/source" {
         #[derive(Deserialize)]

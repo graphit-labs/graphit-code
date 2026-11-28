@@ -14,6 +14,8 @@ pub(super) const LIST: &str = "graphit_projects_list";
 pub(super) const GET: &str = "graphit_projects_get";
 pub(super) const LABEL_SET: &str = "graphit_projects_labels_set";
 pub(super) const LABEL_UNSET: &str = "graphit_projects_labels_unset";
+/// Internal name of the lean catalogue projection (`graphit_projects`, `GET /api/projects`).
+pub(super) const ITEMS: &str = "graphit_projects";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
@@ -46,7 +48,7 @@ pub(super) async fn call(
     let arguments = Value::Object(call.arguments.unwrap_or_default());
     let input = match call.name.as_ref() {
         LABEL_SET | LABEL_UNSET => match serde_json::from_value::<LabelArguments>(arguments) {
-            Ok(input) if input.operation.is_none() => Operation::Labels(
+            Ok(input) => Operation::Labels(
                 input,
                 if call.name == LABEL_SET {
                     LabelOperation::Set
@@ -55,6 +57,10 @@ pub(super) async fn call(
                 },
             ),
             _ => return failed("invalid_arguments"),
+        },
+        ITEMS => match serde_json::from_value::<ItemArguments>(arguments) {
+            Ok(input) => Operation::Items(input),
+            Err(_) => return failed("invalid_arguments"),
         },
         _ => match serde_json::from_value(arguments) {
             Ok(input) => Operation::Read(input, call.name == GET),
@@ -129,7 +135,14 @@ pub(super) async fn call(
 }
 enum Operation {
     Read(Arguments, bool),
+    Items(ItemArguments),
     Labels(LabelArguments, LabelOperation),
+}
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ItemArguments {
+    query: Option<String>,
+    cursor: Option<String>,
 }
 fn execute(
     state: &State,
@@ -150,6 +163,7 @@ fn execute(
     .map_err(|_| "authentication_or_permission_denied")?;
     match input {
         Operation::Read(input, get) => read_inventory(state, input, get, &caller, &request),
+        Operation::Items(input) => items(state, input, &caller, &request),
         Operation::Labels(input, operation) => {
             edit_labels(state, input, operation, &caller, &request)
         }
@@ -158,14 +172,79 @@ fn execute(
 fn valid_scalar(value: &str, limit: usize) -> bool {
     !value.trim().is_empty() && !value.contains('\0') && value.len() <= limit
 }
-pub(super) fn browser_list(
+/// One lean row per registered checkout: `{items:[{id,name,dir,version,current,index_state}], cursor?}`.
+pub(super) fn items(
     state: &State,
-    bytes: &[u8],
+    input: ItemArguments,
     caller: &AuthenticatedCaller<'_>,
     request: &RequestContext<'_>,
 ) -> Result<Value, &'static str> {
-    let input = serde_json::from_slice(bytes).map_err(|_| "invalid_arguments")?;
-    read_inventory(state, input, false, caller, request)
+    let page = read_inventory(
+        state,
+        Arguments {
+            project_id: None,
+            name: input.query,
+            version: None,
+            online: None,
+            label_key: None,
+            label_value: None,
+            include_paths: true,
+            page_size: NonZeroUsize::new(20).expect("nonzero"),
+            cursor: input.cursor,
+        },
+        false,
+        caller,
+        request,
+    )?;
+    let mut items = Vec::new();
+    for project in page["projects"].as_array().into_iter().flatten() {
+        let (id, name) = (&project["project_id"], &project["name"]);
+        let Some(checkouts) = project["checkouts"].as_array().filter(|c| !c.is_empty()) else {
+            items.push(json!({"id":id,"name":name,"dir":null,"version":null,"current":false,"index_state":"offline"}));
+            continue;
+        };
+        for checkout in checkouts {
+            let version = checkout["current_version"]
+                .as_str()
+                .or_else(|| checkout["registered_version"].as_str());
+            let index_state = match (checkout["online"].as_bool(), version) {
+                (Some(true), Some(version)) => index_state(state, id, &checkout["dir"], version),
+                _ => "offline",
+            };
+            items.push(json!({"id":id,"name":name,"dir":checkout["dir"],"version":version,"current":checkout["current"],"index_state":index_state}));
+        }
+    }
+    let mut value = json!({ "items": items });
+    if let Some(cursor) = page["next_cursor"].as_str() {
+        value["cursor"] = cursor.into();
+    }
+    Ok(value)
+}
+/// `indexing`, `failed`, `ready` or `pending` from the project supervisor's observations.
+fn index_state(state: &State, id: &Value, dir: &Value, version: &str) -> &'static str {
+    let key = (|| {
+        Some(graphit_daemon::supervisor::SupervisionKey {
+            id: serde_json::from_value(id.clone()).ok()?,
+            checkout: serde_json::from_value::<NativePath>(dir.clone())
+                .ok()?
+                .as_path()
+                .to_owned(),
+            version: version.to_owned(),
+        })
+    })();
+    let Some(observation) = key.and_then(|key| state.indices.snapshot(&key).ok()) else {
+        return "pending";
+    };
+    let phases = observation.phases.values();
+    if observation.running {
+        "indexing"
+    } else if phases.clone().any(|phase| phase.state == "failed") {
+        "failed"
+    } else if !observation.phases.is_empty() && phases.clone().all(|p| p.state == "completed") {
+        "ready"
+    } else {
+        "pending"
+    }
 }
 fn read_inventory(
     state: &State,
@@ -410,23 +489,11 @@ enum LabelOperation {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LabelArguments {
-    operation: Option<LabelOperation>,
     project_id: ProjectId,
     project_dir: NativePath,
     project_version: Option<String>,
     key: String,
     value: Option<String>,
-}
-
-pub(super) fn browser_labels(
-    state: &State,
-    bytes: &[u8],
-    caller: &AuthenticatedCaller<'_>,
-    request: &RequestContext<'_>,
-) -> Result<Value, &'static str> {
-    let input: LabelArguments = serde_json::from_slice(bytes).map_err(|_| "invalid_arguments")?;
-    let operation = input.operation.ok_or("invalid_arguments")?;
-    edit_labels(state, input, operation, caller, request)
 }
 
 fn edit_labels(
@@ -786,15 +853,22 @@ mod tests {
             .unwrap();
         let (paths, id, _) = &f.projects[0];
         let body = serde_json::to_vec(&json!({
-            "operation":"set","project_id":id,"project_dir":paths.root(),"key":"team","value":"frontend"
-        })).unwrap();
+            "project_id":id,"project_dir":paths.root(),"key":"team","value":"frontend"
+        }))
+        .unwrap();
+        let input = serde_json::from_slice(&body).unwrap();
         assert_eq!(
-            browser_labels(&f.server.0, &body, &caller, &request).unwrap_err(),
+            edit_labels(&f.server.0, input, LabelOperation::Set, &caller, &request).unwrap_err(),
             "authentication_or_permission_denied"
         );
-        let listed =
-            browser_list(&f.server.0, br#"{"label_key":"team"}"#, &caller, &request).unwrap();
-        assert_eq!(listed["projects"], json!([]));
+        let listed = items(&f.server.0, ItemArguments::default(), &caller, &request).unwrap();
+        assert!(
+            listed["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["dir"].is_string())
+        );
         assert!(
             ProjectIdentityStore::at(paths)
                 .load()
@@ -844,7 +918,7 @@ mod tests {
             .await
             .unwrap();
         let tools = connection.peer().list_all_tools().await.unwrap();
-        for name in [LIST, GET, LABEL_SET, LABEL_UNSET] {
+        for name in [LABEL_SET, LABEL_UNSET] {
             assert!(tools.iter().any(|tool| tool.name == name));
         }
         let result = connection

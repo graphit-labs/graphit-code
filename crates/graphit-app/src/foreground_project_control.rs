@@ -239,24 +239,8 @@ pub mod client {
     }
     #[derive(clap::Subcommand)]
     pub enum Command {
-        /// List authorized local projects, checkouts and retained versions.
-        List(DiscoveryArguments),
-        /// Locate one local project by its exact ID or unique name.
-        Show {
-            #[arg(long, required_unless_present = "name", conflicts_with = "name")]
-            project_id: Option<String>,
-            #[arg(
-                long,
-                required_unless_present = "project_id",
-                conflicts_with = "project_id"
-            )]
-            name: Option<String>,
-            /// Filter retained versions by an exact name.
-            #[arg(long)]
-            version: Option<String>,
-            #[arg(long)]
-            no_paths: bool,
-        },
+        /// List registered projects and their checkouts.
+        List(crate::cli_catalog::ProjectList),
         /// Add a label value to an active local checkout.
         LabelSet {
             #[command(flatten)]
@@ -307,29 +291,6 @@ pub mod client {
         #[arg(long, value_name = "KEY")]
         key: String,
     }
-    #[derive(clap::Args)]
-    pub struct DiscoveryArguments {
-        #[arg(long)]
-        pub name: Option<String>,
-        #[arg(long)]
-        pub project_id: Option<String>,
-        #[arg(long)]
-        pub version: Option<String>,
-        /// Require this exact local label key.
-        #[arg(long, value_name = "KEY")]
-        pub label_key: Option<String>,
-        /// Require this exact value of the selected key.
-        #[arg(long, value_name = "VALUE", requires = "label_key")]
-        pub label_value: Option<String>,
-        #[arg(long, num_args=0..=1, default_missing_value="true", require_equals=true, action=clap::ArgAction::Set)]
-        pub online: Option<bool>,
-        #[arg(long)]
-        pub no_paths: bool,
-        #[arg(long, default_value = "25")]
-        pub page_size: std::num::NonZeroUsize,
-        #[arg(long)]
-        pub cursor: Option<String>,
-    }
     impl Command {
         pub fn apply_project_version(&mut self, global: &str) -> Result<(), &'static str> {
             fn merge(local: &mut Option<String>, global: &str) -> Result<(), &'static str> {
@@ -340,8 +301,7 @@ pub mod client {
                 Ok(())
             }
             match self {
-                Self::List(input) => merge(&mut input.version, global),
-                Self::Show { version, .. } => merge(version, global),
+                Self::List(_) => Err("--project-version cannot be used with projects list"),
                 Self::LabelSet { target, .. } | Self::LabelUnset { target, .. } => {
                     merge(&mut target.version, global)
                 }
@@ -358,64 +318,30 @@ pub mod client {
             }
         }
     }
-    pub fn mcp_call(
+    /// The catalogue (`list`) or CLI-only (`label-set`/`label-unset`) call of a command.
+    pub fn call(
         command: &Command,
         installation: &InstallationPaths,
-    ) -> io::Result<Option<rmcp::model::CallToolRequestParams>> {
-        use serde_json::{Map, Value, json};
-        let mut values = Map::new();
-        let name = match command {
-            Command::List(input) => {
-                for (key, value) in [
-                    ("name", &input.name),
-                    ("project_id", &input.project_id),
-                    ("version", &input.version),
-                    ("label_key", &input.label_key),
-                    ("label_value", &input.label_value),
-                    ("cursor", &input.cursor),
-                ] {
-                    if let Some(value) = value {
-                        values.insert(key.into(), json!(value));
-                    }
-                }
-                if let Some(online) = input.online {
-                    values.insert("online".into(), json!(online));
-                }
-                values.insert("include_paths".into(), json!(!input.no_paths));
-                values.insert("page_size".into(), json!(input.page_size));
-                "graphit_projects_list"
-            }
-            Command::Show {
-                project_id,
-                name,
-                version,
-                no_paths,
-            } => {
-                if let Some(value) = project_id {
-                    values.insert("project_id".into(), Value::String(value.clone()));
-                }
-                if let Some(value) = name {
-                    values.insert("name".into(), Value::String(value.clone()));
-                }
-                if let Some(value) = version {
-                    values.insert("version".into(), Value::String(value.clone()));
-                }
-                values.insert("include_paths".into(), json!(!no_paths));
-                "graphit_projects_get"
-            }
-            Command::LabelSet { target, value } => {
-                values = label_arguments(target, Some(value), installation)?;
-                "graphit_projects_labels_set"
-            }
-            Command::LabelUnset { target, value } => {
-                values = label_arguments(target, value.as_deref(), installation)?;
-                "graphit_projects_labels_unset"
-            }
+    ) -> io::Result<Option<crate::cli_catalog::Call>> {
+        use crate::cli_catalog::{Call, Mount};
+        let (tool, args) = match command {
+            Command::List(input) => return input.call().map(Some),
+            Command::LabelSet { target, value } => (
+                "projects_labels_set",
+                label_arguments(target, Some(value), installation)?,
+            ),
+            Command::LabelUnset { target, value } => (
+                "projects_labels_unset",
+                label_arguments(target, value.as_deref(), installation)?,
+            ),
             _ => return Ok(None),
         };
-        Ok(Some(
-            rmcp::model::CallToolRequestParams::new(name).with_arguments(values),
-        ))
+        Ok(Some(Call {
+            mount: Mount::Admin,
+            tool,
+            args,
+            scoped: false,
+        }))
     }
     fn label_arguments(
         target: &LabelTarget,
@@ -483,10 +409,7 @@ pub mod client {
             NativePath::new(project.root().to_owned())
         };
         Ok(match arguments.command {
-            Command::List(_)
-            | Command::Show { .. }
-            | Command::LabelSet { .. }
-            | Command::LabelUnset { .. } => {
+            Command::List(_) | Command::LabelSet { .. } | Command::LabelUnset { .. } => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "project inventory and labels use the authenticated MCP interface",

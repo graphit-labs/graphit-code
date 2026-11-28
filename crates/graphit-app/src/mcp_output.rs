@@ -7,6 +7,9 @@ use rmcp::{
 };
 use serde_json::{Value, json};
 
+/// Request header that selects JSON delivery of catalogue results (the CLI).
+pub(crate) const JSON_HEADER: &str = "x-graphit-output";
+
 pub(crate) fn typed(value: Value) -> CallToolResult {
     let mut result = CallToolResult::success(Vec::new());
     result.structured_content = Some(value);
@@ -88,13 +91,14 @@ pub(crate) fn toon_response(
     }
 }
 
-/// Admin (CLI) delivery: JSON text plus the structured value.
+/// CLI delivery: errors normalized, JSON text plus the structured value.
 pub(crate) fn json_response(
     response: CallToolResponse,
     max_bytes: usize,
 ) -> Result<CallToolResponse, ErrorData> {
     match response {
-        CallToolResponse::Complete(result) => {
+        CallToolResponse::Complete(mut result) => {
+            normalize_error(&mut result);
             encode(result, OutputFormat::Json, max_bytes).map(Into::into)
         }
         other => Ok(other),

@@ -971,17 +971,12 @@ async fn cookie_imported_ast_search_and_source_use_exported_same_copy_without_au
         .into_iter()
         .flat_map(|context| {
             ["fts", "semantic", "vector", "hybrid"].map(move |mode| {
-                crate::graph_entry::Command::Search(crate::graph_entry::Search {
-                    selection: crate::graph_entry::Selection {
-                        context: context.map(str::to_owned),
-                        ..Default::default()
-                    },
-                    query: "browser_search_sum".into(),
-                    rerank: None,
-                    mode: mode.into(),
-                    k: Some(8),
-                    metric: "cosine".into(),
-                })
+                let mut args =
+                    json!({"query":"browser_search_sum","mode":mode,"k":8,"metric":"cosine"});
+                if let Some(context) = context {
+                    args["context"] = context.into();
+                }
+                ("ast_search", args)
             })
         })
         .collect();

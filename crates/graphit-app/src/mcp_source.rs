@@ -93,9 +93,9 @@ impl SourceProxy {
         original.snapshot().check()?;
         let tools = tools?;
         let bound_version = match &current {
-            Some((root, None)) => Some(
-                crate::task_entry::captured_project_version(&installation, root, original).await?,
-            ),
+            Some((root, None)) => {
+                Some(crate::cli_catalog::checkout_version(&installation, root, original).await?)
+            }
             Some((_, Some(version))) => Some(version.clone()),
             None => None,
         };

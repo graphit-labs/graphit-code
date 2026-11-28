@@ -47,67 +47,64 @@ Agent names: `codex`, `claude`, `cursor`, `kiro-v3`, `opencode`, `antigravity`, 
 | `skills sync [--agent A]` | module skills |
 | `mcp [--project-dir D]` | serve MCP over stdio (used by agents) |
 
+Record and code commands call the agent tools and print JSON with `--json`. `--project P`
+selects a project id, name, directory or installed context `id@version` (default: the
+current checkout at its current branch). Errors go to stderr: `{"error":{"code","message"}}`
+with `--json`, one line otherwise.
+
 ## Code (AST)
 
 | Command | Does |
 |---|---|
-| `ast search <query> [--mode fts\|semantic\|hybrid\|vector] [--top-k N] [--rerank[=BOOL]] [--context ID@VER]` | ranked search |
-| `ast query <cypher> [--param N=JSON] [--param-string N=TEXT] [--context …]` | read-only Cypher |
-| `ast schema` / `ast sample` | graph labels and relationships / a small sample |
-| `ast neighborhood --anchor-label L --anchor-key K [--direction incoming\|outgoing] [--relationship R]` | page through a node's relationships |
-| `ast source <path> [--head N\|--tail N\|--start A --end B\|--pattern P] [--line-numbers] [--entity E]` | read source |
-| `ast imports` | installed code contexts |
+| `ast search <query> [--mode fts\|semantic\|hybrid\|vector] [--limit N]` | ranked search |
+| `ast query <cypher> [--param N=JSON] [--param-string N=TEXT]` | read-only Cypher |
+| `ast schema [--sample]` | graph labels and relationships, with example rows |
+| `ast neighborhood <key> --label L [--relationship R] [--direction incoming\|outgoing]` | a node's neighbours |
+| `ast source --path P\|--entity E [--start A --end B] [--pattern P]` | read source |
 | `ast export --output F [--context …]` | package a code graph |
-| `index status` / `index run` | indexing state / request a rescan |
+| `index status` / `index run [--wait-ms N] [--module ast\|knowledge]` | indexing state / request a rescan |
 
 ## Knowledge
 
 | Command | Does |
 |---|---|
-| `knowledge search <query> [--mode fts\|semantic\|hybrid] [--top-k N] [--artifact-id ID --artifact-version V]` | search pages |
-| `knowledge source <slug> [--head N\|--start A --end B\|--pattern P]` | read a page |
-| `knowledge list [--kind K] [--source-prefix P] [--stale] [--metadata-errors]` | list pages |
-| `knowledge lint [--max-age-days N]` | check the whole wiki (exit 1 on issues, 3 if empty) |
-| `knowledge log` | page update history |
-| `knowledge ask --query Q --model M [--slug S…\|--retrieval fts\|semantic\|hybrid --top-k N]` | answer with the agent CLI |
+| `knowledge search <query> [--mode fts\|semantic\|hybrid] [--limit N]` | search pages |
+| `knowledge get <slug>\|--path P [--start A --end B]` | read a page |
+| `knowledge list [--view heads\|lint\|log]` | list pages, lint findings or the change log |
+| `knowledge ask <question> --model M [--slug S…]` | answer with the configured model |
 | `knowledge export --output O [--format native\|markdown\|okf\|obsidian]` | export |
-| `references knowledge\|task\|task-backlinks` | links between pages, tasks and memory |
+| `references <id> --kind task\|session\|knowledge [--direction incoming]` | links between records and pages |
 
 ## Memory
 
 | Command | Does |
 |---|---|
-| `memory search <query> [--scope project\|user] [--mode …] [--classification C] [--tag T]` | search |
-| `memory list [--scope …] [--mandatory] [--important]` | list |
-| `memory get --id ID` / `memory history --id ID` | read a record / its revisions |
-| `memory create\|update\|delete` | change records |
-| `memory mandatory\|important` | set or clear flags |
+| `memory search [text] [--scope project\|user] [--classification C] [--tag T] [--mandatory] [--important]` | search; `memory list` without text |
+| `memory get <id> [--history]` | read a record (and its revisions) |
+| `memory save [--id ID] [--title T] [--body B\|--body-file F] [--tag T…] [--mandatory[=BOOL]] [--important[=BOOL]]` | create or change |
+| `memory delete <id>` | delete (history is kept) |
 | `memory index [--scope …] [--refresh]` | build or refresh search indexes |
 
 ## Tasks
 
 | Command | Does |
 |---|---|
-| `task session-heads` | open and recent sessions |
-| `task get-session --id ID` / `task get-task --id ID` | read one session or task |
-| `task search --text T --page-size N --top-k N [--status S] [--session-id ID]` | search tasks |
-| `task catalogue`, `task query`, `task schema` | tabular reads |
-| `task export --id ID --output F` / `task export-session --id ID --output F` | export with full history |
-| `task create-session`, `create-task`, `revise-*`, `progress-task`, `checkpoint-session`, `add-task-comment`, `complete-*`, `cancel-*`, … | create and update work (see `graphit task --help`) |
-| `task set-task-commit` | link a task to a Git commit |
+| `task find [text] [--kind task\|session] [--status S] [--session-id ID] [--blocked] [--flagged]` | find tasks and sessions |
+| `task get <id> [--history] [--comments]` | read one task or session |
+| `task save [--id ID] --kind task\|session --title T …` | create (no `--id`) or change; `--status open\|in_progress\|completed\|cancelled` |
+| `task note <id> <body> [--kind progress\|note\|decision\|problem\|lesson\|knowledge] [--next-step S]` | record progress or a note |
+| `task export [--output F]` | every session and task as one JSON document |
 
 ## Hub
 
 | Command | Does |
 |---|---|
-| `hub projects --provider P` | remote projects you can see |
-| `hub search --provider P --producer ID` | artifacts of a remote project |
-| `hub install --provider P --producer ID --kind K --id ID [--version V] [--global]` | install |
+| `hub search [query] [--remote --provider P [--producer ID]] [--type K] [--id ID]` | installed artifacts, or a provider's catalog |
+| `hub read --type K --id ID [--version V] [--path F]` | an installed manifest or file |
+| `hub install\|update\|remove --type K --id ID [--version V] [--producer ID] [--provider P]` | manage project installations |
 | `hub install-local --source-dir D --producer ID --kind K --id ID --version V` | install from a folder |
 | `hub install-native --provider P --producer ID --kind ast\|knowledge --id ID --version V` | install an indexed context |
-| `hub list [--global]`, `hub update`, `hub sync`, `hub remove`, `hub forget` | manage installations |
-| `hub content` | read installed or remote artifact files |
-| `hub authored list\|review\|content` | artifacts authored in this project |
+| `hub sync`, `hub forget` | reapply or forget installations |
 | `hub publish …`, `hub publish-native --kind ast\|knowledge …`, `hub unpublish …` | publish and retract |
 | `package install\|export\|inspect\|import` | move native packages by file |
 
@@ -133,6 +130,6 @@ Kinds: `skill`, `agent`, `rule`, `command`, `workflow`, `power`, `mcp`, `languag
 | `daemon foreground` | run in the terminal |
 | `ui [--no-open]` | open or print the web UI URL |
 | `tray` | Linux tray icon |
-| `projects list\|show\|label-set\|label-unset\|maintain-checkout\|retire-checkout` | local project inventory |
+| `projects list [query]`, `projects label-set\|label-unset\|maintain-checkout\|retire-checkout` | local project inventory |
 | `git install\|sync\|remove` | register Git hooks |
 | `git snapshot` / `git restore [<commit>]` | retry task/memory snapshot or restore |

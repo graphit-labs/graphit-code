@@ -882,28 +882,17 @@ async fn assert_local_source_operational(
     .unwrap();
     assert_eq!(status.state, graphit_app::daemon_control::State::Running);
     assert_eq!(status.pid, std::process::id());
-    let arguments = json!({
-        "selection": {"project_dir": project.root().to_str().unwrap()},
-        "input": {"limit": 1}
-    });
-    let prepared = rmcp::model::CallToolRequestParams::new("graphit_task_find")
-        .with_arguments(arguments.as_object().unwrap().clone());
-    let mut output = Vec::new();
-    tokio::time::timeout(
+    let find = graphit_app::cli_catalog::Call::new(
+        "task_find",
+        json!({"project": project.root().to_str().unwrap(), "limit": 1}),
+    );
+    let value = tokio::time::timeout(
         Duration::from_secs(10),
-        graphit_app::task_entry::run(
-            paths,
-            &client,
-            prepared,
-            original.content_limits(),
-            original,
-            &mut output,
-        ),
+        graphit_app::cli_catalog::call(paths, find, original),
     )
     .await
     .unwrap()
     .unwrap();
-    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
     let items = value["items"].as_array().unwrap();
     assert!(items.len() <= 1);
     assert!(items.iter().all(|item| item["id"].is_string()));

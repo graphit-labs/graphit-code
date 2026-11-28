@@ -280,18 +280,8 @@ async fn source_call(
         .policy
         .request_context(Instant::now(), cancellation)
         .map_err(io::Error::other)?;
-    let mut output = Vec::new();
-    crate::graph_entry::run(
-        &fixture.installation,
-        &reqwest::Client::new(),
-        CallToolRequestParams::new(name.to_owned())
-            .with_arguments(arguments.as_object().unwrap().clone()),
-        fixture.policy.content(),
-        &original,
-        &mut output,
-    )
-    .await?;
-    serde_json::from_slice(&output).map_err(io::Error::other)
+    let tool = name.strip_prefix("graphit_").unwrap_or(name);
+    crate::cli_catalog::admin_call(&fixture.installation, tool, arguments, &original).await
 }
 
 async fn wait_nn(
@@ -434,19 +424,14 @@ async fn native_gguf_source_one_file_commits_nn_and_reads_matching_identity() {
         let cancelled = Cancellation::default();
         let original = fixture.policy.request_context(Instant::now(), &cancelled).unwrap();
         cancelled.cancel();
-        let mut output = Vec::new();
-        let error = crate::graph_entry::run(
+        let error = crate::cli_catalog::admin_call(
             &fixture.installation,
-            &reqwest::Client::new(),
-            CallToolRequestParams::new("graphit_ast_search".to_owned()).with_arguments(
-                json!({"project_dir":path,"project_version":version.version(),
-                    "query":"capital","mode":"semantic"}).as_object().unwrap().clone()),
-            fixture.policy.content(),
+            "ast_search",
+            json!({"project_dir":path,"project_version":version.version(),
+                "query":"capital","mode":"semantic"}),
             &original,
-            &mut output,
         ).await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
-        assert!(output.is_empty());
     }).catch_unwind().await;
     service.cancel();
     let stopped = running.await;
@@ -829,18 +814,9 @@ async fn native_gguf_source_two_projects_and_long_document() {
             "project_version":projects[0].2.version(),"query":"capital","mode":"semantic"
         });
         cancel.cancel();
-        let mut output = Vec::new();
-        let error = crate::graph_entry::run(
-            &fixture.installation,
-            &reqwest::Client::new(),
-            CallToolRequestParams::new("graphit_ast_search".to_owned())
-                .with_arguments(arguments.as_object().unwrap().clone()),
-            fixture.policy.content(),
-            &original,
-            &mut output,
-        ).await.unwrap_err();
+        let error = crate::cli_catalog::admin_call(&fixture.installation, "ast_search", arguments, &original)
+            .await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
-        assert!(output.is_empty());
     }).catch_unwind().await;
     service.cancel();
     let stopped = running.await;

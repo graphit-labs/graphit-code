@@ -97,7 +97,7 @@ fn scalar(value: &Value) -> Option<String> {
 /// One renderer for records, lists, empty results and nested operation outcomes.
 pub fn render(out: &mut impl Write, value: &Value, command: &str) -> io::Result<()> {
     // Readable file/page contents are useful verbatim, including line slicing.
-    if command == "knowledge source"
+    if command == "knowledge get"
         && let Some(source) = value.pointer("/selection/source").and_then(Value::as_str)
     {
         return out.write_all(source.as_bytes());
@@ -247,67 +247,6 @@ pub fn render(out: &mut impl Write, value: &Value, command: &str) -> io::Result<
         field(out, "Project ID", &data["project_id"], 2)?;
         return Ok(());
     }
-    if matches!(command, "projects label-set" | "projects label-unset")
-        && data["status"] == "partial"
-        && data["code"] == "inventory_refresh_failed"
-    {
-        let state = if data["document_changed"] == true {
-            "The requested label change was saved to the checkout."
-        } else {
-            "The checkout already had the requested label state."
-        };
-        writeln!(out, "{state} The local inventory could not be refreshed.")?;
-        field(out, "Project ID", &data["project_id"], 2)?;
-        return writeln!(
-            out,
-            "Next: Resolve the inventory write failure and repeat the same command to refresh it."
-        );
-    }
-    if matches!(command, "task export" | "task export-session") && data["state"] == "completed" {
-        writeln!(
-            out,
-            "{} audit exported.",
-            if command == "task export-session" {
-                "Session"
-            } else {
-                "Task"
-            }
-        )?;
-        field(out, "File", &data["output"], 2)?;
-        field(out, "ID", &data["id"], 2)?;
-        return Ok(());
-    }
-    if matches!(command, "knowledge list" | "knowledge lint") {
-        if data["state"] == "no_corpus" {
-            writeln!(out, "No published Knowledge corpus.")?;
-            writeln!(
-                out,
-                "Next: Inspect graphit index status or request graphit index run --module knowledge."
-            )?;
-            return Ok(());
-        }
-        if command == "knowledge lint" {
-            if data["state"] == "published_empty" {
-                writeln!(out, "Knowledge corpus is empty; no documents to check.")?;
-            } else if let Some(count) = data["issue_count"].as_u64() {
-                if count == 0 {
-                    writeln!(out, "Knowledge lint passed.")?;
-                } else {
-                    writeln!(
-                        out,
-                        "Knowledge lint found {count} {}.",
-                        if count == 1 { "issue" } else { "issues" }
-                    )?;
-                }
-            }
-        } else if data["documents"].as_array().is_some_and(Vec::is_empty) {
-            writeln!(out, "Knowledge documents\n  No documents in this page.")?;
-            if let Some(cursor) = data.get("next_cursor").filter(|v| !v.is_null()) {
-                field(out, "Next cursor", cursor, 2)?;
-            }
-            return Ok(());
-        }
-    }
     if command == "index run" {
         writeln!(
             out,
@@ -324,87 +263,21 @@ pub fn render(out: &mut impl Write, value: &Value, command: &str) -> io::Result<
                 "Index request status"
             }
         )?;
-        response(out, value, 2)?;
-        if data["processed"] != true {
-            writeln!(out, "Next: Run graphit index status to inspect progress.")?;
-        }
-        return Ok(());
+        return response(out, value, 2);
     }
     let heading = match command {
-        "projects list" => "Local projects".into(),
-        "projects show" => "Local project".into(),
-        "knowledge list" => "Knowledge documents".into(),
-        "memory list" => "Memory records".into(),
-        "memory get" => "Memory record".into(),
-        "memory history" => "Memory history".into(),
-        "memory search" => "Memory search results".into(),
-        "references task" => "Task references".into(),
-        "references task-backlinks" => "Task backlinks".into(),
-        "references knowledge" => "Knowledge references".into(),
         "provider list" => "Providers".into(),
         "account list" => "Accounts".into(),
-        "task get-task" => "Task".into(),
-        "task get-session" => "Session".into(),
-        "task session-heads" => "Sessions".into(),
-        "task catalogue" => "Tasks".into(),
-        "ast query" | "task query" => "Query results".into(),
-        "ast search" | "knowledge search" | "task search" => "Search results".into(),
-        "ast imports" => "Installed AST contexts".into(),
         _ => label(command),
     };
-    if command != "knowledge lint" {
-        writeln!(out, "{heading}")?;
-    }
+    writeln!(out, "{heading}")?;
     if matches!(command, "config get" | "config list") {
         configuration(out, value)
-    } else if matches!(command, "projects list" | "projects show") {
-        project_inventory(out, data)
     } else {
         response(out, value, 2)
     }
 }
 
-fn project_inventory(out: &mut impl Write, data: &Value) -> io::Result<()> {
-    let Some(fields) = data.as_object() else {
-        return response(out, data, 2);
-    };
-    fn project(out: &mut impl Write, value: &Value, indent: usize) -> io::Result<()> {
-        let Some(fields) = value.as_object() else {
-            return node(out, value, indent);
-        };
-        for (key, value) in fields {
-            if key == "cluster"
-                && let Some(labels) = value.as_object().filter(|v| !v.is_empty())
-            {
-                writeln!(out, "{:indent$}Cluster:", "")?;
-                for (key, value) in labels {
-                    let literal = safe(key).replace('\n', "\\n").replace('\t', "\\t");
-                    field(out, &literal, value, indent + 2)?;
-                }
-            } else {
-                field(out, &label(key), value, indent)?;
-            }
-        }
-        Ok(())
-    }
-    for (key, value) in fields {
-        match (key.as_str(), value) {
-            ("project", Value::Object(_)) => {
-                writeln!(out, "  Project:")?;
-                project(out, value, 4)?;
-            }
-            ("projects", Value::Array(projects)) if !projects.is_empty() => {
-                writeln!(out, "  Projects:")?;
-                for row in projects {
-                    project(out, row, 4)?;
-                    writeln!(out)?;
-                }
-            }
-            _ => field(out, &label(key), value, 2)?,
-        }
-    }
-    Ok(())
-}
 fn field(out: &mut impl Write, name: &str, value: &Value, indent: usize) -> io::Result<()> {
     if value.is_null() && matches!(name, "History" | "Comments") {
         return writeln!(out, "{:indent$}{name}: Not loaded", "");
@@ -582,113 +455,33 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
-    fn project_inventory_keeps_literal_label_keys() {
-        let row = json!({"cluster": {"Team_API": ["one"], "team-api": ["two"], "line\nbreak": ["three"]}});
-        for (command, data) in [
-            (
-                "projects list",
-                json!({"projects":[&row], "next_cursor":null}),
-            ),
-            ("projects show", json!({"project":&row})),
-        ] {
-            let mut out = Vec::new();
-            render(&mut out, &data, command).unwrap();
-            let text = String::from_utf8(out).unwrap();
-            for key in ["Team_API:", "team-api:", "line\\nbreak:"] {
-                assert!(text.contains(key), "{text}");
-            }
-            assert!(!text.contains("Team api"));
-        }
-    }
-
-    #[test]
-    fn project_partial_text_distinguishes_the_checkout_write() {
-        for (changed, state) in [(true, "saved to the checkout"), (false, "already had")] {
-            let mut out = Vec::new();
-            render(
-                &mut out,
-                &json!({
-                    "status":"partial", "code":"inventory_refresh_failed",
-                    "project_id":"project", "document_changed":changed,
-                }),
-                "projects label-set",
-            )
-            .unwrap();
-            let text = String::from_utf8(out).unwrap();
-            assert!(text.contains(state));
-            assert!(text.contains("repeat the same command to refresh it"));
-        }
-    }
-    #[test]
-    fn functional_outcomes_distinguish_absence_acceptance_timeout_and_export() {
+    fn index_outcomes_distinguish_acceptance_timeout_and_failure() {
         let cases = [
             (
-                "knowledge list",
-                json!({"state":"no_corpus"}),
-                "No published Knowledge corpus.",
-            ),
-            (
-                "knowledge list",
-                json!({"state":"published","documents":[],"next_cursor":null}),
-                "No documents in this page.",
-            ),
-            (
-                "knowledge lint",
-                json!({"state":"published_empty","issue_count":0,"findings":[]}),
-                "no documents to check",
-            ),
-            (
-                "knowledge lint",
-                json!({"state":"published","issue_count":0,"findings":[]}),
-                "Knowledge lint passed.",
-            ),
-            (
-                "knowledge lint",
-                json!({"state":"published","issue_count":1,"findings":[{"code":"broken_link","message":"Repair the target"}]}),
-                "Knowledge lint found 1 issue.",
-            ),
-            (
-                "index run",
                 json!({"accepted":true,"processed":false,"timed_out":false}),
                 "Index request accepted. Processing has not completed.",
             ),
             (
-                "index run",
                 json!({"accepted":true,"processed":false,"timed_out":true}),
                 "Index wait timed out. Shared processing may continue.",
             ),
             (
-                "index run",
                 json!({"accepted":true,"processed":true,"outcome":"failed"}),
                 "Index processing failed.",
             ),
-            (
-                "task export-session",
-                json!({"state":"completed","output":"audit.json","id":"session-id","kind":"session"}),
-                "Session audit exported.",
-            ),
         ];
-        for (command, value, expected) in cases {
+        for (value, expected) in cases {
             let mut text = Vec::new();
-            render(&mut text, &value, command).unwrap();
+            render(&mut text, &value, "index run").unwrap();
             let text = String::from_utf8(text).unwrap();
-            assert!(text.contains(expected), "{command}: {text}");
-            assert!(!text.contains('\u{1b}'));
-            let mut json_output = Output::new(Vec::new(), Format::Json, command);
+            assert!(text.contains(expected), "{text}");
+            assert!(!text.contains("Next"), "{text}");
+            let mut json_output = Output::new(Vec::new(), Format::Json, "index run");
             let encoded = serde_json::to_vec(&value).unwrap();
             json_output.write_all(&encoded).unwrap();
             json_output.flush().unwrap();
             assert_eq!(json_output.writer, encoded);
         }
-        let mut text = Vec::new();
-        render(
-            &mut text,
-            &json!({"state":"completed","output":"audit.json","id":"task-id"}),
-            "task export",
-        )
-        .unwrap();
-        let text = String::from_utf8(text).unwrap();
-        assert!(text.contains("File: audit.json") && text.contains("ID: task-id"));
     }
 
     #[test]
@@ -780,7 +573,7 @@ mod tests {
         render(
             &mut out,
             &json!({"selection":{"source":"# Page"}}),
-            "knowledge source",
+            "knowledge get",
         )
         .unwrap();
         assert_eq!(out, b"# Page");

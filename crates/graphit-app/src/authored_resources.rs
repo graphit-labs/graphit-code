@@ -14,16 +14,10 @@ use std::{
     num::NonZeroUsize,
     path::Path,
 };
-#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-pub mod client;
 pub(crate) mod inputs;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod pause;
 use inputs::Query;
-
-pub(crate) const LIST: &str = "graphit_hub_authored_list";
-pub(crate) const REVIEW: &str = "graphit_hub_authored_review";
-pub(crate) const CONTENT: &str = "graphit_hub_authored_content";
 
 #[derive(Debug)]
 pub(crate) enum ReadFailure {

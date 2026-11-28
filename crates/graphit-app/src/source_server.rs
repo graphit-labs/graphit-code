@@ -57,8 +57,6 @@ mod local_ui;
 pub(crate) mod now;
 pub use now::BrokerRequest;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-mod authored_resources;
-#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 pub(crate) mod file_installation;
 mod file_publication;
 pub(crate) mod hub_catalog;
@@ -1406,7 +1404,6 @@ fn failure(message: &str) -> CallToolResult {
 }
 
 /// Operations served only on the hidden `/admin/mcp` mount (JSON, CLI and hooks).
-/// The second group are legacy reads the CLI still calls until it moves to the catalogue.
 const ADMIN_TOOLS: &[&str] = &[
     "graphit_index_run",
     "graphit_index_status",
@@ -1428,41 +1425,6 @@ const ADMIN_TOOLS: &[&str] = &[
     "graphit_session_hook",
     "graphit_knowledge_conversation",
     "graphit_knowledge_live_history",
-    // Legacy CLI reads and writes (WP3 moves the CLI onto the catalogue or HTTP).
-    "graphit_ast_source",
-    "graphit_ast_search",
-    "graphit_ast_query",
-    "graphit_ast_schema",
-    "graphit_ast_sample",
-    "graphit_ast_neighborhood",
-    "graphit_ast_imports",
-    "graphit_wiki_log",
-    "graphit_wiki_source",
-    "graphit_knowledge_search",
-    "graphit_knowledge_ask",
-    "graphit_knowledge_list",
-    "graphit_knowledge_lint",
-    "graphit_task_references",
-    "graphit_knowledge_references",
-    "graphit_memory_search",
-    "graphit_projects_list",
-    "graphit_projects_get",
-    "graphit_hub_install",
-    "graphit_hub_update",
-    "graphit_hub_remove",
-    "graphit_hub_content",
-    "graphit_hub_list",
-    "graphit_hub_projects",
-    "graphit_hub_search",
-    "graphit_hub_authored_list",
-    "graphit_hub_authored_review",
-    "graphit_hub_authored_content",
-    "graphit_task_find",
-    "graphit_task_get",
-    "graphit_task_session_heads",
-    "graphit_task_save",
-    "graphit_task_note",
-    "graphit_module_skill",
 ];
 
 impl SourceServer {
@@ -1520,32 +1482,14 @@ impl SourceServer {
         if branded("now") || branded("instances") {
             return self.0.now.is_some();
         }
-        if name == self.0.module_skill {
-            return true;
-        }
         if !ADMIN_TOOLS.contains(&name) {
             return false;
         }
         match name {
             project_hook::TOOL => self.0.hook.is_some(),
-            knowledge_ask::TOOL => knowledge_ask::available(&self.0),
             knowledge_conversation::TOOL => self.0.conversations.is_some(),
-            "graphit_now" | "graphit_instances" | "graphit_module_skill" => false,
-            name if name.starts_with("graphit_task_")
-                || matches!(
-                    name,
-                    record_tools::LIST
-                        | record_tools::LINT
-                        | record_tools::INDEX_STATUS
-                        | record_tools::INDEX_RUN
-                ) =>
-            {
-                self.0.tasks.is_some()
-            }
-            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            name if name.starts_with("graphit_ast_") && name != TOOL && name != semantic::TOOL => {
-                self.0.graph.handles(name)
-            }
+            "graphit_now" | "graphit_instances" => false,
+            record_tools::INDEX_STATUS | record_tools::INDEX_RUN => self.0.tasks.is_some(),
             _ => true,
         }
     }
@@ -1553,8 +1497,9 @@ impl SourceServer {
     /// Admin calls reach the handler even when it is unavailable; it reports why.
     fn admin_known(&self, name: &str) -> bool {
         let brand = self.0.policy.installation.brand();
-        ADMIN_TOOLS.contains(&name)
-            || name == self.0.module_skill
+        // Unit tests exercise the handlers behind the catalogue directly.
+        (cfg!(test) && name.starts_with("graphit_"))
+            || ADMIN_TOOLS.contains(&name)
             || ["now", "instances"].iter().any(|suffix| {
                 brand
                     .mcp_tool_name(&[suffix])
@@ -1578,7 +1523,6 @@ impl SourceServer {
                     .iter()
                     .filter_map(|suffix| brand.mcp_tool_name(&[suffix]).ok()),
             )
-            .chain([self.0.module_skill.clone()])
             .filter(|name| self.admin_available(name))
             .fold(Vec::new(), |mut names, name| {
                 if !names.contains(&name) {
@@ -1649,6 +1593,17 @@ impl ServerHandler for SourceServer {
             let response = self.call_legacy(call, context).await?;
             return crate::mcp_output::json_response(response, max);
         }
+        // The CLI reads the same catalogue as JSON; agents always receive TOON.
+        let deliver = if context
+            .extensions
+            .get::<Parts>()
+            .and_then(|parts| parts.headers.get(crate::mcp_output::JSON_HEADER))
+            .is_some_and(|value| value == "json")
+        {
+            crate::mcp_output::json_response
+        } else {
+            crate::mcp_output::toon_response
+        };
         let brand = self.0.policy.installation.brand();
         let Some(entry) =
             crate::agent_catalog::find(brand, crate::agent_catalog::Surface::Root, &call.name)
@@ -1670,20 +1625,20 @@ impl ServerHandler for SourceServer {
             && entry.read_only
         {
             if cancel.is_cancelled() || self.0.stop.is_cancelled() {
-                return crate::mcp_output::toon_response(
+                return deliver(
                     crate::mcp_output::error("cancelled", "request cancelled or service stopped")
                         .into(),
                     max,
                 );
             }
             if Instant::now() >= deadline {
-                return crate::mcp_output::toon_response(
+                return deliver(
                     crate::mcp_output::error("deadline", "request deadline expired").into(),
                     max,
                 );
             }
         }
-        crate::mcp_output::toon_response(response, max)
+        deliver(response, max)
     }
 }
 
@@ -1748,7 +1703,11 @@ impl SourceServer {
         }
         if matches!(
             call.name.as_ref(),
-            projects::LIST | projects::GET | projects::LABEL_SET | projects::LABEL_UNSET
+            projects::LIST
+                | projects::GET
+                | projects::ITEMS
+                | projects::LABEL_SET
+                | projects::LABEL_UNSET
         ) {
             return Ok(projects::call(self, call, context).await.into());
         }
@@ -1790,15 +1749,6 @@ impl SourceServer {
         }
         if call.name == remote_hub_catalog::TOOL || call.name == remote_hub_catalog::SEARCH_TOOL {
             return Ok(remote_hub_catalog::call(self, call, context).await.into());
-        }
-        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-        if matches!(
-            call.name.as_ref(),
-            crate::authored_resources::LIST
-                | crate::authored_resources::REVIEW
-                | crate::authored_resources::CONTENT
-        ) {
-            return Ok(authored_resources::call(self, call, context).await.into());
         }
         if call.name == hub_unpublish::TOOL {
             return Ok(hub_unpublish::call(self, call, context).await.into());
