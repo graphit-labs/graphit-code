@@ -540,72 +540,90 @@ fn main() -> ExitCode {
     }
 }
 
+/// Graphit development commands.
+#[derive(clap::Parser)]
+#[command(name = "cargo xtask")]
+enum Xtask {
+    /// Check source safety and formatting.
+    Check,
+    /// Check source safety rules.
+    Safety,
+    /// Run registered fast tests.
+    Test {
+        #[arg(required = true, value_name = "SELECTOR")]
+        selectors: Vec<String>,
+    },
+    /// Run workspace tests and doctests.
+    Tests,
+    /// Run static checks and workspace tests.
+    Gate,
+    /// Run native qualification checks.
+    Qualify,
+    /// Prepare native dependencies (CMAKE_BUILD_PARALLEL_LEVEL sets the build concurrency;
+    /// cross compilation requires CMAKE_TOOLCHAIN_FILE).
+    Native {
+        /// Prepare one Rust target triple.
+        #[arg(long)]
+        target: Option<String>,
+        /// Select the Cargo target directory.
+        #[arg(long)]
+        target_dir: Option<String>,
+        /// Use cached dependency metadata.
+        #[arg(long)]
+        offline: bool,
+    },
+    /// Run Cargo with prepared native dependencies.
+    Cargo {
+        #[arg(value_parser = ["build", "check", "clippy", "test", "rustc", "nextest"])]
+        command: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<String>,
+    },
+}
+
 fn run() -> Result<(), String> {
-    let mode = env::args().nth(1).unwrap_or_else(|| "help".into());
-    if matches!(mode.as_str(), "help" | "--help" | "-h") {
-        println!(
-            "Graphit development commands\n\nUsage: cargo xtask <COMMAND> [OPTIONS]\n\nCommands:\n  check       Check source safety and formatting\n  safety      Check source safety rules\n  test        Run selected tests: cargo xtask test SELECTOR...\n  tests       Run workspace tests and doctests\n  gate        Run static checks and workspace tests\n  qualify     Run native qualification checks\n  native      Prepare native dependencies\n  cargo       Run Cargo with prepared native dependencies\n\nUse cargo xtask native --help for native preparation options."
-        );
-        return Ok(());
-    }
-    if mode == "native"
-        && env::args()
-            .skip(2)
-            .any(|a| matches!(a.as_str(), "--help" | "-h"))
-    {
-        println!(
-            "Prepare Graphit's native dependencies.\n\nUsage: cargo xtask native [CARGO OPTIONS]\n\nOptions:\n  --target TARGET       Prepare one Rust target triple\n  --target-dir PATH     Select the Cargo target directory\n  --offline             Use cached dependency metadata\n  -h, --help            Show this help\n\nUse CMAKE_BUILD_PARALLEL_LEVEL to select a positive build concurrency.\nCross compilation requires CMAKE_TOOLCHAIN_FILE."
-        );
-        return Ok(());
-    }
-    let workspace = workspace_root()?;
+    let command = <Xtask as clap::Parser>::parse();
+    let workspace = cargo_metadata::MetadataCommand::new()
+        .no_deps()
+        .exec()
+        .map_err(|error| error.to_string())?
+        .workspace_root
+        .into_std_path_buf();
     let root = workspace.as_path();
-    match mode.as_str() {
-        "native" => ladybug::prepare(root, &env::args().skip(2).collect::<Vec<_>>()).map(|_| ()),
-        "cargo" => {
-            let args = env::args().skip(2).collect::<Vec<_>>();
-            if !matches!(
-                args.first().map(String::as_str),
-                Some("build" | "check" | "clippy" | "test" | "rustc" | "nextest")
-            ) {
-                return Err(
-                    "usage: cargo xtask cargo <build|check|clippy|test|rustc|nextest run|nextest list> [arguments]"
-                        .into(),
-                );
+    match command {
+        Xtask::Native {
+            target,
+            target_dir,
+            offline,
+        } => {
+            let mut args = Vec::new();
+            if let Some(target) = target {
+                args.extend(["--target".to_owned(), target]);
             }
-            execute(root, &args.iter().map(String::as_str).collect::<Vec<_>>())
+            if let Some(target_dir) = target_dir {
+                args.extend(["--target-dir".to_owned(), target_dir]);
+            }
+            if offline {
+                args.push("--offline".into());
+            }
+            ladybug::prepare(root, &args).map(|_| ())
         }
-        "check" => check(root),
-        "safety" => safety::run(root),
-        "test" => test_selection::run_selected(root, &env::args().skip(2).collect::<Vec<_>>()),
-        "tests" => tests(root),
-        "gate" => {
+        Xtask::Cargo { command, arguments } => {
+            let args = std::iter::once(command.as_str())
+                .chain(arguments.iter().map(String::as_str))
+                .collect::<Vec<_>>();
+            execute(root, &args)
+        }
+        Xtask::Check => check(root),
+        Xtask::Safety => safety::run(root),
+        Xtask::Test { selectors } => test_selection::run_selected(root, &selectors),
+        Xtask::Tests => tests(root),
+        Xtask::Gate => {
             static_checks(root)?;
             tests(root)
         }
-        "qualify" => qualify(root),
-        _ => Err(format!("unknown command {mode:?}; run cargo xtask --help")),
+        Xtask::Qualify => qualify(root),
     }
-}
-
-fn workspace_root() -> Result<PathBuf, String> {
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let output = Command::new(cargo)
-        .args(["locate-project", "--workspace", "--message-format", "plain"])
-        .output()
-        .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
-    }
-    let manifest = PathBuf::from(
-        String::from_utf8(output.stdout)
-            .map_err(|error| error.to_string())?
-            .trim(),
-    );
-    manifest
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| "workspace root missing".into())
 }
 
 fn execute(root: &Path, arguments: &[&str]) -> Result<(), String> {

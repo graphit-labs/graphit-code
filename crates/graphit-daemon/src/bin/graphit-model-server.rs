@@ -9,39 +9,31 @@ use graphit_daemon::{
 };
 use std::{io, path::PathBuf};
 
+/// Graphit model service: serve the daemon's authenticated model protocol on stdin/stdout.
+/// This process is normally started by graphit daemon.
+#[derive(clap::Parser)]
+#[command(name = "graphit-model-server")]
+struct Arguments {
+    /// The installation directory.
+    #[arg(value_name = "INSTALLATION")]
+    installation: PathBuf,
+}
+
 fn main() -> std::process::ExitCode {
-    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
-    if args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "-h" | "help")) {
-        println!(
-            "Graphit model service\n\nUsage: graphit-model-server <INSTALLATION>\n\nServe the daemon's authenticated model protocol on stdin/stdout.\nThis process is normally started by graphit daemon.\n\nOptions:\n  -h, --help  Show this help"
-        );
-        return std::process::ExitCode::SUCCESS;
-    }
-    if args.len() != 1
-        || args[0]
-            .to_str()
-            .is_none_or(|s| s.is_empty() || s.starts_with('-'))
-    {
-        eprintln!(
-            "error: model service requires an installation directory\n\nUsage: graphit-model-server <INSTALLATION>\n\nRun graphit-model-server --help for details."
-        );
-        return std::process::ExitCode::from(2);
-    }
+    let arguments = <Arguments as clap::Parser>::parse();
     let priority = lower_background_priority();
     for outcome in [priority.cpu(), priority.io()] {
         if let PriorityOutcome::Unavailable(error) = outcome {
             eprintln!("warning: model service startup priority: {error}");
         }
     }
-    run()
+    run(arguments.installation)
 }
 
 #[tokio::main(flavor = "current_thread")]
-async fn run() -> std::process::ExitCode {
+async fn run(root: PathBuf) -> std::process::ExitCode {
     let result = async {
-        let mut arguments = std::env::args_os().skip(1);
-        let root = PathBuf::from(arguments.next().ok_or(io::ErrorKind::InvalidInput)?);
-        if arguments.next().is_some() {
+        if root.as_os_str().is_empty() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let lifetime = Cancellation::default();

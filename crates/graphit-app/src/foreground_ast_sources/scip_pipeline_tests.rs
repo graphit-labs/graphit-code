@@ -1104,7 +1104,7 @@ async fn grammar_failure_acknowledgement_preserves_source_and_recovers_without_m
         entity_arguments["entity_type"] = json!("Function");
         let entity_arguments =
             serde_json::from_value::<crate::ast_source::SourceArguments>(entity_arguments)?;
-        let entity_source = crate::ast_source::call_source_result(
+        let entity_source = crate::ast_source::call_source_legacy(
             &owner.server.as_ref().unwrap().policy().installation,
             source_address,
             source_client,
@@ -1129,7 +1129,7 @@ async fn grammar_failure_acknowledgement_preserves_source_and_recovers_without_m
                     "project_dir": selected.0.root().to_str().unwrap(), "project_version": selected.2.version(), "path":"code.rs",
                 }),
             )?;
-            let current_source = crate::ast_source::call_source_result(
+            let current_source = crate::ast_source::call_source_legacy(
                 &owner.server.as_ref().unwrap().policy().installation,
                 source_address,
                 source_client,

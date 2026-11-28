@@ -928,6 +928,19 @@ pub(crate) fn resolve_project(
     }
     let (name, version) = match selector.rsplit_once('@') {
         Some((name, version)) if !name.is_empty() && !version.is_empty() => (name, Some(version)),
+        // `@version`: the current project at that version.
+        Some(("", version)) if !version.is_empty() => {
+            let (root, _, _) = current
+                .and_then(|index| projects.get(index))
+                .ok_or("project_unavailable")?;
+            return crate::live_project_selections::select_project_version(
+                projects,
+                root.root(),
+                Some(version),
+            )
+            .map(Target::Local)
+            .map_err(|_| "project_unavailable");
+        }
         Some(_) => return Err("invalid_project"),
         None => (selector, None),
     };

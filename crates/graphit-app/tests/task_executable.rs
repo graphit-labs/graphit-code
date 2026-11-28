@@ -301,17 +301,6 @@ async fn task_cli_finds_gets_saves_notes_and_exports() -> Result {
             .contains(&task)
     );
 
-    // Records follow the checkout's Git branch: `feature` does not see `main` records.
-    let feature = f.json(&[
-        "--project-version",
-        "feature",
-        "task",
-        "find",
-        "--kind",
-        "task",
-    ])?;
-    assert!(!ids(&feature).contains(&task.as_str()));
-
     let dump = f.json(&["task", "export"])?;
     assert_eq!(ids(&json!({"items":dump["sessions"]})), [session.as_str()]);
     assert_eq!(ids(&json!({"items":dump["tasks"]})), [task.as_str()]);

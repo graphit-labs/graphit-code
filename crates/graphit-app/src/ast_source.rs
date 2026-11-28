@@ -464,6 +464,7 @@ impl SourceParameters {
             Ok(Some(graphit_data::GraphAnchorKey::String(value)))
         }
     }
+    #[cfg(test)]
     fn wire_key(&self) -> Result<Option<crate::graph_server::GraphKey>, &'static str> {
         Ok(self.native_key()?.map(|key| match key {
             graphit_data::GraphAnchorKey::String(value) => {
@@ -772,6 +773,7 @@ async fn connect_mount<H: rmcp::ClientHandler>(
     }
 }
 
+/// Read Source through the catalogue's `ast_source` (path or entity, line window, pattern).
 pub async fn call_source_result(
     installation: &InstallationPaths,
     address: SocketAddr,
@@ -783,21 +785,128 @@ pub async fn call_source_result(
         .source
         .validate()
         .map_err(|cause| io::Error::new(io::ErrorKind::InvalidInput, cause))?;
-    let deadline = tokio::time::Instant::from_std(original.snapshot().required_deadline()?);
-    let connection = connect_admin(installation, address, client, original, ()).await?;
+    let name = installation
+        .brand()
+        .mcp_tool_name(&["ast_source"])
+        .map_err(io::Error::other)?;
+    let wire = catalog_source(arguments)?;
+    call_mount(installation, address, client, original, true, name, wire).await
+}
 
-    let result=async {
+/// The handler behind the catalogue, with every Source selector (unit tests only).
+#[cfg(test)]
+pub(crate) async fn call_source_legacy(
+    installation: &InstallationPaths,
+    address: SocketAddr,
+    client: &reqwest::Client,
+    arguments: &SourceArguments,
+    original: &RequestContext<'_>,
+) -> io::Result<CallToolResult> {
+    arguments
+        .source
+        .validate()
+        .map_err(|cause| io::Error::new(io::ErrorKind::InvalidInput, cause))?;
+    let serde_json::Value::Object(mut wire) =
+        serde_json::to_value(arguments).map_err(io::Error::other)?
+    else {
+        unreachable!("Source struct serializes as an object")
+    };
+    if let Some(key) = arguments
+        .source
+        .wire_key()
+        .map_err(|cause| io::Error::new(io::ErrorKind::InvalidInput, cause))?
+    {
+        wire.insert(
+            "entity_key".into(),
+            serde_json::to_value(key).map_err(io::Error::other)?,
+        );
+    }
+    let name = "graphit_ast_source".to_owned();
+    call_mount(installation, address, client, original, false, name, wire).await
+}
+
+/// The catalogue input for these Source arguments; selectors it lacks are rejected.
+fn catalog_source(
+    arguments: &SourceArguments,
+) -> io::Result<serde_json::Map<String, serde_json::Value>> {
+    use serde_json::json;
+    let source = &arguments.source;
+    if source.entity_key.is_some()
+        || source.entity_type.is_some()
+        || source.tail.is_some()
+        || source.regex
+        || source.before.is_some()
+        || source.after.is_some()
+        || source.line_numbers
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Source selector unavailable: use path or entity, a line window or a pattern",
+        ));
+    }
+    let mut wire = serde_json::Map::new();
+    if !source.path.is_empty() {
+        wire.insert("path".into(), json!(source.path));
+    }
+    if let Some(entity) = &source.entity {
+        wire.insert("entity".into(), json!(entity));
+    }
+    if let Some(pattern) = &source.pattern {
+        wire.insert("pattern".into(), json!(pattern));
+    }
+    let start = source.start_line.or(source.head.map(|_| 1));
+    let end = source.end_line.or(source.head);
+    if start.is_some() || end.is_some() {
+        let mut lines = serde_json::Map::new();
+        if let Some(start) = start {
+            lines.insert("start".into(), json!(start));
+        }
+        if let Some(end) = end {
+            lines.insert("end".into(), json!(end));
+        }
+        wire.insert("lines".into(), lines.into());
+    }
+    let project = match (
+        &arguments.context,
+        &arguments.project_dir,
+        &arguments.project_version,
+    ) {
+        (Some(context), _, _) => Some(context.clone()),
+        (None, Some(dir), Some(version)) => Some(format!("{dir}@{version}")),
+        (None, Some(dir), None) => Some(dir.clone()),
+        (None, None, Some(version)) => Some(format!("@{version}")),
+        (None, None, None) => None,
+    };
+    if let Some(project) = project {
+        wire.insert("project".into(), json!(project));
+    }
+    Ok(wire)
+}
+
+async fn call_mount(
+    installation: &InstallationPaths,
+    address: SocketAddr,
+    client: &reqwest::Client,
+    original: &RequestContext<'_>,
+    catalog: bool,
+    name: String,
+    wire: serde_json::Map<String, serde_json::Value>,
+) -> io::Result<CallToolResult> {
+    let deadline = tokio::time::Instant::from_std(original.snapshot().required_deadline()?);
+    let connection = if catalog {
+        connect_catalog(installation, address, client, original, ()).await?
+    } else {
+        connect_admin(installation, address, client, original, ()).await?
+    };
+    let result = async {
         original.snapshot().check()?;
-        let serde_json::Value::Object(mut wire)=serde_json::to_value(arguments).map_err(io::Error::other)? else {unreachable!("Source struct serializes as an object")};
-        if let Some(key) = arguments.source.wire_key().map_err(|cause| io::Error::new(io::ErrorKind::InvalidInput, cause))? {
-            wire.insert("entity_key".into(), serde_json::to_value(key).map_err(io::Error::other)?);
-        }
         tokio::select! {
-            result=connection.peer().call_tool(CallToolRequestParams::new("graphit_ast_source").with_arguments(wire))=>result.map_err(io::Error::other),
-            ()=original.cancellation().cancelled()=>Err(io::ErrorKind::Interrupted.into()),
-            ()=tokio::time::sleep_until(deadline)=>Err(io::ErrorKind::TimedOut.into()),
+            result = connection.peer().call_tool(CallToolRequestParams::new(name).with_arguments(wire)) => result.map_err(io::Error::other),
+            () = original.cancellation().cancelled() => Err(io::ErrorKind::Interrupted.into()),
+            () = tokio::time::sleep_until(deadline) => Err(io::ErrorKind::TimedOut.into()),
         }
-    }.await;
+    }
+    .await;
     connection.cancel().await.map_err(io::Error::other)?;
     original.snapshot().check()?;
     result

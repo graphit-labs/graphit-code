@@ -4996,6 +4996,7 @@ dependencies = [
  "broker-now-wire",
  "broker-presence",
  "broker-security",
+ "clap",
  "futures",
  "graphit-ai",
  "graphit-auth",
@@ -11965,6 +11966,7 @@ version = "0.1.0"
 dependencies = [
  "cargo-config2",
  "cargo_metadata",
+ "clap",
  "proc-macro2",
  "serde_json",
  "syn 2.0.119",

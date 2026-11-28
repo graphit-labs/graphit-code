@@ -1,6 +1,6 @@
 //! Real Native graph/raw publication consumed through the shipped Source MCP/CLI.
 use super::*;
-use crate::ast_source::{SourceArguments, call_source_result, run_source};
+use crate::ast_source::{SourceArguments, call_source_legacy, run_source};
 use arrow_array::{ArrayRef, RecordBatch, StringArray};
 use graphit_ast::indexed_source::source_schema;
 use graphit_data::lance_module_store::LanceModuleStore;
@@ -198,7 +198,7 @@ async fn native_entity_source_primary_keys_preserve_types_extents_and_raw_bindin
             "entity_type":label,"entity_key":{"type":kind,"value":value}
         }))
         .unwrap();
-        let result = call_source_result(&f.paths, address, &client, &args, &original)
+        let result = call_source_legacy(&f.paths, address, &client, &args, &original)
             .await
             .unwrap();
         assert_eq!(text(result), "pub fn hello() {\n    work();\n}");
@@ -227,7 +227,7 @@ async fn native_entity_source_primary_keys_preserve_types_extents_and_raw_bindin
             "entity_type":label,"entity_key":{"type":kind,"value":value}
         }))
         .unwrap();
-        let result = call_source_result(&f.paths, address, &client, &args, &original)
+        let result = call_source_legacy(&f.paths, address, &client, &args, &original)
             .await
             .unwrap();
         assert_eq!(
@@ -239,7 +239,7 @@ async fn native_entity_source_primary_keys_preserve_types_extents_and_raw_bindin
     let mut ambiguous = arguments("entity-pk");
     ambiguous.source.entity = Some("dup".into());
     assert_eq!(
-        call_source_result(&f.paths, address, &client, &ambiguous, &original)
+        call_source_legacy(&f.paths, address, &client, &ambiguous, &original)
             .await
             .unwrap()
             .is_error,
@@ -275,7 +275,7 @@ async fn native_entity_source_mcp_cli_windows_types_and_raw_binding() {
     )
     .unwrap();
     let mut args = arguments("entity-1");
-    let result = call_source_result(&f.paths, address, &client, &args, &original)
+    let result = call_source_legacy(&f.paths, address, &client, &args, &original)
         .await
         .unwrap();
     assert_eq!(text(result), "pub fn hello() {\n    let value = \"α\";\n}");
@@ -286,7 +286,7 @@ async fn native_entity_source_mcp_cli_windows_types_and_raw_binding() {
     .unwrap();
     assert_eq!(
         text(
-            call_source_result(&f.paths, address, &client, &c_arguments, &original)
+            call_source_legacy(&f.paths, address, &client, &c_arguments, &original)
                 .await
                 .unwrap()
         ),
@@ -322,7 +322,7 @@ async fn native_entity_source_mcp_cli_windows_types_and_raw_binding() {
     args.source.line_numbers = true;
     assert_eq!(
         text(
-            call_source_result(&f.paths, address, &client, &args, &original)
+            call_source_legacy(&f.paths, address, &client, &args, &original)
                 .await
                 .unwrap()
         ),
@@ -332,7 +332,7 @@ async fn native_entity_source_mcp_cli_windows_types_and_raw_binding() {
     args.source.pattern = Some("let.*α".into());
     args.source.regex = true;
     let matched = text(
-        call_source_result(&f.paths, address, &client, &args, &original)
+        call_source_legacy(&f.paths, address, &client, &args, &original)
             .await
             .unwrap(),
     );
@@ -343,7 +343,7 @@ async fn native_entity_source_mcp_cli_windows_types_and_raw_binding() {
     args.source.before = Some(1);
     args.source.after = Some(1);
     let value = text(
-        call_source_result(&f.paths, address, &client, &args, &original)
+        call_source_legacy(&f.paths, address, &client, &args, &original)
             .await
             .unwrap(),
     );
@@ -354,14 +354,14 @@ async fn native_entity_source_mcp_cli_windows_types_and_raw_binding() {
     args.source.entity = Some("HELLO".into());
     assert_eq!(
         text(
-            call_source_result(&f.paths, address, &client, &args, &original)
+            call_source_legacy(&f.paths, address, &client, &args, &original)
                 .await
                 .unwrap()
         ),
         "// exact upper"
     );
     args.source.entity = Some("HeLLo".into());
-    let result = call_source_result(&f.paths, address, &client, &args, &original)
+    let result = call_source_legacy(&f.paths, address, &client, &args, &original)
         .await
         .unwrap();
     assert_eq!(
@@ -372,7 +372,7 @@ async fn native_entity_source_mcp_cli_windows_types_and_raw_binding() {
     args.source.entity = Some("αlpha".into());
     assert_eq!(
         text(
-            call_source_result(&f.paths, address, &client, &args, &original)
+            call_source_legacy(&f.paths, address, &client, &args, &original)
                 .await
                 .unwrap()
         ),
@@ -398,7 +398,7 @@ async fn native_entity_source_mcp_cli_windows_types_and_raw_binding() {
         args = arguments(version);
         args.source.entity = Some(name.into());
         args.source.entity_type = kind.map(str::to_owned);
-        let result = call_source_result(&f.paths, address, &client, &args, &original)
+        let result = call_source_legacy(&f.paths, address, &client, &args, &original)
             .await
             .unwrap();
         assert_eq!(
@@ -411,7 +411,7 @@ async fn native_entity_source_mcp_cli_windows_types_and_raw_binding() {
     args.source.entity = Some("blank".into());
     assert_eq!(
         text(
-            call_source_result(&f.paths, address, &client, &args, &original)
+            call_source_legacy(&f.paths, address, &client, &args, &original)
                 .await
                 .unwrap()
         ),
@@ -422,7 +422,7 @@ async fn native_entity_source_mcp_cli_windows_types_and_raw_binding() {
     args.source.entity_type = None;
     assert_eq!(
         text(
-            call_source_result(&f.paths, address, &client, &args, &original)
+            call_source_legacy(&f.paths, address, &client, &args, &original)
                 .await
                 .unwrap()
         ),
@@ -571,7 +571,7 @@ async fn project_entity_source_mcp_and_cli_consume_live_graph_and_bound_raw() {
     let mut args: SourceArguments =
         serde_json::from_value(json!({"path":"main.rs","entity":"hello","entity_type":"Function"}))
             .unwrap();
-    let result = call_source_result(&f.paths, address, &client, &args, &original)
+    let result = call_source_legacy(&f.paths, address, &client, &args, &original)
         .await
         .unwrap();
     assert_eq!(text(result), "fn hello() {\n  work();\n}");
@@ -583,7 +583,7 @@ async fn project_entity_source_mcp_and_cli_consume_live_graph_and_bound_raw() {
         .unwrap();
         assert_eq!(
             text(
-                call_source_result(&f.paths, address, &client, &keyed, &original)
+                call_source_legacy(&f.paths, address, &client, &keyed, &original)
                     .await
                     .unwrap()
             ),
@@ -597,7 +597,7 @@ async fn project_entity_source_mcp_and_cli_consume_live_graph_and_bound_raw() {
         }))
         .unwrap();
         assert_eq!(
-            call_source_result(&f.paths, address, &client, &keyed, &original)
+            call_source_legacy(&f.paths, address, &client, &keyed, &original)
                 .await
                 .unwrap()
                 .is_error,
@@ -614,7 +614,7 @@ async fn project_entity_source_mcp_and_cli_consume_live_graph_and_bound_raw() {
         .unwrap();
     assert_eq!(String::from_utf8(output).unwrap(), "   3:   work();");
     args.source.entity = Some("duplicate".into());
-    let result = call_source_result(&f.paths, address, &client, &args, &original)
+    let result = call_source_legacy(&f.paths, address, &client, &args, &original)
         .await
         .unwrap();
     assert_eq!(result.is_error, Some(true));
@@ -645,7 +645,7 @@ async fn project_entity_source_mcp_and_cli_consume_live_graph_and_bound_raw() {
     )
     .unwrap();
     args.source = serde_json::from_value(json!({"path":"arbitrary.unsupported","head":1})).unwrap();
-    let result = call_source_result(&f.paths, address, &client, &args, &original)
+    let result = call_source_legacy(&f.paths, address, &client, &args, &original)
         .await
         .unwrap();
     assert_eq!(text(result), "disk fallback");
