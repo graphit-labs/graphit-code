@@ -783,47 +783,6 @@ fn legacy_call(call: CallToolRequestParams) -> CallToolRequestParams {
 mod tests {
     use super::*;
     #[test]
-    fn output_selection_keeps_remote_receipts_json_until_delivery_gate() {
-        use graphit_core::structured_output::OutputFormat;
-        for (flag, expected) in [
-            (None, OutputFormat::Toon),
-            (Some(true), OutputFormat::Toon),
-            (Some(false), OutputFormat::Json),
-        ] {
-            let mut call = CallToolRequestParams::new(TOOL);
-            if let Some(flag) = flag {
-                call.arguments
-                    .get_or_insert_default()
-                    .insert("ai_optimized".into(), Value::Bool(flag));
-            }
-            let format = crate::mcp_output::select_format(&mut call).unwrap();
-            assert_eq!(format, expected);
-            crate::mcp_output::json_call(&mut call);
-            assert_eq!(call.arguments.as_ref().unwrap()["ai_optimized"], false);
-            let result = CallToolResult::structured(json!({"receipt": {
-                "provider":"codex", "known_events":2,
-                "completion":{"answer":"private rejected answer"},
-                "native_result_json":"private rejected native payload"
-            }}));
-            assert_eq!(accepted(&result), Ok(Accepted::Prefix(2)));
-            // A format choice must not bypass denial or reintroduce removed content.
-            let denied = deny(result, DeliveryError::Gap);
-            let result = crate::mcp_output::format_result(denied, format, 64 * 1024).unwrap();
-            assert_eq!(result.is_error, Some(true));
-            let wire = serde_json::to_string(&result).unwrap();
-            assert!(wire.contains("delivery_error"));
-            assert!(!wire.contains("private rejected answer"));
-            assert!(!wire.contains("private rejected native payload"));
-            assert_eq!(
-                result.structured_content.is_some(),
-                format == OutputFormat::Json
-            );
-        }
-        let mut invalid = CallToolRequestParams::new(TOOL)
-            .with_arguments(json!({"ai_optimized":"true"}).as_object().unwrap().clone());
-        assert!(crate::mcp_output::select_format(&mut invalid).is_err());
-    }
-    #[test]
     fn native_error_without_receipt_does_not_invent_accepted_target() {
         let error =
             CallToolResult::error(vec![ContentBlock::text("native failure after execution")]);

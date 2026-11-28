@@ -2310,7 +2310,3 @@ pub(crate) fn replace_fixture_graph(
         .expect("compose before cloning Source")
         .graph = graph;
 }
-
-#[cfg(test)]
-#[path = "source_server/path_schema_tests.rs"]
-mod path_schema_tests;

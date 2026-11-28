@@ -401,7 +401,7 @@ async fn native_gguf_source_one_file_commits_nn_and_reads_matching_identity() {
         let original = fixture.policy.request_context(Instant::now(), &cancellation).unwrap();
         let source_address = crate::source_entry::address(&fixture.installation, &original)
             .await.unwrap();
-        let source_connection = crate::ast_source::connect_source(&fixture.installation, source_address, &reqwest::Client::new(), &original, ()).await.unwrap();
+        let source_connection = crate::ast_source::connect_admin(&fixture.installation, source_address, &reqwest::Client::new(), &original, ()).await.unwrap();
         let source = source_connection.peer().call_tool(
             CallToolRequestParams::new("graphit_ast_source".to_owned()).with_arguments(
                 json!({"project_dir":project.root().to_str().unwrap(),"project_version":version.version(),"path":"calls.js"})
@@ -759,7 +759,7 @@ async fn native_gguf_source_two_projects_and_long_document() {
         let unauthenticated = tokio::time::timeout_at(denied_deadline,
             ().serve_with_lifecycle(
                 StreamableHttpClientTransport::with_client(reqwest::Client::new(),
-                    StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/mcp"))),
+                    StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/admin/mcp"))),
                 ClientLifecycleMode::Discover { preferred_versions:vec![ProtocolVersion::LATEST] },
             )).await.expect("Source MCP initialization within original deadline").unwrap();
         let denied = tokio::time::timeout_at(denied_deadline,

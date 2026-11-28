@@ -565,7 +565,7 @@ async fn client(
         &Cancellation::default(),
     )
     .unwrap();
-    let uri = format!("http://{}/mcp", listener.address());
+    let uri = format!("http://{}/admin/mcp", listener.address());
     let owner = server.clone();
     let serving = tokio::spawn(async move { owner.serve(listener).await });
     let mut bearer = axum::http::HeaderValue::from_str(&format!("Bearer {credential}")).unwrap();
@@ -599,7 +599,6 @@ async fn query(
     mut value: Value,
     error: bool,
 ) -> Value {
-    value["ai_optimized"] = json!(false);
     let result = client.call_tool(params(value)).await.unwrap();
     assert_eq!(result.is_error.unwrap_or(false), error, "{result:?}");
     result

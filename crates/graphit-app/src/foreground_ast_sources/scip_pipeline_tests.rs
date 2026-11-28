@@ -2004,7 +2004,7 @@ async fn custom_image_journey(real_docker: bool) -> TestResult {
             },
             &cancellation,
         )?;
-        let uri = format!("http://{}/mcp", listener.address());
+        let uri = format!("http://{}/admin/mcp", listener.address());
         let serving = source.clone();
         let server = tokio::spawn(async move { serving.serve(listener).await });
         let client = tokio::time::timeout(

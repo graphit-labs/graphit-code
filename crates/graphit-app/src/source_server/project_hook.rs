@@ -775,7 +775,7 @@ mod tests {
             &Cancellation::default(),
         )
         .unwrap();
-        let uri = format!("http://{}/mcp", listener.address());
+        let uri = format!("http://{}/admin/mcp", listener.address());
         let original = graphit_core::file_io::SnapshotContext::new(
             Instant::now() + Duration::from_secs(30),
             Cancellation::default(),

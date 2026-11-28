@@ -37,6 +37,7 @@ use graphit_core::{
 use graphit_daemon::{auth_startup::StartupPolicy, broker_verifiers::BrokerVerifierCache};
 use rmcp::{
     RoleClient, ServiceExt,
+    model::CallToolRequestParams,
     transport::{
         StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
     },
@@ -848,7 +849,7 @@ impl Client {
             &Cancellation::default(),
         )
         .unwrap();
-        let url = format!("http://{}/mcp", socket.address());
+        let url = format!("http://{}/admin/mcp", socket.address());
         let serving = source.clone();
         let served = tokio::spawn(async move {
             crate::source_server::SourceServer::serve(&serving, socket).await
@@ -870,9 +871,9 @@ impl Client {
             .await
             .unwrap();
         let arguments = if scope == "user" {
-            json!({"ai_optimized":false,"scope":scope,"refresh":refresh})
+            json!({"scope":scope,"refresh":refresh})
         } else {
-            json!({"ai_optimized":false,"scope":scope,"refresh":refresh,"project_dir":paths.root(),"project_version":version.version()})
+            json!({"scope":scope,"refresh":refresh,"project_dir":paths.root(),"project_version":version.version()})
         };
         let result = client
             .call_tool(

@@ -464,7 +464,7 @@ async fn final_mcp(
         },
         &cancel,
     )?;
-    let uri = format!("http://{}/mcp", listener.address());
+    let uri = format!("http://{}/admin/mcp", listener.address());
     let serving_source = source.clone();
     let serving = tokio::spawn(async move { serving_source.serve(listener).await });
     let mut bearer = axum::http::HeaderValue::from_str(&format!("Bearer {credential}"))?;
@@ -494,7 +494,7 @@ async fn final_mcp(
         ),
     )
     .await??;
-    let args = json!({"project_dir":graphit_core::native_path::NativePath::new(selected.0.root().to_owned())?,"project_version":selected.2.version(),"query":"checkpoint table","mode":"semantic","k":3,"ai_optimized":false});
+    let args = json!({"project_dir":graphit_core::native_path::NativePath::new(selected.0.root().to_owned())?,"project_version":selected.2.version(),"query":"checkpoint table","mode":"semantic","k":3});
     let response = tokio::time::timeout(
         Duration::from_secs(30),
         client.call_tool(

@@ -404,7 +404,6 @@ async fn genuine_role_endpoint_lists_local_now_and_preserves_grant_scope_and_rev
     let local = json!({"mode":"local", "project_id":id, "version":version.version()});
     let params = |name: &str, arguments: Value| {
         let mut arguments = arguments.as_object().unwrap().clone();
-        arguments.insert("ai_optimized".into(), Value::Bool(false));
         CallToolRequestParams::new(name.to_owned()).with_arguments(arguments)
     };
     for arguments in [

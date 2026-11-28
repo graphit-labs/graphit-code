@@ -744,17 +744,16 @@ impl RoleToolServer {
         }
     }
 
-    async fn dispatch(
+    /// One catalogue call (or the hidden hook) with the caller's own credential.
+    /// `headers` only supply the run's optional selection header.
+    pub(crate) async fn dispatch(
         &self,
         call: CallToolRequestParams,
-        parts: &Parts,
+        headers: &HeaderMap,
+        credential: Credential,
         transport: CancellationToken,
     ) -> CallToolResult {
         let brand = self.0.policy.source.installation.brand();
-        let credential = match Credential::read(&parts.headers, &self.0.task) {
-            Ok(credential) => credential,
-            Err(code) => return failed(code),
-        };
         let mut args = call.arguments.unwrap_or_default();
         if catalog::is_session_hook(brand, &call.name) {
             // The hook command keeps its envelope: `{selection, input}`.
@@ -762,7 +761,7 @@ impl RoleToolServer {
                 Ok(arguments) => arguments,
                 Err(_) => return failed("invalid_arguments"),
             };
-            let selection = match self.selection(None, &parts.headers) {
+            let selection = match self.selection(None, headers) {
                 Ok(header)
                     if arguments.selection.project_dir.is_none()
                         && arguments.selection.project_id.is_none()
@@ -786,7 +785,7 @@ impl RoleToolServer {
         let Some(entry) = crate::agent_catalog::find(brand, Surface::Role, &call.name) else {
             return failed("unknown_tool");
         };
-        let selection = match self.selection(args.remove("project"), &parts.headers) {
+        let selection = match self.selection(args.remove("project"), headers) {
             Ok(selection) => selection,
             Err(code) => return failed(code),
         };
@@ -941,7 +940,13 @@ impl ServerHandler for RoleToolServer {
             )?
             .into());
         };
-        let mut result = self.dispatch(call, parts, context.ct.clone()).await;
+        let mut result = match Credential::read(&parts.headers, &self.0.task) {
+            Ok(credential) => {
+                self.dispatch(call, &parts.headers, credential, context.ct.clone())
+                    .await
+            }
+            Err(code) => failed(code),
+        };
         // A confirmed write is not undone by a cancellation observed after it.
         if (read_only || hook)
             && result.is_error != Some(true)

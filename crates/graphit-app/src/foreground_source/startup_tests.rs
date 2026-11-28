@@ -511,7 +511,7 @@ async fn inventory_deadline_after_ready_isolates_publisher_and_explicit_admissio
         let cancellation = Cancellation::default();
         let original = policy.request_context(Instant::now(), &cancellation)?;
         let prepared = rmcp::model::CallToolRequestParams::new("graphit_task_query").with_arguments(
-            json!({"ai_optimized":false,"selection":{"project_dir":selected[0].0.root().to_str().unwrap()},
+            json!({"selection":{"project_dir":selected[0].0.root().to_str().unwrap()},
                 "input":{"selection":{"table":"tasks","status":null},"columns":["id"],"page_size":1,"top_k":1}})
                 .as_object().unwrap().clone());
         let mut output = Vec::new();

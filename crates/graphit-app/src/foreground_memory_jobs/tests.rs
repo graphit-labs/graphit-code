@@ -423,7 +423,6 @@ async fn live_task_call(
 ) -> serde_json::Value {
     let mut call = rmcp::model::CallToolRequestParams::new(name.to_owned())
         .with_arguments(input.as_object().unwrap().clone());
-    crate::mcp_output::json_call(&mut call);
     let result = client.peer().call_tool(call).await.unwrap();
     let value: serde_json::Value =
         serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap();
@@ -2048,11 +2047,17 @@ async fn now_local_reads_active_memory_for_each_captured_project_version() {
             let address = crate::source_entry::address(&fixture.installation, &original)
                 .await
                 .unwrap();
-            let connection = crate::ast_source::connect_source(&fixture.installation, address, &client, &original, ())
+            let connection = crate::ast_source::connect_admin(
+                &fixture.installation,
+                address,
+                &client,
+                &original,
+                (),
+            )
             .await
             .unwrap();
             let call = CallToolRequestParams::new(tool.clone()).with_arguments(
-                json!({"ai_optimized":false,"mode":"local","project_id":id,"version":version.version()})
+                json!({"mode":"local","project_id":id,"version":version.version()})
                     .as_object()
                     .unwrap()
                     .clone(),

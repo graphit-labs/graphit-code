@@ -98,6 +98,11 @@ impl fmt::Display for OutputError {
 
 impl std::error::Error for OutputError {}
 
+/// Decode TOON text produced by [`encode`] back into JSON.
+pub fn decode_toon(text: &str) -> Result<Value, OutputError> {
+    toon_format::decode_default(text).map_err(|_| OutputError::Encoding)
+}
+
 pub fn encode(
     value: &Value,
     format: OutputFormat,

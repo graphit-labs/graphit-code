@@ -56,7 +56,7 @@ async fn serve(server: &SourceServer) -> (String, tokio::task::JoinHandle<io::Re
         original.snapshot(),
     )
     .unwrap();
-    let uri = format!("http://{}/mcp", listener.address());
+    let uri = format!("http://{}/admin/mcp", listener.address());
     let serving = server.clone();
     (
         uri,
@@ -85,7 +85,6 @@ async fn client(uri: &str, raw: &str, origin: &str) -> RunningService<RoleClient
     .unwrap()
 }
 fn params(mut arguments: Value) -> CallToolRequestParams {
-    arguments["ai_optimized"] = json!(false);
     CallToolRequestParams::new(TOOL).with_arguments(arguments.as_object().unwrap().clone())
 }
 fn value(result: CallToolResult) -> Value {
@@ -528,89 +527,6 @@ fn template_data_preserves_absence_and_bytes_until_a_new_read() {
 }
 
 #[tokio::test]
-async fn root_proxy_preserves_global_omission_and_explicit_other_project() {
-    use rmcp::ServiceExt;
-    let fixture = fixture(&[Permission::Read(Module::Ast)]);
-    let (uri, served) = serve(&fixture.server).await;
-    let address = uri
-        .strip_prefix("http://")
-        .unwrap()
-        .strip_suffix("/mcp")
-        .unwrap()
-        .parse()
-        .unwrap();
-    let cancel = Cancellation::default();
-    let original = RequestContext::new(
-        fixture.server.0.policy.content,
-        &cancel,
-        Instant::now() + Duration::from_secs(30),
-    )
-    .unwrap();
-    let proxy = crate::mcp_source::SourceProxy::new(
-        fixture.paths.clone(),
-        address,
-        crate::source_server::test_http_client(),
-        (fixture.server.0.policy.content, Duration::from_secs(30)),
-        Some((fixture.projects[0].0.root(), Some("not-an-active-version"))),
-        &original,
-    )
-    .await
-    .unwrap();
-    let (local, remote) = tokio::io::duplex(65536);
-    let (read, write) = tokio::io::split(remote);
-    let serving = proxy.clone();
-    let joined = tokio::spawn(async move { serving.serve_stream(read, write).await });
-    let client = ().serve(local).await.unwrap();
-    assert_eq!(
-        client
-            .peer()
-            .list_all_tools()
-            .await
-            .unwrap()
-            .iter()
-            .filter(|tool| tool.name == TOOL)
-            .count(),
-        1
-    );
-    assert_eq!(
-        value(
-            client
-                .peer()
-                .call_tool(params(json!({"module":"ast"})))
-                .await
-                .unwrap()
-        )["module"],
-        "ast"
-    );
-    assert_eq!(
-        value(
-            client
-                .peer()
-                .call_tool(params(project_input(&fixture, 1, "ast")))
-                .await
-                .unwrap()
-        )["module"],
-        "ast"
-    );
-    assert_eq!(
-        client
-            .peer()
-            .call_tool(params(
-                json!({"module":"ast","project_version":"not-an-active-version"})
-            ))
-            .await
-            .unwrap()
-            .is_error,
-        Some(true)
-    );
-    client.cancel().await.unwrap();
-    joined.await.unwrap().unwrap();
-    proxy.shutdown().await.unwrap();
-    fixture.server.shutdown().await.unwrap();
-    served.await.unwrap().unwrap();
-}
-
-#[tokio::test]
 async fn root_local_reads_guidance_with_actual_temporary_profile() {
     use graphit_auth::{
         profile::{
@@ -756,7 +672,6 @@ async fn root_alternate_brand_catalog_dispatch_and_proxy_keep_global_neutral() {
     assert_eq!(fixture.server.get_tool(&name).unwrap().name, name);
     assert!(fixture.server.get_tool(TOOL).is_none());
     let named = |mut arguments: Value| {
-        arguments["ai_optimized"] = json!(false);
         CallToolRequestParams::new(name.clone())
             .with_arguments(arguments.as_object().unwrap().clone())
     };
@@ -782,173 +697,6 @@ async fn root_alternate_brand_catalog_dispatch_and_proxy_keep_global_neutral() {
         fixture.paths.brand().skill_name("knowledge").unwrap()
     );
     assert!(direct["content"].as_str().unwrap().contains(&name));
-    let address = uri
-        .strip_prefix("http://")
-        .unwrap()
-        .strip_suffix("/mcp")
-        .unwrap()
-        .parse()
-        .unwrap();
-    let cancel = Cancellation::default();
-    let original = RequestContext::new(
-        fixture.server.0.policy.content,
-        &cancel,
-        Instant::now() + Duration::from_secs(30),
-    )
-    .unwrap();
-    let proxy = crate::mcp_source::SourceProxy::new(
-        fixture.paths.clone(),
-        address,
-        crate::source_server::test_http_client(),
-        (fixture.server.0.policy.content, Duration::from_secs(30)),
-        Some((fixture.projects[0].0.root(), Some("not-an-active-version"))),
-        &original,
-    )
-    .await
-    .unwrap();
-    let (local, remote) = tokio::io::duplex(65536);
-    let (read, write) = tokio::io::split(remote);
-    let serving = proxy.clone();
-    let joined = tokio::spawn(async move { serving.serve_stream(read, write).await });
-    let forwarded = ().serve(local).await.unwrap();
-    assert_eq!(
-        forwarded
-            .peer()
-            .list_all_tools()
-            .await
-            .unwrap()
-            .iter()
-            .filter(|tool| tool.name.as_ref() == name)
-            .count(),
-        1
-    );
-    let global = value(
-        forwarded
-            .peer()
-            .call_tool(named(json!({"module":"knowledge"})))
-            .await
-            .unwrap(),
-    );
-    assert_eq!(global, direct);
-    assert!(
-        global["content"]
-            .as_str()
-            .unwrap()
-            .contains("active PROJECT")
-    );
-    assert!(
-        !global["content"]
-            .as_str()
-            .unwrap()
-            .contains("launcher-docs")
-    );
-    let other = value(
-        forwarded
-            .peer()
-            .call_tool(named(project_input(&fixture, 1, "knowledge")))
-            .await
-            .unwrap(),
-    );
-    assert!(
-        other["content"]
-            .as_str()
-            .unwrap()
-            .contains("other-project-docs/")
-    );
-    forwarded.cancel().await.unwrap();
-    joined.await.unwrap().unwrap();
-    proxy.shutdown().await.unwrap();
-    runtime.cancel().await.unwrap();
-    fixture.server.shutdown().await.unwrap();
-    served.await.unwrap().unwrap();
-}
-
-#[tokio::test]
-async fn http_mcp_module_skill_output_modes_preserve_rendered_unicode_and_markdown() {
-    use graphit_core::structured_output::{Limits, OutputFormat, encode};
-    let fixture = fixture(&[Permission::Read(Module::Ast)]);
-    let entry = fixture.paths.root().join("rules/skills/ast/entry.md");
-    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
-    let template = "# Instruções de ação — 二\n\nUse `{{ brand }}` sem reescrever o conteúdo.\n\n```json\n{\"literal\":true,\"path\":\"a\\\\b\"}\n```\n\n- Preservar acentos: memória e revisão.";
-    std::fs::write(&entry, template).unwrap();
-    let (uri, served) = serve(&fixture.server).await;
-    let runtime = client(&uri, &fixture.raw, "runtime").await;
-    let tools = runtime.list_all_tools().await.unwrap();
-    let tool = tools.iter().find(|tool| tool.name == TOOL).unwrap();
-    assert_eq!(
-        tool.input_schema["properties"]["ai_optimized"]["type"],
-        "boolean"
-    );
-    assert_eq!(
-        tool.input_schema["properties"]["ai_optimized"]["default"],
-        true
-    );
-    assert!(tool.output_schema.is_none());
-    let json = runtime
-        .call_tool(params(json!({"module":"ast"})))
-        .await
-        .unwrap();
-    assert_eq!(json.is_error, Some(false));
-    let value: Value = serde_json::from_str(&json.content[0].as_text().unwrap().text).unwrap();
-    assert_eq!(json.structured_content.as_ref(), Some(&value));
-    assert_eq!(value["content"], template.replace("{{ brand }}", "graphit"));
-    let expected = encode(
-        &value,
-        OutputFormat::Toon,
-        Limits {
-            max_depth: 64,
-            max_nodes: 100_000,
-            max_input_bytes: 1_048_576,
-            max_output_bytes: 1_048_576,
-        },
-    )
-    .unwrap();
-    for arguments in [
-        json!({"module":"ast"}),
-        json!({"module":"ast","ai_optimized":true}),
-    ] {
-        let result = runtime
-            .call_tool(
-                CallToolRequestParams::new(TOOL)
-                    .with_arguments(arguments.as_object().unwrap().clone()),
-            )
-            .await
-            .unwrap();
-        assert_eq!(result.is_error, Some(false));
-        assert!(result.structured_content.is_none());
-        assert_eq!(result.content.len(), 1);
-        assert_eq!(result.content[0].as_text().unwrap().text, expected.as_str());
-    }
-    for invalid in [Value::Null, json!("true"), json!(1)] {
-        assert!(
-            runtime
-                .call_tool(
-                    CallToolRequestParams::new(TOOL).with_arguments(
-                        json!({"module":"ast","ai_optimized":invalid})
-                            .as_object()
-                            .unwrap()
-                            .clone()
-                    )
-                )
-                .await
-                .is_err()
-        );
-    }
-    let wrong = client(&uri, "invalid-runtime-bearer", "runtime").await;
-    let denied = wrong
-        .call_tool(
-            CallToolRequestParams::new(TOOL)
-                .with_arguments(json!({"module":"ast"}).as_object().unwrap().clone()),
-        )
-        .await
-        .unwrap();
-    assert_eq!(denied.is_error, Some(true));
-    assert!(
-        !serde_json::to_string(&denied)
-            .unwrap()
-            .contains("Instruções de ação")
-    );
-    wrong.cancel().await.unwrap();
     runtime.cancel().await.unwrap();
     fixture.server.shutdown().await.unwrap();
     served.await.unwrap().unwrap();
@@ -1130,7 +878,7 @@ async fn synced_broker_skill_is_below_local_rules_and_deactivation_restores_defa
         .unwrap()
         .post(format!(
             "{}{}",
-            uri.strip_suffix("/mcp").unwrap(),
+            uri.strip_suffix("/admin/mcp").unwrap(),
             crate::managed_roles::http::ROUTE
         ))
         .header("x-graphit-auth-origin", "runtime")

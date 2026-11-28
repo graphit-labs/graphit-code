@@ -86,67 +86,22 @@ mod tests {
     use graphit_core::{brand::Brand, module_settings::Module};
     use graphit_hub::NativeBinding;
     use rmcp::ServiceExt;
-    #[tokio::test]
-    async fn documented_public_schemas_match_registered_definitions() {
-        let fixture =
-            super::super::test_fixture::fixture(&[], Brand::default(), NativeBinding::Codex);
-        let mut definitions = definitions();
-        definitions.extend(super::super::projects::definitions());
-        definitions.extend(
-            crate::task_server::catalog::tools()
-                .iter()
-                .filter(|tool| tool.name == "graphit_task_session_cancel")
-                .cloned(),
-        );
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/reference/mcp-input-schemas.json");
-        let snapshot: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        for tool in definitions
-            .into_iter()
-            .map(crate::mcp_output::decorate_tool)
-        {
-            let documented = snapshot["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|entry| entry["name"] == tool.name.as_ref())
-                .unwrap_or_else(|| panic!("missing documented tool {}", tool.name));
-            assert_eq!(
-                *documented,
-                serde_json::to_value(&tool).unwrap(),
-                "{}",
-                tool.name
-            );
-            // Root get_tool applies the same formatting contract. Task tools are
-            // attached separately in the execution test below.
-            if tool.name != "graphit_task_session_cancel"
-                && ![
-                    LIST,
-                    LINT,
-                    TASK_REFERENCES,
-                    KNOWLEDGE_REFERENCES,
-                    INDEX_STATUS,
-                    INDEX_RUN,
-                ]
-                .contains(&tool.name.as_ref())
-            {
-                assert_eq!(
-                    fixture.server.get_tool(&tool.name).unwrap().input_schema,
-                    tool.input_schema
-                );
-            }
-        }
-    }
+
+    /// Root serves exactly the catalogue over the stdio proxy; `/admin/mcp` keeps CLI-only
+    /// operations. `GRAPHIT_UPDATE_MCP_SCHEMAS=1` regenerates the documented schemas.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn root_and_stdio_announce_and_execute_actual_record_operations() {
+    async fn root_serves_the_catalogue_and_admin_the_cli_operations() {
         let mut source = super::super::test_fixture::fixture(
             &[
                 Permission::Read(Module::Task),
                 Permission::Read(Module::Knowledge),
                 Permission::Read(Module::Ast),
+                Permission::Read(Module::Memory),
+                Permission::Read(Module::Hub),
                 Permission::WriteTask,
                 Permission::WriteOwnTask,
                 Permission::CoordinateTask,
+                Permission::WriteMemory,
                 Permission::Configure,
             ],
             Brand::default(),
@@ -207,25 +162,25 @@ mod tests {
         if std::env::var_os("GRAPHIT_UPDATE_MCP_SCHEMAS").is_some() {
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../docs/reference/mcp-input-schemas.json");
-            let snapshot = json!({"description":"Rust Root MCP input catalogue captured from the actual authenticated SourceProxy tools/list using the Codex binding. Availability varies by transport, modules, permissions, platform and running version. Role/Live catalogues are separate.","tools":tools});
+            let catalogue: Vec<_> =
+                crate::agent_catalog::surface(crate::agent_catalog::Surface::Root)
+                    .map(|entry| entry.tool(&Brand::default()))
+                    .collect();
+            let snapshot = json!({"description":"Root agent MCP catalogue (input schemas) from agent_catalog. Root serves entries whose module is enabled; Role and Live serve subsets. CLI-only operations live on the hidden /admin/mcp mount.","tools":catalogue});
             std::fs::write(
                 path,
                 serde_json::to_string_pretty(&snapshot).unwrap() + "\n",
             )
             .unwrap();
         }
-
-        for tool in [
-            LIST,
-            LINT,
-            TASK_REFERENCES,
-            KNOWLEDGE_REFERENCES,
-            INDEX_STATUS,
-            INDEX_RUN,
-        ] {
-            assert!(tools.iter().any(|v| v.name == tool));
-            assert!(source.server.get_tool(tool).is_some());
-        }
+        // Every module is enabled; Ask is unavailable without a configured provider.
+        let expected: Vec<String> =
+            crate::agent_catalog::surface(crate::agent_catalog::Surface::Root)
+                .filter(|entry| entry.name != crate::agent_catalog::KNOWLEDGE_ASK)
+                .map(|entry| format!("graphit_{}", entry.name))
+                .collect();
+        let announced: Vec<String> = tools.iter().map(|tool| tool.name.to_string()).collect();
+        assert_eq!(announced, expected);
         async fn call(
             client: &rmcp::service::RunningService<rmcp::RoleClient, ()>,
             name: &str,
@@ -234,37 +189,59 @@ mod tests {
             client
                 .peer()
                 .call_tool(
-                    CallToolRequestParams::new(name.to_owned()).with_arguments(
-                        json!({"input":input,"ai_optimized":false})
-                            .as_object()
-                            .unwrap()
-                            .clone(),
-                    ),
+                    CallToolRequestParams::new(name.to_owned())
+                        .with_arguments(input.as_object().unwrap().clone()),
                 )
                 .await
                 .unwrap()
         }
-        let session=call(&client,"graphit_task_session_create",json!({"idempotency_key":"root-records","title":"Root fixture","description":"Real dispatch","strategy":"Use actual admission"})).await;
+        let text = |result: &CallToolResult| result.content[0].as_text().unwrap().text.clone();
+        let session = call(
+            &client,
+            "graphit_task_save",
+            json!({"kind":"session","title":"Root fixture","description":"Real dispatch","strategy":"Use actual admission"}),
+        )
+        .await;
         assert_ne!(session.is_error, Some(true), "{session:?}");
-        let id = session.structured_content.as_ref().unwrap()["result"]["id"].clone();
+        assert!(session.structured_content.is_none(), "TOON text only");
+        let id = text(&session)
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("id: "))
+            .unwrap()
+            .to_owned();
         for (name, input) in [
-            (LIST, json!({})),
-            (LINT, json!({})),
+            ("graphit_knowledge_list", json!({})),
+            ("graphit_knowledge_list", json!({"view":"lint"})),
+            ("graphit_references", json!({"id":id,"kind":"session"})),
             (
-                TASK_REFERENCES,
-                json!({"focus":{"session":id},"page_size":1}),
+                "graphit_references",
+                json!({"id":"absent-document","kind":"knowledge"}),
             ),
-            (
-                KNOWLEDGE_REFERENCES,
-                json!({"outgoing":"absent-document","page_size":1}),
-            ),
-            (INDEX_STATUS, json!({})),
+            ("graphit_task_get", json!({"id":id})),
         ] {
             let result = call(&client, name, input).await;
             assert_ne!(result.is_error, Some(true), "{name}: {result:?}");
-            assert!(result.structured_content.is_some());
         }
-        let request = call(&client, INDEX_RUN, json!({})).await;
+        let denied = call(&client, "graphit_task_get", json!({"id":"not-an-id"})).await;
+        assert_eq!(denied.is_error, Some(true));
+        assert!(text(&denied).contains("error:"), "{}", text(&denied));
+        assert!(text(&denied).contains("code:"), "{}", text(&denied));
+
+        let admin = crate::ast_source::connect_admin(
+            &source.paths,
+            address,
+            &crate::source_server::test_http_client(),
+            &original,
+            (),
+        )
+        .await
+        .unwrap();
+        let admin_tools = admin.peer().list_all_tools().await.unwrap();
+        assert!(admin_tools.iter().any(|tool| tool.name == INDEX_STATUS));
+        let status = call(&admin, INDEX_STATUS, json!({"input":{}})).await;
+        assert_ne!(status.is_error, Some(true), "{status:?}");
+        assert!(status.structured_content.is_some(), "admin delivers JSON");
+        let request = call(&admin, INDEX_RUN, json!({"input":{}})).await;
         assert_eq!(request.is_error, Some(true));
         assert!(
             request
@@ -274,6 +251,7 @@ mod tests {
                 .to_string()
                 .contains("supervisor_unavailable")
         );
+        admin.cancel().await.unwrap();
         client.cancel().await.unwrap();
         served_proxy.await.unwrap().unwrap();
         proxy.shutdown().await.unwrap();

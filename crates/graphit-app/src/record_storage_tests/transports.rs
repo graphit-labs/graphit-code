@@ -191,49 +191,29 @@ impl Host {
         )
     }
 }
-async fn connect(host: &Host, raw: &str) -> rmcp::service::RunningService<RoleClient, ()> {
-    let mut headers = HashMap::new();
-    let mut bearer = axum::http::HeaderValue::from_str(&format!("Bearer {raw}")).unwrap();
-    bearer.set_sensitive(true);
-    headers.insert(header::AUTHORIZATION, bearer);
-    headers.insert(
-        axum::http::HeaderName::from_static("x-graphit-auth-origin"),
-        axum::http::HeaderValue::from_static("runtime"),
-    );
-    ().serve(StreamableHttpClientTransport::with_client(
-        reqwest::Client::new(),
-        StreamableHttpClientTransportConfig::with_uri(format!("{}/mcp", host.origin))
-            .custom_headers(headers),
-    ))
-    .await
-    .unwrap()
+/// A native Task caller over `/api/tasks/native/{operation}`.
+struct Caller {
+    origin: String,
+    raw: String,
 }
-async fn mcp(
-    client: &rmcp::service::RunningService<RoleClient, ()>,
-    operation: &str,
-    input: Value,
-) -> Value {
-    let response = client
-        .call_tool(
-            CallToolRequestParams::new(operation.to_owned()).with_arguments(
-                json!({"ai_optimized":false,"input":input})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            ),
-        )
+async fn connect(host: &Host, raw: &str) -> Caller {
+    Caller {
+        origin: host.origin.clone(),
+        raw: raw.to_owned(),
+    }
+}
+async fn mcp(caller: &Caller, operation: &str, input: Value) -> Value {
+    let operation = operation.strip_prefix("graphit_task_").unwrap();
+    let response = reqwest::Client::new()
+        .post(format!("{}/api/tasks/native/{operation}", caller.origin))
+        .bearer_auth(&caller.raw)
+        .header("x-graphit-auth-origin", "runtime")
+        .json(&json!({"input":input}))
+        .send()
         .await
         .unwrap();
-    let value: Value =
-        serde_json::from_str(&response.content[0].as_text().expect("MCP text result").text)
-            .expect("MCP JSON result");
-    assert_ne!(
-        response.is_error,
-        Some(true),
-        "{operation}: {}",
-        value["code"]
-    );
-    value
+    assert_eq!(response.status(), StatusCode::OK, "{operation}");
+    response.json().await.unwrap()
 }
 fn selection(client: &Client) -> Value {
     browser::memory_fixture::selection(&client.server, 0)
@@ -324,7 +304,6 @@ async fn task_mcp_and_native_http_observe_each_others_remote_commits() {
     .await;
     assert_eq!(next["items"].as_array().unwrap().len(), 1);
     assert_ne!(next["items"][0]["id"], first["items"][0]["id"]);
-    caller.cancel().await.unwrap();
     for client in [&a, &b] {
         client.assert_no_local_tables();
         client.server.shutdown().await.unwrap();
@@ -834,7 +813,6 @@ async fn authenticated_browser_web_bearer_reads_and_writes_authoritative_s3_with
         issued,
         "a known Session id grants no PROJECT or storage authority"
     );
-    caller.cancel().await.unwrap();
     service.shutdown().await.unwrap();
     host.join().await;
     for client in [&a, &b] {

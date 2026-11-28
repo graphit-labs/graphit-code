@@ -149,6 +149,16 @@ fn encode(
     Ok(result)
 }
 
+/// The JSON value of a delivered result: structured content, else its decoded TOON text.
+#[cfg(test)]
+pub(crate) fn value(result: &CallToolResult) -> Value {
+    if let Some(value) = &result.structured_content {
+        return value.clone();
+    }
+    let text = &result.content[0].as_text().expect("text result").text;
+    structured_output::decode_toon(text).unwrap_or_else(|_| Value::String(text.clone()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -847,7 +847,7 @@ async fn install_file_through_source(
     let address = listener.address();
     let owner = source.server.clone();
     let serving = tokio::spawn(async move { owner.serve(listener).await });
-    let connection = crate::ast_source::connect_source(
+    let connection = crate::ast_source::connect_admin(
         &source.paths,
         address,
         &reqwest::Client::new(),
@@ -861,7 +861,7 @@ async fn install_file_through_source(
         .peer()
         .call_tool(
             CallToolRequestParams::new("graphit_hub_install").with_arguments(
-                json!({"ai_optimized":false,"selection":selection,"global":true})
+                json!({"selection":selection,"global":true})
                     .as_object()
                     .unwrap()
                     .clone(),
@@ -880,7 +880,7 @@ async fn install_file_through_source(
         Some(true),
         "real FILE install failed: {code}"
     );
-    let content=connection.peer().call_tool(CallToolRequestParams::new("graphit_hub_content").with_arguments(json!({"ai_optimized":false,"installed":{"artifact_type":"skill","id":"published/file","version":"literal-release","global":true,"path":"SKILL.md"}}).as_object().unwrap().clone())).await.unwrap();
+    let content=connection.peer().call_tool(CallToolRequestParams::new("graphit_hub_content").with_arguments(json!({"installed":{"artifact_type":"skill","id":"published/file","version":"literal-release","global":true,"path":"SKILL.md"}}).as_object().unwrap().clone())).await.unwrap();
     assert_ne!(
         content.is_error,
         Some(true),
@@ -895,7 +895,7 @@ async fn install_file_through_source(
         .peer()
         .call_tool(
             CallToolRequestParams::new("graphit_hub_content").with_arguments(
-                json!({"ai_optimized":false,"remote":{"selection":selection,"path":"SKILL.md"}})
+                json!({"remote":{"selection":selection,"path":"SKILL.md"}})
                     .as_object()
                     .unwrap()
                     .clone(),
@@ -918,7 +918,7 @@ async fn install_file_through_source(
         .peer()
         .call_tool(
             CallToolRequestParams::new("graphit_hub_install").with_arguments(
-                json!({"ai_optimized":false,"selection":agent_selection,"global":true})
+                json!({"selection":agent_selection,"global":true})
                     .as_object()
                     .unwrap()
                     .clone(),
@@ -937,7 +937,7 @@ async fn install_file_through_source(
         Some(true),
         "real custom Agent install failed: {code}"
     );
-    let agent=connection.peer().call_tool(CallToolRequestParams::new("graphit_hub_content").with_arguments(json!({"ai_optimized":false,"installed":{"artifact_type":"agent","id":"custom/hub-reader","version":"literal-release","global":true,"path":"AGENT.md"}}).as_object().unwrap().clone())).await.unwrap();
+    let agent=connection.peer().call_tool(CallToolRequestParams::new("graphit_hub_content").with_arguments(json!({"installed":{"artifact_type":"agent","id":"custom/hub-reader","version":"literal-release","global":true,"path":"AGENT.md"}}).as_object().unwrap().clone())).await.unwrap();
     assert_ne!(agent.is_error, Some(true), "real custom Agent read failed");
     let body = agent.structured_content.unwrap()["content"]["content"]
         .as_str()

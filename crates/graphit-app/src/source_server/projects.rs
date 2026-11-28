@@ -840,10 +840,9 @@ mod tests {
         let server = f.server.clone();
         let serving = tokio::spawn(async move { server.serve(socket).await });
         let client = crate::source_server::test_http_client();
-        let connection =
-            crate::ast_source::connect_source(&f.paths, address, &client, &request, ())
-                .await
-                .unwrap();
+        let connection = crate::ast_source::connect_admin(&f.paths, address, &client, &request, ())
+            .await
+            .unwrap();
         let tools = connection.peer().list_all_tools().await.unwrap();
         for name in [LIST, GET, LABEL_SET, LABEL_UNSET] {
             assert!(tools.iter().any(|tool| tool.name == name));
@@ -852,7 +851,7 @@ mod tests {
             .peer()
             .call_tool(
                 CallToolRequestParams::new(GET).with_arguments(
-                    json!({"project_id":f.projects[0].1,"ai_optimized":false})
+                    json!({"project_id":f.projects[0].1})
                         .as_object()
                         .unwrap()
                         .clone(),
@@ -866,7 +865,6 @@ mod tests {
             json!(f.projects[0].1)
         );
         let call = |name: &'static str, mut input: Value| {
-            input["ai_optimized"] = json!(false);
             connection.peer().call_tool(
                 CallToolRequestParams::new(name).with_arguments(input.as_object().unwrap().clone()),
             )

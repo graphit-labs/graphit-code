@@ -1225,7 +1225,7 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
                 // The genuine provider request is held before its response:
                 // Source/FTS must already be available through the real MCP.
                 let address = crate::source_entry::address(&installation, &observe).await.unwrap();
-                let connection = crate::ast_source::connect_source(&installation, address, &http, &observe, ()).await.unwrap();
+                let connection = crate::ast_source::connect_admin(&installation, address, &http, &observe, ()).await.unwrap();
                 let input = crate::knowledge_search_entry::Arguments {
                     query: "orbital".into(), mode: crate::knowledge_search_entry::Mode::Fts,
                     metric: None, top_k: Some(3), page_size: Some(3), preview: true,
@@ -1233,7 +1233,6 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
                     artifact_id: None, artifact_version: None, context_alias: None,
                 };
                 let mut call = crate::knowledge_search_entry::prepare(&input, None, &observe).unwrap();
-                crate::mcp_output::json_call(&mut call);
                 let reply = connection.peer().call_tool(call).await.unwrap();
                 assert_ne!(reply.is_error, Some(true), "Source/FTS before NN: {reply:?}");
                 let body = reply.structured_content.unwrap();
@@ -1297,7 +1296,7 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
         // Exercise the actual CLI codec and one Source MCP session so the opaque
         // cursor binding is identical across all six precedence combinations.
         let address = crate::source_entry::address(&installation, &observe).await.unwrap();
-        let connection = crate::ast_source::connect_source(&installation, address, &http, &observe, ()).await.unwrap();
+        let connection = crate::ast_source::connect_admin(&installation, address, &http, &observe, ()).await.unwrap();
         let arguments = |rerank| crate::knowledge_search_entry::Arguments {
             query:"orbital".into(), mode:crate::knowledge_search_entry::Mode::Fts,
             metric:None, top_k:Some(3), page_size:Some(2), preview:true, rerank,
@@ -1306,7 +1305,6 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
         };
         let prepare = |input: &crate::knowledge_search_entry::Arguments| {
             let mut call = crate::knowledge_search_entry::prepare(input, None, &observe).unwrap();
-            crate::mcp_output::json_call(&mut call);
             call
         };
         let baseline = connection.peer().call_tool(prepare(&arguments(Some(false)))).await.expect("Knowledge Source baseline MCP search with rerank=false");

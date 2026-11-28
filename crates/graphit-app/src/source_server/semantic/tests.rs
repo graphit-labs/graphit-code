@@ -939,7 +939,7 @@ async fn client(
         &Cancellation::default(),
     )
     .unwrap();
-    let uri = format!("http://{}/mcp", listener.address());
+    let uri = format!("http://{}/admin/mcp", listener.address());
     let owner = server.clone();
     let serving = tokio::spawn(async move { owner.serve(listener).await });
     let mut bearer = axum::http::HeaderValue::from_str(&format!("Bearer {credential}")).unwrap();
@@ -966,10 +966,7 @@ async fn client(
     (client, serving)
 }
 fn params(mut value: Value) -> CallToolRequestParams {
-    value
-        .as_object_mut()
-        .unwrap()
-        .insert("ai_optimized".into(), json!(false));
+    value.as_object_mut().unwrap();
     CallToolRequestParams::new(TOOL).with_arguments(value.as_object().unwrap().clone())
 }
 fn arguments() -> Arguments {
@@ -1009,7 +1006,7 @@ async fn actual_code_document_nn_mcp_query_and_raw_associations() {
     let schema = client
         .call_tool(
             CallToolRequestParams::new("graphit_ast_schema")
-                .with_arguments(json!({"ai_optimized":false}).as_object().unwrap().clone()),
+                .with_arguments(json!({}).as_object().unwrap().clone()),
         )
         .await
         .unwrap();
@@ -1036,7 +1033,7 @@ async fn actual_code_document_nn_mcp_query_and_raw_associations() {
     let graph = client
         .call_tool(
             CallToolRequestParams::new("graphit_ast_query").with_arguments(
-                json!({"ai_optimized":false,"query":"MATCH (n:Function) RETURN n.entity_key,n.uid,n.data_key,n.name,n.path,n.lang,n.grammar,n.extent_status,n.start_line,n.end_line"})
+                json!({"query":"MATCH (n:Function) RETURN n.entity_key,n.uid,n.data_key,n.name,n.path,n.lang,n.grammar,n.extent_status,n.start_line,n.end_line"})
                     .as_object()
                     .unwrap()
                     .clone(),

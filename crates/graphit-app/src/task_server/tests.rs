@@ -404,103 +404,27 @@ fn listener() -> BoundListener {
     )
     .unwrap()
 }
-async fn connect(uri: String, raw: Option<&str>) -> RunningService<RoleClient, ()> {
-    let mut headers = std::collections::HashMap::new();
-    if let Some(raw) = raw {
-        let mut header = axum::http::HeaderValue::from_str(&format!("Bearer {raw}")).unwrap();
-        header.set_sensitive(true);
-        headers.insert(axum::http::header::AUTHORIZATION, header);
-        headers.insert(
-            axum::http::HeaderName::from_static("x-graphit-auth-origin"),
-            axum::http::HeaderValue::from_static("runtime"),
-        );
-    }
-    ().serve(StreamableHttpClientTransport::with_client(
-        reqwest::Client::new(),
-        StreamableHttpClientTransportConfig::with_uri(uri).custom_headers(headers),
-    ))
-    .await
-    .unwrap()
-}
+/// One native Task operation over `/api/tasks/native/{operation}`.
 async fn call(
-    client: &RunningService<RoleClient, ()>,
-    name: &str,
+    base: &str,
+    headers: &reqwest::header::HeaderMap,
+    operation: &str,
     arguments: Value,
     error: bool,
 ) -> Value {
-    let mut arguments = arguments.as_object().unwrap().clone();
-    arguments.insert("ai_optimized".into(), Value::Bool(false));
-    let result = client
-        .call_tool(CallToolRequestParams::new(name.to_owned()).with_arguments(arguments))
+    let response = reqwest::Client::new()
+        .post(format!("{base}/api/tasks/native/{operation}"))
+        .headers(headers.clone())
+        .json(&arguments)
+        .send()
         .await
         .unwrap();
-    let value: Value = serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap();
-    assert_eq!(
-        result.is_error,
-        Some(error),
-        "{name}: {:?}",
-        value.get("code")
-    );
-    value
+    assert_eq!(!response.status().is_success(), error, "{operation}");
+    response.json().await.unwrap()
 }
-#[tokio::test]
-async fn task_mcp_uses_toon_by_default_and_strict_explicit_json() {
-    let (_temp, server, raw) = fixture();
-    let listener = listener();
-    let address = listener.address();
-    let serving = server.clone();
-    let served = tokio::spawn(async move { serving.serve_listener(listener).await });
-    let client = connect(format!("http://{address}/mcp"), Some(&raw)).await;
-    let tools = client.peer().list_all_tools().await.unwrap();
-    let query = tools
-        .iter()
-        .find(|tool| tool.name == "graphit_task_find")
-        .unwrap();
-    assert_eq!(
-        query.input_schema["properties"]["ai_optimized"]["default"],
-        true
-    );
-    let input = json!({"input":{}});
-    let toon = client
-        .peer()
-        .call_tool(
-            CallToolRequestParams::new("graphit_task_find")
-                .with_arguments(input.as_object().unwrap().clone()),
-        )
-        .await
-        .unwrap();
-    assert_eq!(toon.is_error, Some(false));
-    assert!(toon.structured_content.is_none());
-    assert!(toon.content[0].as_text().unwrap().text.contains("items"));
-    let explicit = call(&client, "graphit_task_find", input.clone(), false).await;
-    assert_eq!(explicit["items"], json!([]));
-    let mut invalid = input.as_object().unwrap().clone();
-    invalid.insert("ai_optimized".into(), Value::String("false".into()));
-    assert!(
-        client
-            .peer()
-            .call_tool(CallToolRequestParams::new("graphit_task_find").with_arguments(invalid))
-            .await
-            .is_err()
-    );
-    client.cancel().await.unwrap();
-    server.shutdown().await.unwrap();
-    served.await.unwrap().unwrap();
-}
-
 #[test]
 fn schema_selection_and_confirmed_errors_preserve_native_contract() {
     let (_temp, server, _raw) = fixture();
-    let note_tool = catalog::tools()
-        .iter()
-        .find(|tool| tool.name == "graphit_task_note")
-        .unwrap();
-    let input = &note_tool.input_schema["properties"]["input"];
-    assert_eq!(input["additionalProperties"], false);
-    assert_eq!(input["required"], json!(["id", "body"]));
-    for removed in ["lease_ms", "idempotency_key", "target", "claim", "reason"] {
-        assert!(input["properties"].get(removed).is_none(), "{removed}");
-    }
     let snapshot = server
         .record_snapshot()
         .unwrap_or_else(|_| panic!("live metadata fixture"));
@@ -531,11 +455,6 @@ fn schema_selection_and_confirmed_errors_preserve_native_contract() {
     assert_eq!(
         invalid,
         json!({"code":"invalid_native_input","message":"blank title"})
-    );
-    assert!(
-        catalog::tools()
-            .iter()
-            .all(|tool| tool.input_schema["additionalProperties"] == false)
     );
 }
 
@@ -616,52 +535,55 @@ async fn managed_role_is_verified_per_call_and_revocation_denies_next_request() 
     )
     .unwrap();
     let socket = listener();
-    let uri = format!("http://{}/mcp", socket.address());
+    let base = format!("http://{}", socket.address());
     let serving = server.clone();
     let served = tokio::spawn(async move { serving.serve_listener(socket).await });
-    let mut headers = std::collections::HashMap::new();
-    let mut header =
-        axum::http::HeaderValue::from_str(&format!("Bearer {}", bearer.expose_for_transport()))
-            .unwrap();
-    header.set_sensitive(true);
-    headers.insert(axum::http::header::AUTHORIZATION, header);
+    let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(
-        axum::http::HeaderName::from_static("x-graphit-auth-origin"),
+        axum::http::header::AUTHORIZATION,
+        axum::http::HeaderValue::from_str(&format!("Bearer {}", bearer.expose_for_transport()))
+            .unwrap(),
+    );
+    headers.insert(
+        "x-graphit-auth-origin",
         axum::http::HeaderValue::from_static("role"),
     );
     headers.insert(
-        axum::http::HeaderName::from_static("x-graphit-role-reference"),
+        "x-graphit-role-reference",
         axum::http::HeaderValue::from_str(&reference).unwrap(),
     );
-    let client = ()
-        .serve(StreamableHttpClientTransport::with_client(
-            reqwest::Client::new(),
-            StreamableHttpClientTransportConfig::with_uri(uri).custom_headers(headers),
-        ))
-        .await
-        .unwrap();
-    let read = call(&client, "graphit_task_find", json!({"input":{}}), false).await;
+    let read = call(&base, &headers, "find", json!({"input":{}}), false).await;
     assert_eq!(read["items"], json!([]));
     let denied = call(
-        &client,
-        "graphit_task_save",
+        &base,
+        &headers,
+        "save",
         json!({"input":{"kind":"session","title":"Denied","strategy":"read"}}),
         true,
     )
     .await;
-    assert_eq!(denied["code"], "authentication_or_permission_denied");
+    assert_eq!(
+        denied["error"]["code"],
+        "authentication_or_permission_denied"
+    );
     let denied = call(
-        &client,
-        "graphit_task_note",
+        &base,
+        &headers,
+        "note",
         json!({"input":{"id":"00000000000000000000000001","body":"Denied"}}),
         true,
     )
     .await;
-    assert_eq!(denied["code"], "authentication_or_permission_denied");
+    assert_eq!(
+        denied["error"]["code"],
+        "authentication_or_permission_denied"
+    );
     issuer.revoke(&parent, &bearer).unwrap();
-    let denied = call(&client, "graphit_task_find", json!({"input":{}}), true).await;
-    assert_eq!(denied["code"], "authentication_or_permission_denied");
-    client.cancel().await.unwrap();
+    let denied = call(&base, &headers, "find", json!({"input":{}}), true).await;
+    assert_eq!(
+        denied["error"]["code"],
+        "authentication_or_permission_denied"
+    );
     server.shutdown().await.unwrap();
     served.await.unwrap().unwrap();
 }
@@ -734,8 +656,7 @@ async fn blocking_native_job_keeps_scheduler_cancel_and_owned_shutdown_live() {
 }
 
 #[tokio::test]
-async fn sdk_cancellation_drains_native_writer_wait_without_publishing() {
-    use rmcp::model::{CallToolRequest, ClientRequest};
+async fn cancelled_original_and_reopened_reads_keep_the_native_writer_contract() {
     let (_temp, server, raw) = fixture();
     let cancel = Cancellation::default();
     let original = RequestContext::new(
@@ -757,36 +678,6 @@ async fn sdk_cancellation_drains_native_writer_wait_without_publishing() {
         original.snapshot().cancellation(),
     )
     .unwrap();
-    let socket = listener();
-    let uri = format!("http://{}/mcp", socket.address());
-    let serving = server.clone();
-    let served = tokio::spawn(async move { serving.serve_listener(socket).await });
-    let client = connect(uri, Some(&raw)).await;
-    let pending=client.send_cancellable_request(
-        ClientRequest::CallToolRequest(CallToolRequest::new(
-            CallToolRequestParams::new("graphit_task_save").with_arguments(json!({"input":{
-                "kind":"session","title":"Cancelled","description":"Actual SDK writer wait","strategy":"cancel"
-            }}).as_object().unwrap().clone())
-        )),Default::default()
-    ).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if !server.0.jobs.lock().await.is_empty() {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    pending.cancel(None).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), server.shutdown())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(server.0.jobs.lock().await.is_empty());
-    served.await.unwrap().unwrap();
-    client.cancel().await.unwrap();
     drop(writer);
     cancel.cancel();
     let cancelled_original = Box::pin(execute(

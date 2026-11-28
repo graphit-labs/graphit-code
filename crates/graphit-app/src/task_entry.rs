@@ -558,12 +558,15 @@ pub(crate) mod tests {
                 "status": "partial", "code": "inventory_refresh_failed",
                 "project_id": ID, "document_changed": changed,
             });
-            let result = crate::mcp_output::format_result(
-                crate::mcp_output::typed_error(receipt.clone()),
-                graphit_core::structured_output::OutputFormat::Json,
+            let result = match crate::mcp_output::json_response(
+                crate::mcp_output::typed_error(receipt.clone()).into(),
                 policy.content().max_output_bytes,
             )
-            .unwrap();
+            .unwrap()
+            {
+                rmcp::model::CallToolResponse::Complete(result) => result,
+                _ => unreachable!("complete result"),
+            };
             let mut stdout = Vec::new();
             assert_eq!(
                 deliver(&result, true, policy.content(), &request, &mut stdout).unwrap(),
@@ -637,12 +640,16 @@ pub(crate) mod tests {
             .filter(|c| c.get_name() != "help")
             .map(|c| c.get_name().replace('-', "_"))
             .collect();
-        let expected: std::collections::BTreeSet<_> = crate::task_server::catalog::OPERATIONS
-            .iter()
-            .filter(|(_, _, write, _)| !*write || cfg!(target_os = "linux"))
-            .map(|(_, operation, _, _)| operation.to_string())
-            .chain(["export".to_owned(), "export_session".to_owned()])
-            .collect();
+        let expected: std::collections::BTreeSet<_> =
+            ["find", "get", "session_heads", "save", "note"]
+                .into_iter()
+                .filter(|operation| {
+                    crate::task_server::operation(operation) == Some(false)
+                        || cfg!(target_os = "linux")
+                })
+                .map(str::to_owned)
+                .chain(["export".to_owned(), "export_session".to_owned()])
+                .collect();
         assert_eq!(actual, expected);
 
         for subcommand in cli.get_subcommands().filter(|c| c.get_name() != "help") {
@@ -950,11 +957,8 @@ pub(crate) mod tests {
             let (name, _) = command
                 .wire(policy.content())
                 .unwrap_or_else(|e| panic!("{}: {e}", flags[0]));
-            assert!(
-                crate::task_server::catalog::OPERATIONS.iter().any(
-                    |(expected, op, w, _)| *expected == name && *op == operation && *w == write
-                )
-            );
+            assert_eq!(name, format!("graphit_task_{operation}"));
+            assert_eq!(crate::task_server::operation(operation), Some(write));
             assert!(seen.insert(operation));
         }
     }

@@ -175,49 +175,19 @@ async fn task_direct_background_reuses_vectors_and_mcp_http_search() {
     let base = format!("http://{}", listener.address());
     let serving = server.clone();
     let served = tokio::spawn(async move { serving.serve_listener(listener).await });
-    let headers = std::collections::HashMap::from([
-        (
-            axum::http::header::AUTHORIZATION,
-            axum::http::HeaderValue::from_str(&format!("Bearer {raw}")).unwrap(),
-        ),
-        (
-            axum::http::HeaderName::from_static("x-graphit-auth-origin"),
-            axum::http::HeaderValue::from_static("runtime"),
-        ),
-    ]);
-    let transport = StreamableHttpClientTransport::with_client(
-        reqwest::Client::new(),
-        StreamableHttpClientTransportConfig::with_uri(format!("{base}/mcp"))
-            .custom_headers(headers),
-    );
-    let client = ().serve(transport).await.unwrap();
-    let tools = client.list_all_tools().await.unwrap();
-    let find = tools
-        .iter()
-        .find(|tool| tool.name == "graphit_task_find")
-        .unwrap();
-    assert!(
-        serde_json::to_string(&find.input_schema)
-            .unwrap()
-            .contains("hybrid")
-    );
-    let call = |arguments: serde_json::Value| {
-        client.call_tool(
-            CallToolRequestParams::new("graphit_task_find".to_owned())
-                .with_arguments(arguments.as_object().unwrap().clone()),
-        )
+    let call = |input: serde_json::Value| {
+        reqwest::Client::new()
+            .post(format!("{base}/api/tasks/native/find"))
+            .bearer_auth(&raw)
+            .header("x-graphit-auth-origin", "runtime")
+            .json(&json!({"input":input}))
+            .send()
     };
-    let invalid = call(json!({"input":{"mode":"semantic","text":" ","limit":10}}))
+    let invalid = call(json!({"mode":"semantic","text":" ","limit":10}))
         .await
         .unwrap();
-    assert_eq!(invalid.is_error, Some(true));
-    assert!(
-        invalid.content[0]
-            .as_text()
-            .unwrap()
-            .text
-            .contains("invalid_arguments")
-    );
+    assert_eq!(invalid.status(), axum::http::StatusCode::BAD_REQUEST);
+    assert!(invalid.text().await.unwrap().contains("invalid_arguments"));
     let semantic_input = json!({"mode":"semantic","text":"Recover publication","limit":10});
     let denied = reqwest::Client::new()
         .post(format!("{base}/api/tasks/native/find"))
@@ -226,12 +196,9 @@ async fn task_direct_background_reuses_vectors_and_mcp_http_search() {
         .await
         .unwrap();
     assert_eq!(denied.status(), axum::http::StatusCode::UNAUTHORIZED);
-    let semantic = call(json!({"ai_optimized":false,"input":semantic_input}))
-        .await
-        .unwrap();
-    assert_ne!(semantic.is_error, Some(true), "{semantic:?}");
-    let response: serde_json::Value =
-        serde_json::from_str(&semantic.content[0].as_text().unwrap().text).unwrap();
+    let semantic = call(semantic_input).await.unwrap();
+    assert_eq!(semantic.status(), axum::http::StatusCode::OK);
+    let response: serde_json::Value = semantic.json().await.unwrap();
     assert_eq!(response["items"][0]["id"], task_id, "{response}");
     let response: serde_json::Value = reqwest::Client::new()
         .post(format!("{base}/api/tasks/native/find"))
@@ -253,7 +220,6 @@ async fn task_direct_background_reuses_vectors_and_mcp_http_search() {
         Some(true),
         "a configured service failure cannot become empty success"
     );
-    client.cancel().await.unwrap();
     let requests = wire.server.await.unwrap();
     assert_eq!(
         requests.len(),
