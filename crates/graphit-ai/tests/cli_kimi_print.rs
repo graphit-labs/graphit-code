@@ -1,4 +1,5 @@
 use crate::cli_control as control;
+use crate::cli_harness::{ack, original, peer};
 use crate::kimi_cleanup as cleanup;
 use graphit_ai::cli_kimi_print::{
     KimiPrintEvent, KimiPrintEventData, KimiPrintFailure, KimiPrintLimits, KimiPrintReason,
@@ -67,12 +68,6 @@ fn wire() -> KimiPrintLimits {
         decoded_string_bytes: 8192,
         id_bytes: 256,
     }
-}
-fn original() -> Arc<SnapshotContext> {
-    Arc::new(SnapshotContext::new(
-        Instant::now() + Duration::from_secs(10),
-        Cancellation::default(),
-    ))
 }
 struct Host {
     host: ProcessHost,
@@ -165,14 +160,8 @@ fn request(
         },
     }
 }
-async fn peer(l: &TcpListener, c: &SnapshotContext) -> TcpStream {
-    control::peer(l, c).await.unwrap()
-}
 async fn byte(p: &mut TcpStream, c: &SnapshotContext) -> Option<u8> {
     control::byte(p, c).await.unwrap()
-}
-async fn ack(p: &mut TcpStream, c: &SnapshotContext) {
-    control::acknowledge(p, c).await.unwrap();
 }
 struct Sink<'a> {
     original: &'a SnapshotContext,

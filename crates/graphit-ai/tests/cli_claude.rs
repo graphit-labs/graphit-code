@@ -1,152 +1,22 @@
 use crate::cli_control as control;
+use crate::cli_harness::*;
 use graphit_ai::{cli_claude::*, cli_claude_wire::*, cli_stream::*};
 use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
-use graphit_process::{
-    Cleanup, HostLimits, HostReadiness, HostShutdown, HostShutdownObservation, Limits, PipeEnd,
-    ProcessHost, RepairObservation, Request, SinkFailure,
-};
+use graphit_process::{PipeEnd, SinkFailure};
 use std::{
-    ffi::OsString,
     net::TcpListener,
-    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
 use tokio::net::TcpStream;
-fn original() -> Arc<SnapshotContext> {
-    Arc::new(SnapshotContext::new(
-        Instant::now() + Duration::from_secs(10),
-        Cancellation::default(),
-    ))
-}
-struct Host {
-    host: ProcessHost,
-    _service: Cancellation,
-}
-impl Host {
-    async fn new() -> Self {
-        let service = Cancellation::default();
-        let host = ProcessHost::install(&service, HostLimits::new(1, 1).unwrap()).unwrap();
-        assert!(matches!(
-            host.ready(Instant::now() + Duration::from_secs(5)).await,
-            HostReadiness::Ready
-        ));
-        Self {
-            host,
-            _service: service,
-        }
-    }
-    async fn finish(self, result: &mut Result<StreamReceipt<Claude>, StreamFailure<Claude>>) {
-        let receipt = match result {
-            Ok(r) => r,
-            Err(e) => e.receipt_mut(),
-        };
-        let remaining = match receipt.process_mut() {
-            Some(Ok(o)) => o.remaining.as_mut(),
-            Some(Err(e)) => e.remaining.as_mut(),
-            None => None,
-        };
-        if let Some(r) = remaining {
-            assert!(matches!(
-                r.repair(Instant::now() + Duration::from_secs(5)).await,
-                RepairObservation::Observed {
-                    cleanup: Cleanup::Complete,
-                    ..
-                }
-            ));
-        }
-        let report = match self
-            .host
-            .shutdown(Instant::now() + Duration::from_secs(5))
-            .await
-        {
-            HostShutdown::Joined(r) => r,
-            HostShutdown::Pending(mut r) => {
-                match r.repair(Instant::now() + Duration::from_secs(5)).await {
-                    HostShutdownObservation::Joined(r) => r,
-                    _ => panic!("host still pending"),
-                }
-            }
-        };
-        assert!(report.failure().is_none());
-    }
-}
-fn socket() -> TcpListener {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    l.set_nonblocking(true).unwrap();
-    l
-}
-fn native(dir: &Path, args: Vec<OsString>) -> Request {
-    Request {
-        program: PathBuf::from(env!("CARGO_BIN_EXE_ai-cli-plain-fixture")),
-        args,
-        cwd: dir.to_path_buf(),
-        environment: std::env::vars_os()
-            .filter(|(key, _)| key.as_encoded_bytes().eq_ignore_ascii_case(b"SYSTEMROOT"))
-            .collect(),
-        stdin: None,
-        limits: Limits {
-            stdin_bytes: 1024,
-            stdout_bytes: 32768,
-            stderr_bytes: 32768,
-            termination_grace: Duration::from_millis(15),
-            cleanup: Duration::from_secs(1),
-        },
-    }
-}
-fn raw(dir: &Path, l: &TcpListener, out: bool, b: &[u8]) -> Request {
-    native(
-        dir,
-        vec![
-            "raw".into(),
-            l.local_addr().unwrap().to_string().into(),
-            if out { "out".into() } else { "err".into() },
-            hex::encode(b).into(),
-        ],
-    )
-}
-fn sequence(dir: &Path, l: &TcpListener, exit: i32, writes: &[(bool, &[u8])]) -> Request {
-    let mut a = vec![
-        "sequence".into(),
-        l.local_addr().unwrap().to_string().into(),
-        exit.to_string().into(),
-    ];
-    for (out, b) in writes {
-        a.push(if *out { "out".into() } else { "err".into() });
-        a.push(hex::encode(b).into());
-    }
-    native(dir, a)
-}
-async fn peer(l: &TcpListener, c: &SnapshotContext) -> TcpStream {
-    control::peer(l, c).await.unwrap()
-}
-async fn read_byte(p: &mut TcpStream, c: &SnapshotContext) -> Option<u8> {
-    control::byte(p, c).await.unwrap()
-}
-async fn ack(p: &mut TcpStream, c: &SnapshotContext) {
-    control::acknowledge(p, c).await.unwrap();
-}
 // Test-control ACK per write, including writes that contain no complete frame.
-async fn drive(l: &TcpListener, c: &SnapshotContext, n: usize) {
-    let mut p = peer(l, c).await;
-    for _ in 0..n {
-        assert_eq!(read_byte(&mut p, c).await, Some(b'L'));
-        // The child completes this pipe write before consuming the ACK.
-        ack(&mut p, c).await;
-    }
-}
 
 const INIT: &[u8] =
     br#"{"type":"system","subtype":"init","session_id":"session","model":"observed"}"#;
 const END: &[u8] = br#"{"type":"result","subtype":"success","is_error":false,"duration_ms":8,"duration_api_ms":5,"num_turns":1,"session_id":"session","result":"FINAL","total_cost_usd":1e-4,"usage":{"input_tokens":5,"output_tokens":3,"cache_read_input_tokens":2},"modelUsage":{"observed":{"inputTokens":5,"outputTokens":3}}}"#;
 const PARTIAL: &[u8] = br#"{"type":"stream_event","uuid":"delta","session_id":"session","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial \u00e9\ud83d\ude00"}}}"#;
 const TOOLS: &[u8] = br#"{"type":"assistant","session_id":"session","parent_tool_use_id":"agent-tool","message":{"model":"observed","content":[{"type":"tool_use","id":"native-tool","name":"Read","input":{"big":9007199254740993,"ratio":1e-4,"unicode":"\u0061"}}]}}"#;
-fn line(bytes: &[u8]) -> Vec<u8> {
-    let mut b = bytes.to_vec();
-    b.push(b'\n');
-    b
-}
 fn limits() -> StreamLimits {
     StreamLimits {
         wire: StreamWireLimits {

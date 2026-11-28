@@ -1,3 +1,4 @@
+use crate::cli_harness::original;
 use crate::kimi_cleanup as cleanup;
 use graphit_ai::cli_kimi::{KimiEndpoint, KimiReason, spawn_kimi_server};
 use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
@@ -23,12 +24,6 @@ fn native_kimi_peer() {
     peer::run();
 }
 
-fn original() -> Arc<SnapshotContext> {
-    Arc::new(SnapshotContext::new(
-        Instant::now() + Duration::from_secs(10),
-        Cancellation::default(),
-    ))
-}
 fn network() -> NetworkLimits {
     NetworkLimits {
         request_body_bytes: 4096,

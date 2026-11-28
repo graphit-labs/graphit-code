@@ -2,6 +2,8 @@
 
 #[path = "support/cli_control.rs"]
 mod cli_control;
+#[path = "support/cli_harness.rs"]
+mod cli_harness;
 #[path = "support/direct_rerank_auth.rs"]
 mod direct_rerank_auth;
 #[path = "support/kimi_cleanup.rs"]
