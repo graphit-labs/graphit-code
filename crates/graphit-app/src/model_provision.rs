@@ -42,9 +42,12 @@ pub const MODEL_SHA256: [u8; 32] = [
 ];
 pub const MODEL_URL: &str = "https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/bfcd298762cc34d0357ece5ebdd31791a3a374d8/embeddinggemma-2-BF16.gguf";
 
-/// Official upstream weights in the pinned F16 GGUF; distribution revision is in its URL.
+/// Official upstream weights in the pinned F16 GGUF. The revision names the
+/// upstream BAAI weights the runtime recipe was validated against; the GGUF
+/// distribution revision is the one in [`RERANK_MODEL_URL`].
 pub const RERANK_MODEL_ID: &str = "bge-reranker-v2-m3";
-pub const RERANK_MODEL_REVISION: &str = "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e";
+pub const RERANK_MODEL_REVISION: &str =
+    graphit_ai::model_manifest::BgeRerankRecipe::UPSTREAM_REVISION;
 pub const RERANK_MODEL_FILE: &str = "bge-reranker-v2-m3-F16.gguf";
 pub const RERANK_MODEL_BYTES: u64 = 1_159_774_912;
 pub const RERANK_MODEL_SHA256: [u8; 32] = [
