@@ -1,7 +1,7 @@
 //! OpenCode 2 through ACP protocol v1, with exact private-session loading.
 //! The caller owns native process retirement.
 use crate::{
-    cli_acp_support::QuietSdk,
+    cli_acp_support::{AcpCause, AcpState, QuietSdk, Shared as AcpShared, wait},
     cli_opencode_wire::{OpencodeUpdate, OpencodeWireError, decode_update},
 };
 use agent_client_protocol::{
@@ -10,7 +10,7 @@ use agent_client_protocol::{
 };
 use graphit_core::file_io::SnapshotContext;
 use std::{fmt, future::Future, io, path::PathBuf, sync::Arc};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::Mutex;
 
 pub enum OpencodeSessionStart {
     Create,
@@ -254,29 +254,24 @@ struct State {
     phase: OpencodePhase,
     session_id: Option<SessionId>,
 }
-struct Shared {
-    state: Mutex<State>,
-    failed: Notify,
-}
-impl Shared {
-    async fn fail(&self, cause: Cause) {
-        let mut state = self.state.lock().await;
-        if state.failure.is_none() {
-            state.failure = Some(cause);
-            self.failed.notify_one();
-        }
-    }
-    async fn check(&self, original: &SnapshotContext) -> Result<(), SdkError> {
-        if let Err(error) = original.check() {
-            self.fail(Cause::Context(error)).await;
-        }
-        if self.state.lock().await.failure.is_some() {
-            Err(SdkError::internal_error())
-        } else {
-            Ok(())
-        }
+impl AcpState for State {
+    type Cause = Cause;
+    fn failure(&mut self) -> &mut Option<Cause> {
+        &mut self.failure
     }
 }
+impl AcpCause for Cause {
+    fn context(error: io::Error) -> Self {
+        Self::Context(error)
+    }
+    fn sdk(error: SdkError) -> Self {
+        Self::Sdk(error)
+    }
+    fn incoming_closed() -> Self {
+        Self::Reason(OpencodeReason::IncomingClosed)
+    }
+}
+type Shared = AcpShared<State>;
 async fn sink_call<T>(
     original: &SnapshotContext,
     shared: &Shared,
@@ -313,37 +308,6 @@ async fn recheck<S: OpencodeSink>(
         sink.lock().await.recheck(original)
     })
     .await
-}
-
-async fn wait<T>(
-    original: &SnapshotContext,
-    shared: &Shared,
-    connection: &ConnectionTo<Agent>,
-    future: impl Future<Output = Result<T, SdkError>>,
-) -> Result<T, SdkError> {
-    shared.check(original).await?;
-    let deadline = match original.required_deadline() {
-        Ok(deadline) => deadline,
-        Err(error) => {
-            shared.fail(Cause::Context(error)).await;
-            return Err(SdkError::internal_error());
-        }
-    };
-    let result = tokio::select! {
-        biased;
-        _ = original.cancellation().cancelled() => Err(Cause::Context(original.check().expect_err("cancelled Original"))),
-        _ = tokio::time::sleep_until(deadline.into()) => Err(Cause::Context(original.check().expect_err("expired Original"))),
-        _ = shared.failed.notified() => return Err(SdkError::internal_error()),
-        result = future => result.map_err(Cause::Sdk),
-        _ = connection.incoming_closed() => Err(Cause::Reason(OpencodeReason::IncomingClosed)),
-    };
-    match result {
-        Ok(value) => Ok(value),
-        Err(cause) => {
-            shared.fail(cause).await;
-            Err(SdkError::internal_error())
-        }
-    }
 }
 
 fn selected<'a>(
@@ -814,19 +778,16 @@ pub async fn run_opencode<T: ConnectTo<Client> + 'static, S: OpencodeSink>(
     }
     let loading = matches!(&request.session, OpencodeSessionStart::Load(_));
     let sink = Mutex::new(sink);
-    let shared = Shared {
-        state: Mutex::new(State {
-            receipt: OpencodeReceipt::new(),
-            failure: None,
-            phase: if loading {
-                OpencodePhase::Loading
-            } else {
-                OpencodePhase::Creating
-            },
-            session_id: None,
-        }),
-        failed: Notify::new(),
-    };
+    let shared = Shared::new(State {
+        receipt: OpencodeReceipt::new(),
+        failure: None,
+        phase: if loading {
+            OpencodePhase::Loading
+        } else {
+            OpencodePhase::Creating
+        },
+        session_id: None,
+    });
     let driver = QuietSdk::new(async {
         Client
             .builder()

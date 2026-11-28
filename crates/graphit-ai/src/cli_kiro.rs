@@ -1,5 +1,5 @@
 //! One ACP prompt on the caller's SDK transport and original execution context.
-use crate::cli_acp_support::QuietSdk;
+use crate::cli_acp_support::{AcpCause, AcpState, QuietSdk, Shared as AcpShared, wait};
 use crate::cli_kiro_wire::{KiroWireError, decode_notification};
 use agent_client_protocol::{
     Agent, Client, ConnectTo, ConnectionTo, Error as SdkError, UntypedMessage,
@@ -18,7 +18,6 @@ use agent_client_protocol::{
 };
 use graphit_core::file_io::SnapshotContext;
 use std::{collections::TryReserveError, fmt, future::Future, io, sync::Arc, task::Poll};
-use tokio::sync::{Mutex, Notify};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KiroEngine {
@@ -283,61 +282,24 @@ struct State {
     failure: Option<Cause>,
     phase: Option<KiroDeliveryPhase>,
 }
-struct Shared {
-    state: Mutex<State>,
-    failed: Notify,
-}
-impl Shared {
-    async fn fail(&self, cause: Cause) {
-        let mut state = self.state.lock().await;
-        if state.failure.is_none() {
-            state.failure = Some(cause);
-            self.failed.notify_one();
-        }
-    }
-    async fn check(&self, original: &SnapshotContext) -> Result<(), SdkError> {
-        if let Err(e) = original.check() {
-            self.fail(Cause::Context(e)).await;
-        }
-        if self.state.lock().await.failure.is_some() {
-            Err(SdkError::internal_error())
-        } else {
-            Ok(())
-        }
+impl AcpState for State {
+    type Cause = Cause;
+    fn failure(&mut self) -> &mut Option<Cause> {
+        &mut self.failure
     }
 }
-
-/// Original context is polled inside the driver, never by abandoning connect_with.
-async fn wait<T>(
-    original: &SnapshotContext,
-    shared: &Shared,
-    connection: &ConnectionTo<Agent>,
-    future: impl Future<Output = Result<T, SdkError>>,
-) -> Result<T, SdkError> {
-    shared.check(original).await?;
-    let deadline = match original.required_deadline() {
-        Ok(deadline) => deadline,
-        Err(error) => {
-            shared.fail(Cause::Context(error)).await;
-            return Err(SdkError::internal_error());
-        }
-    };
-    let result = tokio::select! {
-        biased;
-        _ = original.cancellation().cancelled() => Err(Cause::Context(original.check().expect_err("cancelled original"))),
-        _ = tokio::time::sleep_until(deadline.into()) => Err(Cause::Context(original.check().expect_err("expired original"))),
-        _ = shared.failed.notified() => return Err(SdkError::internal_error()),
-        value = future => value.map_err(Cause::Sdk),
-        _ = connection.incoming_closed() => Err(Cause::Reason(KiroReason::IncomingClosed)),
-    };
-    match result {
-        Ok(value) => Ok(value),
-        Err(cause) => {
-            shared.fail(cause).await;
-            Err(SdkError::internal_error())
-        }
+impl AcpCause for Cause {
+    fn context(error: io::Error) -> Self {
+        Self::Context(error)
+    }
+    fn sdk(error: SdkError) -> Self {
+        Self::Sdk(error)
+    }
+    fn incoming_closed() -> Self {
+        Self::Reason(KiroReason::IncomingClosed)
     }
 }
+type Shared = AcpShared<State>;
 
 async fn deliver<S: KiroSink>(
     original: &SnapshotContext,
@@ -815,14 +777,11 @@ async fn run<T: ConnectTo<Client> + 'static, S: KiroSink>(
             cause,
         });
     }
-    let shared = Shared {
-        state: Mutex::new(State {
-            receipt,
-            failure: None,
-            phase: None,
-        }),
-        failed: Notify::new(),
-    };
+    let shared = Shared::new(State {
+        receipt,
+        failure: None,
+        phase: None,
+    });
     let driver = QuietSdk::new(async {
         Client
             .builder()
