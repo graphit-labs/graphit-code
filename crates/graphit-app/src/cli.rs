@@ -593,15 +593,6 @@ pub(crate) fn run(
             if error
                 .downcast_ref::<io::Error>()
                 .is_some_and(|e| e.kind() == io::ErrorKind::Interrupted)
-                || error
-                    .downcast_ref::<DaemonInvocationFailure>()
-                    .is_some_and(|e| e.interrupted)
-                || error
-                    .downcast_ref::<DesktopInvocationFailure>()
-                    .is_some_and(|e| e.interrupted)
-                || error
-                    .downcast_ref::<SelfUpdateInvocationFailure>()
-                    .is_some_and(|e| e.interrupted)
             {
                 ExitCode::from(130)
             } else {
@@ -2457,34 +2448,15 @@ fn ui_dispatch(
     Ok(ExitCode::SUCCESS)
 }
 
-struct DesktopInvocationFailure {
-    result: Result<String, Box<dyn std::error::Error>>,
-    shutdown: graphit_process::HostShutdown,
-    interrupted: bool,
-}
-impl std::fmt::Debug for DesktopInvocationFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(self, f)
-    }
-}
-impl std::fmt::Display for DesktopInvocationFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.result {
-            Ok(outcome) => write!(f, "{outcome}; ")?,
-            Err(error) => write!(f, "{error}; ")?,
-        }
-        match &self.shutdown {
-            graphit_process::HostShutdown::Joined(report) => match report.failure() {
-                Some(error) => write!(f, "ProcessHost cleanup failed: {error:?}"),
-                None => write!(f, "ProcessHost joined"),
-            },
-            graphit_process::HostShutdown::Pending(_) => write!(f, "ProcessHost cleanup pending"),
-        }
-    }
-}
-impl std::error::Error for DesktopInvocationFailure {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.result.as_ref().err().map(|error| error.as_ref())
+/// A cancelled invocation reports Interrupted, so the CLI exits with 130.
+fn cancelled_or<E: std::error::Error + 'static>(
+    original: &graphit_hub::policy::RequestContext<'_>,
+    error: E,
+) -> Box<dyn std::error::Error> {
+    if original.cancellation().is_cancelled() {
+        io::Error::from(io::ErrorKind::Interrupted).into()
+    } else {
+        Box::new(error)
     }
 }
 
@@ -2495,61 +2467,27 @@ async fn ui_request(
     original: &graphit_hub::policy::RequestContext<'_>,
 ) -> Result<String, Box<dyn std::error::Error>> {
     use graphit_app::{daemon_launcher, ui_entry};
-    use graphit_process::{
-        HostLimits, HostReadiness, HostShutdown, HostShutdownObservation, ProcessHost,
-    };
     use std::time::Duration;
-    let deadline = original.snapshot().required_deadline()?;
     let executable = std::env::current_exe()?;
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    let termination_grace = Duration::from_secs(1);
-    let cleanup = Duration::from_secs(3);
     original.check()?;
-    let service_stop = Cancellation::default();
-    let host = ProcessHost::install(&service_stop, HostLimits::new(1, 1)?)?;
-    let result = async {
-        let ready = tokio::select! {
-            biased;
-            () = original.cancellation().cancelled() => return Err(io::Error::from(io::ErrorKind::Interrupted).into()),
-            ready = host.ready(deadline) => ready,
-        };
-        original.check()?;
-        match ready {
-            HostReadiness::Ready => (),
-            HostReadiness::Pending => return Err(io::Error::from(io::ErrorKind::TimedOut).into()),
-            HostReadiness::Sealed => return Err(io::Error::from(io::ErrorKind::BrokenPipe).into()),
-            HostReadiness::Failed(error) => return Err(io::Error::other(format!("UI ProcessHost readiness: {error:?}")).into()),
-        }
-        ui_entry::execute(
-            &host,
-            daemon_launcher::Inputs {
-                installation, executable: &executable, environment: variables, client: &client,
-                termination_grace, cleanup,
-            },
-            original, arguments,
-        ).await.map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
-    }.await;
-    service_stop.cancel();
-    let shutdown = match host.shutdown(Instant::now() + cleanup).await {
-        HostShutdown::Pending(mut pending) => {
-            match pending.repair(Instant::now() + cleanup).await {
-                HostShutdownObservation::Joined(report) => HostShutdown::Joined(report),
-                HostShutdownObservation::Pending => HostShutdown::Pending(pending),
-            }
-        }
-        joined => joined,
-    };
-    match (result, shutdown) {
-        (Ok(outcome), HostShutdown::Joined(report)) if report.failure().is_none() => Ok(outcome),
-        (result, shutdown) => Err(Box::new(DesktopInvocationFailure {
-            result,
-            shutdown,
-            interrupted: original.cancellation().is_cancelled(),
-        })),
-    }
+    ui_entry::execute(
+        daemon_launcher::Inputs {
+            installation,
+            executable: &executable,
+            environment: variables,
+            client: &client,
+            termination_grace: Duration::from_secs(1),
+            cleanup: Duration::from_secs(3),
+        },
+        original,
+        arguments,
+    )
+    .await
+    .map_err(|error| cancelled_or(original, error))
 }
 
 #[cfg(target_os = "linux")]
@@ -2558,9 +2496,6 @@ fn tray_dispatch(
     variables: &[(OsString, OsString)],
     inline: Vec<(ConfigKey, serde_json::Value)>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    use graphit_process::{
-        HostLimits, HostReadiness, HostShutdown, HostShutdownObservation, ProcessHost,
-    };
     use std::time::Duration;
     let config = daemon_global_config(installation, variables, inline)?;
     let policy = HubResourcePolicy::resolve(&config)?;
@@ -2575,66 +2510,25 @@ fn tray_dispatch(
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        let cleanup = Duration::from_secs(3);
-        let service_stop = Cancellation::default();
-        let host = ProcessHost::install(&service_stop, HostLimits::new(1, 1)?)?;
-        let result: Result<String, Box<dyn std::error::Error>> = async {
-            match host.ready(original.snapshot().required_deadline()?).await {
-                HostReadiness::Ready => (),
-                HostReadiness::Pending => {
-                    return Err(io::Error::from(io::ErrorKind::TimedOut).into());
-                }
-                HostReadiness::Sealed => {
-                    return Err(io::Error::from(io::ErrorKind::BrokenPipe).into());
-                }
-                HostReadiness::Failed(error) => {
-                    return Err(
-                        io::Error::other(format!("tray ProcessHost readiness: {error:?}")).into(),
-                    );
-                }
-            }
-            original.check()?;
-            graphit_app::tray_entry::execute(
-                &host,
-                graphit_app::daemon_launcher::Inputs {
-                    installation,
-                    executable: &executable,
-                    environment: variables,
-                    client: &client,
-                    termination_grace: Duration::from_secs(1),
-                    cleanup,
-                },
-                &policy,
-                &cancellation,
-            )
-            .await?;
-            Ok("tray closed".into())
-        }
-        .await;
-        service_stop.cancel();
-        let shutdown = match host.shutdown(Instant::now() + cleanup).await {
-            HostShutdown::Pending(mut pending) => {
-                match pending.repair(Instant::now() + cleanup).await {
-                    HostShutdownObservation::Joined(report) => HostShutdown::Joined(report),
-                    HostShutdownObservation::Pending => HostShutdown::Pending(pending),
-                }
-            }
-            joined => joined,
-        };
-        match (result, shutdown) {
-            (Ok(_), HostShutdown::Joined(report)) if report.failure().is_none() => {
-                Ok(if cancellation.is_cancelled() {
-                    ExitCode::from(130)
-                } else {
-                    ExitCode::SUCCESS
-                })
-            }
-            (result, shutdown) => Err(Box::new(DesktopInvocationFailure {
-                result,
-                shutdown,
-                interrupted: cancellation.is_cancelled(),
-            }) as Box<dyn std::error::Error>),
-        }
+        original.check()?;
+        graphit_app::tray_entry::execute(
+            graphit_app::daemon_launcher::Inputs {
+                installation,
+                executable: &executable,
+                environment: variables,
+                client: &client,
+                termination_grace: Duration::from_secs(1),
+                cleanup: Duration::from_secs(3),
+            },
+            &policy,
+            &cancellation,
+        )
+        .await?;
+        Ok(if cancellation.is_cancelled() {
+            ExitCode::from(130)
+        } else {
+            ExitCode::SUCCESS
+        })
     })
 }
 
@@ -2683,37 +2577,6 @@ fn self_update_dispatch(
     Ok(ExitCode::SUCCESS)
 }
 
-struct SelfUpdateInvocationFailure {
-    result: Result<graphit_app::self_update::Outcome, Box<dyn std::error::Error>>,
-    shutdown: graphit_process::HostShutdown,
-    interrupted: bool,
-}
-impl std::fmt::Debug for SelfUpdateInvocationFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(self, f)
-    }
-}
-impl std::fmt::Display for SelfUpdateInvocationFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.result {
-            Ok(outcome) => write!(f, "self-update {outcome:?}; ")?,
-            Err(error) => write!(f, "{error}; ")?,
-        }
-        match &self.shutdown {
-            graphit_process::HostShutdown::Joined(report) => match report.failure() {
-                Some(error) => write!(f, "ProcessHost cleanup failed: {error:?}"),
-                None => write!(f, "ProcessHost joined"),
-            },
-            graphit_process::HostShutdown::Pending(_) => write!(f, "ProcessHost cleanup pending"),
-        }
-    }
-}
-impl std::error::Error for SelfUpdateInvocationFailure {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.result.as_ref().err().map(|error| error.as_ref())
-    }
-}
-
 async fn self_update_request(
     installation: &InstallationPaths,
     variables: &[(OsString, OsString)],
@@ -2722,11 +2585,7 @@ async fn self_update_request(
     original: &graphit_hub::policy::RequestContext<'_>,
 ) -> Result<graphit_app::self_update::Outcome, Box<dyn std::error::Error>> {
     use graphit_app::{daemon_launcher, self_update, self_update_release};
-    use graphit_process::{
-        HostLimits, HostReadiness, HostShutdown, HostShutdownObservation, ProcessHost,
-    };
     use std::time::Duration;
-    let deadline = original.snapshot().required_deadline()?;
     let executable = std::env::current_exe()?;
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -2751,55 +2610,24 @@ async fn self_update_request(
         decoded_archive_bytes: bytes,
         redirects: 5,
     };
-    let termination_grace = Duration::from_secs(1);
-    let cleanup = Duration::from_secs(3);
     original.check()?;
-    let service_stop = Cancellation::default();
-    let host = ProcessHost::install(&service_stop, HostLimits::new(1, 1)?)?;
-    let result = async {
-        let ready = tokio::select! {
-            biased;
-            () = original.cancellation().cancelled() => return Err(io::Error::from(io::ErrorKind::Interrupted).into()),
-            ready = host.ready(deadline) => ready,
-        };
-        original.check()?;
-        match ready {
-            HostReadiness::Ready => (),
-            HostReadiness::Pending => return Err(io::Error::from(io::ErrorKind::TimedOut).into()),
-            HostReadiness::Sealed => return Err(io::Error::from(io::ErrorKind::BrokenPipe).into()),
-            HostReadiness::Failed(error) => return Err(io::Error::other(format!("self-update ProcessHost readiness: {error:?}")).into()),
-        }
-        self_update::execute(
-            &host,
-            self_update::Inputs {
-                launcher: daemon_launcher::Inputs {
-                    installation, executable: &executable, environment: variables, client: &client,
-                    termination_grace, cleanup,
-                },
-                current_version,
-                limits,
+    self_update::execute(
+        self_update::Inputs {
+            launcher: daemon_launcher::Inputs {
+                installation,
+                executable: &executable,
+                environment: variables,
+                client: &client,
+                termination_grace: Duration::from_secs(1),
+                cleanup: Duration::from_secs(3),
             },
-            original,
-        ).await.map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
-    }.await;
-    service_stop.cancel();
-    let shutdown = match host.shutdown(Instant::now() + cleanup).await {
-        HostShutdown::Pending(mut pending) => {
-            match pending.repair(Instant::now() + cleanup).await {
-                HostShutdownObservation::Joined(report) => HostShutdown::Joined(report),
-                HostShutdownObservation::Pending => HostShutdown::Pending(pending),
-            }
-        }
-        joined => joined,
-    };
-    match (result, shutdown) {
-        (Ok(outcome), HostShutdown::Joined(report)) if report.failure().is_none() => Ok(outcome),
-        (result, shutdown) => Err(Box::new(SelfUpdateInvocationFailure {
-            result,
-            shutdown,
-            interrupted: original.cancellation().is_cancelled(),
-        })),
-    }
+            current_version,
+            limits,
+        },
+        original,
+    )
+    .await
+    .map_err(|error| cancelled_or(original, error))
 }
 
 fn daemon_global_config(
@@ -2819,48 +2647,6 @@ fn daemon_global_config(
             command_config(installation.brand(), inline)?,
         ],
     )
-}
-
-// Only an unsuccessful invocation retains this receipt. It owns actual pending
-// SDK cleanup together with the operation's cause or already observed effect.
-struct DaemonInvocationFailure {
-    result: Result<graphit_app::daemon_launcher::Outcome, Box<dyn std::error::Error>>,
-    shutdown: graphit_process::HostShutdown,
-    interrupted: bool,
-}
-impl std::fmt::Debug for DaemonInvocationFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(self, f)
-    }
-}
-impl std::fmt::Display for DaemonInvocationFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        use graphit_app::daemon_launcher::Outcome;
-        match &self.result {
-            Ok(Outcome::Running(reply)) => {
-                write!(f, "daemon {:?} pid={}; ", reply.state, reply.pid)?
-            }
-            Ok(Outcome::NativeStatus(outcome)) => {
-                write!(f, "daemon manager status {}; ", outcome.status)?
-            }
-            Ok(Outcome::Stopped) => write!(f, "daemon stopped; ")?,
-            Ok(Outcome::Absent) => write!(f, "daemon absent; ")?,
-            Ok(Outcome::Completed) => write!(f, "daemon command completed; ")?,
-            Err(_) => write!(f, "daemon command failed; ")?,
-        }
-        match &self.shutdown {
-            graphit_process::HostShutdown::Joined(report) => match report.failure() {
-                Some(error) => write!(f, "ProcessHost cleanup failed: {error:?}"),
-                None => write!(f, "ProcessHost joined"),
-            },
-            graphit_process::HostShutdown::Pending(_) => write!(f, "ProcessHost cleanup pending"),
-        }
-    }
-}
-impl std::error::Error for DaemonInvocationFailure {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.result.as_ref().err().map(|error| error.as_ref())
-    }
 }
 
 pub(crate) async fn daemon_service_request(
@@ -2892,59 +2678,29 @@ pub(crate) async fn daemon_service_request_with_guard(
     command: &ServiceCommand,
     guard: Option<&graphit_core::file_lock::FileLock>,
 ) -> Result<graphit_app::daemon_launcher::Outcome, Box<dyn std::error::Error>> {
-    use graphit_app::daemon_launcher::{Inputs, Outcome};
-    use graphit_process::{
-        HostLimits, HostReadiness, HostShutdown, HostShutdownObservation, ProcessHost,
-    };
+    use graphit_app::daemon_launcher::Inputs;
     use std::time::Duration;
-    let deadline = original.snapshot().required_deadline()?;
     let executable = std::env::current_exe()?;
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    let termination_grace = Duration::from_secs(1);
-    let cleanup = Duration::from_secs(3);
     original.check()?;
-    let service_stop = Cancellation::default();
-    let host = ProcessHost::install(&service_stop, HostLimits::new(1, 1)?)?;
-    let result: Result<Outcome, Box<dyn std::error::Error>> = async {
-        let ready = tokio::select! {
-            biased;
-            () = original.cancellation().cancelled() => return Err(io::Error::from(io::ErrorKind::Interrupted).into()),
-            ready = host.ready(deadline) => ready,
-        };
-        original.check()?;
-        match ready {
-            HostReadiness::Ready => (),
-            HostReadiness::Pending => return Err(io::Error::from(io::ErrorKind::TimedOut).into()),
-            HostReadiness::Sealed => return Err(io::Error::from(io::ErrorKind::BrokenPipe).into()),
-            HostReadiness::Failed(error) => return Err(io::Error::other(format!("daemon ProcessHost readiness: {error:?}")).into()),
-        }
-        let inputs = Inputs { installation, executable: &executable, environment: variables, client: &client, termination_grace, cleanup };
-        match guard {
-            Some(guard) => graphit_app::daemon_launcher::execute_locked(&host, inputs, original, command, guard).await,
-            None => graphit_app::daemon_launcher::execute(&host, inputs, original, command).await,
-        }.map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
-    }.await;
-    service_stop.cancel();
-    let shutdown = match host.shutdown(Instant::now() + cleanup).await {
-        HostShutdown::Pending(mut pending) => {
-            match pending.repair(Instant::now() + cleanup).await {
-                HostShutdownObservation::Joined(report) => HostShutdown::Joined(report),
-                HostShutdownObservation::Pending => HostShutdown::Pending(pending),
-            }
-        }
-        joined => joined,
+    let inputs = Inputs {
+        installation,
+        executable: &executable,
+        environment: variables,
+        client: &client,
+        termination_grace: Duration::from_secs(1),
+        cleanup: Duration::from_secs(3),
     };
-    match (result, shutdown) {
-        (Ok(outcome), HostShutdown::Joined(report)) if report.failure().is_none() => Ok(outcome),
-        (result, shutdown) => Err(Box::new(DaemonInvocationFailure {
-            result,
-            shutdown,
-            interrupted: original.cancellation().is_cancelled(),
-        })),
+    match guard {
+        Some(guard) => {
+            graphit_app::daemon_launcher::execute_locked(inputs, original, command, guard).await
+        }
+        None => graphit_app::daemon_launcher::execute(inputs, original, command).await,
     }
+    .map_err(|error| cancelled_or(original, error))
 }
 
 async fn run_session_hook(

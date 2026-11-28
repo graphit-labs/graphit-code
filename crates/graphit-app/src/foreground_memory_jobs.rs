@@ -33,10 +33,7 @@ use graphit_hub::{
     NativeBinding,
     policy::{HubResourcePolicy, LimitOrigin, RequestContext, ResourceSetting},
 };
-use graphit_process::{
-    Cleanup, HostLimits, HostReadiness, HostShutdown, HostShutdownObservation, Limits, PendingHost,
-    ProcessHost, RepairObservation,
-};
+use graphit_process::Limits;
 use graphit_records::memory_store::{
     MEMORY_DOCUMENT_RECIPE, MemoryEmbeddingIdentity, MemoryStoreReadLimits, MemoryStoreWriteLimits,
 };
@@ -639,15 +636,7 @@ pub(crate) fn test_broker_cache(policy: &HubResourcePolicy) -> Arc<BrokerVerifie
     ))
 }
 
-enum HostOwner {
-    Live(ProcessHost),
-    Joining(JoinHandle<HostShutdown>),
-    Pending(PendingHost),
-    Joined(graphit_process::HostReport),
-    JoinFailed(tokio::task::JoinError),
-}
-
-/// One compute process and the actual supervisor registry, retained until their joins complete.
+/// One compute process, retained until its join completes.
 pub(super) struct ForegroundMemoryJobs {
     auth: Arc<DaemonAuth>,
     client: Arc<ModelServiceClient>,
@@ -660,7 +649,6 @@ pub(super) struct ForegroundMemoryJobs {
     child_join: Option<JoinHandle<ChildShutdown>>,
     child_result: Option<Result<ChildShutdown, tokio::task::JoinError>>,
     exited_process: Option<ChildProcessResult>,
-    host: Option<HostOwner>,
     stop: Cancellation,
 }
 impl ForegroundMemoryJobs {
@@ -686,7 +674,6 @@ impl ForegroundMemoryJobs {
             child_join: None,
             child_result: None,
             exited_process: None,
-            host: None,
             stop: Cancellation::default(),
         })
     }
@@ -716,38 +703,17 @@ impl ForegroundMemoryJobs {
             return Ok((Arc::clone(&self.client), child.address()));
         }
         // An explicitly requested acquisition may create a new owner only
-        // after the previous child and native host have completed cleanup.
+        // after the previous child has completed cleanup.
         if self.stop.is_cancelled() {
             self.shutdown().await?;
             self.stop = Cancellation::default();
         }
-        let deadline = original.snapshot().required_deadline()?;
-        original.check()?;
-        if self.child.is_some() || self.host.is_some() {
+        original.snapshot().required_deadline()?;
+        if self.child.is_some() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         let executable =
             model_server_executable(&std::env::current_exe()?, installation.root(), &environment)?;
-        let host = ProcessHost::install(&self.stop, HostLimits::new(1, 1)?)?;
-        self.host = Some(HostOwner::Live(host));
-        let Some(HostOwner::Live(host)) = self.host.as_ref() else {
-            unreachable!()
-        };
-        let readiness = tokio::select! {
-            () = original.cancellation().cancelled() => return Err(io::ErrorKind::Interrupted.into()),
-            result = host.ready(deadline) => result,
-        };
-        original.check()?;
-        match readiness {
-            HostReadiness::Ready => {}
-            HostReadiness::Pending => return Err(io::ErrorKind::TimedOut.into()),
-            HostReadiness::Sealed => return Err(io::ErrorKind::BrokenPipe.into()),
-            HostReadiness::Failed(error) => {
-                return Err(io::Error::other(format!(
-                    "Memory model host readiness: {error:?}"
-                )));
-            }
-        }
         let child = ModelChild::start(
             ChildLaunch {
                 executable,
@@ -763,7 +729,6 @@ impl ForegroundMemoryJobs {
             },
             self.auth.runtime(),
             original.snapshot(),
-            host,
         )
         .await
         .map_err(io::Error::other)?;
@@ -848,13 +813,10 @@ impl ForegroundMemoryJobs {
         let address = child.address();
         let result = child.completed().await;
         match result {
-            Ok(Ok(outcome)) => eprintln!(
-                "Graphit model child exited: status={} cleanup={:?}",
-                outcome.status, outcome.cleanup
-            ),
+            Ok(Ok(outcome)) => eprintln!("Graphit model child exited: status={}", outcome.status),
             Ok(Err(failure)) => eprintln!(
-                "Graphit model child exited: status={:?} reason={:?} cleanup={:?}",
-                failure.status, failure.reason, failure.cleanup
+                "Graphit model child exited: status={:?} reason={:?}",
+                failure.status, failure.reason
             ),
             Err(error) => eprintln!(
                 "Graphit model child runner ended: panic={} cancelled={}",
@@ -872,7 +834,6 @@ impl ForegroundMemoryJobs {
             && self.child_join.is_none()
             && self.child_result.is_none()
             && self.exited_process.is_none()
-            && self.host.is_none()
     }
 
     /// Drain independent phases and report errors after owned cleanup has been observed.
@@ -896,133 +857,39 @@ impl ForegroundMemoryJobs {
             self.child_join = None;
             self.child_result = Some(observed);
         }
-        let cleanup_deadline = Instant::now()
-            .checked_add(Duration::from_secs(5))
-            .ok_or(io::ErrorKind::InvalidInput)?;
-        let mut child_complete = true;
-        let mut process_error = None;
-        let process = match self.exited_process.as_mut() {
-            Some(process) => Some(process),
-            None => self
-                .child_result
-                .as_mut()
-                .and_then(|result| result.as_mut().ok().map(|result| &mut result.process)),
-        };
-        if let Some(Ok(process)) = process {
-            let (cleanup, remaining) = match process {
-                Ok(process) => (&mut process.cleanup, &mut process.remaining),
-                Err(process) => (&mut process.cleanup, &mut process.remaining),
-            };
-            if let Some(owner) = remaining.as_mut()
-                && let RepairObservation::Observed {
-                    cleanup: observed, ..
-                } = owner.repair(cleanup_deadline).await
-            {
-                *cleanup = observed;
-                remaining.take();
-            }
-            if remaining.is_some() {
-                child_complete = false;
-            } else if !matches!(cleanup, Cleanup::Complete | Cleanup::NotSpawned) {
-                child_complete = false;
-                process_error = Some(io::Error::other(format!(
-                    "Memory model process cleanup ended unconfirmed: {cleanup:?}"
-                )));
+        self.stop.cancel();
+        let mut first_error = None;
+        if let Some(process) = self.exited_process.take() {
+            match process {
+                Err(error) => first_error = Some(io::Error::other(error)),
+                Ok(Err(error)) => {
+                    first_error = Some(io::Error::other(format!(
+                        "Memory model process failed: reason={:?}, status={:?}",
+                        error.reason, error.status
+                    )));
+                }
+                Ok(Ok(_)) => (),
             }
         }
-        self.stop.cancel();
-        let host_error = shutdown_host(&mut self.host, cleanup_deadline).await.err();
-        // Keep the actual child outcome until the final await has completed:
-        // interrupting a host wait must not discard an earlier terminal error.
-        let mut first_error = None;
-        if child_complete {
-            if let Some(process) = self.exited_process.take() {
-                match process {
-                    Err(error) => first_error = Some(io::Error::other(error)),
-                    Ok(Err(error)) => {
-                        first_error = Some(io::Error::other(format!(
-                            "Memory model process failed: reason={:?}, status={:?}, cleanup={:?}",
-                            error.reason, error.status, error.cleanup
-                        )));
-                    }
-                    Ok(Ok(_)) => (),
+        if let Some(joined) = self.child_result.take() {
+            match joined {
+                Err(error) => {
+                    first_error = Some(io::Error::other(error));
                 }
-            }
-            if let Some(joined) = self.child_result.take() {
-                match joined {
-                    Err(error) => {
+                Ok(result) => {
+                    if let Err(error) = result.drain {
                         first_error = Some(io::Error::other(error));
                     }
-                    Ok(result) => {
-                        if let Err(error) = result.drain {
-                            first_error = Some(io::Error::other(error));
-                        }
-                        if let Err(error) = result.process {
-                            first_error.get_or_insert_with(|| io::Error::other(error));
-                        }
+                    if let Err(error) = result.process {
+                        first_error.get_or_insert_with(|| io::Error::other(error));
                     }
                 }
             }
-        }
-        if let Some(error) = process_error {
-            first_error.get_or_insert(error);
-        }
-        if let Some(error) = host_error {
-            first_error.get_or_insert(error);
-        }
-        if !child_complete {
-            first_error.get_or_insert_with(|| {
-                io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "Memory model process cleanup remains owned",
-                )
-            });
         }
         match first_error {
             Some(error) => Err(error),
             None => Ok(()),
         }
-    }
-}
-
-async fn shutdown_host(owner: &mut Option<HostOwner>, cleanup_deadline: Instant) -> io::Result<()> {
-    if matches!(owner, Some(HostOwner::Live(_))) {
-        let Some(HostOwner::Live(host)) = owner.take() else {
-            unreachable!()
-        };
-        *owner = Some(HostOwner::Joining(tokio::spawn(
-            host.shutdown(cleanup_deadline),
-        )));
-    }
-    if let Some(HostOwner::Joining(join)) = owner.as_mut() {
-        let observed = join.await;
-        *owner = Some(match observed {
-            Err(error) => HostOwner::JoinFailed(error),
-            Ok(HostShutdown::Pending(owner)) => HostOwner::Pending(owner),
-            Ok(HostShutdown::Joined(report)) => HostOwner::Joined(report),
-        });
-    }
-    if let Some(HostOwner::Pending(pending)) = owner.as_mut()
-        && let HostShutdownObservation::Joined(report) = pending.repair(cleanup_deadline).await
-    {
-        *owner = Some(HostOwner::Joined(report));
-    }
-    match owner.take() {
-        Some(HostOwner::Joined(report)) => match report.failure() {
-            Some(error) => Err(io::Error::other(format!(
-                "Memory model host join: {error:?}"
-            ))),
-            None => Ok(()),
-        },
-        Some(HostOwner::JoinFailed(error)) => Err(io::Error::other(error)),
-        Some(pending) => {
-            *owner = Some(pending);
-            Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "Memory model host cleanup remains owned",
-            ))
-        }
-        None => Ok(()),
     }
 }
 
@@ -1072,79 +939,17 @@ mod shutdown_tests {
     }
 
     #[tokio::test]
-    async fn terminal_host_join_failure_is_reported_once() {
-        let (_fixture, source, mut jobs) = memory_shutdown_fixture();
-        let join: JoinHandle<HostShutdown> = tokio::spawn(async {
-            panic!("Memory host shutdown task failed");
-        });
-        jobs.host = Some(HostOwner::Joining(join));
-        let error = jobs.shutdown().await.unwrap_err();
-        assert_join_panic(&error);
-        assert!(jobs.host.is_none());
-        assert!(jobs.stop.is_cancelled());
-        jobs.shutdown().await.unwrap();
-        drop(jobs);
-        source.shutdown().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn child_join_failure_still_drains_the_host() {
+    async fn child_join_failure_is_reported_once() {
         let (_fixture, source, mut jobs) = memory_shutdown_fixture();
         let child: JoinHandle<ChildShutdown> = tokio::spawn(async {
             panic!("Memory child shutdown task failed");
         });
         jobs.child_join = Some(child);
-        jobs.host = Some(HostOwner::Live(
-            ProcessHost::install(&jobs.stop, HostLimits::new(1, 1).unwrap()).unwrap(),
-        ));
         let error = jobs.shutdown().await.unwrap_err();
         assert_join_panic(&error);
         assert!(jobs.child_join.is_none());
         assert!(jobs.child_result.is_none());
-        assert!(
-            jobs.host.is_none(),
-            "child join failure must not skip the native host join"
-        );
-        jobs.shutdown().await.unwrap();
-        drop(jobs);
-        source.shutdown().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn interrupted_host_wait_preserves_the_child_error() {
-        let (_fixture, source, mut jobs) = memory_shutdown_fixture();
-        let child: JoinHandle<ChildShutdown> = tokio::spawn(async {
-            panic!("Memory child shutdown task failed");
-        });
-        let child_error = match child.await {
-            Err(error) => error,
-            Ok(_) => panic!("expected real join failure"),
-        };
-        jobs.child_result = Some(Err(child_error));
-        let host = ProcessHost::install(&jobs.stop, HostLimits::new(1, 1).unwrap()).unwrap();
-        let gate = Arc::new(tokio::sync::Notify::new());
-        let worker_gate = Arc::clone(&gate);
-        jobs.host = Some(HostOwner::Joining(tokio::spawn(async move {
-            worker_gate.notified().await;
-            host.shutdown(Instant::now() + Duration::from_secs(1)).await
-        })));
-        {
-            let mut closing = std::pin::pin!(jobs.shutdown());
-            assert!(
-                std::future::Future::poll(
-                    closing.as_mut(),
-                    &mut std::task::Context::from_waker(std::task::Waker::noop())
-                )
-                .is_pending()
-            );
-        }
-        assert!(matches!(jobs.child_result.as_ref(), Some(Err(error)) if error.is_panic()));
-        assert!(matches!(jobs.host.as_ref(), Some(HostOwner::Joining(_))));
-        gate.notify_one();
-        let error = jobs.shutdown().await.unwrap_err();
-        assert_join_panic(&error);
-        assert!(jobs.child_result.is_none());
-        assert!(jobs.host.is_none());
+        assert!(jobs.stop.is_cancelled());
         jobs.shutdown().await.unwrap();
         drop(jobs);
         source.shutdown().await.unwrap();

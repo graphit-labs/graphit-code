@@ -1,7 +1,6 @@
 //! Open the configured Browser through the existing authenticated daemon control.
 use crate::{daemon_control, daemon_launcher, service_entry::ServiceCommand};
 use graphit_hub::policy::RequestContext;
-use graphit_process::ProcessHost;
 use std::{fmt, io, sync::Arc};
 
 #[derive(clap::Args, Debug)]
@@ -55,13 +54,11 @@ impl fmt::Display for DesktopFailure {
 }
 
 pub async fn execute(
-    host: &ProcessHost,
     inputs: daemon_launcher::Inputs<'_>,
     original: &RequestContext<'_>,
     arguments: Arguments,
 ) -> Result<String, Failure> {
     let running = daemon_launcher::execute(
-        host,
         daemon_launcher::Inputs {
             installation: inputs.installation,
             executable: inputs.executable,

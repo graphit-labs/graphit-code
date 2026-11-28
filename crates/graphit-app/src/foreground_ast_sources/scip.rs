@@ -6,11 +6,7 @@ use graphit_ast::{
     source_index_locator::LocalSourceIndex,
 };
 use graphit_hub::{native::ContentError, policy::RequestError};
-use graphit_process::{
-    Cleanup, HostLimits, HostReadiness, HostReport, HostShutdown, HostShutdownObservation,
-    IgnoreChunks, PendingHost, ProcessHost, RemainingProcess, RepairObservation, Request,
-    Retention,
-};
+use graphit_process::{IgnoreChunks, Request, Retention};
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
@@ -254,18 +250,14 @@ const CLEANUP: Duration = Duration::from_secs(10);
 fn completed_compiler_deadline<'a>(
     error: &'a io::Error,
     original: &SnapshotContext,
-    process_pending: bool,
 ) -> Option<&'a graphit_process::Failure> {
-    if process_pending || original.check().err()?.kind() != io::ErrorKind::TimedOut {
+    if original.check().err()?.kind() != io::ErrorKind::TimedOut {
         return None;
     }
     let failure = error
         .get_ref()?
         .downcast_ref::<graphit_process::Failure>()?;
-    (failure.reason == graphit_process::Reason::TimedOut
-        && failure.cleanup == Cleanup::Complete
-        && failure.remaining.is_none())
-    .then_some(failure)
+    (failure.reason == graphit_process::Reason::TimedOut).then_some(failure)
 }
 
 #[derive(Debug)]
@@ -287,13 +279,6 @@ impl Error for CleanupFailure {
     }
 }
 
-enum HostOwner {
-    Live(ProcessHost),
-    Joining(tokio::task::JoinHandle<HostShutdown>),
-    Pending(PendingHost),
-    Joined(HostReport),
-    Failed(tokio::task::JoinError),
-}
 struct Container {
     name: String,
     docker: PathBuf,
@@ -303,11 +288,8 @@ struct Container {
 }
 #[derive(Default)]
 struct State {
-    host: Option<HostOwner>,
-    remaining: Option<RemainingProcess>,
     container: Option<Container>,
 }
-/// No host is installed until an eligible compiler family is selected.
 /// The mutex serializes compiler execution, not corpus admission or resource accounting.
 pub(super) struct ScipService {
     environment: Vec<(OsString, OsString)>,
@@ -392,7 +374,7 @@ impl ScipService {
         if self.stop.is_cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        if state.remaining.is_some() || state.container.is_some() {
+        if state.container.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "AST SCIP cleanup remains pending",
@@ -407,25 +389,6 @@ impl ScipService {
                 return Ok(None);
             }
         };
-        if state.host.is_none() {
-            state.host = Some(HostOwner::Live(ProcessHost::install(
-                &self.stop,
-                HostLimits::new(1, 2)?,
-            )?));
-        }
-        let Some(HostOwner::Live(host)) = state.host.as_ref() else {
-            return Err(io::ErrorKind::NotConnected.into());
-        };
-        if !matches!(
-            host.ready(original.required_deadline()?).await,
-            HostReadiness::Ready
-        ) {
-            operation.check()?;
-            return Err(io::Error::new(
-                io::ErrorKind::NotConnected,
-                "AST SCIP Process host is unavailable",
-            ));
-        }
         let directory = compiler.cache_directory(installation, &image)?;
         original.check()?;
         std::fs::create_dir_all(directory.join("cache/target"))?;
@@ -489,9 +452,7 @@ impl ScipService {
             cwd: project.root().to_owned(),
             output,
         });
-        let result = self
-            .run(&mut state, docker, args, project.root(), original)
-            .await;
+        let result = self.run(docker, args, project.root(), original).await;
         // Cancellation/deadline ends compilation, but is not a cancellation of cleanup.
         let cleanup_cancel = Cancellation::default();
         let cleanup = policy
@@ -511,21 +472,18 @@ impl ScipService {
             Ok(outcome) => outcome,
             Err(error) => {
                 // Only the compiler's derived budget may become unavailability.
-                // Container removal and the Process join have already completed;
+                // Container removal and the process have already completed;
                 // the caller's Original and authority must still permit fallback.
-                if let Some(failure) =
-                    completed_compiler_deadline(&error, original, state.remaining.is_some())
-                {
+                if let Some(failure) = completed_compiler_deadline(&error, original) {
                     guard()?;
                     if cancellation.is_cancelled() || self.stop.is_cancelled() {
                         return Err(io::ErrorKind::Interrupted.into());
                     }
                     eprintln!(
-                        "AST SCIP {} compiler unavailable: reason={:?} status={:?} cleanup={:?}",
+                        "AST SCIP {} compiler unavailable: reason={:?} status={:?}",
                         compiler.label(),
                         failure.reason,
                         failure.status,
-                        failure.cleanup,
                     );
                     return Ok(None);
                 }
@@ -580,29 +538,11 @@ impl ScipService {
     }
     async fn run(
         &self,
-        state: &mut State,
         program: PathBuf,
         args: Vec<OsString>,
         cwd: &Path,
         original: &Arc<SnapshotContext>,
     ) -> io::Result<graphit_process::Outcome> {
-        if let Some(remaining) = state.remaining.as_mut() {
-            match remaining.repair(original.required_deadline()?).await {
-                RepairObservation::Observed {
-                    cleanup: Cleanup::Complete,
-                    ..
-                } => state.remaining = None,
-                observation => {
-                    return Err(io::Error::other(format!(
-                        "AST SCIP Process repair: {observation:?}"
-                    )));
-                }
-            }
-        }
-        let Some(HostOwner::Live(host)) = state.host.as_ref() else {
-            return Err(io::ErrorKind::NotConnected.into());
-        };
-        let (_stop, receiver) = graphit_process::operation(original, host).map_err(err)?;
         let result = graphit_process::run(
             Request {
                 program,
@@ -620,22 +560,12 @@ impl ScipService {
             },
             Retention::Full,
             &mut IgnoreChunks,
-            receiver,
+            original,
         )
         .await;
         match result {
-            Ok(mut outcome) => {
-                state.remaining = outcome.remaining.take();
-                if outcome.cleanup != Cleanup::Complete || state.remaining.is_some() {
-                    return Err(io::Error::other(format!(
-                        "AST SCIP Process cleanup: {:?}",
-                        outcome.cleanup
-                    )));
-                }
-                Ok(outcome)
-            }
-            Err(mut failure) => {
-                state.remaining = failure.remaining.take();
+            Ok(outcome) => Ok(outcome),
+            Err(failure) => {
                 if let Err(error) = original.check() {
                     return Err(io::Error::new(error.kind(), failure));
                 }
@@ -657,7 +587,6 @@ impl ScipService {
         // Successful empty inventory proves a failed Docker startup created nothing.
         let inventory = self
             .run(
-                state,
                 docker.clone(),
                 vec![
                     "ps".into(),
@@ -689,7 +618,6 @@ impl ScipService {
         }
         let removed = self
             .run(
-                state,
                 docker,
                 vec!["rm".into(), "--force".into(), id.into()],
                 &cwd,
@@ -713,42 +641,7 @@ impl ScipService {
             state.container.take();
         }
         self.stop.cancel();
-        let deadline = Instant::now()
-            .checked_add(CLEANUP)
-            .ok_or(io::ErrorKind::InvalidInput)?;
-        if matches!(state.host, Some(HostOwner::Live(_))) {
-            let Some(HostOwner::Live(host)) = state.host.take() else {
-                unreachable!()
-            };
-            state.host = Some(HostOwner::Joining(tokio::spawn(host.shutdown(deadline))));
-        }
-        if let Some(HostOwner::Joining(join)) = state.host.as_mut() {
-            state.host = Some(match join.await {
-                Ok(HostShutdown::Joined(report)) => HostOwner::Joined(report),
-                Ok(HostShutdown::Pending(host)) => HostOwner::Pending(host),
-                Err(error) => HostOwner::Failed(error),
-            });
-        }
-        if let Some(HostOwner::Pending(host)) = state.host.as_mut()
-            && let HostShutdownObservation::Joined(report) = host.repair(deadline).await
-        {
-            state.host = Some(HostOwner::Joined(report));
-        }
-        match &state.host {
-            None => Ok(()),
-            Some(HostOwner::Joined(report)) if report.failure().is_none() => Ok(()),
-            Some(HostOwner::Joined(report)) => Err(io::Error::other(format!(
-                "AST SCIP host failed: {:?}",
-                report.failure()
-            ))),
-            Some(HostOwner::Failed(error)) => {
-                Err(io::Error::other(format!("AST SCIP host join: {error}")))
-            }
-            _ => Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "AST SCIP host join pending",
-            )),
-        }
+        Ok(())
     }
 }
 
@@ -1445,7 +1338,7 @@ mod tests {
         );
     }
     #[tokio::test]
-    async fn denied_job_guard_never_installs_a_host_or_process() {
+    async fn denied_job_guard_never_starts_a_process() {
         let temp = tempfile::tempdir().unwrap();
         let installation = InstallationPaths::resolve(
             Brand::default(),
@@ -1474,7 +1367,7 @@ mod tests {
             result.err().unwrap().kind(),
             io::ErrorKind::PermissionDenied
         );
-        assert!(service.state.lock().await.host.is_none());
+        assert!(service.state.lock().await.container.is_none());
         service.shutdown(&policy).await.unwrap();
     }
     #[test]
@@ -1836,7 +1729,7 @@ esac
                 .unwrap()
                 .is_none()
         );
-        assert!(service.state.lock().await.host.is_none());
+        assert!(service.state.lock().await.container.is_none());
         service.shutdown(&policy).await.unwrap();
     }
 
@@ -1895,13 +1788,13 @@ esac
             )
             .await;
         assert_eq!(result.err().unwrap().kind(), io::ErrorKind::Interrupted);
-        assert!(held.host.is_none());
+        assert!(held.container.is_none());
         drop(held);
         service.shutdown(&policy).await.unwrap();
     }
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cancelled_compiler_keeps_cleanup_and_joins_the_process_host() {
+    async fn cancelled_compiler_still_removes_the_container() {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
         let docker = temp.path().join("docker");

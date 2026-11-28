@@ -51,8 +51,8 @@ make install               # release + install into ~/.local/bin
 | `gate` | check + clippy (`-D warnings`) + tests |
 | `qualify` | Linux real-model and Broker/S3 journeys ([Testing](testing.md)) |
 
-The workspace forbids `unsafe_code`; the few required unsafe calls are in `graphit-fs`,
-`graphit-core` and `graphit-process` and are allow-listed by `xtask/src/safety.rs`.
+The workspace forbids `unsafe_code`; the few required unsafe calls are in `graphit-fs` and
+`graphit-core` and are allow-listed by `xtask/src/safety.rs`.
 `GRAPHIT_BUILD_BRAND` and `GRAPHIT_BUILD_VERSION` are compiled in by `graphit-app/build.rs`; the
 CUDA build adds `--features graphit-app/cuda`.
 

@@ -4,8 +4,7 @@ pub use crate::cli_codex_wire::CodexWireLimits as KimiPrintLimits;
 use crate::cli_codex_wire::{CodexWireError, audit_json_frame};
 use graphit_core::file_io::SnapshotContext;
 use graphit_process::{
-    Chunk, Failure, IncrementalSink, OperationAdmissionFailure, Outcome, PipeEnd, ProcessHost,
-    Request, Retention, SinkFailure, Stream,
+    Chunk, Failure, IncrementalSink, Outcome, Request, Retention, SinkFailure, Stream,
 };
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -21,11 +20,8 @@ pub enum KimiPrintReason {
     Sink(SinkFailure),
     Context(io::ErrorKind),
     Recheck(io::ErrorKind),
-    Admission(OperationAdmissionFailure),
     Process,
     NonzeroExit,
-    Cleanup,
-    UnfinishedPipe(Stream),
 }
 
 /// A bounded borrowed native message, excluded from diagnostics.
@@ -66,7 +62,6 @@ impl KimiPrintReceipt {
     pub fn process(&self) -> Option<&Result<Outcome, Failure>> {
         self.process.as_ref()
     }
-    /// Keeps the same real Remaining owner available for caller-owned retirement.
     pub fn process_mut(&mut self) -> Option<&mut Result<Outcome, Failure>> {
         self.process.as_mut()
     }
@@ -376,13 +371,8 @@ fn decode(bytes: &[u8], id_bytes: usize) -> Result<KimiPrintEvent<'_>, serde_jso
 
 /// The caller composes the documented Print argv/profile and private environment.
 /// This adapter supplies no launch grant and never changes the qualified web flow.
-#[expect(
-    clippy::result_large_err,
-    reason = "Keep the actual Process terminal and Remaining owner."
-)]
 pub async fn run_kimi_print<S: KimiPrintSink>(
     original: &Arc<SnapshotContext>,
-    host: &ProcessHost,
     request: Request,
     recheck: &(dyn Fn() -> io::Result<()> + Sync),
     limits: KimiPrintLimits,
@@ -410,24 +400,14 @@ pub async fn run_kimi_print<S: KimiPrintSink>(
             cause: bridge.cause,
         });
     }
-    let (_stop, receiver) =
-        graphit_process::operation(original, host).map_err(|e| KimiPrintFailure {
-            reason: KimiPrintReason::Admission(e),
-            receipt: KimiPrintReceipt::empty(),
-            cause: None,
-        })?;
-    let terminal = graphit_process::run(request, Retention::None, &mut bridge, receiver).await;
+    let terminal = graphit_process::run(request, Retention::None, &mut bridge, original).await;
     let mut reason = bridge.failure.or(match &terminal {
         Err(_) => Some(KimiPrintReason::Process),
         Ok(outcome) if !outcome.status.success() => Some(KimiPrintReason::NonzeroExit),
         Ok(_) => None,
     });
-    let pipes = match &terminal {
-        Ok(o) => o.pipes,
-        Err(e) => e.pipes,
-    };
-    // Only observed stdout EOF permits final unterminated-frame decoding.
-    if bridge.failure.is_none() && pipes.stdout == PipeEnd::Eof && !bridge.pending.is_empty() {
+    // A completed run read stdout to EOF; only then decode a final unterminated frame.
+    if bridge.failure.is_none() && terminal.is_ok() && !bridge.pending.is_empty() {
         let last = bridge.frame(original).await;
         if reason.is_none() {
             reason = last.err();
@@ -435,22 +415,6 @@ pub async fn run_kimi_print<S: KimiPrintSink>(
     }
     if reason.is_none() {
         reason = bridge.check(original).err();
-    }
-    if reason.is_none() {
-        for (stream, end) in [
-            (Stream::Stdout, pipes.stdout),
-            (Stream::Stderr, pipes.stderr),
-        ] {
-            if end != PipeEnd::Eof {
-                reason = Some(KimiPrintReason::UnfinishedPipe(stream));
-                break;
-            }
-        }
-    }
-    if reason.is_none()
-        && matches!(&terminal, Ok(o) if !o.cleanup.leader_reaped_without_control_failure() || o.remaining.is_some())
-    {
-        reason = Some(KimiPrintReason::Cleanup);
     }
     bridge.receipt.process = Some(terminal);
     match reason {

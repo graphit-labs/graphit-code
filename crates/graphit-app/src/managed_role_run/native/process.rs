@@ -12,84 +12,19 @@ use graphit_ai::{
 };
 use graphit_core::file_io::SnapshotContext;
 use graphit_hub::NativeBinding;
-use graphit_process::{
-    Cleanup, HostLimits, HostReadiness, HostShutdown, HostShutdownObservation, PendingHost,
-    ProcessHost, RemainingProcess, RepairObservation, Request, SinkFailure,
-};
+use graphit_process::{Request, SinkFailure};
 use std::{
     error::Error,
     ffi::{OsStr, OsString},
     io,
     path::Path,
     sync::Arc,
-    time::Instant,
 };
 
 pub(super) type NativeFailure = Box<dyn Error + Send + Sync>;
 pub(super) struct ProcessResult {
     pub answer: Option<String>,
     pub failure: Option<NativeFailure>,
-    pub process: ProcessRun,
-}
-/// The real Process custody survives a cancelled or bounded cleanup waiter.
-pub(in crate::managed_role_run) struct ProcessRun {
-    pub(super) host: Option<ProcessHost>,
-    pub(super) pending: Option<PendingHost>,
-    pub(super) remaining: Option<RemainingProcess>,
-}
-impl ProcessRun {
-    fn retain(
-        &mut self,
-        process: Option<&mut Result<graphit_process::Outcome, graphit_process::Failure>>,
-    ) {
-        self.remaining = match process {
-            Some(Ok(outcome)) => outcome.remaining.take(),
-            Some(Err(failure)) => failure.remaining.take(),
-            None => None,
-        };
-    }
-    pub async fn close(&mut self, deadline: Instant) -> (bool, Option<io::Error>) {
-        let mut first = None;
-        if let Some(remaining) = self.remaining.as_mut() {
-            match remaining.repair(deadline).await {
-                RepairObservation::Pending { .. } => {}
-                RepairObservation::Observed { cleanup, .. } => {
-                    if matches!(cleanup, Cleanup::Complete | Cleanup::NotSpawned) {
-                        self.remaining = None;
-                    } else {
-                        first = Some(io::Error::other(format!("Role child cleanup: {cleanup:?}")));
-                    }
-                }
-            }
-        }
-        if let Some(host) = self.host.take() {
-            match host.shutdown(deadline).await {
-                HostShutdown::Joined(report) => {
-                    if let Some(cause) = report.failure() {
-                        first.get_or_insert_with(|| {
-                            io::Error::other(format!("Role process host: {cause:?}"))
-                        });
-                    }
-                }
-                HostShutdown::Pending(pending) => self.pending = Some(pending),
-            }
-        }
-        if let Some(pending) = self.pending.as_mut()
-            && let HostShutdownObservation::Joined(report) = pending.repair(deadline).await
-        {
-            self.pending = None;
-            if let Some(cause) = report.failure() {
-                first.get_or_insert_with(|| {
-                    io::Error::other(format!("Role process host: {cause:?}"))
-                });
-            }
-        }
-        let joined = self.remaining.is_none() && self.pending.is_none();
-        if !joined {
-            first.get_or_insert_with(|| io::ErrorKind::TimedOut.into());
-        }
-        (joined, first)
-    }
 }
 struct Sink<'a>(&'a (dyn Fn() -> io::Result<()> + Sync));
 impl CodexSink for Sink<'_> {
@@ -286,210 +221,164 @@ pub(super) async fn run(
         stdin,
         limits: policy.process,
     };
-    let host = ProcessHost::install(original.cancellation(), HostLimits::new(1, 1)?)?;
-    let mut process = ProcessRun {
-        host: Some(host),
-        pending: None,
-        remaining: None,
-    };
-    let deadline = original.required_deadline()?;
-    let host = process.host.as_ref().expect("installed Role process host");
-    let ready = tokio::select! {
-        ready = host.ready(deadline) => ready,
-        () = original.cancellation().cancelled() => HostReadiness::Sealed,
-    };
     let mut sink = Sink(recheck);
     let mut answer = None;
     let mut failure: Option<NativeFailure> = None;
-    if !matches!(ready, HostReadiness::Ready) {
-        failure = Some(Box::new(io::Error::other(format!(
-            "Role process readiness: {ready:?}"
-        ))));
-    } else {
-        match input.binding {
-            NativeBinding::Codex => {
-                match CodexCompletionRun::new(
-                    original,
-                    input.model,
-                    &policy.wire,
-                    policy.completion,
-                ) {
-                    Ok(mut run) => {
-                        let result = cli_codex::run_codex(
-                            &mut run,
-                            host,
-                            request,
-                            AttemptPurpose::Request,
-                            None,
-                            CodexStreamLimits {
-                                stdout_bytes: policy.process.stdout_bytes,
-                                stderr_bytes: policy.process.stderr_bytes,
-                            },
-                            &mut sink,
-                        )
-                        .await;
-                        let receipt = match result {
-                            Ok(receipt) => receipt,
-                            Err(cause) => {
-                                let parts = cause.into_parts();
-                                failure = Some(match parts.cause {
-                                    Some(cause) => Box::new(cause),
-                                    None => Box::new(io::Error::other(format!(
-                                        "Codex Role run: {:?}",
-                                        parts.reason
-                                    ))),
-                                });
-                                parts.receipt
-                            }
-                        };
-                        let mut parts = receipt.into_parts();
-                        process.retain(parts.process.as_mut());
-                        match parts.completion {
-                            Some(CompletionOutcome::Answer(value)) if failure.is_none() => {
-                                answer = Some(value.text().to_owned())
-                            }
-                            Some(CompletionOutcome::Failed(cause)) if failure.is_none() => {
-                                failure = Some(Box::new(cause))
-                            }
-                            _ if failure.is_none() => {
-                                failure = Some(Box::new(io::Error::other(
-                                    "Codex Role returned no answer",
-                                )))
-                            }
-                            _ => {}
+    original.required_deadline()?;
+    match input.binding {
+        NativeBinding::Codex => {
+            match CodexCompletionRun::new(original, input.model, &policy.wire, policy.completion) {
+                Ok(mut run) => {
+                    let result = cli_codex::run_codex(
+                        &mut run,
+                        request,
+                        AttemptPurpose::Request,
+                        None,
+                        CodexStreamLimits {
+                            stdout_bytes: policy.process.stdout_bytes,
+                            stderr_bytes: policy.process.stderr_bytes,
+                        },
+                        &mut sink,
+                    )
+                    .await;
+                    let receipt = match result {
+                        Ok(receipt) => receipt,
+                        Err(cause) => {
+                            let parts = cause.into_parts();
+                            failure = Some(match parts.cause {
+                                Some(cause) => Box::new(cause),
+                                None => Box::new(io::Error::other(format!(
+                                    "Codex Role run: {:?}",
+                                    parts.reason
+                                ))),
+                            });
+                            parts.receipt
                         }
-                    }
-                    Err(cause) => failure = Some(Box::new(cause)),
-                }
-            }
-            NativeBinding::Claude => {
-                let limits = StreamLimits {
-                    wire: policy.wire,
-                    stdout_bytes: policy.process.stdout_bytes,
-                    stderr_bytes: policy.process.stderr_bytes,
-                    frames: 65536,
-                    response_bytes: policy.completion.max_response_bytes,
-                };
-                match graphit_ai::cli_stream::run_stream::<cli_claude::Claude, _>(
-                    original, host, request, limits, &mut sink,
-                )
-                .await
-                {
-                    Ok(mut receipt) => {
-                        process.retain(receipt.process_mut());
-                        answer = receipt.answer().map(str::to_owned);
-                    }
-                    Err(mut cause) => {
-                        process.retain(cause.receipt_mut().process_mut());
-                        failure = Some(Box::new(cause));
-                    }
-                }
-            }
-            NativeBinding::Cursor => {
-                let limits = StreamLimits {
-                    wire: policy.wire,
-                    stdout_bytes: policy.process.stdout_bytes,
-                    stderr_bytes: policy.process.stderr_bytes,
-                    frames: 65536,
-                    response_bytes: policy.completion.max_response_bytes,
-                };
-                match graphit_ai::cli_stream::run_stream::<cli_cursor::Cursor, _>(
-                    original, host, request, limits, &mut sink,
-                )
-                .await
-                {
-                    Ok(mut receipt) => {
-                        process.retain(receipt.process_mut());
-                        answer = receipt.answer().map(str::to_owned);
-                    }
-                    Err(mut cause) => {
-                        process.retain(cause.receipt_mut().process_mut());
-                        failure = Some(Box::new(cause));
-                    }
-                }
-            }
-            NativeBinding::Qwen => {
-                let limits = StreamLimits {
-                    wire: policy.wire,
-                    stdout_bytes: policy.process.stdout_bytes,
-                    stderr_bytes: policy.process.stderr_bytes,
-                    frames: 65536,
-                    response_bytes: policy.completion.max_response_bytes,
-                };
-                match graphit_ai::cli_stream::run_stream::<cli_qwen::Qwen, _>(
-                    original, host, request, limits, &mut sink,
-                )
-                .await
-                {
-                    Ok(mut receipt) => {
-                        process.retain(receipt.process_mut());
-                        answer = receipt.answer().map(str::to_owned);
-                    }
-                    Err(mut cause) => {
-                        process.retain(cause.receipt_mut().process_mut());
-                        failure = Some(Box::new(cause));
-                    }
-                }
-            }
-            NativeBinding::Kimi => {
-                let mut sink = KimiSink {
-                    answer: String::new(),
-                    response_bytes: policy.completion.max_response_bytes,
-                };
-                match cli_kimi_print::run_kimi_print(
-                    original,
-                    host,
-                    request,
-                    recheck,
-                    policy.wire,
-                    &mut sink,
-                )
-                .await
-                {
-                    Ok(mut receipt) => {
-                        process.retain(receipt.process_mut());
-                        if !sink.answer.is_empty() {
-                            answer = Some(sink.answer);
+                    };
+                    let parts = receipt.into_parts();
+                    match parts.completion {
+                        Some(CompletionOutcome::Answer(value)) if failure.is_none() => {
+                            answer = Some(value.text().to_owned())
                         }
-                    }
-                    Err(mut cause) => {
-                        process.retain(cause.receipt_mut().process_mut());
-                        failure = Some(Box::new(cause));
-                    }
-                }
-            }
-            NativeBinding::Antigravity => {
-                let limits = StreamLimits {
-                    wire: policy.wire,
-                    stdout_bytes: policy.process.stdout_bytes,
-                    stderr_bytes: policy.process.stderr_bytes,
-                    frames: 65536,
-                    response_bytes: policy.completion.max_response_bytes,
-                };
-                match graphit_ai::cli_stream::run_stream::<cli_antigravity::Antigravity, _>(
-                    original, host, request, limits, &mut sink,
-                )
-                .await
-                {
-                    Ok(mut receipt) => {
-                        process.retain(receipt.process_mut());
-                        answer = receipt.answer().map(str::to_owned);
-                    }
-                    Err(mut cause) => {
-                        process.retain(cause.receipt_mut().process_mut());
-                        failure = Some(Box::new(cause));
+                        Some(CompletionOutcome::Failed(cause)) if failure.is_none() => {
+                            failure = Some(Box::new(cause))
+                        }
+                        _ if failure.is_none() => {
+                            failure =
+                                Some(Box::new(io::Error::other("Codex Role returned no answer")))
+                        }
+                        _ => {}
                     }
                 }
+                Err(cause) => failure = Some(Box::new(cause)),
             }
-            _ => unreachable!("validated process Role binding"),
         }
+        NativeBinding::Claude => {
+            let limits = StreamLimits {
+                wire: policy.wire,
+                stdout_bytes: policy.process.stdout_bytes,
+                stderr_bytes: policy.process.stderr_bytes,
+                frames: 65536,
+                response_bytes: policy.completion.max_response_bytes,
+            };
+            match graphit_ai::cli_stream::run_stream::<cli_claude::Claude, _>(
+                original, request, limits, &mut sink,
+            )
+            .await
+            {
+                Ok(receipt) => {
+                    answer = receipt.answer().map(str::to_owned);
+                }
+                Err(cause) => {
+                    failure = Some(Box::new(cause));
+                }
+            }
+        }
+        NativeBinding::Cursor => {
+            let limits = StreamLimits {
+                wire: policy.wire,
+                stdout_bytes: policy.process.stdout_bytes,
+                stderr_bytes: policy.process.stderr_bytes,
+                frames: 65536,
+                response_bytes: policy.completion.max_response_bytes,
+            };
+            match graphit_ai::cli_stream::run_stream::<cli_cursor::Cursor, _>(
+                original, request, limits, &mut sink,
+            )
+            .await
+            {
+                Ok(receipt) => {
+                    answer = receipt.answer().map(str::to_owned);
+                }
+                Err(cause) => {
+                    failure = Some(Box::new(cause));
+                }
+            }
+        }
+        NativeBinding::Qwen => {
+            let limits = StreamLimits {
+                wire: policy.wire,
+                stdout_bytes: policy.process.stdout_bytes,
+                stderr_bytes: policy.process.stderr_bytes,
+                frames: 65536,
+                response_bytes: policy.completion.max_response_bytes,
+            };
+            match graphit_ai::cli_stream::run_stream::<cli_qwen::Qwen, _>(
+                original, request, limits, &mut sink,
+            )
+            .await
+            {
+                Ok(receipt) => {
+                    answer = receipt.answer().map(str::to_owned);
+                }
+                Err(cause) => {
+                    failure = Some(Box::new(cause));
+                }
+            }
+        }
+        NativeBinding::Kimi => {
+            let mut sink = KimiSink {
+                answer: String::new(),
+                response_bytes: policy.completion.max_response_bytes,
+            };
+            match cli_kimi_print::run_kimi_print(original, request, recheck, policy.wire, &mut sink)
+                .await
+            {
+                Ok(_) => {
+                    if !sink.answer.is_empty() {
+                        answer = Some(sink.answer);
+                    }
+                }
+                Err(cause) => {
+                    failure = Some(Box::new(cause));
+                }
+            }
+        }
+        NativeBinding::Antigravity => {
+            let limits = StreamLimits {
+                wire: policy.wire,
+                stdout_bytes: policy.process.stdout_bytes,
+                stderr_bytes: policy.process.stderr_bytes,
+                frames: 65536,
+                response_bytes: policy.completion.max_response_bytes,
+            };
+            match graphit_ai::cli_stream::run_stream::<cli_antigravity::Antigravity, _>(
+                original, request, limits, &mut sink,
+            )
+            .await
+            {
+                Ok(receipt) => {
+                    answer = receipt.answer().map(str::to_owned);
+                }
+                Err(cause) => {
+                    failure = Some(Box::new(cause));
+                }
+            }
+        }
+        _ => unreachable!("validated process Role binding"),
     }
     if answer.is_none() && failure.is_none() {
         failure = Some(Box::new(io::Error::other("native Role returned no answer")));
     }
-    Ok(ProcessResult {
-        answer,
-        failure,
-        process,
-    })
+    Ok(ProcessResult { answer, failure })
 }

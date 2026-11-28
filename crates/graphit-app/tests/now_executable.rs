@@ -551,20 +551,15 @@ async fn compiled_missing_flags_project_denial_and_provider_failure_are_finite()
     f.shutdown().await
 }
 
-type Terminal = graphit_process::UnixAsyncFd;
+/// Blocking pty reads on Tokio's blocking pool; a timed-out read finishes when the child exits.
+type Terminal = tokio::sync::Mutex<tokio::fs::File>;
 
 async fn terminal_read(reader: &Terminal, bytes: &mut [u8]) -> io::Result<usize> {
-    loop {
-        let mut ready = reader.readable().await?;
-        match ready.try_io(|reader| match rustix::io::read(reader, &mut *bytes) {
-            Ok(count) => Ok(count),
-            // Linux reports EIO when the last user-side descriptor closes.
-            Err(rustix::io::Errno::IO) => Ok(0),
-            Err(error) => Err(error.into()),
-        }) {
-            Ok(result) => return result,
-            Err(_) => continue,
-        }
+    use tokio::io::AsyncReadExt;
+    match reader.lock().await.read(bytes).await {
+        // Linux reports EIO when the last user-side descriptor closes.
+        Err(error) if error.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()) => Ok(0),
+        other => other,
     }
 }
 fn terminal_text(text: &mut String, pending: &mut Vec<u8>, bytes: &[u8]) -> io::Result<()> {
@@ -606,7 +601,6 @@ async fn compiled_real_pty_replaces_shrinking_view_escapes_controls_and_restores
 {
     let mut f = Fixture::new().await?;
     use rustix::{
-        fs::{OFlags, fcntl_setfl},
         pty::{OpenptFlags, grantpt, ioctl_tiocgptpeer, openpt, unlockpt},
         termios::{Winsize, tcsetwinsize},
     };
@@ -624,8 +618,7 @@ async fn compiled_real_pty_replaces_shrinking_view_escapes_controls_and_restores
             ws_ypixel: 0,
         },
     )?;
-    fcntl_setfl(&controller, OFlags::NONBLOCK)?;
-    let reader = Terminal::new(controller)?;
+    let reader = Terminal::new(tokio::fs::File::from_std(controller.into()));
     let mut command = f.cli_with_json(false);
     command.stdout(Stdio::from(terminal));
     let mut child = command.spawn()?;

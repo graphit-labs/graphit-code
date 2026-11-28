@@ -40,11 +40,11 @@ pub enum ServiceResult {
     Status(Outcome),
 }
 
-/// The caller owns the ProcessHost, native paths and daemon lifecycle.
+/// The caller owns the native paths and daemon lifecycle.
 /// Manager unavailability must be observed by that composition before selecting
 /// detached startup; command failure here never authorizes another launch.
 pub async fn execute(
-    service: &UserService<'_>,
+    service: &UserService,
     command: &ServiceCommand,
     original: &Arc<SnapshotContext>,
 ) -> Result<ServiceResult, ServiceFailure> {

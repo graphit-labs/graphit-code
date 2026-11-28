@@ -522,9 +522,9 @@ async fn execute_prepared(
             denied()
         };
     }
-    let host = match service.host() {
-        Ok(host) => host,
-        Err(error) => return failure(&format!("Knowledge Ask host: {:?}", error.kind())),
+    let _slot = match service.cli_slot() {
+        Ok(slot) => slot,
+        Err(error) => return failure(&format!("Knowledge Ask busy: {:?}", error.kind())),
     };
     let prepared = prepared.into_codex(KnowledgeQuestionModel {
         requested_model: &input.model,
@@ -539,7 +539,6 @@ async fn execute_prepared(
                     request.stdin = Some(prompt.into_bytes().into());
                     run_codex(
                         &mut run,
-                        &host,
                         request,
                         AttemptPurpose::Request,
                         None,

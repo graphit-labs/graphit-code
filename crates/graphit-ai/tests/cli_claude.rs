@@ -2,7 +2,7 @@ use crate::cli_control as control;
 use crate::cli_harness::*;
 use graphit_ai::{cli_claude::*, cli_claude_wire::*, cli_stream::*};
 use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
-use graphit_process::{PipeEnd, SinkFailure};
+use graphit_process::SinkFailure;
 use std::{
     net::TcpListener,
     sync::Arc,
@@ -112,7 +112,6 @@ impl StreamSink<Claude> for Sink<'_> {
 #[tokio::test]
 async fn primary_jsonl_arrives_before_exit_and_preserves_raw_tools_with_backpressure() {
     let dir = TempDir::new().unwrap();
-    let host = Host::new().await;
     let c = original();
     let mut sink = Sink::new(&c);
     sink.listener = Some(socket());
@@ -126,7 +125,7 @@ async fn primary_jsonl_arrives_before_exit_and_preserves_raw_tools_with_backpres
             .map(|v| (true, v.as_slice()))
             .collect::<Vec<_>>(),
     );
-    let mut result = run_stream::<Claude, _>(&c, &host.host, request, limits(), &mut sink).await;
+    let result = run_stream::<Claude, _>(&c, request, limits(), &mut sink).await;
     let receipt = result.as_ref().unwrap();
     assert!(sink.backpressure);
     assert_eq!(sink.seen.len(), 4);
@@ -151,12 +150,10 @@ async fn primary_jsonl_arrives_before_exit_and_preserves_raw_tools_with_backpres
             .status
             .success()
     );
-    host.finish(&mut result).await;
 }
 #[tokio::test]
 async fn injected_results_do_not_replace_principal_and_final_unterminated_frame_requires_exit() {
     let dir = TempDir::new().unwrap();
-    let host = Host::new().await;
     let c = original();
     let l = socket();
     let injected=br#"{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"duration_api_ms":1,"num_turns":1,"session_id":"session","result":"INJECTED","origin":{"kind":"task-notification"}}"#;
@@ -166,8 +163,8 @@ async fn injected_results_do_not_replace_principal_and_final_unterminated_frame_
     bytes.extend_from_slice(END);
     let request = raw(dir.path(), &l, true, &bytes);
     let mut sink = Sink::new(&c);
-    let (mut result, ()) = tokio::join!(
-        run_stream::<Claude, _>(&c, &host.host, request, limits(), &mut sink),
+    let (result, ()) = tokio::join!(
+        run_stream::<Claude, _>(&c, request, limits(), &mut sink),
         drive(&l, &c, 1)
     );
     let receipt = result.as_ref().unwrap();
@@ -175,36 +172,24 @@ async fn injected_results_do_not_replace_principal_and_final_unterminated_frame_
     assert_eq!(receipt.known_events(), 3);
     assert_eq!(receipt.answer(), Some("FINAL"));
     assert_eq!(sink.seen.len(), 3);
-    assert_eq!(
-        receipt.process().unwrap().as_ref().unwrap().pipes.stdout,
-        PipeEnd::Eof
-    );
-    host.finish(&mut result).await;
+    assert!(receipt.process().unwrap().is_ok());
 }
 #[tokio::test]
 async fn provider_failure_is_first_cause_even_with_success_subtype_and_process_stop() {
     let dir = TempDir::new().unwrap();
-    let host = Host::new().await;
     let c = original();
     let l = socket();
     let error=br#"{"type":"result","subtype":"success","is_error":true,"duration_ms":1,"duration_api_ms":1,"num_turns":1,"session_id":"session","errors":["native-error"]}"#;
     let mut bytes = line(INIT);
     bytes.extend(line(error));
     let mut sink = Sink::new(&c);
-    let mut result = run_stream::<Claude, _>(
-        &c,
-        &host.host,
-        raw(dir.path(), &l, true, &bytes),
-        limits(),
-        &mut sink,
-    )
-    .await;
+    let result =
+        run_stream::<Claude, _>(&c, raw(dir.path(), &l, true, &bytes), limits(), &mut sink).await;
     let e = result.as_ref().err().unwrap();
     assert!(matches!(e.reason(), StreamReason::Provider));
     assert_eq!(e.receipt().known_events(), 2);
     assert_eq!(e.receipt().answer(), None);
     assert!(e.receipt().process().is_some());
-    host.finish(&mut result).await;
 }
 #[tokio::test]
 async fn exit_and_missing_result_do_not_finalize_observed_candidates() {
@@ -213,7 +198,6 @@ async fn exit_and_missing_result_do_not_finalize_observed_candidates() {
         (0, vec![line(INIT), line(PARTIAL)], "missing"),
     ] {
         let dir = TempDir::new().unwrap();
-        let host = Host::new().await;
         let c = original();
         let l = socket();
         let mut sink = Sink::new(&c);
@@ -226,8 +210,8 @@ async fn exit_and_missing_result_do_not_finalize_observed_candidates() {
                 .map(|v| (true, v.as_slice()))
                 .collect::<Vec<_>>(),
         );
-        let (mut result, ()) = tokio::join!(
-            run_stream::<Claude, _>(&c, &host.host, request, limits(), &mut sink),
+        let (result, ()) = tokio::join!(
+            run_stream::<Claude, _>(&c, request, limits(), &mut sink),
             drive(&l, &c, writes.len())
         );
         let e = result.as_ref().err().unwrap();
@@ -236,14 +220,12 @@ async fn exit_and_missing_result_do_not_finalize_observed_candidates() {
             _ => assert!(matches!(e.reason(), StreamReason::MissingResult)),
         }
         assert_eq!(e.receipt().answer(), None);
-        host.finish(&mut result).await;
     }
 }
 #[tokio::test]
 async fn pending_callback_observes_same_original_cancel_and_deadline_and_is_dropped() {
     for cancel in [true, false] {
         let dir = TempDir::new().unwrap();
-        let host = Host::new().await;
         let c = Arc::new(SnapshotContext::new(
             Instant::now() + Duration::from_millis(400),
             Cancellation::default(),
@@ -260,8 +242,8 @@ async fn pending_callback_observes_same_original_cancel_and_deadline_and_is_drop
                 c.cancellation().cancel();
             }
         };
-        let (mut result, ()) = tokio::join!(
-            run_stream::<Claude, _>(&c, &host.host, request, limits(), &mut sink),
+        let (result, ()) = tokio::join!(
+            run_stream::<Claude, _>(&c, request, limits(), &mut sink),
             control
         );
         let e = result.as_ref().err().unwrap();
@@ -272,14 +254,12 @@ async fn pending_callback_observes_same_original_cancel_and_deadline_and_is_drop
             e.reason(),
             StreamReason::Process | StreamReason::Context(_)
         ));
-        host.finish(&mut result).await;
     }
 }
 #[tokio::test]
 async fn wire_and_process_limits_reject_without_authoritative_answer() {
     for variant in 0..4 {
         let dir = TempDir::new().unwrap();
-        let host = Host::new().await;
         let c = original();
         let l = socket();
         let mut sink = Sink::new(&c);
@@ -292,14 +272,8 @@ async fn wire_and_process_limits_reject_without_authoritative_answer() {
             2 => policy.stdout_bytes = 16,
             _ => policy.frames = 1,
         }
-        let mut result = run_stream::<Claude, _>(
-            &c,
-            &host.host,
-            raw(dir.path(), &l, true, &bytes),
-            policy,
-            &mut sink,
-        )
-        .await;
+        let result =
+            run_stream::<Claude, _>(&c, raw(dir.path(), &l, true, &bytes), policy, &mut sink).await;
         let e = result.as_ref().err().unwrap();
         assert_eq!(e.receipt().answer(), None);
         match variant {
@@ -311,7 +285,6 @@ async fn wire_and_process_limits_reject_without_authoritative_answer() {
             2 => assert!(matches!(e.reason(), StreamReason::StdoutLimit)),
             _ => assert!(matches!(e.reason(), StreamReason::FrameLimit)),
         }
-        host.finish(&mut result).await;
     }
 }
 #[tokio::test]
@@ -320,7 +293,6 @@ async fn native_usage_observations_keep_u64_validation_without_artificial_cap() 
     for value in ["18446744073709551615", "18446744073709551616", "-1", "1.5"] {
         for model_usage in [false, true] {
             let dir = TempDir::new().unwrap();
-            let host = Host::new().await;
             let c = original();
             let l = socket();
             let mut sink = Sink::new(&c);
@@ -335,14 +307,9 @@ async fn native_usage_observations_keep_u64_validation_without_artificial_cap() 
                 .replace(field, &replacement);
             let mut bytes = line(INIT);
             bytes.extend_from_slice(native.as_bytes());
-            let mut result = run_stream::<Claude, _>(
-                &c,
-                &host.host,
-                raw(dir.path(), &l, true, &bytes),
-                limits(),
-                &mut sink,
-            )
-            .await;
+            let result =
+                run_stream::<Claude, _>(&c, raw(dir.path(), &l, true, &bytes), limits(), &mut sink)
+                    .await;
             if value == "18446744073709551615" {
                 let receipt = result.as_ref().unwrap();
                 assert_eq!(receipt.answer(), Some("FINAL"));
@@ -358,7 +325,6 @@ async fn native_usage_observations_keep_u64_validation_without_artificial_cap() 
                 assert!(matches!(error.reason(), StreamReason::Wire));
                 assert!(error.receipt().answer().is_none());
             }
-            host.finish(&mut result).await;
         }
     }
 }

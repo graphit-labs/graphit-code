@@ -1,13 +1,10 @@
 use crate::cli_harness::original;
-use crate::kimi_cleanup as cleanup;
 use graphit_ai::cli_kimi::{KimiEndpoint, KimiReason, spawn_kimi_server};
 use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
 use graphit_http::client::{
     BoundedClient, ClientPolicy, Limits as NetworkLimits, NetworkRequest, NetworkRequestContext,
 };
-use graphit_process::{
-    Cleanup, HostLimits, HostReadiness, HostShutdown, Limits, ProcessHost, Reason, Request, Stage,
-};
+use graphit_process::{Limits, Reason, Request, Stage};
 use http::{HeaderMap, HeaderValue, Method, header};
 use std::{
     sync::Arc,
@@ -72,21 +69,6 @@ fn request(dir: &std::path::Path, mode: &str) -> Request {
         },
     }
 }
-async fn host() -> ProcessHost {
-    let host =
-        ProcessHost::install(&Cancellation::default(), HostLimits::new(1, 1).unwrap()).unwrap();
-    assert!(matches!(
-        host.ready(Instant::now() + Duration::from_secs(5)).await,
-        HostReadiness::Ready
-    ));
-    host
-}
-async fn finish(host: ProcessHost) {
-    match host.shutdown(Instant::now() + Duration::from_secs(5)).await {
-        HostShutdown::Joined(report) => assert!(report.failure().is_none()),
-        HostShutdown::Pending(_) => panic!("native Host did not join"),
-    }
-}
 #[test]
 fn readiness_rejects_remote_userinfo_query_missing_or_extra_credentials() {
     for value in [
@@ -119,8 +101,7 @@ fn readiness_rejects_remote_userinfo_query_missing_or_extra_credentials() {
 async fn official_readiness_then_native_shutdown_observes_status_eof_and_join() {
     let dir = tempfile::tempdir().unwrap();
     let original = original();
-    let host = host().await;
-    let owner = spawn_kimi_server(&original, &host, request(dir.path(), "answer"), 4096).await;
+    let owner = spawn_kimi_server(&original, request(dir.path(), "answer"), 4096);
     owner
         .ready(&original)
         .await
@@ -160,21 +141,16 @@ async fn official_readiness_then_native_shutdown_observes_status_eof_and_join() 
         .unwrap();
     assert!(response.status().is_success());
     let observation = owner.observe(Instant::now() + Duration::from_secs(5)).await;
-    assert!(
-        observation.joined && observation.clean && observation.stdout_eof && observation.stderr_eof
-    );
+    assert!(observation.joined && observation.clean);
     assert_eq!(observation.status_code, Some(0));
-    assert_eq!(observation.cleanup, Some(cleanup::REAPED));
     drop(owner);
-    finish(host).await;
 }
 #[tokio::test]
 async fn startup_eof_and_invalid_endpoint_do_not_become_readiness_and_original_cancel_joins() {
     for mode in ["startup_eof", "endpoint", "answer"] {
         let dir = tempfile::tempdir().unwrap();
         let original = original();
-        let host = host().await;
-        let owner = spawn_kimi_server(&original, &host, request(dir.path(), mode), 4096).await;
+        let owner = spawn_kimi_server(&original, request(dir.path(), mode), 4096);
         let ready = owner.ready(&original).await;
         match mode {
             "startup_eof" => assert!(matches!(ready, Err(KimiReason::Startup))),
@@ -189,12 +165,10 @@ async fn startup_eof_and_invalid_endpoint_do_not_become_readiness_and_original_c
         }
         let observation = owner.observe(Instant::now() + Duration::from_secs(5)).await;
         assert!(observation.joined);
-        assert_eq!(observation.cleanup, Some(cleanup::REAPED));
         if mode != "startup_eof" {
             assert!(!observation.clean);
         }
         drop(owner);
-        finish(host).await;
     }
 }
 
@@ -202,8 +176,7 @@ async fn startup_eof_and_invalid_endpoint_do_not_become_readiness_and_original_c
 async fn readiness_limit_and_failed_spawn_keep_real_process_observations() {
     let dir = tempfile::tempdir().unwrap();
     let original = original();
-    let host = host().await;
-    let owner = spawn_kimi_server(&original, &host, request(dir.path(), "answer"), 16).await;
+    let owner = spawn_kimi_server(&original, request(dir.path(), "answer"), 16);
     assert!(matches!(
         owner.ready(&original).await,
         Err(KimiReason::Limit)
@@ -211,12 +184,11 @@ async fn readiness_limit_and_failed_spawn_keep_real_process_observations() {
     let observation = owner.observe(Instant::now() + Duration::from_secs(5)).await;
     assert!(observation.joined);
     assert!(!observation.clean);
-    assert_eq!(observation.cleanup, Some(cleanup::REAPED));
     assert!(observation.process_reason.is_some());
     drop(owner);
     let mut missing = request(dir.path(), "answer");
     missing.program = dir.path().join("absent-native-kimi.exe");
-    let owner = spawn_kimi_server(&original, &host, missing, 4096).await;
+    let owner = spawn_kimi_server(&original, missing, 4096);
     assert!(matches!(
         owner.ready(&original).await,
         Err(KimiReason::Startup)
@@ -224,14 +196,12 @@ async fn readiness_limit_and_failed_spawn_keep_real_process_observations() {
     let observation = owner.observe(Instant::now() + Duration::from_secs(5)).await;
     assert!(observation.joined);
     assert!(!observation.clean);
-    assert_eq!(observation.cleanup, Some(Cleanup::NotSpawned));
     assert_eq!(observation.status_code, None);
     assert!(matches!(
         observation.process_reason,
-        Some(Reason::Io(Stage::Spawn, error)) if error.kind() == std::io::ErrorKind::NotFound
+        Some(Reason::Io(Stage::Spawn, std::io::ErrorKind::NotFound))
     ));
     drop(owner);
-    finish(host).await;
 }
 #[tokio::test]
 async fn original_deadline_and_cancelled_observation_keep_one_owned_native_child() {
@@ -240,8 +210,7 @@ async fn original_deadline_and_cancelled_observation_keep_one_owned_native_child
         Instant::now() + Duration::from_secs(2),
         Cancellation::default(),
     ));
-    let host = host().await;
-    let owner = spawn_kimi_server(&original, &host, request(dir.path(), "answer"), 4096).await;
+    let owner = spawn_kimi_server(&original, request(dir.path(), "answer"), 4096);
     assert!(owner.ready(&original).await.is_ok());
     {
         let held = owner.observe(Instant::now() + Duration::from_secs(5));
@@ -261,10 +230,8 @@ async fn original_deadline_and_cancelled_observation_keep_one_owned_native_child
     let observed = owner.observe(Instant::now() + Duration::from_secs(5)).await;
     assert!(observed.joined);
     assert!(!observed.clean);
-    assert_eq!(observed.cleanup, Some(cleanup::REAPED));
     assert!(observed.process_reason.is_some());
     drop(owner);
-    finish(host).await;
 }
 
 fn completion_limits() -> graphit_ai::cli_kimi::KimiLimits {
@@ -315,13 +282,12 @@ async fn neutral_recheck_runs_real_protocol_without_knowledge_admission() {
     for requested_model in [None, Some(String::from("explicit/fixture-model"))] {
         let dir = tempfile::tempdir().unwrap();
         let original = original();
-        let host = host().await;
         let journal = dir.path().join("journal.jsonl");
         let mut native = request(dir.path(), "answer");
         native
             .environment
             .push(("KIMI_JOURNAL".into(), journal.as_os_str().to_owned()));
-        let owner = spawn_kimi_server(&original, &host, native, 4096).await;
+        let owner = spawn_kimi_server(&original, native, 4096);
         let endpoint = owner.ready(&original).await.unwrap();
         let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let checks = std::sync::atomic::AtomicUsize::new(0);
@@ -367,16 +333,9 @@ async fn neutral_recheck_runs_real_protocol_without_knowledge_admission() {
         assert!(sink.events > 0);
         assert!(checks.load(std::sync::atomic::Ordering::SeqCst) > 0);
         let observation = owner.observe(Instant::now() + Duration::from_secs(5)).await;
-        assert!(
-            observation.joined
-                && observation.clean
-                && observation.stdout_eof
-                && observation.stderr_eof
-        );
+        assert!(observation.joined && observation.clean);
         assert_eq!(observation.status_code, Some(0));
-        assert_eq!(observation.cleanup, Some(cleanup::REAPED));
         drop(owner);
-        finish(host).await;
     }
 }
 
@@ -386,13 +345,12 @@ async fn neutral_recheck_deny_before_io_and_after_progress_preserves_process_own
     for deny_before in [true, false] {
         let dir = tempfile::tempdir().unwrap();
         let original = original();
-        let host = host().await;
         let journal = dir.path().join("journal.jsonl");
         let mut native = request(dir.path(), "answer");
         native
             .environment
             .push(("KIMI_JOURNAL".into(), journal.as_os_str().to_owned()));
-        let owner = spawn_kimi_server(&original, &host, native, 4096).await;
+        let owner = spawn_kimi_server(&original, native, 4096);
         let endpoint = owner.ready(&original).await.unwrap();
         let denied = Arc::new(AtomicBool::new(deny_before));
         let before = || {
@@ -450,9 +408,7 @@ async fn neutral_recheck_deny_before_io_and_after_progress_preserves_process_own
         owner.stop();
         let observation = owner.observe(Instant::now() + Duration::from_secs(5)).await;
         assert!(observation.joined);
-        assert_eq!(observation.cleanup, Some(cleanup::REAPED));
         drop(owner);
-        finish(host).await;
     }
 }
 
@@ -460,13 +416,12 @@ async fn neutral_recheck_deny_before_io_and_after_progress_preserves_process_own
 async fn explicitly_empty_kimi_model_is_invalid_before_rest_io() {
     let dir = tempfile::tempdir().unwrap();
     let original = original();
-    let host = host().await;
     let journal = dir.path().join("journal.jsonl");
     let mut native = request(dir.path(), "answer");
     native
         .environment
         .push(("KIMI_JOURNAL".into(), journal.as_os_str().to_owned()));
-    let owner = spawn_kimi_server(&original, &host, native, 4096).await;
+    let owner = spawn_kimi_server(&original, native, 4096);
     let endpoint = owner.ready(&original).await.unwrap();
     let mut sink = NeutralSink {
         original: Arc::clone(&original),
@@ -501,7 +456,5 @@ async fn explicitly_empty_kimi_model_is_invalid_before_rest_io() {
     owner.stop();
     let observed = owner.observe(Instant::now() + Duration::from_secs(5)).await;
     assert!(observed.joined);
-    assert_eq!(observed.cleanup, Some(cleanup::REAPED));
     drop(owner);
-    finish(host).await;
 }

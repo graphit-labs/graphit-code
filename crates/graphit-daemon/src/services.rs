@@ -1,10 +1,7 @@
 //! Per-user service definitions and native manager commands.
-//! The caller owns the shared ProcessHost and each operation's original context.
+//! The caller owns each operation's original context.
 use graphit_core::file_io::SnapshotContext;
-use graphit_process::{
-    Cleanup, Failure, IgnoreChunks, Limits, OperationAdmissionFailure, Outcome, ProcessHost,
-    Request, Retention, operation, run,
-};
+use graphit_process::{Failure, IgnoreChunks, Limits, Outcome, Request, Retention, run};
 use std::{ffi::OsString, fmt, io, path::PathBuf, sync::Arc, time::Duration};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -148,7 +145,6 @@ impl ServiceDefinition {
 #[derive(Debug)]
 pub enum ServiceFailure {
     Io(io::Error),
-    Admission(OperationAdmissionFailure),
     Process(Box<Failure>),
     Manager(Box<Outcome>),
     Recovery {
@@ -160,17 +156,14 @@ impl fmt::Display for ServiceFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => write!(formatter, "service IO: {error}"),
-            Self::Admission(error) => write!(formatter, "service process admission: {error:?}"),
             Self::Process(error) => write!(formatter, "service process: {error}"),
             Self::Recovery {
                 operation,
                 recovery,
             } => write!(formatter, "{operation}; service rollback: {recovery}"),
-            Self::Manager(outcome) => write!(
-                formatter,
-                "service manager exited with {}; cleanup {:?}",
-                outcome.status, outcome.cleanup
-            ),
+            Self::Manager(outcome) => {
+                write!(formatter, "service manager exited with {}", outcome.status)
+            }
         }
     }
 }
@@ -182,16 +175,14 @@ impl From<io::Error> for ServiceFailure {
 }
 
 /// Native utility resolved once with explicit environment; original request context is borrowed per call.
-pub struct ServiceCommands<'host> {
-    host: &'host ProcessHost,
+pub struct ServiceCommands {
     program: PathBuf,
     cwd: PathBuf,
     environment: Vec<(OsString, OsString)>,
     platform: ServicePlatform,
 }
-impl<'host> ServiceCommands<'host> {
+impl ServiceCommands {
     pub fn resolve(
-        host: &'host ProcessHost,
         platform: ServicePlatform,
         uid: u32,
         cwd: PathBuf,
@@ -241,7 +232,6 @@ impl<'host> ServiceCommands<'host> {
             error => io::Error::other(error),
         })?;
         Ok(Self {
-            host,
             program,
             cwd,
             environment,
@@ -256,8 +246,6 @@ impl<'host> ServiceCommands<'host> {
         original: &Arc<SnapshotContext>,
         args: Vec<OsString>,
     ) -> Result<Outcome, ServiceFailure> {
-        let (_stop, receiver) =
-            operation(original, self.host).map_err(ServiceFailure::Admission)?;
         let request = Request {
             program: self.program.clone(),
             args,
@@ -272,13 +260,9 @@ impl<'host> ServiceCommands<'host> {
                 cleanup: Duration::from_secs(3),
             },
         };
-        let outcome = run(request, Retention::Full, &mut IgnoreChunks, receiver)
+        run(request, Retention::Full, &mut IgnoreChunks, original)
             .await
-            .map_err(|error| ServiceFailure::Process(Box::new(error)))?;
-        if outcome.cleanup != Cleanup::Complete || outcome.remaining.is_some() {
-            return Err(ServiceFailure::Manager(Box::new(outcome)));
-        }
-        Ok(outcome)
+            .map_err(|error| ServiceFailure::Process(Box::new(error)))
     }
     pub async fn execute(
         &self,
@@ -299,8 +283,6 @@ mod tests {
     use super::*;
     #[cfg(target_os = "linux")]
     use graphit_core::file_lock::Cancellation;
-    #[cfg(target_os = "linux")]
-    use graphit_process::{HostLimits, HostReadiness, HostShutdown};
     #[cfg(target_os = "linux")]
     use std::time::Instant;
 
@@ -548,16 +530,6 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    async fn host() -> ProcessHost {
-        let service = Cancellation::default();
-        let host = ProcessHost::install(&service, HostLimits::new(1, 1).unwrap()).unwrap();
-        assert!(matches!(
-            host.ready(Instant::now() + Duration::from_secs(5)).await,
-            HostReadiness::Ready
-        ));
-        host
-    }
-    #[cfg(target_os = "linux")]
     fn context() -> Arc<SnapshotContext> {
         Arc::new(SnapshotContext::new(
             Instant::now() + Duration::from_secs(60),
@@ -598,10 +570,8 @@ mod tests {
         let unit = runtime
             .join("systemd/user")
             .join(format!("{}.service", definition.name));
-        let host = host().await;
         let original = context();
         let commands = ServiceCommands::resolve(
-            &host,
             ServicePlatform::Systemd,
             uid,
             root.path().to_path_buf(),
@@ -780,10 +750,6 @@ mod tests {
         cleanup.completed = true;
         drop(service);
         drop(cleanup);
-        assert!(matches!(
-            host.shutdown(Instant::now() + Duration::from_secs(5)).await,
-            HostShutdown::Joined(_)
-        ));
     }
 
     #[cfg(target_os = "linux")]
@@ -793,7 +759,6 @@ mod tests {
         let definition = definition(std::env::current_exe().unwrap());
         let registration = root.path().join(format!("{}.service", definition.name));
         std::fs::write(&registration, b"previous registration").unwrap();
-        let host = host().await;
         let original = context();
         let mut environment: Vec<_> = std::env::vars_os().collect();
         environment
@@ -807,7 +772,6 @@ mod tests {
             format!("unix:path={}/absent-bus", root.path().display()).into(),
         ));
         let commands = ServiceCommands::resolve(
-            &host,
             ServicePlatform::Systemd,
             1000,
             root.path().to_path_buf(),
@@ -832,10 +796,6 @@ mod tests {
             b"previous registration"
         );
         drop(service);
-        assert!(matches!(
-            host.shutdown(Instant::now() + Duration::from_secs(5)).await,
-            HostShutdown::Joined(_)
-        ));
     }
 
     #[cfg(target_os = "linux")]
@@ -844,11 +804,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let definition = definition(std::env::current_exe().unwrap());
         let registration = root.path().join(format!("{}.service", definition.name));
-        let host = host().await;
         let original = context();
         original.cancellation().cancel();
         let commands = ServiceCommands::resolve(
-            &host,
             ServicePlatform::Systemd,
             1000,
             root.path().to_path_buf(),
@@ -867,9 +825,5 @@ mod tests {
         assert!(service.install(&original, false).await.is_err());
         assert!(!registration.exists());
         drop(service);
-        assert!(matches!(
-            host.shutdown(Instant::now() + Duration::from_secs(5)).await,
-            HostShutdown::Joined(_)
-        ));
     }
 }

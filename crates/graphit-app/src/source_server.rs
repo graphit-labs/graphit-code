@@ -1943,7 +1943,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn ask_join_failure_still_drains_the_real_retained_live_child() {
+    async fn ask_shutdown_failure_still_drains_the_real_retained_live_child() {
         let mut fixture = super::test_fixture::fixture(
             &[
                 Permission::Read(Module::Knowledge),
@@ -1960,26 +1960,17 @@ mod tests {
             .await;
         assert!(owner.spawned());
         assert!(!owner.clean_joined().await);
-        let (ask, _ask_directory) =
-            crate::knowledge_ask_service::tests::with_terminal_host_join_failure().await;
+        let (ask, _ask_directory, held) =
+            crate::knowledge_ask_service::tests::with_held_cli_slots();
         Arc::get_mut(&mut fixture.server.0).unwrap().ask = Some(Arc::new(
             crate::knowledge_ask_service::AskAvailability::Available(Box::new(ask)),
         ));
 
         let error = fixture.server.shutdown().await.unwrap_err();
-        let join = error
-            .get_ref()
-            .unwrap()
-            .downcast_ref::<tokio::task::JoinError>()
-            .unwrap();
-        assert!(join.is_panic());
-        assert!(
-            error
-                .to_string()
-                .contains("controlled join failure after actual Host shutdown")
-        );
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         // This only reads the actual join receipt; it does not observe/join the child.
         assert!(owner.clean_joined().await);
+        drop(held);
         fixture.server.shutdown().await.unwrap();
         native.service().unwrap().shutdown().await.unwrap();
     }

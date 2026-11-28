@@ -11,7 +11,7 @@ use graphit_ai::{
     },
 };
 use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
-use graphit_process::{Cleanup, PipeEnd, SinkFailure};
+use graphit_process::SinkFailure;
 use std::{
     io,
     net::TcpListener,
@@ -155,7 +155,6 @@ fn answer<'a>(r: &'a CodexReceipt<'_>) -> &'a str {
 async fn native_events_arrive_before_exit_with_serial_backpressure_and_original() {
     for requested_model in [None, Some("captured-model")] {
         let dir = TempDir::new().unwrap();
-        let host = Host::new().await;
         let c = original();
         let w = wire();
         let mut run = CodexCompletionRun::new(&c, requested_model, &w, state()).unwrap();
@@ -170,9 +169,8 @@ async fn native_events_arrive_before_exit_with_serial_backpressure_and_original(
             0,
             &[(true, &start), (true, &msg), (true, &end)],
         );
-        let mut result = run_codex(
+        let result = run_codex(
             &mut run,
-            &host.host,
             request,
             AttemptPurpose::Request,
             None,
@@ -190,17 +188,13 @@ async fn native_events_arrive_before_exit_with_serial_backpressure_and_original(
         assert_eq!(r.known_events(), 3);
         assert_eq!(r.frames(), 3);
         assert_eq!(r.classification(), CodexClassification::Structured);
-        assert!(
-            matches!(r.process(),Some(Ok(o)) if o.pipes.stdout==PipeEnd::Eof && o.status.success())
-        );
-        host.finish(&mut result).await;
+        assert!(matches!(r.process(),Some(Ok(o)) if o.status.success()));
     }
 }
 
 #[tokio::test]
 async fn fragmented_unicode_crlf_multiple_frames_and_final_fragment_require_eof() {
     let dir = TempDir::new().unwrap();
-    let host = Host::new().await;
     let c = original();
     let w = wire();
     let mut run = CodexCompletionRun::new(&c, Some("m"), &w, state()).unwrap();
@@ -224,10 +218,9 @@ async fn fragmented_unicode_crlf_multiple_frames_and_final_fragment_require_eof(
             (true, END),
         ],
     );
-    let (mut result, ()) = tokio::join!(
+    let (result, ()) = tokio::join!(
         run_codex(
             &mut run,
-            &host.host,
             request,
             AttemptPurpose::Request,
             None,
@@ -241,7 +234,6 @@ async fn fragmented_unicode_crlf_multiple_frames_and_final_fragment_require_eof(
     assert_eq!(sink.events, 3);
     assert_eq!(r.frames(), 4);
     assert_eq!(r.accepted().stderr, 10);
-    host.finish(&mut result).await;
 }
 #[tokio::test]
 async fn unknown_and_stderr_never_establish_structured_or_answer() {
@@ -250,15 +242,13 @@ async fn unknown_and_stderr_never_establish_structured_or_answer() {
         (false, &b"stderr is not an answer \xff"[..]),
     ] {
         let dir = TempDir::new().unwrap();
-        let host = Host::new().await;
         let c = original();
         let w = wire();
         let mut run = CodexCompletionRun::new(&c, Some("m"), &w, state()).unwrap();
         let mut sink = Sink::new(&c);
         let l = socket();
-        let mut result = run_codex(
+        let result = run_codex(
             &mut run,
-            &host.host,
             raw(dir.path(), &l, out, bytes),
             AttemptPurpose::Request,
             None,
@@ -275,7 +265,6 @@ async fn unknown_and_stderr_never_establish_structured_or_answer() {
             result.as_ref().unwrap().completion(),
             Some(CompletionOutcome::EvidenceUnavailable(_))
         ));
-        host.finish(&mut result).await;
     }
 }
 #[tokio::test]
@@ -295,16 +284,14 @@ async fn invalid_known_provider_and_sink_errors_keep_real_terminal_and_safe_caus
         (&line(START), CompletionFailureKind::Phase, true),
     ] {
         let dir = TempDir::new().unwrap();
-        let host = Host::new().await;
         let c = original();
         let w = wire();
         let mut run = CodexCompletionRun::new(&c, Some("m"), &w, state()).unwrap();
         let mut sink = Sink::new(&c);
         sink.fail = sink_fail;
         let l = socket();
-        let mut result = run_codex(
+        let result = run_codex(
             &mut run,
-            &host.host,
             raw(dir.path(), &l, true, bytes),
             AttemptPurpose::Request,
             None,
@@ -331,13 +318,11 @@ async fn invalid_known_provider_and_sink_errors_keep_real_terminal_and_safe_caus
                 break;
             }
         }
-        host.finish(&mut result).await;
     }
 }
 #[tokio::test]
 async fn nonzero_exit_never_publishes_successful_completion() {
     let dir = TempDir::new().unwrap();
-    let host = Host::new().await;
     let c = original();
     let w = wire();
     let mut run = CodexCompletionRun::new(&c, Some("m"), &w, state()).unwrap();
@@ -347,10 +332,9 @@ async fn nonzero_exit_never_publishes_successful_completion() {
     bytes.extend(line(&message("candidate")));
     bytes.extend_from_slice(END);
     let request = sequence(dir.path(), &l, 7, &[(true, &bytes)]);
-    let (mut result, ()) = tokio::join!(
+    let (result, ()) = tokio::join!(
         run_codex(
             &mut run,
-            &host.host,
             request,
             AttemptPurpose::Request,
             None,
@@ -364,13 +348,11 @@ async fn nonzero_exit_never_publishes_successful_completion() {
     assert!(e.receipt().completion().is_none());
     assert!(matches!(e.receipt().process(),Some(Ok(o)) if o.status.code()==Some(7)));
     assert_eq!(run.totals().observed_input_tokens, 8);
-    host.finish(&mut result).await;
 }
 #[tokio::test]
 async fn consuming_parts_keep_nonzero_terminal_usage_after_attempt_scope() {
     let dir = TempDir::new().unwrap();
-    let host = Host::new().await;
-    let (mut process, usage) = {
+    let (process, usage) = {
         let c = original();
         let model = String::from("captured-owned-parts-model");
         let w = wire();
@@ -383,7 +365,6 @@ async fn consuming_parts_keep_nonzero_terminal_usage_after_attempt_scope() {
         let (result, ()) = tokio::join!(
             run_codex(
                 &mut run,
-                &host.host,
                 sequence(dir.path(), &l, 7, &[(true, &bytes)]),
                 AttemptPurpose::Request,
                 None,
@@ -420,13 +401,11 @@ async fn consuming_parts_keep_nonzero_terminal_usage_after_attempt_scope() {
     assert!(
         matches!(usage, UsageEvidence::Observed(v) if v.input_tokens == 8 && v.output_tokens == 3)
     );
-    host.finish_process(process.as_mut()).await;
 }
 #[tokio::test]
 async fn consuming_parts_keep_owned_state_cause_after_attempt_scope() {
     let dir = TempDir::new().unwrap();
-    let host = Host::new().await;
-    let (mut process, failure) = {
+    let (process, failure) = {
         let c = original();
         let model = String::from("captured-owned-parts-model");
         let w = wire();
@@ -437,7 +416,6 @@ async fn consuming_parts_keep_owned_state_cause_after_attempt_scope() {
         let (result, ()) = tokio::join!(
             run_codex(
                 &mut run,
-                &host.host,
                 raw(dir.path(), &l, true, bytes),
                 AttemptPurpose::Request,
                 None,
@@ -459,13 +437,11 @@ async fn consuming_parts_keep_owned_state_cause_after_attempt_scope() {
     assert!(process.is_some());
     assert_eq!(failure.kind(), CompletionFailureKind::Provider);
     assert!(!format!("{failure:?} {failure}").contains("owned-state-private-canary"));
-    host.finish_process(process.as_mut()).await;
 }
 #[tokio::test]
 async fn consuming_parts_keep_owned_context_cause_without_process_placeholder() {
     let dir = TempDir::new().unwrap();
-    let host = Host::new().await;
-    let (mut process, cause, diagnostic) = {
+    let (cause, diagnostic) = {
         let cancellation = Cancellation::default();
         let c = Arc::new(SnapshotContext::new(
             Instant::now() + Duration::from_secs(10),
@@ -478,7 +454,6 @@ async fn consuming_parts_keep_owned_context_cause_without_process_placeholder() 
         cancellation.cancel();
         let failure = run_codex(
             &mut run,
-            &host.host,
             native(dir.path(), Vec::new()),
             AttemptPurpose::Request,
             None,
@@ -499,20 +474,18 @@ async fn consuming_parts_keep_owned_context_cause_without_process_placeholder() 
         assert!(parts.process.is_none());
         assert_eq!(parts.frames, 0);
         assert_eq!(parts.known_events, 0);
-        (parts.process, failure.cause.unwrap(), diagnostic)
+        (failure.cause.unwrap(), diagnostic)
     };
     assert_eq!(cause.to_string(), diagnostic);
     assert_eq!(
         std::error::Error::source(&cause).unwrap().to_string(),
         diagnostic
     );
-    host.finish_process(process.as_mut()).await;
 }
 #[tokio::test]
 async fn consumer_byte_frame_and_response_caps_stop_without_plain_fallback() {
     for case in 0..4 {
         let dir = TempDir::new().unwrap();
-        let host = Host::new().await;
         let c = original();
         let mut w = wire();
         let mut sl = stream();
@@ -534,9 +507,8 @@ async fn consumer_byte_frame_and_response_caps_stop_without_plain_fallback() {
         let l = socket();
         let mut bytes = line(START);
         bytes.extend(line(&message("oversized")));
-        let mut result = run_codex(
+        let result = run_codex(
             &mut run,
-            &host.host,
             raw(dir.path(), &l, case != 1, &bytes),
             AttemptPurpose::Request,
             None,
@@ -555,13 +527,11 @@ async fn consumer_byte_frame_and_response_caps_stop_without_plain_fallback() {
             _ => unreachable!(),
         };
         assert!(e.receipt().process().is_some());
-        host.finish(&mut result).await;
     }
 }
 #[tokio::test]
 async fn cancellation_after_event_awaits_supervisor_cleanup_and_keeps_no_answer() {
     let dir = TempDir::new().unwrap();
-    let host = Host::new().await;
     let c = original();
     let w = wire();
     let mut run = CodexCompletionRun::new(&c, Some("m"), &w, state()).unwrap();
@@ -569,9 +539,8 @@ async fn cancellation_after_event_awaits_supervisor_cleanup_and_keeps_no_answer(
     sink.cancel = true;
     let l = socket();
     let request = sequence(dir.path(), &l, 0, &[(true, &line(START))]);
-    let mut result = run_codex(
+    let result = run_codex(
         &mut run,
-        &host.host,
         request,
         AttemptPurpose::Request,
         None,
@@ -585,14 +554,12 @@ async fn cancellation_after_event_awaits_supervisor_cleanup_and_keeps_no_answer(
         matches!(e.receipt().completion(),Some(CompletionOutcome::Failed(f)) if f.io_kind()==Some(io::ErrorKind::Interrupted))
     );
     assert_eq!(sink.events, 1);
-    host.finish(&mut result).await;
 }
 
 #[tokio::test]
 async fn exact_frame_cap_accepts_lf_crlf_and_split_crlf() {
     for case in 0..3 {
         let dir = TempDir::new().unwrap();
-        let host = Host::new().await;
         let c = original();
         let mut w = wire();
         w.frame_bytes = START.len();
@@ -601,7 +568,7 @@ async fn exact_frame_cap_accepts_lf_crlf_and_split_crlf() {
         let l = socket();
         let mut bytes = START.to_vec();
         bytes.extend_from_slice(if case == 0 { b"\n" } else { b"\r\n" });
-        let mut result = if case == 2 {
+        let result = if case == 2 {
             let request = sequence(
                 dir.path(),
                 &l,
@@ -611,7 +578,6 @@ async fn exact_frame_cap_accepts_lf_crlf_and_split_crlf() {
             let (result, ()) = tokio::join!(
                 run_codex(
                     &mut run,
-                    &host.host,
                     request,
                     AttemptPurpose::Request,
                     None,
@@ -624,7 +590,6 @@ async fn exact_frame_cap_accepts_lf_crlf_and_split_crlf() {
         } else {
             run_codex(
                 &mut run,
-                &host.host,
                 raw(dir.path(), &l, true, &bytes),
                 AttemptPurpose::Request,
                 None,
@@ -635,23 +600,20 @@ async fn exact_frame_cap_accepts_lf_crlf_and_split_crlf() {
         };
         assert_eq!(result.as_ref().unwrap().frames(), 1);
         assert_eq!(sink.events, 1);
-        host.finish(&mut result).await;
     }
 }
 #[tokio::test]
 async fn terminal_nonzero_remains_first_cause_when_final_fragment_is_invalid() {
     let dir = TempDir::new().unwrap();
-    let host = Host::new().await;
     let c = original();
     let w = wire();
     let mut run = CodexCompletionRun::new(&c, Some("m"), &w, state()).unwrap();
     let mut sink = Sink::new(&c);
     let l = socket();
     let request = sequence(dir.path(), &l, 7, &[(true, b"invalid-final-fragment")]);
-    let (mut result, ()) = tokio::join!(
+    let (result, ()) = tokio::join!(
         run_codex(
             &mut run,
-            &host.host,
             request,
             AttemptPurpose::Request,
             None,
@@ -666,13 +628,11 @@ async fn terminal_nonzero_remains_first_cause_when_final_fragment_is_invalid() {
         matches!(e.receipt().completion(),Some(CompletionOutcome::Failed(f)) if f.kind()==CompletionFailureKind::Wire)
     );
     assert!(matches!(e.receipt().process(),Some(Ok(o)) if o.status.code()==Some(7)));
-    host.finish(&mut result).await;
 }
 #[tokio::test]
 async fn decoded_usage_survives_sink_rejection_and_cancellation_on_turn_completed() {
     for cancel in [false, true] {
         let dir = TempDir::new().unwrap();
-        let host = Host::new().await;
         let c = original();
         let w = wire();
         let mut run = CodexCompletionRun::new(&c, Some("m"), &w, state()).unwrap();
@@ -683,9 +643,8 @@ async fn decoded_usage_survives_sink_rejection_and_cancellation_on_turn_complete
         let mut bytes = line(START);
         bytes.extend(line(&message("candidate")));
         bytes.extend_from_slice(b"{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":8,\"cached_input_tokens\":2,\"output_tokens\":3,\"reasoning_output_tokens\":1,\"cache_write_input_tokens\":9}}\n");
-        let mut result = run_codex(
+        let result = run_codex(
             &mut run,
-            &host.host,
             raw(dir.path(), &l, true, &bytes),
             AttemptPurpose::Request,
             None,
@@ -710,14 +669,12 @@ async fn decoded_usage_survives_sink_rejection_and_cancellation_on_turn_complete
         if !cancel {
             assert!(matches!(e.reason(), CodexReason::Sink(SinkFailure::Closed)));
         }
-        host.finish(&mut result).await;
     }
 }
 #[tokio::test]
 async fn prelaunch_policy_and_context_have_no_fabricated_terminal() {
     for cancel in [false, true] {
         let dir = TempDir::new().unwrap();
-        let host = Host::new().await;
         let c = original();
         let w = wire();
         let mut run = CodexCompletionRun::new(&c, Some("m"), &w, state()).unwrap();
@@ -728,9 +685,8 @@ async fn prelaunch_policy_and_context_have_no_fabricated_terminal() {
         if cancel {
             c.cancellation().cancel();
         }
-        let mut result = run_codex(
+        let result = run_codex(
             &mut run,
-            &host.host,
             raw(dir.path(), &l, true, b""),
             AttemptPurpose::Request,
             None,
@@ -749,14 +705,12 @@ async fn prelaunch_policy_and_context_have_no_fabricated_terminal() {
         } else {
             assert!(matches!(e.reason(), CodexReason::Policy));
         }
-        host.finish(&mut result).await;
     }
 }
 
 #[tokio::test]
 async fn real_spawn_failure_keeps_not_spawned_terminal_without_wire_eof_or_answer() {
     let dir = TempDir::new().unwrap();
-    let host = Host::new().await;
     let c = original();
     let w = wire();
     let mut run = CodexCompletionRun::new(&c, Some("m"), &w, state()).unwrap();
@@ -764,9 +718,8 @@ async fn real_spawn_failure_keeps_not_spawned_terminal_without_wire_eof_or_answe
     let l = socket();
     let mut request = raw(dir.path(), &l, true, START);
     request.program = dir.path().join("missing-fixture.exe");
-    let mut result = run_codex(
+    let result = run_codex(
         &mut run,
-        &host.host,
         request,
         AttemptPurpose::Request,
         None,
@@ -777,19 +730,15 @@ async fn real_spawn_failure_keeps_not_spawned_terminal_without_wire_eof_or_answe
     let e = result.as_ref().err().unwrap();
     assert!(matches!(e.reason(), CodexReason::Process));
     assert!(e.receipt().completion().is_none());
-    assert!(
-        matches!(e.receipt().process(),Some(Err(f)) if f.status.is_none() && f.pipes.stdout==PipeEnd::NotSpawned && f.pipes.stderr==PipeEnd::NotSpawned)
-    );
+    assert!(matches!(e.receipt().process(),Some(Err(f)) if f.status.is_none()));
     assert_eq!(sink.events, 0);
     assert_eq!(run.admitted_attempts(), 1);
     assert_eq!(run.totals().unavailable_attempts, 1);
-    host.finish(&mut result).await;
 }
 
 #[tokio::test]
 async fn original_deadline_drops_pending_codex_callback_then_awaits_real_cleanup() {
     let dir = TempDir::new().unwrap();
-    let host = Host::new().await;
     let c = Arc::new(SnapshotContext::new(
         Instant::now() + Duration::from_secs(1),
         Cancellation::default(),
@@ -800,9 +749,8 @@ async fn original_deadline_drops_pending_codex_callback_then_awaits_real_cleanup
     sink.pending = true;
     let l = socket();
     let request = sequence(dir.path(), &l, 0, &[(true, &line(START))]);
-    let mut result = run_codex(
+    let result = run_codex(
         &mut run,
-        &host.host,
         request,
         AttemptPurpose::Request,
         None,
@@ -820,54 +768,10 @@ async fn original_deadline_drops_pending_codex_callback_then_awaits_real_cleanup
     );
     assert_eq!(run.admitted_attempts(), 1);
     assert_eq!(run.totals().unavailable_attempts, 1);
-    host.finish(&mut result).await;
 }
 
-#[tokio::test]
-async fn host_cancellation_drops_pending_callback_without_eof_replay_or_new_context() {
-    let dir = TempDir::new().unwrap();
-    let host = Host::new().await;
-    let c = original();
-    let w = wire();
-    let mut run = CodexCompletionRun::new(&c, Some("m"), &w, state()).unwrap();
-    let mut sink = Sink::new(&c);
-    sink.pending = true;
-    let started = Arc::new(tokio::sync::Notify::new());
-    sink.started = Some(started.clone());
-    let service = host._service.clone();
-    let l = socket();
-    let request = sequence(dir.path(), &l, 0, &[(true, &line(START))]);
-    let stop = async {
-        started.notified().await;
-        service.cancel();
-    };
-    let (mut result, ()) = tokio::join!(
-        run_codex(
-            &mut run,
-            &host.host,
-            request,
-            AttemptPurpose::Request,
-            None,
-            stream(),
-            &mut sink
-        ),
-        stop
-    );
-    let e = result.as_ref().err().unwrap();
-    assert!(matches!(e.reason(), CodexReason::Process));
-    assert_eq!(sink.events, 1);
-    assert_eq!(sink.dropped, 1);
-    assert_eq!(e.receipt().frames(), 1);
-    assert_eq!(e.receipt().known_events(), 0);
-    assert!(c.check().is_ok());
-    assert!(matches!(e.receipt().process(), Some(Err(_))));
-    assert!(e.receipt().completion().is_none());
-    assert_eq!(run.totals().unavailable_attempts, 1);
-    host.finish(&mut result).await;
-}
 async fn original_stops_pending_eof_callback(cancel: bool) {
     let dir = TempDir::new().unwrap();
-    let host = Host::new().await;
     let c = if cancel {
         original()
     } else {
@@ -893,10 +797,9 @@ async fn original_stops_pending_eof_callback(cancel: bool) {
             _=tokio::time::sleep_until(deadline.into())=>{}
         }
     };
-    let (mut result, ()) = tokio::join!(
+    let (result, ()) = tokio::join!(
         run_codex(
             &mut run,
-            &host.host,
             request,
             AttemptPurpose::Request,
             None,
@@ -924,17 +827,11 @@ async fn original_stops_pending_eof_callback(cancel: bool) {
         panic!("the native process must report its terminal result");
     };
     assert!(process.status.success());
-    assert_eq!(
-        (process.pipes.stdout, process.pipes.stderr),
-        (PipeEnd::Eof, PipeEnd::Eof)
-    );
-    assert_eq!(process.cleanup, Cleanup::Complete);
     assert_eq!(run.totals().observed_input_tokens, 8);
     assert_eq!(run.totals().observed_cached_input_tokens, 2);
     assert_eq!(run.totals().observed_output_tokens, 3);
     assert_eq!(run.totals().observed_reasoning_output_tokens, 1);
     assert_eq!(run.totals().observed_attempts, 1);
-    host.finish(&mut result).await;
 }
 #[tokio::test]
 async fn original_cancel_drops_pending_final_fragment_after_actual_process_eof() {
@@ -949,7 +846,6 @@ async fn original_deadline_drops_pending_final_fragment_after_actual_process_eof
 async fn observed_usage_is_returned_for_actual_nonzero_and_late_wire_failure() {
     for malformed in [false, true] {
         let dir = TempDir::new().unwrap();
-        let host = Host::new().await;
         let c = original();
         let w = wire();
         let mut run = CodexCompletionRun::new(&c, Some("m"), &w, state()).unwrap();
@@ -966,10 +862,9 @@ async fn observed_usage_is_returned_for_actual_nonzero_and_late_wire_failure() {
         } else {
             sequence(dir.path(), &l, 7, &[(true, &bytes)])
         };
-        let (mut result, ()) = tokio::join!(
+        let (result, ()) = tokio::join!(
             run_codex(
                 &mut run,
-                &host.host,
                 request,
                 AttemptPurpose::Request,
                 None,
@@ -1013,6 +908,5 @@ async fn observed_usage_is_returned_for_actual_nonzero_and_late_wire_failure() {
                 matches!(receipt.process(),Some(Ok(process)) if process.status.code()==Some(7))
             );
         }
-        host.finish(&mut result).await;
     }
 }

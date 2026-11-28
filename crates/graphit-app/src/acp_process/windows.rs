@@ -1,98 +1,16 @@
-//! Windows ACP custody using the existing Process spawn boundary and pinned Job Object SDK.
-use super::windows_child::{self, Child, reason_error as spawn_error};
+//! Windows ACP custody using the pinned Job Object SDK.
+use super::windows_child::{self, Child};
 use super::*;
-use graphit_process::{Reason, SpawnPhase};
 
 /// Owners kept alive until the Job tree is confirmed gone.
 pub(super) struct Retained {
-    _child: Option<Child>,
-    _spawn_failure: Option<Box<graphit_process::SpawnFailure>>,
+    _child: Child,
 }
 pub(super) fn spawn(
     command: Command,
     permit: OwnedSemaphorePermit,
-    original: &Arc<SnapshotContext>,
-    limits: Limits,
-    wire: &CodexWireLimits,
 ) -> Result<(Child, OwnedSemaphorePermit), SpawnFailure> {
-    match windows_child::spawn(command) {
-        Ok(windows_child::Spawn {
-            child,
-            failure: None,
-        }) => Ok((child, permit)),
-        Ok(windows_child::Spawn {
-            mut child,
-            failure: Some(reason),
-        }) => {
-            let error = spawn_error(reason);
-            child.stdin.take();
-            let stdout = child.stdout.take();
-            let stderr = child.stderr.take();
-            let mut input = Input::new(stdout, Arc::clone(original), *wire, limits.stdout_bytes);
-            input.eof = input.pipe.is_none();
-            input.error = Some(error.kind());
-            let input = Arc::new(StdMutex::new(input));
-            let permit = Arc::new(StdMutex::new(Some(permit)));
-            let stop = Cancellation::default();
-            stop.cancel();
-            // The helper preserves a RAW recovered child. Its real wait and
-            // pipe drain run in the existing ACP owner, without claiming Job ownership.
-            let state = OwnerState::Joining(tokio::spawn(
-                Run {
-                    child,
-                    stderr,
-                    input: Arc::clone(&input),
-                    stop: stop.clone(),
-                    dropped: Arc::new(AtomicBool::new(true)),
-                    service_stop: stop.clone(),
-                    original: Arc::clone(original),
-                    limits,
-                    permit: Arc::clone(&permit),
-                    unconfirmed: Some((SpawnPhase::ChildObserved, reason)),
-                }
-                .retire(),
-            ));
-            let owner = Arc::new(AcpProcessOwner {
-                state: Mutex::new(state),
-                permit,
-                input,
-                stop,
-            });
-            Err(SpawnFailure {
-                error,
-                owner: Some(owner),
-            })
-        }
-        Err(failure) => {
-            let error = spawn_error(failure.reason);
-            if matches!(failure.phase, SpawnPhase::BeforeNative) && failure.child.is_none() {
-                return Err(error.into());
-            }
-            // NativeAttempted without a handle is unknown birth, not NotSpawned.
-            // Keep the original failure and admission in the caller's registered owner.
-            let mut input = Input::new(None, Arc::clone(original), *wire, limits.stdout_bytes);
-            input.eof = true;
-            input.error = Some(error.kind());
-            let input = Arc::new(StdMutex::new(input));
-            let permit = Arc::new(StdMutex::new(Some(permit)));
-            let stop = Cancellation::default();
-            stop.cancel();
-            let state = OwnerState::Retained(Retained {
-                _child: None,
-                _spawn_failure: Some(failure),
-            });
-            let owner = Arc::new(AcpProcessOwner {
-                state: Mutex::new(state),
-                permit,
-                input,
-                stop,
-            });
-            Err(SpawnFailure {
-                error,
-                owner: Some(owner),
-            })
-        }
-    }
+    Ok((windows_child::spawn(command)?, permit))
 }
 pub(super) struct Run {
     pub child: Child,
@@ -104,7 +22,6 @@ pub(super) struct Run {
     pub original: Arc<SnapshotContext>,
     pub limits: Limits,
     pub permit: Arc<StdMutex<Option<OwnedSemaphorePermit>>>,
-    pub unconfirmed: Option<(SpawnPhase, Reason)>,
 }
 impl Run {
     pub(super) async fn retire(self) -> Retirement {
@@ -118,7 +35,6 @@ impl Run {
             original,
             limits,
             permit,
-            unconfirmed,
         } = self;
         let _retained_permit = permit;
         let mut incoming = Incoming {
@@ -207,11 +123,8 @@ impl Run {
         let signal_error = signal_error.map(|error| error.kind());
         let wait_error = prior_wait_error.or_else(|| waited.as_ref().err().map(io::Error::kind));
         let status = waited.ok();
-        if unconfirmed.is_some() || status.is_none() || !child.tree_joined() {
-            return Retirement::Retained(Retained {
-                _child: Some(child),
-                _spawn_failure: None,
-            });
+        if status.is_none() || !child.tree_joined() {
+            return Retirement::Retained(Retained { _child: child });
         }
         Retirement::Joined(Observation {
             status: status.expect("successful whole-Job wait"),

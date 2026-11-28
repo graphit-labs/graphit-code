@@ -7,7 +7,6 @@ use graphit_daemon::{
     control::{ServiceFiles, UserService},
     services::{ServiceCommands, ServiceDefinition, ServicePlatform},
 };
-use graphit_process::ProcessHost;
 use sha2::{Digest, Sha256};
 use std::{
     ffi::{OsStr, OsString},
@@ -16,15 +15,14 @@ use std::{
     sync::Arc,
 };
 
-/// Compose a native service against one installation and one invocation's host.
+/// Compose a native service against one installation.
 /// The returned owner does not retain a request or infer a detached fallback.
-pub fn compose_service<'host>(
-    host: &'host ProcessHost,
+pub fn compose_service(
     installation: &InstallationPaths,
     executable: &Path,
     environment: &[(OsString, OsString)],
     original: &Arc<SnapshotContext>,
-) -> io::Result<UserService<'host>> {
+) -> io::Result<UserService> {
     original.check()?;
     original.required_deadline()?;
     let name = service_name(installation);
@@ -49,7 +47,6 @@ pub fn compose_service<'host>(
     }
     original.check()?;
     let commands = ServiceCommands::resolve(
-        host,
         platform,
         uid,
         installation.root().to_owned(),
@@ -261,7 +258,7 @@ pub async fn manager_availability(
     result
 }
 
-/// Captured inputs for one launcher invocation. The caller owns the host and client.
+/// Captured inputs for one launcher invocation. The caller owns the client.
 /// The client must disable proxies and redirects for the exact loopback authority.
 pub struct Inputs<'a> {
     pub installation: &'a InstallationPaths,
@@ -291,11 +288,12 @@ pub enum Failure {
         acknowledged: Option<crate::daemon_control::Reply>,
     },
     #[cfg(target_os = "linux")]
-    Detached(graphit_process::DetachedFailure),
+    Detached(io::Error),
     #[cfg(target_os = "linux")]
     Startup {
         cause: io::Error,
-        cleanup: Option<graphit_process::DetachedFailure>,
+        /// The daemon's exit status, when stopping it was confirmed.
+        stopped: Option<std::process::ExitStatus>,
     },
 }
 impl std::fmt::Display for Failure {
@@ -321,12 +319,12 @@ impl std::fmt::Display for Failure {
                 acknowledged.is_some()
             ),
             #[cfg(target_os = "linux")]
-            Self::Detached(error) => write!(f, "detached daemon: {}", error.cause),
+            Self::Detached(error) => write!(f, "detached daemon: {error}"),
             #[cfg(target_os = "linux")]
-            Self::Startup { cause, cleanup } => write!(
+            Self::Startup { cause, stopped } => write!(
                 f,
-                "daemon readiness failed: {cause}; cleanup complete={}",
-                cleanup.is_none()
+                "daemon readiness failed: {cause}; stopped={}",
+                stopped.is_some()
             ),
         }
     }
@@ -338,7 +336,7 @@ impl std::error::Error for Failure {
             Self::Manager(error) => error,
             Self::AfterStop { cause, .. } => cause,
             #[cfg(target_os = "linux")]
-            Self::Detached(error) => &error.cause,
+            Self::Detached(error) => error,
             #[cfg(target_os = "linux")]
             Self::Startup { cause, .. } => cause,
         })
@@ -474,7 +472,7 @@ pub async fn readiness(
     inputs: &Inputs<'_>,
     original: &graphit_hub::policy::RequestContext<'_>,
     expected_pid: Option<u32>,
-    #[cfg(target_os = "linux")] mut startup: Option<&mut graphit_process::DetachedStartup>,
+    #[cfg(target_os = "linux")] mut startup: Option<&mut graphit_process::Detached>,
 ) -> io::Result<crate::daemon_control::Reply> {
     loop {
         original.check()?;
@@ -563,7 +561,7 @@ async fn start_detached(
         return Err(io::Error::new(io::ErrorKind::WouldBlock, "daemon is already stopping").into());
     }
     original.check()?;
-    let request = graphit_process::DetachedRequest {
+    let request = graphit_process::Request {
         program: inputs.executable.to_owned(),
         args: vec![
             "--global-dir".into(),
@@ -573,22 +571,35 @@ async fn start_detached(
         ],
         cwd: inputs.installation.root().to_owned(),
         environment: inputs.environment.to_vec(),
-        termination_grace: inputs.termination_grace,
-        cleanup: inputs.cleanup,
+        stdin: None,
+        limits: graphit_process::Limits {
+            stdin_bytes: 0,
+            stdout_bytes: 0,
+            stderr_bytes: 0,
+            termination_grace: inputs.termination_grace,
+            cleanup: inputs.cleanup,
+        },
     };
-    let mut startup = graphit_process::spawn_detached(request, original.snapshot())
-        .await
-        .map_err(Failure::Detached)?;
+    let mut startup = graphit_process::spawn_detached(request).map_err(Failure::Detached)?;
     let reply = readiness(inputs, original, Some(startup.pid()), Some(&mut startup)).await;
+    let reply = reply.and_then(|reply| {
+        original.check()?;
+        match startup.try_wait()? {
+            None => Ok(reply),
+            Some(status) => Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                format!("daemon exited after readiness: {status}"),
+            )),
+        }
+    });
     match reply {
         Ok(reply) => {
-            startup.commit().map_err(Failure::Detached)?;
+            startup.commit();
             Ok(Outcome::Running(reply))
         }
         Err(cause) => {
-            let deadline = startup.cleanup_deadline()?;
-            let cleanup = startup.cancel_join(deadline).await.err();
-            Err(Failure::Startup { cause, cleanup })
+            let stopped = startup.cancel().await;
+            Err(Failure::Startup { cause, stopped })
         }
     }
 }
@@ -596,7 +607,6 @@ async fn start_detached(
 /// Execute using the observed native manager, or the Linux detached capability.
 /// An unsuccessful native command never selects another execution path.
 pub async fn execute(
-    host: &ProcessHost,
     inputs: Inputs<'_>,
     original: &graphit_hub::policy::RequestContext<'_>,
     command: &crate::service_entry::ServiceCommand,
@@ -612,12 +622,11 @@ pub async fn execute(
     } else {
         Some(lifecycle_lock(inputs.installation, original).await?)
     };
-    execute_inner(host, inputs, original, command).await
+    execute_inner(inputs, original, command).await
 }
 
 /// Uninstall retains this same guard across stop, unregister and local state removal.
 pub async fn execute_locked(
-    host: &ProcessHost,
     inputs: Inputs<'_>,
     original: &graphit_hub::policy::RequestContext<'_>,
     command: &crate::service_entry::ServiceCommand,
@@ -628,11 +637,10 @@ pub async fn execute_locked(
     {
         return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
     }
-    execute_inner(host, inputs, original, command).await
+    execute_inner(inputs, original, command).await
 }
 
 async fn execute_inner(
-    host: &ProcessHost,
     inputs: Inputs<'_>,
     original: &graphit_hub::policy::RequestContext<'_>,
     command: &crate::service_entry::ServiceCommand,
@@ -673,7 +681,6 @@ async fn execute_inner(
     let manager = ManagerAvailability::Available;
     if manager == ManagerAvailability::Available {
         let service = compose_service(
-            host,
             inputs.installation,
             inputs.executable,
             inputs.environment,
@@ -748,7 +755,6 @@ async fn execute_inner(
         ServiceCommand::Status => Ok(Outcome::Absent),
         ServiceCommand::Uninstall => {
             let service = compose_service(
-                host,
                 inputs.installation,
                 inputs.executable,
                 inputs.environment,

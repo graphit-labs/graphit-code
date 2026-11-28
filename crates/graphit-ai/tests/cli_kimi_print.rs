@@ -1,15 +1,11 @@
 use crate::cli_control as control;
 use crate::cli_harness::{ack, original, peer};
-use crate::kimi_cleanup as cleanup;
 use graphit_ai::cli_kimi_print::{
-    KimiPrintEvent, KimiPrintEventData, KimiPrintFailure, KimiPrintLimits, KimiPrintReason,
-    KimiPrintReceipt, KimiPrintSink, run_kimi_print,
+    KimiPrintEvent, KimiPrintEventData, KimiPrintLimits, KimiPrintReason, KimiPrintSink,
+    run_kimi_print,
 };
 use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
-use graphit_process::{
-    HostLimits, HostReadiness, HostShutdown, HostShutdownObservation, Limits, PipeEnd, ProcessHost,
-    RepairObservation, Request, SinkFailure,
-};
+use graphit_process::{Limits, Request, SinkFailure};
 use std::{
     ffi::OsString,
     io,
@@ -29,7 +25,6 @@ use tokio::sync::Notify;
 async fn invalid_print_policy_and_cancelled_original_never_spawn() {
     for cancel in [false, true] {
         let dir = TempDir::new().unwrap();
-        let host = Host::new().await;
         let c = original();
         let listener = socket();
         let mut sink = Sink::new(&c);
@@ -39,8 +34,7 @@ async fn invalid_print_policy_and_cancelled_original_never_spawn() {
             c.cancellation().cancel();
         }
         let native = request(dir.path(), &listener, "raw", &[(true, b"{}")], 0);
-        let mut result =
-            run_kimi_print(&c, &host.host, native, &|| Ok(()), limits, &mut sink).await;
+        let result = run_kimi_print(&c, native, &|| Ok(()), limits, &mut sink).await;
         let failure = result.as_ref().err().unwrap();
         if cancel {
             assert!(matches!(
@@ -53,7 +47,6 @@ async fn invalid_print_policy_and_cancelled_original_never_spawn() {
         assert!(failure.receipt().process().is_none());
         assert!(matches!(listener.accept(), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
         assert!(sink.frames.is_empty());
-        host.finish(&mut result).await;
     }
 }
 
@@ -67,57 +60,6 @@ fn wire() -> KimiPrintLimits {
         string_bytes: 8192,
         decoded_string_bytes: 8192,
         id_bytes: 256,
-    }
-}
-struct Host {
-    host: ProcessHost,
-    service: Cancellation,
-}
-impl Host {
-    async fn new() -> Self {
-        let service = Cancellation::default();
-        let host = ProcessHost::install(&service, HostLimits::new(1, 1).unwrap()).unwrap();
-        assert!(matches!(
-            host.ready(Instant::now() + Duration::from_secs(5)).await,
-            HostReadiness::Ready
-        ));
-        Self { host, service }
-    }
-    async fn finish(self, result: &mut Result<KimiPrintReceipt, KimiPrintFailure>) {
-        let receipt = match result {
-            Ok(r) => r,
-            Err(e) => e.receipt_mut(),
-        };
-        let remaining = match receipt.process_mut() {
-            Some(Ok(o)) => o.remaining.as_mut(),
-            Some(Err(e)) => e.remaining.as_mut(),
-            None => None,
-        };
-        if let Some(remaining) = remaining {
-            assert!(matches!(
-                remaining
-                    .repair(Instant::now() + Duration::from_secs(5))
-                    .await,
-                RepairObservation::Observed {
-                    cleanup: cleanup::REAPED,
-                    ..
-                }
-            ));
-        }
-        let report = match self
-            .host
-            .shutdown(Instant::now() + Duration::from_secs(5))
-            .await
-        {
-            HostShutdown::Joined(r) => r,
-            HostShutdown::Pending(mut r) => {
-                match r.repair(Instant::now() + Duration::from_secs(5)).await {
-                    HostShutdownObservation::Joined(r) => r,
-                    _ => panic!("pending host"),
-                }
-            }
-        };
-        assert!(report.failure().is_none());
     }
 }
 fn socket() -> TcpListener {
@@ -242,7 +184,6 @@ impl KimiPrintSink for Sink<'_> {
 #[tokio::test]
 async fn official_print_messages_stream_over_existing_process_without_retention() {
     let dir = TempDir::new().unwrap();
-    let host = Host::new().await;
     let c = original();
     let listener = socket();
     let mut sink = Sink::new(&c);
@@ -272,17 +213,13 @@ async fn official_print_messages_stream_over_existing_process_without_retention(
             ack(&mut p, &c).await;
         }
     };
-    let (mut result, ()) = tokio::join!(
-        run_kimi_print(&c, &host.host, native, &|| Ok(()), wire(), &mut sink),
+    let (result, ()) = tokio::join!(
+        run_kimi_print(&c, native, &|| Ok(()), wire(), &mut sink),
         control
     );
     let receipt = result.as_ref().unwrap();
     let outcome = receipt.process().unwrap().as_ref().unwrap();
     assert!(outcome.status.success());
-    assert_eq!(outcome.cleanup, cleanup::REAPED);
-    assert_eq!(outcome.pipes.stdout, PipeEnd::Eof);
-    assert_eq!(outcome.pipes.stderr, PipeEnd::Eof);
-    assert!(outcome.remaining.is_none());
     assert!(outcome.transcript.is_none());
     assert_eq!(
         sink.kinds,
@@ -290,14 +227,12 @@ async fn official_print_messages_stream_over_existing_process_without_retention(
     );
     assert!(sink.frames[1].contains("hook or model 尾"));
     assert!(!format!("{receipt:?}").contains("private"));
-    host.finish(&mut result).await;
 }
 
 #[tokio::test]
 async fn caller_recheck_denies_before_spawn_and_after_observed_message() {
     for after in [false, true] {
         let dir = TempDir::new().unwrap();
-        let host = Host::new().await;
         let c = original();
         let listener = socket();
         let denied = AtomicBool::new(!after);
@@ -320,7 +255,7 @@ async fn caller_recheck_denies_before_spawn_and_after_observed_message() {
             &[(true, b"{\"role\":\"assistant\",\"content\":\"observed\"}\n")],
             0,
         );
-        let mut result = run_kimi_print(&c, &host.host, native, &recheck, wire(), &mut sink).await;
+        let result = run_kimi_print(&c, native, &recheck, wire(), &mut sink).await;
         let error = result.as_ref().err().unwrap();
         assert!(matches!(
             error.reason(),
@@ -338,7 +273,6 @@ async fn caller_recheck_denies_before_spawn_and_after_observed_message() {
         if !after {
             assert!(matches!(listener.accept(),Err(e) if e.kind()==io::ErrorKind::WouldBlock));
         }
-        host.finish(&mut result).await;
     }
 }
 
@@ -346,7 +280,6 @@ async fn caller_recheck_denies_before_spawn_and_after_observed_message() {
 async fn print_schema_message_and_process_limits_preserve_real_failure() {
     for case in 0..7 {
         let dir = TempDir::new().unwrap();
-        let host = Host::new().await;
         let c = original();
         let listener = socket();
         let mut sink = Sink::new(&c);
@@ -359,8 +292,7 @@ async fn print_schema_message_and_process_limits_preserve_real_failure() {
             4 => native.limits.stderr_bytes = 8,
             _ => {}
         }
-        let mut result =
-            run_kimi_print(&c, &host.host, native, &|| Ok(()), limits, &mut sink).await;
+        let result = run_kimi_print(&c, native, &|| Ok(()), limits, &mut sink).await;
         let error = result.as_ref().err().unwrap();
         match case {
             0 | 1 | 5 => assert!(matches!(error.reason(), KimiPrintReason::Schema)),
@@ -371,7 +303,6 @@ async fn print_schema_message_and_process_limits_preserve_real_failure() {
         }
         assert!(error.receipt().process().is_some());
         assert!(sink.frames.is_empty());
-        host.finish(&mut result).await;
     }
 }
 
@@ -379,7 +310,6 @@ async fn print_schema_message_and_process_limits_preserve_real_failure() {
 async fn print_nonzero_exit_and_sink_rejection_are_not_success() {
     for fail_sink in [false, true] {
         let dir = TempDir::new().unwrap();
-        let host = Host::new().await;
         let c = original();
         let listener = socket();
         let mut sink = Sink::new(&c);
@@ -396,8 +326,8 @@ async fn print_nonzero_exit_and_sink_rejection_are_not_success() {
                 ack(&mut p, &c).await;
             }
         };
-        let (mut result, ()) = tokio::join!(
-            run_kimi_print(&c, &host.host, native, &|| Ok(()), wire(), &mut sink),
+        let (result, ()) = tokio::join!(
+            run_kimi_print(&c, native, &|| Ok(()), wire(), &mut sink),
             control
         );
         let error = result.as_ref().err().unwrap();
@@ -411,15 +341,13 @@ async fn print_nonzero_exit_and_sink_rejection_are_not_success() {
             assert!(matches!(error.receipt().process(),Some(Ok(o)) if o.status.code()==Some(7)));
         }
         assert_eq!(sink.frames.len(), 1);
-        host.finish(&mut result).await;
     }
 }
 
 #[tokio::test]
-async fn original_and_host_stop_pending_callbacks_with_same_process_owner() {
-    for stop in 0..3 {
+async fn original_cancel_and_deadline_stop_pending_callbacks() {
+    for stop in 0..2 {
         let dir = TempDir::new().unwrap();
-        let host = Host::new().await;
         let c = if stop == 1 {
             Arc::new(SnapshotContext::new(
                 Instant::now() + Duration::from_secs(1),
@@ -432,52 +360,30 @@ async fn original_and_host_stop_pending_callbacks_with_same_process_owner() {
         let mut sink = Sink::new(&c);
         sink.pending = true;
         let started = sink.started.clone();
-        let service = host.service.clone();
         // Without LF, the callback runs only after Process has actually exited and reached EOF.
-        // The host-stop case instead holds a live child in the existing sequence fixture.
-        let bytes = if stop == 2 {
-            &b"{\"role\":\"assistant\",\"content\":\"pending\"}\n"[..]
-        } else {
-            &b"{\"role\":\"assistant\",\"content\":\"pending\"}"[..]
-        };
-        let native = request(
-            dir.path(),
-            &listener,
-            if stop == 2 { "sequence" } else { "raw" },
-            &[(true, bytes)],
-            0,
-        );
+        let bytes = &b"{\"role\":\"assistant\",\"content\":\"pending\"}"[..];
+        let native = request(dir.path(), &listener, "raw", &[(true, bytes)], 0);
         let control = async {
             started.notified().await;
             if stop == 0 {
                 c.cancellation().cancel();
-            } else if stop == 2 {
-                service.cancel();
             }
         };
-        let (mut result, ()) = tokio::join!(
-            run_kimi_print(&c, &host.host, native, &|| Ok(()), wire(), &mut sink),
+        let (result, ()) = tokio::join!(
+            run_kimi_print(&c, native, &|| Ok(()), wire(), &mut sink),
             control
         );
         let error = result.as_ref().err().unwrap();
-        if stop == 2 {
-            assert!(matches!(error.reason(), KimiPrintReason::Process));
-            assert!(c.check().is_ok());
-        } else {
+        {
             let expected = if stop == 0 {
                 io::ErrorKind::Interrupted
             } else {
                 io::ErrorKind::TimedOut
             };
             assert!(matches!(error.reason(),KimiPrintReason::Context(kind) if kind==expected));
-            assert!(matches!(error.receipt().process(), Some(Ok(o))
-                    if o.pipes.stdout == PipeEnd::Eof
-                        && o.pipes.stderr == PipeEnd::Eof
-                        && o.cleanup == cleanup::REAPED
-                        && o.remaining.is_none()));
+            assert!(matches!(error.receipt().process(), Some(Ok(_))));
         }
         assert_eq!(sink.frames.len(), 1);
         assert_eq!(sink.dropped, 1);
-        host.finish(&mut result).await;
     }
 }

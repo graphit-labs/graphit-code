@@ -3,8 +3,7 @@ use crate::cli_codex_wire::{CodexWireLimits, audit_json_frame};
 use graphit_auth::{ProjectReadAdmission, ProjectReadModule};
 use graphit_core::file_io::SnapshotContext;
 use graphit_process::{
-    Chunk, Failure, IncrementalSink, OperationAdmissionFailure, Outcome, PipeEnd, ProcessHost,
-    Request, Retention, SinkFailure, Stream,
+    Chunk, Failure, IncrementalSink, Outcome, Request, Retention, SinkFailure, Stream,
 };
 use secrecy::zeroize::Zeroizing;
 use serde::Deserialize;
@@ -436,11 +435,10 @@ impl<S: CopilotSink> IncrementalSink for Bridge<'_, '_, S> {
         })
     }
 }
-/// Await the existing supervisor to completion; never timeout-drop its cleanup owner.
+/// Run Copilot to completion under the original deadline and cancellation.
 pub async fn run_copilot<S: CopilotSink>(
     original: &Arc<SnapshotContext>,
     admission: &ProjectReadAdmission<'_>,
-    host: &ProcessHost,
     request: CopilotRequest,
     limits: CopilotLimits,
     sink: &mut S,
@@ -499,12 +497,6 @@ pub async fn run_copilot<S: CopilotSink>(
         command.args.push(format!("--resume={id}").into());
     }
     command.stdin = Some(Zeroizing::new(prompt.into_bytes()));
-    let (_stop, receiver) = graphit_process::operation(original, host).map_err(|error| {
-        fail(match error {
-            OperationAdmissionFailure::Core(error) => CopilotReason::Context(error.kind()),
-            _ => CopilotReason::Admission,
-        })
-    })?;
     let mut bridge = Bridge {
         original,
         admission,
@@ -517,14 +509,10 @@ pub async fn run_copilot<S: CopilotSink>(
         ended: false,
         failure: None,
     };
-    let terminal = graphit_process::run(command, Retention::None, &mut bridge, receiver).await;
+    let terminal = graphit_process::run(command, Retention::None, &mut bridge, original).await;
+    // A completed run read both pipes to EOF.
     let (clean, eof) = match &terminal {
-        Ok(o) => (
-            o.status.success()
-                && o.cleanup.leader_reaped_without_control_failure()
-                && o.remaining.is_none(),
-            o.pipes.stdout == PipeEnd::Eof && o.pipes.stderr == PipeEnd::Eof,
-        ),
+        Ok(o) => (o.status.success(), true),
         Err(_) => (false, false),
     };
     let mut reason = bridge.failure.or_else(|| {

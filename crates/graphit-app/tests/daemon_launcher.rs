@@ -119,7 +119,6 @@ async fn service_composition_is_per_installation_and_survives_removed_checkout()
 -> Result<(), Box<dyn std::error::Error>> {
     use graphit_app::daemon_launcher::compose_service;
     use graphit_core::{brand::Brand, project_paths::InstallationPaths};
-    use graphit_process::{HostLimits, HostReadiness, HostShutdown, ProcessHost};
     use std::os::unix::fs::PermissionsExt;
     use zbus::address::{
         Address, Transport,
@@ -158,22 +157,11 @@ async fn service_composition_is_per_installation_and_survives_removed_checkout()
             address.to_string().into(),
         ),
     ];
-    let host = ProcessHost::install(&Cancellation::default(), HostLimits::new(1, 1)?)?;
-    assert!(matches!(
-        host.ready(Instant::now() + Duration::from_secs(5)).await,
-        HostReadiness::Ready
-    ));
     {
         let first_request = original();
         let executable = std::path::Path::new(env!("CARGO_BIN_EXE_graphit"));
-        let service = compose_service(
-            &host,
-            &installation,
-            executable,
-            &environment,
-            &first_request,
-        )?;
-        let other = compose_service(&host, &second, executable, &environment, &first_request)?;
+        let service = compose_service(&installation, executable, &environment, &first_request)?;
+        let other = compose_service(&second, executable, &environment, &first_request)?;
         assert_eq!(service.definition.global_dir, root);
         assert_eq!(service.definition.executable, executable);
         assert_eq!(service.definition.uid, rustix::process::geteuid().as_raw());
@@ -212,10 +200,6 @@ async fn service_composition_is_per_installation_and_survives_removed_checkout()
         );
         assert!(receipt.stderr().is_empty());
     }
-    match host.shutdown(Instant::now() + Duration::from_secs(5)).await {
-        HostShutdown::Joined(report) => assert!(report.failure().is_none()),
-        HostShutdown::Pending(_) => panic!("private process host did not join"),
-    }
     Ok(())
 }
 
@@ -234,7 +218,6 @@ async fn detached_launcher_authenticates_restarts_stops_and_cleans_failed_startu
         project_paths::InstallationPaths,
     };
     use graphit_hub::{NativeBinding, policy::HubResourcePolicy};
-    use graphit_process::{HostLimits, HostReadiness, HostShutdown, ProcessHost};
     let temp = tempfile::tempdir()?;
     let checkout = temp.path().join("checkout");
     std::fs::create_dir(&checkout)?;
@@ -282,11 +265,6 @@ async fn detached_launcher_authenticates_restarts_stops_and_cleans_failed_startu
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    let host = ProcessHost::install(&cancellation, HostLimits::new(2, 2)?)?;
-    assert!(matches!(
-        host.ready(Instant::now() + Duration::from_secs(5)).await,
-        HostReadiness::Ready
-    ));
     let inputs = |executable| Inputs {
         installation: &installation,
         executable,
@@ -299,8 +277,7 @@ async fn detached_launcher_authenticates_restarts_stops_and_cleans_failed_startu
     let journey = async {
         let request = policy.request_context(Instant::now(), &cancellation)?;
         let Outcome::Running(first) =
-            daemon_launcher::execute(&host, inputs(executable), &request, &ServiceCommand::Start)
-                .await?
+            daemon_launcher::execute(inputs(executable), &request, &ServiceCommand::Start).await?
         else {
             return Err(io::Error::other("start did not authenticate readiness").into());
         };
@@ -327,8 +304,7 @@ async fn detached_launcher_authenticates_restarts_stops_and_cleans_failed_startu
         }
         let request = policy.request_context(Instant::now(), &cancellation)?;
         let Outcome::Running(status) =
-            daemon_launcher::execute(&host, inputs(executable), &request, &ServiceCommand::Status)
-                .await?
+            daemon_launcher::execute(inputs(executable), &request, &ServiceCommand::Status).await?
         else {
             return Err(io::Error::other("status absent after start").into());
         };
@@ -336,13 +312,9 @@ async fn detached_launcher_authenticates_restarts_stops_and_cleans_failed_startu
             return Err(io::Error::other("status PID differs from startup").into());
         }
         let request = policy.request_context(Instant::now(), &cancellation)?;
-        let Outcome::Running(restarted) = daemon_launcher::execute(
-            &host,
-            inputs(executable),
-            &request,
-            &ServiceCommand::Restart,
-        )
-        .await?
+        let Outcome::Running(restarted) =
+            daemon_launcher::execute(inputs(executable), &request, &ServiceCommand::Restart)
+                .await?
         else {
             return Err(io::Error::other("restart did not authenticate readiness").into());
         };
@@ -355,7 +327,6 @@ async fn detached_launcher_authenticates_restarts_stops_and_cleans_failed_startu
             return Err(occupied.into());
         }
         let denied = daemon_launcher::execute(
-            &host,
             inputs(executable),
             &request,
             &ServiceCommand::Install { login: false },
@@ -371,7 +342,7 @@ async fn detached_launcher_authenticates_restarts_stops_and_cleans_failed_startu
     // Always perform an authenticated stop before propagating any journey failure.
     let request = policy.request_context(Instant::now(), &cancellation)?;
     let stopped =
-        daemon_launcher::execute(&host, inputs(executable), &request, &ServiceCommand::Stop).await;
+        daemon_launcher::execute(inputs(executable), &request, &ServiceCommand::Stop).await;
     journey?;
     assert!(matches!(stopped?, Outcome::Stopped));
     drop(FileLock::try_acquire(
@@ -379,13 +350,11 @@ async fn detached_launcher_authenticates_restarts_stops_and_cleans_failed_startu
     )?);
     let request = policy.request_context(Instant::now(), &cancellation)?;
     assert!(matches!(
-        daemon_launcher::execute(&host, inputs(executable), &request, &ServiceCommand::Status)
-            .await?,
+        daemon_launcher::execute(inputs(executable), &request, &ServiceCommand::Status).await?,
         Outcome::Absent
     ));
     let request = policy.request_context(Instant::now(), &cancellation)?;
     let failed = daemon_launcher::execute(
-        &host,
         inputs(std::path::Path::new("/usr/bin/false")),
         &request,
         &ServiceCommand::Start,
@@ -393,16 +362,18 @@ async fn detached_launcher_authenticates_restarts_stops_and_cleans_failed_startu
     .await
     .unwrap_err();
     assert!(
-        matches!(failed, Failure::Startup { cleanup: None, .. }),
+        matches!(
+            failed,
+            Failure::Startup {
+                stopped: Some(_),
+                ..
+            }
+        ),
         "{failed}"
     );
     drop(FileLock::try_acquire(
         installation.root().join("daemon.pid"),
     )?);
-    match host.shutdown(Instant::now() + Duration::from_secs(5)).await {
-        HostShutdown::Joined(report) => assert!(report.failure().is_none()),
-        HostShutdown::Pending(_) => panic!("launcher host cleanup pending"),
-    }
     Ok(())
 }
 
@@ -429,7 +400,6 @@ async fn lifecycle_lock_keeps_original_cancellation_and_deadline()
     };
     use graphit_core::{brand::Brand, file_lock::FileLock, project_paths::InstallationPaths};
     use graphit_hub::policy::{HubResourcePolicy, RequestContext};
-    use graphit_process::{HostLimits, HostReadiness, HostShutdown, ProcessHost};
     use std::{future::Future, task::Poll};
     let temp = tempfile::tempdir()?;
     let installation = InstallationPaths::resolve(
@@ -443,12 +413,6 @@ async fn lifecycle_lock_keeps_original_cancellation_and_deadline()
     let guard = FileLock::try_acquire(&path)?;
     let config = graphit_core::config::ConfigSnapshot::new(installation.brand(), [])?;
     let policy = HubResourcePolicy::resolve(&config)?;
-    let service = Cancellation::default();
-    let host = ProcessHost::install(&service, HostLimits::new(1, 1)?)?;
-    assert!(matches!(
-        host.ready(Instant::now() + Duration::from_secs(5)).await,
-        HostReadiness::Ready
-    ));
     let environment = vec![(
         "XDG_RUNTIME_DIR".into(),
         temp.path().join("absent-bus").into_os_string(),
@@ -478,12 +442,7 @@ async fn lifecycle_lock_keeps_original_cancellation_and_deadline()
     ] {
         let cancellation = Cancellation::default();
         let request = policy.request_context(Instant::now(), &cancellation)?;
-        let mut waiting = Box::pin(daemon_launcher::execute(
-            &host,
-            inputs(),
-            &request,
-            &command,
-        ));
+        let mut waiting = Box::pin(daemon_launcher::execute(inputs(), &request, &command));
         std::future::poll_fn(|cx| match waiting.as_mut().poll(cx) {
             Poll::Pending => Poll::Ready(()),
             Poll::Ready(_) => panic!("mutation crossed the held lifecycle barrier"),
@@ -501,12 +460,7 @@ async fn lifecycle_lock_keeps_original_cancellation_and_deadline()
         Instant::now() + Duration::from_millis(100),
     )?;
     let command = ServiceCommand::Restart;
-    let mut waiting = Box::pin(daemon_launcher::execute(
-        &host,
-        inputs(),
-        &request,
-        &command,
-    ));
+    let mut waiting = Box::pin(daemon_launcher::execute(inputs(), &request, &command));
     std::future::poll_fn(|cx| match waiting.as_mut().poll(cx) {
         Poll::Pending => Poll::Ready(()),
         Poll::Ready(_) => panic!("restart crossed the held lifecycle barrier"),
@@ -519,8 +473,5 @@ async fn lifecycle_lock_keeps_original_cancellation_and_deadline()
     assert!(!installation.root().join("daemon.pid").exists());
     drop(guard);
     drop(FileLock::try_acquire(&path)?);
-    assert!(
-        matches!(host.shutdown(Instant::now()+Duration::from_secs(3)).await,HostShutdown::Joined(report) if report.failure().is_none())
-    );
     Ok(())
 }

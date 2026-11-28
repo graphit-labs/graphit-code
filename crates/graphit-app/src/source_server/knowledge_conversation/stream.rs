@@ -108,9 +108,9 @@ pub(super) async fn execute<P: StreamCli>(input: Invocation<'_, '_, '_>) -> Call
     if sink.check().is_err() {
         return failure("Knowledge conversation authorization changed before execution");
     }
-    let host = match input.service.host() {
-        Ok(host) => host,
-        Err(error) => return failure(&format!("Knowledge conversation host: {:?}", error.kind())),
+    let _slot = match input.service.cli_slot() {
+        Ok(slot) => slot,
+        Err(error) => return failure(&format!("Knowledge conversation busy: {:?}", error.kind())),
     };
     let (mut request, prompt_file) = match P::request(input.service, input.cwd, input.model, prompt)
     {
@@ -152,7 +152,6 @@ pub(super) async fn execute<P: StreamCli>(input: Invocation<'_, '_, '_>) -> Call
     decision.submitted();
     let mut execution = run_stream::<P, _>(
         input.original.snapshot(),
-        &host,
         request,
         input.service.stream_limits(),
         &mut sink,

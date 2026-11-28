@@ -1023,31 +1023,6 @@ async fn foreground_dream_disabled_does_not_grant_fenced_memory() -> Result {
     Ok(())
 }
 
-#[tokio::test]
-async fn foreground_dream_interrupted_host_join_keeps_actual_owner() -> Result {
-    let f = Fixture::new()?;
-    f.prepare().await?;
-    let mut owner = f.start("noop").await?;
-    wait_attempt(&f, &mut owner, 1).await?;
-    wait_completed(&mut owner).await?;
-    owner.dream.as_ref().unwrap().cancel();
-    let _terminal = owner.dream.as_mut().unwrap().next().await;
-    // Poll exactly once on this current-thread runtime. The spawned Host shutdown
-    // has not run yet, so dropping this pending waiter preserves its JoinHandle.
-    {
-        use std::{
-            future::{Future, poll_fn},
-            task::Poll,
-        };
-        let mut shutdown = Box::pin(owner.dream.as_mut().unwrap().shutdown());
-        let pending = poll_fn(|context| Poll::Ready(shutdown.as_mut().poll(context))).await;
-        assert!(matches!(pending, Poll::Pending));
-    }
-    owner.dream.as_mut().unwrap().shutdown().await?;
-    owner.shutdown().await?;
-    Ok(())
-}
-
 async fn cab0_cli(
     installation: &InstallationPaths,
     project: &ProjectPaths,

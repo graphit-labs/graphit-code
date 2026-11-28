@@ -8,7 +8,6 @@ use graphit_daemon::{
     control::{ServiceFiles, UserService},
     services::{ServiceCommands, ServiceDefinition, ServiceFailure, ServicePlatform},
 };
-use graphit_process::{Cleanup, HostLimits, HostReadiness, HostShutdown, ProcessHost};
 use std::{
     fs, io,
     os::unix::fs::MetadataExt,
@@ -267,16 +266,6 @@ async fn compiled_foreground_singleton_discovery_sigterm_and_stale_restart()
     Ok(())
 }
 
-async fn host() -> ProcessHost {
-    let host =
-        ProcessHost::install(&Cancellation::default(), HostLimits::new(1, 1).unwrap()).unwrap();
-    assert!(matches!(
-        host.ready(Instant::now() + Duration::from_secs(5)).await,
-        HostReadiness::Ready
-    ));
-    host
-}
-
 fn original() -> Arc<SnapshotContext> {
     Arc::new(SnapshotContext::new(
         Instant::now() + Duration::from_secs(30),
@@ -284,7 +273,7 @@ fn original() -> Arc<SnapshotContext> {
     ))
 }
 
-fn private_service<'a>(host: &'a ProcessHost, root: &std::path::Path) -> UserService<'a> {
+fn private_service(root: &std::path::Path) -> UserService {
     let bin = root.join("bin");
     fs::create_dir(&bin).unwrap();
     runtime_peer::install(
@@ -307,7 +296,6 @@ fn private_service<'a>(host: &'a ProcessHost, root: &std::path::Path) -> UserSer
         uid: std::fs::metadata(root).unwrap().uid(),
     };
     let commands = ServiceCommands::resolve(
-        host,
         ServicePlatform::Systemd,
         definition.uid,
         root.to_owned(),
@@ -328,8 +316,7 @@ fn private_service<'a>(host: &'a ProcessHost, root: &std::path::Path) -> UserSer
 #[tokio::test]
 async fn manager_process_failure_retains_status_and_start_outcome() {
     let root = tempfile::tempdir().unwrap();
-    let host = host().await;
-    let service = private_service(&host, root.path());
+    let service = private_service(root.path());
     let request = original();
     let observation = execute(&service, &ServiceCommand::Status, &request)
         .await
@@ -339,8 +326,6 @@ async fn manager_process_failure_retains_status_and_start_outcome() {
     };
     assert!(!outcome.status.success());
     assert_eq!(outcome.status.code(), Some(69));
-    assert_eq!(outcome.cleanup, Cleanup::Complete);
-    assert!(outcome.remaining.is_none());
     assert!(!outcome.transcript.as_ref().unwrap().stderr().is_empty());
     let failure = execute(&service, &ServiceCommand::Start, &request).await;
     let Err(ServiceFailure::Manager(outcome)) = failure else {
@@ -348,21 +333,14 @@ async fn manager_process_failure_retains_status_and_start_outcome() {
     };
     assert!(!outcome.status.success());
     assert_eq!(outcome.status.code(), Some(69));
-    assert_eq!(outcome.cleanup, Cleanup::Complete);
-    assert!(outcome.remaining.is_none());
     assert!(!service.files.registration.exists());
     drop(service);
-    assert!(matches!(
-        host.shutdown(Instant::now() + Duration::from_secs(5)).await,
-        HostShutdown::Joined(_)
-    ));
 }
 
 #[tokio::test]
 async fn cancelled_install_has_no_effect_and_does_not_poison_next_original() {
     let root = tempfile::tempdir().unwrap();
-    let host = host().await;
-    let service = private_service(&host, root.path());
+    let service = private_service(root.path());
     let cancelled = original();
     cancelled.cancellation().cancel();
     assert!(
@@ -384,10 +362,6 @@ async fn cancelled_install_has_no_effect_and_does_not_poison_next_original() {
         ServiceResult::Status(_)
     ));
     drop(service);
-    assert!(matches!(
-        host.shutdown(Instant::now() + Duration::from_secs(5)).await,
-        HostShutdown::Joined(_)
-    ));
 }
 
 #[tokio::test]
@@ -751,9 +725,7 @@ async fn compiled_status_reports_authenticated_foreground_without_registered_uni
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let verifier = host().await;
-    let service =
-        daemon_launcher::compose_service(&verifier, &paths, executable, &environment, &original())?;
+    let service = daemon_launcher::compose_service(&paths, executable, &environment, &original())?;
     assert!(!service.files.registration.exists());
     let native = service.status(&original()).await?;
     let native = String::from_utf8(native.transcript.as_ref().unwrap().stdout().to_vec())?;
@@ -779,12 +751,6 @@ async fn compiled_status_reports_authenticated_foreground_without_registered_uni
     assert!(!paths.root().join("daemon/mcp.json").exists());
     assert!(!paths.root().join("daemon/mcp.key").exists());
     drop(service);
-    assert!(matches!(
-        verifier
-            .shutdown(Instant::now() + Duration::from_secs(5))
-            .await,
-        HostShutdown::Joined(_)
-    ));
     Ok(())
 }
 
@@ -838,10 +804,7 @@ async fn waiting_on_lifecycle_inode(child: &mut Child, lock: &std::path::Path) -
 async fn captured_control_status(control: &PrivateControl) -> io::Result<std::process::Output> {
     let mut command = control.command();
     command.args(["daemon", "status", "--json"]);
-    let host = crate::finite_cli::host(1).await?;
-    let result = crate::finite_cli::capture(&host, crate::finite_cli::request(&command)?).await;
-    crate::finite_cli::joined(host).await?;
-    result
+    crate::finite_cli::capture(crate::finite_cli::request(&command)?).await
 }
 
 async fn competing_cli_lifecycle(
@@ -991,9 +954,7 @@ async fn compiled_direct_control_journey(
         registered: available,
         exit_observer_dropin: None,
     };
-    let host = host().await;
     let service = daemon_launcher::compose_service(
-        &host,
         &paths,
         std::path::Path::new(env!("CARGO_BIN_EXE_graphit")),
         &environment,
@@ -1022,10 +983,6 @@ async fn compiled_direct_control_journey(
             .await?;
     }
     drop(service);
-    assert!(matches!(
-        host.shutdown(Instant::now() + Duration::from_secs(5)).await,
-        HostShutdown::Joined(_)
-    ));
     if qualify_lifecycle {
         let refused = control.command().args(["daemon", "start"]).output()?;
         assert!(!refused.status.success());
@@ -1033,15 +990,7 @@ async fn compiled_direct_control_journey(
             !refused.stderr.is_empty(),
             "failed CLI must retain its error"
         );
-        let verifier = ProcessHost::install(&Cancellation::default(), HostLimits::new(1, 1)?)?;
-        assert!(matches!(
-            verifier
-                .ready(Instant::now() + Duration::from_secs(5))
-                .await,
-            HostReadiness::Ready
-        ));
         let service = daemon_launcher::compose_service(
-            &verifier,
             &paths,
             std::path::Path::new(env!("CARGO_BIN_EXE_graphit")),
             &control.environment,
@@ -1051,8 +1000,6 @@ async fn compiled_direct_control_journey(
             panic!("available manager rejection must preserve its actual outcome");
         };
         assert!(!outcome.status.success());
-        assert_eq!(outcome.cleanup, Cleanup::Complete);
-        assert!(outcome.remaining.is_none());
         assert!(
             String::from_utf8_lossy(outcome.transcript.as_ref().unwrap().stderr()).contains(&name)
         );
@@ -1062,12 +1009,6 @@ async fn compiled_direct_control_journey(
         assert!(cause.to_string().contains("stderr="));
         assert!(cause.to_string().contains(&name));
         drop(service);
-        assert!(matches!(
-            verifier
-                .shutdown(Instant::now() + Duration::from_secs(5))
-                .await,
-            HostShutdown::Joined(_)
-        ));
         assert!(!paths.root().join("daemon/mcp.json").exists());
         let lock = fs::File::open(paths.root().join("daemon.pid"))?;
         lock.try_lock()?;
@@ -1136,9 +1077,7 @@ async fn compiled_direct_control_journey(
     assert_eq!(status["pid"], pid);
     if available {
         // Native manager observation remains independent of authenticated CLI status.
-        let verifier = self::host().await;
         let service = daemon_launcher::compose_service(
-            &verifier,
             &paths,
             std::path::Path::new(env!("CARGO_BIN_EXE_graphit")),
             &control.environment,
@@ -1155,12 +1094,6 @@ async fn compiled_direct_control_journey(
         assert_eq!(observed, pid);
         assert!(status.lines().any(|line| line == "ActiveState=active"));
         drop(service);
-        assert!(matches!(
-            verifier
-                .shutdown(Instant::now() + Duration::from_secs(5))
-                .await,
-            HostShutdown::Joined(_)
-        ));
     }
     if !available {
         assert_eq!(fs::read_link(format!("/proc/{pid}/cwd"))?, paths.root());

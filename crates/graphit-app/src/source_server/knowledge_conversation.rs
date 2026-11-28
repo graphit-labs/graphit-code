@@ -779,9 +779,9 @@ async fn execute(
             allowed(),
         );
     }
-    let host = match service.host() {
-        Ok(v) => v,
-        Err(e) => return failure(&format!("Knowledge conversation host: {:?}", e.kind())),
+    let _slot = match service.cli_slot() {
+        Ok(slot) => slot,
+        Err(e) => return failure(&format!("Knowledge conversation busy: {:?}", e.kind())),
     };
     let slugs: Vec<_> = selected_slugs.iter().map(String::as_str).collect();
     let prepared = match crate::knowledge_question::prepare_documentary_question(
@@ -877,7 +877,6 @@ async fn execute(
             request.stdin = Some(prompt.into_bytes().into());
             let mut execution = run_codex(
                 &mut run,
-                &host,
                 request,
                 AttemptPurpose::Request,
                 None,

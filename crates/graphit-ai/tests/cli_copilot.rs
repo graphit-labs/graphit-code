@@ -16,9 +16,7 @@ use graphit_core::{
     version_context::{Checkout, VersionContext},
 };
 use graphit_hub::{NativeBinding, native::ContentLimits, policy::RequestContext};
-use graphit_process::{
-    Cleanup, HostLimits, HostReadiness, HostShutdown, Limits, PipeEnd, ProcessHost, Request,
-};
+use graphit_process::{Limits, Request};
 use serde_json::value::RawValue;
 use std::{
     io,
@@ -281,7 +279,6 @@ impl CopilotSink for Sink {
 async fn run(
     f: &Fixture,
     ctx: &RequestContext<'_>,
-    host: &ProcessHost,
     mode: &str,
     session: CopilotSessionStart,
     policy: CopilotLimits,
@@ -297,7 +294,6 @@ async fn run(
     run_copilot(
         ctx.snapshot(),
         &admission,
-        host,
         CopilotRequest {
             command: f.command(mode),
             session,
@@ -309,46 +305,15 @@ async fn run(
     )
     .await
 }
-async fn host() -> ProcessHost {
-    let host =
-        ProcessHost::install(&Cancellation::default(), HostLimits::new(1, 1).unwrap()).unwrap();
-    assert!(matches!(
-        host.ready(Instant::now() + Duration::from_secs(3)).await,
-        HostReadiness::Ready
-    ));
-    host
-}
-async fn finish(host: ProcessHost, result: &mut Result<CopilotReceipt, CopilotFailure>) {
-    let receipt = match result {
-        Ok(r) => r,
-        Err(e) => e.receipt_mut(),
-    };
-    if let Some(process) = receipt.process_mut() {
-        let remaining = match process {
-            Ok(o) => o.remaining.as_mut(),
-            Err(e) => e.remaining.as_mut(),
-        };
-        if let Some(remaining) = remaining {
-            remaining
-                .repair(Instant::now() + Duration::from_secs(3))
-                .await;
-        }
-    }
-    assert!(
-        matches!(host.shutdown(Instant::now()+Duration::from_secs(3)).await,HostShutdown::Joined(report) if report.failure().is_none())
-    );
-}
 #[tokio::test]
 async fn create_and_cold_resume_confirm_exact_native_result_and_clean_process() {
     let signal = Cancellation::default();
     let ctx = request(&signal);
     let f = Fixture::new(&ctx);
-    let h = host().await;
     let mut sink = Sink::default();
-    let mut result = run(
+    let result = run(
         &f,
         &ctx,
-        &h,
         "answer",
         CopilotSessionStart::Create,
         limits(),
@@ -380,16 +345,10 @@ async fn create_and_cold_resume_confirm_exact_native_result_and_clean_process() 
     );
     let process = receipt.process().unwrap().as_ref().unwrap();
     assert!(process.status.success());
-    assert_eq!(process.cleanup, Cleanup::Complete);
-    assert_eq!(process.pipes.stdout, PipeEnd::Eof);
-    assert_eq!(process.pipes.stderr, PipeEnd::Eof);
-    finish(h, &mut result).await;
-    let h = host().await;
     let mut sink = Sink::default();
-    let mut result = run(
+    let result = run(
         &f,
         &ctx,
-        &h,
         "answer",
         CopilotSessionStart::Resume(id.clone()),
         limits(),
@@ -398,7 +357,6 @@ async fn create_and_cold_resume_confirm_exact_native_result_and_clean_process() 
     .await;
     assert_eq!(result.as_ref().unwrap().session(), Some(id.as_str()));
     assert_eq!(sink.bound, vec![(id, true)]);
-    finish(h, &mut result).await;
 }
 #[tokio::test]
 async fn errors_missing_mismatched_terminal_and_post_result_save_failure_never_deliver_answer() {
@@ -418,13 +376,11 @@ async fn errors_missing_mismatched_terminal_and_post_result_save_failure_never_d
         ("duplicate_result", CopilotReason::Protocol),
         ("nonzero_after_result", CopilotReason::NonzeroExit),
     ] {
-        let h = host().await;
         let ctx = request(&signal);
         let mut sink = Sink::default();
-        let mut result = run(
+        let result = run(
             &f,
             &ctx,
-            &h,
             mode,
             CopilotSessionStart::Create,
             limits(),
@@ -441,20 +397,17 @@ async fn errors_missing_mismatched_terminal_and_post_result_save_failure_never_d
         assert!(error.receipt().eligible_text().is_none());
         assert!(!format!("{error:?}").contains("canary"));
         assert!(error.receipt().process().is_some());
-        finish(h, &mut result).await;
     }
     let id = std::fs::read_to_string(f.root.join("native-session")).unwrap();
     for (mode, expected) in [
         ("resume_mismatch", CopilotReason::Protocol),
         ("resume_error", CopilotReason::NonzeroExit),
     ] {
-        let h = host().await;
         let ctx = request(&signal);
         let mut sink = Sink::default();
-        let mut result = run(
+        let result = run(
             &f,
             &ctx,
-            &h,
             mode,
             CopilotSessionStart::Resume(id.clone()),
             limits(),
@@ -466,16 +419,13 @@ async fn errors_missing_mismatched_terminal_and_post_result_save_failure_never_d
         assert!(error.receipt().process().is_some());
         assert!(error.receipt().eligible_text().is_none());
         assert!(sink.bound.is_empty());
-        finish(h, &mut result).await;
     }
     std::fs::remove_file(f.root.join("native-session")).unwrap();
-    let h = host().await;
     let ctx = request(&signal);
     let mut sink = Sink::default();
-    let mut result = run(
+    let result = run(
         &f,
         &ctx,
-        &h,
         "answer",
         CopilotSessionStart::Resume(id),
         limits(),
@@ -488,7 +438,6 @@ async fn errors_missing_mismatched_terminal_and_post_result_save_failure_never_d
     assert!(error.receipt().eligible_text().is_none());
     assert!(sink.bound.is_empty());
     assert!(!f.root.join("native-session").exists());
-    finish(h, &mut result).await;
 }
 #[tokio::test]
 async fn fragmented_utf8_final_eof_and_transient_private_error_keep_real_answer() {
@@ -496,12 +445,10 @@ async fn fragmented_utf8_final_eof_and_transient_private_error_keep_real_answer(
     let ctx = request(&signal);
     let f = Fixture::new(&ctx);
     for mode in ["fragmented", "final_fragment", "transient"] {
-        let h = host().await;
         let mut sink = Sink::default();
-        let mut result = run(
+        let result = run(
             &f,
             &ctx,
-            &h,
             mode,
             CopilotSessionStart::Create,
             limits(),
@@ -524,7 +471,6 @@ async fn fragmented_utf8_final_eof_and_transient_private_error_keep_real_answer(
                     .any(|e| e.contains("private-native-error-canary"))
             );
         }
-        finish(h, &mut result).await;
     }
 }
 #[tokio::test]
@@ -533,7 +479,6 @@ async fn output_frame_response_limits_and_sink_error_retain_cleanup() {
     let ctx = request(&signal);
     let f = Fixture::new(&ctx);
     for variant in 0..4 {
-        let h = host().await;
         let mut policy = limits();
         let mut sink = Sink::default();
         match variant {
@@ -542,10 +487,9 @@ async fn output_frame_response_limits_and_sink_error_retain_cleanup() {
             2 => policy.response_text_bytes = 2,
             _ => sink.fail = true,
         };
-        let mut result = run(
+        let result = run(
             &f,
             &ctx,
-            &h,
             "answer",
             CopilotSessionStart::Create,
             policy,
@@ -554,7 +498,6 @@ async fn output_frame_response_limits_and_sink_error_retain_cleanup() {
         .await;
         assert!(result.is_err());
         assert!(result.as_ref().unwrap_err().receipt().process().is_some());
-        finish(h, &mut result).await;
     }
 }
 #[tokio::test]
@@ -562,15 +505,13 @@ async fn cancellation_during_native_output_joins_without_success() {
     let signal = Cancellation::default();
     let ctx = request(&signal);
     let f = Fixture::new(&ctx);
-    let h = host().await;
     let mut sink = Sink {
         cancel: Some(signal.clone()),
         ..Default::default()
     };
-    let mut result = run(
+    let result = run(
         &f,
         &ctx,
-        &h,
         "answer",
         CopilotSessionStart::Create,
         limits(),
@@ -586,19 +527,16 @@ async fn cancellation_during_native_output_joins_without_success() {
             .eligible_text()
             .is_none()
     );
-    finish(h, &mut result).await;
 }
 #[tokio::test]
 async fn invalid_resume_and_prompt_limits_fail_before_spawn() {
     let signal = Cancellation::default();
     let ctx = request(&signal);
     let f = Fixture::new(&ctx);
-    let h = host().await;
     let mut sink = Sink::default();
-    let mut result = run(
+    let result = run(
         &f,
         &ctx,
-        &h,
         "answer",
         CopilotSessionStart::Resume("prefix-not-a-session".into()),
         limits(),
@@ -607,14 +545,11 @@ async fn invalid_resume_and_prompt_limits_fail_before_spawn() {
     .await;
     assert_eq!(result.as_ref().unwrap_err().reason(), CopilotReason::Policy);
     assert!(result.as_ref().unwrap_err().receipt().process().is_none());
-    finish(h, &mut result).await;
-    let h = host().await;
     let mut policy = limits();
     policy.prompt_text_bytes = 2;
-    let mut result = run(
+    let result = run(
         &f,
         &ctx,
-        &h,
         "answer",
         CopilotSessionStart::Create,
         policy,
@@ -622,7 +557,6 @@ async fn invalid_resume_and_prompt_limits_fail_before_spawn() {
     )
     .await;
     assert!(result.as_ref().unwrap_err().receipt().process().is_none());
-    finish(h, &mut result).await;
 }
 
 #[tokio::test]
@@ -631,13 +565,11 @@ async fn original_deadline_stops_native_start_and_output_waits_and_joins() {
     let setup = request(&signal);
     let f = Fixture::new(&setup);
     for mode in ["start_hold", "hold"] {
-        let h = host().await;
         let ctx = request_until(&signal, Instant::now() + Duration::from_secs(3));
         let mut sink = Sink::default();
-        let mut result = run(
+        let result = run(
             &f,
             &ctx,
-            &h,
             mode,
             CopilotSessionStart::Create,
             limits(),
@@ -652,7 +584,6 @@ async fn original_deadline_stops_native_start_and_output_waits_and_joins() {
         assert!(error.receipt().process().is_some());
         assert!(error.receipt().eligible_text().is_none());
         assert!(sink.bound.is_empty());
-        finish(h, &mut result).await;
         let journal = std::fs::read_to_string(f.root.join(format!("{mode}-journal"))).unwrap();
         let operations: Vec<_> = journal
             .lines()
@@ -671,7 +602,6 @@ async fn foreign_original_wrong_module_and_cancelled_original_reject_before_spaw
         let signal = Cancellation::default();
         let ctx = request(&signal);
         let f = Fixture::new(&ctx);
-        let h = host().await;
         let key = f.runtime.check(ctx.snapshot()).unwrap();
         let raw = std::str::from_utf8(key.secret(ctx.snapshot()).unwrap()).unwrap();
         let caller = f.issuer.authenticate_runtime(raw, &ctx).unwrap();
@@ -695,10 +625,9 @@ async fn foreign_original_wrong_module_and_cancelled_original_reject_before_spaw
             signal.cancel();
         }
         let mut sink = Sink::default();
-        let mut result = run_copilot(
+        let result = run_copilot(
             original,
             &admission,
-            &h,
             CopilotRequest {
                 command: f.command("answer"),
                 session: CopilotSessionStart::Create,
@@ -721,7 +650,6 @@ async fn foreign_original_wrong_module_and_cancelled_original_reject_before_spaw
         assert!(error.receipt().process().is_none());
         assert!(!f.root.join("native-session").exists());
         assert!(sink.bound.is_empty());
-        finish(h, &mut result).await;
     }
 }
 
@@ -732,7 +660,6 @@ async fn cancel_and_deadline_of_backpressured_frame_and_final_eof_drop_same_orig
             let signal = Cancellation::default();
             let setup = request(&signal);
             let f = Fixture::new(&setup);
-            let h = host().await;
             let ctx = request_until(
                 &signal,
                 Instant::now() + Duration::from_secs(if deadline { 1 } else { 15 }),
@@ -755,7 +682,6 @@ async fn cancel_and_deadline_of_backpressured_frame_and_final_eof_drop_same_orig
                     run(
                         &f,
                         &ctx,
-                        &h,
                         mode,
                         CopilotSessionStart::Create,
                         limits(),
@@ -764,7 +690,7 @@ async fn cancel_and_deadline_of_backpressured_frame_and_final_eof_drop_same_orig
                     cancellation
                 )
             };
-            let (mut result, ()) = tokio::time::timeout(Duration::from_secs(5), joined)
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(5), joined)
                 .await
                 .unwrap();
             assert_eq!(
@@ -785,7 +711,6 @@ async fn cancel_and_deadline_of_backpressured_frame_and_final_eof_drop_same_orig
                     .eligible_text()
                     .is_none()
             );
-            finish(h, &mut result).await;
         }
     }
 }

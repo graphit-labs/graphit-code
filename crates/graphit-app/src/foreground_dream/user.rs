@@ -29,8 +29,7 @@ pub(crate) struct ForegroundUserDream {
     activity: watch::Sender<Option<Instant>>,
     receiver: Option<watch::Receiver<Option<Instant>>>,
     stop: Cancellation,
-    host_stop: Cancellation,
-    host: Option<HostOwner>,
+    started: bool,
     join: Option<JoinHandle<UserExit>>,
     exit: Option<UserExit>,
 }
@@ -66,8 +65,7 @@ impl ForegroundUserDream {
             activity,
             receiver: Some(receiver),
             stop: Cancellation::default(),
-            host_stop: Cancellation::default(),
-            host: None,
+            started: false,
             join: None,
             exit: None,
         }))
@@ -80,28 +78,16 @@ impl ForegroundUserDream {
         environment: Vec<(OsString, OsString)>,
         original: &RequestContext<'_>,
     ) -> io::Result<()> {
-        if self.host.is_some() || self.stop.is_cancelled() {
+        if self.started || self.stop.is_cancelled() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        host_cleanup_deadline(self.plan.policy.source.timeout)?;
-        let host = Arc::new(ProcessHost::install(
-            &self.host_stop,
-            HostLimits::new(1, 1)?,
-        )?);
-        self.host = Some(HostOwner::Live(Arc::clone(&host)));
-        match host.ready(original.snapshot().required_deadline()?).await {
-            HostReadiness::Ready => (),
-            HostReadiness::Pending => return Err(io::ErrorKind::TimedOut.into()),
-            HostReadiness::Failed(_) => {
-                return Err(io::Error::other("USER Dream host readiness failed"));
-            }
-            HostReadiness::Sealed => return Err(io::ErrorKind::BrokenPipe.into()),
-        }
+        original.snapshot().required_deadline()?;
+        self.started = true;
         let receiver = self.receiver.take().ok_or(io::ErrorKind::AlreadyExists)?;
         let plan = Arc::clone(&self.plan);
         let stop = self.stop.clone();
         self.join = Some(tokio::spawn(async move {
-            run_user(plan, host, receiver, stop, environment).await
+            run_user(plan, receiver, stop, environment).await
         }));
         Ok(())
     }
@@ -136,7 +122,6 @@ impl ForegroundUserDream {
         self.cancel();
         // observe borrows the JoinHandle: cancellation cannot detach its native frame.
         self.observe().await;
-        shutdown_host(&mut self.host, self.plan.policy.source.timeout).await?;
         if let Some(exit) = &mut self.exit {
             // No native borrower remains; inert recipe/receipts are released only now.
             exit.owner.application = None;
@@ -158,7 +143,6 @@ impl ForegroundUserDream {
 impl Drop for ForegroundUserDream {
     fn drop(&mut self) {
         self.cancel();
-        self.host_stop.cancel();
     }
 }
 enum Trigger {
@@ -167,7 +151,6 @@ enum Trigger {
 }
 async fn run_user(
     plan: Arc<UserPlan>,
-    host: Arc<ProcessHost>,
     mut activity: watch::Receiver<Option<Instant>>,
     stop: Cancellation,
     environment: Vec<(OsString, OsString)>,
@@ -195,15 +178,14 @@ async fn run_user(
                 () = tokio::time::sleep_until(due.into()) => (),
             }
         }
-        let (plan_ref, host_ref, stop_ref) = (&*plan, &*host, &stop);
+        let (plan_ref, stop_ref) = (&*plan, &stop);
         let environment_ref = environment.as_slice();
         let attempts = retry(
             &plan.settings,
             &stop,
             &mut owner,
             |mut owner| async move {
-                let result =
-                    perform_user(plan_ref, host_ref, stop_ref, environment_ref, &mut owner).await;
+                let result = perform_user(plan_ref, stop_ref, environment_ref, &mut owner).await;
                 (owner, result)
             },
             |_| false,
@@ -324,7 +306,6 @@ impl io::Write for CorpusOutput<'_> {
 
 async fn perform_user(
     plan: &UserPlan,
-    host: &ProcessHost,
     stop: &Cancellation,
     environment: &[(OsString, OsString)],
     owner: &mut UserOwner,
@@ -459,7 +440,6 @@ async fn perform_user(
         };
         let mut proposal = dream::propose_guarded(
             original.snapshot(),
-            host,
             request,
             &plan.settings.model,
             &CodexWireLimits {
@@ -481,26 +461,7 @@ async fn perform_user(
         )
         .await
         .map_err(io::Error::other)?;
-        let (succeeded, mut remaining) = match proposal.process.as_mut() {
-            Some(Ok(process)) => (
-                process.status.success()
-                    && matches!(process.cleanup, graphit_process::Cleanup::Complete)
-                    && process.pipes.stdout == graphit_process::PipeEnd::Eof
-                    && process.pipes.stderr == graphit_process::PipeEnd::Eof,
-                process.remaining.take(),
-            ),
-            Some(Err(process)) => (false, process.remaining.take()),
-            None => (false, None),
-        };
-        let succeeded = succeeded && remaining.is_none();
-        // Stay inside THIS frame, retaining caller/verifier/Parent/admissions/cwd.
-        // A cleanup deadline bounds observation only; it never reauthorizes effects.
-        if let Some(remaining) = remaining.as_mut() {
-            while let RepairObservation::Pending { .. } = remaining
-                .repair(Instant::now() + plan.policy.source.timeout)
-                .await
-            {}
-        }
+        let succeeded = matches!(&proposal.process, Some(Ok(process)) if process.status.success());
         if let Some(error) = guard.failure.take() {
             proposal.answer = None;
             return Err(io::Error::other(error));

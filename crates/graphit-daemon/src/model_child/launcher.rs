@@ -4,8 +4,7 @@ use graphit_core::{
     artifact_store::SnapshotContext, file_lock::Cancellation, runtime_key::RuntimeKeyOwner,
 };
 use graphit_process::{
-    Chunk, Limits, ProcessHost, Request, Retention, ServiceFailure, ServiceOutcome, ServiceSink,
-    ServiceStop, SinkFailure, Stream, run_service, spawn_service,
+    Chunk, Failure, IncrementalSink, Limits, Outcome, Request, Retention, SinkFailure, Stream,
 };
 use std::{error::Error, ffi::OsString, fmt, io, net::SocketAddr, path::PathBuf, sync::Arc};
 use tokio::{
@@ -15,7 +14,7 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
-pub type ChildProcessResult = Result<Result<ServiceOutcome, ServiceFailure>, JoinError>;
+pub type ChildProcessResult = Result<Result<Outcome, Failure>, JoinError>;
 /// No inferred executable, inherited environment or shell interpolation.
 pub struct ChildLaunch {
     pub executable: PathBuf,
@@ -25,7 +24,7 @@ pub struct ChildLaunch {
 }
 pub struct ChildStartError {
     pub cause: io::Error,
-    /// Preserves real cleanup/remaining ownership after any spawned child.
+    /// The child's result when it was started.
     pub process: Option<Box<ChildProcessResult>>,
 }
 impl fmt::Debug for ChildStartError {
@@ -76,22 +75,30 @@ pub struct ChildShutdown {
     pub drain: ModelResult<()>,
     pub process: ChildProcessResult,
 }
-/// Drop requests native stop. Explicit shutdown additionally waits for the runner.
+/// Drop stops the child. Explicit shutdown additionally waits for the runner.
 pub struct ModelChild {
     address: SocketAddr,
-    stop: ServiceStop,
-    runner: JoinHandle<Result<ServiceOutcome, ServiceFailure>>,
+    stop: Cancellation,
+    runner: JoinHandle<Result<Outcome, Failure>>,
     completed: Option<ChildProcessResult>,
+}
+impl Drop for ModelChild {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
 }
 impl ModelChild {
     pub fn address(&self) -> SocketAddr {
         self.address
     }
+    /// Stop the child without waiting; [`ModelChild::completed`] observes the result.
+    pub fn stop(&self) {
+        self.stop.cancel();
+    }
     pub async fn start(
         launch: ChildLaunch,
         runtime: &RuntimeKeyOwner,
         original: &Arc<SnapshotContext>,
-        host: &ProcessHost,
     ) -> Result<Self, ChildStartError> {
         let startup_deadline = original.required_deadline()?;
         if !launch.installation_root.is_absolute() || launch.limits.stdin_bytes < 64 {
@@ -109,13 +116,9 @@ impl ModelChild {
             stdin: Some(stdin),
             limits: launch.limits,
         };
-        let process = spawn_service(request, original, host)
-            .await
-            .map_err(|failure| ChildStartError {
-                cause: io::ErrorKind::Other.into(),
-                process: Some(Box::new(Ok(Err(failure)))),
-            })?;
-        let stop = process.stop_handle();
+        // The child outlives this startup request; only `stop` ends it.
+        let stop = Cancellation::default();
+        let service = SnapshotContext::service(stop.clone());
         let (send, receive) = oneshot::channel();
         let runner = tokio::spawn(async move {
             let mut sink = ReadySink {
@@ -127,7 +130,7 @@ impl ModelChild {
                 stderr_truncated: false,
                 diagnostics: tokio::io::stderr(),
             };
-            run_service(process, Retention::None, &mut sink).await
+            graphit_process::run(request, Retention::None, &mut sink, &service).await
         });
         let readiness = tokio::select! {
             biased;
@@ -141,7 +144,7 @@ impl ModelChild {
         }) {
             Ok(address) => address,
             Err(cause) => {
-                stop.stop();
+                stop.cancel();
                 return Err(ChildStartError {
                     cause,
                     process: Some(Box::new(runner.await)),
@@ -155,8 +158,8 @@ impl ModelChild {
             completed: None,
         })
     }
-    /// Observe the existing runner once; dropping this waiter never detaches
-    /// ownership or requests stop. Repeated observations use the same outcome.
+    /// Observe the runner once; dropping this waiter does not stop the child.
+    /// Repeated observations use the same outcome.
     pub async fn completed(&mut self) -> &ChildProcessResult {
         if self.completed.is_none() {
             self.completed = Some((&mut self.runner).await);
@@ -166,14 +169,13 @@ impl ModelChild {
             .expect("observed model child runner")
     }
 
-    /// Transfer the actual runner/cleanup result, without sending an RPC to a
-    /// process that has already exited.
+    /// Wait for the runner result, without sending an RPC to a process that already exited.
     pub async fn join(mut self) -> ChildProcessResult {
         self.completed().await;
         self.completed.take().expect("observed model child runner")
     }
 
-    /// Drain success is separate from the SDK's typed stop/cleanup observation.
+    /// Drain success is reported separately from the process result.
     pub async fn shutdown(
         self,
         client: &ModelServiceClient,
@@ -183,7 +185,7 @@ impl ModelChild {
         let drain = client
             .shutdown(runtime, original, TcpStream::connect(self.address))
             .await;
-        self.stop.stop();
+        self.stop.cancel();
         let process = self.join().await;
         ChildShutdown { drain, process }
     }
@@ -319,11 +321,11 @@ impl<W: tokio::io::AsyncWrite + Unpin + Send> ReadySink<W> {
         }
     }
 }
-impl<W: tokio::io::AsyncWrite + Unpin + Send> ServiceSink for ReadySink<W> {
+impl<W: tokio::io::AsyncWrite + Unpin + Send> IncrementalSink for ReadySink<W> {
     async fn push<'a>(
         &'a mut self,
         chunk: Chunk<'a>,
-        _: &'a Cancellation,
+        _: &'a SnapshotContext,
     ) -> Result<(), SinkFailure> {
         if chunk.stream() == Stream::Stderr {
             return self.accept_stderr(chunk.bytes()).await;

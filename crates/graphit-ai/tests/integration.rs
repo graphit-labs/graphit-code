@@ -6,8 +6,6 @@ mod cli_control;
 mod cli_harness;
 #[path = "support/direct_rerank_auth.rs"]
 mod direct_rerank_auth;
-#[path = "support/kimi_cleanup.rs"]
-mod kimi_cleanup;
 #[path = "support/rerank_http.rs"]
 mod rerank_http;
 

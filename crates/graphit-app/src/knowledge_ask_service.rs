@@ -23,10 +23,7 @@ use graphit_core::file_io::SnapshotContext;
 use graphit_core::file_lock::Cancellation;
 use graphit_data::knowledge_index::{KnowledgeIndexContentLimits, KnowledgeIndexReadLimits};
 use graphit_hub::{NativeBinding, policy::RequestContext};
-use graphit_process::{
-    Cleanup, HostLimits, HostReadiness, HostReport, HostShutdown, HostShutdownObservation, Limits,
-    PendingHost, ProcessHost, RepairObservation, Request,
-};
+use graphit_process::{Limits, Request};
 #[cfg(all(test, unix))]
 use std::time::Duration;
 use std::{
@@ -37,7 +34,6 @@ use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
-use tokio::task::JoinHandle;
 
 /// Distribution launch limits, captured once rather than accepted from a tool call.
 pub(crate) struct AskLaunchPolicy {
@@ -70,14 +66,8 @@ impl AskLaunchPolicy {
     }
 }
 
-enum HostOwner {
-    Live(Arc<ProcessHost>),
-    Joining(JoinHandle<HostShutdown>),
-    Pending(PendingHost),
-    // Empty terminal payloads retain the drained phase after reporting its outcome.
-    Joined(Option<HostReport>),
-    JoinFailed(Option<tokio::task::JoinError>),
-}
+/// Concurrent CLI runs (and Kimi servers) one Ask service admits.
+const CLI_SLOTS: u32 = 2;
 
 /// Capture one provider/program selection without filesystem or environment discovery.
 pub(crate) fn captured_cli(
@@ -137,26 +127,7 @@ impl AskAvailability {
             Ok(program) => program,
             Err(error) => return Ok(Self::Unavailable(error)),
         };
-        let process_host = match provider {
-            CliCompletionProvider::Antigravity
-            | CliCompletionProvider::Claude
-            | CliCompletionProvider::Codex
-            | CliCompletionProvider::Copilot
-            | CliCompletionProvider::Cursor
-            | CliCompletionProvider::Grok
-            | CliCompletionProvider::Kimi
-            | CliCompletionProvider::Qwen => true,
-            CliCompletionProvider::KiroV3 | CliCompletionProvider::OpenCode => false,
-        };
         let stop = Cancellation::default();
-        let host = if process_host {
-            Some(Arc::new(ProcessHost::install(
-                &stop,
-                HostLimits::new(2, 2)?,
-            )?))
-        } else {
-            None
-        };
         let opencode = (provider == CliCompletionProvider::OpenCode).then(OpenCodeProcesses::new);
         Ok(Self::Available(Box::new(AskService {
             program,
@@ -164,14 +135,12 @@ impl AskAvailability {
             environment,
             policy: AskLaunchPolicy::capture(),
             stop,
-            host: Mutex::new(host),
+            cli_slots: Arc::new(tokio::sync::Semaphore::new(CLI_SLOTS as usize)),
             kiro_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             kiro_processes: Mutex::new(Vec::new()),
             opencode,
-            shutdown: tokio::sync::Mutex::new(None),
             kimi: Mutex::new(Vec::new()),
             conversations: Mutex::new(Vec::new()),
-            cleanup_failure: Mutex::new(None),
         })))
     }
     pub fn service(&self) -> Option<&AskService> {
@@ -209,15 +178,18 @@ pub(crate) struct AskService {
     environment: Vec<(OsString, OsString)>,
     pub policy: AskLaunchPolicy,
     stop: Cancellation,
-    host: Mutex<Option<Arc<ProcessHost>>>,
+    cli_slots: Arc<tokio::sync::Semaphore>,
     kiro_slots: Arc<tokio::sync::Semaphore>,
     kiro_processes: Mutex<Vec<Arc<crate::knowledge_kiro_process::KiroProcessOwner>>>,
     opencode: Option<OpenCodeProcesses>,
-    shutdown: tokio::sync::Mutex<Option<HostOwner>>,
-    kimi: Mutex<Vec<Arc<graphit_ai::cli_kimi::KimiServer>>>,
+    kimi: Mutex<Vec<KimiEntry>>,
     conversations: Mutex<Vec<Arc<crate::knowledge_conversation::ConversationCustodyEntry>>>,
-    cleanup_failure: Mutex<Option<Cleanup>>,
 }
+/// A running Kimi server holds one CLI slot until it is reaped.
+type KimiEntry = (
+    Arc<graphit_ai::cli_kimi::KimiServer>,
+    tokio::sync::OwnedSemaphorePermit,
+);
 impl AskService {
     pub(crate) fn program(&self) -> &Path {
         &self.program
@@ -271,7 +243,7 @@ impl AskService {
     > {
         use crate::knowledge_question::{KnowledgeQuestionError, check_read};
         check_read(original, admission)?;
-        let host = self.host().map_err(KnowledgeQuestionError::Request)?;
+        let slot = self.cli_slot().map_err(KnowledgeQuestionError::Request)?;
         let request = Request {
             program: self.program.clone(),
             args: [
@@ -294,18 +266,16 @@ impl AskService {
         };
         let owner = graphit_ai::cli_kimi::spawn_kimi_server(
             original,
-            &host,
             request,
             self.policy.wire.frame_bytes,
-        )
-        .await;
+        );
         if let Some(custody) = custody {
             custody.retain_kimi(Arc::clone(&owner));
         }
         self.kimi
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .push(Arc::clone(&owner));
+            .push((Arc::clone(&owner), slot));
         if self.stop.is_cancelled() {
             owner.stop();
             return Err(KnowledgeQuestionError::Request(
@@ -319,19 +289,17 @@ impl AskService {
         Ok(owner)
     }
     async fn reap_kimi(&self, deadline: Instant) -> bool {
-        let entries = self
+        let entries: Vec<_> = self
             .kimi
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .clone();
+            .iter()
+            .map(|(owner, _)| Arc::clone(owner))
+            .collect();
         let mut done = Vec::new();
         let mut pending = false;
         for owner in entries {
-            let observed = owner.observe(deadline).await;
-            if observed.joined {
-                if let Some(cleanup) = observed.cleanup {
-                    self.conversation_cleanup(cleanup);
-                }
+            if owner.observe(deadline).await.joined {
                 done.push(owner);
             } else {
                 pending = true;
@@ -340,7 +308,7 @@ impl AskService {
         self.kimi
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .retain(|owner| !done.iter().any(|joined| Arc::ptr_eq(owner, joined)));
+            .retain(|(owner, _)| !done.iter().any(|joined| Arc::ptr_eq(owner, joined)));
         pending
     }
     pub(crate) fn is_opencode(&self) -> bool {
@@ -614,15 +582,7 @@ impl AskService {
             .push(Arc::clone(&entry));
         entry
     }
-    fn conversation_cleanup(&self, cleanup: Cleanup) {
-        if cleanup != Cleanup::NotSpawned && !cleanup.leader_reaped_without_control_failure() {
-            self.cleanup_failure
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get_or_insert(cleanup);
-        }
-    }
-    async fn reap_conversations(&self, deadline: Instant, host_joined: bool) -> bool {
+    async fn reap_conversations(&self, deadline: Instant) -> bool {
         let entries = self
             .conversations
             .lock()
@@ -630,36 +590,18 @@ impl AskService {
             .clone();
         let mut pending = false;
         for entry in entries {
-            if host_joined {
-                entry.host_joined();
-            }
             if entry.opencode_owner().is_some() && !entry.observe_opencode(deadline).await {
                 pending = true;
             }
             if let Some(owner) = entry.kimi_server() {
                 let observed = owner.observe(deadline).await;
                 if observed.joined {
-                    if let Some(cleanup) = observed.cleanup {
-                        self.conversation_cleanup(cleanup);
-                    }
                     entry.observed_kimi(&observed);
                 } else {
                     pending = true;
                 }
             }
-            if let Some(record) = entry.remaining() {
-                let Ok(mut process) = record.try_lock() else {
-                    pending = true;
-                    continue;
-                };
-                match process.repair(deadline).await {
-                    RepairObservation::Observed { cleanup, .. } => {
-                        self.conversation_cleanup(cleanup);
-                        entry.observed_terminal();
-                    }
-                    RepairObservation::Pending { .. } => pending = true,
-                }
-            } else if !entry.released() {
+            if !entry.released() {
                 pending = true;
             }
         }
@@ -670,16 +612,14 @@ impl AskService {
         pending
     }
 
-    pub fn host(&self) -> io::Result<Arc<ProcessHost>> {
+    /// Admit one CLI run. Fails when the service stopped or every slot is busy.
+    pub fn cli_slot(&self) -> io::Result<tokio::sync::OwnedSemaphorePermit> {
         if self.stop.is_cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        self.host
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| io::ErrorKind::BrokenPipe.into())
+        Arc::clone(&self.cli_slots)
+            .try_acquire_owned()
+            .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "Knowledge Ask CLI slots busy"))
     }
     pub(crate) fn is_claude(&self) -> bool {
         self.provider == CliCompletionProvider::Claude
@@ -729,28 +669,11 @@ impl AskService {
         }
     }
     pub async fn ready(&self, original: &RequestContext<'_>) -> io::Result<()> {
-        let deadline = original.snapshot().required_deadline()?;
-        if self.kiro_engine().is_some() || self.is_opencode() {
-            original.snapshot().check()?;
-            return if self.stop.is_cancelled() {
-                Err(io::ErrorKind::Interrupted.into())
-            } else {
-                Ok(())
-            };
-        }
-        let host = self.host()?;
-        let observed = tokio::select! {
-            observed = host.ready(deadline) => observed,
-            () = original.cancellation().cancelled() => return Err(io::ErrorKind::Interrupted.into()),
-        };
-        original.snapshot().check()?;
-        match observed {
-            HostReadiness::Ready => Ok(()),
-            HostReadiness::Pending => Err(io::ErrorKind::TimedOut.into()),
-            HostReadiness::Failed(error) => Err(io::Error::other(format!(
-                "Knowledge Ask host readiness: {error:?}"
-            ))),
-            HostReadiness::Sealed => Err(io::ErrorKind::BrokenPipe.into()),
+        original.snapshot().required_deadline()?;
+        if self.stop.is_cancelled() {
+            Err(io::ErrorKind::Interrupted.into())
+        } else {
+            Ok(())
         }
     }
     pub fn request(&self, cwd: &Path, model: &str) -> Request {
@@ -770,14 +693,13 @@ impl AskService {
         self.stop.cancel();
     }
     /// One observation pass over existing owners, without a wait queue or polling.
-    /// An immediate repair bound observes completed records and preserves pending ones.
     pub async fn reap(&self) {
         self.reap_opencode(Instant::now()).await;
         self.reap_kimi(Instant::now()).await;
         self.reap_kiro(Instant::now()).await;
-        self.reap_conversations(Instant::now(), false).await;
+        self.reap_conversations(Instant::now()).await;
     }
-    /// Waiters borrow durable owners. Cancelling a waiter never aborts the Host join.
+    /// Stop new runs, stop owned servers and wait for in-flight CLI runs to finish.
     pub async fn shutdown(&self) -> io::Result<()> {
         self.stop();
         let deadline = Instant::now()
@@ -785,7 +707,7 @@ impl AskService {
             .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
         if self.is_opencode() {
             let pending = self.reap_opencode(deadline).await;
-            let conversation_pending = self.reap_conversations(deadline, false).await;
+            let conversation_pending = self.reap_conversations(deadline).await;
             return if pending || conversation_pending {
                 Err(io::ErrorKind::TimedOut.into())
             } else {
@@ -802,93 +724,32 @@ impl AskService {
                 owner.stop();
             }
             let pending = self.reap_kiro(deadline).await;
-            let conversation_pending = self.reap_conversations(deadline, false).await;
+            let conversation_pending = self.reap_conversations(deadline).await;
             return if pending || conversation_pending {
                 Err(io::ErrorKind::TimedOut.into())
             } else {
                 Ok(())
             };
         }
-        let mut owner = self.shutdown.lock().await;
-        if owner.is_none()
-            && let Some(host) = self
-                .host
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .take()
+        for (owner, _) in self
+            .kimi
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
         {
-            *owner = Some(HostOwner::Live(host));
+            owner.stop();
         }
-        if matches!(owner.as_ref(), Some(HostOwner::Live(_))) {
-            let Some(HostOwner::Live(host)) = owner.take() else {
-                unreachable!()
-            };
-            match Arc::try_unwrap(host) {
-                Ok(host) => {
-                    *owner = Some(HostOwner::Joining(tokio::spawn(host.shutdown(deadline))))
-                }
-                Err(host) => {
-                    *owner = Some(HostOwner::Live(host));
-                    return Err(io::Error::new(
-                        io::ErrorKind::WouldBlock,
-                        "Knowledge Ask Host still borrowed by native jobs",
-                    ));
-                }
-            }
-        }
-        if let Some(HostOwner::Joining(join)) = owner.as_mut() {
-            let result = join.await;
-            *owner = Some(match result {
-                Err(error) => HostOwner::JoinFailed(Some(error)),
-                Ok(result) => match result {
-                    HostShutdown::Joined(report) => HostOwner::Joined(Some(report)),
-                    HostShutdown::Pending(pending) => HostOwner::Pending(pending),
-                },
-            });
-        }
-        if let Some(HostOwner::Pending(pending)) = owner.as_mut()
-            && let HostShutdownObservation::Joined(report) = pending.repair(deadline).await
-        {
-            *owner = Some(HostOwner::Joined(Some(report)));
-        }
-        let mut pending = false;
-        let joined = matches!(owner.as_ref(), Some(HostOwner::Joined(_)));
-        pending |= self.reap_conversations(deadline, joined).await;
+        let mut pending = self.reap_conversations(deadline).await;
         pending |= self.reap_kimi(deadline).await;
-        // Keep terminal observations until every awaited repair has returned.
-        // Consuming the report preserves the drained phase for the next caller.
-        let host = match owner.as_mut() {
-            Some(HostOwner::Joined(report)) => match report.take().and_then(|r| r.failure()) {
-                Some(error) => Err(io::Error::other(format!(
-                    "Knowledge Ask Host join: {error:?}"
-                ))),
-                None => Ok(()),
-            },
-            Some(HostOwner::JoinFailed(error)) => match error.take() {
-                Some(error) => Err(io::Error::other(error)),
-                None => Ok(()),
-            },
-            _ => Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "Knowledge Ask Host join pending",
-            )),
-        };
-        host?;
+        // Every slot returns once in-flight runs have reaped their process trees.
+        pending |= tokio::time::timeout_at(deadline.into(), self.cli_slots.acquire_many(CLI_SLOTS))
+            .await
+            .is_err();
         if pending {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "Knowledge Ask Process repair pending",
+                "Knowledge Ask processes still running",
             ));
-        }
-        if let Some(cleanup) = self
-            .cleanup_failure
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take()
-        {
-            return Err(io::Error::other(format!(
-                "Knowledge Ask Process cleanup: {cleanup:?}"
-            )));
         }
         Ok(())
     }
@@ -941,21 +802,6 @@ pub(crate) mod tests {
     #[cfg(unix)]
     use graphit_core::file_io::SnapshotContext;
 
-    #[cfg(unix)]
-    fn conversation_fixture(
-        original: &Arc<SnapshotContext>,
-        program: &Path,
-    ) -> (
-        tempfile::TempDir,
-        graphit_core::artifact_store::PublicationScope,
-        graphit_ai::knowledge_conversation::ConversationTurn,
-    ) {
-        conversation_fixture_engine(
-            original,
-            program,
-            graphit_ai::knowledge_conversation::ConversationEngine::Codex,
-        )
-    }
     #[cfg(unix)]
     pub(super) fn conversation_fixture_engine(
         original: &Arc<SnapshotContext>,
@@ -1033,604 +879,14 @@ pub(crate) mod tests {
             .unwrap();
         (temp, scope, turn)
     }
-    #[tokio::test]
     #[cfg(unix)]
-    async fn conversation_guard_survives_internal_codex_future_drop_until_actual_host_join() {
-        use graphit_ai::{
-            cli_codex::{CodexSink, CodexStreamLimits, run_codex},
-            cli_codex_wire::CodexEventView,
-            codex_completion::{AttemptPurpose, CodexCompletionRun},
-        };
-        let temp = tempfile::tempdir().unwrap();
-        let program = temp.path().join("codex");
-        crate::test_agent_fixture::install(
-            &program,
-            serde_json::json!({
-                "kind":"raw", "process":{
-                    "stdout":"{\"type\":\"thread.started\",\"thread_id\":\"private-fixture-id\"}\n",
-                    "hold":true
-                }
-            }),
-        );
-
-        let availability = AskAvailability::capture(
-            CliCompletionProvider::Codex,
-            OsStr::new("codex"),
-            vec![("PATH".into(), temp.path().as_os_str().to_owned())],
-            temp.path(),
-        )
-        .unwrap();
-        let service = availability.service().unwrap();
-        let original = Arc::new(SnapshotContext::new(
-            Instant::now() + Duration::from_secs(30),
-            Cancellation::default(),
-        ));
-        let (_user, _, turn) = conversation_fixture(&original, service.program());
-        let entry = service.hold_conversation_turn(turn);
-        let host = service.host().unwrap();
-        assert!(matches!(
-            host.ready(original.required_deadline().unwrap()).await,
-            HostReadiness::Ready
-        ));
-        let started = tokio::sync::Notify::new();
-        struct Observe<'a> {
-            started: &'a tokio::sync::Notify,
-            entry: Arc<crate::knowledge_conversation::ConversationCustodyEntry>,
-            original: &'a Arc<SnapshotContext>,
-        }
-        impl CodexSink for Observe<'_> {
-            async fn push<'a>(
-                &'a mut self,
-                event: CodexEventView<'a>,
-                _: &'a SnapshotContext,
-            ) -> Result<(), graphit_process::SinkFailure> {
-                if let CodexEventView::ThreadStarted { thread_id } = event {
-                    assert!(self.entry.observe(|turn| turn.observe_engine_session(
-                        ConversationEngine::Codex,
-                        thread_id,
-                        self.original
-                    )));
-                    self.started.notify_one();
-                }
-                Ok(())
-            }
-        }
-        let mut sink = Observe {
-            started: &started,
-            entry: Arc::clone(&entry),
-            original: &original,
-        };
-        let mut run = CodexCompletionRun::new(
-            &original,
-            Some("fixture-model"),
-            &service.policy.wire,
-            service.policy.completion,
-        )
-        .unwrap();
-        let request = service.request(temp.path(), "fixture-model");
-        let mut execution = Box::pin(run_codex(
-            &mut run,
-            &host,
-            request,
-            AttemptPurpose::Request,
-            None,
-            CodexStreamLimits {
-                stdout_bytes: 65536,
-                stderr_bytes: 65536,
-            },
-            &mut sink,
-        ));
-        tokio::select! { ()=started.notified()=>(), _=&mut execution=>panic!("transport unexpectedly returned before controlled drop") }
-        drop(execution);
-        drop(host);
-        assert!(entry.remaining().is_none());
-        assert!(!entry.released());
-
-        service.reap().await;
-        assert!(!entry.released());
-
-        service.shutdown().await.unwrap();
-        assert!(entry.released());
-        assert!(service.conversations.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    #[cfg(unix)]
-    async fn busy_host_pre_submit_failure_releases_actual_user_writer_without_receipt_fabrication()
-    {
-        use graphit_ai::{
-            cli_codex::{CodexReason, CodexSink, CodexStreamLimits, run_codex},
-            cli_codex_wire::CodexEventView,
-            codex_completion::{AttemptPurpose, CodexCompletionRun},
-        };
-        struct Ignore;
-        impl CodexSink for Ignore {
-            async fn push<'a>(
-                &'a mut self,
-                _: CodexEventView<'a>,
-                _: &'a SnapshotContext,
-            ) -> Result<(), graphit_process::SinkFailure> {
-                panic!("pre-submit busy must not emit a native event")
-            }
-        }
-
-        let stop = Cancellation::default();
-        let host = ProcessHost::install(&stop, HostLimits::new(2, 2).unwrap()).unwrap();
-        assert!(matches!(
-            host.ready(Instant::now() + Duration::from_secs(5)).await,
-            HostReadiness::Ready
-        ));
-        let executable = tempfile::tempdir().unwrap();
-        let program = executable.path().join("codex");
-        crate::test_agent_fixture::install(
-            &program,
-            serde_json::json!({"kind":"raw","process":{}}),
-        );
-        let service = AskService {
-            program,
-            provider: CliCompletionProvider::Codex,
-            kiro_slots: Arc::new(tokio::sync::Semaphore::new(2)),
-            kiro_processes: Mutex::new(Vec::new()),
-            opencode: None,
-            environment: Vec::new(),
-            policy: AskLaunchPolicy::capture(),
-            stop,
-            host: Mutex::new(Some(Arc::new(host))),
-            shutdown: tokio::sync::Mutex::new(None),
-            kimi: Mutex::new(Vec::new()),
-            conversations: Mutex::new(Vec::new()),
-            cleanup_failure: Mutex::new(None),
-        };
-        let original = Arc::new(SnapshotContext::new(
-            Instant::now() + Duration::from_secs(30),
-            Cancellation::default(),
-        ));
-        let (_user, scope, turn) = conversation_fixture(&original, service.program());
-        let entry = service.hold_conversation_turn(turn);
-        let host = service.host().unwrap();
-        let (first_stop, first) = graphit_process::operation(&original, &host).unwrap();
-        let (second_stop, second) = graphit_process::operation(&original, &host).unwrap();
-
-        let mut run = CodexCompletionRun::new(
-            &original,
-            Some("fixture-model"),
-            &service.policy.wire,
-            service.policy.completion,
-        )
-        .unwrap();
-        let mut failure = run_codex(
-            &mut run,
-            &host,
-            service.request(scope.user_root().unwrap(), "fixture-model"),
-            AttemptPurpose::Request,
-            None,
-            CodexStreamLimits {
-                stdout_bytes: 65536,
-                stderr_bytes: 65536,
-            },
-            &mut Ignore,
-        )
-        .await
-        .expect_err("actual host capacity denial");
-        assert!(matches!(failure.reason(), CodexReason::Admission(_)));
-        assert!(failure.receipt().process().is_none());
-        entry.retain(failure.receipt_mut());
-        entry.release_pre_submit_failure(&failure);
-        assert!(entry.released());
-        assert!(matches!(
-            entry.finish(&original, true),
-            crate::knowledge_conversation::ConversationPersistence::NotStarted
-        ));
-        assert!(
-            !graphit_core::file_lock::FileLock::is_locked(
-                scope.runtime_root().join("artifact-store.lock")
-            )
-            .unwrap()
-        );
-        assert!(
-            failure.receipt().process().is_none(),
-            "do not invent NotSpawned receipt"
-        );
-        drop(first);
-        drop(first_stop);
-        drop(second);
-        drop(second_stop);
-        drop(host);
-        service.shutdown().await.unwrap();
-    }
-    #[tokio::test]
-    #[cfg(unix)]
-    async fn claude_busy_host_pre_submit_failure_releases_writer_without_receipt_fabrication() {
-        use graphit_ai::{
-            cli_claude_wire::ClaudeEvent,
-            cli_stream::{StreamReason, StreamSink, run_stream},
-        };
-        struct Ignore;
-        impl StreamSink<Claude> for Ignore {
-            async fn push<'a, 'e>(
-                &'a mut self,
-                _: &'a ClaudeEvent<'e>,
-                _: &'a SnapshotContext,
-            ) -> Result<(), graphit_process::SinkFailure> {
-                panic!("pre-submit busy must not emit a native event")
-            }
-        }
-
-        let stop = Cancellation::default();
-        let host = ProcessHost::install(&stop, HostLimits::new(2, 2).unwrap()).unwrap();
-        assert!(matches!(
-            host.ready(Instant::now() + Duration::from_secs(5)).await,
-            HostReadiness::Ready
-        ));
-        let executable = tempfile::tempdir().unwrap();
-        let program = executable.path().join("claude");
-        crate::test_agent_fixture::install(
-            &program,
-            serde_json::json!({"kind":"raw","process":{}}),
-        );
-        let service = AskService {
-            program,
-            provider: CliCompletionProvider::Claude,
-            kiro_slots: Arc::new(tokio::sync::Semaphore::new(2)),
-            kiro_processes: Mutex::new(Vec::new()),
-            opencode: None,
-            environment: Vec::new(),
-            policy: AskLaunchPolicy::capture(),
-            stop,
-            host: Mutex::new(Some(Arc::new(host))),
-            shutdown: tokio::sync::Mutex::new(None),
-            kimi: Mutex::new(Vec::new()),
-            conversations: Mutex::new(Vec::new()),
-            cleanup_failure: Mutex::new(None),
-        };
-        let original = Arc::new(SnapshotContext::new(
-            Instant::now() + Duration::from_secs(30),
-            Cancellation::default(),
-        ));
-        let (_user, scope, turn) = conversation_fixture_engine(
-            &original,
-            service.program(),
-            graphit_ai::knowledge_conversation::ConversationEngine::Claude,
-        );
-        let entry = service.hold_conversation_turn(turn);
-        let host = service.host().unwrap();
-        let (first_stop, first) = graphit_process::operation(&original, &host).unwrap();
-        let (second_stop, second) = graphit_process::operation(&original, &host).unwrap();
-
-        let mut request = <Claude as StreamCli>::request(
-            &service,
-            scope.user_root().unwrap(),
-            "fixture-model",
-            "fixture prompt".into(),
-        )
-        .unwrap()
-        .0;
-        entry
-            .configure(|turn| turn.configure_claude_request(&mut request, &original))
-            .unwrap();
-        let mut failure = run_stream::<Claude, _>(
-            &original,
-            &host,
-            request,
-            service.stream_limits(),
-            &mut Ignore,
-        )
-        .await
-        .expect_err("actual host capacity denial");
-        assert!(matches!(failure.reason(), StreamReason::Admission(_)));
-        assert!(failure.receipt().process().is_none());
-        entry.retain_stream(failure.receipt_mut());
-        entry.release_pre_submit_stream_failure(&failure);
-        assert!(entry.released());
-        assert!(matches!(
-            entry.finish(&original, true),
-            crate::knowledge_conversation::ConversationPersistence::NotStarted
-        ));
-        assert!(
-            !graphit_core::file_lock::FileLock::is_locked(
-                scope.runtime_root().join("artifact-store.lock")
-            )
-            .unwrap()
-        );
-        assert!(
-            failure.receipt().process().is_none(),
-            "do not invent NotSpawned receipt"
-        );
-        drop(first);
-        drop(first_stop);
-        drop(second);
-        drop(second_stop);
-        drop(host);
-        service.shutdown().await.unwrap();
-    }
-    #[tokio::test]
-    #[cfg(unix)]
-    async fn claude_conversation_guard_survives_future_drop_until_actual_host_join() {
-        use graphit_ai::{
-            cli_claude_wire::ClaudeEvent,
-            cli_stream::{StreamSink, run_stream},
-        };
-        let temp = tempfile::tempdir().unwrap();
-        let program = temp.path().join("claude");
-        crate::test_agent_fixture::install(
-            &program,
-            serde_json::json!({
-                "kind":"raw", "process":{
-                    "stdout":"{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"private-fixture-id\",\"model\":\"fixture-model\"}\n",
-                    "hold":true
-                }
-            }),
-        );
-
-        let availability = AskAvailability::capture(
-            CliCompletionProvider::Claude,
-            OsStr::new("claude"),
-            vec![("PATH".into(), temp.path().as_os_str().to_owned())],
-            temp.path(),
-        )
-        .unwrap();
-        let service = availability.service().unwrap();
-        let original = Arc::new(SnapshotContext::new(
-            Instant::now() + Duration::from_secs(30),
-            Cancellation::default(),
-        ));
-        let (_user, _, turn) = conversation_fixture_engine(
-            &original,
-            service.program(),
-            graphit_ai::knowledge_conversation::ConversationEngine::Claude,
-        );
-        let entry = service.hold_conversation_turn(turn);
-        let host = service.host().unwrap();
-        assert!(matches!(
-            host.ready(original.required_deadline().unwrap()).await,
-            HostReadiness::Ready
-        ));
-        let started = tokio::sync::Notify::new();
-        struct Observe<'a> {
-            started: &'a tokio::sync::Notify,
-            entry: Arc<crate::knowledge_conversation::ConversationCustodyEntry>,
-            original: &'a Arc<SnapshotContext>,
-        }
-        impl StreamSink<Claude> for Observe<'_> {
-            async fn push<'a, 'e>(
-                &'a mut self,
-                event: &'a ClaudeEvent<'e>,
-                _: &'a SnapshotContext,
-            ) -> Result<(), graphit_process::SinkFailure> {
-                if let ClaudeEventData::Init(init) = &event.data {
-                    assert!(self.entry.observe(|turn| turn.observe_engine_session(
-                        ConversationEngine::Claude,
-                        &init.session_id,
-                        self.original
-                    )));
-                    self.started.notify_one();
-                }
-                Ok(())
-            }
-        }
-        let mut sink = Observe {
-            started: &started,
-            entry: Arc::clone(&entry),
-            original: &original,
-        };
-        let mut decision =
-            crate::knowledge_conversation::ConversationDecisionGuard::new(Arc::clone(&entry));
-        let mut request = <Claude as StreamCli>::request(
-            service,
-            temp.path(),
-            "fixture-model",
-            "fixture prompt".into(),
-        )
-        .unwrap()
-        .0;
-        entry
-            .configure(|turn| turn.configure_claude_request(&mut request, &original))
-            .unwrap();
-        decision.submitted();
-        let mut execution = Box::pin(run_stream::<Claude, _>(
-            &original,
-            &host,
-            request,
-            service.stream_limits(),
-            &mut sink,
-        ));
-        tokio::select! { ()=started.notified()=>(), _=&mut execution=>panic!("transport unexpectedly returned before controlled drop") }
-        drop(execution);
-        drop(decision);
-        drop(host);
-        assert!(entry.remaining().is_none());
-        assert!(!entry.released());
-
-        service.reap().await;
-        assert!(!entry.released());
-
-        service.shutdown().await.unwrap();
-        assert!(entry.released());
-        assert!(service.conversations.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    #[cfg(unix)]
-    async fn claude_reap_receipt_releases_writer_only_after_observed_cleanup() {
-        use graphit_ai::{
-            cli_claude_wire::ClaudeEvent,
-            cli_stream::{StreamSink, run_stream},
-        };
-        use std::os::unix::process::ExitStatusExt;
-
-        const INIT: &str = "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"remaining-fixture-id\",\"model\":\"fixture-model\"}\n";
-        let temp = tempfile::tempdir().unwrap();
-        let program = temp.path().join("claude");
-        crate::test_agent_fixture::install(
-            &program,
-            serde_json::json!({
-                "kind":"raw", "process":{
-                    "stdout":INIT, "ignore_term":true, "hold":true
-                }
-            }),
-        );
-        let availability = AskAvailability::capture(
-            CliCompletionProvider::Claude,
-            OsStr::new("claude"),
-            vec![("PATH".into(), temp.path().as_os_str().to_owned())],
-            temp.path(),
-        )
-        .unwrap();
-        let service = availability.service().unwrap();
-        let original = Arc::new(SnapshotContext::new(
-            Instant::now() + Duration::from_secs(10),
-            Cancellation::default(),
-        ));
-        let (_user, scope, turn) = conversation_fixture_engine(
-            &original,
-            service.program(),
-            graphit_ai::knowledge_conversation::ConversationEngine::Claude,
-        );
-        let entry = service.hold_conversation_turn(turn);
-        let mut decision =
-            crate::knowledge_conversation::ConversationDecisionGuard::new(Arc::clone(&entry));
-        let host = service.host().unwrap();
-        assert!(matches!(
-            host.ready(original.required_deadline().unwrap()).await,
-            HostReadiness::Ready
-        ));
-        struct ObserveInit<'a> {
-            entry: Arc<crate::knowledge_conversation::ConversationCustodyEntry>,
-            original: &'a Arc<SnapshotContext>,
-            entered: Option<tokio::sync::oneshot::Sender<()>>,
-        }
-        impl StreamSink<Claude> for ObserveInit<'_> {
-            async fn push<'a, 'e>(
-                &'a mut self,
-                event: &'a ClaudeEvent<'e>,
-                _: &'a SnapshotContext,
-            ) -> Result<(), graphit_process::SinkFailure> {
-                if let ClaudeEventData::Init(init) = &event.data {
-                    assert!(self.entry.observe(|turn| turn.observe_engine_session(
-                        ConversationEngine::Claude,
-                        &init.session_id,
-                        self.original
-                    )));
-                    self.entered.take().unwrap().send(()).unwrap();
-                }
-                Ok(())
-            }
-        }
-        let (entered, started) = tokio::sync::oneshot::channel();
-        let mut sink = ObserveInit {
-            entry: Arc::clone(&entry),
-            original: &original,
-            entered: Some(entered),
-        };
-        let mut request = <Claude as StreamCli>::request(
-            service,
-            temp.path(),
-            "fixture-model",
-            "fixture prompt".into(),
-        )
-        .unwrap()
-        .0;
-        entry
-            .configure(|turn| turn.configure_claude_request(&mut request, &original))
-            .unwrap();
-        decision.submitted();
-        let mut execution = Box::pin(run_stream::<Claude, _>(
-            &original,
-            &host,
-            request,
-            service.stream_limits(),
-            &mut sink,
-        ));
-        tokio::select! {
-            ready = started => ready.expect("the real Claude Init must be observed"),
-            result = &mut execution => panic!("held Claude peer returned before cancellation: {result:?}"),
-        }
-
-        service.reap().await;
-
-        assert!(!entry.released());
-        assert!(!original.cancellation().is_cancelled());
-        original.cancellation().cancel();
-        let mut failure = execution.await.expect_err("actual cancellation after Init");
-        let process = match failure.receipt().process() {
-            Some(Err(process)) => process,
-            observed => panic!("cancelled native process receipt required: {observed:?}"),
-        };
-        assert_eq!(process.reason, graphit_process::Reason::Cancelled);
-        assert_eq!(process.observed.stdout, INIT.len() as u64);
-        assert_eq!(process.delivered.stdout, INIT.len() as u64);
-        assert_eq!(process.observed.stderr, 0);
-        assert_eq!(process.delivered.stderr, 0);
-        let has_remaining = process.remaining.is_some();
-        if !has_remaining {
-            assert_eq!(process.cleanup, Cleanup::Complete);
-            assert_eq!(process.status.unwrap().signal(), Some(nix::libc::SIGKILL));
-            assert_eq!(process.pipes.stdout, graphit_process::PipeEnd::Eof);
-            assert_eq!(process.pipes.stderr, graphit_process::PipeEnd::Eof);
-        }
-        entry.retain_stream(failure.receipt_mut());
-        assert_eq!(entry.remaining().is_some(), has_remaining);
-        assert!(matches!(
-            entry.finish(&original, false),
-            crate::knowledge_conversation::ConversationPersistence::Denied
-        ));
-        decision.decided();
-        if has_remaining {
-            // This branch covers only a residual actually returned by the SDK.
-            // Holding its real observation mutex must prevent premature reap,
-            // even if the native driver has already finished in the meantime.
-            eprintln!("Claude custody: actual Remaining receipt branch exercised");
-            let retained = entry.remaining().unwrap();
-            let mut process = retained.lock().await;
-            service.reap().await;
-
-            assert!(!entry.released());
-            assert!(Arc::ptr_eq(&entry.remaining().unwrap(), &retained));
-            let observed = process
-                .repair(Instant::now() + Duration::from_secs(5))
-                .await;
-            match observed {
-                RepairObservation::Observed {
-                    cleanup: Cleanup::Complete,
-                    status: Some(status),
-                } => assert_eq!(status.signal(), Some(nix::libc::SIGKILL)),
-                observed => panic!("actual native cleanup and exit required: {observed:?}"),
-            }
-
-            assert!(!entry.released());
-            drop(process);
-            service.reap().await;
-        } else {
-            // A terminal receipt is sufficient; it does not qualify Pending.
-            eprintln!("Claude custody: terminal receipt without Remaining exercised");
-        }
-        assert!(entry.released());
-        assert!(entry.remaining().is_none());
-        assert!(
-            !graphit_core::file_lock::FileLock::is_locked(
-                scope.runtime_root().join("artifact-store.lock")
-            )
-            .unwrap()
-        );
-        drop(host);
-        service.reap().await;
-        service.shutdown().await.unwrap();
-        assert!(service.conversations.lock().unwrap().is_empty());
-        assert!(service.cleanup_failure.lock().unwrap().is_none());
-        service.shutdown().await.unwrap();
-    }
-
-    #[cfg(unix)]
-    async fn paused_host_join(
-        fail: bool,
-    ) -> (AskService, tempfile::TempDir, Arc<tokio::sync::Notify>) {
+    fn codex_fixture_service() -> (AskService, tempfile::TempDir) {
         let temp = tempfile::tempdir().unwrap();
         let program = temp.path().join("codex");
         crate::test_agent_fixture::install(
             &program,
             serde_json::json!({"kind":"raw","process":{}}),
         );
-
         let availability = AskAvailability::capture(
             CliCompletionProvider::Codex,
             OsStr::new("codex"),
@@ -1641,77 +897,51 @@ pub(crate) mod tests {
         let AskAvailability::Available(service) = availability else {
             panic!("controlled Ask fixture program must resolve");
         };
-        let service = *service;
-        let host = service.host.lock().unwrap().take().unwrap();
-        assert!(matches!(
-            host.ready(Instant::now() + Duration::from_secs(5)).await,
-            HostReadiness::Ready
-        ));
-        let host = Arc::try_unwrap(host).unwrap();
-        let release = Arc::new(tokio::sync::Notify::new());
-        let released = Arc::clone(&release);
-        *service.shutdown.lock().await = Some(HostOwner::Joining(tokio::spawn(async move {
-            released.notified().await;
-            let result = host.shutdown(Instant::now() + Duration::from_secs(5)).await;
-            assert!(
-                matches!(&result, HostShutdown::Joined(report) if report.failure().is_none()),
-                "controlled fixture requires a physically drained Host"
-            );
-            assert!(!fail, "controlled join failure after actual Host shutdown");
-            result
-        })));
-        (service, temp, release)
+        (*service, temp)
     }
 
+    #[test]
     #[cfg(unix)]
-    pub(crate) async fn with_terminal_host_join_failure() -> (AskService, tempfile::TempDir) {
-        let (service, temp, release) = paused_host_join(true).await;
-        release.notify_one();
-        (service, temp)
+    fn cli_slots_admit_two_runs_and_refuse_after_stop() {
+        let (service, _temp) = codex_fixture_service();
+        let first = service.cli_slot().unwrap();
+        let _second = service.cli_slot().unwrap();
+        assert_eq!(
+            service.cli_slot().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(first);
+        let _third = service.cli_slot().unwrap();
+        service.stop();
+        assert_eq!(
+            service.cli_slot().unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+    }
+
+    /// Both CLI slots stay held, so shutdown reports running processes after a short bound.
+    #[cfg(unix)]
+    pub(crate) fn with_held_cli_slots() -> (
+        AskService,
+        tempfile::TempDir,
+        Vec<tokio::sync::OwnedSemaphorePermit>,
+    ) {
+        let (mut service, temp) = codex_fixture_service();
+        service.policy.process.cleanup = Duration::from_millis(100);
+        let held = (0..CLI_SLOTS)
+            .map(|_| service.cli_slot().unwrap())
+            .collect();
+        (service, temp, held)
     }
 
     #[tokio::test]
     #[cfg(unix)]
-    async fn cancelled_join_waiter_keeps_actual_host_owner_and_reports_terminal_failure_once() {
-        for fail in [false, true] {
-            let (service, _temp, release) = paused_host_join(fail).await;
-            assert!(
-                tokio::time::timeout(Duration::from_millis(20), service.shutdown())
-                    .await
-                    .is_err()
-            );
-            assert!(matches!(
-                service.shutdown.lock().await.as_ref(),
-                Some(HostOwner::Joining(_))
-            ));
-            release.notify_one();
-            let result = service.shutdown().await;
-            assert_eq!(result.is_err(), fail);
-            if fail {
-                let error = result.unwrap_err();
-                let join = error
-                    .get_ref()
-                    .unwrap()
-                    .downcast_ref::<tokio::task::JoinError>()
-                    .unwrap();
-                assert!(join.is_panic());
-                assert!(
-                    error
-                        .to_string()
-                        .contains("controlled join failure after actual Host shutdown")
-                );
-                assert!(matches!(
-                    service.shutdown.lock().await.as_ref(),
-                    Some(HostOwner::JoinFailed(None))
-                ));
-            } else {
-                assert!(matches!(
-                    service.shutdown.lock().await.as_ref(),
-                    Some(HostOwner::Joined(None))
-                ));
-            }
-            service.shutdown().await.unwrap();
-        }
+    async fn shutdown_waits_for_running_cli_processes() {
+        let (service, _temp, held) = with_held_cli_slots();
+        let error = service.shutdown().await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        drop(held);
+        service.shutdown().await.unwrap();
     }
 
     #[tokio::test]

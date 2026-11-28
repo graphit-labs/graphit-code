@@ -9,7 +9,7 @@ use graphit_ai::{
 };
 use graphit_auth::broker::{BrokerVerifier, project_access::BrokerProjectAccess};
 use graphit_core::file_io::SnapshotContext;
-use graphit_process::{Cleanup, RemainingProcess, Request};
+use graphit_process::Request;
 use std::sync::{Arc, Mutex};
 
 /// Startup configuration selects existing clients; it does not authenticate a request.
@@ -23,12 +23,11 @@ struct Custody {
     kimi: Option<Arc<graphit_ai::cli_kimi::KimiServer>>,
     prompt_file: Option<tempfile::TempPath>,
     turn: Option<ConversationTurn>,
-    remaining: Option<Arc<tokio::sync::Mutex<RemainingProcess>>>,
     terminal: bool,
     persistence_decided: bool,
     failure: Option<ConversationError>,
 }
-/// Service custody precedes polling the transport; no Host Arc is retained here.
+/// Service custody precedes polling the transport.
 pub(crate) struct ConversationCustodyEntry(Mutex<Custody>);
 impl ConversationCustodyEntry {
     pub(crate) fn new(turn: ConversationTurn) -> Self {
@@ -37,7 +36,6 @@ impl ConversationCustodyEntry {
             kimi: None,
             prompt_file: None,
             turn: Some(turn),
-            remaining: None,
             terminal: false,
             persistence_decided: false,
             failure: None,
@@ -140,20 +138,9 @@ impl ConversationCustodyEntry {
             state.turn = None;
         }
     }
-    /// Transfer the actual CLI Process receipt before projection or persistence.
-    pub(crate) fn retain_copilot(&self, receipt: &mut graphit_ai::cli_copilot::CopilotReceipt) {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(process) = receipt.process_mut() {
-            let (cleanup, remaining) = match process {
-                Ok(p) => (p.cleanup, p.remaining.take()),
-                Err(p) => (p.cleanup, p.remaining.take()),
-            };
-            state.terminal =
-                remaining.is_none() && matches!(cleanup, Cleanup::Complete | Cleanup::NotSpawned);
-            state.remaining = remaining.map(|p| Arc::new(tokio::sync::Mutex::new(p)));
-        } else {
-            state.terminal = true;
-        }
+    /// A returned CLI run has reaped its process; mark the turn terminal.
+    pub(crate) fn retain_copilot(&self, _: &mut graphit_ai::cli_copilot::CopilotReceipt) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).terminal = true;
     }
     pub(crate) fn configure_grok(
         &self,
@@ -171,20 +158,12 @@ impl ConversationCustodyEntry {
         state.prompt_file = Some(prompt_file);
         Ok(())
     }
-    /// Take the actual Process receipt before projection, persistence or another await.
+    /// A returned run has reaped its process; mark the turn terminal before persistence.
     pub(crate) fn retain_stream<P: StreamProtocol>(&self, receipt: &mut StreamReceipt<P>) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(process) = receipt.process_mut() {
-            let (cleanup, remaining) = match process {
-                Ok(p) => (p.cleanup, p.remaining.take()),
-                Err(p) => (p.cleanup, p.remaining.take()),
-            };
-            state.terminal =
-                remaining.is_none() && matches!(cleanup, Cleanup::Complete | Cleanup::NotSpawned);
-            state.remaining = remaining.map(|p| Arc::new(tokio::sync::Mutex::new(p)));
-            if state.terminal {
-                state.prompt_file = None;
-            }
+        if receipt.process().is_some() {
+            state.terminal = true;
+            state.prompt_file = None;
         }
     }
     pub(crate) fn release_pre_submit_stream_failure<P: StreamProtocol>(
@@ -194,7 +173,7 @@ impl ConversationCustodyEntry {
         if failure.receipt().process().is_none()
             && matches!(
                 failure.reason(),
-                StreamReason::Context(_) | StreamReason::Policy | StreamReason::Admission(_)
+                StreamReason::Context(_) | StreamReason::Policy
             )
         {
             self.release_unsubmitted();
@@ -202,15 +181,8 @@ impl ConversationCustodyEntry {
     }
     /// Called synchronously on the actual receipt, before persistence or any await.
     pub(crate) fn retain(&self, receipt: &mut CodexReceipt<'_>) {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(process) = receipt.process_mut() {
-            let (cleanup, remaining) = match process {
-                Ok(p) => (p.cleanup, p.remaining.take()),
-                Err(p) => (p.cleanup, p.remaining.take()),
-            };
-            state.terminal =
-                remaining.is_none() && matches!(cleanup, Cleanup::Complete | Cleanup::NotSpawned);
-            state.remaining = remaining.map(|p| Arc::new(tokio::sync::Mutex::new(p)));
+        if receipt.process().is_some() {
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).terminal = true;
         }
     }
     /// In the current Codex producer these reasons with no Process return before run.
@@ -222,26 +194,16 @@ impl ConversationCustodyEntry {
         if failure.receipt().process().is_none()
             && matches!(
                 failure.reason(),
-                CodexReason::Context(_)
-                    | CodexReason::Policy
-                    | CodexReason::Admission(_)
-                    | CodexReason::State
+                CodexReason::Context(_) | CodexReason::Policy | CodexReason::State
             )
         {
             self.release_unsubmitted();
         }
     }
-    pub(crate) fn remaining(&self) -> Option<Arc<tokio::sync::Mutex<RemainingProcess>>> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remaining
-            .clone()
-    }
     /// The caller proves the transport was never polled/submitted in this branch.
     pub(crate) fn release_unsubmitted(&self) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        assert!(state.remaining.is_none() && state.opencode.is_none() && state.kimi.is_none());
+        assert!(state.opencode.is_none() && state.kimi.is_none());
         state.prompt_file = None;
         state.persistence_decided = true;
         state.turn = None;
@@ -250,13 +212,12 @@ impl ConversationCustodyEntry {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         state.terminal = true;
         state.prompt_file = None;
-        state.remaining = None;
         if state.persistence_decided {
             state.turn = None;
         }
     }
-    /// An internally dropped native future cannot decide to publish later. Keep
-    /// its writer until the owned native child actually joins.
+    /// An internally dropped native future cannot decide to publish later. A dropped
+    /// CLI run killed its tree; ACP and Kimi owners keep the writer until they join.
     pub(crate) fn abandon_native(&self) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(owner) = &state.opencode {
@@ -265,22 +226,14 @@ impl ConversationCustodyEntry {
         if let Some(owner) = &state.kimi {
             owner.stop();
         }
+        if state.opencode.is_none() && state.kimi.is_none() {
+            state.terminal = true;
+            state.prompt_file = None;
+        }
         state.persistence_decided = true;
         if state.terminal {
             state.turn = None;
         }
-    }
-    /// An actual Host join also covers an internally dropped future without a receipt.
-    pub(crate) fn host_joined(&self) {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        // A Host join does not prove that installed SDK transport halves returned.
-        if state.opencode.is_some() || state.kimi.is_some() {
-            return;
-        }
-        state.terminal = true;
-        state.prompt_file = None;
-        state.persistence_decided = true;
-        state.turn = None;
     }
     pub(crate) fn finish(
         &self,
@@ -291,7 +244,7 @@ impl ConversationCustodyEntry {
         state.persistence_decided = true;
         let result = if let Some(error) = state.failure.take() {
             ConversationPersistence::Failed(error)
-        } else if state.turn.is_none() && !state.terminal && state.remaining.is_none() {
+        } else if state.turn.is_none() && !state.terminal {
             ConversationPersistence::NotStarted
         } else if !allowed || state.turn.is_none() {
             ConversationPersistence::Denied
@@ -317,7 +270,7 @@ impl ConversationCustodyEntry {
         state.persistence_decided = true;
         let result = if let Some(error) = state.failure.take() {
             ConversationDeletion::Failed(error)
-        } else if state.turn.is_none() && !state.terminal && state.remaining.is_none() {
+        } else if state.turn.is_none() && !state.terminal {
             ConversationDeletion::NotStarted
         } else if !allowed || state.turn.is_none() {
             ConversationDeletion::Denied
@@ -342,7 +295,6 @@ impl ConversationCustodyEntry {
     pub(crate) fn released(&self) -> bool {
         let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         state.turn.is_none()
-            && state.remaining.is_none()
             && state.kimi.is_none()
             && state.prompt_file.is_none()
             && state.opencode.is_none()

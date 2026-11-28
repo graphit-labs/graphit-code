@@ -130,13 +130,50 @@ pub async fn run_terminal<W: Write>(
 }
 
 #[cfg(unix)]
-use graphit_process::UnixAsyncFd;
-#[cfg(unix)]
 use std::os::fd::{AsFd as OutputHandle, OwnedFd};
 #[cfg(unix)]
 enum JsonOutput {
-    Pipe(UnixAsyncFd),
+    Pipe(Pipe),
     File(std::fs::File),
+}
+/// A pipe or terminal made nonblocking for Tokio; its previous flags return on drop.
+#[cfg(unix)]
+struct Pipe {
+    fd: tokio::io::unix::AsyncFd<OwnedFd>,
+    restore: Option<rustix::fs::OFlags>,
+}
+#[cfg(unix)]
+impl Pipe {
+    fn new(fd: OwnedFd) -> io::Result<Self> {
+        use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+        let flags = fcntl_getfl(&fd)?;
+        let restore = (!flags.contains(OFlags::NONBLOCK)).then_some(flags);
+        if restore.is_some() {
+            fcntl_setfl(&fd, flags | OFlags::NONBLOCK)?;
+        }
+        #[allow(unsafe_code, reason = "Register the descriptor this Pipe alone owns")]
+        // SAFETY: the OwnedFd stays open and yields the same descriptor until the
+        // AsyncFd drops it; Pipe never replaces or closes it while registered.
+        let registered = unsafe { tokio::io::unix::AsyncFd::register(fd) };
+        match registered {
+            Ok(fd) => Ok(Self { fd, restore }),
+            Err(error) => {
+                let (fd, error) = error.into_parts();
+                if let Some(flags) = restore {
+                    let _ = fcntl_setfl(&fd, flags);
+                }
+                Err(error)
+            }
+        }
+    }
+}
+#[cfg(unix)]
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        if let Some(flags) = self.restore {
+            let _ = rustix::fs::fcntl_setfl(self.fd.get_ref(), flags);
+        }
+    }
 }
 #[cfg(unix)]
 impl JsonOutput {
@@ -146,9 +183,7 @@ impl JsonOutput {
         if file.metadata()?.is_file() {
             return Ok(Self::File(file));
         }
-        let fd: OwnedFd = file.into();
-        // The owner restores changed flags even if reactor registration fails.
-        Ok(Self::Pipe(UnixAsyncFd::new(fd)?))
+        Ok(Self::Pipe(Pipe::new(file.into())?))
     }
     async fn render(
         &mut self,
@@ -165,7 +200,7 @@ impl JsonOutput {
                 file.write_all(&frame).map_err(Failure::Output)?;
                 file.flush().map_err(Failure::Output)?;
             }
-            Self::Pipe(fd) => {
+            Self::Pipe(pipe) => {
                 // One serialization buffer keeps partial writes resumable; no cloned DTO/history.
                 let frame = snapshot_frame(snapshot, format)?;
                 let mut remaining = frame.as_slice();
@@ -174,13 +209,13 @@ impl JsonOutput {
                         .check()
                         .map_err(|e| Failure::Transport(NowTransportError::Request(e)))?;
                     let mut ready = tokio::select! {
-                        ready = fd.writable() => ready.map_err(Failure::Output)?,
+                        ready = pipe.fd.writable() => ready.map_err(Failure::Output)?,
                         () = original.cancellation().cancelled() => return Err(Failure::Transport(NowTransportError::Request(io::ErrorKind::Interrupted.into()))),
                         () = output_deadline(original) => return Err(Failure::Transport(NowTransportError::Request(io::ErrorKind::TimedOut.into()))),
                     };
-                    match ready
-                        .try_io(|fd| rustix::io::write(fd, remaining).map_err(io::Error::from))
-                    {
+                    match ready.try_io(|fd| {
+                        rustix::io::write(fd.get_ref(), remaining).map_err(io::Error::from)
+                    }) {
                         Ok(Ok(0)) => return Err(Failure::Output(io::ErrorKind::WriteZero.into())),
                         Ok(Ok(written)) => remaining = &remaining[written..],
                         Ok(Err(error)) => return Err(Failure::Output(error)),

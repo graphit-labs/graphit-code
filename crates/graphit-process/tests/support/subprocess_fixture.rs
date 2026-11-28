@@ -2,7 +2,6 @@
 use std::{
     env, fs,
     io::{self, Read, Write},
-    net::TcpStream,
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -30,9 +29,6 @@ fn main() {
             io::stdin().read_to_end(&mut input).unwrap();
             io::stdout().write_all(&input).unwrap();
         }
-        "close-input" => {
-            println!("closed");
-        }
         "flood" => {
             let count: usize = args[1].to_str().unwrap().parse().unwrap();
             let err = thread::spawn(move || write_bytes(io::stderr(), count, b'e'));
@@ -49,37 +45,6 @@ fn main() {
             io::stdin().read_to_end(&mut input).unwrap();
             assert_eq!(input.len(), 2 * count);
             err.join().unwrap();
-        }
-        "incremental" | "exit-output" | "read-ready" => {
-            let mut peer = TcpStream::connect(args[1].to_str().unwrap()).unwrap();
-            peer.set_read_timeout(Some(Duration::from_secs(10)))
-                .unwrap();
-            peer.set_write_timeout(Some(Duration::from_secs(10)))
-                .unwrap();
-            peer.write_all(b"L").unwrap();
-            if args[0] == "read-ready" {
-                let mut ack = [0];
-                peer.read_exact(&mut ack).unwrap();
-            } else {
-                io::stdout().write_all(&[0, 255, 128, b'1']).unwrap();
-                io::stdout().flush().unwrap();
-                if args[0] == "incremental" {
-                    let mut ack = [0];
-                    peer.read_exact(&mut ack).unwrap();
-                    assert_eq!(ack, [b'A']);
-                }
-                io::stdout().write_all(&[254, 0, b'2', 129]).unwrap();
-                io::stdout().flush().unwrap();
-            }
-            if args[0] == "exit-output" {
-                // The observer must consume L before native exit can reset its
-                // socket. Output is already flushed; this ACK gates only exit.
-                let mut ack = [0];
-                peer.read_exact(&mut ack).unwrap();
-                assert_eq!(ack, [b'A']);
-            }
-            // No shutdown/early-drop: TCP closure is actual native process exit.
-            std::process::exit(7);
         }
         "sequence" => {
             let count: usize = args[1].to_str().unwrap().parse().unwrap();

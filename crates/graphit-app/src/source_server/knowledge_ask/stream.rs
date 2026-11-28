@@ -43,9 +43,9 @@ pub(super) async fn execute<P: StreamCli>(
     {
         return failure(&error.to_string());
     }
-    let host = match service.host() {
-        Ok(host) => host,
-        Err(error) => return failure(&format!("Knowledge Ask host: {:?}", error.kind())),
+    let _slot = match service.cli_slot() {
+        Ok(slot) => slot,
+        Err(error) => return failure(&format!("Knowledge Ask busy: {:?}", error.kind())),
     };
     let mut sink = AuthoritySink::<P> {
         original: original.snapshot(),
@@ -55,7 +55,6 @@ pub(super) async fn execute<P: StreamCli>(
     };
     let execution = run_stream::<P, _>(
         original.snapshot(),
-        &host,
         request,
         service.stream_limits(),
         &mut sink,

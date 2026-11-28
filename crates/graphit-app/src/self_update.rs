@@ -10,7 +10,6 @@ use graphit_core::{
     file_io::SnapshotContext, file_lock::FileLock, local_files::atomic_replace_with,
 };
 use graphit_hub::policy::RequestContext;
-use graphit_process::ProcessHost;
 use std::{
     fs::{self, File},
     io,
@@ -231,17 +230,11 @@ fn publish_package(
 }
 
 async fn restart(
-    host: &ProcessHost,
     inputs: &LauncherInputs<'_>,
     original: &RequestContext<'_>,
 ) -> Result<DaemonEffect, daemon_launcher::Failure> {
-    match daemon_launcher::execute(
-        host,
-        launcher_inputs(inputs),
-        original,
-        &ServiceCommand::Restart,
-    )
-    .await?
+    match daemon_launcher::execute(launcher_inputs(inputs), original, &ServiceCommand::Restart)
+        .await?
     {
         daemon_launcher::Outcome::Running(reply) if matches!(reply.state, State::Running) => {
             Ok(DaemonEffect::Restarted { pid: reply.pid })
@@ -253,10 +246,9 @@ async fn restart(
     }
 }
 
-/// The caller retains this invocation and its ProcessHost through completion/cleanup.
+/// The caller retains this invocation through completion.
 /// This function never creates installation identity, credentials or service registrations.
 pub async fn execute(
-    host: &ProcessHost,
     inputs: Inputs<'_>,
     original: &RequestContext<'_>,
 ) -> Result<Outcome, Failure> {
@@ -283,11 +275,10 @@ pub async fn execute(
         Preparation::Current => return Ok(Outcome::Current),
         Preparation::Ready(prepared) => prepared,
     };
-    install_prepared(host, &inputs.launcher, original, parent, prepared).await
+    install_prepared(&inputs.launcher, original, parent, prepared).await
 }
 
 async fn install_prepared(
-    host: &ProcessHost,
     inputs: &LauncherInputs<'_>,
     original: &RequestContext<'_>,
     parent: PathBuf,
@@ -315,13 +306,8 @@ async fn install_prepared(
     let mut daemon = DaemonEffect::Untouched;
     if running {
         daemon = DaemonEffect::StopRequested;
-        match daemon_launcher::execute(
-            host,
-            launcher_inputs(inputs),
-            original,
-            &ServiceCommand::Stop,
-        )
-        .await
+        match daemon_launcher::execute(launcher_inputs(inputs), original, &ServiceCommand::Stop)
+            .await
         {
             Ok(daemon_launcher::Outcome::Stopped) => daemon = DaemonEffect::Stopped,
             Ok(_) => {
@@ -356,7 +342,7 @@ async fn install_prepared(
     drop(singleton);
     if running {
         daemon = DaemonEffect::RestartRequested;
-        match restart(host, inputs, original).await {
+        match restart(inputs, original).await {
             Ok(effect) => daemon = effect,
             Err(error) => {
                 return Err(Failure {

@@ -1,4 +1,4 @@
-//! Reuse the parent integration's actual issuer, FULL18, Python and Process host.
+//! Reuse the parent integration's actual issuer, FULL18 and Python.
 use super::*;
 use graphit_app::knowledge_ask::*;
 
@@ -27,13 +27,8 @@ fn question<'n, 'q>(
         limits: limits(),
     }
 }
-fn execution<'a>(
-    h: &'a ProcessHost,
-    request: Request,
-    sink: &'a mut Sink,
-) -> CodexQuestionExecution<'a, Sink> {
+fn execution(request: Request, sink: &mut Sink) -> CodexQuestionExecution<'_, Sink> {
     CodexQuestionExecution {
-        host: h,
         request,
         stream_limits: CodexStreamLimits {
             stdout_bytes: 32768,
@@ -51,37 +46,6 @@ fn sink(cancel: bool) -> Sink {
     Sink {
         cancel,
         seen: Arc::new(AtomicUsize::new(0)),
-    }
-}
-async fn repair_ask<'n>(r: &mut Result<KnowledgeQuestionResult<'n>, KnowledgeAskFailure<'n>>) {
-    let receipt = match r {
-        Ok(KnowledgeQuestionResult::Executed { receipt, .. }) => Some(receipt.as_mut()),
-        Err(error) => error
-            .question_mut()
-            .and_then(|question| question.execution_mut())
-            .map(|result| match result {
-                Ok(receipt) => receipt,
-                Err(failure) => failure.receipt_mut(),
-            }),
-        _ => None,
-    };
-    if let Some(receipt) = receipt {
-        let remaining = match receipt.process_mut() {
-            Some(Ok(result)) => result.remaining.as_mut(),
-            Some(Err(error)) => error.remaining.as_mut(),
-            None => None,
-        };
-        if let Some(remaining) = remaining {
-            assert!(matches!(
-                remaining
-                    .repair(Instant::now() + Duration::from_secs(5))
-                    .await,
-                RepairObservation::Observed {
-                    cleanup: Cleanup::Complete,
-                    ..
-                }
-            ));
-        }
     }
 }
 
@@ -127,7 +91,6 @@ fn read_only_authenticated_transport_preserves_actual_states_and_failures() {
             KnowledgeIndexRead::Published { generation, .. } => generation,
             _ => panic!("published"),
         };
-        let h = host().await;
         let literal = "  Authenticated question\n\"β\"  ";
         for mode in [
             "answer",
@@ -138,10 +101,10 @@ fn read_only_authenticated_transport_preserves_actual_states_and_failures() {
             "provider",
         ] {
             let mut sink = sink(false);
-            let mut result = ask_knowledge_codex_authenticated(
+            let result = ask_knowledge_codex_authenticated(
                 auth(&authority, &caller, f.scope(), &ctx),
                 question(&w, literal, &["Paris"]),
-                execution(&h, transport(&f, mode), &mut sink),
+                execution(transport(&f, mode), &mut sink),
             )
             .await;
             if matches!(mode, "answer" | "empty" | "missing") {
@@ -160,7 +123,6 @@ fn read_only_authenticated_transport_preserves_actual_states_and_failures() {
 
                 let process = receipt.process().unwrap().as_ref().unwrap();
                 assert!(process.status.success());
-                assert_eq!(process.cleanup, Cleanup::Complete);
                 match mode {
                     "answer" => {
                         assert_eq!(*disposition, KnowledgeQuestionDisposition::Answer);
@@ -212,9 +174,7 @@ fn read_only_authenticated_transport_preserves_actual_states_and_failures() {
                     assert!(!diagnostic.contains(private));
                 }
             }
-            repair_ask(&mut result).await;
         }
-        shutdown(h).await;
     });
 }
 
@@ -236,7 +196,6 @@ fn denied_lineage_and_prefilled_input_never_launch() {
             .unwrap();
         let denied_authority = ProjectRecordAuthority::new(&denied_issuer);
         let other_ctx = request(&cancel, Duration::from_secs(180));
-        let h = host().await;
         for auth in [
             auth(&foreign_authority, &caller, f.scope(), &ctx),
             auth(&denied_authority, &denied_caller, f.scope(), &ctx),
@@ -248,7 +207,7 @@ fn denied_lineage_and_prefilled_input_never_launch() {
             let result = ask_knowledge_codex_authenticated(
                 auth,
                 question(&w, "q", &["Paris"]),
-                execution(&h, request, &mut sink),
+                execution(request, &mut sink),
             )
             .await;
             let error = result.err().unwrap();
@@ -264,7 +223,7 @@ fn denied_lineage_and_prefilled_input_never_launch() {
             let result = ask_knowledge_codex_authenticated(
                 auth(&authority, &caller, f.scope(), &ctx),
                 question(&w, "q", &["Paris"]),
-                execution(&h, request, &mut sink),
+                execution(request, &mut sink),
             )
             .await;
             assert!(matches!(
@@ -278,12 +237,11 @@ fn denied_lineage_and_prefilled_input_never_launch() {
         let result = ask_knowledge_codex_authenticated(
             auth(&authority, &caller, f.scope(), &ctx),
             question(&w, "q", &["Paris"]),
-            execution(&h, transport(&f, "answer"), &mut sink),
+            execution(transport(&f, "answer"), &mut sink),
         )
         .await;
         assert!(result.err().unwrap().auth().is_some());
         assert_eq!(sink.seen.load(Ordering::SeqCst), 0);
-        shutdown(h).await;
     });
 }
 
@@ -293,7 +251,6 @@ fn corpus_and_selection_empty_states_do_not_spawn() {
         let cancel = Cancellation::default();
         let ctx = request(&cancel, Duration::from_secs(180));
         let w = wire();
-        let h = host().await;
         for stage in 0..3 {
             let f = Fixture::new(&ctx);
             let issuer = f.issuer(&ctx, &perms());
@@ -319,7 +276,7 @@ fn corpus_and_selection_empty_states_do_not_spawn() {
             let result = ask_knowledge_codex_authenticated(
                 auth(&authority, &caller, f.scope(), &ctx),
                 question(&w, "q", &[]),
-                execution(&h, request, &mut sink),
+                execution(request, &mut sink),
             )
             .await
             .unwrap();
@@ -337,7 +294,6 @@ fn corpus_and_selection_empty_states_do_not_spawn() {
             }
             assert_eq!(sink.seen.load(Ordering::SeqCst), 0);
         }
-        shutdown(h).await;
     });
 }
 
@@ -355,12 +311,11 @@ fn actual_callback_cancellation_keeps_receipt_and_owner_accessible() {
             .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)
             .unwrap();
         publish(&ctx, &write, &pages()).await;
-        let h = host().await;
         let mut sink = sink(true);
         let mut result = ask_knowledge_codex_authenticated(
             auth(&authority, &caller, f.scope(), &ctx),
             question(&w, "q", &["Paris"]),
-            execution(&h, transport(&f, "cancel"), &mut sink),
+            execution(transport(&f, "cancel"), &mut sink),
         )
         .await;
         assert!(cancel.is_cancelled());
@@ -370,7 +325,5 @@ fn actual_callback_cancellation_keeps_receipt_and_owner_accessible() {
         let question = error.question_mut().unwrap();
         let native = question.execution_mut().unwrap().as_mut().err().unwrap();
         assert!(native.receipt_mut().process_mut().is_some());
-        repair_ask(&mut result).await;
-        shutdown(h).await;
     });
 }

@@ -1,14 +1,10 @@
-//! Finite CLI captures through the real Process host, for explicitly cleared environments.
+//! Finite CLI captures through graphit-process, for explicitly cleared environments.
 use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
-use graphit_process::{
-    HostLimits, HostReadiness, HostShutdown, HostShutdownObservation, IgnoreChunks, Limits,
-    ProcessHost, Request, Retention, operation, run,
-};
+use graphit_process::{IgnoreChunks, Limits, Request, Retention, run};
 use std::{
     io,
     process::Command,
     process::Output,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -43,24 +39,9 @@ pub(super) fn runtime() -> io::Result<tokio::runtime::Runtime> {
         .build()
 }
 
-pub(super) async fn host(slots: usize) -> io::Result<ProcessHost> {
-    let host = ProcessHost::install(&Cancellation::default(), HostLimits::new(slots, 1)?)?;
-    assert!(matches!(
-        host.ready(Instant::now() + WAIT).await,
-        HostReadiness::Ready
-    ));
-    Ok(host)
-}
-
-pub(super) async fn capture(host: &ProcessHost, request: Request) -> io::Result<Output> {
-    let original = Arc::new(SnapshotContext::new(
-        Instant::now() + WAIT,
-        Cancellation::default(),
-    ));
-    let (stop, receiver) = operation(&original, host)
-        .map_err(|error| io::Error::other(format!("CLI admission {error:?}")))?;
-    let result = run(request, Retention::Full, &mut IgnoreChunks, receiver).await;
-    drop(stop);
+pub(super) async fn capture(request: Request) -> io::Result<Output> {
+    let original = SnapshotContext::new(Instant::now() + WAIT, Cancellation::default());
+    let result = run(request, Retention::Full, &mut IgnoreChunks, &original).await;
     let result = result.map_err(|error| io::Error::other(format!("CLI supervision {error:?}")))?;
     let transcript = result.transcript.expect("full CLI capture");
     Ok(Output {
@@ -68,20 +49,6 @@ pub(super) async fn capture(host: &ProcessHost, request: Request) -> io::Result<
         stdout: transcript.stdout().to_vec(),
         stderr: transcript.stderr().to_vec(),
     })
-}
-
-pub(super) async fn joined(host: ProcessHost) -> io::Result<()> {
-    let report = match host.shutdown(Instant::now() + WAIT).await {
-        HostShutdown::Joined(report) => report,
-        HostShutdown::Pending(mut same) => match same.repair(Instant::now() + WAIT).await {
-            HostShutdownObservation::Joined(report) => report,
-            HostShutdownObservation::Pending => return Err(io::ErrorKind::TimedOut.into()),
-        },
-    };
-    match report.failure() {
-        None => Ok(()),
-        Some(error) => Err(io::Error::other(format!("CLI host {error:?}"))),
-    }
 }
 
 pub trait FiniteOutput {
@@ -92,11 +59,6 @@ pub trait FiniteOutput {
 impl FiniteOutput for Command {
     fn finite_output(&self) -> io::Result<Output> {
         let request = request(self)?;
-        runtime()?.block_on(async {
-            let host = host(1).await?;
-            let result = capture(&host, request).await;
-            joined(host).await?;
-            result
-        })
+        runtime()?.block_on(capture(request))
     }
 }

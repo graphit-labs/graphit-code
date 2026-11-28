@@ -25,10 +25,7 @@ use graphit_core::{
 };
 use graphit_daemon::model_service as model_api;
 use graphit_daemon::{model_child::*, model_service::*};
-use graphit_process::{
-    Chunk, Cleanup, HostLimits, HostShutdown, Limits, ProcessHost, Reason, Request, Retention,
-    ServiceSink, SinkFailure, run_service, spawn_service,
-};
+use graphit_process::{Chunk, IncrementalSink, Limits, Reason, Request, Retention, SinkFailure};
 use std::{
     ffi::OsString,
     io,
@@ -69,14 +66,6 @@ fn process_limits() -> Limits {
         termination_grace: Duration::from_secs(1),
         cleanup: Duration::from_secs(5),
     }
-}
-async fn host(service: &Cancellation) -> ProcessHost {
-    let host = ProcessHost::install(service, HostLimits::new(4, 4).unwrap()).unwrap();
-    assert!(matches!(
-        host.ready(Instant::now() + Duration::from_secs(5)).await,
-        graphit_process::HostReadiness::Ready
-    ));
-    host
 }
 fn installation(root: &Path) -> InstallationPaths {
     InstallationPaths::resolve(Brand::default(), root, None, Some(root)).unwrap()
@@ -131,20 +120,11 @@ fn executable_with_spaces(directory: &Path) -> PathBuf {
     executable
 }
 fn assert_finished(process: ChildProcessResult) {
-    match process.unwrap() {
-        Ok(outcome) => {
-            assert_native_cleanup(outcome.cleanup);
-            assert!(outcome.remaining.is_none());
-        }
-        Err(failure) => {
-            assert_native_cleanup(failure.cleanup);
-            assert!(failure.remaining.is_none());
-        }
-    }
-}
-
-fn assert_native_cleanup(cleanup: Cleanup) {
-    assert_eq!(cleanup, Cleanup::Complete);
+    let status = match process.unwrap() {
+        Ok(outcome) => Some(outcome.status),
+        Err(failure) => failure.status,
+    };
+    assert!(status.is_some(), "the child was reaped");
 }
 
 #[tokio::test]
@@ -205,8 +185,6 @@ async fn native_child_uses_auth_real_models_literal_path_and_outlives_startup() 
         &fixture::manifest_limits(),
     )
     .unwrap();
-    let service_signal = Cancellation::default();
-    let process_host = host(&service_signal).await;
     let program = tempfile::tempdir().unwrap();
     let startup_cancel = Cancellation::default();
     let startup = Arc::new(SnapshotContext::new(
@@ -222,7 +200,6 @@ async fn native_child_uses_auth_real_models_literal_path_and_outlives_startup() 
         },
         &auth.runtime,
         &startup,
-        &process_host,
     )
     .await
     .unwrap();
@@ -354,17 +331,15 @@ async fn native_child_uses_auth_real_models_literal_path_and_outlives_startup() 
     assert_finished(shutdown.process);
     assert!(TcpStream::connect(address).await.is_err());
     assert!(auth.runtime.check(ctx.snapshot()).is_ok());
-    assert!(matches!(
-        process_host
-            .shutdown(Instant::now() + Duration::from_secs(5))
-            .await,
-        HostShutdown::Joined(_)
-    ));
 }
 
 struct Discard;
-impl ServiceSink for Discard {
-    async fn push<'a>(&'a mut self, _: Chunk<'a>, _: &'a Cancellation) -> Result<(), SinkFailure> {
+impl IncrementalSink for Discard {
+    async fn push<'a>(
+        &'a mut self,
+        _: Chunk<'a>,
+        _: &'a SnapshotContext,
+    ) -> Result<(), SinkFailure> {
         Ok(())
     }
 }
@@ -380,14 +355,13 @@ async fn assert_bootstrap_rejects_invalid_input(executable: &Path) {
         cancel.clone(),
     ));
     let directory = tempfile::tempdir().unwrap();
-    let host = host(&cancel).await;
     for bytes in [
         vec![b'a'; 63],
         vec![b'a'; 65],
         vec![b'G'; 64],
         vec![b'a'; 64],
     ] {
-        let process = spawn_service(
+        let result = graphit_process::run(
             Request {
                 program: executable.to_owned(),
                 args: vec![directory.path().as_os_str().to_owned()],
@@ -396,18 +370,16 @@ async fn assert_bootstrap_rejects_invalid_input(executable: &Path) {
                 stdin: Some(Zeroizing::new(bytes.clone())),
                 limits: process_limits(),
             },
+            Retention::Full,
+            &mut Discard,
             &original,
-            &host,
         )
-        .await
-        .unwrap();
-        let result = run_service(process, Retention::Full, &mut Discard).await;
-        let (status, transcript, cleanup) = match result {
-            Ok(out) => (Some(out.status), out.transcript.unwrap(), out.cleanup),
-            Err(err) => (err.status, err.transcript.unwrap(), err.cleanup),
+        .await;
+        let (status, transcript) = match result {
+            Ok(out) => (Some(out.status), out.transcript.unwrap()),
+            Err(err) => (err.status, err.transcript.unwrap()),
         };
         assert!(!status.unwrap().success());
-        assert_native_cleanup(cleanup);
         assert!(transcript.stdout().is_empty());
         assert!(
             !transcript
@@ -416,10 +388,6 @@ async fn assert_bootstrap_rejects_invalid_input(executable: &Path) {
                 .any(|part| part == bytes)
         );
     }
-    assert!(matches!(
-        host.shutdown(Instant::now() + Duration::from_secs(5)).await,
-        HostShutdown::Joined(_)
-    ));
 }
 
 #[tokio::test]
@@ -443,7 +411,6 @@ async fn assert_cold_child_reports_model_errors(
         AiService::Disabled,
         true,
     );
-    let host = host(&cancel).await;
     let launch = || ChildLaunch {
         executable: executable.to_owned(),
         installation_root: auth.installation_root().to_owned(),
@@ -460,7 +427,7 @@ async fn assert_cold_child_reports_model_errors(
         if let Some(configuration) = configuration {
             configure(auth.installation_root(), configuration, &cancel);
         }
-        let child = ModelChild::start(launch(), &auth.runtime, ctx.snapshot(), &host)
+        let child = ModelChild::start(launch(), &auth.runtime, ctx.snapshot())
             .await
             .unwrap_or_else(|error| panic!("{error}; {error:?}"));
         let snapshots = auth.installation_root().join("tmp");
@@ -517,8 +484,7 @@ async fn assert_cold_child_reports_model_errors(
         assert!(TcpStream::connect(address).await.is_err());
     }
     let service_original = Arc::new(SnapshotContext::service(Cancellation::default()));
-    let Err(error) = ModelChild::start(launch(), &auth.runtime, &service_original, &host).await
-    else {
+    let Err(error) = ModelChild::start(launch(), &auth.runtime, &service_original).await else {
         panic!("unbounded startup created a child");
     };
     assert_eq!(error.cause.kind(), io::ErrorKind::InvalidInput);
@@ -529,15 +495,11 @@ async fn assert_cold_child_reports_model_errors(
         Instant::now() + Duration::from_secs(5),
         interrupted,
     ));
-    let Err(error) = ModelChild::start(launch(), &auth.runtime, &original, &host).await else {
+    let Err(error) = ModelChild::start(launch(), &auth.runtime, &original).await else {
         panic!("cancelled startup created a child");
     };
     assert_eq!(error.cause.kind(), io::ErrorKind::Interrupted);
     assert!(error.process.is_none());
-    assert!(matches!(
-        host.shutdown(Instant::now() + Duration::from_secs(5)).await,
-        HostShutdown::Joined(_)
-    ));
 }
 
 #[tokio::test]
@@ -623,7 +585,6 @@ async fn native_gemma_child_installed_relative_four_roles_and_configured_restart
         )
         .unwrap();
     }
-    let host = host(&cancel).await;
     let program = tempfile::tempdir().unwrap();
     let executable = executable_with_spaces(program.path());
     let client = ModelServiceClient::new(ChildOptions::standard().unwrap().rpc).unwrap();
@@ -692,7 +653,6 @@ async fn native_gemma_child_installed_relative_four_roles_and_configured_restart
             },
             &auth.runtime,
             ctx.snapshot(),
-            &host,
         )
         .await
         .unwrap();
@@ -750,10 +710,6 @@ async fn native_gemma_child_installed_relative_four_roles_and_configured_restart
         assert_finished(Ok(process));
         assert!(TcpStream::connect(address).await.is_err());
     }
-    assert!(matches!(
-        host.shutdown(Instant::now() + Duration::from_secs(5)).await,
-        HostShutdown::Joined(_)
-    ));
 }
 
 fn assert_normalized(vectors: &[Vec<f32>], count: usize, dimensions: usize) {
@@ -793,7 +749,6 @@ async fn assert_child_completion_is_cancel_safe(
         serde_json::json!({"slots":[]}),
         &cancel,
     );
-    let host = host(&cancel).await;
     let mut child = ModelChild::start(
         ChildLaunch {
             executable: executable.to_owned(),
@@ -803,7 +758,6 @@ async fn assert_child_completion_is_cancel_safe(
         },
         &auth.runtime,
         ctx.snapshot(),
-        &host,
     )
     .await
     .unwrap();
@@ -821,29 +775,21 @@ async fn assert_child_completion_is_cancel_safe(
         .shutdown(&auth.runtime, ctx.snapshot(), TcpStream::connect(address))
         .await
         .unwrap();
-    // The RPC drains native workers; the existing host lifetime requests the
-    // process stop independently of this ModelChild observation.
-    cancel.cancel();
-    let observe_completion = |result: &ChildProcessResult| {
-        let (status, reason, cleanup, remaining) = match result {
-            Ok(Ok(outcome)) => {
-                assert!(outcome.status.success(), "natural child exit must succeed");
-                (outcome.status, None, outcome.cleanup, &outcome.remaining)
-            }
-            Ok(Err(failure)) => {
-                assert_eq!(failure.reason, Reason::Cancelled);
-                (
-                    failure.status.expect("real child status"),
-                    Some(failure.reason),
-                    failure.cleanup,
-                    &failure.remaining,
-                )
-            }
-            Err(error) => panic!("actual child runner failed: {error}"),
-        };
-        assert_native_cleanup(cleanup);
-        assert!(remaining.is_none());
-        (status, reason, cleanup)
+    // The RPC drains native workers; stopping the child is a separate request.
+    child.stop();
+    let observe_completion = |result: &ChildProcessResult| match result {
+        Ok(Ok(outcome)) => {
+            assert!(outcome.status.success(), "natural child exit must succeed");
+            (outcome.status, None)
+        }
+        Ok(Err(failure)) => {
+            assert_eq!(failure.reason, Reason::Cancelled);
+            (
+                failure.status.expect("real child status"),
+                Some(failure.reason),
+            )
+        }
+        Err(error) => panic!("actual child runner failed: {error}"),
     };
     let mut first_completion = None;
     for _ in 0..2 {
@@ -861,10 +807,6 @@ async fn assert_child_completion_is_cancel_safe(
     assert_eq!(Some(observe_completion(&joined)), first_completion);
     assert_finished(joined);
     assert!(TcpStream::connect(address).await.is_err());
-    assert!(matches!(
-        host.shutdown(Instant::now() + Duration::from_secs(5)).await,
-        HostShutdown::Joined(_)
-    ));
 }
 
 #[tokio::test]
@@ -905,7 +847,6 @@ exit 23
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let host = host(&cancel).await;
     let mut child = ModelChild::start(
         ChildLaunch {
             executable: script,
@@ -915,21 +856,14 @@ exit 23
         },
         &auth.runtime,
         ctx.snapshot(),
-        &host,
     )
     .await
     .unwrap();
     child.completed().await;
     let process = child.join().await.unwrap();
-    let (status, cleanup, remaining) = match process {
-        Ok(outcome) => (Some(outcome.status), outcome.cleanup, outcome.remaining),
-        Err(failure) => (failure.status, failure.cleanup, failure.remaining),
+    let status = match process {
+        Ok(outcome) => Some(outcome.status),
+        Err(failure) => failure.status,
     };
     assert_eq!(status.unwrap().code(), Some(23));
-    assert_eq!(cleanup, Cleanup::Complete);
-    assert!(remaining.is_none());
-    assert!(matches!(
-        host.shutdown(Instant::now() + Duration::from_secs(5)).await,
-        HostShutdown::Joined(_)
-    ));
 }

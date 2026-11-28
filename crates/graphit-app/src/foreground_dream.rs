@@ -25,10 +25,7 @@ use graphit_hub::{
     native::{DocumentFormat, FieldValue, NativeDocument, Role, RoleCredentialReference},
     policy::RequestContext,
 };
-use graphit_process::{
-    HostLimits, HostReadiness, HostReport, HostShutdown, HostShutdownObservation, PendingHost,
-    ProcessHost, RemainingProcess, RepairObservation, Request,
-};
+use graphit_process::Request;
 use graphit_records::memory_store::{Memory, MemoryListFilter, MemoryListRead, NativeMemoryStore};
 use graphit_runtime::{
     instructions::{InstructionOrigin, InstructionValue, InstructionVariable},
@@ -117,7 +114,6 @@ struct RunResidual {
 struct AttemptOwner {
     run: Option<RunResidual>,
     application: Option<Application>,
-    remaining: Option<RemainingProcess>,
     cwd: Option<tempfile::TempDir>,
     cleanup_error: Option<io::Error>,
 }
@@ -132,18 +128,10 @@ struct Job {
     join: Option<JoinHandle<JobExit>>,
     exit: Option<JobExit>,
 }
-enum HostOwner {
-    Live(Arc<ProcessHost>),
-    Joining(JoinHandle<HostShutdown>),
-    Pending(PendingHost),
-    Joined(HostReport),
-    Failed(Arc<tokio::task::JoinError>),
-}
 pub(super) struct ForegroundDream {
     plan: Arc<Plan>,
     stop: Cancellation,
-    host_stop: Cancellation,
-    host: Option<HostOwner>,
+    started: bool,
     jobs: Vec<Job>,
 }
 impl ForegroundDream {
@@ -255,8 +243,7 @@ impl ForegroundDream {
                 reference,
             }),
             stop: Cancellation::default(),
-            host_stop: Cancellation::default(),
-            host: None,
+            started: false,
             jobs: vec![Job {
                 context,
                 activity,
@@ -281,7 +268,7 @@ impl ForegroundDream {
         environment: Vec<(OsString, OsString)>,
         original: &RequestContext<'_>,
     ) -> io::Result<()> {
-        if self.host.is_some() || self.stop.is_cancelled() {
+        if self.started || self.stop.is_cancelled() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         let program = resolve_program(
@@ -289,28 +276,16 @@ impl ForegroundDream {
             &environment,
             self.plan.policy.source.installation.root(),
         )?;
-        let host = Arc::new(ProcessHost::install(
-            &self.host_stop,
-            HostLimits::new(1, 1)?,
-        )?);
-        self.host = Some(HostOwner::Live(Arc::clone(&host)));
-        match host.ready(original.snapshot().required_deadline()?).await {
-            HostReadiness::Ready => (),
-            HostReadiness::Pending => return Err(io::ErrorKind::TimedOut.into()),
-            HostReadiness::Failed(error) => {
-                return Err(io::Error::other(format!("Dream host readiness: {error:?}")));
-            }
-            HostReadiness::Sealed => return Err(io::ErrorKind::BrokenPipe.into()),
-        }
+        original.snapshot().required_deadline()?;
+        self.started = true;
         for job in &mut self.jobs {
             let activity = job.receiver.take().ok_or(io::ErrorKind::AlreadyExists)?;
             let plan = Arc::clone(&self.plan);
-            let host = Arc::clone(&host);
             let stop = self.stop.clone();
             let program = program.clone();
             let environment = environment.clone();
             job.join = Some(tokio::spawn(async move {
-                run(plan, host, activity, stop, program, environment).await
+                run(plan, activity, stop, program, environment).await
             }));
         }
         Ok(())
@@ -380,41 +355,10 @@ impl ForegroundDream {
                 job.join = None;
                 job.exit = Some(exit);
             }
-            if let Some(exit) = &mut job.exit
-                && let Some(remaining) = exit.owner.remaining.as_mut()
-            {
-                let deadline = cleanup_deadline(&self.plan)?;
-                match remaining.repair(deadline).await {
-                    RepairObservation::Observed {
-                        cleanup:
-                            graphit_process::Cleanup::Complete | graphit_process::Cleanup::NotSpawned,
-                        ..
-                    } => {
-                        exit.owner.remaining = None;
-                        exit.owner.cwd = None;
-                    }
-                    RepairObservation::Observed { cleanup, .. } => {
-                        // Observed ends this observer, including terminal Unknown reports.
-                        // The host still drains its guards; retain cwd until that join.
-                        exit.owner.cleanup_error.get_or_insert_with(|| {
-                            io::Error::other(format!(
-                                "Dream process cleanup remains unconfirmed: {cleanup:?}"
-                            ))
-                        });
-                        exit.owner.remaining = None;
-                    }
-                    RepairObservation::Pending { .. } => (),
-                }
-            }
         }
-        let host_result = shutdown_host(&mut self.host, self.plan.policy.source.timeout).await;
         for job in &mut self.jobs {
             if let Some(exit) = &mut job.exit {
-                if exit.owner.remaining.is_some() || self.host.is_some() {
-                    continue;
-                }
-                // The observer and host have finished. This does not turn an
-                // unconfirmed cleanup report into successful native reaping.
+                // Each attempt's run reaped its process tree before returning.
                 exit.owner.cwd = None;
                 if let Some(run) = exit.owner.run.as_ref() {
                     let closed = close_run(&self.plan, run);
@@ -444,7 +388,7 @@ impl ForegroundDream {
             }
         }
         // Consume diagnostics only after the last await, so interrupted shutdown
-        // cannot lose the original job failure while the host still owns cleanup.
+        // cannot lose the original job failure.
         for job in &mut self.jobs {
             if let Some(error) = job.exit.as_mut().and_then(|exit| exit.error.take()) {
                 return Err(error);
@@ -459,13 +403,10 @@ impl ForegroundDream {
                 return Err(error);
             }
         }
-        host_result?;
         if self.jobs.iter().any(|job| {
-            job.exit.as_ref().is_some_and(|exit| {
-                exit.owner.remaining.is_some()
-                    || exit.owner.cwd.is_some()
-                    || exit.owner.run.is_some()
-            })
+            job.exit
+                .as_ref()
+                .is_some_and(|exit| exit.owner.cwd.is_some() || exit.owner.run.is_some())
         }) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
@@ -476,7 +417,6 @@ impl ForegroundDream {
 impl Drop for ForegroundDream {
     fn drop(&mut self) {
         self.cancel();
-        self.host_stop.cancel();
     }
 }
 
@@ -633,7 +573,6 @@ where
 }
 async fn run(
     plan: Arc<Plan>,
-    host: Arc<ProcessHost>,
     mut activity: watch::Receiver<Instant>,
     stop: Cancellation,
     program: PathBuf,
@@ -657,25 +596,18 @@ async fn run(
             },
             () = tokio::time::sleep_until(due.into()) => (),
         }
-        let (plan_ref, host_ref, stop_ref) = (&*plan, &*host, &stop);
+        let (plan_ref, stop_ref) = (&*plan, &stop);
         let (program_ref, environment_ref) = (program.as_path(), environment.as_slice());
         let attempts = retry(
             &plan.settings,
             &stop,
             &mut owner,
             |mut owner| async move {
-                let result = perform(
-                    plan_ref,
-                    host_ref,
-                    stop_ref,
-                    program_ref,
-                    environment_ref,
-                    &mut owner,
-                )
-                .await;
+                let result =
+                    perform(plan_ref, stop_ref, program_ref, environment_ref, &mut owner).await;
                 (owner, result)
             },
-            |owner| owner.remaining.is_some() || owner.cwd.is_some(),
+            |owner| owner.cwd.is_some(),
             |owner| {
                 // A prepared application keeps this same Run/Actor. Native-only
                 // failures close their run before a fresh proposal can be admitted.
@@ -744,7 +676,6 @@ async fn run(
 
 async fn perform(
     plan: &Plan,
-    host: &ProcessHost,
     stop: &Cancellation,
     program: &Path,
     environment: &[(OsString, OsString)],
@@ -922,7 +853,6 @@ async fn perform(
         };
         let proposal = dream::propose(
             original.snapshot(),
-            host,
             request,
             &plan.settings.model,
             &CodexWireLimits {
@@ -951,37 +881,10 @@ async fn perform(
                 return Err(io::Error::other(error));
             }
         };
-        let succeeded = match proposal.process.as_mut() {
-            Some(Ok(process)) => {
-                owner.remaining = process.remaining.take();
-                if matches!(process.cleanup, graphit_process::Cleanup::Complete)
-                    && owner.remaining.is_none()
-                {
-                    owner.cwd = None;
-                }
-                process.status.success()
-                    && matches!(process.cleanup, graphit_process::Cleanup::Complete)
-                    && process.pipes.stdout == graphit_process::PipeEnd::Eof
-                    && process.pipes.stderr == graphit_process::PipeEnd::Eof
-            }
-            Some(Err(process)) => {
-                owner.remaining = process.remaining.take();
-                if matches!(
-                    process.cleanup,
-                    graphit_process::Cleanup::Complete | graphit_process::Cleanup::NotSpawned
-                ) && owner.remaining.is_none()
-                {
-                    owner.cwd = None;
-                }
-                false
-            }
-            None => {
-                // run_codex returns no Process only before Process::run submission.
-                owner.cwd = None;
-                false
-            }
-        };
-        if !succeeded || owner.remaining.is_some() || proposal.answer.is_none() {
+        // A returned run has reaped its process tree, so its cwd can go.
+        owner.cwd = None;
+        let succeeded = matches!(&proposal.process, Some(Ok(process)) if process.status.success());
+        if !succeeded || proposal.answer.is_none() {
             proposal.answer = None;
             return Err(io::Error::other(DreamCause::Native(Box::new(proposal))));
         }
@@ -1182,56 +1085,6 @@ impl std::error::Error for DreamCause {
     }
 }
 
-async fn shutdown_host(owner: &mut Option<HostOwner>, timeout: Duration) -> io::Result<()> {
-    if let Some(HostOwner::Live(host)) = owner.as_ref() {
-        if Arc::strong_count(host) != 1 {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        let deadline = host_cleanup_deadline(timeout)?;
-        let Some(HostOwner::Live(host)) = owner.take() else {
-            unreachable!()
-        };
-        let host = Arc::try_unwrap(host).map_err(|_| io::Error::from(io::ErrorKind::WouldBlock))?;
-        *owner = Some(HostOwner::Joining(tokio::spawn(host.shutdown(deadline))));
-    }
-    if let Some(HostOwner::Joining(join)) = owner.as_mut() {
-        let result = join.await;
-        *owner = Some(match result {
-            Ok(HostShutdown::Joined(report)) => HostOwner::Joined(report),
-            Ok(HostShutdown::Pending(owner)) => HostOwner::Pending(owner),
-            Err(error) => HostOwner::Failed(Arc::new(error)),
-        });
-    }
-    if let Some(HostOwner::Pending(pending)) = owner.as_mut()
-        && let HostShutdownObservation::Joined(report) =
-            pending.repair(host_cleanup_deadline(timeout)?).await
-    {
-        *owner = Some(HostOwner::Joined(report));
-    }
-    match owner.as_ref() {
-        Some(HostOwner::Joined(report)) => {
-            let failure = report.failure();
-            *owner = None;
-            if let Some(error) = failure {
-                return Err(io::Error::other(format!("Dream host: {error:?}")));
-            }
-        }
-        Some(HostOwner::Failed(error)) => {
-            let error = DreamCause::Join(Arc::clone(error));
-            *owner = None;
-            return Err(io::Error::other(error));
-        }
-        Some(_) => return Err(io::ErrorKind::WouldBlock.into()),
-        None => (),
-    }
-    Ok(())
-}
-fn host_cleanup_deadline(timeout: Duration) -> io::Result<Instant> {
-    Instant::now()
-        .checked_add(timeout)
-        .ok_or_else(|| io::ErrorKind::InvalidInput.into())
-}
-
 #[cfg(test)]
 mod config_tests {
     use super::*;
@@ -1297,61 +1150,9 @@ mod config_tests {
 mod shutdown_tests {
     use super::*;
 
-    #[tokio::test]
-    async fn terminal_host_join_failure_is_reported_once() {
-        let join: JoinHandle<HostShutdown> = tokio::spawn(async {
-            panic!("Dream host shutdown task failed");
-        });
-        let mut owner = Some(HostOwner::Joining(join));
-        let error = shutdown_host(&mut owner, Duration::from_secs(1))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(error.get_ref().and_then(|error| error.downcast_ref::<DreamCause>()), Some(DreamCause::Join(join)) if join.is_panic())
-        );
-        assert!(
-            owner.is_none(),
-            "terminal join must not remain pending cleanup"
-        );
-        shutdown_host(&mut owner, Duration::from_secs(1))
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn interrupted_host_shutdown_keeps_the_join_owner() {
-        let stop = Cancellation::default();
-        let host = ProcessHost::install(&stop, HostLimits::new(1, 1).unwrap()).unwrap();
-        let gate = Arc::new(tokio::sync::Notify::new());
-        let worker_gate = Arc::clone(&gate);
-        let join = tokio::spawn(async move {
-            worker_gate.notified().await;
-            host.shutdown(Instant::now() + Duration::from_secs(1)).await
-        });
-        let mut owner = Some(HostOwner::Joining(join));
-        {
-            let mut closing = std::pin::pin!(shutdown_host(&mut owner, Duration::from_secs(1)));
-            assert!(
-                std::future::Future::poll(
-                    closing.as_mut(),
-                    &mut std::task::Context::from_waker(std::task::Waker::noop())
-                )
-                .is_pending()
-            );
-        }
-        assert!(matches!(owner, Some(HostOwner::Joining(_))));
-        gate.notify_one();
-        shutdown_host(&mut owner, Duration::from_secs(1))
-            .await
-            .unwrap();
-        assert!(owner.is_none());
-        shutdown_host(&mut owner, Duration::from_secs(1))
-            .await
-            .unwrap();
-    }
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn original_job_failure_precedes_cleanup_and_host_failure() {
+    async fn original_job_failure_precedes_cleanup_failure() {
         let (_temp, source, mut dream) =
             crate::foreground_source::foreground_memory_jobs_tests::dream_shutdown_fixture()
                 .await
@@ -1371,81 +1172,13 @@ mod shutdown_tests {
             },
             error: Some(io::Error::other(DreamCause::Join(Arc::new(joined)))),
         });
-        dream.host = Some(HostOwner::Joining(tokio::spawn(async {
-            panic!("later Dream host join failed");
-        })));
         let error = dream.shutdown().await.unwrap_err();
         assert!(
             matches!(error.get_ref().and_then(|error| error.downcast_ref::<DreamCause>()), Some(DreamCause::Join(join)) if join.is_panic() && join.id() == original_id)
-        );
-        assert!(
-            dream.host.is_none(),
-            "host must drain before reporting the job"
         );
         assert!(dream.jobs[0].exit.as_ref().unwrap().error.is_none());
         let cleanup = dream.shutdown().await.unwrap_err();
         assert_eq!(cleanup.to_string(), "later Dream cleanup failure");
-        dream.shutdown().await.unwrap();
-        drop(dream);
-        source.shutdown().await.unwrap();
-    }
-
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn interrupted_host_wait_preserves_the_job_error_and_cwd() {
-        let (_temp, source, mut dream) =
-            crate::foreground_source::foreground_memory_jobs_tests::dream_shutdown_fixture()
-                .await
-                .unwrap();
-        let joined: JoinHandle<JobExit> = tokio::spawn(async {
-            panic!("Dream job failed before interrupted host wait");
-        });
-        let joined = match joined.await {
-            Err(error) => error,
-            Ok(_) => panic!("job must fail with a real join error"),
-        };
-        let original_id = joined.id();
-        let cwd = tempfile::tempdir().unwrap();
-        let cwd_path = cwd.path().to_path_buf();
-        dream.jobs[0].exit = Some(JobExit {
-            owner: AttemptOwner {
-                cwd: Some(cwd),
-                cleanup_error: Some(io::Error::other("terminal Dream cleanup is unconfirmed")),
-                ..AttemptOwner::default()
-            },
-            error: Some(io::Error::other(DreamCause::Join(Arc::new(joined)))),
-        });
-        let stop = Cancellation::default();
-        let host = ProcessHost::install(&stop, HostLimits::new(1, 1).unwrap()).unwrap();
-        let gate = Arc::new(tokio::sync::Notify::new());
-        let worker_gate = Arc::clone(&gate);
-        dream.host = Some(HostOwner::Joining(tokio::spawn(async move {
-            worker_gate.notified().await;
-            host.shutdown(Instant::now() + Duration::from_secs(1)).await
-        })));
-        {
-            let mut closing = std::pin::pin!(dream.shutdown());
-            assert!(
-                std::future::Future::poll(
-                    closing.as_mut(),
-                    &mut std::task::Context::from_waker(std::task::Waker::noop())
-                )
-                .is_pending()
-            );
-        }
-        assert!(dream.jobs[0].exit.as_ref().unwrap().error.is_some());
-        assert!(matches!(dream.host, Some(HostOwner::Joining(_))));
-        assert!(cwd_path.is_dir(), "host still owns physical cleanup");
-        assert!(dream.jobs[0].exit.as_ref().unwrap().owner.cwd.is_some());
-        gate.notify_one();
-        let error = dream.shutdown().await.unwrap_err();
-        assert!(
-            matches!(error.get_ref().and_then(|error| error.downcast_ref::<DreamCause>()), Some(DreamCause::Join(join)) if join.is_panic() && join.id() == original_id)
-        );
-        assert!(dream.host.is_none());
-        assert!(!cwd_path.exists(), "cwd releases only after the host join");
-        let cleanup = dream.shutdown().await.unwrap_err();
-        assert_eq!(cleanup.to_string(), "terminal Dream cleanup is unconfirmed");
         dream.shutdown().await.unwrap();
         drop(dream);
         source.shutdown().await.unwrap();

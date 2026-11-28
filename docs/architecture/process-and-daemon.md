@@ -45,10 +45,19 @@ its row. The default slug is derived from the source path; front matter `id` mak
 
 ## Child processes
 
-`graphit-process` owns every external process (agent CLIs, Docker indexers, Git, the model
-server): a dedicated process-host thread caps concurrent children; children get an explicit
-environment, their own process group (Unix) or Job Object (Windows), and are killed when their
-owner goes away.
+`graphit-process` runs external processes (agent CLIs, Docker indexers, Git hooks, service
+managers, the model server) on `tokio::process` and `process-wrap`. Each child gets an explicit
+environment, no shell, and its own process group (Unix) or Job Object (Windows):
+
+- `run` writes finite stdin, streams stdout and stderr to a sink in order with per-stream byte
+  limits (optionally keeping a transcript), and ends on exit, cancellation or the request
+  deadline. A context without a deadline runs a long-lived service until its cancellation.
+- On early stop the tree gets SIGTERM, then a kill after `termination_grace`; when the leader
+  exits, the rest of its tree is killed the same way. Dropping the run kills the tree.
+- `run_inherited` does the same with caller-chosen stdin/stdout (Git hooks); `spawn_detached`
+  starts the Linux daemon in its own session and either commits it or stops it.
+
+Concurrency limits belong to callers (for example Knowledge Ask admits two CLI runs at a time).
 
 **Agent CLIs.** Graphit never calls an LLM API itself. Knowledge Ask, Live search, helper agents
 and Dream launch an installed agent CLI and decode its streaming output (`graphit-ai`

@@ -1,14 +1,7 @@
 //! Native process harness shared by the stream-JSON CLI contract tests.
 use crate::cli_control as control;
-use graphit_ai::{
-    cli_codex::{CodexFailure, CodexReceipt},
-    cli_stream::{StreamFailure, StreamProtocol, StreamReceipt},
-};
 use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
-use graphit_process::{
-    Cleanup, Failure, HostLimits, HostReadiness, HostShutdown, HostShutdownObservation, Limits,
-    Outcome, ProcessHost, RepairObservation, Request,
-};
+use graphit_process::{Limits, Request};
 use std::{
     ffi::OsString,
     io,
@@ -19,86 +12,11 @@ use std::{
 };
 use tokio::net::TcpStream;
 
-/// A run result whose native process the harness repairs before host shutdown.
-pub(crate) trait ProcessReceipt {
-    fn process(&mut self) -> Option<&mut Result<Outcome, Failure>>;
-}
-impl<P: StreamProtocol> ProcessReceipt for Result<StreamReceipt<P>, StreamFailure<P>> {
-    fn process(&mut self) -> Option<&mut Result<Outcome, Failure>> {
-        match self {
-            Ok(receipt) => receipt.process_mut(),
-            Err(failure) => failure.receipt_mut().process_mut(),
-        }
-    }
-}
-impl ProcessReceipt for Result<CodexReceipt<'_>, CodexFailure<'_>> {
-    fn process(&mut self) -> Option<&mut Result<Outcome, Failure>> {
-        match self {
-            Ok(receipt) => receipt.process_mut(),
-            Err(failure) => failure.receipt_mut().process_mut(),
-        }
-    }
-}
-
 pub(crate) fn original() -> Arc<SnapshotContext> {
     Arc::new(SnapshotContext::new(
         Instant::now() + Duration::from_secs(10),
         Cancellation::default(),
     ))
-}
-
-pub(crate) struct Host {
-    pub(crate) host: ProcessHost,
-    pub(crate) _service: Cancellation,
-}
-
-impl Host {
-    pub(crate) async fn new() -> Self {
-        let service = Cancellation::default();
-        let host = ProcessHost::install(&service, HostLimits::new(1, 1).unwrap()).unwrap();
-        assert!(matches!(
-            host.ready(Instant::now() + Duration::from_secs(5)).await,
-            HostReadiness::Ready
-        ));
-        Self {
-            host,
-            _service: service,
-        }
-    }
-    /// Repair the run's remaining native process, then join the host cleanly.
-    pub(crate) async fn finish(self, result: &mut impl ProcessReceipt) {
-        self.finish_process(result.process()).await;
-    }
-    pub(crate) async fn finish_process(self, process: Option<&mut Result<Outcome, Failure>>) {
-        let remaining = match process {
-            Some(Ok(o)) => o.remaining.as_mut(),
-            Some(Err(e)) => e.remaining.as_mut(),
-            None => None,
-        };
-        if let Some(r) = remaining {
-            assert!(matches!(
-                r.repair(Instant::now() + Duration::from_secs(5)).await,
-                RepairObservation::Observed {
-                    cleanup: Cleanup::Complete,
-                    ..
-                }
-            ));
-        }
-        let report = match self
-            .host
-            .shutdown(Instant::now() + Duration::from_secs(5))
-            .await
-        {
-            HostShutdown::Joined(r) => r,
-            HostShutdown::Pending(mut r) => {
-                match r.repair(Instant::now() + Duration::from_secs(5)).await {
-                    HostShutdownObservation::Joined(r) => r,
-                    _ => panic!("host still pending"),
-                }
-            }
-        };
-        assert!(report.failure().is_none());
-    }
 }
 
 pub(crate) fn socket() -> TcpListener {

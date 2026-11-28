@@ -15,12 +15,12 @@ pub struct ServiceFiles {
     pub login_registration: Option<PathBuf>,
 }
 
-pub struct UserService<'host> {
+pub struct UserService {
     pub definition: ServiceDefinition,
     pub files: ServiceFiles,
-    pub commands: ServiceCommands<'host>,
+    pub commands: ServiceCommands,
 }
-impl UserService<'_> {
+impl UserService {
     fn validate(&self) -> io::Result<()> {
         self.definition.validate()?;
         if !self.files.control_root.is_absolute()

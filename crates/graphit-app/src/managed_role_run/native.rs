@@ -3,7 +3,7 @@ mod acp;
 mod process;
 use graphit_core::file_io::SnapshotContext;
 use graphit_hub::{NativeBinding, native::ContentLimits};
-use process::{Input, NativeFailure, ProcessRun};
+use process::{Input, NativeFailure};
 use std::{io, sync::Arc, time::Instant};
 
 pub(super) struct NativeExecution {
@@ -11,17 +11,16 @@ pub(super) struct NativeExecution {
     pub failure: Option<NativeFailure>,
     pub cleanup: Option<NativeCleanup>,
 }
+/// CLI runs reap their process before returning; only ACP sessions need cleanup.
 pub(super) enum NativeCleanup {
-    Process(ProcessRun),
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     Acp(acp::AcpRun),
 }
 impl NativeCleanup {
     pub async fn close(&mut self, deadline: Instant) -> (bool, Option<io::Error>) {
-        match self {
-            Self::Process(owner) => owner.close(deadline).await,
+        match *self {
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            Self::Acp(owner) => owner.close(deadline).await,
+            Self::Acp(ref mut owner) => owner.close(deadline).await,
         }
     }
 }
@@ -43,7 +42,7 @@ pub(super) async fn run(
             Ok(NativeExecution {
                 answer: result.answer,
                 failure: result.failure,
-                cleanup: Some(NativeCleanup::Process(result.process)),
+                cleanup: None,
             })
         }
         NativeBinding::KiroV3 | NativeBinding::OpenCode => {

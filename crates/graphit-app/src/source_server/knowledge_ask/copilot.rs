@@ -30,9 +30,9 @@ pub(super) async fn execute(
     if let Err(error) = check_read(original.snapshot(), admission) {
         return failure(&error.to_string());
     }
-    let host = match service.host() {
-        Ok(host) => host,
-        Err(error) => return failure(&format!("Knowledge Ask host: {:?}", error.kind())),
+    let _slot = match service.cli_slot() {
+        Ok(slot) => slot,
+        Err(error) => return failure(&format!("Knowledge Ask busy: {:?}", error.kind())),
     };
     let mut sink = AuthoritySink {
         original: original.snapshot(),
@@ -42,7 +42,6 @@ pub(super) async fn execute(
     let execution = run_copilot(
         original.snapshot(),
         admission,
-        &host,
         CopilotRequest {
             session: CopilotSessionStart::Create,
             command: service.copilot_request(cwd),

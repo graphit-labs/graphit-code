@@ -103,9 +103,9 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
     if sink.check().is_err() {
         return failure("Knowledge conversation authorization changed before execution");
     }
-    let host = match input.service.host() {
-        Ok(host) => host,
-        Err(error) => return failure(&format!("Knowledge conversation host: {:?}", error.kind())),
+    let _slot = match input.service.cli_slot() {
+        Ok(slot) => slot,
+        Err(error) => return failure(&format!("Knowledge conversation busy: {:?}", error.kind())),
     };
     let turn = match if input.creating {
         input
@@ -149,7 +149,6 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
     let mut execution = run_copilot(
         input.original.snapshot(),
         input.project,
-        &host,
         CopilotRequest {
             session,
             command: input.service.copilot_request(input.cwd),

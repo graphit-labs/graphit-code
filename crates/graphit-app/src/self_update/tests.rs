@@ -191,7 +191,6 @@ async fn code_release_cannot_claim_broker_namespace() {
 async fn inactive_install_and_missing_status_cannot_bypass_the_real_occupied_singleton() {
     use graphit_core::{brand::Brand, config::ConfigSnapshot, project_paths::InstallationPaths};
     use graphit_hub::policy::HubResourcePolicy;
-    use graphit_process::{HostLimits, HostReadiness, HostShutdown};
 
     for occupied in [false, true] {
         let installed = tempfile::tempdir().unwrap();
@@ -230,9 +229,6 @@ async fn inactive_install_and_missing_status_cannot_bypass_the_real_occupied_sin
             )
             .unwrap()
         });
-        let stop = Cancellation::default();
-        let host = ProcessHost::install(&stop, HostLimits::new(1, 1).unwrap()).unwrap();
-        assert!(matches!(host.ready(deadline).await, HostReadiness::Ready));
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -253,12 +249,7 @@ async fn inactive_install_and_missing_status_cannot_bypass_the_real_occupied_sin
                 .unwrap()
                 .is_none()
         );
-        let outcome = install_prepared(&host, &inputs, &original, parent, ready).await;
-        stop.cancel();
-        assert!(
-            matches!(host.shutdown(Instant::now() + Duration::from_secs(3)).await,
-            HostShutdown::Joined(report) if report.failure().is_none())
-        );
+        let outcome = install_prepared(&inputs, &original, parent, ready).await;
         if occupied {
             let error = outcome.unwrap_err();
             assert!(
@@ -314,7 +305,6 @@ async fn running_daemon_case(
         project_paths::InstallationPaths,
     };
     use graphit_hub::policy::HubResourcePolicy;
-    use graphit_process::{HostLimits, HostReadiness, HostShutdown};
     use std::{ffi::OsString, process::Stdio};
     let installed = tempfile::tempdir()?;
     let platform = native_target()?;
@@ -372,9 +362,6 @@ async fn running_daemon_case(
     )
     .await;
     let parent = installed.path().to_path_buf();
-    let stop = Cancellation::default();
-    let host = ProcessHost::install(&stop, HostLimits::new(1, 1)?)?;
-    assert!(matches!(host.ready(deadline).await, HostReadiness::Ready));
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -425,7 +412,7 @@ async fn running_daemon_case(
             )?;
             blocked_port = Some(listener);
         }
-        let outcome = install_prepared(&host, &inputs, &original, parent, ready).await;
+        let outcome = install_prepared(&inputs, &original, parent, ready).await;
         if block_restart {
             return Ok((before.pid, None, outcome));
         }
@@ -436,13 +423,8 @@ async fn running_daemon_case(
         Ok((before.pid, Some(after.pid), Ok(outcome)))
     }
     .await;
-    let stopped = daemon_launcher::execute(
-        &host,
-        launcher_inputs(&inputs),
-        &original,
-        &ServiceCommand::Stop,
-    )
-    .await;
+    let stopped =
+        daemon_launcher::execute(launcher_inputs(&inputs), &original, &ServiceCommand::Stop).await;
     let first_joined = match tokio::time::timeout(Duration::from_secs(5), first.wait()).await {
         Ok(result) => result,
         Err(_) => {
@@ -450,8 +432,6 @@ async fn running_daemon_case(
             first.wait().await
         }
     };
-    stop.cancel();
-    let joined = host.shutdown(Instant::now() + Duration::from_secs(3)).await;
     let (before, after, outcome) = observed?;
     if block_restart {
         let failure = outcome.unwrap_err();
@@ -474,7 +454,6 @@ async fn running_daemon_case(
     }
     assert!(matches!(stopped?, daemon_launcher::Outcome::Stopped));
     assert!(first_joined?.success());
-    assert!(matches!(joined, HostShutdown::Joined(report) if report.failure().is_none()));
     sentinels(installed.path());
     assert!(!home.path().join(".config/systemd/user").exists());
     Ok(())

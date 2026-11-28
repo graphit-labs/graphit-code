@@ -343,7 +343,7 @@ const REGISTERED_TESTS: &[FastTest] = &[
     },
     FastTest::Integration {
         package: "graphit-process",
-        target: "detached",
+        target: "process",
         filter: None,
     },
     FastTest::Integration {
@@ -408,16 +408,6 @@ const REGISTERED_TESTS: &[FastTest] = &[
         package: "graphit-ai",
         target: "integration",
         filter: Some("google_embeddings::"),
-    },
-    FastTest::Integration {
-        package: "graphit-process",
-        target: "capture",
-        filter: None,
-    },
-    FastTest::Integration {
-        package: "graphit-process",
-        target: "incremental",
-        filter: None,
     },
     FastTest::Integration {
         package: "graphit-ai",

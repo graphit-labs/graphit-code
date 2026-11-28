@@ -62,10 +62,6 @@ enum OwnerState {
     Idle,
     Joining(JoinHandle<ChildReturn>),
     Retained(Box<ChildReturn>),
-    #[cfg(windows)]
-    BirthUnobserved {
-        _permit: OwnedSemaphorePermit,
-    },
     Joined(ChildObservation),
     JoinFailed,
 }
@@ -200,25 +196,8 @@ impl ConnectTo<Client> for KiroProcess {
             .spawn()
             .map_err(agent_client_protocol::Error::into_internal_error)?;
         #[cfg(windows)]
-        let windows::Spawn {
-            mut child,
-            failure: spawn_failure,
-        } = match windows::spawn(command) {
-            Ok(spawned) => spawned,
-            Err(failure) => {
-                let error = windows::reason_error(failure.reason);
-                if !matches!(failure.phase, graphit_process::SpawnPhase::BeforeNative) {
-                    *self.owner.state.try_lock().expect("unpolled child owner") =
-                        OwnerState::BirthUnobserved { _permit: permit };
-                    self.owner.spawned.store(true, Ordering::Release);
-                }
-                return Err(agent_client_protocol::Error::into_internal_error(error));
-            }
-        };
-        #[cfg(windows)]
-        if spawn_failure.is_some() {
-            self.owner.stop();
-        }
+        let mut child =
+            windows::spawn(command).map_err(agent_client_protocol::Error::into_internal_error)?;
         #[cfg(unix)]
         let pid = child
             .id()
@@ -315,12 +294,6 @@ impl ConnectTo<Client> for KiroProcess {
         *self.owner.state.try_lock().expect("unpolled child owner") =
             OwnerState::Joining(child_join);
         self.owner.spawned.store(true, Ordering::Release);
-        #[cfg(windows)]
-        if let Some(error) = spawn_failure {
-            return Err(agent_client_protocol::Error::into_internal_error(
-                windows::reason_error(error),
-            ));
-        }
         let outgoing = BoundedWrite {
             inner: stdin.compat_write(),
             remaining: self.limits.stdin_bytes,

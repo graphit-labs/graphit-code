@@ -12,7 +12,7 @@ use graphit_auth::{
     AuthError, AuthenticatedCaller, ProjectReadModule, ProjectRecordAuthority, ScopeInput,
 };
 use graphit_hub::policy::RequestContext;
-use graphit_process::{ProcessHost, Request};
+use graphit_process::Request;
 use std::{error::Error, fmt};
 
 /// Borrow the actual issuer selector, authenticated caller and original captures.
@@ -31,10 +31,9 @@ pub struct KnowledgeCodexQuestion<'n, 'q> {
     pub limits: KnowledgeQuestionLimits,
 }
 
-/// The service owner captures the request and retains the host and borrowed sink.
+/// The service owner captures the request and retains the borrowed sink.
 /// `request.stdin` must be absent; only the authorized prompt supplies it.
 pub struct CodexQuestionExecution<'a, S> {
-    pub host: &'a ProcessHost,
     pub request: Request,
     pub stream_limits: CodexStreamLimits,
     pub sink: &'a mut S,
@@ -112,7 +111,6 @@ pub async fn ask_knowledge_codex_authenticated<'n, S: CodexSink>(
         return Err(KnowledgeAskFailure::InputAlreadyPresent);
     }
     let CodexQuestionExecution {
-        host,
         mut request,
         stream_limits,
         sink,
@@ -128,7 +126,6 @@ pub async fn ask_knowledge_codex_authenticated<'n, S: CodexSink>(
             request.stdin = Some(prompt.into_bytes().into());
             run_codex(
                 &mut run,
-                host,
                 request,
                 AttemptPurpose::Request,
                 None,

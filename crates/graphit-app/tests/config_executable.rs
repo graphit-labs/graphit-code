@@ -593,12 +593,7 @@ fn concurrent(commands: [Command; 2]) -> std::io::Result<[Output; 2]> {
     let first = finite_cli::request(&commands[0])?;
     let second = finite_cli::request(&commands[1])?;
     finite_cli::runtime()?.block_on(async {
-        let host = finite_cli::host(2).await?;
-        let (first, second) = tokio::join!(
-            finite_cli::capture(&host, first),
-            finite_cli::capture(&host, second)
-        );
-        finite_cli::joined(host).await?;
+        let (first, second) = tokio::join!(finite_cli::capture(first), finite_cli::capture(second));
         Ok([first?, second?])
     })
 }

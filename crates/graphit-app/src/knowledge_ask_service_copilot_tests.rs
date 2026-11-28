@@ -55,7 +55,7 @@ async fn copilot_unsubmitted_guard_releases_actual_user_writer_without_native_ow
 }
 #[tokio::test]
 #[cfg(unix)]
-async fn copilot_abandoned_or_cancelled_cli_retains_user_writer_until_actual_process_join() {
+async fn copilot_abandoned_or_cancelled_cli_releases_user_writer_once_stopped() {
     use graphit_ai::cli_copilot::{CopilotRequest, CopilotSessionStart, CopilotSink, run_copilot};
     use graphit_auth::{
         Permission, ProjectReadModule, ProjectRecordAuthority, ProjectSelection, ScopeInput,
@@ -65,7 +65,6 @@ async fn copilot_abandoned_or_cancelled_cli_retains_user_writer_until_actual_pro
         module_settings::Module,
     };
     use graphit_hub::{native::ContentLimits, policy::RequestContext};
-    use graphit_process::{HostLimits, HostReadiness, HostShutdown};
 
     for action in ["abandon", "cancel"] {
         let fixture = copilot_authority_fixture::fixture(
@@ -135,12 +134,6 @@ async fn copilot_abandoned_or_cancelled_cli_retains_user_writer_until_actual_pro
         let entry = Arc::new(crate::knowledge_conversation::ConversationCustodyEntry::new(turn));
         let mut decision =
             crate::knowledge_conversation::ConversationDecisionGuard::new(Arc::clone(&entry));
-        let host =
-            ProcessHost::install(&Cancellation::default(), HostLimits::new(1, 1).unwrap()).unwrap();
-        assert!(matches!(
-            host.ready(Instant::now() + Duration::from_secs(5)).await,
-            HostReadiness::Ready
-        ));
         let policy = AskLaunchPolicy::capture();
         struct Authority<'a, 'request> {
             original: &'a Arc<SnapshotContext>,
@@ -180,7 +173,6 @@ async fn copilot_abandoned_or_cancelled_cli_retains_user_writer_until_actual_pro
         let mut execution = Box::pin(run_copilot(
             context.snapshot(),
             &admission,
-            &host,
             CopilotRequest {
                 command: Request {
                     program,
@@ -234,30 +226,15 @@ async fn copilot_abandoned_or_cancelled_cli_retains_user_writer_until_actual_pro
                 }
             }
         }
+        // Dropping the run kills the CLI tree; the abandoned turn then releases its writer.
         drop(execution);
         drop(decision);
-        let held_after_abandon = FileLock::is_locked(&turn_lock).unwrap();
-        // Always drain the real Host before assertions, including early producer failure.
-        let joined = host.shutdown(Instant::now() + Duration::from_secs(5)).await;
-        let clean_join = match joined {
-            HostShutdown::Joined(report) => {
-                entry.host_joined();
-                report.failure().is_none()
-            }
-            HostShutdown::Pending(_) => false,
-        };
         assert!(
             started,
             "CLI child did not reach the actual pre-output boundary"
         );
         assert!(held_before);
-        assert!(
-            clean_join,
-            "actual Process Host join failed or remains pending"
-        );
-        if action == "abandon" {
-            assert!(held_after_abandon);
-        } else {
+        if action == "cancel" {
             assert!(cancelled_failure);
         }
         assert!(entry.released());

@@ -8,8 +8,7 @@ use crate::{
 };
 use graphit_core::file_io::SnapshotContext;
 use graphit_process::{
-    Chunk, Counts, Failure, IncrementalSink, OperationAdmissionFailure, Outcome, PipeEnd,
-    ProcessHost, Request, Retention, SinkFailure, Stream,
+    Chunk, Counts, Failure, IncrementalSink, Outcome, Request, Retention, SinkFailure, Stream,
 };
 use std::{collections::TryReserveError, fmt, future::Future, io};
 
@@ -33,10 +32,8 @@ pub enum CodexReason {
     State,
     Sink(SinkFailure),
     Context(io::ErrorKind),
-    Admission(OperationAdmissionFailure),
     Process,
     NonzeroExit,
-    UnfinishedPipe(Stream),
 }
 /// Cooperatively poll; cancellation-safe on drop; leave no detached work.
 /// Payload views are explicit and excluded from consumer diagnostics.
@@ -395,14 +392,13 @@ impl<S: CodexSink> IncrementalSink for Bridge<'_, '_, '_, S> {
         }
     }
 }
-/// Await the real supervisor and its cleanup. An exit status alone never proves wire EOF.
+/// Run Codex to completion and finish the attempt at wire EOF.
 #[expect(
     clippy::result_large_err,
     reason = "Preserve the real terminal and owned evidence inline."
 )]
 pub async fn run_codex<'n, S: CodexSink>(
     run: &mut CodexCompletionRun<'n>,
-    host: &ProcessHost,
     request: Request,
     purpose: AttemptPurpose,
     estimate: Option<KnownTextEstimate>,
@@ -430,12 +426,6 @@ pub async fn run_codex<'n, S: CodexSink>(
             cause: None,
         });
     }
-    let (_stop, receiver) =
-        graphit_process::operation(original, host).map_err(|e| CodexFailure {
-            reason: CodexReason::Admission(e),
-            receipt: CodexReceipt::empty(),
-            cause: None,
-        })?;
     let attempt = match run.begin_attempt(purpose, estimate) {
         Ok(v) => v,
         Err(e) => {
@@ -458,7 +448,7 @@ pub async fn run_codex<'n, S: CodexSink>(
         failure: None,
         cause: None,
     };
-    let terminal = graphit_process::run(request, Retention::None, &mut bridge, receiver).await;
+    let terminal = graphit_process::run(request, Retention::None, &mut bridge, original).await;
     // Fix the first terminal cause before checking later fragment/context observations.
     let terminal_reason = match &terminal {
         Err(_) => Some(CodexReason::Process),
@@ -466,12 +456,8 @@ pub async fn run_codex<'n, S: CodexSink>(
         Ok(_) => None,
     };
     let mut reason = bridge.failure.or(terminal_reason);
-    let pipes = match &terminal {
-        Ok(o) => o.pipes,
-        Err(e) => e.pipes,
-    };
-    // Only true stdout EOF permits final-fragment decode, including on a failed terminal.
-    if bridge.failure.is_none() && pipes.stdout == PipeEnd::Eof {
+    // A completed run read stdout to EOF; only then decode the final fragment.
+    if bridge.failure.is_none() && terminal.is_ok() {
         let final_result = if bridge.pending_cr {
             bridge.pending_cr = false;
             bridge.append(b"\r")
@@ -488,17 +474,6 @@ pub async fn run_codex<'n, S: CodexSink>(
     }
     if reason.is_none() {
         reason = bridge.check(original).err();
-    }
-    if reason.is_none() {
-        for (stream, end) in [
-            (Stream::Stdout, pipes.stdout),
-            (Stream::Stderr, pipes.stderr),
-        ] {
-            if end != PipeEnd::Eof {
-                reason = Some(CodexReason::UnfinishedPipe(stream));
-                break;
-            }
-        }
     }
     let mut receipt = bridge.receipt;
     receipt.process = Some(terminal);

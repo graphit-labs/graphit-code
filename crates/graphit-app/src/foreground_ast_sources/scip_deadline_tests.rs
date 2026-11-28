@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn compiler_deadline_requires_a_completed_process_and_its_own_expired_original() {
+fn compiler_deadline_requires_a_timed_out_process_and_its_own_expired_original() {
     let cancellation = Cancellation::default();
     let expired = SnapshotContext::new(
         Instant::now() - Duration::from_secs(1),
@@ -11,42 +11,25 @@ fn compiler_deadline_requires_a_completed_process_and_its_own_expired_original()
         Instant::now() + Duration::from_secs(5),
         cancellation.clone(),
     );
-    for (reason, cleanup, eligible) in [
-        (graphit_process::Reason::TimedOut, Cleanup::Complete, true),
-        (
-            graphit_process::Reason::TimedOut,
-            Cleanup::NotSpawned,
-            false,
-        ),
-        (graphit_process::Reason::TimedOut, Cleanup::TimedOut, false),
-        (graphit_process::Reason::Cancelled, Cleanup::Complete, false),
-        (graphit_process::Reason::Stopped, Cleanup::Complete, false),
+    for (reason, eligible) in [
+        (graphit_process::Reason::TimedOut, true),
+        (graphit_process::Reason::Cancelled, false),
     ] {
         let failure = graphit_process::Failure {
             reason,
-            cleanup,
             status: None,
-            pipes: graphit_process::PipeFinalization {
-                stdout: graphit_process::PipeEnd::Eof,
-                stderr: graphit_process::PipeEnd::Eof,
-            },
             observed: graphit_process::Counts::default(),
-            delivered: graphit_process::Counts::default(),
             transcript: None,
-            remaining: None,
         };
         let error = io::Error::new(io::ErrorKind::TimedOut, failure);
         assert_eq!(
-            completed_compiler_deadline(&error, &expired, false).is_some(),
+            completed_compiler_deadline(&error, &expired).is_some(),
             eligible,
-            "{reason:?}/{cleanup:?}"
+            "{reason:?}"
         );
-        assert!(completed_compiler_deadline(&error, &expired, true).is_none());
-        assert!(completed_compiler_deadline(&error, &live, false).is_none());
+        assert!(completed_compiler_deadline(&error, &live).is_none());
     }
-    assert!(
-        completed_compiler_deadline(&io::ErrorKind::TimedOut.into(), &expired, false).is_none()
-    );
+    assert!(completed_compiler_deadline(&io::ErrorKind::TimedOut.into(), &expired).is_none());
 }
 
 #[cfg(unix)]
@@ -192,7 +175,6 @@ esac
         fixture.assert_partial_output_discarded();
         let state = service.state.lock().await;
         assert!(state.container.is_none());
-        assert!(state.remaining.is_none());
         drop(state);
         service.shutdown(&fixture.policy).await.unwrap();
     }

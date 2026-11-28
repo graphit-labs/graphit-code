@@ -2,7 +2,7 @@ use crate::cli_control as control;
 use crate::cli_harness::*;
 use graphit_ai::{cli_cursor::*, cli_cursor_wire::*, cli_stream::*};
 use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
-use graphit_process::{PipeEnd, SinkFailure};
+use graphit_process::SinkFailure;
 use std::{
     net::TcpListener,
     sync::Arc,
@@ -109,7 +109,6 @@ impl StreamSink<Cursor> for Sink<'_> {
 #[tokio::test]
 async fn native_complete_messages_before_exit_preserve_tool_lexemes_and_backpressure() {
     let dir = TempDir::new().unwrap();
-    let host = Host::new().await;
     let c = original();
     let mut sink = Sink::new(&c);
     sink.listener = Some(socket());
@@ -130,7 +129,7 @@ async fn native_complete_messages_before_exit_preserve_tool_lexemes_and_backpres
             .map(|v| (true, v.as_slice()))
             .collect::<Vec<_>>(),
     );
-    let mut result = run_stream::<Cursor, _>(&c, &host.host, req, limits(), &mut sink).await;
+    let result = run_stream::<Cursor, _>(&c, req, limits(), &mut sink).await;
     let r = result.as_ref().unwrap();
     assert!(sink.backpressure);
     assert_eq!(sink.seen.len(), 6);
@@ -152,12 +151,10 @@ async fn native_complete_messages_before_exit_preserve_tool_lexemes_and_backpres
     assert_eq!(observed.request_id.as_deref(), Some("request"));
     let debug = format!("{r:?}");
     assert!(!debug.contains("FINAL") && !debug.contains("session"));
-    host.finish(&mut result).await;
 }
 #[tokio::test]
 async fn split_crlf_unknown_json_and_final_unterminated_frame_wait_for_native_eof() {
     let dir = TempDir::new().unwrap();
-    let host = Host::new().await;
     let c = original();
     let l = socket();
     let mut bytes = br#"{"type":"future","payload":{"big":9007199254740993,"n":1e-4}}"#.to_vec();
@@ -175,18 +172,15 @@ async fn split_crlf_unknown_json_and_final_unterminated_frame_wait_for_native_eo
     assert!(writes.len() <= 32);
     let req = sequence(dir.path(), &l, 0, &writes);
     let mut sink = Sink::new(&c);
-    let (mut result, ()) = tokio::join!(
-        run_stream::<Cursor, _>(&c, &host.host, req, limits(), &mut sink),
+    let (result, ()) = tokio::join!(
+        run_stream::<Cursor, _>(&c, req, limits(), &mut sink),
         drive(&l, &c, writes.len())
     );
     let r = result.as_ref().unwrap();
     assert_eq!(r.frames(), 4);
     assert_eq!(r.known_events(), 3);
     assert_eq!(r.answer(), Some("FINAL"));
-    let p = r.process().unwrap().as_ref().unwrap();
-    assert_eq!(p.pipes.stdout, PipeEnd::Eof);
-    assert_eq!(p.pipes.stderr, PipeEnd::Eof);
-    host.finish(&mut result).await;
+    assert!(r.process().unwrap().is_ok());
 }
 #[tokio::test]
 async fn missing_mismatched_error_duplicate_and_unknown_after_terminal_never_answer() {
@@ -212,20 +206,18 @@ async fn missing_mismatched_error_duplicate_and_unknown_after_terminal_never_ans
     ];
     for (bytes, reason) in cases {
         let dir = TempDir::new().unwrap();
-        let host = Host::new().await;
         let c = original();
         let l = socket();
         let mut sink = Sink::new(&c);
         let req = raw(dir.path(), &l, true, &bytes);
-        let (mut result, ()) = tokio::join!(
-            run_stream::<Cursor, _>(&c, &host.host, req, limits(), &mut sink),
+        let (result, ()) = tokio::join!(
+            run_stream::<Cursor, _>(&c, req, limits(), &mut sink),
             release(&l, 1)
         );
         let e = result.as_ref().unwrap_err();
         assert_eq!(format!("{:?}", e.reason()), reason);
         assert_eq!(e.receipt().answer(), None);
         assert_eq!(e.receipt().native_result_json(), None);
-        host.finish(&mut result).await;
     }
 }
 #[tokio::test]
@@ -256,40 +248,30 @@ async fn schema_and_concrete_output_response_json_limits_preserve_native_custody
         (true,b"{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":null,\"model\":\"observed\"}\n".as_slice(),limits(),"Wire"),
         (true,b"{\"type\":\"system\",\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"session\",\"model\":\"observed\"}\n".as_slice(),limits(),"Wire"),
     ]{
-        let dir=TempDir::new().unwrap();let host=Host::new().await;let c=original();let l=socket();let mut sink=Sink::new(&c);
+        let dir=TempDir::new().unwrap();let c=original();let l=socket();let mut sink=Sink::new(&c);
         let req=raw(dir.path(),&l,out,data);
-        let(mut result,())=tokio::join!(run_stream::<Cursor, _>(&c,&host.host,req,cap,&mut sink),release(&l,1));
+        let(result,())=tokio::join!(run_stream::<Cursor, _>(&c,req,cap,&mut sink),release(&l,1));
         let e=result.as_ref().unwrap_err();assert_eq!(format!("{:?}",e.reason()),reason);
         assert!(e.receipt().answer().is_none());assert!(e.receipt().process().is_some());
-        host.finish(&mut result).await;
     }
     let dir = TempDir::new().unwrap();
-    let host = Host::new().await;
     let c = original();
     let l = socket();
     let mut sink = Sink::new(&c);
     let mut policy = limits();
     policy.frames = 0;
-    let mut result = run_stream::<Cursor, _>(
-        &c,
-        &host.host,
-        raw(dir.path(), &l, true, INIT),
-        policy,
-        &mut sink,
-    )
-    .await;
+    let result =
+        run_stream::<Cursor, _>(&c, raw(dir.path(), &l, true, INIT), policy, &mut sink).await;
     assert!(matches!(
         result.as_ref().unwrap_err().reason(),
         StreamReason::Policy
     ));
     assert!(result.as_ref().unwrap_err().receipt().process().is_none());
-    host.finish(&mut result).await;
 }
 #[tokio::test]
 async fn pending_native_progress_cancel_and_real_deadline_keep_cleanup_and_original() {
     for deadline in [false, true] {
         let dir = TempDir::new().unwrap();
-        let host = Host::new().await;
         let c = Arc::new(SnapshotContext::new(
             Instant::now()
                 + if deadline {
@@ -311,21 +293,19 @@ async fn pending_native_progress_cancel_and_real_deadline_keep_cleanup_and_origi
                 c.cancellation().cancel();
             }
         };
-        let (mut result, ()) = tokio::join!(
-            run_stream::<Cursor, _>(&c, &host.host, req, limits(), &mut sink),
+        let (result, ()) = tokio::join!(
+            run_stream::<Cursor, _>(&c, req, limits(), &mut sink),
             cancel
         );
         assert!(result.is_err());
         assert_eq!(sink.dropped, 1);
         assert!(sink.seen.is_empty());
         assert!(result.as_ref().unwrap_err().receipt().answer().is_none());
-        host.finish(&mut result).await;
     }
 }
 #[tokio::test]
 async fn final_eof_callback_cancel_is_observed_once_and_never_becomes_answer() {
     let dir = TempDir::new().unwrap();
-    let host = Host::new().await;
     let c = original();
     let l = socket();
     let mut sink = Sink::new(&c);
@@ -339,8 +319,8 @@ async fn final_eof_callback_cancel_is_observed_once_and_never_becomes_answer() {
         started.notified().await;
         c.cancellation().cancel();
     };
-    let (mut result, (), ()) = tokio::join!(
-        run_stream::<Cursor, _>(&c, &host.host, req, limits(), &mut sink),
+    let (result, (), ()) = tokio::join!(
+        run_stream::<Cursor, _>(&c, req, limits(), &mut sink),
         release(&l, 1),
         cancel
     );
@@ -349,13 +329,11 @@ async fn final_eof_callback_cancel_is_observed_once_and_never_becomes_answer() {
     assert_eq!(sink.seen.len(), 1);
     let r = result.as_ref().unwrap_err().receipt();
     assert!(r.answer().is_none() && r.native_result_json().is_none());
-    host.finish(&mut result).await;
 }
 #[tokio::test]
 async fn native_nonzero_and_cancellation_at_terminal_cannot_promote_result() {
     for cancelled in [false, true] {
         let dir = TempDir::new().unwrap();
-        let host = Host::new().await;
         let c = original();
         let l = socket();
         let mut sink = Sink::new(&c);
@@ -367,8 +345,8 @@ async fn native_nonzero_and_cancellation_at_terminal_cannot_promote_result() {
             if cancelled { 0 } else { 13 },
             &[(true, bytes.as_slice())],
         );
-        let (mut result, ()) = tokio::join!(
-            run_stream::<Cursor, _>(&c, &host.host, req, limits(), &mut sink),
+        let (result, ()) = tokio::join!(
+            run_stream::<Cursor, _>(&c, req, limits(), &mut sink),
             release(&l, 1)
         );
         assert!(result.is_err());
@@ -380,6 +358,5 @@ async fn native_nonzero_and_cancellation_at_terminal_cannot_promote_result() {
                 StreamReason::NonzeroExit
             ));
         }
-        host.finish(&mut result).await;
     }
 }

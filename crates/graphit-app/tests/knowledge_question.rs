@@ -25,10 +25,7 @@ use graphit_core::{
 };
 use graphit_data::{knowledge_document_projection as h, knowledge_index::*};
 use graphit_hub::{NativeBinding, native::ContentLimits, policy::RequestContext};
-use graphit_process::{
-    Cleanup, HostLimits, HostReadiness, HostShutdown, HostShutdownObservation, Limits, ProcessHost,
-    RepairObservation, Request, SinkFailure,
-};
+use graphit_process::{Limits, Request, SinkFailure};
 use std::{
     error::Error,
     future::Future,
@@ -385,14 +382,6 @@ impl CodexSink for Sink {
         Ok(())
     }
 }
-async fn host() -> ProcessHost {
-    let h = ProcessHost::install(&Cancellation::default(), HostLimits::new(1, 1).unwrap()).unwrap();
-    assert!(matches!(
-        h.ready(Instant::now() + Duration::from_secs(5)).await,
-        HostReadiness::Ready
-    ));
-    h
-}
 fn receipt_mut<'a, 'n>(
     r: &'a mut Result<KnowledgeQuestionResult<'n>, KnowledgeQuestionFailure<'n>>,
 ) -> Option<&'a mut CodexReceipt<'n>> {
@@ -405,38 +394,7 @@ fn receipt_mut<'a, 'n>(
         _ => None,
     }
 }
-async fn repair<'n>(r: &mut Result<KnowledgeQuestionResult<'n>, KnowledgeQuestionFailure<'n>>) {
-    if let Some(receipt) = receipt_mut(r) {
-        let remaining = match receipt.process_mut() {
-            Some(Ok(r)) => r.remaining.as_mut(),
-            Some(Err(e)) => e.remaining.as_mut(),
-            None => None,
-        };
-        if let Some(r) = remaining {
-            assert!(matches!(
-                r.repair(Instant::now() + Duration::from_secs(5)).await,
-                RepairObservation::Observed {
-                    cleanup: Cleanup::Complete,
-                    ..
-                }
-            ));
-        }
-    }
-}
-async fn shutdown(h: ProcessHost) {
-    let report = match h.shutdown(Instant::now() + Duration::from_secs(5)).await {
-        HostShutdown::Joined(r) => r,
-        HostShutdown::Pending(mut r) => {
-            match r.repair(Instant::now() + Duration::from_secs(5)).await {
-                HostShutdownObservation::Joined(r) => r,
-                _ => panic!("host pending"),
-            }
-        }
-    };
-    assert!(report.failure().is_none());
-}
 struct Transport<'a> {
-    host: &'a ProcessHost,
     dir: &'a Path,
     mode: &'a str,
     late: bool,
@@ -453,7 +411,6 @@ async fn invoke<'n>(
     transport: Transport<'_>,
 ) -> Result<KnowledgeQuestionResult<'n>, KnowledgeQuestionFailure<'n>> {
     let Transport {
-        host: h,
         dir,
         mode,
         late,
@@ -487,7 +444,6 @@ async fn invoke<'n>(
             };
             let r = run_codex(
                 &mut run,
-                h,
                 process(dir, prompt, mode),
                 AttemptPurpose::Request,
                 None,
@@ -585,7 +541,6 @@ fn corpus_selection_literal_prompt_and_completion_states() {
         assert!(
             matches!(r,KnowledgeQuestionResult::EmptySelection{generation}if generation==expected)
         );
-        let h = host().await;
         let prompt_len = AtomicUsize::new(0);
         let query = "  Question\n\"β\"  ";
         for mode in [
@@ -596,7 +551,7 @@ fn corpus_selection_literal_prompt_and_completion_states() {
             "nonzero",
             "provider",
         ] {
-            let mut r = invoke(
+            let r = invoke(
                 &ctx,
                 &read,
                 &w,
@@ -604,7 +559,6 @@ fn corpus_selection_literal_prompt_and_completion_states() {
                 &["Paris"],
                 limits(),
                 Transport {
-                    host: &h,
                     dir: &f.root,
                     mode,
                     late: false,
@@ -674,14 +628,13 @@ fn corpus_selection_literal_prompt_and_completion_states() {
                         && !diagnostic.contains("UNSELECTED")
                 );
             }
-            repair(&mut r).await;
         }
         let exact = prompt_len.load(Ordering::SeqCst);
         let mut l = limits();
         l.max_prompt_bytes = n(exact);
         l.max_query_bytes = n(query.len());
         l.max_selected_pages = n(1);
-        let mut r = invoke(
+        let r = invoke(
             &ctx,
             &read,
             &w,
@@ -689,7 +642,6 @@ fn corpus_selection_literal_prompt_and_completion_states() {
             &["Paris"],
             l,
             Transport {
-                host: &h,
                 dir: &f.root,
                 mode: "answer",
                 late: false,
@@ -699,7 +651,6 @@ fn corpus_selection_literal_prompt_and_completion_states() {
         )
         .await;
         assert!(r.is_ok());
-        repair(&mut r).await;
         l.max_prompt_bytes = n(exact - 1);
         let e = ask_knowledge_codex(
             ctx.snapshot(),
@@ -720,7 +671,7 @@ fn corpus_selection_literal_prompt_and_completion_states() {
         assert!(e.execution().is_none());
         let mut l = limits();
         l.max_selected_pages = n(2);
-        let mut r = invoke(
+        let r = invoke(
             &ctx,
             &read,
             &w,
@@ -728,7 +679,6 @@ fn corpus_selection_literal_prompt_and_completion_states() {
             &["Paris", "Database"],
             l,
             Transport {
-                host: &h,
                 dir: &f.root,
                 mode: "answer",
                 late: false,
@@ -754,8 +704,6 @@ fn corpus_selection_literal_prompt_and_completion_states() {
             }
             _ => panic!("both selected pages must execute in corpus order"),
         }
-        repair(&mut r).await;
-        shutdown(h).await;
     });
 }
 #[test]
@@ -970,7 +918,6 @@ fn cancellation_deadline_and_late_recheck_preserve_actual_execution() {
             .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)
             .unwrap();
         publish(&ctx, &write, &pages()).await;
-        let h = host().await;
         let w = wire();
         let prompt_len = AtomicUsize::new(0);
         for mode in ["cancel", "timeout", "late"] {
@@ -994,7 +941,6 @@ fn cancellation_deadline_and_late_recheck_preserve_actual_execution() {
                 &["Paris"],
                 limits(),
                 Transport {
-                    host: &h,
                     dir: &f.root,
                     mode: if mode == "late" { "answer" } else { mode },
                     late: mode == "late",
@@ -1017,9 +963,7 @@ fn cancellation_deadline_and_late_recheck_preserve_actual_execution() {
                 assert!(e.execution().unwrap().is_err());
             }
             assert!(receipt_mut(&mut r).unwrap().process().is_some());
-            repair(&mut r).await;
         }
-        shutdown(h).await;
     });
 }
 

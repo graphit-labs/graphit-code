@@ -4,8 +4,7 @@ pub use crate::cli_codex_wire::CodexWireLimits as StreamWireLimits;
 use crate::cli_stream_wire::{StreamEvent, StreamWireError};
 use graphit_core::file_io::SnapshotContext;
 use graphit_process::{
-    Chunk, Counts, Failure, IncrementalSink, OperationAdmissionFailure, Outcome, PipeEnd,
-    ProcessHost, Request, Retention, SinkFailure, Stream,
+    Chunk, Counts, Failure, IncrementalSink, Outcome, Request, Retention, SinkFailure, Stream,
 };
 use serde::Deserialize;
 use std::{collections::TryReserveError, fmt, future::Future, io, sync::Arc};
@@ -40,10 +39,8 @@ pub enum StreamReason {
     Allocation,
     Sink(SinkFailure),
     Context(io::ErrorKind),
-    Admission(OperationAdmissionFailure),
     Process,
     NonzeroExit,
-    UnfinishedPipe(Stream),
     MissingResult,
     Provider,
 }
@@ -53,8 +50,7 @@ pub trait StreamProtocol: Sized {
     /// Provider name used in diagnostics.
     const NAME: &'static str;
     /// Cursor-style CLIs end with one terminal result: a frame after it is a
-    /// state error, unreleased process custody fails the run, and a failed run
-    /// drops its candidate answer.
+    /// state error and a failed run drops its candidate answer.
     const TERMINAL_RESULT: bool;
     /// Typed view of a decoded frame; the sink receives it with the native object.
     type Data<'a>: Send + Sync;
@@ -523,14 +519,13 @@ where
     }
 }
 
-/// Await actual Process cleanup; success requires a native result and true pipe EOF.
+/// Run the CLI to completion; success requires a native result.
 #[expect(
     clippy::result_large_err,
     reason = "Retain real terminal and remaining owner inline."
 )]
 pub async fn run_stream<P: StreamProtocol, S: StreamSink<P>>(
     original: &Arc<SnapshotContext>,
-    host: &ProcessHost,
     request: Request,
     limits: StreamLimits,
     sink: &mut S,
@@ -565,56 +560,29 @@ pub async fn run_stream<P: StreamProtocol, S: StreamSink<P>>(
             cause: bridge.cause,
         });
     }
-    let (_stop, receiver) =
-        graphit_process::operation(original, host).map_err(|e| StreamFailure {
-            reason: StreamReason::Admission(e),
-            receipt: StreamReceipt::empty(),
-            cause: None,
-        })?;
-    let terminal = graphit_process::run(request, Retention::None, &mut bridge, receiver).await;
-    let terminal_reason = match &terminal {
+    let terminal = graphit_process::run(request, Retention::None, &mut bridge, original).await;
+    let mut reason = bridge.failure.or(match &terminal {
         Err(_) => Some(StreamReason::Process),
         Ok(o) if !o.status.success() => Some(StreamReason::NonzeroExit),
         Ok(_) => None,
-    };
-    let mut reason = bridge.failure.or(terminal_reason);
-    let (pipes, remaining) = match &terminal {
-        Ok(o) => (o.pipes, o.remaining.is_some()),
-        Err(e) => (e.pipes, e.remaining.is_some()),
-    };
-    if P::TERMINAL_RESULT && reason.is_none() && remaining {
-        reason = Some(StreamReason::Process);
-    }
-    // Custody first. Never await an EOF callback while a failed terminal has Remaining.
+    });
     bridge.receipt.process = Some(terminal);
-    if reason.is_none() && !remaining && pipes.stdout == PipeEnd::Eof {
+    // A successful run read both pipes to EOF; deliver a final unterminated frame.
+    if reason.is_none() {
         let end = if bridge.pending_cr {
             bridge.pending_cr = false;
             bridge.append(b"\r")
         } else {
             Ok(())
         };
-        let end = match end {
+        reason = match end {
             Ok(()) if !bridge.pending.is_empty() => bridge.frame(original).await,
             other => other,
-        };
-        if reason.is_none() {
-            reason = end.err();
         }
+        .err();
     }
     if reason.is_none() {
         reason = bridge.check(original).err();
-    }
-    if reason.is_none() {
-        for (stream, end) in [
-            (Stream::Stdout, pipes.stdout),
-            (Stream::Stderr, pipes.stderr),
-        ] {
-            if end != PipeEnd::Eof {
-                reason = Some(StreamReason::UnfinishedPipe(stream));
-                break;
-            }
-        }
     }
     if reason.is_none() {
         reason = match bridge.receipt.result {

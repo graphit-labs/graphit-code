@@ -446,7 +446,7 @@ pub(crate) fn spawn(
     #[cfg(unix)]
     let mut child = command.process_group(0).spawn()?;
     #[cfg(windows)]
-    let (mut child, permit) = windows::spawn(command, permit, &original, limits, &wire)?;
+    let (mut child, permit) = windows::spawn(command, permit)?;
     #[cfg(unix)]
     let group = Group(Some(
         rustix::process::Pid::from_raw(child.id().expect("spawned child") as i32)
@@ -590,7 +590,6 @@ pub(crate) fn spawn(
             original,
             limits,
             permit: task_permit,
-            unconfirmed: None,
         }
         .retire(),
     );

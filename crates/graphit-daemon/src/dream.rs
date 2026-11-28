@@ -15,7 +15,7 @@ use graphit_ai::{
 };
 use graphit_auth::{ProjectReadAdmission, ProjectWriteAdmission};
 use graphit_core::file_io::SnapshotContext;
-use graphit_process::{Failure, Outcome, ProcessHost, Request, SinkFailure};
+use graphit_process::{Failure, Outcome, Request, SinkFailure};
 use graphit_records::memory_store::{
     AutomaticDeleteOutcome, MemoryFoldReceipt, MemoryStoreError, MemoryStoreWriteLimits,
     NativeMemoryStore,
@@ -34,7 +34,6 @@ impl CodexSink for Events {
 }
 
 /// Owned observations from the actual SDK; text is proposal data only.
-/// Any Process remaining owner must be repaired before releasing the service.
 pub struct NativeProposal {
     pub answer: Option<String>,
     pub usage: UsageEvidence,
@@ -58,20 +57,18 @@ impl fmt::Debug for NativeProposal {
 /// Uses the real Codex completion and Process driver, without an executor abstraction.
 pub async fn propose(
     original: &Arc<SnapshotContext>,
-    host: &ProcessHost,
     request: Request,
     model: &str,
     wire: &CodexWireLimits,
     limits: CompletionLimits,
 ) -> Result<NativeProposal, Box<CompletionFailure>> {
-    propose_guarded(original, host, request, model, wire, limits, &mut Events).await
+    propose_guarded(original, request, model, wire, limits, &mut Events).await
 }
 
 /// Runs the same native driver while borrowing the caller's concrete event guard.
 /// The guard grants nothing: the caller retains and rechecks its actual admissions.
 pub async fn propose_guarded(
     original: &Arc<SnapshotContext>,
-    host: &ProcessHost,
     request: Request,
     model: &str,
     wire: &CodexWireLimits,
@@ -85,7 +82,6 @@ pub async fn propose_guarded(
     let mut run = CodexCompletionRun::new(original, Some(model), wire, limits).map_err(Box::new)?;
     let executed = run_codex(
         &mut run,
-        host,
         request,
         AttemptPurpose::Request,
         None,

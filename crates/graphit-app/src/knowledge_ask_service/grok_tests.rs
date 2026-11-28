@@ -2,33 +2,13 @@ use super::*;
 use graphit_ai::{
     cli_grok::Grok,
     cli_grok_wire::{GrokEvent, GrokEventData},
-    cli_stream::{StreamReceipt, StreamSink, run_stream},
+    cli_stream::{StreamSink, run_stream},
 };
 use graphit_core::file_io::SnapshotContext;
 use std::io::Write;
 
-fn cancelled_process_has_remaining(receipt: &StreamReceipt<Grok>) -> bool {
-    assert_eq!(receipt.frames(), 1);
-    assert!(receipt.answer().is_none());
-    let process = receipt
-        .process()
-        .expect("the real child delivered its text before cancellation")
-        .as_ref()
-        .expect_err("the original request was cancelled");
-    assert_eq!(process.reason, graphit_process::Reason::Cancelled);
-    let remaining = process.remaining.is_some();
-    if !remaining {
-        assert_eq!(process.cleanup, Cleanup::Complete);
-        assert!(
-            process.status.is_some(),
-            "terminal observation must reap the child"
-        );
-    }
-    remaining
-}
-
 #[tokio::test]
-async fn grok_conversation_guard_retains_prompt_and_writer_until_real_join() {
+async fn grok_conversation_releases_prompt_and_writer_once_the_run_stops() {
     use crate::knowledge_conversation::ConversationDecisionGuard;
     use graphit_ai::knowledge_conversation::ConversationEngine;
     for cancelled in [false, true] {
@@ -61,14 +41,9 @@ async fn grok_conversation_guard_retains_prompt_and_writer_until_real_join() {
         )
         .unwrap();
         let service = available.service().unwrap();
-        let host = service.host().unwrap();
         let original = Arc::new(SnapshotContext::new(
             Instant::now() + Duration::from_secs(30),
             Cancellation::default(),
-        ));
-        assert!(matches!(
-            host.ready(original.required_deadline().unwrap()).await,
-            HostReadiness::Ready
         ));
         let (_user, scope, turn) = super::tests::conversation_fixture_engine(
             &original,
@@ -80,8 +55,8 @@ async fn grok_conversation_guard_retains_prompt_and_writer_until_real_join() {
         let mut request = service.grok_request(temp.path(), "fixture-model", file.as_ref());
         assert!(request.stdin.is_none());
         if cancelled {
-            request.limits.cleanup = Duration::from_nanos(2);
-            request.limits.termination_grace = Duration::from_nanos(1);
+            // The fixture ignores SIGTERM; keep the kill prompt.
+            request.limits.termination_grace = Duration::from_millis(1);
         }
         entry.configure_grok(&mut request, file, &original).unwrap();
         let mut decision = ConversationDecisionGuard::new(Arc::clone(&entry));
@@ -114,76 +89,49 @@ async fn grok_conversation_guard_retains_prompt_and_writer_until_real_join() {
         };
         let mut execution = Box::pin(run_stream::<Grok, _>(
             &original,
-            &host,
             request,
             service.stream_limits(),
             &mut sink,
         ));
-        let pending = if cancelled {
+        if cancelled {
             let mut result = execution.await;
             let receipt = result
                 .as_mut()
                 .expect_err("cancelled Grok must not deliver a final answer")
                 .receipt_mut();
-            let pending = cancelled_process_has_remaining(receipt);
+            assert_eq!(receipt.frames(), 1);
+            assert!(receipt.answer().is_none());
+            let process = receipt
+                .process()
+                .expect("the real child delivered its text before cancellation")
+                .as_ref()
+                .expect_err("the original request was cancelled");
+            assert_eq!(process.reason, graphit_process::Reason::Cancelled);
+            assert!(process.status.is_some(), "the run reaps the child");
             entry.retain_stream(receipt);
             assert!(matches!(
                 entry.finish(&original, false),
                 crate::knowledge_conversation::ConversationPersistence::Denied
             ));
             decision.decided();
-            assert_eq!(entry.remaining().is_some(), pending);
-            pending
         } else {
             tokio::select! { ()=started.notified()=>(), _=&mut execution=>panic!("native producer returned before controlled future drop") }
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "private prompt");
             assert!(!entry.released());
-
+            // Dropping the run kills the CLI tree.
             drop(execution);
             drop(decision);
-            assert!(entry.remaining().is_none());
-            true
-        };
-        assert_eq!(
-            path.exists(),
-            pending,
-            "prompt custody follows actual observation"
-        );
-        assert_eq!(entry.released(), !pending);
-        if pending {
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), "private prompt");
-        } else {
-            assert!(
-                !graphit_core::file_lock::FileLock::is_locked(
-                    scope.runtime_root().join("artifact-store.lock")
-                )
-                .unwrap()
-            );
         }
-        if !cancelled {
-            service.reap().await;
-            assert!(
-                !entry.released(),
-                "dropped future has no actual terminal receipt yet"
-            );
-            assert!(path.exists());
-        }
-        std::fs::write(temp.path().join("release"), b"release").unwrap();
-        drop(host);
-        let joined = service.shutdown().await;
-        service.reap().await;
         assert!(entry.released());
-        assert!(!path.exists(), "private prompt retained after actual join");
-        assert!(service.conversations.lock().unwrap().is_empty());
+        assert!(!path.exists(), "private prompt released with the turn");
         assert!(
             !graphit_core::file_lock::FileLock::is_locked(
                 scope.runtime_root().join("artifact-store.lock")
             )
             .unwrap()
         );
-        assert_eq!(
-            joined.is_err(),
-            service.cleanup_failure.lock().unwrap().is_some()
-        );
+        std::fs::write(temp.path().join("release"), b"release").unwrap();
+        service.shutdown().await.unwrap();
+        assert!(service.conversations.lock().unwrap().is_empty());
     }
 }

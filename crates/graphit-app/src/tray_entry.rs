@@ -4,7 +4,6 @@ mod linux;
 use crate::{auth_active, auth_cli, daemon_launcher, service_entry::ServiceCommand, ui_entry};
 use graphit_core::file_lock::Cancellation;
 use graphit_hub::policy::HubResourcePolicy;
-use graphit_process::ProcessHost;
 use ksni::TrayMethods;
 use std::{fmt, io, process::ExitCode, time::Instant};
 use tokio::sync::mpsc;
@@ -69,7 +68,6 @@ struct Update {
 }
 
 pub async fn execute(
-    host: &ProcessHost,
     inputs: daemon_launcher::Inputs<'_>,
     policy: &HubResourcePolicy,
     shutdown: &Cancellation,
@@ -92,7 +90,6 @@ pub async fn execute(
         .await
         .map_err(Failure::Desktop)?;
     let mut next = Some(Action::Refresh);
-    let mut pending = None;
     let result = loop {
         let action = match next.take() {
             Some(action) => action,
@@ -108,20 +105,6 @@ pub async fn execute(
             Ok(original) => original,
             Err(error) => break Err(Failure::Request(Box::new(error))),
         };
-        // Keep provisional startup custody until the existing reaper has joined.
-        if let Some(error) = pending.as_mut()
-            && let Err(cause) = repair_launcher(error, Instant::now() + inputs.cleanup).await
-        {
-            handle
-                .update(|tray| {
-                    tray.busy = false;
-                    tray.quitting = false;
-                    tray.error = Some(cause.to_string())
-                })
-                .await;
-            continue;
-        }
-        pending.take();
         handle
             .update(|tray| {
                 if !refresh {
@@ -132,7 +115,7 @@ pub async fn execute(
                 }
             })
             .await;
-        let work = perform(host, &inputs, policy, &original, action, &announce);
+        let work = perform(&inputs, policy, &original, action, &announce);
         tokio::pin!(work);
         let mut stopping = false;
         let mut opener_failure = None;
@@ -198,21 +181,12 @@ pub async fn execute(
                     break Ok(());
                 }
             }
-            Err(mut error) => {
-                if let Err(cleanup) =
-                    repair_launcher(&mut error, Instant::now() + inputs.cleanup).await
-                {
-                    handle
-                        .update(|tray| tray.error = Some(format!("{error}; {cleanup}")))
-                        .await;
-                    pending = Some(error);
-                } else {
-                    handle
-                        .update(|tray| {
-                            tray.error = Some(opener_failure.unwrap_or_else(|| error.to_string()))
-                        })
-                        .await;
-                }
+            Err(error) => {
+                handle
+                    .update(|tray| {
+                        tray.error = Some(opener_failure.unwrap_or_else(|| error.to_string()))
+                    })
+                    .await;
                 handle
                     .update(|tray| {
                         tray.state = "Action failed".into();
@@ -227,18 +201,10 @@ pub async fn execute(
         while announcements.try_recv().is_ok() {}
     };
     handle.shutdown().await;
-    if let Some(mut pending) = pending
-        && repair_launcher(&mut pending, Instant::now() + inputs.cleanup)
-            .await
-            .is_err()
-    {
-        return Err(pending);
-    }
     result
 }
 
 async fn perform(
-    host: &ProcessHost,
     inputs: &daemon_launcher::Inputs<'_>,
     policy: &HubResourcePolicy,
     original: &graphit_hub::policy::RequestContext<'_>,
@@ -254,14 +220,9 @@ async fn perform(
         cleanup: inputs.cleanup,
     };
     if matches!(action, Action::OpenUi) {
-        ui_entry::execute(
-            host,
-            launcher(),
-            original,
-            ui_entry::Arguments { no_open: false },
-        )
-        .await
-        .map_err(|error| Failure::OpenUi(Box::new(error)))?;
+        ui_entry::execute(launcher(), original, ui_entry::Arguments { no_open: false })
+            .await
+            .map_err(|error| Failure::OpenUi(Box::new(error)))?;
     }
     let command = match action {
         Action::Start | Action::Login(_) => ServiceCommand::Start,
@@ -282,7 +243,7 @@ async fn perform(
             None => daemon_launcher::Outcome::Absent,
         }
     } else {
-        daemon_launcher::execute(host, launcher(), original, &command)
+        daemon_launcher::execute(launcher(), original, &command)
             .await
             .map_err(|error| Failure::Launcher(Box::new(error)))?
     };
@@ -413,30 +374,4 @@ async fn auth(
         return Err(io::Error::other("active Auth command failed"));
     }
     Ok(output)
-}
-
-async fn repair_launcher(error: &mut Failure, deadline: Instant) -> io::Result<()> {
-    let launcher = match error {
-        Failure::Launcher(error) => Some(error.as_mut()),
-        Failure::OpenUi(error) => match error.as_mut() {
-            ui_entry::Failure::Launcher(error) => Some(error.as_mut()),
-            _ => None,
-        },
-        _ => None,
-    };
-    let remaining = match launcher {
-        Some(daemon_launcher::Failure::Detached(error)) => &mut error.remaining,
-        Some(daemon_launcher::Failure::Startup {
-            cleanup: Some(error),
-            ..
-        }) => &mut error.remaining,
-        _ => return Ok(()),
-    };
-    if let Some(owner) = remaining {
-        if owner.repair(deadline).await?.is_none() {
-            return Err(io::Error::other("daemon startup cleanup pending"));
-        }
-        remaining.take();
-    }
-    Ok(())
 }

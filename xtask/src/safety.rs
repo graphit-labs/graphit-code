@@ -123,72 +123,6 @@ struct Audit {
     blocks: usize,
     errors: Vec<String>,
 }
-fn process_async_signature(signature: &syn::Signature) -> bool {
-    if !signature.generics.params.is_empty()
-        || signature.inputs.len() != 1
-        || signature.asyncness.is_some()
-        || signature.constness.is_some()
-        || signature.abi.is_some()
-        || signature.variadic.is_some()
-    {
-        return false;
-    }
-    let Some(syn::FnArg::Typed(input)) = signature.inputs.first() else {
-        return false;
-    };
-    if !matches!(input.pat.as_ref(), syn::Pat::Ident(pattern) if pattern.ident == "fd" && pattern.mutability.is_none() && pattern.by_ref.is_none() && pattern.subpat.is_none())
-        || !matches!(input.ty.as_ref(), syn::Type::Path(path) if path.qself.is_none() && path.path.is_ident("NonblockingFd"))
-    {
-        return false;
-    }
-    let syn::ReturnType::Type(_, output) = &signature.output else {
-        return false;
-    };
-    let syn::Type::Path(output) = output.as_ref() else {
-        return false;
-    };
-    if output.qself.is_some() || output.path.leading_colon.is_some() {
-        return false;
-    }
-    let mut segments = output.path.segments.iter();
-    let (Some(io), Some(result), None) = (segments.next(), segments.next(), segments.next()) else {
-        return false;
-    };
-    if io.ident != "io"
-        || !matches!(io.arguments, syn::PathArguments::None)
-        || result.ident != "Result"
-    {
-        return false;
-    }
-    let syn::PathArguments::AngleBracketed(arguments) = &result.arguments else {
-        return false;
-    };
-    if arguments.args.len() != 1 {
-        return false;
-    }
-    let Some(syn::GenericArgument::Type(syn::Type::Path(async_fd))) = arguments.args.first() else {
-        return false;
-    };
-    if async_fd.qself.is_some()
-        || async_fd.path.leading_colon.is_some()
-        || async_fd.path.segments.len() != 1
-    {
-        return false;
-    }
-    let Some(segment) = async_fd.path.segments.first() else {
-        return false;
-    };
-    if segment.ident != "AsyncFd" {
-        return false;
-    }
-    let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments else {
-        return false;
-    };
-    if arguments.args.len() != 1 {
-        return false;
-    }
-    matches!(arguments.args.first(), Some(syn::GenericArgument::Type(syn::Type::Path(fd))) if fd.qself.is_none() && fd.path.is_ident("NonblockingFd"))
-}
 
 impl<'ast> Visit<'ast> for Audit {
     fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
@@ -202,19 +136,11 @@ impl<'ast> Visit<'ast> for Audit {
         let listed = (self.source == Path::new("windows.rs") && name == "set_junction")
             || (self.source == Path::new("exclusive_rename.rs")
                 && name == "extend_windows_rename_path");
-        let process_job = self.domain == SourceDomain::Process
-            && self.source == Path::new("graphit-process/windows_job.rs")
-            && name == "active_processes";
-        let process_async = self.domain == SourceDomain::Process
-            && self.source == Path::new("graphit-process/unix_async_fd.rs")
-            && name == "register"
-            && process_async_signature(&function.sig);
         let exact_visibility = matches!(function.vis, syn::Visibility::Inherited);
-        self.allowed =
-            ((self.domain == SourceDomain::Filesystem && listed) || process_job || process_async)
-                && self.depth == 0
-                && exact_visibility
-                && function.sig.unsafety.is_none();
+        self.allowed = (self.domain == SourceDomain::Filesystem && listed)
+            && self.depth == 0
+            && exact_visibility
+            && function.sig.unsafety.is_none();
         self.function = self.allowed.then_some(name);
         self.exception_scope |= self.allowed;
         self.depth += 1;
@@ -361,19 +287,6 @@ fn expected_arguments(source: &Path, function: &str, ordinal: usize, call: &syn:
                 "PATHCCH_ENSURE_IS_EXTENDED_LENGTH_PATH",
             ],
         ),
-        (_, "register", 1) if source == Path::new("graphit-process/unix_async_fd.rs") => {
-            ("AsyncFd::register", &["fd"])
-        }
-        (_, "active_processes", 1) if source == Path::new("graphit-process/windows_job.rs") => (
-            "QueryInformationJobObject",
-            &[
-                "job.handle() as _",
-                "JobObjectBasicAccountingInformation",
-                "(&mut information as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast()",
-                "std::mem::size_of_val(&information) as u32",
-                "std::ptr::null_mut()",
-            ],
-        ),
         (Some("windows.rs"), "set_junction", 1) => (
             "DeviceIoControl",
             &[
@@ -435,33 +348,6 @@ mod tests {
         };
         audit.visit_file(&syn::parse_file(code).unwrap());
         audit
-    }
-
-    #[test]
-    fn process_job_allows_only_exact_private_accounting_query() {
-        let source = include_str!("../../crates/graphit-process/src/windows_job.rs");
-        let source_path = Path::new("graphit-process").join("windows_job.rs");
-        let source_path = source_path.to_str().unwrap();
-        let valid = audit_in(source_path, source);
-        assert!(valid.errors.is_empty(), "{:?}", valid.errors);
-        assert_eq!((valid.exceptions, valid.blocks), (1, 1));
-        for invalid in [
-            source.replace("fn active_processes", "pub fn active_processes"),
-            source.replace("job.handle() as _", "other.handle() as _"),
-            source.replace(
-                "JobObjectBasicAccountingInformation,",
-                "JobObjectBasicProcessIdList,",
-            ),
-            source.replace("std::mem::size_of_val(&information) as u32,", "0,"),
-            source.replace("unsafe {", "unsafe { other();"),
-        ] {
-            assert!(!audit_in(source_path, &invalid).errors.is_empty());
-        }
-        assert!(
-            !audit_in("graphit-process/other.rs", source)
-                .errors
-                .is_empty()
-        );
     }
 
     #[test]
@@ -562,30 +448,6 @@ mod tests {
                 .is_empty()
         );
     }
-    #[test]
-    fn process_async_registration_is_private_typed_and_exact() {
-        let source = "graphit-process/unix_async_fd.rs";
-        let code = include_str!("../../crates/graphit-process/src/unix_async_fd.rs");
-        let valid = audit_in(source, code);
-        assert!(valid.errors.is_empty(), "{:?}", valid.errors);
-        assert_eq!((valid.exceptions, valid.blocks), (1, 1));
-        let native_path = Path::new("graphit-process").join("unix_async_fd.rs");
-        let native = audit_in(native_path.to_str().unwrap(), code);
-        assert!(native.errors.is_empty(), "{:?}", native.errors);
-        assert_eq!((native.exceptions, native.blocks), (1, 1));
-        assert!(!audit_in("unix_async_fd.rs", code).errors.is_empty());
-        for invalid in [
-            code.replace("fn register(", "pub fn register("),
-            code.replace("fn register(", "pub(super) fn register("),
-            code.replace("fd: NonblockingFd", "fd: OtherFd"),
-            code.replace("Result<AsyncFd<NonblockingFd>>", "Result<AsyncFd<OtherFd>>"),
-            code.replace("AsyncFd::register(fd)", "AsyncFd::register(foreign)"),
-            code.replace("unsafe {", "unsafe { unexpected();"),
-        ] {
-            assert!(!audit_in(source, &invalid).errors.is_empty());
-        }
-    }
-
     #[test]
     fn core_and_fs_require_both_crate_safety_attributes() {
         let valid = "#![deny(unsafe_code)] #![forbid(unsafe_op_in_unsafe_fn)]";
