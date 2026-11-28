@@ -16,7 +16,6 @@ serde_with = { version = "=3.24.0", default-features = false, features = ["macro
 hex.workspace = true
 tokio = { version = "~1.53.3", default-features = false, features = ["sync"], optional = true }
 graphit-fs = { path = "../graphit-fs" }
-tracing.workspace = true
 anstyle.workspace = true
 unicode-width.workspace = true
 unicode-segmentation.workspace = true
@@ -42,7 +41,6 @@ ioprio.workspace = true
 [target.'cfg(windows)'.dependencies]
 dunce = "=1.0.5"
 winsafe.workspace = true
-winapi-util = { version = "=0.1.11", default-features = false }
 windows-sys = { version = "=0.61.2", default-features = false, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [lints.rust]

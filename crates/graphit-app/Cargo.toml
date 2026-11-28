@@ -59,7 +59,6 @@ agent-client-protocol = { version = "=3.3.0", features = ["process", "stdio"] }
 arrow-array = "=58.3.0"
 arrow-schema = "=58.3.0"
 arrow-select = "=58.3.0"
-arrow-json = "=58.3.0"
 graphit-runtime = { path = "../graphit-runtime" }
 graphit-core = { path = "../graphit-core" }
 graphit-hub = { path = "../graphit-hub" }
@@ -131,7 +130,6 @@ tree-sitter-json = "=0.24.8"
 broker-presence.workspace = true
 broker-control.workspace = true
 broker-security.workspace = true
-rcgen = { version = "=0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 sqlx-core = { version = "=0.9.0", default-features = false, features = ["json", "_rt-tokio", "_tls-rustls-ring-webpki"] }
 sqlx-postgres = { version = "=0.9.0", default-features = false, features = ["json"] }
 axum = { version = "=0.8.9", default-features = false, features = ["ws"] }

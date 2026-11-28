@@ -10,7 +10,6 @@ arrow-array = "=58.3.0"
 futures = "=0.3.34"
 graphrs = { version = "=0.12.0", default-features = false }
 tokio.workspace = true
-url.workspace = true
 graphit-hub = { path = "../graphit-hub" }
 graphit-auth = { path = "../graphit-auth" }
 graphit-data = { path = "../graphit-data" }
