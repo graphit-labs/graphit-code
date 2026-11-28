@@ -585,6 +585,52 @@ fn resolve_program(
         .ok_or(io::ErrorKind::NotFound)?;
     which::which_in(program, Some(paths), cwd).map_err(io::Error::other)
 }
+/// How a bounded run of Dream attempts ended.
+enum Attempts {
+    Done,
+    /// Stopped, unretryable for this owner, or its between-attempt cleanup failed.
+    Fatal(io::Error),
+    /// Every configured retry failed; the last error.
+    Exhausted(io::Error),
+}
+/// Run `attempt` at most `1 + retries` times; it owns `owner` while running and
+/// hands it back. After a retryable failure, `between` releases attempt state,
+/// then the backoff waits unless `stop` fires.
+async fn retry<O, F: Future<Output = (O, io::Result<()>)>>(
+    settings: &Settings,
+    stop: &Cancellation,
+    owner: &mut O,
+    mut attempt: impl FnMut(O) -> F,
+    fatal: impl Fn(&O) -> bool,
+    mut between: impl FnMut(&mut O) -> io::Result<()>,
+) -> Attempts
+where
+    O: Default,
+{
+    let mut retries = settings.retries;
+    loop {
+        let (returned, result) = attempt(std::mem::take(owner)).await;
+        *owner = returned;
+        let Err(error) = result else {
+            return Attempts::Done;
+        };
+        if stop.is_cancelled() || fatal(owner) {
+            return Attempts::Fatal(error);
+        }
+        if retries == 0 {
+            return Attempts::Exhausted(error);
+        }
+        retries -= 1;
+        if let Err(error) = between(owner) {
+            return Attempts::Fatal(error);
+        }
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => return Attempts::Fatal(io::ErrorKind::Interrupted.into()),
+            () = tokio::time::sleep(settings.backoff) => (),
+        }
+    }
+}
 async fn run(
     plan: Arc<Plan>,
     host: Arc<ProcessHost>,
@@ -611,56 +657,63 @@ async fn run(
             },
             () = tokio::time::sleep_until(due.into()) => (),
         }
-        for attempt in 0..=plan.settings.retries {
-            let result = perform(&plan, &host, &stop, &program, &environment, &mut owner).await;
-            match result {
-                Ok(()) => break,
-                Err(error)
-                    if stop.is_cancelled() || owner.remaining.is_some() || owner.cwd.is_some() =>
-                {
-                    return JobExit {
-                        owner,
-                        error: Some(error),
-                    };
-                }
-                Err(error) if attempt == plan.settings.retries => {
-                    if owner.application.is_none() && activity.has_changed().unwrap_or(false) {
-                        if let Some(run) = owner.run.as_ref()
-                            && let Err(error) = close_run(&plan, run)
-                        {
-                            return JobExit {
-                                owner,
-                                error: Some(error),
-                            };
-                        }
-                        owner = AttemptOwner::default();
-                        continue 'activity;
+        let (plan_ref, host_ref, stop_ref) = (&*plan, &*host, &stop);
+        let (program_ref, environment_ref) = (program.as_path(), environment.as_slice());
+        let attempts = retry(
+            &plan.settings,
+            &stop,
+            &mut owner,
+            |mut owner| async move {
+                let result = perform(
+                    plan_ref,
+                    host_ref,
+                    stop_ref,
+                    program_ref,
+                    environment_ref,
+                    &mut owner,
+                )
+                .await;
+                (owner, result)
+            },
+            |owner| owner.remaining.is_some() || owner.cwd.is_some(),
+            |owner| {
+                // A prepared application keeps this same Run/Actor. Native-only
+                // failures close their run before a fresh proposal can be admitted.
+                if owner.application.is_none() {
+                    if let Some(run) = owner.run.as_ref() {
+                        close_run(&plan, run)?;
                     }
-                    return JobExit {
-                        owner,
-                        error: Some(error),
-                    };
+                    owner.run = None;
                 }
-                Err(_) => {
-                    // A prepared application keeps this same Run/Actor. Native-only
-                    // failures close their run before a fresh proposal can be admitted.
-                    if owner.application.is_none() {
-                        if let Some(run) = owner.run.as_ref()
-                            && let Err(error) = close_run(&plan, run)
-                        {
-                            return JobExit {
-                                owner,
-                                error: Some(error),
-                            };
-                        }
-                        owner.run = None;
+                Ok(())
+            },
+        )
+        .await;
+        match attempts {
+            Attempts::Done => (),
+            Attempts::Fatal(error) => {
+                return JobExit {
+                    owner,
+                    error: Some(error),
+                };
+            }
+            Attempts::Exhausted(error) => {
+                if owner.application.is_none() && activity.has_changed().unwrap_or(false) {
+                    if let Some(run) = owner.run.as_ref()
+                        && let Err(error) = close_run(&plan, run)
+                    {
+                        return JobExit {
+                            owner,
+                            error: Some(error),
+                        };
                     }
-                    tokio::select! {
-                        biased;
-                        () = stop.cancelled() => return JobExit { owner, error: Some(io::ErrorKind::Interrupted.into()) },
-                        () = tokio::time::sleep(plan.settings.backoff) => (),
-                    }
+                    owner = AttemptOwner::default();
+                    continue 'activity;
                 }
+                return JobExit {
+                    owner,
+                    error: Some(error),
+                };
             }
         }
         if let Some(run) = owner.run.as_ref()

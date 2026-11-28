@@ -195,35 +195,41 @@ async fn run_user(
                 () = tokio::time::sleep_until(due.into()) => (),
             }
         }
-        for attempt in 0..=plan.settings.retries {
-            match perform_user(&plan, &host, &stop, &environment, &mut owner).await {
-                Ok(()) => break,
-                Err(error) if stop.is_cancelled() => {
-                    return UserExit {
-                        owner,
-                        error: Some(error),
-                    };
+        let (plan_ref, host_ref, stop_ref) = (&*plan, &*host, &stop);
+        let environment_ref = environment.as_slice();
+        let attempts = retry(
+            &plan.settings,
+            &stop,
+            &mut owner,
+            |mut owner| async move {
+                let result =
+                    perform_user(plan_ref, host_ref, stop_ref, environment_ref, &mut owner).await;
+                (owner, result)
+            },
+            |_| false,
+            |_| Ok(()),
+        )
+        .await;
+        match attempts {
+            Attempts::Done => (),
+            Attempts::Fatal(error) => {
+                return UserExit {
+                    owner,
+                    error: Some(error),
+                };
+            }
+            Attempts::Exhausted(error) => {
+                if owner.application.is_none()
+                    && activity.has_changed().unwrap_or(false)
+                    && let Some(observed) = *activity.borrow_and_update()
+                {
+                    trigger = Trigger::Human(observed);
+                    continue 'activity;
                 }
-                Err(error) if attempt == plan.settings.retries => {
-                    if owner.application.is_none()
-                        && activity.has_changed().unwrap_or(false)
-                        && let Some(observed) = *activity.borrow_and_update()
-                    {
-                        trigger = Trigger::Human(observed);
-                        continue 'activity;
-                    }
-                    return UserExit {
-                        owner,
-                        error: Some(error),
-                    };
-                }
-                Err(_) => {
-                    tokio::select! {
-                        biased;
-                        () = stop.cancelled() => return UserExit { owner, error: Some(io::ErrorKind::Interrupted.into()) },
-                        () = tokio::time::sleep(plan.settings.backoff) => (),
-                    }
-                }
+                return UserExit {
+                    owner,
+                    error: Some(error),
+                };
             }
         }
         owner = UserOwner::default();
