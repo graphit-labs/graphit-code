@@ -313,108 +313,8 @@ mod tests {
             serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap(),
         )
     }
-    #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn terminal_memory_retains_confirmed_effect_headers_when_receipt_encoding_fails() {
-        use graphit_core::{brand::Brand, project_paths::InstallationPaths};
-        let mut relative = std::path::PathBuf::new();
-        for _ in 0..30 {
-            relative.push("checkout".repeat(10));
-        }
-        let (temp, mut server, _raw) = super::super::tests::fixture_with_root_names(
-            &[Permission::Read(Module::Memory), Permission::WriteMemory],
-            &[relative.to_str().unwrap()],
-        );
-        let client_limits = server.0.policy.content;
-        Arc::get_mut(&mut server.0)
-            .unwrap()
-            .policy
-            .content
-            .max_output_bytes = 2048;
-        let stop = Cancellation::default();
-        let original = RequestContext::new(
-            client_limits,
-            &stop,
-            Instant::now() + Duration::from_secs(30),
-        )
-        .unwrap();
-        let paths = InstallationPaths::resolve(
-            Brand::default(),
-            temp.path(),
-            None,
-            Some(&temp.path().join("installation")),
-        )
-        .unwrap();
-        // A legitimate long checkout locator exceeds delivery capacity while
-        // the stored Memory record itself remains within the SDK read limit.
-        let (_, project_id, _) = server
-            .record_snapshot()
-            .unwrap_or_else(|_| panic!("native snapshot"))
-            .projects[0]
-            .clone();
-        let long_root = temp.path().join(relative);
-        let project = graphit_core::project_paths::ProjectPaths::at(&long_root, &paths).unwrap();
-        graphit_core::project_identity::ProjectIdentityStore::at(&project)
-            .writer(Duration::from_secs(5), &stop)
-            .unwrap()
-            .ensure_with_id(
-                &graphit_core::project_identity::ProjectMetadata::new("long-checkout").unwrap(),
-                project_id,
-            )
-            .unwrap();
-        let version = graphit_core::version_context::VersionContext::select(
-            &project,
-            graphit_core::version_context::Checkout::NonGit,
-            "main",
-            None,
-            "",
-        )
-        .unwrap();
-        server
-            .0
-            .live_projects
-            .replace(Arc::new(vec![(project, project_id, version)]), 0)
-            .unwrap();
-        let listener = graphit_core::tcp_listener::reserve(
-            graphit_core::tcp_listener::Options {
-                address: std::net::Ipv4Addr::LOCALHOST.into(),
-                ports: graphit_core::tcp_listener::PortSelection::Ephemeral,
-                timeout: Duration::from_secs(5),
-            },
-            &stop,
-        )
-        .unwrap();
-        graphit_daemon::source_discovery::publish_discovery(
-            &server.0.auth,
-            &listener,
-            client_limits.max_input_bytes,
-            original.snapshot(),
-        )
-        .unwrap();
-        let owner = server.clone();
-        let serving = tokio::spawn(async move { owner.serve_listener(listener).await });
-        let mut receipt = Vec::new();
-        let failure=crate::memory_entry::call_native(&paths,"memory_create",json!({"input":{"idempotency_key":"encoding-failure-receipt","title":"Confirmed write","body":"Confirmed.","attributes":{"classification":"fact","mandatory":false,"important":false},"tags":[]}}),&original,&mut receipt).await.unwrap_err();
-        assert!(
-            failure
-                .to_string()
-                .contains("response delivery was incomplete"),
-            "{failure}; receipt={}",
-            String::from_utf8_lossy(&receipt)
-        );
-        let receipt: Value = serde_json::from_slice(&receipt).unwrap();
-        assert_eq!(receipt["native"]["state"], "completed");
-        assert_eq!(receipt["native"]["revision"], 1);
-        assert!(receipt["native"]["id"].is_string());
-        assert_eq!(receipt["native"]["receipt_source"], "response_headers");
-        assert_eq!(receipt["native"]["response_error"], "response_limit");
-        assert_eq!(receipt["response_complete"], false);
-        assert!(receipt["native"]["idempotency_key"].is_null());
-        server.shutdown().await.unwrap();
-        serving.await.unwrap().unwrap();
-    }
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn native_memory_crud_history_marks_cas_and_denial_use_real_store() {
+    async fn native_memory_crud_history_marks_and_denial_use_real_store() {
         let (_temp, server, raw) = super::super::tests::fixture_with_root_names(
             &[Permission::Read(Module::Memory), Permission::WriteMemory],
             &[],
@@ -422,17 +322,20 @@ mod tests {
         let (status, empty) = call(&server, &raw, "memory_list", json!({})).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(empty["native"]["state"], "no_corpus");
-        let input = json!({"idempotency_key":"native-memory-one","title":"Decision","body":"literal body Ω\nsecond line","attributes":{"classification":"decision","mandatory":false,"important":false},"tags":["cli"]});
-        let (status, created) = call(&server, &raw, "memory_create", input.clone()).await;
+        let (status, created) = call(&server, &raw, "memory_create", json!({"title":"Decision","body":"literal body Ω\nsecond line","classification":"decision","tags":["cli"]})).await;
         assert_eq!(status, StatusCode::OK, "{created}");
-        let id = created["native"]["id"].clone();
+        assert_eq!(created["revision"], 1, "{created}");
+        let id = created["id"].clone();
         assert!(id.is_string(), "{created}");
-        let (_, repeat) = call(&server, &raw, "memory_create", input).await;
-        assert_eq!(repeat["native"]["id"], id);
-        let (status,marked)=call(&server,&raw,"memory_update",json!({"id":id,"expected_revision":1,"idempotency_key":"mark-one","reason":"Standing decision","mandatory":true,"important":true})).await;
+        let (status, marked) = call(
+            &server,
+            &raw,
+            "memory_update",
+            json!({"id":id,"mandatory":true,"important":true}),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{marked}");
-        let (status,_)=call(&server,&raw,"memory_update",json!({"id":id,"expected_revision":1,"idempotency_key":"stale","reason":"Stale write","mandatory":false})).await;
-        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(marked["revision"], 2, "{marked}");
         let (_, listed) = call(
             &server,
             &raw,
@@ -453,9 +356,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{found}");
         assert!(found.to_string().contains(id.as_str().unwrap()), "{found}");
-        let (status, unmarked) = call(&server, &raw, "memory_update", json!({"id":id,"expected_revision":2,"idempotency_key":"unmark-one","reason":"Conditional decision","mandatory":false,"important":false})).await;
-        assert_eq!(status, StatusCode::OK, "{unmarked}");
-        let (status,deleted)=call(&server,&raw,"memory_delete",json!({"id":id,"expected_revision":3,"idempotency_key":"delete-one","reason":"Explicit removal"})).await;
+        let (status, deleted) = call(&server, &raw, "memory_delete", json!({"id":id})).await;
         assert_eq!(status, StatusCode::OK, "{deleted}");
         let (status, history) = call(&server, &raw, "memory_history", json!({"id":id})).await;
         assert_eq!(status, StatusCode::OK, "{history}");
@@ -465,212 +366,6 @@ mod tests {
             StatusCode::FORBIDDEN
         );
         server.shutdown().await.unwrap();
-    }
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn audit_export_paginates_real_history_and_comments_and_publishes_only_after_success() {
-        use crate::task_entry::{CallArguments, export};
-        use graphit_core::brand::Brand;
-        use graphit_core::project_paths::InstallationPaths;
-        let (temp, server, raw) = super::super::tests::fixture_with_root_names(&[], &[]);
-        async fn mutate(server: &TaskServer, raw: &str, operation: &str, input: Value) -> Value {
-            server
-                .call(
-                    serde_json::from_value(json!({"input":input})).unwrap(),
-                    operation,
-                    true,
-                    Credential {
-                        role_binding: None,
-                        bearer: zeroize::Zeroizing::new(raw.to_owned()),
-                        origin: Origin::Runtime,
-                    },
-                    CancellationToken::new(),
-                )
-                .await
-                .unwrap_or_else(|error| panic!("{}", error.code))
-        }
-        let session=mutate(&server,&raw,"create_session",json!({"idempotency_key":"audit-session","title":"Audit","description":"Complete native export","strategy":"Follow all pages"})).await;
-        let sid = session["result"]["id"].clone();
-        let task=mutate(&server,&raw,"create_task",json!({"session_id":sid,"idempotency_key":"audit-task","title":"Audit Task","description":"Comment paging","task_type":"feature","priority":1,"checks":[{"kind":"acceptance","text":"Export complete audit"},{"kind":"test","text":"Every comment retained"}]})).await;
-        let id = task["result"]["specification"]["id"].clone();
-        let claimed = mutate(
-            &server,
-            &raw,
-            "claim_task",
-            json!({"id":id,"lease_ms":60000}),
-        )
-        .await;
-        let token = claimed["result"]["token"].clone();
-        let mut revision = claimed["result"]["record"]["specification"]["revision"]
-            .as_u64()
-            .unwrap();
-        for index in 0..3 {
-            let result=mutate(&server,&raw,"add_task_comment",json!({"target":{"id":id,"claim":{"token":token,"expected_revision":revision}},"lease_ms":60000,"idempotency_key":format!("audit-comment-{index}"),"kind":"note","body":format!("Complete comment {index}")})).await;
-            revision = result["result"]["result"]["task"]["specification"]["revision"]
-                .as_u64()
-                .unwrap();
-        }
-        let cancellation = Cancellation::default();
-        let original = RequestContext::new(
-            server.0.policy.content,
-            &cancellation,
-            Instant::now() + Duration::from_secs(90),
-        )
-        .unwrap();
-        let paths = InstallationPaths::resolve(
-            Brand::default(),
-            temp.path(),
-            None,
-            Some(&temp.path().join("installation")),
-        )
-        .unwrap();
-        let listener = graphit_core::tcp_listener::reserve(
-            graphit_core::tcp_listener::Options {
-                address: std::net::Ipv4Addr::LOCALHOST.into(),
-                ports: graphit_core::tcp_listener::PortSelection::Ephemeral,
-                timeout: Duration::from_secs(5),
-            },
-            &cancellation,
-        )
-        .unwrap();
-        graphit_daemon::source_discovery::publish_discovery(
-            &server.0.auth,
-            &listener,
-            server.0.policy.content.max_input_bytes,
-            original.snapshot(),
-        )
-        .unwrap();
-        let owner = server.clone();
-        let serving = tokio::spawn(async move { owner.serve_listener(listener).await });
-        let output_path = temp.path().join("audit.json");
-        let args = export::Arguments {
-            selection: CallArguments::default(),
-            id: id.as_str().unwrap().to_owned(),
-            output: output_path.clone(),
-            page_size: std::num::NonZeroUsize::new(1).unwrap(),
-        };
-        let base = rmcp::model::CallToolRequestParams::new("graphit_task_get")
-            .with_arguments(json!({"input":{"id":id}}).as_object().unwrap().clone());
-        let mut confirmation = Vec::new();
-        export::run(
-            &paths,
-            &reqwest::Client::new(),
-            base.clone(),
-            &args,
-            &original,
-            &mut confirmation,
-        )
-        .await
-        .unwrap();
-        let exported: Value =
-            serde_json::from_slice(&std::fs::read(&output_path).unwrap()).unwrap();
-        assert_eq!(
-            exported["comments"]["comments"].as_array().unwrap().len(),
-            3
-        );
-        assert_eq!(exported["history"]["events"].as_array().unwrap().len(), 4);
-
-        let session_path = temp.path().join("session-audit.json");
-        let session_args = export::Arguments {
-            selection: CallArguments::default(),
-            id: sid.as_str().unwrap().to_owned(),
-            output: session_path.clone(),
-            page_size: std::num::NonZeroUsize::new(1).unwrap(),
-        };
-        // More than one linked Task forces native catalogue continuation.
-        mutate(&server,&raw,"create_task",json!({"session_id":sid,"idempotency_key":"audit-other-task","title":"Other Task","description":"Catalogue EOF","task_type":"feature","priority":1,"checks":[{"kind":"acceptance","text":"Retain linked Task"},{"kind":"test","text":"Read catalogue EOF"}]})).await;
-        let session_base = rmcp::model::CallToolRequestParams::new("graphit_task_session_get")
-            .with_arguments(json!({"input":{"id":sid}}).as_object().unwrap().clone());
-        export::run(
-            &paths,
-            &reqwest::Client::new(),
-            session_base,
-            &session_args,
-            &original,
-            &mut Vec::new(),
-        )
-        .await
-        .unwrap();
-        let session_export: Value =
-            serde_json::from_slice(&std::fs::read(&session_path).unwrap()).unwrap();
-        assert_eq!(
-            session_export["linked_tasks"]["tasks"]
-                .as_array()
-                .unwrap()
-                .len(),
-            2
-        );
-        assert!(session_export["linked_tasks"]["generation"].is_object());
-        let previous = std::fs::read(&output_path).unwrap();
-        let failed = rmcp::model::CallToolRequestParams::new("graphit_task_get").with_arguments(
-            json!({"input":{"id":"00000000000000000000000001"}})
-                .as_object()
-                .unwrap()
-                .clone(),
-        );
-        assert!(
-            export::run(
-                &paths,
-                &reqwest::Client::new(),
-                failed,
-                &args,
-                &original,
-                &mut Vec::new()
-            )
-            .await
-            .is_err()
-        );
-        assert_eq!(std::fs::read(&output_path).unwrap(), previous);
-        // Cancel after an actual first history page has been streamed. The
-        // destination remains the previous complete audit, never the temp data.
-        let interrupted = Cancellation::default();
-        let interrupted_request = RequestContext::new(
-            server.0.policy.content,
-            &interrupted,
-            Instant::now() + Duration::from_secs(30),
-        )
-        .unwrap();
-        let complete = std::sync::atomic::AtomicBool::new(false);
-        let observed_page = std::sync::atomic::AtomicBool::new(false);
-        let exporting = async {
-            let result = export::run(
-                &paths,
-                &reqwest::Client::new(),
-                base.clone(),
-                &args,
-                &interrupted_request,
-                &mut Vec::new(),
-            )
-            .await;
-            complete.store(true, std::sync::atomic::Ordering::SeqCst);
-            result
-        };
-        let interrupt = async {
-            while !complete.load(std::sync::atomic::Ordering::SeqCst) {
-                for file in std::fs::read_dir(temp.path()).unwrap().flatten() {
-                    if file.file_name().to_string_lossy().starts_with(".audit-") {
-                        let bytes = std::fs::read(file.path()).unwrap_or_default();
-                        let body = String::from_utf8_lossy(&bytes);
-                        if body.contains("\"history\":{\"before\":")
-                            && body.contains("\"events\":[{")
-                        {
-                            observed_page.store(true, std::sync::atomic::Ordering::SeqCst);
-                            interrupted.cancel();
-                            return;
-                        }
-                    }
-                }
-                tokio::task::yield_now().await;
-            }
-        };
-        let (cancelled, ()) = tokio::join!(exporting, interrupt);
-        assert!(
-            observed_page.load(std::sync::atomic::Ordering::SeqCst),
-            "must cancel after a real history page"
-        );
-        assert!(cancelled.is_err());
-        assert_eq!(std::fs::read(&output_path).unwrap(), previous);
-        server.shutdown().await.unwrap();
-        serving.await.unwrap().unwrap();
     }
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -735,10 +430,23 @@ mod tests {
             bearer: zeroize::Zeroizing::new(raw.clone()),
             origin: Origin::Runtime,
         };
-        let session=server.call(serde_json::from_value(json!({"input":{"idempotency_key":"reference-session","title":"Source","description":"Reference authority","strategy":"Never open target"}})).unwrap(),"create_session",true,credential(),CancellationToken::new()).await.unwrap_or_else(|e|panic!("{}",e.code));
+        let save = |input: Value| {
+            server.call(
+                serde_json::from_value(json!({"input":input})).unwrap(),
+                "save",
+                true,
+                credential(),
+                CancellationToken::new(),
+            )
+        };
+        let session = save(json!({"kind":"session","title":"Source"}))
+            .await
+            .unwrap_or_else(|e| panic!("{}", e.code));
         let foreign = "00000000000000000000000001";
-        let task=server.call(serde_json::from_value(json!({"input":{"idempotency_key":"reference-task","session_id":session["result"]["id"],"title":"Source","description":"Logical target only","task_type":"feature","priority":1,"checks":[{"kind":"acceptance","text":"Preserve target scope"},{"kind":"test","text":"No foreign corpus read"}],"references":[{"target":{"type":"knowledge","id":"external-guide","scope":"project","scope_id":foreign,"context":"imported@1"},"relation":"depends_on"}]}})).unwrap(),"create_task",true,credential(),CancellationToken::new()).await.unwrap_or_else(|e|panic!("{}",e.code));
-        let id = task["result"]["specification"]["id"].clone();
+        let task = save(json!({"kind":"task","session_id":session["id"],"title":"Source","references":[{"target":{"type":"knowledge","id":"external-guide","scope":"project","scope_id":foreign,"context":"imported@1"},"relation":"depends_on"}]}))
+            .await
+            .unwrap_or_else(|e| panic!("{}", e.code));
+        let id = task["id"].clone();
         let (status, references) = call(
             &server,
             &raw,

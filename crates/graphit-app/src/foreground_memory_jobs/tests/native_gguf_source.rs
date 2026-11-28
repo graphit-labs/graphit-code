@@ -1012,7 +1012,9 @@ async fn model_child_exit_retires_local_resources_keeps_task_and_allows_normal_r
                     Some(model_api::ModelErrorKind::Transport)
                 );
                 assert!(
-                    retained.as_ref().is_some_and(|resources| resources.local.is_none()),
+                    retained
+                        .as_ref()
+                        .is_some_and(|resources| resources.local.is_none()),
                     "a failed local refresh must retain the remote binding"
                 );
             }
@@ -1068,8 +1070,8 @@ async fn model_child_exit_retires_local_resources_keeps_task_and_allows_normal_r
                 sdk_task_client(source_address, &role, fixture.policy.content(), &original).await;
             let tasks = live_task_call(
                 &task_client,
-                "graphit_task_query",
-                json!({"input":{"selection":{"table":"tasks"},"columns":["id","status"],"page_size":1,"top_k":1}}),
+                "graphit_task_find",
+                json!({"input":{"limit":1}}),
                 false,
             )
             .await;
@@ -1077,16 +1079,12 @@ async fn model_child_exit_retires_local_resources_keeps_task_and_allows_normal_r
             {
                 let issuer = auth.issuer();
                 let key = auth.runtime().check(original.snapshot()).unwrap();
-                let raw =
-                    std::str::from_utf8(key.secret(original.snapshot()).unwrap()).unwrap();
+                let raw = std::str::from_utf8(key.secret(original.snapshot()).unwrap()).unwrap();
                 let caller = issuer.authenticate_runtime(raw, &original).unwrap();
                 let parent = issuer.admin_parent(&caller, &role.0).unwrap();
                 issuer.close_run(&parent, &role.1).unwrap();
             }
-            assert_eq!(
-                tasks,
-                json!({"operation":"query","result":{"state":"no_corpus"}})
-            );
+            assert_eq!(tasks, json!({"items":[]}));
             // A Task read is not model demand and must not silently restart it.
             if local_embedding {
                 assert!(server.semantic_model().unwrap().is_none());
@@ -1142,7 +1140,10 @@ async fn model_child_exit_retires_local_resources_keeps_task_and_allows_normal_r
                     )
                     .await
                     .unwrap();
-                assert_eq!(ack.config_ids.get(crate::models::DEFAULT_SLOT), Some(&config_id));
+                assert_eq!(
+                    ack.config_ids.get(crate::models::DEFAULT_SLOT),
+                    Some(&config_id)
+                );
                 assert_eq!(
                     metadata.vector_id,
                     fresh.local.as_ref().unwrap().expected.vector_id()

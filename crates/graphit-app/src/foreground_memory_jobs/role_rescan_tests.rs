@@ -148,7 +148,13 @@ async fn call(client: &Client, name: &'static str, input: Value, failure: bool) 
 }
 
 async fn insert(client: &Client, key: &str) -> Memory {
-    let value = call(client, "graphit_memory_insert", json!({"idempotency_key":key,"title":key,"body":"Tokyo is the capital of Japan.","classification":"decision"}), false).await;
+    let value = call(
+        client,
+        "graphit_memory_insert",
+        json!({"title":key,"body":"Tokyo is the capital of Japan.","classification":"decision"}),
+        false,
+    )
+    .await;
     serde_json::from_value(value["result"].clone()).unwrap()
 }
 
@@ -414,14 +420,29 @@ async fn role_http_mutations_reach_real_main_model_on_two_projects_and_park_inde
     .await;
     let first_a = insert(&a, "queued-a").await;
     let first_b = insert(&b, "queued-b").await;
-    let updated = call(&a, "graphit_memory_update", json!({"id":first_a.id,"expected_revision":first_a.revision,"idempotency_key":"update-a","reason":"latest source after native mutation","body":"Japan has Tokyo as its capital."}), false).await;
+    let updated = call(
+        &a,
+        "graphit_memory_update",
+        json!({"id":first_a.id,"body":"Japan has Tokyo as its capital."}),
+        false,
+    )
+    .await;
     let mut current_a: Memory = serde_json::from_value(updated["result"].clone()).unwrap();
     assert_eq!(current_a.revision, first_a.revision + 1);
-    assert_eq!(call(&reader,"graphit_memory_insert",json!({"idempotency_key":"denied","title":"denied","body":"no effect","classification":"decision"}),true).await["code"],"authentication_or_permission_denied");
+    assert_eq!(
+        call(
+            &reader,
+            "graphit_memory_insert",
+            json!({"title":"denied","body":"no effect","classification":"decision"}),
+            true
+        )
+        .await["code"],
+        "authentication_or_permission_denied"
+    );
     call(
         &a,
         "graphit_memory_insert",
-        json!({"idempotency_key":"malformed"}),
+        json!({"title":"malformed"}),
         true,
     )
     .await;
@@ -437,11 +458,10 @@ async fn role_http_mutations_reach_real_main_model_on_two_projects_and_park_inde
         "graphit_memory_promote",
         "graphit_memory_demote",
     ] {
-        let value=call(&a,name,json!({"id":current_a.id,"expected_revision":current_a.revision,"idempotency_key":name,"reason":"flag transition through actual Role ingress"}),false).await;
+        let value = call(&a, name, json!({"id":current_a.id}), false).await;
         current_a = serde_json::from_value(value["result"].clone()).unwrap();
         assert_indexed(&foreground, 0, &current_a).await;
     }
-    assert_eq!(call(&a,"graphit_memory_update",json!({"id":current_a.id,"expected_revision":current_a.revision,"idempotency_key":"unchanged","reason":"same source","body":current_a.body}),true).await["code"],"no_change");
     // This separate real resource uses a bound TCP endpoint without a model responder.
     // Fully covered captures must return Complete without opening any RPC connection.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -518,7 +538,7 @@ async fn role_http_mutations_reach_real_main_model_on_two_projects_and_park_inde
     let _parked = insert(&a, "parked-CRUD-still-valid").await;
     let later_b = insert(&b, "b-after-a-parked").await;
     assert_indexed(&foreground, 1, &later_b).await;
-    let deleted=call(&b,"graphit_memory_delete",json!({"id":later_b.id,"expected_revision":later_b.revision,"idempotency_key":"delete-b","reason":"retire new sibling memory"}),false).await;
+    let deleted = call(&b, "graphit_memory_delete", json!({"id":later_b.id}), false).await;
     assert_eq!(deleted["result"]["revision"], later_b.revision + 1);
     assert_eq!(
         call(&b, "graphit_memory_get", json!({"id": later_b.id}), false).await["kind"],

@@ -760,15 +760,6 @@ impl Client {
         selected: usize,
         cancellation: CancellationToken,
     ) -> Result<Value, Failure> {
-        let operation = match operation {
-            "session_create" => "create_session",
-            "session_get" => "get_session",
-            "create" => "create_task",
-            "get" => "get_task",
-            "claim" => "claim_task",
-            "revise" => "revise_task",
-            other => other,
-        };
         let snapshot = self
             .server
             .record_snapshot()
@@ -1108,26 +1099,18 @@ impl Client {
     }
 }
 fn memory_input(key: &str) -> Value {
-    json!({"idempotency_key":key,"title":"S3 shared memory","body":"Original shared wording",
-        "attributes":{"classification":"fact","mandatory":false,"important":false},"tags":["s3"]})
+    json!({"title":key,"body":"Original shared wording","classification":"fact","tags":["s3"]})
 }
 fn memory_value(bytes: &[u8]) -> Result<Value, String> {
-    let value: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    if value["native"]
-        .get("completion_error")
-        .is_some_and(|error| !error.is_null())
-        || value["native"]
-            .get("delivery_error")
-            .is_some_and(|error| !error.is_null())
-    {
-        return Err(format!(
-            "Memory consumer receipt: {}, completion={}, delivery={}",
-            value["native"]["state"],
-            value["native"]["completion_error"],
-            value["native"]["delivery_error"]
-        ));
-    }
-    Ok(value)
+    serde_json::from_slice(bytes).map_err(|e| e.to_string())
+}
+/// Lean `save` input creating a Session with this title.
+fn session_input(title: &str) -> Value {
+    json!({"kind":"session","title":title})
+}
+/// Lean `save` input creating a Task with this title in the Session.
+fn task_input(session_id: &Value, title: &str) -> Value {
+    json!({"kind":"task","session_id":session_id,"title":title})
 }
 fn task_value(result: Result<Value, Failure>) -> Value {
     result.unwrap_or_else(|e| panic!("Task consumer failed: {}", e.code))
@@ -1143,13 +1126,19 @@ async fn independent_consumers_share_s3_revisions_sessions_history_and_versions(
         .memory("memory_create", memory_input("shared-create"), 0)
         .await
         .unwrap();
-    let id = created["native"]["id"].clone();
+    let id = created["id"].clone();
     assert!(id.is_string());
     let read = b.memory("memory_get", json!({"id":id}), 0).await.unwrap();
     assert_eq!(read["native"]["memory"]["revision"], 1);
-    let updated = b.memory("memory_update",json!({"id":id,"expected_revision":1,
-        "idempotency_key":"shared-update","reason":"shared revision","body":"New remotely visible text"}),0).await.unwrap();
-    assert_eq!(updated["native"]["revision"], 2);
+    let updated = b
+        .memory(
+            "memory_update",
+            json!({"id":id,"body":"New remotely visible text"}),
+            0,
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated["revision"], 2);
     let read = a.memory("memory_get", json!({"id":id}), 0).await.unwrap();
     assert_eq!(
         read["native"]["memory"]["body"],
@@ -1190,112 +1179,47 @@ async fn independent_consumers_share_s3_revisions_sessions_history_and_versions(
         2
     );
 
-    let session = task_value(
-        a.task(
-            "session_create",
-            json!({"idempotency_key":"remote-session",
-        "title":"Shared session","description":"Shared S3 records","strategy":"native consumers"}),
-            true,
-        )
-        .await,
+    let session = task_value(a.task("save", session_input("Shared session"), true).await);
+    let session_id = session["id"].clone();
+    let task = task_value(
+        a.task("save", task_input(&session_id, "Shared Task"), true)
+            .await,
     );
-    let session_id = session["result"]["id"].clone();
-    let task = task_value(a.task("create",json!({"idempotency_key":"remote-task","session_id":session_id,
-        "title":"Shared Task","description":"Authoritative S3 Task","task_type":"TASK","priority":1,"checks":[{"kind":"acceptance","text":"Persist the authorized task"},{"kind":"test","text":"Read the shared remote task"}]}),true).await);
-    let task_id = task["result"]["specification"]["id"].clone();
+    let task_id = task["id"].clone();
     let read = task_value(b.task("get", json!({"id":task_id}), false).await);
+    assert_eq!(read["title"], "Shared Task");
     assert_eq!(
-        read["result"]["task"]["specification"]["title"],
-        "Shared Task"
+        b.task_at("get", json!({"id":task_id}), false, 1)
+            .await
+            .unwrap_err()
+            .code,
+        "task_not_found"
     );
-    assert!(
-        task_value(b.task_at("get", json!({"id":task_id}), false, 1).await)["result"].is_null()
-    );
-    let claimed = task_value(
-        b.task("claim", json!({"id":task_id,"lease_ms":120000}), true)
-            .await,
-    );
-    let token = claimed["result"]["token"].clone();
-    let revision = claimed["result"]["record"]["specification"]["revision"].clone();
-    let changed = task_value(
+    task_value(
         b.task(
-            "revise",
-            json!({"target":{"id":task_id,
-        "claim":{"token":token,"expected_revision":revision}},"lease_ms":120000,
-        "reason":"independent client","title":"Shared revised Task"}),
+            "save",
+            json!({"id":task_id,"title":"Shared revised Task"}),
             true,
         )
         .await,
     );
-    let read = task_value(a.task("get", json!({"id":task_id}), false).await);
-    assert_eq!(
-        read["result"]["task"]["specification"]["title"],
-        "Shared revised Task"
-    );
-    assert!(read["result"].get("events").is_none());
-    assert!(read["result"]["history"].is_null());
-    assert!(read["result"]["comments"].is_null());
-    let mut cursor = read["result"]["history_start_cursor"].clone();
-    for revision in 2..=3 {
-        let page = task_value(
-            a.task(
-                "get",
-                json!({"id":task_id,"history":{"page_size":1,"cursor":cursor}}),
-                false,
-            )
+    let read = task_value(
+        a.task("get", json!({"id":task_id,"history":true}), false)
             .await,
-        );
-        assert_eq!(page["result"]["generation"], read["result"]["generation"]);
-        let history = &page["result"]["history"];
-        assert_eq!(history["before"]["specification"]["revision"], revision - 1);
-        assert_eq!(history["events"].as_array().unwrap().len(), 1);
-        assert_eq!(
-            history["events"][0]["record"]["specification"]["revision"],
-            revision
-        );
-        cursor = history["next_cursor"].clone();
-        assert_eq!(cursor.is_null(), revision == 3);
-    }
-    let session_read = task_value(b.task("session_get", json!({"id":session_id}), false).await);
-    assert_eq!(
-        session_read["result"]["session"]["input"]["title"],
-        "Shared session"
     );
-    assert!(session_read["result"].get("events").is_none());
-    assert!(session_read["result"]["history"].is_null());
-    let empty_history = task_value(
-        b.task(
-            "session_get",
-            json!({"id":session_id,"history":{"page_size":1,
-            "cursor":session_read["result"]["history_start_cursor"]}}),
-            false,
-        )
-        .await,
-    );
-    assert_eq!(
-        empty_history["result"]["generation"],
-        session_read["result"]["generation"]
-    );
-    assert!(
-        empty_history["result"]["history"]["events"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    assert!(empty_history["result"]["history"]["next_cursor"].is_null());
+    assert_eq!(read["title"], "Shared revised Task");
+    assert_eq!(read["revision"], 2);
+    assert_eq!(read["history"].as_array().unwrap().len(), 2, "{read}");
+    assert!(read.get("comments").is_none());
+    let session_read = task_value(b.task("get", json!({"id":session_id}), false).await);
+    assert_eq!(session_read["kind"], "session");
+    assert_eq!(session_read["title"], "Shared session");
+    assert_eq!(session_read["tasks"].as_array().unwrap().len(), 1);
     let found = task_value(
-        a.task(
-            "search",
-            json!({"text":"revised","filter":{},"page_size":8,"top_k":8}),
-            false,
-        )
-        .await,
+        a.task("find", json!({"text":"revised","limit":8}), false)
+            .await,
     );
-    assert!(found["result"].get("Published").is_some());
-    assert_eq!(
-        found["result"]["Published"]["results"][0]["task"]["id"],
-        task_id
-    );
+    assert_eq!(found["items"][0]["id"], task_id);
 
     a.branch("feature/s3");
     b.branch("feature/s3");
@@ -1303,7 +1227,7 @@ async fn independent_consumers_share_s3_revisions_sessions_history_and_versions(
         .memory("memory_create", memory_input("branch-only"), 2)
         .await
         .unwrap();
-    let branch_id = branch_created["native"]["id"].clone();
+    let branch_id = branch_created["id"].clone();
     assert_eq!(
         b.memory("memory_get", json!({"id":branch_id}), 2)
             .await
@@ -1317,56 +1241,39 @@ async fn independent_consumers_share_s3_revisions_sessions_history_and_versions(
             .is_null()
     );
     let branch_session = task_value(
+        a.task_at("save", session_input("Satellite session"), true, 2)
+            .await,
+    );
+    let branch_task = task_value(
         a.task_at(
-            "session_create",
-            json!({"idempotency_key":"satellite-session",
-        "title":"Satellite session","description":"Isolated branch","strategy":"S3 version"}),
+            "save",
+            task_input(&branch_session["id"], "Satellite Task"),
             true,
             2,
         )
         .await,
     );
-    let branch_task = task_value(a.task_at("create",json!({"idempotency_key":"satellite-task",
-        "session_id":branch_session["result"]["id"],"title":"Satellite Task","description":"Only on feature branch",
-        "task_type":"TASK","priority":1,"checks":[{"kind":"acceptance","text":"Persist the authorized task"},{"kind":"test","text":"Read the shared remote task"}]}),true,2).await);
-    let branch_task_id = branch_task["result"]["specification"]["id"].clone();
+    let branch_task_id = branch_task["id"].clone();
     assert_eq!(
         task_value(
             b.task_at("get", json!({"id":branch_task_id}), false, 2)
                 .await
-        )["result"]["task"]["specification"]["title"],
+        )["title"],
         "Satellite Task"
     );
     assert!(
-        task_value(
-            b.task_at("get", json!({"id":branch_task_id}), false, 0)
-                .await
-        )["result"]
-            .is_null()
-    );
-    assert_eq!(
-        task_value(
-            b.task_at(
-                "search",
-                json!({"text":"satellite","filter":{},"page_size":8,"top_k":8}),
-                false,
-                2
-            )
+        b.task_at("get", json!({"id":branch_task_id}), false, 0)
             .await
-        )["result"]["Published"]["results"][0]["task"]["id"],
+            .is_err()
+    );
+    let satellite = || json!({"text":"satellite","limit":8});
+    assert_eq!(
+        task_value(b.task_at("find", satellite(), false, 2).await)["items"][0]["id"],
         branch_task_id
     );
     assert_eq!(
-        task_value(
-            b.task_at(
-                "search",
-                json!({"text":"satellite","filter":{},"page_size":8,"top_k":8}),
-                false,
-                0
-            )
-            .await
-        )["result"]["Published"]["total_hits"],
-        0
+        task_value(b.task_at("find", satellite(), false, 0).await)["items"],
+        json!([])
     );
     // Main data remain visible after a fresh authority/client, not a cached snapshot.
     let restarted = Client::new(&broker, Some(&a));
@@ -1378,9 +1285,8 @@ async fn independent_consumers_share_s3_revisions_sessions_history_and_versions(
         2
     );
     assert_eq!(
-        task_value(restarted.task("get", json!({"id":task_id}), false).await)["result"]["task"]["specification"]
-            ["revision"],
-        changed["result"]["specification"]["revision"]
+        task_value(restarted.task("get", json!({"id":task_id}), false).await)["revision"],
+        2
     );
     let calls = broker.state.calls.load(Ordering::SeqCst);
     a.memory("memory_get", json!({"id":id}), 0).await.unwrap();
@@ -1401,7 +1307,7 @@ async fn independent_consumers_share_s3_revisions_sessions_history_and_versions(
 
 #[tokio::test]
 #[ignore = "requires explicit local S3/temporary-STS fixture; no external account"]
-async fn s3_consumers_conflict_renew_credentials_and_never_fallback_on_denial() {
+async fn s3_consumers_renew_credentials_and_never_fallback_on_denial() {
     let broker = Broker::start(S3Fixture::load()).await;
     broker.state.ttl.store(2, Ordering::SeqCst);
     let a = Client::new(&broker, None);
@@ -1410,17 +1316,10 @@ async fn s3_consumers_conflict_renew_credentials_and_never_fallback_on_denial() 
         .memory("memory_create", memory_input("concurrent-create"), 0)
         .await
         .unwrap();
-    let id = created["native"]["id"].clone();
-    let update = |key| json!({"id":id,"expected_revision":1,"idempotency_key":key,"reason":"concurrent CAS","body":key});
-    let (first, second) = tokio::join!(
-        a.memory("memory_update", update("winner-a"), 0),
-        b.memory("memory_update", update("winner-b"), 0)
-    );
-    assert_ne!(
-        first.is_ok(),
-        second.is_ok(),
-        "one CAS update commits and the other conflicts"
-    );
+    let id = created["id"].clone();
+    b.memory("memory_update", json!({"id":id,"body":"written by b"}), 0)
+        .await
+        .unwrap();
     let latest = a.memory("memory_get", json!({"id":id}), 0).await.unwrap();
     assert_eq!(latest["native"]["memory"]["revision"], 2);
     let before = broker.state.calls.load(Ordering::SeqCst);
@@ -1440,12 +1339,7 @@ async fn s3_consumers_conflict_renew_credentials_and_never_fallback_on_denial() 
     );
     assert!(
         denied
-            .task(
-                "session_create",
-                json!({"idempotency_key":"denied-task","title":"denied",
-        "description":"must not write locally","strategy":"none"}),
-                true
-            )
+            .task("save", session_input("denied"), true)
             .await
             .is_err()
     );
@@ -1465,7 +1359,7 @@ async fn user_memory_s3_uses_verified_identity_and_installation_without_project_
         .user("user_memory_create", memory_input("user-create"))
         .await
         .unwrap();
-    let id = created["native"]["id"].clone();
+    let id = created["id"].clone();
     assert!(id.is_string());
     assert_eq!(
         b.user("user_memory_get", json!({"id":id})).await.unwrap()["native"]["memory"]["revision"],
@@ -1473,8 +1367,7 @@ async fn user_memory_s3_uses_verified_identity_and_installation_without_project_
     );
     b.user(
         "user_memory_update",
-        json!({"id":id,"expected_revision":1,
-        "idempotency_key":"user-update","reason":"another client","body":"Shared user revision"}),
+        json!({"id":id,"body":"Shared user revision"}),
     )
     .await
     .unwrap();
@@ -1567,12 +1460,7 @@ async fn s3_access_failure_after_valid_sts_is_explicit_and_keeps_local_tables_ab
     );
     assert!(
         client
-            .task(
-                "session_create",
-                json!({"idempotency_key":"s3-rejected-task","title":"rejected",
-        "description":"S3 rejects a valid Broker grant","strategy":"no local fallback"}),
-                true
-            )
+            .task("save", session_input("rejected"), true)
             .await
             .is_err()
     );
@@ -1601,14 +1489,9 @@ async fn record_consumers_reject_wrong_sts_scope_and_preserve_cancellation_and_d
             .is_err()
     );
     assert!(
-        a.task(
-            "session_create",
-            json!({"idempotency_key":"malformed-sts-task","title":"invalid",
-        "description":"reject mismatched physical module","strategy":"no fallback"}),
-            true
-        )
-        .await
-        .is_err()
+        a.task("save", session_input("invalid"), true)
+            .await
+            .is_err()
     );
     a.assert_no_local_tables();
     a.server.shutdown().await.unwrap();
@@ -1616,8 +1499,13 @@ async fn record_consumers_reject_wrong_sts_scope_and_preserve_cancellation_and_d
     broker.state.hold.store(true, Ordering::SeqCst);
     let cancelled = Client::new(&broker, None);
     let cancellation = CancellationToken::new();
-    let pending = cancelled.task_at_cancel("session_create",json!({"idempotency_key":"cancel-sts",
-        "title":"cancel","description":"cancel held credentials","strategy":"original cancellation"}),true,0,cancellation.clone());
+    let pending = cancelled.task_at_cancel(
+        "save",
+        session_input("cancel"),
+        true,
+        0,
+        cancellation.clone(),
+    );
     tokio::pin!(pending);
     tokio::select! {
         _ = broker.state.entered.notified()=>{},
@@ -1637,8 +1525,7 @@ async fn record_consumers_reject_wrong_sts_scope_and_preserve_cancellation_and_d
     cancelled.assert_no_local_tables();
     let mut deadline = Client::new(&broker, None);
     deadline.timeout(Duration::from_millis(300));
-    let result = deadline.task("session_create",json!({"idempotency_key":"deadline-sts",
-        "title":"deadline","description":"deadline while obtaining credentials","strategy":"original request"}),true).await;
+    let result = deadline.task("save", session_input("deadline"), true).await;
     let failure = result.expect_err("expired original consumer must fail");
     assert!(matches!(
         failure.code,
@@ -1670,8 +1557,9 @@ async fn unavailable_s3_does_not_fallback_or_keep_task_job_alive_after_deadline(
     let mut client = Client::new(&broker, None);
     let request_timeout = Duration::from_secs(2);
     client.timeout(request_timeout);
-    let result = client.task("session_create",json!({"idempotency_key":"unavailable-s3",
-        "title":"unavailable","description":"unavailable authoritative storage","strategy":"no local fallback"}),true).await;
+    let result = client
+        .task("save", session_input("unavailable"), true)
+        .await;
     assert!(
         result.is_err(),
         "unavailable authoritative S3 must fail explicitly"

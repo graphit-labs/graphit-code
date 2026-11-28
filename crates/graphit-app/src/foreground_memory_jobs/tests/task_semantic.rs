@@ -126,14 +126,29 @@ async fn task_direct_background_reuses_vectors_and_mcp_http_search() {
             tokio_util::sync::CancellationToken::new(),
         )
     };
-    let session = invoke("create_session", json!({"idempotency_key":"task-semantic-session","title":"Session","description":"Task search","strategy":"Publish progressively"})).await.unwrap_or_else(|_| panic!("create session"));
-    let task = invoke("create_task", json!({"idempotency_key":"task-semantic-record","session_id":session["result"]["id"],"title":"Recover publication","description":"Resume an interrupted publication","task_type":"TASK","priority":1,"checks":[{"kind":"acceptance","text":"Preserve committed records"},{"kind":"test","text":"Search from independent clients"}]})).await.unwrap_or_else(|_| panic!("create task"));
-    let task_id = task["result"]["specification"]["id"].clone();
-    let lexical = server.call(serde_json::from_value(json!({"input":{"text":"Recover publication","filter":{},"page_size":10,"top_k":10}})).unwrap(), "search", false, credential(), tokio_util::sync::CancellationToken::new()).await.unwrap_or_else(|_| panic!("model-free textual search before embedding"));
-    assert_eq!(
-        lexical["result"]["Published"]["results"][0]["task"]["id"], task_id,
-        "{lexical}"
-    );
+    let session = invoke("save", json!({"kind":"session","title":"Session"}))
+        .await
+        .unwrap_or_else(|_| panic!("create session"));
+    let task = invoke(
+        "save",
+        json!({"kind":"task","session_id":session["id"],"title":"Recover publication",
+            "description":"Resume an interrupted publication"}),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("create task"));
+    let task_id = task["id"].clone();
+    let lexical = server
+        .call(
+            serde_json::from_value(json!({"input":{"text":"Recover publication","limit":10}}))
+                .unwrap(),
+            "find",
+            false,
+            credential(),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("model-free textual search before embedding"));
+    assert_eq!(lexical["items"][0]["id"], task_id, "{lexical}");
 
     let (project, id, version) = &foreground.projects.as_ref().unwrap()[0];
     let selected = ProjectContext {
@@ -177,18 +192,24 @@ async fn task_direct_background_reuses_vectors_and_mcp_http_search() {
     );
     let client = ().serve(transport).await.unwrap();
     let tools = client.list_all_tools().await.unwrap();
-    let search = tools
+    let find = tools
         .iter()
-        .find(|tool| tool.name == "graphit_task_search")
+        .find(|tool| tool.name == "graphit_task_find")
         .unwrap();
     assert!(
-        serde_json::to_string(&search.input_schema)
+        serde_json::to_string(&find.input_schema)
             .unwrap()
             .contains("hybrid")
     );
-    let invalid = client.call_tool(CallToolRequestParams::new("graphit_task_search".to_owned()).with_arguments(
-        json!({"input":{"mode":"semantic","text":" ","filter":{},"page_size":10,"top_k":10}}).as_object().unwrap().clone()
-    )).await.unwrap();
+    let call = |arguments: serde_json::Value| {
+        client.call_tool(
+            CallToolRequestParams::new("graphit_task_find".to_owned())
+                .with_arguments(arguments.as_object().unwrap().clone()),
+        )
+    };
+    let invalid = call(json!({"input":{"mode":"semantic","text":" ","limit":10}}))
+        .await
+        .unwrap();
     assert_eq!(invalid.is_error, Some(true));
     assert!(
         invalid.content[0]
@@ -197,32 +218,36 @@ async fn task_direct_background_reuses_vectors_and_mcp_http_search() {
             .text
             .contains("invalid_arguments")
     );
-    let denied = reqwest::Client::new().post(format!("{base}/api/tasks/native/search"))
-        .json(&json!({"input":{"mode":"semantic","text":"Recover publication","filter":{},"page_size":10,"top_k":10}}))
-        .send().await.unwrap();
+    let semantic_input = json!({"mode":"semantic","text":"Recover publication","limit":10});
+    let denied = reqwest::Client::new()
+        .post(format!("{base}/api/tasks/native/find"))
+        .json(&json!({"input":semantic_input}))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(denied.status(), axum::http::StatusCode::UNAUTHORIZED);
-    let semantic = client.call_tool(CallToolRequestParams::new("graphit_task_search".to_owned()).with_arguments(
-        json!({"ai_optimized":false,"input":{"mode":"semantic","text":"Recover publication","filter":{},"page_size":10,"top_k":10}}).as_object().unwrap().clone()
-    )).await.unwrap();
+    let semantic = call(json!({"ai_optimized":false,"input":semantic_input}))
+        .await
+        .unwrap();
     assert_ne!(semantic.is_error, Some(true), "{semantic:?}");
     let response: serde_json::Value =
         serde_json::from_str(&semantic.content[0].as_text().unwrap().text).unwrap();
-    assert_eq!(
-        response["result"]["Published"]["results"][0]["task"]["id"], task_id,
-        "{response}"
-    );
-    let response:serde_json::Value = reqwest::Client::new().post(format!("{base}/api/tasks/native/search"))
-        .bearer_auth(&raw).header("x-graphit-auth-origin","runtime")
-        .json(&json!({"input":{"mode":"hybrid","text":"Recover publication","filter":{},"page_size":10,"top_k":10}}))
-        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-    assert_eq!(response["operation"], "search");
-    assert_eq!(
-        response["result"]["Published"]["results"][0]["task"]["id"], task_id,
-        "{response}"
-    );
-    let malformed = client.call_tool(CallToolRequestParams::new("graphit_task_search".to_owned()).with_arguments(
-        json!({"input":{"mode":"semantic","text":"Recover publication","filter":{},"page_size":10,"top_k":10}}).as_object().unwrap().clone()
-    )).await.unwrap();
+    assert_eq!(response["items"][0]["id"], task_id, "{response}");
+    let response: serde_json::Value = reqwest::Client::new()
+        .post(format!("{base}/api/tasks/native/find"))
+        .bearer_auth(&raw)
+        .header("x-graphit-auth-origin", "runtime")
+        .json(&json!({"input":{"mode":"hybrid","text":"Recover publication","limit":10}}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(response["items"][0]["id"], task_id, "{response}");
+    let malformed = call(json!({"input":semantic_input})).await.unwrap();
     assert_eq!(
         malformed.is_error,
         Some(true),

@@ -109,52 +109,44 @@ async fn index_and_query(
     let query_generation = before_query.generation().clone();
     drop(before_query);
     let calls_after_inference = AtomicUsize::new(0);
-    let results =
-        model
-            .query(
-                &read,
-                "shared document".into(),
-                MemorySemanticSearchOptions {
-                    filter: MemoryListFilter::default(),
-                    include_deleted_history: false,
-                    top_k: NonZeroUsize::new(10).unwrap(),
-                },
-                read_limits,
-                |operation| {
-                    let calls_after_inference = &calls_after_inference;
-                    // The in-flight mutation is a real nested storage consumer.
-                    // Keep its large debug future out of the generic model's
-                    // inline state rather than increasing thread stacks.
-                    Box::pin(async move {
-                        assert!(matches!(
-                            operation.input,
-                            graphit_daemon::model_service::EmbedInput::Query
-                        ));
-                        if let Some((other, id)) = change_during_query {
-                            let updated = other
-                                .memory(
-                                    "memory_update",
-                                    json!({"id":id,"expected_revision":1,
-                                        "idempotency_key":"query-inflight-attributes",
-                                        "reason":"concurrent remote revision during query inference",
-                                        "important":true}),
-                                    0,
-                                )
-                                .await
-                                .unwrap();
-                            assert_eq!(updated["native"]["revision"], 2);
-                        }
-                        // Renew transport credentials after inference without
-                        // replacing the already captured Lance version with latest.
-                        tokio::time::sleep(MEMORY_INFERENCE_DELAY).await;
-                        calls_after_inference
-                            .store(broker.state.calls.load(Ordering::SeqCst), Ordering::SeqCst);
-                        Ok::<_, io::Error>(vec![vec![1.0, 0.0]; operation.texts.len()])
-                    })
-                },
-            )
-            .await
-            .unwrap();
+    let results = model
+        .query(
+            &read,
+            "shared document".into(),
+            MemorySemanticSearchOptions {
+                filter: MemoryListFilter::default(),
+                include_deleted_history: false,
+                top_k: NonZeroUsize::new(10).unwrap(),
+            },
+            read_limits,
+            |operation| {
+                let calls_after_inference = &calls_after_inference;
+                // The in-flight mutation is a real nested storage consumer.
+                // Keep its large debug future out of the generic model's
+                // inline state rather than increasing thread stacks.
+                Box::pin(async move {
+                    assert!(matches!(
+                        operation.input,
+                        graphit_daemon::model_service::EmbedInput::Query
+                    ));
+                    if let Some((other, id)) = change_during_query {
+                        let updated = other
+                            .memory("memory_update", json!({"id":id,"important":true}), 0)
+                            .await
+                            .unwrap();
+                        assert_eq!(updated["revision"], 2);
+                    }
+                    // Renew transport credentials after inference without
+                    // replacing the already captured Lance version with latest.
+                    tokio::time::sleep(MEMORY_INFERENCE_DELAY).await;
+                    calls_after_inference
+                        .store(broker.state.calls.load(Ordering::SeqCst), Ordering::SeqCst);
+                    Ok::<_, io::Error>(vec![vec![1.0, 0.0]; operation.texts.len()])
+                })
+            },
+        )
+        .await
+        .unwrap();
     assert!(
         broker.state.calls.load(Ordering::SeqCst) > calls_after_inference.load(Ordering::SeqCst),
         "expired query credentials must be renewed after inference"
@@ -310,43 +302,28 @@ async fn background_embedding_consumer_uses_remote_table_and_reuses_published_ve
             local_roots.push(runtime);
         }
     }
-    let search = json!({"text":"bypass","filter":{},"page_size":8,"top_k":8,"cursor":null});
-    let empty_task = task_value(a.task("search", search.clone(), false).await);
-    assert!(matches!(
-        serde_json::from_value::<TaskLexicalSearchRead>(empty_task["result"].clone()).unwrap(),
-        TaskLexicalSearchRead::NoCorpus
-    ));
-    let session = task_value(a.task("session_create", json!({
-        "idempotency_key":"background-remote-session", "title":"Remote corpus bypass",
-        "description":"Authoritative S3 records", "strategy":"existing authenticated storage consumers"
-    }), true).await);
+    let search = || json!({"text":"bypass","limit":8});
+    let empty_task = task_value(a.task("find", search(), false).await);
+    assert_eq!(empty_task["items"], json!([]));
+    let session = task_value(
+        a.task("save", session_input("Remote corpus bypass"), true)
+            .await,
+    );
     let task = task_value(
         a.task(
-            "create",
-            json!({
-                "idempotency_key":"background-remote-task", "session_id":session["result"]["id"],
-                "title":"Remote corpus bypass", "description":"Authoritative S3 Task",
-                "task_type":"TASK", "priority":1, "checks":[
-                    {"kind":"acceptance","text":"Use the admitted remote corpus"},
-                    {"kind":"test","text":"Read it despite malformed local bindings"}
-                ]
-            }),
+            "save",
+            task_input(&session["id"], "Remote corpus bypass"),
             true,
         )
         .await,
     );
-    let task_id = task["result"]["specification"]["id"].clone();
+    let task_id = task["id"].clone();
     let read = task_value(b.task("get", json!({"id":task_id}), false).await);
-    assert_eq!(read["result"]["task"]["specification"]["id"], task_id);
+    assert_eq!(read["id"], task_id);
     let expected_task_id: graphit_records::task_spec::TaskId =
-        serde_json::from_value(task_id).unwrap();
-    let found = task_value(b.task("search", search, false).await);
-    let TaskLexicalSearchRead::Published { results, .. } =
-        serde_json::from_value(found["result"].clone()).unwrap()
-    else {
-        panic!("published authoritative S3 Task must remain searchable")
-    };
-    assert!(results.iter().any(|hit| hit.task.id == expected_task_id));
+        serde_json::from_value(task_id.clone()).unwrap();
+    let found = task_value(b.task("find", search(), false).await);
+    assert_eq!(found["items"][0]["id"], task_id);
     let (task_processed, task_semantic) = task_index_and_query(&a).await;
     assert_eq!(task_processed, 1);
     let TaskLexicalSearchRead::Published { results, .. } = task_semantic else {
@@ -363,25 +340,10 @@ async fn background_embedding_consumer_uses_remote_table_and_reuses_published_ve
     };
     assert_eq!(results[0].task.id, expected_task_id);
     // These product readers reopen the same remote table after native schema evolution.
-    let reopened = task_value(b.task("get", json!({"id":expected_task_id}), false).await);
-    assert_eq!(
-        reopened["result"]["task"]["specification"]["id"],
-        serde_json::to_value(expected_task_id).unwrap()
-    );
-    let lexical = task_value(
-        b.task(
-            "search",
-            json!({"text":"bypass","filter":{},"page_size":8,"top_k":8}),
-            false,
-        )
-        .await,
-    );
-    let TaskLexicalSearchRead::Published { results, .. } =
-        serde_json::from_value(lexical["result"].clone()).unwrap()
-    else {
-        panic!("independent remote lexical read after vector schema evolution")
-    };
-    assert!(results.iter().any(|hit| hit.task.id == expected_task_id));
+    let reopened = task_value(b.task("get", json!({"id":task_id}), false).await);
+    assert_eq!(reopened["id"], task_id);
+    let lexical = task_value(b.task("find", search(), false).await);
+    assert_eq!(lexical["items"][0]["id"], task_id);
     // Only Memory inference exercises expiry here; its first credential cache
     // entry must already be short-lived, without expiring unrelated Task reads.
     broker
@@ -401,7 +363,7 @@ async fn background_embedding_consumer_uses_remote_table_and_reuses_published_ve
         .memory("memory_create", memory_input("background-vectors"), 0)
         .await
         .unwrap();
-    let id = created["native"]["id"].as_str().unwrap();
+    let id = created["id"].as_str().unwrap();
     a.memory(
         "memory_create",
         memory_input("background-vectors-second-batch"),

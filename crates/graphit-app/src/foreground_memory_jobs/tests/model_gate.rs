@@ -415,29 +415,23 @@ async fn assert_task_create_get_and_fts(
         }
     };
     let session = call(
-        "create_session",
-        json!({"idempotency_key":"embedding-off-session", "title":"Lexical Task", "description":"Embedding disabled", "strategy":"Use native records"}),
+        "save",
+        json!({"kind":"session", "title":"Lexical Task", "description":"Embedding disabled"}),
         true,
     )
     .await;
     let created = call(
-        "create_task",
-        json!({"idempotency_key":"embedding-off-task", "session_id": session["result"]["id"],
-            "title":"LexicalOrchid", "description":"Native lexical journey with Embedding disabled", "task_type":"TASK", "priority":1,
-            "checks":[{"kind":"acceptance", "text":"Retain the record"}, {"kind":"test", "text":"Find its lexical title"}]}),
+        "save",
+        json!({"kind":"task", "session_id": session["id"], "title":"LexicalOrchid",
+            "description":"Native lexical journey with Embedding disabled"}),
         true,
     )
     .await;
-    let id = created["result"]["specification"]["id"].as_str().unwrap();
-    let read = call("get_task", json!({"id":id}), false).await;
-    assert_eq!(read["result"]["task"]["specification"]["id"], id);
-    let search = call(
-        "search",
-        json!({"text":"LexicalOrchid", "filter":{}, "page_size":5, "top_k":5}),
-        false,
-    )
-    .await;
-    assert!(search["result"].to_string().contains(id));
+    let id = created["id"].as_str().unwrap();
+    let read = call("get", json!({"id":id}), false).await;
+    assert_eq!(read["id"], id);
+    let search = call("find", json!({"text":"LexicalOrchid", "limit":5}), false).await;
+    assert_eq!(search["items"][0]["id"], id, "{search}");
 }
 
 #[tokio::test]

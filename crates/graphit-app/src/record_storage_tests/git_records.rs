@@ -109,9 +109,13 @@ async fn event(
     value
 }
 async fn new_task(client: &Client, key: &str) -> Value {
-    let session=task_value(client.task("session_create",json!({"idempotency_key":format!("session-{key}"),"title":key,"description":"Git S3 records","strategy":"Actual independent consumers"}),true).await);
-    let task=task_value(client.task("create",json!({"idempotency_key":format!("task-{key}"),"session_id":session["result"]["id"],"title":key,"description":"Git S3 Task","task_type":"TASK","priority":1,"checks":[{"kind":"acceptance","text":"Read the shared tagged record"},{"kind":"test","text":"Independent checkout sees exact snapshot"}]}),true).await);
-    task["result"]["specification"]["id"].clone()
+    let session = task_value(client.task("save", session_input(key), true).await);
+    let task = task_value(
+        client
+            .task("save", task_input(&session["id"], key), true)
+            .await,
+    );
+    task["id"].clone()
 }
 
 #[tokio::test]
@@ -130,7 +134,7 @@ async fn independent_git_http_clients_checkout_remote_tags_without_local_routes(
         .memory("memory_create", memory_input("git-shared"), 0)
         .await
         .unwrap();
-    let memory_id = memory["native"]["id"].clone();
+    let memory_id = memory["id"].clone();
     let task_id = new_task(&a, "Git tagged Task").await;
     git(
         &a_root,
@@ -144,7 +148,7 @@ async fn independent_git_http_clients_checkout_remote_tags_without_local_routes(
         .memory("memory_create", memory_input("git-later"), 0)
         .await
         .unwrap();
-    let later_id = later["native"]["id"].clone();
+    let later_id = later["id"].clone();
     let later_task = new_task(&a, "Uncommitted later Task").await;
     let b = Client::new(&broker, Some(&a));
     let b_root = root(&b);
@@ -195,10 +199,7 @@ async fn independent_git_http_clients_checkout_remote_tags_without_local_routes(
     assert_eq!(read["native"]["memory"]["revision"], 1);
     assert_eq!(read["native"]["memory"]["body"], "Original shared wording");
     let read = task_value(b.task("get", json!({"id":task_id}), false).await);
-    assert_eq!(
-        read["result"]["task"]["specification"]["title"],
-        "Git tagged Task"
-    );
+    assert_eq!(read["title"], "Git tagged Task");
     let found = b
         .memory(
             "memory_search",
@@ -211,25 +212,22 @@ async fn independent_git_http_clients_checkout_remote_tags_without_local_routes(
     assert_eq!(found["native"]["total_hits"], 1);
     assert_eq!(found["native"]["hits"][0]["current"]["id"], memory_id);
     let found = task_value(
-        b.task(
-            "search",
-            json!({"text":"tagged","mode":"fts","filter":{},"page_size":8,"top_k":8}),
-            false,
-        )
-        .await,
+        b.task("find", json!({"text":"tagged","limit":8}), false)
+            .await,
     );
-    assert_eq!(found["result"]["Published"]["total_hits"], 1);
-    assert_eq!(
-        found["result"]["Published"]["results"][0]["task"]["id"],
-        task_id
-    );
+    assert_eq!(found["items"].as_array().unwrap().len(), 1);
+    assert_eq!(found["items"][0]["id"], task_id);
     assert!(
         b.memory("memory_get", json!({"id":later_id}), 0)
             .await
             .unwrap()["native"]
             .is_null()
     );
-    assert!(task_value(b.task("get", json!({"id":later_task}), false).await)["result"].is_null());
+    assert!(
+        b.task("get", json!({"id":later_task}), false)
+            .await
+            .is_err()
+    );
     assert!(
         a.memory("memory_get", json!({"id":later_id}), 0)
             .await

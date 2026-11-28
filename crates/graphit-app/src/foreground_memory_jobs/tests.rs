@@ -476,11 +476,14 @@ async fn live_role_task_consumer_follows_switch_and_retirement() {
     let running = tokio::spawn(async move { foreground.run(&run_signal).await });
     let role_main = sdk_task_role(&auth, &projects[0], &original);
     let main = sdk_task_client(address, &role_main, fixture.policy.content(), &original).await;
-    let main_view = live_task_call(&main, "graphit_task_query", json!({"input":{"selection":{"table":"tasks"},"columns":["id","status"],"page_size":1,"top_k":1}}), false).await;
-    assert_eq!(
-        main_view,
-        json!({"operation":"query","result":{"state":"no_corpus"}})
-    );
+    let main_view = live_task_call(
+        &main,
+        "graphit_task_find",
+        json!({"input":{"limit":1}}),
+        false,
+    )
+    .await;
+    assert_eq!(main_view, json!({"items":[]}));
     let http = reqwest::Client::new();
     let (status, observed) = send(
         &fixture.installation,
@@ -501,8 +504,8 @@ async fn live_role_task_consumer_follows_switch_and_retirement() {
     assert!(status.is_success(), "{observed}");
     let stale = live_task_call(
         &main,
-        "graphit_task_query",
-        json!({"selection":{"project_id":projects[0].1,"project_version":"main"},"input":{"selection":{"table":"tasks"},"columns":["id","status"],"page_size":1,"top_k":1}}),
+        "graphit_task_find",
+        json!({"selection":{"project_id":projects[0].1,"project_version":"main"},"input":{"limit":1}}),
         true,
     )
     .await;
@@ -522,11 +525,14 @@ async fn live_role_task_consumer_follows_switch_and_retirement() {
     let feature =
         sdk_task_client(address, &role_feature, fixture.policy.content(), &original).await;
     // The signed Role scope is feature/live. A stale main default would fail Auth.
-    let feature_view = live_task_call(&feature, "graphit_task_query", json!({"input":{"selection":{"table":"tasks"},"columns":["id","status"],"page_size":1,"top_k":1}}), false).await;
-    assert_eq!(
-        feature_view,
-        json!({"operation":"query","result":{"state":"no_corpus"}})
-    );
+    let feature_view = live_task_call(
+        &feature,
+        "graphit_task_find",
+        json!({"input":{"limit":1}}),
+        false,
+    )
+    .await;
+    assert_eq!(feature_view, json!({"items":[]}));
     let (status, observed) = send(
         &fixture.installation,
         address,
@@ -543,8 +549,8 @@ async fn live_role_task_consumer_follows_switch_and_retirement() {
     assert!(status.is_success(), "{observed}");
     let retired = live_task_call(
         &feature,
-        "graphit_task_query",
-        json!({"selection":{"project_id":projects[0].1},"input":{"selection":{"table":"tasks"},"columns":["id","status"],"page_size":1,"top_k":1}}),
+        "graphit_task_find",
+        json!({"selection":{"project_id":projects[0].1},"input":{"limit":1}}),
         true,
     )
     .await;
@@ -553,11 +559,14 @@ async fn live_role_task_consumer_follows_switch_and_retirement() {
     let sibling =
         sdk_task_client(address, &role_sibling, fixture.policy.content(), &original).await;
     // This credential is scoped to the sibling, not the retired checkout.
-    let sibling_view = live_task_call(&sibling, "graphit_task_query", json!({"input":{"selection":{"table":"tasks"},"columns":["id","status"],"page_size":1,"top_k":1}}), false).await;
-    assert_eq!(
-        sibling_view,
-        json!({"operation":"query","result":{"state":"no_corpus"}})
-    );
+    let sibling_view = live_task_call(
+        &sibling,
+        "graphit_task_find",
+        json!({"input":{"limit":1}}),
+        false,
+    )
+    .await;
+    assert_eq!(sibling_view, json!({"items":[]}));
     for client in [main, feature, sibling] {
         client.cancel().await.unwrap();
     }

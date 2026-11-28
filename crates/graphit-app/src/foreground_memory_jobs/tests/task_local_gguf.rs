@@ -123,32 +123,27 @@ async fn task_local_gguf_document_query_preserves_recipe_and_reuses_vectors() {
             )
         };
         let session = invoke(
-            "create_session",
+            "save",
             true,
-            json!({"idempotency_key":"local-gguf-session","title":"Local Task search",
-                "description":"Qualify the local Task producer and consumer",
-                "strategy":"Publish documents progressively"}),
+            json!({"kind":"session","title":"Local Task search"}),
         )
         .await
         .unwrap_or_else(|_| panic!("create Task session"));
-        let create = |key, title, description| {
+        let create = |title, description| {
             invoke(
-                "create_task",
+                "save",
                 true,
-                json!({"idempotency_key":key,"session_id":session["result"]["id"],
-                    "title":title,"description":description,"task_type":"TASK","priority":1,
-                    "checks":[{"kind":"acceptance","text":"Preserve published records"},
-                        {"kind":"test","text":"Search the current Task corpus"}]}),
+                json!({"kind":"task","session_id":session["id"],
+                    "title":title,"description":description}),
             )
         };
         let first = create(
-            "local-gguf-first",
             "Recover publication",
             "Resume an interrupted publication from committed records",
         )
         .await
         .unwrap_or_else(|_| panic!("create first Task"));
-        let first_id = first["result"]["specification"]["id"].clone();
+        let first_id = first["id"].clone();
 
         let (project, id, version) = &foreground.projects.as_ref().unwrap()[0];
         let selected = ProjectContext {
@@ -222,13 +217,12 @@ async fn task_local_gguf_document_query_preserves_recipe_and_reuses_vectors() {
             .await
             .unwrap();
         let second = create(
-            "local-gguf-second",
             "Orchid lexeme",
             "Keep this later Task discoverable before its document has a vector",
         )
         .await
         .unwrap_or_else(|_| panic!("create uncovered Task"));
-        let second_id = second["result"]["specification"]["id"].clone();
+        let second_id = second["id"].clone();
         let (_, documents) = pending().await;
         assert_eq!(documents.len(), 1, "the first document vector is reused");
         assert_eq!(documents[0].identity(), &identity);
@@ -239,32 +233,28 @@ async fn task_local_gguf_document_query_preserves_recipe_and_reuses_vectors() {
 
         // Authenticated search resolves the same model/Task recipe and sends Query input.
         let semantic = invoke(
-            "search",
+            "find",
             false,
-            json!({"mode":"semantic","text":"Recover publication","filter":{},
-                "page_size":10,"top_k":10}),
+            json!({"mode":"semantic","text":"Recover publication","limit":10}),
         )
         .await
         .unwrap_or_else(|_| panic!("local Task semantic query"));
-        let hits = semantic["result"]["Published"]["results"]
-            .as_array()
-            .unwrap();
+        let hits = semantic["items"].as_array().unwrap();
         assert_eq!(hits.len(), 1, "only the covered Task has a vector");
-        assert_eq!(hits[0]["task"]["id"], first_id);
+        assert_eq!(hits[0]["id"], first_id);
         let hybrid = invoke(
-            "search",
+            "find",
             false,
-            json!({"mode":"hybrid","text":"Orchid lexeme","filter":{},
-                "page_size":10,"top_k":10}),
+            json!({"mode":"hybrid","text":"Orchid lexeme","limit":10}),
         )
         .await
         .unwrap_or_else(|_| panic!("local Task hybrid query during partial coverage"));
         assert!(
-            hybrid["result"]["Published"]["results"]
+            hybrid["items"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|hit| hit["task"]["id"] == second_id),
+                .any(|hit| hit["id"] == second_id),
             "hybrid retains the uncovered lexical Task"
         );
 

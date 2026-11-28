@@ -211,11 +211,6 @@ fn profile_identity(client: &Client) -> (u64, String) {
     };
     (profile.token_revision(), subject.clone())
 }
-fn session_input(key: &str) -> Value {
-    json!({"idempotency_key":key,"title":"Native OAuth records",
-        "description":"Real consumers retain the original Native subject",
-        "strategy":"Refresh only an expired Code credential"})
-}
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_record_selection_during_refresh_uses_published_credentials() {
     let broker = Broker::start(disabled_s3()).await;
@@ -227,7 +222,7 @@ async fn native_record_selection_during_refresh_uses_published_credentials() {
         .native_refresh
         .hold
         .store(true, Ordering::SeqCst);
-    let first = client.task("session_create", session_input("refresh-first"), true);
+    let first = client.task("save", session_input("refresh-first"), true);
     tokio::pin!(first);
     tokio::select! {
         () = broker.state.native_refresh.entered.notified() => (),
@@ -265,7 +260,7 @@ async fn refresh_waiter_preserves_original(cancel: bool) {
         .native_refresh
         .hold
         .store(true, Ordering::SeqCst);
-    let first = client.task("session_create", session_input("refresh-holder"), true);
+    let first = client.task("save", session_input("refresh-holder"), true);
     tokio::pin!(first);
     tokio::select! {
         () = broker.state.native_refresh.entered.notified() => (),
@@ -280,7 +275,7 @@ async fn refresh_waiter_preserves_original(cancel: bool) {
     let (waiter, waiting) = tokio::sync::oneshot::channel();
     *client.record_storage.refresh_waiter.lock().unwrap() = Some(waiter);
     let operation = second.task_at_cancel(
-        "session_create",
+        "save",
         session_input("refresh-waiter"),
         true,
         0,
@@ -351,7 +346,7 @@ async fn records_refresh(s3: Option<S3Fixture>) {
         .store(true, Ordering::SeqCst);
     let operations = async {
         tokio::join!(
-            client.task("session_create", session_input("refresh-task"), true),
+            client.task("save", session_input("refresh-task"), true),
             client.memory("memory_create", memory_input("refresh-memory"), 0)
         )
     };
@@ -373,8 +368,8 @@ async fn records_refresh(s3: Option<S3Fixture>) {
     let session = task
         .unwrap_or_else(|error| panic!("Native Task create after refresh failed: {}", error.code));
     let memory = memory.unwrap_or_else(|error| panic!("Native Memory consumer failed: {error}"));
-    let session_id = session["result"]["id"].clone();
-    let memory_id = memory["native"]["id"].clone();
+    let session_id = session["id"].clone();
+    let memory_id = memory["id"].clone();
     assert!(session_id.is_string() && memory_id.is_string());
     assert_eq!(
         profile_identity(&client),
@@ -382,7 +377,7 @@ async fn records_refresh(s3: Option<S3Fixture>) {
     );
     assert_eq!(broker.state.native_refresh.calls.load(Ordering::SeqCst), 1);
     let read_task = client
-        .task("session_get", json!({"id":session_id}), false)
+        .task("get", json!({"id":session_id}), false)
         .await
         .unwrap_or_else(|error| {
             panic!(
@@ -390,10 +385,7 @@ async fn records_refresh(s3: Option<S3Fixture>) {
                 error.code
             )
         });
-    assert_eq!(
-        read_task["result"]["session"]["input"]["title"],
-        "Native OAuth records"
-    );
+    assert_eq!(read_task["title"], "refresh-task");
     assert_eq!(
         client
             .memory("memory_get", json!({"id":memory_id}), 0)
@@ -433,15 +425,18 @@ async fn continuous_task_embedding_scan_refreshes_expired_native_without_expirin
     seed_native(&client, &broker, false);
     let session = task_value(
         client
-            .task("session_create", session_input("background-refresh"), true)
+            .task("save", session_input("background-refresh"), true)
             .await,
     );
-    task_value(client.task("create", json!({
-        "idempotency_key":"background-task", "session_id":session["result"]["id"],
-        "title":"Background embeddings", "description":"Retain the current Task document during Native refresh",
-        "task_type":"TASK", "priority":1,
-        "checks":[{"kind":"acceptance","text":"Read the existing document"},{"kind":"test","text":"Refresh a continuous embedding scan"}]
-    }), true).await);
+    task_value(
+        client
+            .task(
+                "save",
+                task_input(&session["id"], "Background embeddings"),
+                true,
+            )
+            .await,
+    );
     let before = seed_native(&client, &broker, true);
     let policy = &client.server.0.policy;
     let cancellation = Cancellation::default();
@@ -525,7 +520,7 @@ async fn native_refresh_rejection_does_not_create_local_task_or_memory_tables() 
     let client = Client::new(&broker, None);
     let before = seed_native(&client, &broker, true);
     let task = client
-        .task("session_create", session_input("denied-refresh"), true)
+        .task("save", session_input("denied-refresh"), true)
         .await;
     assert!(
         task.is_err(),
@@ -547,7 +542,7 @@ async fn native_refresh_rejection_does_not_create_local_task_or_memory_tables() 
     seed_native(&client, &broker, false);
     task_value(
         client
-            .task("session_create", session_input("fresh-native-login"), true)
+            .task("save", session_input("fresh-native-login"), true)
             .await,
     );
     assert!(
@@ -573,7 +568,7 @@ async fn native_refresh_identity_change_is_rejected_before_record_publication() 
     let before = seed_native(&client, &broker, true);
     assert!(
         client
-            .task("session_create", session_input("identity-refresh"), true)
+            .task("save", session_input("identity-refresh"), true)
             .await
             .is_err()
     );
@@ -596,7 +591,7 @@ async fn native_refresh_observes_the_task_original_cancellation() {
     let before = seed_native(&client, &broker, true);
     let cancellation = CancellationToken::new();
     let operation = client.task_at_cancel(
-        "session_create",
+        "save",
         session_input("cancel-refresh"),
         true,
         0,
@@ -641,7 +636,7 @@ async fn user_refresh(s3: Option<S3Fixture>) {
         .user_storage("user_memory_create", memory_input("refresh-user"), remote)
         .await
         .unwrap_or_else(|error| panic!("Native USER pre-admission refresh failed: {error}"));
-    let id = created["native"]["id"].clone();
+    let id = created["id"].clone();
     assert!(id.is_string());
     assert_eq!(
         profile_identity(&client),
@@ -692,7 +687,7 @@ async fn native_refresh_observes_the_task_original_deadline() {
     let original = Duration::from_secs(3);
     client.timeout(original);
     let before = seed_native(&client, &broker, true);
-    let operation = client.task("session_create", session_input("deadline-refresh"), true);
+    let operation = client.task("save", session_input("deadline-refresh"), true);
     tokio::pin!(operation);
     tokio::select! {
         biased;
