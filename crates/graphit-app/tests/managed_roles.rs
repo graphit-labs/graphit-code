@@ -202,7 +202,7 @@ async fn compiled_install_sync_three_roles_and_captured_raw_precedence() {
             "shell_tool = false"
         }));
         if role == "scout" {
-            assert!(bytes.contains("without changing records or code"));
+            assert!(bytes.contains("Recall and locate; change nothing."));
         }
         assert!(bytes.contains(&format!("{}-{role}", f.project.brand().key())));
     }

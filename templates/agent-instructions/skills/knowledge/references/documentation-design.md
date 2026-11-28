@@ -10,7 +10,7 @@ Before writing, find what exists: search the domain, read its index page, and ch
 - Reference: exact commands, options, fields and errors, generated from or checked against the code.
 - Architecture: how the parts fit together, briefly. Do not restate the code or list internal invariants.
 
-Place each page under its domain in `{{ docs_dir }}/`, link it from the domain index, and set frontmatter `previous`/`next` where the page is a step in a reading path. Keep page slugs stable; a moved page breaks links.
+Place each page under its domain in the docs directory, link it from the domain index, and set frontmatter `previous`/`next` where the page is a step in a reading path. Keep page slugs stable; a moved page breaks links.
 
 ## Keep it true
 

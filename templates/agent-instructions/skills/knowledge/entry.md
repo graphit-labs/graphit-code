@@ -1,6 +1,6 @@
 # {{ brand_display }} Knowledge
 
-Knowledge is the project's maintained documentation: Markdown under `{{ docs_dir }}/`, indexed into a searchable wiki and organized by business domain and reader goal. It changes in the same work unit as the behaviour it describes, because a page that drifts from the code misleads every later reader. Task holds plans and results, AST shows what the code does, Memory holds durable lessons.
+Knowledge is the project's maintained documentation: Markdown under {% if publication_scope | default("project") == "global" %}the docs directory of the active PROJECT (its project skill, from `{{ mcp_tool_module_skill }}` with `module: knowledge`, names it){% else %}`{{ docs_dir }}/`{% endif %}, indexed into a searchable wiki and organized by business domain and reader goal. It changes in the same work unit as the behaviour it describes, because a page that drifts from the code misleads every later reader. Task holds plans and results, AST shows what the code does, Memory holds durable lessons.
 
 {% include "shared/persistence-boundary.md" %}
 
@@ -22,7 +22,7 @@ Find the pages that cover the question, read them, and check what they say again
 ## Examples
 
 - Search: `{"query": "archive a project", "limit": 5}`
-- Read: `{"slug": "<slug from search>"}` or `{"path": "{{ docs_dir }}/guides/projects.md", "lines": {"start": 1, "end": 40}}`
+- Read: `{"slug": "<slug from search>"}` or `{"path": "docs/guides/projects.md", "lines": {"start": 1, "end": 40}}`
 - Lint: `{"view": "lint"}`
 
 ## References

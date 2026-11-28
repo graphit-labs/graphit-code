@@ -1001,9 +1001,7 @@ fn native_hooks_publish_current_host_documents_and_single_global_kimi_hook() {
             ));
             let contents = fs::read_to_string(&rule).unwrap();
             assert!(contents.starts_with("---\nalwaysApply: true\n---"));
-            assert!(
-                contents.contains("Use the connected MCP catalog for every Graphit operation.")
-            );
+            assert!(contents.contains("Use the connected MCP tools for every Graphit operation"));
             assert!(contents.contains("<task_rule>"));
             assert!(contents.contains("<doc_rule>"));
             let mut remove = input.clone();

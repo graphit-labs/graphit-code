@@ -161,7 +161,6 @@ pub(super) fn read(
     .map_err(|_| error("broker_instruction_layer_unavailable"))?;
     candidates.extend(broker.candidates(set.candidates()));
     let mut values = BTreeMap::new();
-    values.insert("tool_transport".to_owned(), "role".to_owned());
     values.insert("brand".to_owned(), paths.brand().key().to_owned());
     values.insert("brand_display".to_owned(), paths.brand().key().to_owned());
     let docs_dir = state

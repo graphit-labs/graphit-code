@@ -358,11 +358,7 @@ async fn root_authority_exact_reference_and_observed_override_fail_closed() {
     );
     let global_entry = fixture.paths.root().join("rules/skills/ast/entry.md");
     std::fs::create_dir_all(global_entry.parent().unwrap()).unwrap();
-    std::fs::write(
-        &global_entry,
-        "Root Global {{ tool_transport }} {{ brand }}",
-    )
-    .unwrap();
+    std::fs::write(&global_entry, "Root Global {{ brand }}").unwrap();
     assert_eq!(
         value(
             runtime
@@ -370,7 +366,7 @@ async fn root_authority_exact_reference_and_observed_override_fail_closed() {
                 .await
                 .unwrap()
         )["content"],
-        "Root Global root graphit"
+        "Root Global graphit"
     );
     let project_entry = fixture.projects[0]
         .0

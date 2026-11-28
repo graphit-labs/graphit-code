@@ -346,7 +346,7 @@ pub(crate) static ENTRIES: &[Entry] = &[
         read_only: true,
         schema: schema::<input::Git>,
         parse: parse::<input::Git>,
-        description: "Read git status and the worktree (default) or staged diff.",
+        description: "Read git status, or the worktree or staged diff when diff is set.",
         surfaces: ROLE,
     },
 ];
@@ -979,6 +979,8 @@ mod tests {
 
     #[test]
     fn exact_tool_names_per_surface_and_lean_schemas() {
+        // Templates may name exactly these tools (graphit-runtime checks them).
+        assert_eq!(names(ENTRIES.iter()), graphit_runtime::AGENT_TOOLS);
         assert_eq!(
             names(surface(Surface::Root)),
             [

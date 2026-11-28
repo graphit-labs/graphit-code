@@ -87,15 +87,13 @@ async fn root_native_hosts_use_the_shared_codec_and_current_project_admission() 
                 Engine::Kiro | Engine::Kimi | Engine::OpenCode => wire.clone(),
             };
             if matches!(event, Event::PostInvocation) {
-                assert!(body.contains("checkpoint the active Task and session"));
+                assert!(body.contains("note progress on the task and session"));
                 assert!(!body.contains("PROJECT Memory state:"));
             } else {
                 assert!(body.contains("PROJECT Memory state: no_corpus."));
-                assert!(
-                    body.contains("Use the connected MCP catalog for every Graphit operation.")
-                );
+                assert!(body.contains("Use the connected MCP tools for every Graphit operation"));
                 assert_eq!(
-                    body.contains("Cursor: apply the installed workflow"),
+                    body.contains("Cursor: apply the workflow"),
                     matches!(engine, Engine::Cursor)
                 );
                 assert_eq!(
@@ -140,7 +138,7 @@ async fn quiet_native_boundaries_do_not_require_record_permissions() {
             .as_text()
             .unwrap()
             .text
-            .contains("checkpoint the active Task and session")
+            .contains("note progress on the task and session")
     );
     let denied = connection
         .call_tool(request(json!({"engine":"claude","event":"SessionStart"})))

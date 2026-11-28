@@ -253,7 +253,7 @@ async fn compiled_fresh_init_opens_anonymous_local_ui_without_browser_configurat
     let hook = String::from_utf8(hook.stdout).unwrap();
     assert!(hook.contains("<GRAPHIT>"), "{hook}");
     assert!(
-        hook.contains("Use the connected MCP catalog for every Graphit operation."),
+        hook.contains("Use the connected MCP tools for every Graphit operation"),
         "{hook}"
     );
     assert!(hook.contains("USER Memory state: loaded"), "{hook}");

@@ -241,6 +241,21 @@ fn hub_templates_route_lifecycle_through_one_install_tool_and_explicit_reruns() 
 }
 
 #[test]
+fn global_knowledge_skill_renders_without_a_docs_root() {
+    let set = skill_templates(Module::Knowledge).unwrap();
+    let mut data = data("graphit");
+    data.remove("docs_dir");
+    data.insert("publication_scope".into(), "global".into());
+    let original = request();
+    for entry in std::iter::once(set.body_entry()).chain(set.references().iter().map(|r| r.entry)) {
+        render(entry, set, &data, &original);
+    }
+    let body = render(set.body_entry(), set, &data, &original).into_body();
+    assert!(body.contains("the docs directory of the active PROJECT"));
+    assert!(body.contains("catalog_s_g__module_skill"));
+}
+
+#[test]
 fn seven_other_modules_are_explicit_errors_not_empty_skills() {
     for module in [
         Module::Daemon,

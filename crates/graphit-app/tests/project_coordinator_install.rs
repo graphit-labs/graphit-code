@@ -700,7 +700,7 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
                 let profile =
                     fs::read_to_string(selected_root.join(published.profile.as_ref().unwrap()))?;
                 assert!(
-                    profile.contains("Use the connected MCP catalog for every Graphit operation.")
+                    profile.contains("Use the connected MCP tools for every Graphit operation")
                 );
                 for tag in ["task_rule", "mem_rule", "ast_rule", "hub_rule", "doc_rule"] {
                     assert!(

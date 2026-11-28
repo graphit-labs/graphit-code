@@ -561,7 +561,7 @@ async fn actual_project_memory_states_projection_version_and_readonly_channels()
         let text = body(&output);
         assert!(text.contains("PROJECT Memory state: loaded."));
         assert!(text.contains("USER Memory was not loaded by this hook."));
-        assert!(text.contains("Task sessions and claims were not restored or changed"));
+        assert!(text.contains("Task sessions were not loaded by this hook"));
         for tag in ["task_rule", "mem_rule", "ast_rule", "hub_rule", "doc_rule"] {
             assert!(text.contains(&format!("<{tag}>")));
         }
@@ -606,8 +606,8 @@ async fn actual_project_memory_states_projection_version_and_readonly_channels()
             .await
             .unwrap(),
     );
-    assert!(text.contains("Do not acquire a claim, including your own Task"));
-    assert!(text.contains("catalog_g__task_search"));
+    assert!(text.contains("The coordinator plans, revises and closes work"));
+    assert!(text.contains("catalog_g__task_find"));
     assert_eq!(
         before,
         NativeMemoryStore::list(ctx.snapshot(), &read, Default::default(), read_limits())

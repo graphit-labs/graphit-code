@@ -333,7 +333,6 @@ fn execute(
     candidates.extend(broker.candidates(set.candidates()));
     let brand = installation_paths.brand();
     let mut values = BTreeMap::from([
-        ("tool_transport".to_owned(), "root".to_owned()),
         (
             "publication_scope".to_owned(),
             if selection.is_some() {

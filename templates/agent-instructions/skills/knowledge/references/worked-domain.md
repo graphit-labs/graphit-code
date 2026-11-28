@@ -1,6 +1,6 @@
 # Worked case: project lifecycle
 
-A change adds archiving to projects. The docs live under `{{ docs_dir }}/`.
+A change adds archiving to projects.
 
 1. Find what exists: `{{ mcp_tool_knowledge_search }}` `{"query": "project lifecycle archive", "limit": 5}` returns `projects/index` and `projects/guides/manage`. Read both with `{{ mcp_tool_knowledge_get }}`.
 2. Check the code: AST shows the new `archive` and `restore` endpoints and that archived projects are hidden from the list but still readable by id.
