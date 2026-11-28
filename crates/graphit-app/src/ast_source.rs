@@ -198,7 +198,7 @@ pub struct SourceParameters {
     /// Type of --entity-key (default: string); int64 must be explicit.
     #[arg(long, value_enum, requires = "entity_key")]
     #[serde(skip)]
-    pub entity_key_type: Option<crate::graph_entry::KeyType>,
+    pub entity_key_type: Option<KeyType>,
     #[arg(long)]
     #[serde(
         default,
@@ -291,6 +291,13 @@ pub struct SourceArguments {
         skip_serializing_if = "Option::is_none"
     )]
     pub project_version: Option<String>,
+}
+
+/// How `--entity-key` is typed.
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub enum KeyType {
+    String,
+    Int64,
 }
 
 fn cli_entity_key(value: &str) -> Result<crate::graph_server::GraphKey, String> {
@@ -435,7 +442,7 @@ impl SourceParameters {
     pub(crate) fn native_key(
         &self,
     ) -> Result<Option<graphit_data::GraphAnchorKey<'_>>, &'static str> {
-        use crate::{graph_entry::KeyType, graph_server::GraphKey};
+        use crate::graph_server::GraphKey;
         let Some(key) = &self.entity_key else {
             return Ok(None);
         };
@@ -656,7 +663,36 @@ pub(crate) async fn connect_source<H: rmcp::ClientHandler>(
     original: &RequestContext<'_>,
     handler: H,
 ) -> io::Result<rmcp::service::RunningService<rmcp::RoleClient, H>> {
-    connect_mount(installation, address, client, original, handler, "mcp").await
+    connect_mount(
+        installation,
+        address,
+        client,
+        original,
+        handler,
+        "mcp",
+        false,
+    )
+    .await
+}
+
+/// The CLI's connection to the agent catalogue (`/mcp`), delivering JSON.
+pub(crate) async fn connect_catalog<H: rmcp::ClientHandler>(
+    installation: &InstallationPaths,
+    address: SocketAddr,
+    client: &reqwest::Client,
+    original: &RequestContext<'_>,
+    handler: H,
+) -> io::Result<rmcp::service::RunningService<rmcp::RoleClient, H>> {
+    connect_mount(
+        installation,
+        address,
+        client,
+        original,
+        handler,
+        "mcp",
+        true,
+    )
+    .await
 }
 
 /// A private SDK connection to the hidden CLI mount (`/admin/mcp`, JSON output).
@@ -674,6 +710,7 @@ pub(crate) async fn connect_admin<H: rmcp::ClientHandler>(
         original,
         handler,
         "admin/mcp",
+        false,
     )
     .await
 }
@@ -686,6 +723,7 @@ async fn connect_mount<H: rmcp::ClientHandler>(
     original: &RequestContext<'_>,
     handler: H,
     mount: &str,
+    json: bool,
 ) -> io::Result<rmcp::service::RunningService<rmcp::RoleClient, H>> {
     if !address.ip().is_loopback() {
         return Err(io::Error::new(
@@ -694,7 +732,13 @@ async fn connect_mount<H: rmcp::ClientHandler>(
         ));
     }
     let deadline = tokio::time::Instant::from_std(original.snapshot().required_deadline()?);
-    let headers = runtime_headers(installation, original).await?;
+    let mut headers = runtime_headers(installation, original).await?;
+    if json {
+        headers.insert(
+            HeaderName::from_static(crate::mcp_output::JSON_HEADER),
+            HeaderValue::from_static("json"),
+        );
+    }
     let config = StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/{mount}"))
         .custom_headers(headers);
     let transport = StreamableHttpClientTransport::with_client(

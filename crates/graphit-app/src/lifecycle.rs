@@ -114,7 +114,7 @@ impl Context<'_> {
                 remove_identity,
             )
             .await?;
-            let version = graphit_app::task_entry::captured_project_version(
+            let version = graphit_app::cli_catalog::checkout_version(
                 self.installation,
                 project.root(),
                 self.original,

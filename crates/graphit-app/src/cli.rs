@@ -16,8 +16,11 @@ use std::{
 
 use crate::{build_metadata::Metadata, package, presentation, version};
 use graphit_app::{
-    ast_source::SourceArguments, auth_active, auth_cli, auth_entry,
-    foreground_source::ForegroundSource, service_entry::ServiceCommand, source_entry,
+    auth_active, auth_cli, auth_entry,
+    cli_catalog::{self, Call, Mount},
+    foreground_source::ForegroundSource,
+    service_entry::ServiceCommand,
+    source_entry,
 };
 
 #[derive(Parser)]
@@ -71,9 +74,9 @@ enum Command {
     Now(graphit_app::now_entry::Arguments),
     #[command(name = "_session-hook", hide = true)]
     SessionHook(graphit_app::session_hook_entry::Arguments),
-    /// Read, search, validate, or export project documentation.
+    /// Search, read, list, ask or export project Knowledge.
     Knowledge(KnowledgeArguments),
-    /// Read, search, edit, or index authorized Memory records.
+    /// Search, read, save, delete or index Memory records.
     Memory(MemoryArguments),
     /// Manage authentication providers in the private installation.
     Provider(Box<auth_cli::ProviderArguments>),
@@ -97,16 +100,16 @@ enum Command {
     Coordinator(graphit_app::project_coordinator_install::client::Arguments),
     /// Install or select local embedding models.
     Models(ModelsArguments),
-    /// Read, update, and export Task and Session records.
-    Task(Box<graphit_app::task_entry::Arguments>),
-    /// Inspect links between records and documentation.
-    References(graphit_app::references_entry::Arguments),
+    /// Find, read, save, note and export tasks and sessions.
+    Task(TaskArguments),
+    /// List references from or to a task, session or Knowledge page.
+    References(cli_catalog::References),
     /// Inspect indexes or request project reprocessing.
     Index(graphit_app::index_entry::Arguments),
     /// Configure Git hooks and bind native Task/Memory state to commits and merges.
     Git(graphit_app::git_records::Arguments),
-    /// Inspect source from the authenticated local service.
-    Ast(Box<AstArguments>),
+    /// Search, query and read the code graph.
+    Ast(AstArguments),
     /// Serve the MCP client transport over standard input/output.
     Mcp(McpArguments),
     /// Run or manage the authenticated local Source service.
@@ -120,15 +123,7 @@ struct KnowledgeArguments {
 #[derive(Subcommand)]
 enum KnowledgeCommand {
     #[command(flatten)]
-    Records(graphit_app::knowledge_catalogue_entry::Command),
-    /// Return the final answer from the service's captured provider binding.
-    Ask(graphit_app::knowledge_ask_entry::Arguments),
-    /// Search an authorized PROJECT or an installed Knowledge artifact.
-    Search(graphit_app::knowledge_search_entry::Arguments),
-    /// Read complete native Knowledge Markdown, or an explicit line/pattern slice.
-    Source(graphit_app::knowledge_source_entry::Arguments),
-    /// Read committed document synchronization history in the selected PROJECT.
-    Log(graphit_app::knowledge_log_entry::Arguments),
+    Records(cli_catalog::KnowledgeCommand),
     /// Freeze the current Knowledge snapshots and export an installable native package.
     Export(graphit_app::knowledge_export_entry::Arguments),
 }
@@ -140,7 +135,7 @@ struct MemoryArguments {
 #[derive(Subcommand)]
 enum MemoryCommand {
     #[command(flatten)]
-    Records(Box<graphit_app::memory_entry::Command>),
+    Records(cli_catalog::MemoryCommand),
     /// Ensure or explicitly refresh lexical indexes and configured embeddings.
     Index(graphit_app::memory_index_entry::Arguments),
 }
@@ -151,12 +146,15 @@ struct AstArguments {
 }
 #[derive(Subcommand)]
 enum AstCommand {
-    /// Read indexed source or the physical file in the retained project version.
-    Source(SourceArguments),
+    #[command(flatten)]
+    Graph(cli_catalog::AstCommand),
     /// Export a published PROJECT graph or an installed AST context.
     Export(graphit_app::ast_export_entry::Arguments),
-    #[command(flatten)]
-    Graph(graphit_app::graph_entry::Command),
+}
+#[derive(clap::Args)]
+struct TaskArguments {
+    #[command(subcommand)]
+    command: cli_catalog::TaskCommand,
 }
 #[derive(clap::Args)]
 struct McpArguments {
@@ -512,25 +510,6 @@ pub(crate) fn run(
     let Some(mut command) = arguments.command else {
         return ExitCode::from(2);
     };
-    if let Command::Memory(MemoryArguments {
-        command: MemoryCommand::Records(records),
-    }) = &mut command
-    {
-        let selection = records.selection_mut();
-        if selection.scope == graphit_app::memory_index_entry::Scope::User
-            && (selection.project_dir.is_some()
-                || selection.project_id.is_some()
-                || arguments.project_version.is_some())
-        {
-            let error = parser.error(clap::error::ErrorKind::ArgumentConflict,
-                "--scope user cannot be combined with --project-dir, --project-id, or --project-version");
-            return if error.print().is_ok() {
-                ExitCode::from(2)
-            } else {
-                ExitCode::FAILURE
-            };
-        }
-    }
     if let (Some(version), Command::Projects(projects)) =
         (arguments.project_version.as_deref(), &mut command)
         && let Err(reason) = projects.command.apply_project_version(version)
@@ -606,10 +585,8 @@ pub(crate) fn run(
         Ok(code) => code,
         Err(error) => {
             diagnostic(metadata.brand().binary_name(), error.as_ref());
-            if let Some(code) = graphit_app::remote_hub_catalog::client::cli_exit_code(
-                error.as_ref(),
-            )
-            .or_else(|| graphit_app::remote_file_install::lifecycle::cli_exit_code(error.as_ref()))
+            if let Some(code) =
+                graphit_app::remote_file_install::lifecycle::cli_exit_code(error.as_ref())
             {
                 return ExitCode::from(code);
             }
@@ -634,22 +611,66 @@ pub(crate) fn run(
     }
 }
 
+/// A tool's own `{error:{code,message}}` anywhere in the error chain.
+fn tool_error<'a>(
+    error: &'a (dyn std::error::Error + 'static),
+) -> Option<&'a cli_catalog::ToolError> {
+    let mut cause = Some(error);
+    while let Some(error) = cause {
+        let inner = error
+            .downcast_ref::<io::Error>()
+            .and_then(io::Error::get_ref)
+            .map(|inner| inner as &(dyn std::error::Error + 'static));
+        if let Some(tool) = inner
+            .unwrap_or(error)
+            .downcast_ref::<cli_catalog::ToolError>()
+        {
+            return Some(tool);
+        }
+        cause = error.source();
+    }
+    None
+}
+
+/// Errors go to stderr: `{error:{code,message}}` with `--json`, otherwise readable lines.
 fn diagnostic(prefix: &str, error: &(dyn std::error::Error + 'static)) {
     use io::Write;
     let mut output = io::stderr().lock();
-    let message = if presentation::format() == graphit_app::cli_output::Format::Text {
+    let tool = tool_error(error);
+    if presentation::format() == graphit_app::cli_output::Format::Json {
+        let (code, message) = match tool {
+            Some(tool) => (tool.code.clone(), tool.message.clone()),
+            None => {
+                let mut message = error.to_string();
+                let mut cause = error.source();
+                while let Some(error) = cause {
+                    message.push_str(": ");
+                    message.push_str(&error.to_string());
+                    cause = error.source();
+                }
+                ("failed".to_owned(), message)
+            }
+        };
+        let _ = writeln!(
+            output,
+            "{}",
+            serde_json::json!({"error":{"code":code,"message":message}})
+        );
+        return;
+    }
+    if let Some(tool) = tool {
+        let message = graphit_app::cli_output::diagnostic(&tool.message);
+        let _ = writeln!(output, "error: {prefix}: {message}");
+        return;
+    }
+    let _ = write!(
+        output,
+        "error: {prefix}: {}",
         graphit_app::cli_output::diagnostic(&error.to_string())
-    } else {
-        error.to_string()
-    };
-    let _ = write!(output, "error: {prefix}: {message}");
+    );
     let mut cause = error.source();
     while let Some(error) = cause {
-        let message = if presentation::format() == graphit_app::cli_output::Format::Text {
-            graphit_app::cli_output::diagnostic(&error.to_string())
-        } else {
-            error.to_string()
-        };
+        let message = graphit_app::cli_output::diagnostic(&error.to_string());
         let _ = write!(output, "\n  Cause: {message}");
         cause = error.source();
     }
@@ -696,114 +717,23 @@ fn command_project(
         Command::Memory(MemoryArguments {
             command: MemoryCommand::Index(arguments),
         }) => arguments.project_dir.as_deref(),
-        Command::Memory(MemoryArguments {
-            command: MemoryCommand::Records(arguments),
-        }) => arguments.selection_mut().project_dir.as_deref(),
         Command::Mcp(arguments) if !arguments.role => arguments.project_dir.as_deref(),
-        Command::Knowledge(KnowledgeArguments {
-            command: KnowledgeCommand::Ask(arguments),
-        }) => arguments.project_dir.as_deref().map(std::path::Path::new),
         Command::Knowledge(KnowledgeArguments {
             command: KnowledgeCommand::Export(arguments),
         }) => arguments.project_dir.as_deref(),
-        Command::Knowledge(KnowledgeArguments {
-            command: KnowledgeCommand::Search(arguments),
-        }) => arguments.project_dir.as_deref(),
-        Command::Knowledge(KnowledgeArguments {
-            command: KnowledgeCommand::Source(arguments),
-        }) => arguments.project_dir.as_deref(),
-        Command::Knowledge(KnowledgeArguments {
-            command: KnowledgeCommand::Log(arguments),
-        }) => arguments.project_dir.as_deref(),
-        Command::Knowledge(KnowledgeArguments {
-            command: KnowledgeCommand::Records(arguments),
-        }) => arguments.selection_mut().project_dir.as_deref(),
-        Command::Index(arguments) => arguments.command.selection_mut().project_dir.as_deref(),
-        Command::References(arguments) => arguments.command.selection_mut().project_dir.as_deref(),
-        Command::Task(arguments) => arguments.command.selection_mut().project_dir.as_deref(),
         Command::Ast(ast) => match &mut ast.command {
-            AstCommand::Graph(command) => command
-                .selection_mut()
-                .and_then(|selection| selection.project_dir.as_deref()),
-            AstCommand::Source(source) => source.project_dir.as_deref().map(std::path::Path::new),
             AstCommand::Export(arguments) => arguments.project_dir.as_deref(),
+            AstCommand::Graph(_) => None,
         },
         _ => None,
     };
     let directory = explicit_project.map_or_else(|| cwd.to_owned(), |path| cwd.join(path));
     let project = ProjectPaths::discover(directory, installation)?;
-    match command {
-        Command::Knowledge(KnowledgeArguments {
-            command: KnowledgeCommand::Records(arguments),
-        }) => {
-            let selection = arguments.selection_mut();
-            if selection.project_dir.is_some() {
-                selection.project_dir = Some(project.root().to_owned());
-            }
-        }
-        Command::Index(arguments) => {
-            let selection = arguments.command.selection_mut();
-            if selection.project_dir.is_some() {
-                selection.project_dir = Some(project.root().to_owned());
-            }
-        }
-        Command::References(arguments) => {
-            let selection = arguments.command.selection_mut();
-            if selection.project_dir.is_some() {
-                selection.project_dir = Some(project.root().to_owned());
-            }
-        }
-        Command::Task(arguments) => {
-            let selection = arguments.command.selection_mut();
-            if selection.project_dir.is_some() {
-                selection.project_dir = Some(project.root().to_owned());
-            }
-        }
-        Command::Memory(MemoryArguments {
-            command: MemoryCommand::Records(arguments),
-        }) => {
-            let selection = arguments.selection_mut();
-            if selection.project_dir.is_some() {
-                selection.project_dir = Some(project.root().to_owned());
-            }
-        }
-        Command::Ast(ast) => match &mut ast.command {
-            AstCommand::Graph(command) => {
-                if let Some(selection) = command.selection_mut()
-                    && selection.project_dir.is_some()
-                {
-                    selection.project_dir = Some(project.root().to_owned());
-                }
-            }
-            AstCommand::Source(arguments) => {
-                if arguments.project_dir.is_some() {
-                    arguments.project_dir = Some(
-                        project
-                            .root()
-                            .to_str()
-                            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
-                            .to_owned(),
-                    );
-                }
-            }
-            AstCommand::Export(arguments) => {
-                if arguments.project_dir.is_some() {
-                    arguments.project_dir = Some(project.root().to_owned());
-                }
-            }
-        },
-        Command::Knowledge(KnowledgeArguments {
-            command: KnowledgeCommand::Ask(arguments),
-        }) if arguments.project_dir.is_some() => {
-            arguments.project_dir = Some(
-                project
-                    .root()
-                    .to_str()
-                    .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
-                    .to_owned(),
-            );
-        }
-        _ => {}
+    if let Command::Ast(ast) = command
+        && let AstCommand::Export(arguments) = &mut ast.command
+        && arguments.project_dir.is_some()
+    {
+        arguments.project_dir = Some(project.root().to_owned());
     }
     Ok(project)
 }
@@ -1010,22 +940,6 @@ fn dispatch(
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
-            if let Some(call) = graphit_app::foreground_project_control::client::mcp_call(
-                &arguments.command,
-                &installation,
-            )? {
-                let mut output = presentation::stdout();
-                let status = runtime.block_on(graphit_app::task_entry::run(
-                    &installation,
-                    &reqwest::Client::new(),
-                    call,
-                    policy.content(),
-                    &original,
-                    &mut output,
-                ))?;
-                output.flush()?;
-                return Ok(status);
-            }
             let prepared =
                 graphit_app::foreground_project_control::client::prepare(arguments, &installation)?;
             if matches!(
@@ -1169,6 +1083,18 @@ fn dispatch(
         }
         command => command,
     };
+    if let Some((call, export)) = catalog_call(&mut command, &installation)? {
+        return catalog_dispatch(
+            call,
+            export,
+            &installation,
+            &cwd,
+            &variables,
+            inline,
+            selected_version,
+            metadata,
+        );
+    }
     if let Command::Mcp(arguments) = &mut command
         && (arguments.role
             || variables
@@ -1212,24 +1138,12 @@ fn dispatch(
         Command::Hub(arguments) => arguments.command.global(),
         Command::Mcp(arguments) if arguments.live_user => true,
         Command::Ast(ast) => match &mut ast.command {
-            AstCommand::Graph(graph) => graph
-                .selection_mut()
-                .is_none_or(|selection| selection.context.is_some()),
-            AstCommand::Source(source) => source.context.is_some() && source.project_dir.is_none(),
             AstCommand::Export(arguments) => arguments.context.is_some(),
+            AstCommand::Graph(_) => false,
         },
-        Command::Knowledge(KnowledgeArguments {
-            command: KnowledgeCommand::Search(arguments),
-        }) => arguments.artifact_id.is_some(),
-        Command::Knowledge(KnowledgeArguments {
-            command: KnowledgeCommand::Source(arguments),
-        }) => arguments.artifact_id.is_some(),
         Command::Knowledge(KnowledgeArguments {
             command: KnowledgeCommand::Export(arguments),
         }) => arguments.artifact_id.is_some(),
-        Command::Memory(MemoryArguments {
-            command: MemoryCommand::Records(arguments),
-        }) => arguments.selection_mut().scope == graphit_app::memory_index_entry::Scope::User,
         Command::Memory(MemoryArguments {
             command: MemoryCommand::Index(arguments),
         }) => arguments.scope == graphit_app::memory_index_entry::Scope::User,
@@ -1450,41 +1364,7 @@ fn dispatch(
             Command::Ast(ast) => {
                 let mut output = presentation::stdout();
                 match ast.command {
-                    AstCommand::Graph(graph) => {
-                        original.check()?;
-                        let prepared = graph.prepare(policy.content())?;
-                        runtime.block_on(ensure_source(
-                            &installation,
-                            &variables,
-                            policy.content(),
-                            &original,
-                            None,
-                        ))?;
-                        runtime.block_on(graphit_app::graph_entry::run(
-                            &installation,
-                            &client,
-                            prepared,
-                            policy.content(),
-                            &original,
-                            &mut output,
-                        ))?;
-                    }
-                    AstCommand::Source(source) => {
-                        runtime.block_on(ensure_source(
-                            &installation,
-                            &variables,
-                            policy.content(),
-                            &original,
-                            None,
-                        ))?;
-                        runtime.block_on(source_entry::call_source(
-                            &installation,
-                            &client,
-                            &source,
-                            &original,
-                            &mut io::stdout().lock(),
-                        ))?;
-                    }
+                    AstCommand::Graph(_) => unreachable!("catalogue command"),
                     AstCommand::Export(arguments) => {
                         let prepared =
                             graphit_app::ast_export_entry::prepare(&arguments, None, &original)?;
@@ -1506,27 +1386,6 @@ fn dispatch(
                 output.flush()?;
             }
             Command::Memory(MemoryArguments {
-                command: MemoryCommand::Records(mut arguments),
-            }) => {
-                let (operation, body) = arguments.prepare(policy.content().max_input_bytes)?;
-                runtime.block_on(ensure_source(
-                    &installation,
-                    &variables,
-                    policy.content(),
-                    &original,
-                    None,
-                ))?;
-                let mut output = presentation::stdout();
-                runtime.block_on(graphit_app::memory_entry::call_native(
-                    &installation,
-                    operation,
-                    body,
-                    &original,
-                    &mut output,
-                ))?;
-                output.flush()?;
-            }
-            Command::Memory(MemoryArguments {
                 command: MemoryCommand::Index(arguments),
             }) => {
                 let mut output = presentation::stdout();
@@ -1543,46 +1402,6 @@ fn dispatch(
                     None,
                 ))?;
                 runtime.block_on(graphit_app::memory_index_entry::call(
-                    &installation,
-                    prepared,
-                    &original,
-                    &mut output,
-                ))?;
-            }
-            Command::Knowledge(KnowledgeArguments {
-                command: KnowledgeCommand::Search(arguments),
-            }) => {
-                let mut output = presentation::stdout();
-                let prepared =
-                    graphit_app::knowledge_search_entry::prepare(&arguments, None, &original)?;
-                runtime.block_on(ensure_source(
-                    &installation,
-                    &variables,
-                    policy.content(),
-                    &original,
-                    None,
-                ))?;
-                runtime.block_on(graphit_app::knowledge_search_entry::call(
-                    &installation,
-                    prepared,
-                    &original,
-                    &mut output,
-                ))?;
-            }
-            Command::Knowledge(KnowledgeArguments {
-                command: KnowledgeCommand::Source(arguments),
-            }) => {
-                let mut output = presentation::stdout();
-                let prepared =
-                    graphit_app::knowledge_source_entry::prepare(&arguments, None, &original)?;
-                runtime.block_on(ensure_source(
-                    &installation,
-                    &variables,
-                    policy.content(),
-                    &original,
-                    None,
-                ))?;
-                runtime.block_on(graphit_app::knowledge_source_entry::call(
                     &installation,
                     prepared,
                     &original,
@@ -1746,133 +1565,7 @@ fn dispatch(
             Ok(ExitCode::SUCCESS)
         }
         Command::Knowledge(arguments) => match arguments.command {
-            KnowledgeCommand::Records(mut arguments) => {
-                let selection = arguments.selection_mut();
-                if selection.project_dir.is_none() && selection.project_id.is_none() {
-                    selection.project_dir = Some(project.root().to_owned());
-                }
-                selection.project_version = current_version;
-                let (operation, value) = arguments.prepare()?;
-                runtime.block_on(ensure_source(
-                    &installation,
-                    &variables,
-                    policy.content(),
-                    &original,
-                    None,
-                ))?;
-                let mut output = presentation::stdout();
-                let code = runtime.block_on(graphit_app::knowledge_catalogue_entry::run(
-                    &installation,
-                    operation,
-                    value,
-                    &original,
-                    &mut output,
-                ))?;
-                output.flush()?;
-                Ok(code)
-            }
-            KnowledgeCommand::Ask(mut arguments) => {
-                if arguments.project_dir.is_none() {
-                    arguments.project_dir = Some(
-                        project
-                            .root()
-                            .to_str()
-                            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
-                            .to_owned(),
-                    );
-                }
-                let version = if arguments
-                    .project_dir
-                    .as_deref()
-                    .is_some_and(|root| std::path::Path::new(root) == project.root())
-                {
-                    current_version.as_deref()
-                } else {
-                    selected_version.as_deref()
-                };
-                let mut output = io::stdout().lock();
-                let prepared =
-                    graphit_app::knowledge_ask_entry::prepare(&arguments, version, &original)?;
-                runtime.block_on(ensure_source(
-                    &installation,
-                    &variables,
-                    policy.content(),
-                    &original,
-                    arguments.project_dir.as_deref().map(std::path::Path::new),
-                ))?;
-                runtime.block_on(graphit_app::knowledge_ask_entry::call(
-                    &installation,
-                    prepared,
-                    &original,
-                    &mut output,
-                ))?;
-                Ok(ExitCode::SUCCESS)
-            }
-            KnowledgeCommand::Log(mut arguments) => {
-                arguments.project_dir = Some(project.root().to_owned());
-                let mut output = presentation::stdout();
-                let prepared = graphit_app::knowledge_log_entry::prepare(
-                    &arguments,
-                    current_version.as_deref(),
-                    &original,
-                )?;
-                runtime.block_on(ensure_source(
-                    &installation,
-                    &variables,
-                    policy.content(),
-                    &original,
-                    arguments.project_dir.as_deref(),
-                ))?;
-                runtime.block_on(graphit_app::knowledge_search_entry::call(
-                    &installation,
-                    prepared,
-                    &original,
-                    &mut output,
-                ))?;
-                Ok(ExitCode::SUCCESS)
-            }
-            KnowledgeCommand::Search(mut arguments) => {
-                arguments.project_dir = Some(project.root().to_owned());
-                let version = current_version.as_deref();
-                let mut output = presentation::stdout();
-                let prepared =
-                    graphit_app::knowledge_search_entry::prepare(&arguments, version, &original)?;
-                runtime.block_on(ensure_source(
-                    &installation,
-                    &variables,
-                    policy.content(),
-                    &original,
-                    arguments.project_dir.as_deref(),
-                ))?;
-                runtime.block_on(graphit_app::knowledge_search_entry::call(
-                    &installation,
-                    prepared,
-                    &original,
-                    &mut output,
-                ))?;
-                Ok(ExitCode::SUCCESS)
-            }
-            KnowledgeCommand::Source(mut arguments) => {
-                arguments.project_dir = Some(project.root().to_owned());
-                let version = current_version.as_deref();
-                let mut output = presentation::stdout();
-                let prepared =
-                    graphit_app::knowledge_source_entry::prepare(&arguments, version, &original)?;
-                runtime.block_on(ensure_source(
-                    &installation,
-                    &variables,
-                    policy.content(),
-                    &original,
-                    arguments.project_dir.as_deref(),
-                ))?;
-                runtime.block_on(graphit_app::knowledge_source_entry::call(
-                    &installation,
-                    prepared,
-                    &original,
-                    &mut output,
-                ))?;
-                Ok(ExitCode::SUCCESS)
-            }
+            KnowledgeCommand::Records(_) => unreachable!("catalogue command"),
             KnowledgeCommand::Export(mut arguments) => {
                 arguments.project_dir = Some(project.root().to_owned());
                 let mut output = presentation::stdout();
@@ -1897,33 +1590,6 @@ fn dispatch(
                 Ok(ExitCode::SUCCESS)
             }
         },
-        Command::Memory(MemoryArguments {
-            command: MemoryCommand::Records(mut arguments),
-        }) => {
-            let selection = arguments.selection_mut();
-            if selection.project_dir.is_none() && selection.project_id.is_none() {
-                selection.project_dir = Some(project.root().to_owned());
-            }
-            selection.project_version = current_version;
-            let (operation, body) = arguments.prepare(policy.content().max_input_bytes)?;
-            runtime.block_on(ensure_source(
-                &installation,
-                &variables,
-                policy.content(),
-                &original,
-                None,
-            ))?;
-            let mut output = presentation::stdout();
-            runtime.block_on(graphit_app::memory_entry::call_native(
-                &installation,
-                operation,
-                body,
-                &original,
-                &mut output,
-            ))?;
-            output.flush()?;
-            Ok(ExitCode::SUCCESS)
-        }
         Command::Memory(MemoryArguments {
             command: MemoryCommand::Index(mut arguments),
         }) => {
@@ -2128,167 +1794,8 @@ fn dispatch(
                 None => Ok(ExitCode::SUCCESS),
             }
         }
-        Command::Index(mut arguments) => {
-            let selection = arguments.command.selection_mut();
-            if selection.project_dir.is_none() && selection.project_id.is_none() {
-                selection.project_dir = Some(project.root().to_owned());
-            }
-            selection.project_version = current_version;
-            let (operation, value) = arguments.command.prepare()?;
-            runtime.block_on(ensure_source(
-                &installation,
-                &variables,
-                policy.content(),
-                &original,
-                None,
-            ))?;
-            let mut output = presentation::stdout();
-            let mut bytes = Vec::new();
-            runtime.block_on(graphit_app::memory_entry::call_native(
-                &installation,
-                operation,
-                value,
-                &original,
-                &mut bytes,
-            ))?;
-            let value: serde_json::Value = serde_json::from_slice(&bytes)?;
-            output.write_all(&bytes)?;
-            output.flush()?;
-            Ok(if value["timed_out"] == true {
-                ExitCode::from(3)
-            } else if value["outcome"] == "failed" {
-                ExitCode::FAILURE
-            } else {
-                ExitCode::SUCCESS
-            })
-        }
-        Command::References(mut arguments) => {
-            let selection = arguments.command.selection_mut();
-            if selection.project_dir.is_none() && selection.project_id.is_none() {
-                selection.project_dir = Some(project.root().to_owned());
-            }
-            selection.project_version = current_version;
-            let (operation, value) = arguments.command.prepare()?;
-            runtime.block_on(ensure_source(
-                &installation,
-                &variables,
-                policy.content(),
-                &original,
-                None,
-            ))?;
-            let mut output = presentation::stdout();
-            runtime.block_on(graphit_app::memory_entry::call_native(
-                &installation,
-                operation,
-                value,
-                &original,
-                &mut output,
-            ))?;
-            output.flush()?;
-            Ok(ExitCode::SUCCESS)
-        }
-        Command::Task(mut arguments) => {
-            let selection = arguments.command.selection_mut();
-            if selection.project_dir.is_none() && selection.project_id.is_none() {
-                selection.project_dir = Some(project.root().to_owned());
-            }
-            selection.project_version = if selection.project_dir.as_deref() == Some(project.root())
-            {
-                current_version
-            } else {
-                selected_version
-            };
-            let client = reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?;
-            let mut output = presentation::stdout();
-            let prepared = runtime.block_on(graphit_app::task_entry::prepare(
-                &installation,
-                &arguments.command,
-                policy.content(),
-                &original,
-            ))?;
-            runtime.block_on(ensure_source(
-                &installation,
-                &variables,
-                policy.content(),
-                &original,
-                None,
-            ))?;
-            let export = match &arguments.command {
-                graphit_app::task_entry::Command::Export(value)
-                | graphit_app::task_entry::Command::ExportSession(value) => Some(value),
-                _ => None,
-            };
-            if let Some(export) = export {
-                runtime.block_on(graphit_app::task_entry::export::run(
-                    &installation,
-                    &client,
-                    prepared,
-                    export,
-                    &original,
-                    &mut output,
-                ))?;
-                output.flush()?;
-                return Ok(ExitCode::SUCCESS);
-            }
-            runtime.block_on(graphit_app::task_entry::run(
-                &installation,
-                &client,
-                prepared,
-                policy.content(),
-                &original,
-                &mut output,
-            ))?;
-            output.flush()?;
-            Ok(ExitCode::SUCCESS)
-        }
         Command::Ast(ast) => match ast.command {
-            AstCommand::Graph(mut command) => {
-                if let Some(selection) = command.selection_mut() {
-                    if selection.context.is_some() {
-                        if selected_version.is_some() {
-                            return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
-                        }
-                    } else {
-                        if selection.project_dir.is_none() {
-                            selection.project_dir = Some(project.root().to_owned());
-                        }
-                        selection.project_version =
-                            if selection.project_dir.as_deref() == Some(project.root()) {
-                                current_version
-                            } else {
-                                selected_version
-                            };
-                    }
-                } else if selected_version.is_some() {
-                    return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
-                }
-                let mut output = presentation::stdout();
-                original.check()?;
-                let prepared = command.prepare(policy.content())?;
-                let checkout = command
-                    .selection_mut()
-                    .and_then(|selection| selection.project_dir.as_deref());
-                runtime.block_on(ensure_source(
-                    &installation,
-                    &variables,
-                    policy.content(),
-                    &original,
-                    checkout,
-                ))?;
-                runtime.block_on(graphit_app::graph_entry::run(
-                    &installation,
-                    &reqwest::Client::new(),
-                    prepared,
-                    policy.content(),
-                    &original,
-                    &mut output,
-                ))?;
-                output.flush()?;
-                Ok(ExitCode::SUCCESS)
-            }
+            AstCommand::Graph(_) => unreachable!("catalogue command"),
             AstCommand::Export(mut arguments) => {
                 if arguments.project_dir.is_none() {
                     arguments.project_dir = Some(project.root().to_owned());
@@ -2311,45 +1818,6 @@ fn dispatch(
                 runtime.block_on(graphit_app::ast_export_entry::call(
                     &installation,
                     prepared,
-                    &original,
-                    &mut output,
-                ))?;
-                output.flush()?;
-                Ok(ExitCode::SUCCESS)
-            }
-            AstCommand::Source(mut source) => {
-                if source.context.is_some() {
-                    source.project_version = selected_version;
-                }
-                if source.context.is_none() && source.project_dir.is_none() {
-                    source.project_dir = Some(
-                        project
-                            .root()
-                            .to_str()
-                            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
-                            .into(),
-                    );
-                }
-                if source.context.is_none()
-                    && source
-                        .project_dir
-                        .as_deref()
-                        .is_some_and(|p| std::path::Path::new(p) == project.root())
-                {
-                    source.project_version = current_version;
-                }
-                let mut output = io::stdout().lock();
-                runtime.block_on(ensure_source(
-                    &installation,
-                    &variables,
-                    policy.content(),
-                    &original,
-                    source.project_dir.as_deref().map(std::path::Path::new),
-                ))?;
-                runtime.block_on(source_entry::call_source(
-                    &installation,
-                    &reqwest::Client::new(),
-                    &source,
                     &original,
                     &mut output,
                 ))?;
@@ -3520,6 +2988,191 @@ async fn run_session_hook(
     Ok(ExitCode::SUCCESS)
 }
 
+/// Largest Memory body file read before the service applies its own input limit.
+const BODY_FILE_LIMIT: usize = 16 << 20;
+
+/// The tool call of a command served by the catalogue or the CLI-only admin mount.
+/// `Some(Some(file))`/`Some(None)` marks `task export` to a file or standard output.
+type Export = Option<Option<PathBuf>>;
+fn catalog_call(
+    command: &mut Command,
+    installation: &InstallationPaths,
+) -> io::Result<Option<(Call, Export)>> {
+    let call = match command {
+        Command::Task(arguments) => {
+            let export = match &arguments.command {
+                cli_catalog::TaskCommand::Export(export) => Some(export.output.clone()),
+                _ => None,
+            };
+            return Ok(Some((arguments.command.call()?, export)));
+        }
+        Command::Memory(MemoryArguments {
+            command: MemoryCommand::Records(records),
+        }) => records.call(BODY_FILE_LIMIT)?,
+        Command::References(references) => references.call()?,
+        Command::Knowledge(KnowledgeArguments {
+            command: KnowledgeCommand::Records(records),
+        }) => records.call()?,
+        Command::Ast(AstArguments {
+            command: AstCommand::Graph(graph),
+        }) => graph.call()?,
+        Command::Index(index) => index.command.call(),
+        Command::Projects(projects) => match graphit_app::foreground_project_control::client::call(
+            &projects.command,
+            installation,
+        )? {
+            Some(call) => call,
+            None => return Ok(None),
+        },
+        Command::Hub(hub) => match hub.command.catalog_call() {
+            Some(call) => call?,
+            None => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    Ok(Some((call, None)))
+}
+
+/// Resolve `--project` (default: the current checkout at its current version), start the
+/// service when needed, make the one call and print its JSON (or text) result.
+#[allow(clippy::too_many_arguments)]
+fn catalog_dispatch(
+    mut call: Call,
+    export: Export,
+    installation: &InstallationPaths,
+    cwd: &std::path::Path,
+    variables: &[(OsString, OsString)],
+    inline: Vec<(ConfigKey, serde_json::Value)>,
+    selected_version: Option<String>,
+    metadata: &Metadata<'_>,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let version_variable = metadata.brand().environment_variable("PROJECT_VERSION")?;
+    let pinned = match selected_version {
+        Some(version) => Some(version),
+        None => variables
+            .iter()
+            .find(|(key, _)| key == std::ffi::OsStr::new(&version_variable))
+            .map(|(_, value)| value.to_str().map(str::to_owned))
+            .map(|value| value.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput)))
+            .transpose()?,
+    };
+    let checkout = if call.scoped {
+        match call.project() {
+            None => match ProjectPaths::discover(cwd.to_owned(), installation) {
+                Ok(paths) => Some(paths),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            },
+            Some(selector) if cwd.join(selector).is_dir() => {
+                Some(ProjectPaths::discover(cwd.join(selector), installation)?)
+            }
+            Some(_) => None,
+        }
+    } else {
+        None
+    };
+    let keys = environment_keys()?;
+    let mut layers = vec![
+        HubResourcePolicy::distribution_defaults(metadata.brand())?,
+        ConfigStore::global(installation)?.load()?,
+    ];
+    if let Some(paths) = &checkout {
+        layers.push(ConfigStore::project(paths)?.load()?);
+    }
+    layers.push(ConfigSnapshot::capture_environment(
+        metadata.brand(),
+        &keys,
+        variables.iter().cloned(),
+    )?);
+    layers.push(command_config(metadata.brand(), inline)?);
+    let config = ConfigSnapshot::new(metadata.brand(), layers)?;
+    let policy = HubResourcePolicy::resolve(&config)?;
+    let cancel = cancellation()?;
+    let original = policy.request_context(Instant::now(), &cancel)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let selector = call.project().map(str::to_owned);
+    if let Some(paths) = &checkout {
+        let version = match &pinned {
+            Some(version) => version.clone(),
+            None => runtime.block_on(cli_catalog::checkout_version(
+                installation,
+                paths.root(),
+                &original,
+            ))?,
+        };
+        if call.mount == Mount::Admin {
+            let dir = graphit_core::native_path::NativePath::new(paths.root().to_owned())?;
+            call.set_project(None);
+            call.args.insert(
+                "selection".into(),
+                serde_json::json!({"project_dir":dir,"project_version":version}),
+            );
+        } else {
+            let root = paths
+                .root()
+                .to_str()
+                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+            call.set_project(Some(format!("{root}@{version}")));
+        }
+    } else if call.scoped {
+        let selector = match (selector, &pinned) {
+            (Some(selector), Some(version)) if !selector.contains('@') => {
+                Some(format!("{selector}@{version}"))
+            }
+            (selector, _) => selector,
+        };
+        if call.mount == Mount::Admin {
+            call.set_project(None);
+            let selection = selector.map_or_else(
+                || serde_json::json!({}),
+                |id| serde_json::json!({ "project_id": id }),
+            );
+            call.args.insert("selection".into(), selection);
+        } else {
+            call.set_project(selector);
+        }
+    }
+    runtime.block_on(ensure_source(
+        installation,
+        variables,
+        policy.content(),
+        &original,
+        checkout.as_ref().map(ProjectPaths::root),
+    ))?;
+    let value = match export {
+        Some(file) => {
+            let dump = runtime.block_on(async {
+                let client =
+                    cli_catalog::Client::connect(installation, Mount::Catalog, &original).await?;
+                let dump = cli_catalog::export(&client, call.project()).await;
+                client.close().await;
+                dump
+            })?;
+            match file {
+                Some(file) => {
+                    std::fs::write(file, serde_json::to_vec(&dump)?)?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                None => dump,
+            }
+        }
+        None => runtime.block_on(cli_catalog::call(installation, call, &original))?,
+    };
+    let mut output = presentation::stdout();
+    cli_catalog::write(&mut output, &value)?;
+    output.flush()?;
+    // `index run`: a wait that timed out exits 3, a failed run exits 1.
+    Ok(if value["timed_out"] == true {
+        ExitCode::from(3)
+    } else if value["outcome"] == "failed" {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
 pub(crate) async fn ensure_source(
     installation: &InstallationPaths,
     variables: &[(OsString, OsString)],
@@ -3929,151 +3582,102 @@ mod tests {
     }
 
     #[test]
-    fn project_selection_normalizes_relative_and_absolute_explicit_directories() {
+    fn project_selection_normalizes_explicit_directories_and_rejects_missing_ones() {
         let (_directory, installation, current, sibling) = project_selection_fixture();
         let sibling_absolute = sibling.to_str().unwrap();
         for (selector, expected) in [
             (".", &current),
             ("src", &current),
-            ("../sibling", &sibling),
             ("../sibling/src", &sibling),
             (sibling_absolute, &sibling),
         ] {
-            for operation in [
-                vec!["ast", "schema"],
-                vec!["ast", "source", "main.rs"],
-                vec!["ast", "export", "--output", "graph.tar"],
-                vec!["task", "schema"],
-                vec![
-                    "knowledge",
-                    "ask",
-                    "--query",
-                    "question",
-                    "--slug",
-                    "page",
-                    "--model",
-                    "local",
-                ],
-            ] {
-                let parsed = Arguments::try_parse_from(
-                    ["graphit", "--project-version", "selected-version"]
-                        .into_iter()
-                        .chain(operation)
-                        .chain(["--project-dir", selector]),
-                )
-                .unwrap();
-                assert_eq!(parsed.project_version.as_deref(), Some("selected-version"));
-                let mut command = parsed.command.unwrap();
-                let selected = command_project(&mut command, &current, &installation).unwrap();
-                let expected = std::fs::canonicalize(expected).unwrap();
-                assert_eq!(selected.root(), expected);
-                let normalized = match &mut command {
-                    Command::Ast(ast) => match &mut ast.command {
-                        AstCommand::Graph(graph) => {
-                            graph.selection_mut().unwrap().project_dir.clone()
-                        }
-                        AstCommand::Source(source) => {
-                            source.project_dir.as_deref().map(PathBuf::from)
-                        }
-                        AstCommand::Export(export) => {
-                            assert_eq!(export.output, PathBuf::from("graph.tar"));
-                            export.project_dir.clone()
-                        }
-                    },
-                    Command::Task(task) => task.command.selection_mut().project_dir.clone(),
-                    Command::Knowledge(KnowledgeArguments {
-                        command: KnowledgeCommand::Ask(ask),
-                    }) => ask.project_dir.as_deref().map(PathBuf::from),
-                    _ => unreachable!(),
-                };
-                assert_eq!(normalized.as_deref(), Some(expected.as_path()));
-                graphit_core::native_path::NativePath::new(normalized.unwrap()).unwrap();
-            }
-        }
-        assert!(!installation.root().exists(), "selection must be read-only");
-    }
-
-    #[test]
-    fn project_selection_preserves_omitted_locators_ids_and_context_conflicts() {
-        let (_directory, installation, current, _) = project_selection_fixture();
-        for args in [
-            vec!["graphit", "ast", "schema"],
-            vec!["graphit", "task", "schema"],
-            vec!["graphit", "task", "schema", "--project-id", "selected-id"],
-        ] {
-            let mut command = Arguments::try_parse_from(args).unwrap().command.unwrap();
-            let selected =
-                command_project(&mut command, &current.join("src"), &installation).unwrap();
-            assert_eq!(selected.root(), std::fs::canonicalize(&current).unwrap());
-            match &mut command {
-                Command::Ast(ast) => match &mut ast.command {
-                    AstCommand::Graph(graph) => {
-                        assert!(graph.selection_mut().unwrap().project_dir.is_none())
-                    }
-                    _ => unreachable!(),
-                },
-                Command::Task(task) => {
-                    let selection = task.command.selection_mut();
-                    assert!(selection.project_dir.is_none());
-                    if let Some(id) = &selection.project_id {
-                        assert_eq!(id, "selected-id");
-                    }
-                }
-                _ => unreachable!(),
-            }
-        }
-        for args in [
-            vec![
-                "graphit",
-                "ast",
-                "schema",
-                "--context",
-                "artifact@v1",
-                "--project-dir",
-                ".",
-            ],
-            vec![
+            let parsed = Arguments::try_parse_from([
                 "graphit",
                 "ast",
                 "export",
                 "--output",
                 "graph.tar",
-                "--context",
-                "artifact@v1",
                 "--project-dir",
-                ".",
-            ],
-        ] {
-            assert!(Arguments::try_parse_from(args).is_err());
+                selector,
+            ])
+            .unwrap();
+            let mut command = parsed.command.unwrap();
+            let selected = command_project(&mut command, &current, &installation).unwrap();
+            let expected = std::fs::canonicalize(expected).unwrap();
+            assert_eq!(selected.root(), expected);
+            let Command::Ast(AstArguments {
+                command: AstCommand::Export(export),
+            }) = command
+            else {
+                unreachable!()
+            };
+            assert_eq!(export.project_dir.as_deref(), Some(expected.as_path()));
         }
-        let parsed =
-            Arguments::try_parse_from(["graphit", "ast", "schema", "--context", "artifact@v1"])
-                .unwrap();
-        let Some(Command::Ast(ast)) = parsed.command else {
-            panic!("expected AST command");
-        };
-        assert!(matches!(ast.command,
-            AstCommand::Graph(graphit_app::graph_entry::Command::Schema(selection))
-                if selection.context.as_deref() == Some("artifact@v1") && selection.project_dir.is_none()
-        ));
+        std::fs::write(current.join("file"), b"not a directory").unwrap();
+        std::fs::create_dir_all(installation.root()).unwrap();
+        for selector in ["missing", "file", "../installation"] {
+            let mut command = Arguments::try_parse_from([
+                "graphit",
+                "ast",
+                "export",
+                "--output",
+                "graph.tar",
+                "--project-dir",
+                selector,
+            ])
+            .unwrap()
+            .command
+            .unwrap();
+            assert!(command_project(&mut command, &current, &installation).is_err());
+        }
     }
 
     #[test]
-    fn project_selection_rejects_missing_files_and_installation_directories() {
-        let (_directory, installation, current, _) = project_selection_fixture();
-        std::fs::write(current.join("file"), b"not a directory").unwrap();
-        std::fs::create_dir_all(installation.root()).unwrap();
-        assert!(
-            Arguments::try_parse_from(["graphit", "ast", "schema", "--project-dir", ""]).is_err()
-        );
-        for selector in ["missing", "file", "../installation"] {
-            let mut command =
-                Arguments::try_parse_from(["graphit", "ast", "schema", "--project-dir", selector])
-                    .unwrap()
-                    .command
-                    .unwrap();
-            assert!(command_project(&mut command, &current, &installation).is_err());
+    fn catalogue_commands_become_one_call_each() {
+        let (_directory, installation, _, _) = project_selection_fixture();
+        for (args, mount, tool) in [
+            (
+                vec!["task", "find", "--status", "open"],
+                Mount::Catalog,
+                "task_find",
+            ),
+            (vec!["task", "export"], Mount::Catalog, "task_find"),
+            (vec!["memory", "list"], Mount::Catalog, "memory_search"),
+            (
+                vec!["references", "T1", "--kind", "task"],
+                Mount::Catalog,
+                "references",
+            ),
+            (
+                vec!["knowledge", "list", "--view", "lint"],
+                Mount::Catalog,
+                "knowledge_list",
+            ),
+            (
+                vec!["ast", "schema", "--sample"],
+                Mount::Catalog,
+                "ast_schema",
+            ),
+            (vec!["projects", "list"], Mount::Catalog, "projects"),
+            (
+                vec!["hub", "remove", "--type", "skill", "--id", "a/b"],
+                Mount::Catalog,
+                "hub_install",
+            ),
+            (vec!["index", "status"], Mount::Admin, "index_status"),
+        ] {
+            let mut command = Arguments::try_parse_from(std::iter::once("graphit").chain(args))
+                .unwrap()
+                .command
+                .unwrap();
+            let (call, _) = catalog_call(&mut command, &installation).unwrap().unwrap();
+            assert_eq!((call.mount, call.tool), (mount, tool));
         }
+        let mut sync = Arguments::try_parse_from(["graphit", "hub", "sync"])
+            .unwrap()
+            .command
+            .unwrap();
+        assert!(catalog_call(&mut sync, &installation).unwrap().is_none());
     }
 
     #[test]
@@ -4152,59 +3756,6 @@ mod tests {
         }
         assert!(Arguments::try_parse_from(["graphit", "daemon", "service", "start"]).is_err());
         assert!(Arguments::try_parse_from(["graphit", "daemon", "login"]).is_err());
-    }
-
-    #[test]
-    fn ast_graph_subcommands_select_current_project_or_exact_context() {
-        for operation in ["schema", "sample"] {
-            let parsed = Arguments::try_parse_from(["graphit", "ast", operation]).unwrap();
-            assert!(
-                matches!(parsed.command, Some(Command::Ast(a)) if matches!(a.command, AstCommand::Graph(_)))
-            );
-        }
-        let parsed = Arguments::try_parse_from([
-            "graphit",
-            "--project-version",
-            "feature/graph",
-            "ast",
-            "query",
-            "MATCH (f:File) RETURN f.path",
-            "--param-string",
-            "path=main.rs",
-            "--project-dir",
-            "/project",
-        ])
-        .unwrap();
-        assert_eq!(parsed.project_version.as_deref(), Some("feature/graph"));
-        assert!(
-            matches!(parsed.command, Some(Command::Ast(a)) if matches!(a.command, AstCommand::Graph(graphit_app::graph_entry::Command::Query(_))))
-        );
-        Arguments::try_parse_from([
-            "graphit",
-            "ast",
-            "neighborhood",
-            "--anchor-label",
-            "File",
-            "--anchor-key",
-            "main.rs",
-            "--relationship",
-            "CONTAINS",
-            "--other-label",
-            "Function",
-        ])
-        .unwrap();
-        assert!(
-            Arguments::try_parse_from([
-                "graphit",
-                "ast",
-                "schema",
-                "--context",
-                "id@v1",
-                "--project-dir",
-                "/project"
-            ])
-            .is_err()
-        );
     }
 
     #[test]

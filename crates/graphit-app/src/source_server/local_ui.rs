@@ -126,6 +126,7 @@ fn ui_path(path: &str) -> bool {
     path.starts_with("/auth/")
         || path == "/api/daemon/status"
         || path == "/api/dream/local/status"
+        || path == "/api/projects"
         || path == "/api/projects/local/list"
         || path == "/api/projects/local/labels"
         || path == "/api/records/references"
@@ -262,6 +263,38 @@ pub(super) async fn dispatch(
     }
     private(interrupted)
 }
+/// The service owner's runtime credential.
+fn runtime_secret(
+    ui: &LocalUi,
+    original: &RequestContext<'_>,
+) -> Result<Zeroizing<String>, Response> {
+    let unavailable = || failure(StatusCode::UNAUTHORIZED, "runtime_unavailable");
+    let key = ui
+        .source
+        .0
+        .auth
+        .runtime()
+        .check(original.snapshot())
+        .map_err(|_| unavailable())?;
+    key.secret(original.snapshot())
+        .ok()
+        .and_then(|v| std::str::from_utf8(v).ok())
+        .map(|raw| Zeroizing::new(raw.to_owned()))
+        .ok_or_else(unavailable)
+}
+/// The runtime credential, authenticated for this request.
+fn runtime_caller<'a>(
+    ui: &'a LocalUi,
+    raw: &str,
+    original: &'a RequestContext<'a>,
+) -> Result<graphit_auth::AuthenticatedCaller<'a>, Response> {
+    ui.source
+        .0
+        .auth
+        .issuer()
+        .authenticate_runtime(raw, original)
+        .map_err(|_| failure(StatusCode::UNAUTHORIZED, "runtime_unavailable"))
+}
 async fn execute(
     ui: &LocalUi,
     request: Request,
@@ -282,6 +315,20 @@ async fn execute(
             }
             "/auth/providers" => Json(json!({"providers":[]})).into_response(),
             "/api/daemon/status" => Json(ui.source.daemon_status()).into_response(),
+            "/api/projects" => match runtime_secret(ui, original)
+                .and_then(|raw| runtime_caller(ui, &raw, original))
+            {
+                Ok(caller) => match super::projects::items(
+                    &ui.source.0,
+                    super::projects::ItemArguments::default(),
+                    &caller,
+                    original,
+                ) {
+                    Ok(value) => Json(value).into_response(),
+                    Err(code) => failure(StatusCode::SERVICE_UNAVAILABLE, code),
+                },
+                Err(response) => response,
+            },
             _ => failure(StatusCode::NOT_FOUND, "unknown_operation"),
         };
     }
@@ -310,27 +357,14 @@ async fn execute(
             return failure(StatusCode::REQUEST_TIMEOUT, "request_cancelled_or_expired");
         }
     };
-    let key = match ui.source.0.auth.runtime().check(original.snapshot()) {
-        Ok(key) => key,
-        Err(_) => return failure(StatusCode::UNAUTHORIZED, "runtime_unavailable"),
+    let raw = match runtime_secret(ui, original) {
+        Ok(raw) => raw,
+        Err(response) => return response,
     };
-    let raw = match key
-        .secret(original.snapshot())
-        .ok()
-        .and_then(|v| std::str::from_utf8(v).ok())
-    {
-        Some(v) => v,
-        None => return failure(StatusCode::UNAUTHORIZED, "runtime_unavailable"),
-    };
-    let caller = match ui
-        .source
-        .0
-        .auth
-        .issuer()
-        .authenticate_runtime(raw, original)
-    {
-        Ok(v) => v,
-        Err(_) => return failure(StatusCode::UNAUTHORIZED, "runtime_unavailable"),
+    let raw = raw.as_str();
+    let caller = match runtime_caller(ui, raw, original) {
+        Ok(caller) => caller,
+        Err(response) => return response,
     };
     if path == "/api/dream/local/status" {
         return dream_status(&ui.source, &bytes, &caller, original);

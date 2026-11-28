@@ -368,7 +368,7 @@ pub(crate) fn find(brand: &Brand, surface: Surface, name: &str) -> Option<&'stat
 #[allow(dead_code)] // Fields are read by serde validation and schemars; handlers map the raw arguments.
 pub(crate) mod input {
     use rmcp::schemars::{self, JsonSchema};
-    use serde::Deserialize;
+    use serde::{Deserialize, Serialize};
     use serde_json::Value;
 
     /// Project id, name, absolute dir (optionally `dir@version`) or `id@version` of an
@@ -385,40 +385,45 @@ pub(crate) mod input {
         pub end: Option<u64>,
     }
 
-    #[derive(Deserialize, JsonSchema)]
+    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
     #[schemars(crate = "rmcp::schemars")]
     #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
     pub(crate) enum AstMode {
         Fts,
         Semantic,
         Vector,
         Hybrid,
     }
-    #[derive(Deserialize, JsonSchema)]
+    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
     #[schemars(crate = "rmcp::schemars")]
     #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
     pub(crate) enum TextMode {
         Fts,
         Semantic,
         Hybrid,
     }
-    #[derive(Deserialize, JsonSchema)]
+    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
     #[schemars(crate = "rmcp::schemars")]
     #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
     pub(crate) enum Scope {
         Project,
         User,
     }
-    #[derive(Deserialize, JsonSchema)]
+    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
     #[schemars(crate = "rmcp::schemars")]
     #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
     pub(crate) enum Direction {
         Outgoing,
         Incoming,
     }
-    #[derive(Deserialize, JsonSchema)]
+    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
     #[schemars(crate = "rmcp::schemars")]
     #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
     pub(crate) enum Classification {
         Fact,
         Skill,
@@ -427,25 +432,28 @@ pub(crate) mod input {
         Convention,
         Correction,
     }
-    #[derive(Deserialize, JsonSchema)]
+    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
     #[schemars(crate = "rmcp::schemars")]
     #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
     pub(crate) enum RecordKind {
         Task,
         Session,
     }
-    #[derive(Deserialize, JsonSchema)]
+    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
     #[schemars(crate = "rmcp::schemars")]
     #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
     pub(crate) enum Status {
         Open,
         InProgress,
         Completed,
         Cancelled,
     }
-    #[derive(Deserialize, JsonSchema)]
+    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
     #[schemars(crate = "rmcp::schemars")]
     #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
     pub(crate) enum NoteKind {
         Progress,
         Note,
@@ -465,33 +473,37 @@ pub(crate) mod input {
     fn optional_hub_type(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
         hub_type(generator)
     }
-    #[derive(Deserialize, JsonSchema)]
+    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
     #[schemars(crate = "rmcp::schemars")]
     #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
     pub(crate) enum HubAction {
         Install,
         Update,
         Remove,
     }
-    #[derive(Deserialize, JsonSchema)]
+    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
     #[schemars(crate = "rmcp::schemars")]
     #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
     pub(crate) enum ListView {
         Heads,
         Lint,
         Log,
     }
-    #[derive(Deserialize, JsonSchema)]
+    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
     #[schemars(crate = "rmcp::schemars")]
     #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
     pub(crate) enum ReferenceKind {
         Task,
         Session,
         Knowledge,
     }
-    #[derive(Deserialize, JsonSchema)]
+    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
     #[schemars(crate = "rmcp::schemars")]
     #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
     pub(crate) enum SkillModule {
         Task,
         Memory,
@@ -499,9 +511,10 @@ pub(crate) mod input {
         Hub,
         Knowledge,
     }
-    #[derive(Deserialize, JsonSchema)]
+    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
     #[schemars(crate = "rmcp::schemars")]
     #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
     pub(crate) enum Diff {
         Worktree,
         Staged,
@@ -893,20 +906,24 @@ pub(crate) fn resolve_project(
         if whole.is_ok() {
             return whole;
         }
-        return match selector.rsplit_once('@') {
-            Some((root, version)) if !version.is_empty() && !version.contains(['/', '\\']) => {
-                crate::live_project_selections::select_project_version(
-                    projects,
-                    Path::new(root),
-                    Some(version),
-                )
-                .map(Target::Local)
-                .map_err(|code| match code {
-                    "selection_ambiguous" => "project_ambiguous",
-                    _ => "project_unavailable",
-                })
-            }
-            _ => whole,
+        // `<checkout>@<version>`: the checkout is known, so the version may contain `/`.
+        let split = projects.iter().find_map(|(paths, _, _)| {
+            let rest = selector.strip_prefix(paths.root().to_str()?)?;
+            let version = rest.strip_prefix('@').filter(|v| !v.is_empty())?;
+            Some((paths.root(), version))
+        });
+        return match split {
+            Some((root, version)) => crate::live_project_selections::select_project_version(
+                projects,
+                root,
+                Some(version),
+            )
+            .map(Target::Local)
+            .map_err(|code| match code {
+                "selection_ambiguous" => "project_ambiguous",
+                _ => "project_unavailable",
+            }),
+            None => whole,
         };
     }
     let (name, version) = match selector.rsplit_once('@') {

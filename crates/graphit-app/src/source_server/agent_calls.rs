@@ -379,11 +379,7 @@ impl SourceServer {
                 selected.flat(&mut out, false).map_err(Ok)?;
                 legacy(self.legacy(name, out, context).await)
             }
-            catalog::PROJECTS => {
-                move_key(&mut args, &mut out, "query", "name");
-                move_key(&mut args, &mut out, "cursor", "cursor");
-                legacy(self.legacy(projects::LIST, out, context).await)
-            }
+            catalog::PROJECTS => legacy(self.legacy(projects::ITEMS, args, context).await),
             catalog::REFERENCES => {
                 let id = args.remove("id").unwrap_or(Value::Null);
                 let kind = take_str(&mut args, "kind");
