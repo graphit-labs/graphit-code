@@ -1192,7 +1192,7 @@ mod tests {
             );
             let text = &result.content[0].as_text().unwrap().text;
             assert!(text.contains("PROJECT Memory state: no_corpus."));
-            assert!(text.contains("graphit_task_session_get"));
+            assert!(text.contains("graphit_task_find"));
             assert!(text.contains("graphit-memory"));
             assert!(text.contains("USER Memory was not loaded"));
             outputs.push(text.clone());
@@ -1307,10 +1307,7 @@ mod tests {
                             "no_corpus"
                         };
                         assert!(text.contains(&format!("PROJECT Memory state: {state}.")));
-                        assert_eq!(
-                            text.contains("graphit_task_session_get"),
-                            index != disabled_index
-                        );
+                        assert_eq!(text.contains("graphit_task_find"), index != disabled_index);
                     }
                 }
                 connection.cancel().await.unwrap();
