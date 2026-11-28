@@ -806,13 +806,14 @@ pub(crate) mod input {
     }
 }
 
-/// The MCP input schema of one input type.
+/// The MCP input schema of one input type, without the type's title or dialect noise.
 fn schema<T: rmcp::schemars::JsonSchema + std::any::Any>() -> Value {
-    Value::Object(
-        rmcp::handler::server::common::schema_for_type::<T>()
-            .as_ref()
-            .clone(),
-    )
+    let mut schema = rmcp::handler::server::common::schema_for_type::<T>()
+        .as_ref()
+        .clone();
+    schema.remove("title");
+    schema.remove("$schema");
+    Value::Object(schema)
 }
 /// Strict parse of one call's arguments into its input type.
 fn parse<T: serde::de::DeserializeOwned>(
