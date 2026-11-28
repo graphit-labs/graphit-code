@@ -87,7 +87,7 @@ two are `graphit_task_note` calls. Status values: `open`, `in_progress`, `comple
 
 | Tool | Does | Key arguments |
 |---|---|---|
-| `graphit_hub_search` | list installed artifacts; with `remote`, list a provider's producers (`query` = name prefix) or one `producer`'s catalog | `type?`, `id?`, `remote?`, `provider?`, `producer?`, `query?` |
+| `graphit_hub_search` | list installed artifacts (`query` = ID prefix); with `remote`, list a provider's producers (`query` = name prefix) or one `producer`'s catalog | `type?`, `id?`, `remote?`, `provider?`, `producer?`, `query?` |
 | `graphit_hub_read` | read an installed artifact's manifest or one file | `type`, `id`, `version?`, `path?` |
 | `graphit_hub_install` | install, update or remove an artifact in the project | `action` (`install`, `update`, `remove`), `type`, `id`, `version?`, `provider?`, `producer?` |
 

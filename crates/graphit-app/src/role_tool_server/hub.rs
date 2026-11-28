@@ -44,6 +44,9 @@ struct List {
     artifact_type: Option<ArtifactType>,
     #[serde(default, deserialize_with = "optional")]
     id: Option<String>,
+    /// Artifact ID prefix.
+    #[serde(default, deserialize_with = "optional")]
+    query: Option<String>,
     #[serde(default, deserialize_with = "optional")]
     version: Option<String>,
     #[serde(default)]
@@ -101,6 +104,7 @@ pub(super) async fn read<'a>(
             scope: v.scope,
             artifact_type: Some(v.artifact_type),
             id: Some(v.id),
+            query: None,
             version: Some(v.version),
             offset: 0,
             limit: policy.content().max_collection_entries,
@@ -151,6 +155,10 @@ pub(super) async fn read<'a>(
         if artifact.consumer != graphit_hub::registry::consumer_for_artifact(slot.clone(), kind)
             || query.artifact_type.is_some_and(|wanted| wanted != kind)
             || query.id.as_deref().is_some_and(|wanted| wanted != id)
+            || query
+                .query
+                .as_deref()
+                .is_some_and(|prefix| !id.starts_with(prefix))
         {
             continue;
         }

@@ -273,6 +273,7 @@ pub(super) fn translate(
                 out.insert("scope".into(), json!("project"));
                 rename(&mut args, &mut out, "type", "artifact_type");
                 rename(&mut args, &mut out, "id", "id");
+                rename(&mut args, &mut out, "query", "query");
                 if let Some(Value::String(cursor)) = take(&mut args, "cursor") {
                     let offset: u64 = cursor.parse().map_err(|_| "invalid_cursor")?;
                     out.insert("offset".into(), offset.into());

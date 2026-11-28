@@ -97,7 +97,7 @@ Status values: `open`, `in_progress`, `completed`, `cancelled`.
 
 | Command | Does |
 |---|---|
-| `hub search [--type K] [--id ID]` | installed artifacts |
+| `hub search [query] [--type K] [--id ID]` | installed artifacts (`query` = ID prefix) |
 | `hub search --remote --provider P [query] [--producer ID] [--type K] [--id ID]` | a provider's producers (by name prefix), or one producer's catalog |
 | `hub read --type K --id ID [--version V] [--path F]` | an installed manifest or file |
 | `hub install\|update --provider P --producer ID --type K --id ID [--version V]` | install or update in this project |
