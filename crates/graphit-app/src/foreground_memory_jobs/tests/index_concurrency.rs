@@ -204,29 +204,15 @@ async fn project_writer_contention_does_not_serialize_another_project_index() {
                     },
                 }
                 let reads = async {
-                    let selection = || crate::graph_entry::Selection {
-                        project_dir: Some(selected.0.root().to_owned()),
-                        project_version: Some(selected.2.version().to_owned()), context: None,
-                    };
-                    let commands = [
-                        crate::graph_entry::Command::Schema(selection()),
-                        crate::graph_entry::Command::Query(crate::graph_entry::Query {
-                            selection: selection(),
-                            query: "MATCH (f:AstFileObservation) WHERE f.path = $path RETURN f.path".into(),
-                            parameters: vec![("path".into(), json!("browser_search.rs"))],
-                            string_parameters: Vec::new(),
-                        }),
-                    ];
-                    let client = reqwest::Client::new();
+                    let dir = graphit_core::native_path::NativePath::new(selected.0.root().to_owned()).unwrap();
+                    let selection = json!({"project_dir":dir,"project_version":selected.2.version()});
+                    let mut query = json!({"query":"MATCH (f:AstFileObservation) WHERE f.path = $path RETURN f.path",
+                        "parameters":{"path":"browser_search.rs"}});
+                    query["project_dir"] = selection["project_dir"].clone();
+                    query["project_version"] = selection["project_version"].clone();
                     let mut results = Vec::<serde_json::Value>::new();
-                    for command in commands {
-                        let mut output = Vec::new();
-                        crate::graph_entry::run(
-                            &fixture.installation, &client,
-                            command.prepare(source.policy().content).unwrap(),
-                            source.policy().content, &original, &mut output,
-                        ).await.unwrap();
-                        results.push(serde_json::from_slice(&output).unwrap());
+                    for (tool, args) in [("ast_schema", selection), ("ast_query", query)] {
+                        results.push(crate::cli_catalog::admin_call(&fixture.installation, tool, args, &original).await.unwrap());
                     }
                     results
                 };

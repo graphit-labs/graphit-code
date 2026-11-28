@@ -3058,7 +3058,7 @@ fn catalog_dispatch(
     };
     let checkout = if call.scoped {
         match call.project() {
-            None => match ProjectPaths::discover(cwd.to_owned(), installation) {
+            None => match ProjectPaths::discover(cwd, installation) {
                 Ok(paths) => Some(paths),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                 Err(error) => return Err(error.into()),

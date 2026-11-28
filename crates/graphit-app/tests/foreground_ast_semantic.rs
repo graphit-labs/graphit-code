@@ -982,30 +982,20 @@ async fn project_graph_http_queries_real_models_neighborhood_and_current_raw() -
                 .iter().any(|node| node["id"] == delta["id"]));
             let cancellation = Cancellation::default();
             let original = fixture.policy.request_context(Instant::now(), &cancellation)?;
-            let content = fixture.policy.content();
-            use graphit_app::graph_entry::{Command, Direction, KeyType, Neighborhood, Query, Selection};
+            use graphit_app::cli_catalog::Call;
             let anchor_key = gamma.to_owned();
             let commands = [
-                (Command::Schema(Selection::default()), schema),
-                (Command::Sample(Selection::default()), sample),
-                (Command::Query(Query {
-                    selection: Selection::default(),
-                    query: "MATCH (n:Function) WHERE n.name = 'Gamma' RETURN n.entity_key,n.raw_version".into(),
-                    parameters: Vec::new(), string_parameters: Vec::new(),
-                }), function_result),
-                (Command::Neighborhood(Neighborhood {
-                    selection: Selection::default(), anchor_label: "Function".into(), anchor_key,
-                    key_type: KeyType::String, relationship: Some("CALLS".into()), other_label: Some("Function".into()),
-                    direction: Some(Direction::Outgoing), limit: 10, cursor: None, cursor_file: None,
-                }), page),
+                (Call::new("ast_schema", json!({})), schema),
+                (Call::new("ast_schema", json!({"sample":true})), sample),
+                (Call::new("ast_query", json!({
+                    "cypher":"MATCH (n:Function) WHERE n.name = 'Gamma' RETURN n.entity_key,n.raw_version",
+                })), function_result),
+                (Call::new("ast_neighborhood", json!({
+                    "key":anchor_key,"label":"Function","relationship":"CALLS","direction":"outgoing","limit":10,
+                })), page),
             ];
-            for (command, expected) in commands {
-                let mut cli_output = Vec::new();
-                graphit_app::graph_entry::run(
-                    &fixture.installation, &reqwest::Client::new(), command.prepare(content)?,
-                    content, &original, &mut cli_output,
-                ).await?;
-                let mut result: serde_json::Value = serde_json::from_slice(&cli_output)?;
+            for (call, expected) in commands {
+                let mut result = graphit_app::cli_catalog::call(&fixture.installation, call, &original).await?;
                 let mut expected = expected;
                 if expected.get("generation").is_some() {
                     // Separate HTTP/MCP operations capture their own real publication.

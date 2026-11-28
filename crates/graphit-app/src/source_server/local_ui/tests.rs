@@ -154,17 +154,17 @@ async fn d0_identity_and_native_records_need_no_broker_or_login() {
     let inventory = value(
         router
             .clone()
-            .oneshot(request("/api/projects/local/list", Some(json!({}))))
+            .oneshot(request("/api/projects", None))
             .await
             .unwrap(),
     )
     .await;
     assert!(
-        inventory["projects"]
+        inventory["items"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|project| { project["project_id"] == selection["project_id"] })
+            .any(|item| item["id"] == selection["project_id"] && item["dir"].is_string())
     );
     let activity = value(
         router

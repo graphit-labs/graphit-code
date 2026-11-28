@@ -1940,20 +1940,10 @@ async fn native_import_catalog_http_mcp_and_cli_use_real_installation_and_read_a
     .unwrap();
     let server = f.server.clone();
     let served = tokio::spawn(async move { server.serve(listener).await });
-    let mut output = Vec::new();
-    crate::graph_entry::run(
-        &f.paths,
-        &source_client(),
-        crate::graph_entry::Command::Imports
-            .prepare(content())
-            .unwrap(),
-        content(),
-        &original,
-        &mut output,
-    )
-    .await
-    .unwrap();
-    assert_eq!(serde_json::from_slice::<Value>(&output).unwrap(), expected);
+    let imports = crate::cli_catalog::admin_call(&f.paths, "ast_imports", json!({}), &original)
+        .await
+        .unwrap();
+    assert_eq!(imports, expected);
     f.server.shutdown().await.unwrap();
     served.await.unwrap().unwrap();
     graph.shutdown().await.unwrap();

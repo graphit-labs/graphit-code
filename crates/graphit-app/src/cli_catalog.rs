@@ -23,6 +23,7 @@ pub enum Mount {
 }
 
 /// One prepared tool call. `tool` is unbranded (`task_find`, `projects_labels_set`).
+#[derive(Clone)]
 pub struct Call {
     pub mount: Mount,
     pub tool: &'static str,
@@ -31,6 +32,18 @@ pub struct Call {
     pub scoped: bool,
 }
 impl Call {
+    /// A catalogue call from raw arguments, for in-process callers and tests.
+    pub fn new(tool: &'static str, args: Value) -> Self {
+        let Value::Object(args) = args else {
+            panic!("catalogue arguments are an object");
+        };
+        Self {
+            mount: Mount::Catalog,
+            tool,
+            args,
+            scoped: false,
+        }
+    }
     fn catalog(tool: &'static str, input: impl Serialize) -> io::Result<Self> {
         let Value::Object(args) = serde_json::to_value(input).map_err(io::Error::other)? else {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -108,7 +121,7 @@ pub enum TaskCommand {
     /// Read one task or session.
     Get(TaskGet),
     /// Create (no --id) or change a task or session.
-    Save(TaskSave),
+    Save(Box<TaskSave>),
     /// Add a progress note, decision, problem or lesson.
     Note(TaskNote),
     /// Write every session and task as one JSON document.
@@ -937,6 +950,23 @@ impl<'a> Client<'a> {
         // A completed call stays completed even when the session close fails.
         let _ = self.connection.cancel().await;
     }
+}
+
+/// One `/admin/mcp` call by handler name (`ast_query` reaches `graphit_ast_query`).
+#[cfg(test)]
+pub(crate) async fn admin_call(
+    installation: &InstallationPaths,
+    tool: &str,
+    args: Value,
+    original: &RequestContext<'_>,
+) -> io::Result<Value> {
+    let Value::Object(args) = args else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let client = Client::connect(installation, Mount::Admin, original).await?;
+    let result = client.call(tool, args).await;
+    client.close().await;
+    result
 }
 
 /// One call on a fresh connection.

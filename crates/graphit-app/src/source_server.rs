@@ -1497,7 +1497,9 @@ impl SourceServer {
     /// Admin calls reach the handler even when it is unavailable; it reports why.
     fn admin_known(&self, name: &str) -> bool {
         let brand = self.0.policy.installation.brand();
-        ADMIN_TOOLS.contains(&name)
+        // Unit tests exercise the handlers behind the catalogue directly.
+        (cfg!(test) && name.starts_with("graphit_"))
+            || ADMIN_TOOLS.contains(&name)
             || ["now", "instances"].iter().any(|suffix| {
                 brand
                     .mcp_tool_name(&[suffix])

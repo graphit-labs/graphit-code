@@ -1226,13 +1226,7 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
                 // Source/FTS must already be available through the real MCP.
                 let address = crate::source_entry::address(&installation, &observe).await.unwrap();
                 let connection = crate::ast_source::connect_admin(&installation, address, &http, &observe, ()).await.unwrap();
-                let input = crate::knowledge_search_entry::Arguments {
-                    query: "orbital".into(), mode: crate::knowledge_search_entry::Mode::Fts,
-                    metric: None, top_k: Some(3), page_size: Some(3), preview: true,
-                    rerank: Some(false), cursor: None, cursor_file: None, project_dir: Some(project.root().to_owned()),
-                    artifact_id: None, artifact_version: None, context_alias: None,
-                };
-                let call = crate::knowledge_search_entry::prepare(&input, None, &observe).unwrap();
+                let call = knowledge_search(project.root(), "orbital", Some(false), 3);
                 let reply = connection.peer().call_tool(call).await.unwrap();
                 assert_ne!(reply.is_error, Some(true), "Source/FTS before NN: {reply:?}");
                 let body = reply.structured_content.unwrap();
@@ -1297,14 +1291,9 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
         // cursor binding is identical across all six precedence combinations.
         let address = crate::source_entry::address(&installation, &observe).await.unwrap();
         let connection = crate::ast_source::connect_admin(&installation, address, &http, &observe, ()).await.unwrap();
-        let arguments = |rerank| crate::knowledge_search_entry::Arguments {
-            query:"orbital".into(), mode:crate::knowledge_search_entry::Mode::Fts,
-            metric:None, top_k:Some(3), page_size:Some(2), preview:true, rerank,
-            cursor:None, cursor_file:None, project_dir:Some(project.root().to_owned()),
-            artifact_id:None, artifact_version:None, context_alias:None,
-        };
-        let prepare = |input: &crate::knowledge_search_entry::Arguments| {
-            crate::knowledge_search_entry::prepare(input, None, &observe).unwrap()
+        let arguments = |rerank: Option<bool>| ("orbital", rerank);
+        let prepare = |(query, rerank): &(&str, Option<bool>)| {
+            knowledge_search(project.root(), query, *rerank, 2)
         };
         let baseline = connection.peer().call_tool(prepare(&arguments(Some(false)))).await.expect("Knowledge Source baseline MCP search with rerank=false");
         assert_ne!(baseline.is_error, Some(true), "{baseline:?}");
@@ -1350,8 +1339,7 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
                 assert_eq!(actual, expected, "config={configured} input={flag:?}");
             }
         }
-        let mut empty_arguments = arguments(Some(true));
-        empty_arguments.query = "absentzzzz".into();
+        let empty_arguments = ("absentzzzz", Some(true));
         let empty = connection.peer().call_tool(prepare(&empty_arguments)).await.unwrap();
         assert_ne!(empty.is_error, Some(true), "{empty:?}");
         let empty = empty.structured_content.unwrap();
@@ -1542,4 +1530,23 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
             "ordered full bodies from the retained page pin"
         );
     }
+}
+
+/// The Knowledge search handler call in one checkout.
+fn knowledge_search(
+    root: &std::path::Path,
+    query: &str,
+    rerank: Option<bool>,
+    page_size: u32,
+) -> rmcp::model::CallToolRequestParams {
+    let mut search =
+        json!({"query":query,"mode":"fts","preview":true,"top_k":3,"page_size":page_size});
+    if let Some(rerank) = rerank {
+        search["rerank"] = rerank.into();
+    }
+    let dir =
+        graphit_core::native_path::NativePath::new(std::fs::canonicalize(root).unwrap()).unwrap();
+    let args = json!({"search":search,"project_dir":dir});
+    rmcp::model::CallToolRequestParams::new("graphit_knowledge_search")
+        .with_arguments(args.as_object().unwrap().clone())
 }

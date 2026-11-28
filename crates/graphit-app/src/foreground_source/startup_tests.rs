@@ -488,62 +488,107 @@ async fn inventory_deadline_after_ready_isolates_publisher_and_explicit_admissio
         let mut ready = [false; 2];
         tokio::time::timeout(Duration::from_secs(10), async {
             while !ready.iter().all(|ready| *ready) {
-                let event = observations.recv().await.ok_or_else(|| io::Error::other("no initial publishers"))?;
-                if let PublisherObservation::Ready { target, connection: 1 } = event {
+                let event = observations
+                    .recv()
+                    .await
+                    .ok_or_else(|| io::Error::other("no initial publishers"))?;
+                if let PublisherObservation::Ready {
+                    target,
+                    connection: 1,
+                } = event
+                {
                     ready[usize::from(target)] = true;
                 }
             }
             Ok::<_, io::Error>(())
-        }).await??;
+        })
+        .await??;
         disconnect.send_replace(true);
-        let effect = *tokio::time::timeout(Duration::from_secs(10),
-            terminal.wait_for(|effect| effect.is_some())).await??;
-        assert_eq!(effect, Some(graphit_http::client::NetworkEffect::MayHaveApplied));
+        let effect = *tokio::time::timeout(
+            Duration::from_secs(10),
+            terminal.wait_for(|effect| effect.is_some()),
+        )
+        .await??;
+        assert_eq!(
+            effect,
+            Some(graphit_http::client::NetworkEffect::MayHaveApplied)
+        );
         assert_eq!(broker.registrations.load(Ordering::SeqCst), 1);
         assert_eq!(broker.target_connections.load(Ordering::SeqCst), 1);
-        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build()?;
-        let response = client.post(format!("http://{address}/admin/daemon"))
-            .header("x-graphit-auth-origin", "runtime").bearer_auth(raw.as_str())
-            .json(&json!({"operation":"status"})).send().await?;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()?;
+        let response = client
+            .post(format!("http://{address}/admin/daemon"))
+            .header("x-graphit-auth-origin", "runtime")
+            .bearer_auth(raw.as_str())
+            .json(&json!({"operation":"status"}))
+            .send()
+            .await?;
         assert_eq!(response.status(), StatusCode::OK);
         let _: serde_json::Value = response.json().await?;
         let policy = HubResourcePolicy::resolve(&ConfigSnapshot::new(installation.brand(), [])?)?;
         let cancellation = Cancellation::default();
         let original = policy.request_context(Instant::now(), &cancellation)?;
-        let prepared = rmcp::model::CallToolRequestParams::new("graphit_task_query").with_arguments(
-            json!({"selection":{"project_dir":selected[0].0.root().to_str().unwrap()},
-                "input":{"selection":{"table":"tasks","status":null},"columns":["id"],"page_size":1,"top_k":1}})
-                .as_object().unwrap().clone());
-        let mut output = Vec::new();
-        crate::task_entry::run(&installation, &client, prepared, policy.content(), &original, &mut output).await?;
-        let result: serde_json::Value = serde_json::from_slice(&output)?;
-        assert_eq!(result["operation"], "query");
-        assert_eq!(result["result"]["state"], "no_corpus");
+        let project = format!(
+            "{}@{}",
+            selected[0].0.root().display(),
+            selected[0].2.version()
+        );
+        let find = crate::cli_catalog::Call::new("task_find", json!({"project":project}));
+        let result = crate::cli_catalog::call(&installation, find, &original).await?;
+        assert_eq!(result["items"], json!([]));
         probe.send_replace(1);
-        next_observation(&mut observations, |event|
-            matches!(event, PublisherObservation::Pong { target: false, nonce: 1 })).await?;
+        next_observation(&mut observations, |event| {
+            matches!(
+                event,
+                PublisherObservation::Pong {
+                    target: false,
+                    nonce: 1
+                }
+            )
+        })
+        .await?;
         assert!(running.try_join_next().is_none());
         // The failed job has retired; this is a new explicit admission after
         // the Broker recovers, not a retry of the uncertain inventory request.
         broker.healthy.store(true, Ordering::SeqCst);
         let command = crate::foreground_project_control::ProjectCommand::MaintainCheckout {
             project_id: selected[1].1,
-            project_dir: graphit_core::native_path::NativePath::new(selected[1].0.root().to_owned())?,
-            version: selected[1].2.version().to_owned(), detached_base: String::new(), select: true,
+            project_dir: graphit_core::native_path::NativePath::new(
+                selected[1].0.root().to_owned(),
+            )?,
+            version: selected[1].2.version().to_owned(),
+            detached_base: String::new(),
+            select: true,
         };
-        let response = client.post(format!("http://{address}/admin/projects"))
-            .header("x-graphit-auth-origin", "runtime").bearer_auth(raw.as_str())
-            .json(&command).send().await?;
+        let response = client
+            .post(format!("http://{address}/admin/projects"))
+            .header("x-graphit-auth-origin", "runtime")
+            .bearer_auth(raw.as_str())
+            .json(&command)
+            .send()
+            .await?;
         let status = response.status();
         let body: serde_json::Value = response.json().await?;
         assert_eq!(status, StatusCode::OK, "{body}");
-        next_observation(&mut observations, |event|
-            matches!(event, PublisherObservation::Ready { target: true, connection: 2 })).await?;
+        next_observation(&mut observations, |event| {
+            matches!(
+                event,
+                PublisherObservation::Ready {
+                    target: true,
+                    connection: 2
+                }
+            )
+        })
+        .await?;
         assert_eq!(broker.registrations.load(Ordering::SeqCst), 2);
         assert_eq!(broker.sibling_connections.load(Ordering::SeqCst), 1);
         assert!(running.try_join_next().is_none());
         Ok(())
-    }.await;
+    }
+    .await;
     service.cancel();
     let stopped = tokio::time::timeout(Duration::from_secs(10), running.join_next()).await;
     remote_stop.cancel();

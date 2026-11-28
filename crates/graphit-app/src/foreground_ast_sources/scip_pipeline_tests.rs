@@ -3,7 +3,6 @@ use super::{ForegroundSource, foreground_memory_jobs_tests as support};
 use crate::{
     foreground_ast_sources::{ForegroundAstSourceConfig, ForegroundAstSources},
     foreground_memory_jobs::MemoryJobResources,
-    graph_entry::{Command, Query, Selection},
 };
 use arrow_array::{
     Array, FixedSizeBinaryArray, FixedSizeListArray, Float32Array, StringArray, UInt64Array,
@@ -868,16 +867,12 @@ async fn scenario(mode: Docker) -> TestResult {
         let commands: Vec<_> = QUERIES
             .iter()
             .map(|query| {
-                Command::Query(Query {
-                    selection: Selection {
-                        project_dir: Some(selected.0.root().to_owned()),
-                        project_version: Some(selected.2.version().into()),
-                        ..Default::default()
-                    },
-                    query: (*query).into(),
-                    parameters: Vec::new(),
-                    string_parameters: Vec::new(),
-                })
+                let dir = graphit_core::native_path::NativePath::new(selected.0.root().to_owned())
+                    .unwrap();
+                (
+                    "ast_query",
+                    serde_json::json!({"query":query,"project_dir":dir,"project_version":selected.2.version()}),
+                )
             })
             .collect();
         let results = fixture

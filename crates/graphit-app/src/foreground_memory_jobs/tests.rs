@@ -1428,7 +1428,7 @@ impl Fixture {
         &self,
         foreground: &mut ForegroundSource,
         source: &crate::source_server::SourceServer,
-        commands: &[crate::graph_entry::Command],
+        commands: &[(&str, serde_json::Value)],
         exports: &[crate::ast_export_entry::Arguments],
     ) -> Vec<serde_json::Value> {
         let cancellation = Cancellation::default();
@@ -1443,19 +1443,12 @@ impl Fixture {
         let server = source.clone();
         let serving = tokio::spawn(async move { server.serve(listener).await });
         let mut results = Vec::new();
-        for command in commands {
-            let mut output = Vec::new();
-            crate::graph_entry::run(
-                &self.installation,
-                &reqwest::Client::new(),
-                command.prepare(source.policy().content).unwrap(),
-                source.policy().content,
-                &original,
-                &mut output,
-            )
-            .await
-            .unwrap();
-            results.push(serde_json::from_slice(&output).unwrap());
+        for (tool, args) in commands {
+            results.push(
+                crate::cli_catalog::admin_call(&self.installation, tool, args.clone(), &original)
+                    .await
+                    .unwrap(),
+            );
         }
         for arguments in exports {
             let mut output = Vec::new();

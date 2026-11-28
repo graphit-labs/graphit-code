@@ -48,7 +48,7 @@ pub(super) async fn call(
     let arguments = Value::Object(call.arguments.unwrap_or_default());
     let input = match call.name.as_ref() {
         LABEL_SET | LABEL_UNSET => match serde_json::from_value::<LabelArguments>(arguments) {
-            Ok(input) if input.operation.is_none() => Operation::Labels(
+            Ok(input) => Operation::Labels(
                 input,
                 if call.name == LABEL_SET {
                     LabelOperation::Set
@@ -171,15 +171,6 @@ fn execute(
 }
 fn valid_scalar(value: &str, limit: usize) -> bool {
     !value.trim().is_empty() && !value.contains('\0') && value.len() <= limit
-}
-pub(super) fn browser_list(
-    state: &State,
-    bytes: &[u8],
-    caller: &AuthenticatedCaller<'_>,
-    request: &RequestContext<'_>,
-) -> Result<Value, &'static str> {
-    let input = serde_json::from_slice(bytes).map_err(|_| "invalid_arguments")?;
-    read_inventory(state, input, false, caller, request)
 }
 /// One lean row per registered checkout: `{items:[{id,name,dir,version,current,index_state}], cursor?}`.
 pub(super) fn items(
@@ -498,23 +489,11 @@ enum LabelOperation {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LabelArguments {
-    operation: Option<LabelOperation>,
     project_id: ProjectId,
     project_dir: NativePath,
     project_version: Option<String>,
     key: String,
     value: Option<String>,
-}
-
-pub(super) fn browser_labels(
-    state: &State,
-    bytes: &[u8],
-    caller: &AuthenticatedCaller<'_>,
-    request: &RequestContext<'_>,
-) -> Result<Value, &'static str> {
-    let input: LabelArguments = serde_json::from_slice(bytes).map_err(|_| "invalid_arguments")?;
-    let operation = input.operation.ok_or("invalid_arguments")?;
-    edit_labels(state, input, operation, caller, request)
 }
 
 fn edit_labels(
@@ -874,15 +853,16 @@ mod tests {
             .unwrap();
         let (paths, id, _) = &f.projects[0];
         let body = serde_json::to_vec(&json!({
-            "operation":"set","project_id":id,"project_dir":paths.root(),"key":"team","value":"frontend"
-        })).unwrap();
+            "project_id":id,"project_dir":paths.root(),"key":"team","value":"frontend"
+        }))
+        .unwrap();
+        let input = serde_json::from_slice(&body).unwrap();
         assert_eq!(
-            browser_labels(&f.server.0, &body, &caller, &request).unwrap_err(),
+            edit_labels(&f.server.0, input, LabelOperation::Set, &caller, &request).unwrap_err(),
             "authentication_or_permission_denied"
         );
-        let listed =
-            browser_list(&f.server.0, br#"{"label_key":"team"}"#, &caller, &request).unwrap();
-        assert_eq!(listed["projects"], json!([]));
+        let listed = items(&f.server.0, ItemArguments::default(), &caller, &request).unwrap();
+        assert_eq!(listed["items"], json!([]));
         assert!(
             ProjectIdentityStore::at(paths)
                 .load()

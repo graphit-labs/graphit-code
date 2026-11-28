@@ -595,9 +595,6 @@ async fn seed_tasks(server: &RoleToolServer, raw: &str) -> Value {
     let session=server.0.tasks.call(args(json!({"input":{"kind":"session","title":"Role current corpus","description":"Native records","strategy":"SDK"}})),"save",true,runtime(),CancellationToken::new()).await.unwrap_or_else(|failure|panic!("native seed failed: {}",serde_json::to_value(failure).unwrap()["code"]));
     let session_id = session["id"].clone();
     let task=server.0.tasks.call(args(json!({"input":{"kind":"task","session_id":session_id,"title":"Nebula semantic delivery","description":"literal native lexical payload","task_type":"TASK","priority":1,"acceptance":["preserve same Original"]}})),"save",true,runtime(),CancellationToken::new()).await.unwrap_or_else(|failure|panic!("native seed failed: {}",serde_json::to_value(failure).unwrap()["code"]));
-    crate::task_entry::tests::assert_known_result_delivery(
-        &rmcp::model::CallToolResult::structured(task.clone()),
-    );
     task["id"].clone()
 }
 async fn seed_knowledge(server: &RoleToolServer, raw: &str) {

@@ -1,13 +1,7 @@
 use super::*;
 
-#[derive(clap::Parser)]
-struct LogCli {
-    #[command(flatten)]
-    input: crate::knowledge_log_entry::Arguments,
-}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn role_knowledge_log_and_root_cli_read_actual_commit_history_without_models() {
-    use clap::Parser;
     let (_temp, roles, raw) = fixture();
     references::knowledge_with_references(&roles, &raw).await;
     let snapshot = project_snapshot(&roles);
@@ -30,7 +24,6 @@ async fn role_knowledge_log_and_root_cli_read_actual_commit_history_without_mode
         &cancel,
     )
     .unwrap();
-    let address = listener.address();
     graphit_daemon::source_discovery::publish_discovery(
         &roles.0.auth,
         &listener,
@@ -111,74 +104,24 @@ async fn role_knowledge_log_and_root_cli_read_actual_commit_history_without_mode
     ] {
         call(&client, "graphit_knowledge_list", input, true).await;
     }
-    let args = LogCli::try_parse_from([
-        "history",
-        "--limit",
-        "1",
-        "--project-dir",
-        snapshot.projects[0].0.root().to_str().unwrap(),
-    ])
-    .unwrap();
-    assert!(LogCli::try_parse_from(["history", "--limit", "0"]).is_err());
-    let prepared = crate::knowledge_log_entry::prepare(
-        &args.input,
-        Some(snapshot.projects[0].2.version()),
-        &original,
-    )
-    .unwrap();
-    assert_eq!(prepared.name, "graphit_wiki_log");
-    let http = super::loopback_client();
-    let connection = crate::ast_source::connect_admin(
-        &roles.0.policy.source.installation,
-        address,
-        &http,
-        &original,
-        (),
-    )
-    .await
-    .unwrap();
-    let result = connection.peer().call_tool(prepared.clone()).await.unwrap();
-    assert_ne!(result.is_error, Some(true));
-    let root_result = result.structured_content.unwrap();
+    // The root CLI reads the same log through the catalogue.
+    let log = |index: usize| {
+        let (paths, _, version) = &snapshot.projects[index];
+        crate::cli_catalog::Call::new(
+            "knowledge_list",
+            json!({"view":"log","limit":1,
+                "project":format!("{}@{}", paths.root().display(), version.version())}),
+        )
+    };
+    let installation = &roles.0.policy.source.installation;
+    let root_result = crate::cli_catalog::call(installation, log(0), &original)
+        .await
+        .unwrap();
     assert_eq!(root_result, role);
-    connection.cancel().await.unwrap();
-    let mut output = Vec::new();
-    crate::knowledge_search_entry::call(
-        &roles.0.policy.source.installation,
-        prepared,
-        &original,
-        &mut output,
-    )
-    .await
-    .unwrap();
-    assert_eq!(serde_json::from_slice::<Value>(&output).unwrap(), role);
-    let peer_args = LogCli::try_parse_from([
-        "history",
-        "--limit",
-        "1",
-        "--project-dir",
-        snapshot.projects[1].0.root().to_str().unwrap(),
-    ])
-    .unwrap();
-    let peer_prepared = crate::knowledge_log_entry::prepare(
-        &peer_args.input,
-        Some(snapshot.projects[1].2.version()),
-        &original,
-    )
-    .unwrap();
-    let mut empty = Vec::new();
-    crate::knowledge_search_entry::call(
-        &roles.0.policy.source.installation,
-        peer_prepared,
-        &original,
-        &mut empty,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        serde_json::from_slice::<Value>(&empty).unwrap()["kind"],
-        "no_corpus"
-    );
+    let peer = crate::cli_catalog::call(installation, log(1), &original)
+        .await
+        .unwrap();
+    assert_eq!(peer["kind"], "no_corpus");
     client.cancel().await.unwrap();
     denied.cancel().await.unwrap();
     roles.shutdown().await.unwrap();

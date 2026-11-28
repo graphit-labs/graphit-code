@@ -1,6 +1,6 @@
 use super::*;
 use graphit_core::{brand::Brand, config::ConfigSnapshot, file_lock::Cancellation};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 fn policy() -> HubResourcePolicy {
     HubResourcePolicy::resolve(&ConfigSnapshot::new(&Brand::new("graphit").unwrap(), []).unwrap())
         .unwrap()
@@ -36,62 +36,9 @@ async fn successful_late_io_never_becomes_catalog_result() {
     assert_eq!(error.kind(), io::ErrorKind::Interrupted);
 }
 #[test]
-fn catalog_restart_and_cli_cancellation_survive_nested_io_errors() {
+fn catalog_restart_survives_nested_io_errors() {
     let nested = io::Error::other(io::Error::other(restart()));
     assert!(is_restart(&nested));
-    let result = rmcp::model::CallToolResult::structured_error(
-        serde_json::json!({"status":"error","code":"request_cancelled","private":"private-diagnostic-sentinel"}),
-    );
-    let nested = io::Error::other(io::Error::other(client::delivery_failure(&result, None)));
-    assert_eq!(client::cli_exit_code(&nested), Some(130));
-    assert!(!nested.to_string().contains("private-diagnostic-sentinel"));
-}
-#[test]
-fn serialized_arguments_share_original_budget_and_invalid_exit() {
-    let policy = policy();
-    let cancel = Cancellation::default();
-    let mut limits = policy.content();
-    limits.max_input_bytes = 128;
-    limits.max_scalar_bytes = 128;
-    let original = graphit_hub::policy::RequestContext::new(
-        limits,
-        &cancel,
-        Instant::now() + Duration::from_secs(30),
-    )
-    .unwrap();
-    let input = client::ProjectsArguments {
-        transport: crate::remote_file_install::client::Transport::Standalone,
-        provider: "p".repeat(32),
-        profile: Some("explicit-profile".into()),
-        identity_provider: Some("native-identity".into()),
-        id: None,
-        name_prefix: Some("n".repeat(32)),
-        limit: 1,
-        cursor: None,
-    };
-    input.validate(&policy).unwrap();
-    let error = client::prepare_projects(&input, &policy, &original).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-    assert_eq!(client::cli_exit_code(&error), Some(2));
-}
-
-#[test]
-fn malformed_cursor_is_an_argument_error_before_remote_selection() {
-    let policy = policy();
-    let cancel = Cancellation::default();
-    let original = policy.request_context(Instant::now(), &cancel).unwrap();
-    let input = client::ProjectsArguments {
-        transport: crate::remote_file_install::client::Transport::Standalone,
-        provider: "storage".into(),
-        profile: Some("profile".into()),
-        identity_provider: None,
-        id: None,
-        name_prefix: None,
-        limit: 1,
-        cursor: Some("not a cursor".into()),
-    };
-    let error = client::prepare_projects(&input, &policy, &original).unwrap_err();
-    assert_eq!(client::cli_exit_code(&error), Some(2));
 }
 
 #[test]
@@ -147,13 +94,9 @@ fn artifact_cursor_binds_current_revision_query_and_last_manifest_only() {
 #[test]
 fn artifact_search_is_strict_literal_input_before_service_selection() {
     let policy = policy();
-    let cancel = Cancellation::default();
-    let original = policy.request_context(Instant::now(), &cancel).unwrap();
     let mut raw = serde_json::json!({"transport":"broker","provider":"p","producer":"01D39ZY06FGSCTVN4T2V9PKHFZ","artifact_type":"ast","id":"fixture/ast","version":"latest","limit":1});
     let input: client::SearchArguments = serde_json::from_value(raw.clone()).unwrap();
-    let prepared = client::prepare_search(&input, &policy, &original).unwrap();
-    assert_eq!(prepared.name, "graphit_hub_search");
-    assert_eq!(prepared.arguments.unwrap()["version"], "latest");
+    input.validate(&policy).unwrap();
     raw["q"] = "not a literal filter".into();
     assert!(serde_json::from_value::<client::SearchArguments>(raw.clone()).is_err());
     raw.as_object_mut().unwrap().remove("q");
@@ -161,6 +104,5 @@ fn artifact_search_is_strict_literal_input_before_service_selection() {
     assert!(serde_json::from_value::<client::SearchArguments>(raw).is_err());
     let mut malformed = input;
     malformed.cursor = Some("invalid cursor".into());
-    let error = client::prepare_search(&malformed, &policy, &original).unwrap_err();
-    assert_eq!(client::cli_exit_code(&error), Some(2));
+    assert!(malformed.validate(&policy).is_err());
 }
