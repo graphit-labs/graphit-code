@@ -107,12 +107,12 @@ async fn real_broker_web_now_native_heads_updates_scopes_and_owned_shutdown() {
         checked(f.server.attach_now(None,&config),"productive Now composition");
         let tasks=f.server.task_server().unwrap();
         let revision=crate::task_server::tests::browser_provider(&tasks,&f.raw,wire(&broker.ready,"endpoint"),false);
-        let session=crate::task_server::tests::seed_browser(&tasks,&f.raw,"create_session",json!({"title":"Native Now session","description":"Web stream observation","strategy":"Existing native heads","idempotency_key":"now-web-session"})).await;
+        let session=crate::task_server::tests::seed_browser(&tasks,&f.raw,"save",json!({"kind":"session","title":"Native Now session","description":"Web stream observation","strategy":"Existing native heads"})).await;
         let session_id=session["id"].clone();
-        crate::task_server::tests::seed_browser(&tasks,&f.raw,"claim_session",json!({"id":session_id,"lease_ms":600000})).await;
-        let task=crate::task_server::tests::seed_browser(&tasks,&f.raw,"create_task",json!({"title":"Native active work","description":"Actual SDK record","task_type":"TASK","priority":1,"session_id":session_id,"idempotency_key":"now-web-task","checks":[{"kind":"acceptance","text":"Read active head"},{"kind":"test","text":"Read updated stream"}]})).await;
-        let task_id=task["specification"]["id"].clone();
-        let claim=crate::task_server::tests::seed_browser(&tasks,&f.raw,"claim_task",json!({"id":task_id,"lease_ms":600000})).await;
+        crate::task_server::tests::seed_browser(&tasks,&f.raw,"save",json!({"id":session_id,"status":"in_progress"})).await;
+        let task=crate::task_server::tests::seed_browser(&tasks,&f.raw,"save",json!({"kind":"task","title":"Native active work","description":"Actual SDK record","task_type":"TASK","priority":1,"session_id":session_id,"acceptance":["Read active head"]})).await;
+        let task_id=task["id"].clone();
+        crate::task_server::tests::seed_browser(&tasks,&f.raw,"save",json!({"id":task_id,"status":"in_progress"})).await;
         let first=local_snapshot(&f).await;
         assert_eq!(first["sections"]["tasks"]["items"][0]["id"],task_id,"actual claimed SDK Task head exists before Broker publication");
         assert_eq!(first["sections"]["sessions"]["items"][0]["total_tasks"],1);
@@ -151,7 +151,7 @@ async fn real_broker_web_now_native_heads_updates_scopes_and_owned_shutdown() {
         let wrong_version=web.post(&cookie,"/api/now/web/subscribe",json!({"selection":{"project_id":project,"project_version":"not-retained"}})).await;assert_eq!(wrong_version.status(),StatusCode::BAD_REQUEST);
         let foreign=checked(web.client.post(format!("{}/api/now/web/subscribe",web.origin)).header(header::COOKIE,&*cookie).header(header::ORIGIN,"https://foreign.example").json(&json!({"selection":selection})).send().await,"foreign-origin request");assert_eq!(foreign.status(),StatusCode::FORBIDDEN);
         let guest=web.post("","/api/now/web/subscribe",json!({"selection":selection})).await;assert_eq!(guest.status(),StatusCode::UNAUTHORIZED);
-        crate::task_server::tests::seed_browser(&tasks,&f.raw,"cancel_task",json!({"id":task_id,"claim":{"token":claim["token"],"expected_revision":claim["record"]["specification"]["revision"]},"reason":"Actual cancelled record stays in the Task inventory"})).await;
+        crate::task_server::tests::seed_browser(&tasks,&f.raw,"save",json!({"id":task_id,"status":"cancelled"})).await;
         let dossier = web.post(&cookie, "/api/tasks/get", json!({"selection":selection,"input":{"id":task_id}})).await;
         assert_eq!(dossier.status(),StatusCode::OK);
         assert_eq!(dossier.json::<Value>().await.unwrap()["status"],"cancelled", "cancelled record remains in its authorized dossier");

@@ -219,7 +219,7 @@ async fn record_references_absent_sources_and_published_zero_matches_keep_distin
         assert_eq!(source["native"], "no_corpus");
     }
     let (server, raw) = f.tasks.as_ref().unwrap();
-    seed_browser(server,raw,"create_session",json!({"idempotency_key":"published-session","title":"Published source","description":"No requested targets","strategy":"bounded"})).await;
+    seed_browser(server,raw,"save",json!({"kind":"session","title":"Published source","description":"No requested targets","strategy":"bounded"})).await;
     memory_fixture::seed(
         server,
         raw,
@@ -277,23 +277,23 @@ async fn record_references_cursor_binds_source_direction_path_and_current_genera
     let (_temp, tasks, raw) = browser_workspace_fixture(None, Duration::from_secs(30));
     let selection = browser_selection(&tasks);
     let mirror = memory_fixture::selection(&tasks, 2);
-    let session=seed_browser(&tasks,&raw,"create_session",json!({"idempotency_key":"cursor-session","title":"Cursor session","description":"Native","strategy":"bounded"})).await;
+    let session=seed_browser(&tasks,&raw,"save",json!({"kind":"session","title":"Cursor session","description":"Native","strategy":"bounded"})).await;
     let target = seed_browser(
         &tasks,
         &raw,
-        "create_task",
-        task_input("cursor-target", &session["id"], "Cursor target"),
+        "save",
+        task_input(&session["id"], "Cursor target"),
     )
     .await;
-    let mut create = task_input("cursor-source", &session["id"], "Cursor source");
-    create["references"]=json!((0..5).map(|n|json!({"target":{"type":"task","id":target["specification"]["id"]},"relation":format!("relation-{n}")})).collect::<Vec<_>>());
-    let source = seed_browser(&tasks, &raw, "create_task", create).await;
+    let mut create = task_input(&session["id"], "Cursor source");
+    create["references"]=json!((0..5).map(|n|json!({"target":{"type":"task","id":target["id"]},"relation":format!("relation-{n}")})).collect::<Vec<_>>());
+    let source = seed_browser(&tasks, &raw, "save", create).await;
     let f = Fixture::with_tasks(policy(), Some((tasks, raw))).await;
     let cookie = f.login().await;
     let mut query = request(
         &selection,
         "task",
-        &source["specification"]["id"],
+        &source["id"],
         json!([{"source":{"kind":"project_task"},"direction":"outgoing"}]),
     );
     query["input"]["page_size"] = json!(2);
@@ -347,8 +347,8 @@ async fn record_references_cursor_binds_source_direction_path_and_current_genera
     seed_browser(
         server,
         raw,
-        "create_task",
-        task_input("cursor-advance", &session["id"], "Advances this source"),
+        "save",
+        task_input(&session["id"], "Advances this source"),
     )
     .await;
     let stale = post(&f, &cookie, "/api/records/references", query).await;
@@ -375,10 +375,10 @@ async fn record_references_rich_target_denial_is_unresolved_without_hiding_nativ
         memory_fixture::Seed::Create(memory("Restricted Memory", vec![])),
     )
     .await;
-    let session=seed_browser(&tasks,&raw,"create_session",json!({"idempotency_key":"rich-session","title":"Rich session","description":"Native","strategy":"bounded"})).await;
-    let mut input = task_input("rich-source", &session["id"], "Rich source");
+    let session=seed_browser(&tasks,&raw,"save",json!({"kind":"session","title":"Rich session","description":"Native","strategy":"bounded"})).await;
+    let mut input = task_input(&session["id"], "Rich source");
     input["references"] = json!([{"target":{"type":"memory","id":memory.id},"relation":"uses"}]);
-    let source = seed_browser(&tasks, &raw, "create_task", input).await;
+    let source = seed_browser(&tasks, &raw, "save", input).await;
     let f = Fixture::with_tasks(policy(), Some((tasks, raw))).await;
     let cookie = f.login().await;
     f.issuer
@@ -393,7 +393,7 @@ async fn record_references_rich_target_denial_is_unresolved_without_hiding_nativ
         request(
             &selection,
             "task",
-            &source["specification"]["id"],
+            &source["id"],
             json!([{"source":{"kind":"project_task"},"direction":"outgoing"}]),
         ),
     )
@@ -447,8 +447,8 @@ async fn post(f: &Fixture, cookie: &str, path: &str, body: Value) -> reqwest::Re
         .await
         .unwrap()
 }
-fn task_input(key: &str, session: &Value, title: &str) -> Value {
-    json!({"idempotency_key":key,"session_id":session,"title":title,"description":"Native references fixture","task_type":"TASK","priority":1,"checks":[{"kind":"acceptance","text":"Literal identity"},{"kind":"test","text":"Own reader"}]})
+fn task_input(session: &Value, title: &str) -> Value {
+    json!({"kind":"task","session_id":session,"title":title,"description":"Native references fixture","priority":1})
 }
 fn request(selection: &Value, kind: &str, id: &Value, pages: Value) -> Value {
     json!({"selection":selection,"input":{"focus":{"kind":kind,"scope":{"project":selection["project_id"]},"id":id},"pages":pages,"page_size":100}})
@@ -544,21 +544,21 @@ async fn record_references_own_module_discovery_excludes_denied_projects_and_pre
 #[tokio::test]
 async fn record_references_literal_backlinks_and_native_reader_descriptors_survive_reopen() {
     let (_temp, tasks, raw) = browser_workspace_fixture(None, Duration::from_secs(30));
-    let session=seed_browser(&tasks,&raw,"create_session",json!({"idempotency_key":"records-session","title":"Actual session","description":"Native records","strategy":"bounded"})).await;
+    let session=seed_browser(&tasks,&raw,"save",json!({"kind":"session","title":"Actual session","description":"Native records","strategy":"bounded"})).await;
     let target = seed_browser(
         &tasks,
         &raw,
-        "create_task",
-        task_input("records-target", &session["id"], "Actual target"),
+        "save",
+        task_input(&session["id"], "Actual target"),
     )
     .await;
-    let mut input = task_input("records-source", &session["id"], "Actual source");
+    let mut input = task_input(&session["id"], "Actual source");
     input["references"] = json!([
         {"target":{"type":"memory","id":"literal-memory"},"relation":"supports"},
-        {"target":{"type":"task","id":target["specification"]["id"]},"relation":"tracks"},
-        {"target":{"type":"task","id":target["specification"]["id"]},"relation":"tracks"}
+        {"target":{"type":"task","id":target["id"]},"relation":"tracks"},
+        {"target":{"type":"task","id":target["id"]},"relation":"tracks"}
     ]);
-    let source = seed_browser(&tasks, &raw, "create_task", input).await;
+    let source = seed_browser(&tasks, &raw, "save", input).await;
     tasks.shutdown().await.unwrap();
     let tasks = reopen_browser(&tasks);
     let selection = browser_selection(&tasks);
@@ -599,7 +599,7 @@ async fn record_references_literal_backlinks_and_native_reader_descriptors_survi
         request(
             &selection,
             "task",
-            &source["specification"]["id"],
+            &source["id"],
             json!([{"source":{"kind":"project_task"},"direction":"outgoing"}]),
         ),
     )
@@ -677,15 +677,21 @@ async fn record_references_native_sources_keep_independent_dtos_and_causal_sourc
     let (_temp, tasks, raw) = knowledge_workspace_fixture(None, Duration::from_secs(30));
     let selection = browser_selection(&tasks);
     let project = serde_json::from_value(selection["project_id"].clone()).unwrap();
-    let session=seed_browser(&tasks,&raw,"create_session",json!({"idempotency_key":"all-records-session","title":"All records","description":"Native","strategy":"bounded"})).await;
+    let session = seed_browser(
+        &tasks,
+        &raw,
+        "save",
+        json!({"kind":"session","title":"All records","description":"Native","strategy":"bounded"}),
+    )
+    .await;
     let task = seed_browser(
         &tasks,
         &raw,
-        "create_task",
-        task_input("all-records-task", &session["id"], "All records target"),
+        "save",
+        task_input(&session["id"], "All records target"),
     )
     .await;
-    let task_id = task["specification"]["id"].as_str().unwrap();
+    let task_id = task["id"].as_str().unwrap();
     let memory = memory_fixture::seed(
         &tasks,
         &raw,

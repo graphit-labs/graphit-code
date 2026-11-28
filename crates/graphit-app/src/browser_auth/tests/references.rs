@@ -16,49 +16,42 @@ fn content() -> ContentLimits {
         max_collection_entries: 256,
     }
 }
-fn task_input(key: &str, session: &Value, title: &str) -> Value {
-    json!({"idempotency_key":key,"session_id":session,"title":title,"description":"Native reference fixture","task_type":"TASK","priority":2,"checks":[{"kind":"acceptance","text":"Native references"},{"kind":"test","text":"Native boundary"}]})
+fn task_input(session: &Value, title: &str) -> Value {
+    json!({"kind":"task","session_id":session,"title":title,"description":"Native reference fixture","priority":2})
 }
 async fn seed(server: &TaskServer, raw: &str) -> (Value, Value, Value) {
-    let session=seed_browser(server,raw,"create_session",json!({"idempotency_key":"refs-session","title":"References session","description":"Actual native references","strategy":"bounded"})).await;
+    let session=seed_browser(server,raw,"save",json!({"kind":"session","title":"References session","description":"Actual native references","strategy":"bounded"})).await;
     let target = seed_browser(
         server,
         raw,
-        "create_task",
-        task_input("refs-target", &session["id"], "Observed target"),
+        "save",
+        task_input(&session["id"], "Observed target"),
     )
     .await;
     let mut authored = Vec::new();
     for n in 0..24 {
-        authored.push(json!({"target":{"type":"task","id":target["specification"]["id"]},"relation":format!("reference-{n}"),"field":"evidence"}));
+        authored.push(json!({"target":{"type":"task","id":target["id"]},"relation":format!("reference-{n}"),"field":"evidence"}));
     }
     authored.extend([
         json!({"target":{"type":"memory","id":"literal-memory"},"relation":"supports"}),
         json!({"target":{"type":"knowledge","id":"Guide","context":"docs@native"},"relation":"uses_api"}),
         json!({"target":{"type":"memory","id":"user-memory","scope":"user","scope_id":"unavailable-user"},"relation":"relates_to"}),
-        json!({"target":{"type":"task","id":target["specification"]["id"],"scope":"project","scope_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV"},"relation":"foreign"}),
-        json!({"target":{"type":"task","id":target["specification"]["id"]},"relation":"duplicate"}),
-        json!({"target":{"type":"task","id":target["specification"]["id"]},"relation":"duplicate"}),
+        json!({"target":{"type":"task","id":target["id"],"scope":"project","scope_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV"},"relation":"foreign"}),
+        json!({"target":{"type":"task","id":target["id"]},"relation":"duplicate"}),
+        json!({"target":{"type":"task","id":target["id"]},"relation":"duplicate"}),
     ]);
-    let mut input = task_input("refs-focus", &session["id"], "Reference focus");
-    input["depends_on"] = json!([target["specification"]["id"]]);
+    let mut input = task_input(&session["id"], "Reference focus");
+    input["depends_on"] = json!([target["id"]]);
     input["references"] = json!(authored);
-    let focus = seed_browser(server, raw, "create_task", input).await;
-    let mut child = task_input("refs-child", &session["id"], "Incoming child");
-    child["depends_on"] = json!([focus["specification"]["id"]]);
-    seed_browser(server, raw, "create_task", child).await;
-    let claim = seed_browser(
-        server,
-        raw,
-        "claim_session",
-        json!({"id":session["id"],"lease_ms":60000}),
-    )
-    .await;
-    seed_browser(server,raw,"checkpoint_session",json!({"target":{"id":session["id"],"claim":{"token":claim["token"],"expected_revision":claim["record"]["revision"]}},"lease_ms":60000,"summary":"Native incoming relation","next_step":"Read actual references","references":[{"target":{"type":"task","id":focus["specification"]["id"]},"relation":"tracks"}]})).await;
+    let focus = seed_browser(server, raw, "save", input).await;
+    let mut child = task_input(&session["id"], "Incoming child");
+    child["depends_on"] = json!([focus["id"]]);
+    seed_browser(server, raw, "save", child).await;
+    seed_browser(server,raw,"note",json!({"id":session["id"],"body":"Native incoming relation","next_step":"Read actual references","references":[{"target":{"type":"task","id":focus["id"]},"relation":"tracks"}]})).await;
     (
         session["id"].clone(),
-        target["specification"]["id"].clone(),
-        focus["specification"]["id"].clone(),
+        target["id"].clone(),
+        focus["id"].clone(),
     )
 }
 fn request(selection: &Value, kind: &str, id: &Value) -> Value {
@@ -544,14 +537,7 @@ async fn empty_clear_changes_generation_and_rejects_previous_cursor_without_resu
         .await
         .unwrap();
     let (tasks, raw) = fixture.tasks.as_ref().unwrap();
-    let claim = seed_browser(
-        tasks,
-        raw,
-        "claim_session",
-        json!({"id":session,"lease_ms":60000}),
-    )
-    .await;
-    seed_browser(tasks,raw,"checkpoint_session",json!({"target":{"id":session,"claim":{"token":claim["token"],"expected_revision":claim["record"]["revision"]}},"lease_ms":60000,"summary":"Clear authored relation","next_step":"Confirm current empty marker","references":[]})).await;
+    seed_browser(tasks,raw,"note",json!({"id":session,"body":"Clear authored relation","next_step":"Confirm current empty marker","references":[]})).await;
     let response = fixture
         .task_read(
             &cookie,

@@ -25,8 +25,8 @@ async fn contexts_admit_each_retained_native_scope_and_echo_exact_path_and_curre
             )
             .unwrap();
     }
-    let session = seed_browser(&tasks, &raw, "create_session", json!({"idempotency_key":"workspace-session","title":"Retained workspace","description":"Native selector","strategy":"native"})).await;
-    let task = seed_browser(&tasks, &raw, "create_task", json!({"idempotency_key":"workspace-task","session_id":session["id"],"title":"Native calendar","description":"Persisted selection","task_type":"TASK","priority":1,"schedule":{"start_date":"2024-02-28","end_date":"2024-03-01"},"checks":[{"kind":"acceptance","text":"Select exact path"},{"kind":"test","text":"Read the calendar"}]})).await;
+    let session = seed_browser(&tasks,&raw,"save",json!({"kind":"session","title":"Retained workspace","description":"Native selector","strategy":"native"})).await;
+    let task = seed_browser(&tasks,&raw,"save",json!({"kind":"task","session_id":session["id"],"title":"Native calendar","description":"Persisted selection","task_type":"TASK","priority":1,"schedule":{"start_date":"2024-02-28","end_date":"2024-03-01"},"acceptance":["Select exact path"]})).await;
     let expected = browser_selection(&tasks);
     tasks.shutdown().await.unwrap();
     let tasks = reopen_browser(&tasks);
@@ -75,7 +75,7 @@ async fn contexts_admit_each_retained_native_scope_and_echo_exact_path_and_curre
         .await;
     assert_eq!(catalogue.status(), StatusCode::OK);
     let catalogue = catalogue.json::<Value>().await.unwrap();
-    assert_eq!(catalogue["items"][0]["id"], task["specification"]["id"]);
+    assert_eq!(catalogue["items"][0]["id"], task["id"]);
     assert_eq!(
         catalogue["items"][0]["schedule"]["start_date"],
         "2024-02-28"

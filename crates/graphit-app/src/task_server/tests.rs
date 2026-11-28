@@ -911,64 +911,14 @@ pub(crate) fn browser_provider(
         .unwrap()
         .revision()
 }
-/// Seed records through the native wire. Fixtures describe the seed with a
-/// small verb vocabulary; each verb maps to one lean `save` or `note`.
+/// Seed records through the native wire with one lean `save` or `note`.
 pub(crate) async fn seed_browser(
     server: &TaskServer,
     raw: &str,
     operation: &str,
-    mut input: Value,
+    input: Value,
 ) -> Value {
-    let target = |input: &Value| input["target"]["id"].clone();
-    let (operation, input) = match operation {
-        "create_session" | "create_task" => {
-            let object = input.as_object_mut().unwrap();
-            object.remove("idempotency_key");
-            if let Some(checks) = object.remove("checks") {
-                let acceptance: Vec<_> = checks
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|check| check["kind"] == "acceptance")
-                    .map(|check| check["text"].clone())
-                    .collect();
-                object.insert("acceptance".into(), json!(acceptance));
-            }
-            let kind = if operation == "create_task" {
-                "task"
-            } else {
-                "session"
-            };
-            object.insert("kind".into(), json!(kind));
-            ("save", input)
-        }
-        "claim_task" | "claim_session" => {
-            ("save", json!({"id":input["id"],"status":"in_progress"}))
-        }
-        "complete_task" => ("save", json!({"id":input["id"],"status":"completed"})),
-        "cancel_task" => ("save", json!({"id":input["id"],"status":"cancelled"})),
-        "set_task_flag" => (
-            "save",
-            json!({"id":target(&input),"flagged":input["flagged"]}),
-        ),
-        "add_task_comment" => {
-            let mut note = json!({"id":target(&input),"kind":input["kind"],"body":input["body"]});
-            if let Some(references) = input.get("references") {
-                note["references"] = references.clone();
-            }
-            ("note", note)
-        }
-        "progress_task" | "checkpoint_session" => {
-            let mut note =
-                json!({"id":target(&input),"body":input["summary"],"next_step":input["next_step"]});
-            if let Some(references) = input.get("references") {
-                note["references"] = references.clone();
-            }
-            ("note", note)
-        }
-        other => panic!("unknown seed verb {other}"),
-    };
-    let written = server
+    server
         .call(
             serde_json::from_value(json!({"input":input})).unwrap(),
             operation,
@@ -981,9 +931,7 @@ pub(crate) async fn seed_browser(
             CancellationToken::new(),
         )
         .await
-        .unwrap_or_else(|e| panic!("native seed: {}", e.code));
-    // Fixtures read the record id as `id` (sessions) or `specification.id` (tasks).
-    json!({"id":written["id"],"status":written["status"],"specification":{"id":written["id"]}})
+        .unwrap_or_else(|e| panic!("native seed: {}", e.code))
 }
 pub(crate) fn reopen_browser(server: &TaskServer) -> TaskServer {
     let snapshot = server

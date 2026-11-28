@@ -39,22 +39,27 @@ pub(super) fn backend(endpoint: &str) -> BrokerProjectAccess {
     .unwrap()
 }
 async fn seed(server: &TaskServer, raw: &str) -> (Value, Value, Value) {
-    let session=seed_browser(server,raw,"create_session",json!({"idempotency_key":"browser-session","title":"Browser session","description":"Persisted browser corpus","strategy":"native"})).await;
-    let task=seed_browser(server,raw,"create_task",json!({"idempotency_key":"browser-task","session_id":session["id"],"title":"Browser calendar","description":"Persisted scheduled task","task_type":"TASK","priority":1,"schedule":{"start_date":"2028-02-28","end_date":"2028-03-01","due_date":"2028-03-02"},"checks":[{"kind":"acceptance","text":"Native browser read"},{"kind":"test","text":"Validate native browser read"}]})).await;
-    let dependent=seed_browser(server,raw,"create_task",json!({"idempotency_key":"browser-dependent","session_id":session["id"],"depends_on":[task["specification"]["id"]],"title":"Browser dependent","description":"Persisted dependency","task_type":"TASK","priority":2,"checks":[{"kind":"acceptance","text":"Native dependency"},{"kind":"test","text":"Validate native dependency"}]})).await;
-    let claim = seed_browser(
+    let session=seed_browser(server,raw,"save",json!({"kind":"session","title":"Browser session","description":"Persisted browser corpus","strategy":"native"})).await;
+    let task=seed_browser(server,raw,"save",json!({"kind":"task","session_id":session["id"],"title":"Browser calendar","description":"Persisted scheduled task","task_type":"TASK","priority":1,"schedule":{"start_date":"2028-02-28","end_date":"2028-03-01","due_date":"2028-03-02"},"acceptance":["Native browser read"]})).await;
+    let dependent=seed_browser(server,raw,"save",json!({"kind":"task","session_id":session["id"],"depends_on":[task["id"]],"title":"Browser dependent","description":"Persisted dependency","task_type":"TASK","priority":2,"acceptance":["Native dependency"]})).await;
+    seed_browser(
         server,
         raw,
-        "claim_task",
-        json!({"id":task["specification"]["id"],"lease_ms":60000}),
+        "save",
+        json!({"id":task["id"],"status":"in_progress","flagged":true}),
     )
     .await;
-    let comment = seed_browser(server, raw, "add_task_comment", json!({"target":{"id":task["specification"]["id"],"claim":{"token":claim["token"],"expected_revision":claim["record"]["specification"]["revision"]}},"lease_ms":60000,"idempotency_key":"browser-decision","kind":"decision","body":"Use the **native calendar**."})).await;
-    seed_browser(server, raw, "set_task_flag", json!({"target":{"id":task["specification"]["id"],"claim":{"token":claim["token"],"expected_revision":comment["result"]["task"]["specification"]["revision"]}},"lease_ms":60000,"flagged":true,"reason":"Review calendar"})).await;
+    seed_browser(
+        server,
+        raw,
+        "note",
+        json!({"id":task["id"],"kind":"decision","body":"Use the **native calendar**."}),
+    )
+    .await;
     (
         session["id"].clone(),
-        task["specification"]["id"].clone(),
-        dependent["specification"]["id"].clone(),
+        task["id"].clone(),
+        dependent["id"].clone(),
     )
 }
 impl Fixture {
