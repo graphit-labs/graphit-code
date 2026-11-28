@@ -328,10 +328,9 @@ async fn live_add_switch_retire_publish_complete_inventory_and_source_selection(
         }
     }
     let http = reqwest::Client::new();
-    let headers =
-        graphit_app::ast_source::runtime_headers(&first.paths, native_limits(), &original)
-            .await
-            .unwrap();
+    let headers = graphit_app::ast_source::runtime_headers(&first.paths, &original)
+        .await
+        .unwrap();
     let client = ()
         .serve(StreamableHttpClientTransport::with_client(
             http.clone(),

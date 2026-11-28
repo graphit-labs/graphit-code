@@ -411,7 +411,6 @@ impl AuthFixture {
             })
             .unwrap();
         assert_eq!(result, AuthPublicationEffect::Applied);
-        assert!(result.failure().is_none());
         Self {
             auth,
             paths,
@@ -816,7 +815,7 @@ async fn seed_empty<'a>(
     NativeTaskStore::create_session(
         original.snapshot(),
         &task,
-        CreateSession {
+        NewSession {
             title: "empty".into(),
             description: "actual empty native".into(),
             strategy: "EOF".into(),
@@ -847,15 +846,9 @@ async fn seed_empty<'a>(
     )
     .await
     .unwrap();
-    NativeMemoryStore::delete(
-        original.snapshot(),
-        &memory,
-        saved.id,
-        graphit_records::memory_store::DeleteMemory {},
-        memory_write(),
-    )
-    .await
-    .unwrap();
+    NativeMemoryStore::delete(original.snapshot(), &memory, saved.id, memory_write())
+        .await
+        .unwrap();
     let knowledge = authority
         .admit_authenticated_write(caller, original, scope, ProjectWriteOperation::Knowledge)
         .unwrap();
@@ -1303,13 +1296,7 @@ async fn corpus_section_matrix(
             }
         }
         matrix_subscriber.shutdown().await.unwrap();
-        assert!(
-            matrix_auth
-                .auth
-                .remove_runtime(original.snapshot())
-                .failure()
-                .is_none()
-        );
+        assert!(matrix_auth.auth.remove_runtime(original.snapshot()).is_ok());
     }
 }
 
@@ -1402,8 +1389,7 @@ async fn registered_owner_conflict(
         conflict_auth
             .auth
             .remove_runtime(original.snapshot())
-            .failure()
-            .is_none()
+            .is_ok()
     );
 }
 
@@ -1608,13 +1594,7 @@ async fn signed_expiry_without_original_deadline(
         Err(NowPublisherError::Closed(1000))
     ));
     short_publisher.shutdown().await.unwrap();
-    assert!(
-        short_auth
-            .auth
-            .remove_runtime(expiry.snapshot())
-            .failure()
-            .is_none()
-    );
+    assert!(short_auth.auth.remove_runtime(expiry.snapshot()).is_ok());
 }
 
 async fn original_cancellation(
@@ -1892,19 +1872,8 @@ async fn now_publisher_broker_postgres() {
     original_cancellation(&auth, &origin, &original, &signal).await;
     let cleanup_signal = Cancellation::default();
     let cleanup = request(&cleanup_signal, Duration::from_secs(10));
-    assert!(
-        auth.auth
-            .remove_runtime(cleanup.snapshot())
-            .failure()
-            .is_none()
-    );
-    assert!(
-        local_auth
-            .auth
-            .remove_runtime(cleanup.snapshot())
-            .failure()
-            .is_none()
-    );
+    assert!(auth.auth.remove_runtime(cleanup.snapshot()).is_ok());
+    assert!(local_auth.auth.remove_runtime(cleanup.snapshot()).is_ok());
     runtime.shutdown().await.unwrap();
     local_server.shutdown().await;
     native_server.shutdown().await;

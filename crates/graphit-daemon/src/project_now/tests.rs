@@ -1073,7 +1073,12 @@ fn projection_times_are_lossless_strings_and_unknown_last() {
         system_time_ns(UNIX_EPOCH + wide).unwrap(),
         "10000000000000000000"
     );
-    assert!(Observation::at(UNIX_EPOCH - Duration::from_nanos(100)).is_err());
+    assert_eq!(
+        Observation::at(UNIX_EPOCH - Duration::from_nanos(100))
+            .unwrap()
+            .generated_at,
+        "-100"
+    );
     let at = Observation::at(UNIX_EPOCH + Duration::from_nanos(1_234_500)).unwrap();
     assert_eq!(at.generated_at, "1234500");
     let heads = vec![

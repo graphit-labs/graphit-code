@@ -350,7 +350,6 @@ impl AuthFixture {
             })
             .unwrap();
         assert_eq!(result, AuthPublicationEffect::Applied);
-        assert!(result.failure().is_none());
         Self {
             auth,
             store,
@@ -1148,7 +1147,6 @@ async fn now_subscription_broker_postgres() {
         })
         .unwrap();
     assert_eq!(changed, AuthPublicationEffect::Applied);
-    assert!(changed.failure().is_none());
     assert!(matches!(
         subscription.next().await,
         Err(NowSubscriptionError::Admission(_))
