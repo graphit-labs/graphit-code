@@ -231,14 +231,7 @@ fn functional_commands_have_legible_help_and_reject_usage_without_startup() {
             "--key",
             "service",
         ],
-        vec![
-            "memory",
-            "create",
-            "--title",
-            "Missing body",
-            "--idempotency-key",
-            "missing-body",
-        ],
+        vec!["memory", "create", "--title", "Missing body"],
         vec!["memory", "list", "--scope", "user", "--project-dir", "."],
         vec![
             "--project-version",

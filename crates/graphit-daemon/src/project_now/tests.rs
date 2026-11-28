@@ -861,14 +861,7 @@ async fn native_populated_sdk_lifecycle_counts_metadata_and_allowlist() {
     }
     keys(
         &wire["sections"]["tasks"]["items"][0],
-        &[
-            "id",
-            "session_id",
-            "title",
-            "owner",
-            "lease_expires_at",
-            "updated_at",
-        ],
+        &["id", "session_id", "title", "owner", "updated_at"],
     );
     keys(
         &wire["sections"]["sessions"]["items"][0],
@@ -876,7 +869,6 @@ async fn native_populated_sdk_lifecycle_counts_metadata_and_allowlist() {
             "id",
             "title",
             "owner",
-            "lease_expires_at",
             "updated_at",
             "completed_tasks",
             "total_tasks",

@@ -72,7 +72,6 @@ fn sanitized_diagnostic(text: &str) -> String {
 
 struct SeededTasks {
     ids: Vec<String>,
-    target: Value,
 }
 
 #[derive(Clone, Copy)]
@@ -289,46 +288,30 @@ impl Installation {
         Ok(serde_json::from_str(&text)?)
     }
     async fn seed_tasks(&self) -> Result<SeededTasks> {
-        let session = self.call("graphit_task_session_create", json!({
-            "title":"Private integration session", "description":"PRIVATE_SESSION_BODY",
-            "strategy":"Exercise actual native records", "idempotency_key":"now-presence-session",
-        })).await?;
-        let session_id = session["result"]["id"]
-            .as_str()
-            .ok_or("session id missing")?;
+        let session = self
+            .call(
+                "graphit_task_save",
+                json!({"kind":"session","title":"Private integration session",
+                    "description":"PRIVATE_SESSION_BODY"}),
+            )
+            .await?;
+        let session_id = session["id"].as_str().ok_or("session id missing")?;
         let mut ids = Vec::new();
-        let mut target = None;
-        for (key, title) in [("first", "Café α"), ("second", "Café β")] {
+        for title in ["Café α", "Café β"] {
             let task = self
                 .call(
-                    "graphit_task_create",
-                    json!({
-                        "session_id":session_id, "title":title,"description":"PRIVATE_TASK_BODY",
-                        "idempotency_key":key,"task_type":"task","priority":2,"checks":[
-                            {"kind":"acceptance","text":"Observe this real native head"},
-                            {"kind":"test","text":"Read the head through the Runtime Now consumer"}
-                        ],
-                    }),
+                    "graphit_task_save",
+                    json!({"kind":"task","session_id":session_id,"title":title,
+                        "description":"PRIVATE_TASK_BODY"}),
                 )
                 .await?;
-            let id = task["result"]["specification"]["id"]
-                .as_str()
-                .ok_or("task id missing")?
-                .to_owned();
-            let claim = self
-                .call("graphit_task_claim", json!({"id":id,"lease_ms":600000}))
+            let id = task["id"].as_str().ok_or("task id missing")?.to_owned();
+            // In progress with an owner: an active head in Now.
+            self.call("graphit_task_save", json!({"id":id,"status":"in_progress"}))
                 .await?;
-            if ids.is_empty() {
-                target = Some(
-                    json!({"id":id,"claim":{"token":claim["result"]["token"],"expected_revision":claim["result"]["record"]["specification"]["revision"]}}),
-                );
-            }
             ids.push(id);
         }
-        Ok(SeededTasks {
-            ids,
-            target: target.ok_or("active claim missing")?,
-        })
+        Ok(SeededTasks { ids })
     }
     async fn local_now(&self) -> Result<Value> {
         self.call(
@@ -531,10 +514,13 @@ impl Installation {
         Ok(())
     }
     async fn revise_task(&self, seeded: &SeededTasks, title: &str) -> Result {
-        let response = self.call("graphit_task_revise", json!({
-            "target":seeded.target,"lease_ms":600000,"reason":"Observe a fresh real publication","title":title,
-        })).await?;
-        assert_eq!(response["kind"], "task");
+        let response = self
+            .call(
+                "graphit_task_save",
+                json!({"id":seeded.ids[0],"title":title}),
+            )
+            .await?;
+        assert_eq!(response["id"], seeded.ids[0]);
         Ok(())
     }
 }

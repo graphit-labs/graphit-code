@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     io::{self, Read, Write},
-    num::{NonZeroU64, NonZeroUsize},
+    num::NonZeroUsize,
     path::PathBuf,
 };
 
@@ -131,9 +131,6 @@ impl Body {
 pub struct Create {
     #[command(flatten)]
     selection: Selection,
-    /// Stable key for retrying the same logical change.
-    #[arg(long)]
-    idempotency_key: String,
     #[arg(long)]
     title: String,
     #[command(flatten)]
@@ -154,19 +151,10 @@ pub struct Change {
     selection: Selection,
     #[arg(long)]
     id: graphit_records::memory_store::MemoryId,
-    /// Current record revision; a mismatch rejects the change.
-    #[arg(long)]
-    expected_revision: NonZeroU64,
-    /// Stable key for retrying the same logical change.
-    #[arg(long)]
-    idempotency_key: String,
-    /// Explain why this record is being changed.
-    #[arg(long)]
-    reason: String,
 }
 impl Change {
     fn value(&self) -> Value {
-        json!({"id":self.id,"expected_revision":self.expected_revision,"idempotency_key":self.idempotency_key,"reason":self.reason})
+        json!({"id":self.id})
     }
 }
 #[derive(Args)]
@@ -207,7 +195,7 @@ pub enum Command {
     History(Record),
     /// Create a Memory record from text, a file, or standard input.
     Create(Create),
-    /// Change record fields when its current revision matches.
+    /// Change record fields; the last write wins.
     Update(Update),
     /// Tombstone a record and preserve its history.
     Delete(Change),
@@ -239,7 +227,7 @@ impl Command {
             ),
             Self::Create(v) => (
                 "memory_create",
-                json!({"idempotency_key":v.idempotency_key,"title":v.title,"body":v.body.read(maximum)?.ok_or_else(||io::Error::new(io::ErrorKind::InvalidInput,"create requires --body or --body-file"))?,"attributes":{"classification":v.classification,"mandatory":v.mandatory,"important":v.important},"tags":v.tags}),
+                json!({"title":v.title,"body":v.body.read(maximum)?.ok_or_else(||io::Error::new(io::ErrorKind::InvalidInput,"create requires --body or --body-file"))?,"classification":v.classification,"mandatory":v.mandatory,"important":v.important,"tags":v.tags}),
             ),
             Self::Delete(v) => ("memory_delete", v.value()),
             Self::Update(v) => {
@@ -298,43 +286,6 @@ impl Command {
     }
 }
 
-/// The existing producer supplies a bounded effect receipt even if JSON delivery
-/// fails. Only its declared metadata headers belong in this fallback.
-fn header_receipt(headers: &reqwest::header::HeaderMap) -> Option<Value> {
-    let state = headers.get("x-graphit-memory-outcome")?.to_str().ok()?;
-    if !matches!(
-        state,
-        "completed" | "confirmed" | "uncertain" | "not_applied"
-    ) {
-        return None;
-    }
-    let mut native = json!({"state":state,"receipt_source":"response_headers"});
-    for (header, field) in [
-        ("x-graphit-memory-id", "id"),
-        ("x-graphit-memory-completion-error", "completion_error"),
-        ("x-graphit-memory-delivery-error", "delivery_error"),
-        ("x-graphit-memory-response-error", "response_error"),
-    ] {
-        if let Some(value) = headers.get(header).and_then(|v| v.to_str().ok()) {
-            native[field] = json!(value);
-        }
-    }
-    for (header, field) in [
-        ("x-graphit-memory-revision", "revision"),
-        ("x-graphit-memory-sdk-version", "sdk_version"),
-        ("x-graphit-memory-index-sdk-version", "index_sdk_version"),
-    ] {
-        if let Some(value) = headers
-            .get(header)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse::<u64>().ok())
-        {
-            native[field] = json!(value);
-        }
-    }
-    Some(json!({"native":native,"response_complete":false}))
-}
-
 pub async fn call_native(
     installation: &InstallationPaths,
     operation: &str,
@@ -386,26 +337,6 @@ pub async fn call_native(
             .await
             .map_err(io::Error::other)?;
         let status = response.status();
-        if !status.is_success()
-            && matches!(
-                operation,
-                "memory_create" | "memory_update" | "memory_delete"
-            )
-            && let Some(receipt) = header_receipt(response.headers())
-        {
-            let bytes = serde_json::to_vec(&receipt)?;
-            if bytes.len() > original.content_limits().max_output_bytes {
-                return Err(io::Error::other(format!(
-                    "Memory effect {} acknowledged; response and receipt exceed the output limit. Read current state before retrying.",
-                    receipt["native"]["state"].as_str().unwrap_or("unknown")
-                )));
-            }
-            output.write_all(&bytes)?;
-            writeln!(output)?;
-            return Err(io::Error::other(
-                "Memory effect receipt returned from native headers; response delivery was incomplete. Read current state before retrying.",
-            ));
-        }
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(io::Error::other)? {
             if chunk.len()
@@ -429,15 +360,6 @@ pub async fn call_native(
         }
         serde_json::to_writer(&mut *output, &value)?;
         writeln!(output)?;
-        if value["native"].get("idempotency_key").is_some()
-            && (value["native"]["state"] != "completed"
-                || !value["native"]["completion_error"].is_null()
-                || !value["native"]["delivery_error"].is_null())
-        {
-            return Err(io::Error::other(
-                "Memory publication has a partial or uncertain effect; the native receipt was returned",
-            ));
-        }
         original.check()?;
         Ok(())
     };

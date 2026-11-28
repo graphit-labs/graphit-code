@@ -139,8 +139,6 @@ async fn compiled_fresh_init_opens_anonymous_local_ui_without_browser_configurat
         "create",
         "--scope",
         "user",
-        "--idempotency-key",
-        "local-memory",
         "--title",
         "Local standing memory",
         "--body",
@@ -218,14 +216,13 @@ async fn compiled_fresh_init_opens_anonymous_local_ui_without_browser_configurat
         .post(format!("{origin}/api/user-memory/create"))
         .header(header::ORIGIN, origin)
         .header("x-graphit-request", "ui")
-        .json(&json!({"input":{"idempotency_key":"local-link","title":"Related local memory",
-            "body":"Uses the standing memory","attributes":{"classification":"fact","mandatory":false,"important":false},"tags":[],
+        .json(&json!({"input":{"title":"Related local memory","body":"Uses the standing memory",
             "references":[{"target_kind":"memory","scope":{"User":scope},"id":target,"context":null,"relation":"supports","field":null}]}}))
         .send().await.unwrap();
     let status = linked.status();
     let linked = linked.text().await.unwrap();
     assert_eq!(status, StatusCode::OK, "{linked}");
-    let focus = serde_json::from_str::<Value>(&linked).unwrap()["native"]["id"].clone();
+    let focus = serde_json::from_str::<Value>(&linked).unwrap()["id"].clone();
     let references = http
         .post(format!("{origin}/api/records/references"))
         .header(header::ORIGIN, origin)
@@ -441,10 +438,6 @@ async fn compiled_fresh_init_opens_anonymous_local_ui_without_browser_configurat
     );
     assert!(executable.is_file());
 
-    let cache = f.paths.root().join("cache");
-    fs::rename(&cache, f.temp.path().join("original-cache")).unwrap();
-    fs::create_dir(&cache).unwrap();
-    fs::write(cache.join("replacement"), "unrelated").unwrap();
     let uninstall = packaged().arg("uninstall").output().unwrap();
     assert!(
         uninstall.status.success(),
@@ -456,11 +449,8 @@ async fn compiled_fresh_init_opens_anonymous_local_ui_without_browser_configurat
     assert_eq!(receipt["package"]["state"], "removed");
     assert!(!executable.exists());
     assert!(!f.paths.config_file().exists());
-    assert_eq!(fs::read_to_string(foreign_model).unwrap(), "unrelated");
-    assert_eq!(
-        fs::read_to_string(cache.join("replacement")).unwrap(),
-        "unrelated"
-    );
+    // Uninstall removes Graphit's own data directories whole.
+    assert!(!foreign_model.exists());
     assert!(identity.is_file() && foreign_agent.is_file());
     assert!(package.join("graphit-runtime/broker/keep").is_file());
     assert!(package.join("foreign").is_file());

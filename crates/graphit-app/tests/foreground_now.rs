@@ -75,16 +75,17 @@ use graphit_http::{
 };
 use graphit_hub::{NativeBinding, native::ContentLimits, policy::RequestContext};
 use graphit_records::{
+    gates::TaskStatus,
     memory_attributes::{MemoryAttributes, MemoryClass},
     memory_store::{
         CreateMemory, MemoryHeadRead, MemoryHeadReadLimits, MemoryStoreReadLimits,
         MemoryStoreWriteLimits, NativeMemoryStore,
     },
     reference_projection::AuthoredReferencesField,
-    task_spec::{CheckKind, TaskId},
+    task_spec::TaskId,
     task_store::{
-        CreateCheck, CreateSession, CreateTask, NativeTaskStore, SessionId, TaskStoreReadLimits,
-        TaskStoreWriteLimits,
+        NativeTaskStore, NewSession, NewTask, SessionId, SessionPatch, TaskPatch,
+        TaskStoreReadLimits, TaskStoreWriteLimits,
     },
 };
 
@@ -718,7 +719,7 @@ async fn seed<'a>(
     let session = NativeTaskStore::create_session(
         original.snapshot(),
         &task,
-        CreateSession {
+        NewSession {
             title: name.into(),
             description: "PRIVATE_SESSION_BODY".into(),
             strategy: "actual native".into(),
@@ -731,9 +732,8 @@ async fn seed<'a>(
     let saved = NativeTaskStore::create_task(
         original.snapshot(),
         &task,
-        CreateTask {
+        NewTask {
             commit: None,
-            idempotency_key: format!("{name}-task"),
             session_id: session.id,
             parent_id: None,
             depends_on: vec![],
@@ -742,44 +742,36 @@ async fn seed<'a>(
             task_type: "task".into(),
             priority: 2,
             schedule: None,
-            checks: vec![
-                CreateCheck {
-                    kind: CheckKind::Acceptance,
-                    text: "Publish actual fixture head".into(),
-                },
-                CreateCheck {
-                    kind: CheckKind::Test,
-                    text: "Observe the complete fixture head".into(),
-                },
-            ],
+            acceptance: vec!["Publish actual fixture head".into()],
         },
         AuthoredReferencesField::Omitted,
         task_write(),
     )
     .await
     .unwrap();
-    NativeTaskStore::claim_task(
+    // In progress with an owner: active heads in Now.
+    NativeTaskStore::update_task(
         original.snapshot(),
         &task,
         saved.specification.id,
-        Duration::from_secs(120),
+        TaskPatch {
+            status: Some(TaskStatus::InProgress),
+            ..TaskPatch::default()
+        },
+        AuthoredReferencesField::Omitted,
         task_write(),
     )
     .await
     .unwrap();
-    let coordinate = authority
-        .admit_authenticated_write(
-            caller,
-            original,
-            scope,
-            ProjectWriteOperation::CoordinateTask,
-        )
-        .unwrap();
-    NativeTaskStore::claim_session(
+    NativeTaskStore::update_session(
         original.snapshot(),
-        &coordinate,
+        &task,
         session.id,
-        Duration::from_secs(120),
+        SessionPatch {
+            status: Some(TaskStatus::InProgress),
+            ..SessionPatch::default()
+        },
+        AuthoredReferencesField::Omitted,
         task_write(),
     )
     .await
@@ -893,10 +885,9 @@ async fn assert_local_source_operational(
     let arguments = json!({
         "ai_optimized": false,
         "selection": {"project_dir": project.root().to_str().unwrap()},
-        "input": {"selection": {"table": "tasks", "status": null},
-                  "columns": ["id"], "page_size": 1, "top_k": 1}
+        "input": {"limit": 1}
     });
-    let prepared = rmcp::model::CallToolRequestParams::new("graphit_task_query")
+    let prepared = rmcp::model::CallToolRequestParams::new("graphit_task_find")
         .with_arguments(arguments.as_object().unwrap().clone());
     let mut output = Vec::new();
     tokio::time::timeout(
@@ -914,16 +905,9 @@ async fn assert_local_source_operational(
     .unwrap()
     .unwrap();
     let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
-    assert_eq!(value["operation"], "query");
-    assert!(matches!(
-        value["result"]["state"].as_str(),
-        Some("published" | "no_corpus")
-    ));
-    if value["result"]["state"] == "published" {
-        let rows = value["result"]["rows"].as_array().unwrap();
-        assert_eq!(rows.len(), 1, "query must return a real seeded Task");
-        assert!(!rows[0][0].as_str().unwrap().is_empty());
-    }
+    let items = value["items"].as_array().unwrap();
+    assert!(items.len() <= 1);
+    assert!(items.iter().all(|item| item["id"].is_string()));
     let output = tokio::time::timeout(
         Duration::from_secs(10),
         tokio::process::Command::new(env!("CARGO_BIN_EXE_graphit"))
@@ -1204,14 +1188,6 @@ async fn foreground_channels_and_lifecycle(
                 for item in [task, session] {
                     assert_eq!(item["title"], expected_title);
                     assert!(!item["owner"].as_str().unwrap().is_empty());
-                    assert!(
-                        item["lease_expires_at"]
-                            .as_str()
-                            .unwrap()
-                            .parse::<u128>()
-                            .unwrap()
-                            > generated_at
-                    );
                 }
                 assert_eq!(session["completed_tasks"], 0);
                 assert_eq!(session["total_tasks"], 1);

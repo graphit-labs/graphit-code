@@ -350,8 +350,8 @@ async fn live_add_switch_retire_publish_complete_inventory_and_source_selection(
         .unwrap();
     let denied = task_call(
         &role_runtime,
-        "graphit_task_query",
-        json!({"input":{"selection":{"table":"tasks"},"columns":["id"],"page_size":1,"top_k":1}}),
+        "graphit_task_find",
+        json!({"input":{"limit":1}}),
         true,
     )
     .await;

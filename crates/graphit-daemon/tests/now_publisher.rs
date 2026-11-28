@@ -74,15 +74,15 @@ use graphit_http::{
 };
 use graphit_hub::{NativeBinding, native::ContentLimits, policy::RequestContext};
 use graphit_records::{
+    gates::TaskStatus,
     memory_attributes::{MemoryAttributes, MemoryClass},
     memory_store::{
         CreateMemory, MemoryHeadReadLimits, MemoryStoreReadLimits, MemoryStoreWriteLimits,
         NativeMemoryStore,
     },
     reference_projection::AuthoredReferencesField,
-    task_spec::CheckKind,
     task_store::{
-        CreateCheck, CreateSession, CreateTask, NativeTaskStore, TaskStoreReadLimits,
+        NativeTaskStore, NewSession, NewTask, SessionPatch, TaskPatch, TaskStoreReadLimits,
         TaskStoreWriteLimits,
     },
 };
@@ -632,7 +632,7 @@ async fn seed<'a>(
     let session = NativeTaskStore::create_session(
         original.snapshot(),
         &task,
-        CreateSession {
+        NewSession {
             title: name.into(),
             description: "PRIVATE_SESSION_BODY".into(),
             strategy: "actual native".into(),
@@ -645,9 +645,8 @@ async fn seed<'a>(
     let saved = NativeTaskStore::create_task(
         original.snapshot(),
         &task,
-        CreateTask {
+        NewTask {
             commit: None,
-            idempotency_key: format!("{name}-task"),
             session_id: session.id,
             parent_id: None,
             depends_on: vec![],
@@ -656,44 +655,36 @@ async fn seed<'a>(
             task_type: "task".into(),
             priority: 2,
             schedule: None,
-            checks: vec![
-                CreateCheck {
-                    kind: CheckKind::Acceptance,
-                    text: "Publish actual fixture head".into(),
-                },
-                CreateCheck {
-                    kind: CheckKind::Test,
-                    text: "Observe the complete fixture head".into(),
-                },
-            ],
+            acceptance: vec!["Publish actual fixture head".into()],
         },
         AuthoredReferencesField::Omitted,
         task_write(),
     )
     .await
     .unwrap();
-    NativeTaskStore::claim_task(
+    // In progress with an owner: active heads in Now.
+    NativeTaskStore::update_task(
         original.snapshot(),
         &task,
         saved.specification.id,
-        Duration::from_secs(120),
+        TaskPatch {
+            status: Some(TaskStatus::InProgress),
+            ..TaskPatch::default()
+        },
+        AuthoredReferencesField::Omitted,
         task_write(),
     )
     .await
     .unwrap();
-    let coordinate = authority
-        .admit_authenticated_write(
-            caller,
-            original,
-            scope,
-            ProjectWriteOperation::CoordinateTask,
-        )
-        .unwrap();
-    NativeTaskStore::claim_session(
+    NativeTaskStore::update_session(
         original.snapshot(),
-        &coordinate,
+        &task,
         session.id,
-        Duration::from_secs(120),
+        SessionPatch {
+            status: Some(TaskStatus::InProgress),
+            ..SessionPatch::default()
+        },
+        AuthoredReferencesField::Omitted,
         task_write(),
     )
     .await

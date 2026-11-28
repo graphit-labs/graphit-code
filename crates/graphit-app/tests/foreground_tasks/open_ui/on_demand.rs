@@ -215,7 +215,7 @@ async fn compiled_ui_starts_one_private_browser_for_two_projects() {
                 &origin,
                 &cookie,
                 "catalogue",
-                json!({"selection":selection,"input":{"filter":{},"page_size":20}})
+                json!({"selection":selection,"input":{"limit":20}})
             )
             .await
             .status(),
@@ -255,7 +255,7 @@ async fn compiled_ui_starts_one_private_browser_for_two_projects() {
             &origin,
             &cookie,
             "catalogue",
-            json!({"selection":primary,"input":{"filter":{},"page_size":20}})
+            json!({"selection":primary,"input":{"limit":20}})
         )
         .await
         .status(),
