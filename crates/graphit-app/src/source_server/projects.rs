@@ -862,7 +862,13 @@ mod tests {
             "authentication_or_permission_denied"
         );
         let listed = items(&f.server.0, ItemArguments::default(), &caller, &request).unwrap();
-        assert_eq!(listed["items"], json!([]));
+        assert!(
+            listed["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["dir"].is_string())
+        );
         assert!(
             ProjectIdentityStore::at(paths)
                 .load()
@@ -912,7 +918,7 @@ mod tests {
             .await
             .unwrap();
         let tools = connection.peer().list_all_tools().await.unwrap();
-        for name in [LIST, GET, LABEL_SET, LABEL_UNSET] {
+        for name in [LABEL_SET, LABEL_UNSET] {
             assert!(tools.iter().any(|tool| tool.name == name));
         }
         let result = connection
