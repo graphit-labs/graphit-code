@@ -390,7 +390,7 @@ pub(crate) async fn execute_admitted(
                 format!("Knowledge retrieval found no pages ({state})"),
             );
         };
-        let prepared = match crate::knowledge_question::prepare_selected_documentary_question(
+        match crate::knowledge_question::prepare_selected_documentary_question(
             original.snapshot(),
             admission,
             &input.query,
@@ -400,8 +400,7 @@ pub(crate) async fn execute_admitted(
         ) {
             Ok(prepared) => prepared,
             Err(error) => return failure(&error.to_string()),
-        };
-        prepared
+        }
     } else {
         let slugs: Vec<_> = input
             .selected_slugs
