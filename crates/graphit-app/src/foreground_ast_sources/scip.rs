@@ -391,9 +391,9 @@ impl ScipService {
         };
         let directory = compiler.cache_directory(installation, &image)?;
         original.check()?;
-        std::fs::create_dir_all(directory.join("cache/target"))?;
-        let target = target_cache(&directory, project);
-        std::fs::create_dir_all(&target)?;
+        std::fs::create_dir_all(directory.join("cache/project"))?;
+        let project_directory = project_state(&directory, project);
+        std::fs::create_dir_all(&project_directory)?;
         let output = tempfile::Builder::new()
             .prefix("output-")
             .tempdir_in(&directory)?;
@@ -420,7 +420,7 @@ impl ScipService {
             "--mount".into(),
             mount(&directory.join("cache"), "/cache", false)?,
             "--mount".into(),
-            mount(&target, "/cache/target", false)?,
+            mount(&project_directory, "/cache/project", false)?,
             "--mount".into(),
             mount(output.path(), "/output", false)?,
             "--env".into(),
@@ -659,10 +659,12 @@ fn valid_tag(tag: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
-fn target_cache(directory: &Path, project: &ProjectContext) -> PathBuf {
+/// One project version's build state (venv, build and target directories), mounted at
+/// `/cache/project`; `/cache` itself keeps only download caches shared across projects.
+fn project_state(directory: &Path, project: &ProjectContext) -> PathBuf {
     let version_root = hex::encode(Sha256::digest(project.version.version().as_bytes()));
     directory
-        .join("targets")
+        .join("projects")
         .join(project.id.to_string())
         .join(version_root)
 }
@@ -1204,7 +1206,7 @@ mod tests {
     }
 
     #[test]
-    fn compiler_targets_use_project_identity_and_version_across_checkouts() {
+    fn compiler_project_state_uses_project_identity_and_version_across_checkouts() {
         let temp = tempfile::tempdir().unwrap();
         let installation = InstallationPaths::resolve(
             Brand::default(),
@@ -1220,26 +1222,26 @@ mod tests {
         let first = ProjectPaths::at(first_root, &installation).unwrap();
         let other = ProjectPaths::at(other_root, &installation).unwrap();
         let original = context(&first, "feature/one");
-        let target = target_cache(temp.path(), &original);
-        std::fs::create_dir_all(&target).unwrap();
-        std::fs::write(target.join("compiled-project"), b"first").unwrap();
+        let state = project_state(temp.path(), &original);
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("compiled-project"), b"first").unwrap();
         let same_project = context(&other, "feature/one");
-        assert_eq!(target_cache(temp.path(), &same_project), target);
+        assert_eq!(project_state(temp.path(), &same_project), state);
         let mut other_project = context(&other, "feature/one");
         other_project.id = "01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap();
         for selection in [other_project, context(&first, "feature/two")] {
-            let isolated = target_cache(temp.path(), &selection);
+            let isolated = project_state(temp.path(), &selection);
             std::fs::create_dir_all(&isolated).unwrap();
             assert!(!isolated.join("compiled-project").exists());
             std::fs::write(isolated.join("compiled-project"), b"other").unwrap();
         }
         assert_eq!(
-            std::fs::read(target_cache(temp.path(), &original).join("compiled-project")).unwrap(),
+            std::fs::read(project_state(temp.path(), &original).join("compiled-project")).unwrap(),
             b"first"
         );
         assert_ne!(
-            target_cache(&temp.path().join("rust"), &original),
-            target_cache(&temp.path().join("go"), &original),
+            project_state(&temp.path().join("rust"), &original),
+            project_state(&temp.path().join("go"), &original),
         );
     }
     #[test]
@@ -1414,8 +1416,8 @@ mod tests {
             .unwrap();
         assert_ne!(first_cache, second_cache);
         assert_ne!(
-            target_cache(&first_cache, &context(&project, "main")),
-            target_cache(&first_cache, &context(&project, "feature"))
+            project_state(&first_cache, &context(&project, "main")),
+            project_state(&first_cache, &context(&project, "feature"))
         );
         assert!(
             first_cache.starts_with(
@@ -1527,7 +1529,12 @@ esac
             for required in [
                 mount(project.root(), "/source", true).unwrap(),
                 mount(&directory.join("cache"), "/cache", false).unwrap(),
-                mount(&target_cache(&directory, &context), "/cache/target", false).unwrap(),
+                mount(
+                    &project_state(&directory, &context),
+                    "/cache/project",
+                    false,
+                )
+                .unwrap(),
                 mount(output.directory.path(), "/output", false).unwrap(),
             ] {
                 assert!(

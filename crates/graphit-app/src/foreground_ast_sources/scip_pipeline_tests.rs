@@ -1824,7 +1824,7 @@ if touch /source/.compiler-must-not-write 2>/dev/null; then
 fi
 printf 'workspace-writable\n' > /workspace/.compiler-overlay-only
 printf 'readonly-source writable-workspace writable-output\n' > /output/contract.txt
-printf 'invoked\n' >> /cache/target/real-contract
+printf 'invoked\n' >> /cache/project/real-contract
 [ ! -e /workspace/.compiler-fixture-fail ] || exit 42
 if [ -e /workspace/.compiler-fixture-delta ]; then
   cp /opt/graphit-fixture/delta.scip /output/index.scip
@@ -2042,17 +2042,17 @@ async fn custom_image_journey(real_docker: bool) -> TestResult {
         if real_docker {
             let image_hash = hex::encode(Sha256::digest(images[0].as_bytes()));
             let version_hash = hex::encode(Sha256::digest(selected.2.version().as_bytes()));
-            let target = source.policy().installation.global_path(&[
+            let state = source.policy().installation.global_path(&[
                 "cache",
                 "scip",
                 "images",
                 &image_hash,
-                "targets",
+                "projects",
                 &selected.1.to_string(),
                 &version_hash,
             ])?;
             assert_eq!(
-                fs::read_to_string(target.join("real-contract"))?
+                fs::read_to_string(state.join("real-contract"))?
                     .lines()
                     .count(),
                 1,
