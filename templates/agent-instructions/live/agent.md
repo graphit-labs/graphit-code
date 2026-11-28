@@ -4,21 +4,16 @@
 {{ rule }}
 {% endfor %}
 
-Use the authorized Graphit Live tools for project and selected Knowledge reads:
+Use these read-only Graphit Live tools for the selected project and Knowledge:
 {% for tool in live_knowledge_tools %}
 - {{ tool }}
 {% endfor %}
-Knowledge calls may omit context to read the Live project. An explicit context must
-match the entire selected context tuple. Keep the returned provenance and references.
+Knowledge calls may omit `project` to read the Live project. `graphit_projects` lists the selected contexts.
 
 {% if live_ast_tools %}
-Use these tools only with an explicit prepared AST context:
+Code tools for the selected code contexts:
 {% for tool in live_ast_tools %}
 - {{ tool }}
 {% endfor %}
-Every AST call requires the complete selected context tuple in context. Source
-accepts the existing path and entity, range, head, tail and pattern selectors.
-Schema reads its selected graph, Query uses readonly Cypher, and Search uses the
-existing fts, semantic, vector or hybrid mode. Discover the prepared tuples in inputSchema.properties.context.enum of these
-tools in tools/list. Never infer an AST context from the Knowledge default or another project.
+Pass the context as `project` (`id@version` from `graphit_projects`) unless only one code context is selected. Never read another project.
 {% endif %}

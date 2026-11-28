@@ -1,1 +1,1 @@
-For multi-step work, persist specification, acceptance criteria, plan and dependency-ordered tasks before execution. Resume from recorded progress/evidence; revise affected tasks when scope changes. A single umbrella task is not an executable project plan.
+For multi-step work, save the plan as dependency-ordered tasks with acceptance criteria before executing. A single umbrella task is not a plan.

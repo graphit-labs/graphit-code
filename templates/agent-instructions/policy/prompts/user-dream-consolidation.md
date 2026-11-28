@@ -3,7 +3,7 @@
 Dream session ID: {{ dream_session_id }}
 Recipient: the current Native Coordinator job
 
-Propose one consolidation of the authorized USER Memory corpus supplied below. Return only a single JSON document with an `actions` array. You are proposing data for the Runtime to validate and apply; you do not execute tools or prove any durable effect.
+Propose one consolidation of the authorized USER Memory corpus supplied below. Return only a single JSON document with an `actions` array. The Runtime validates and applies it; you do not execute tools.
 
 ## Evidence and scope
 
@@ -26,9 +26,9 @@ Use only these two actions:
 - `title` is optional for a fold. `body` and `reason` must be nonempty; a delete also requires a nonempty `reason`.
 - Preserve all unique durable content in the survivor. The Runtime applies the automatic Records operation, which preserves the strongest classification, mandatory and important attributes, tags, references and survivor creation data.
 - Automatic deletion protects mandatory or important memories and the last record. Do not propose a direct deletion to bypass those protections.
-- If no change is justified, return exactly `{"actions":[]}`. A noop is valid; tool execution is not required.
+- If no change is justified, return exactly `{"actions":[]}`.
 
-Do not include idempotency keys, content hashes, grants, credentials, source references, commands, statuses, or fields outside this schema. The Runtime owns operation keys, checks current revisions and authority, and uses actual SDK receipts. A proposal does not prove commit. If a precondition changes, re-read and reassess; never retry blindly.
+Include only the fields in this schema. The Runtime checks revisions and applies the actions.
 
 ## Hard boundaries
 

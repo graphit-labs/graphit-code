@@ -585,15 +585,15 @@ pub(super) async fn execute<'a>(
             value: InstructionValue::Text(brand),
         },
         InstructionVariable {
-            name: "mcp_tool_live_context",
+            name: "mcp_tool_projects",
             value: InstructionValue::Text(crate::live_agent_tools::PROJECTS),
         },
         InstructionVariable {
-            name: "mcp_tool_knowledge_heads",
+            name: "mcp_tool_knowledge_list",
             value: InstructionValue::Text(crate::live_agent_tools::LIST),
         },
         InstructionVariable {
-            name: "mcp_tool_knowledge_page",
+            name: "mcp_tool_knowledge_get",
             value: InstructionValue::Text(crate::live_agent_tools::GET),
         },
         InstructionVariable {
