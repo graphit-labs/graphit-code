@@ -30,9 +30,6 @@ use graphit_core::artifact_store::{StoreOwner, UserIdentity};
 use graphit_process::SinkFailure;
 
 pub(super) const TOOL: &str = "graphit_knowledge_conversation";
-pub(super) fn definition() -> Tool {
-    Tool::new(TOOL, "Create, continue, list, delete Graphit metadata, or clear a bound native Kiro session for the verified Incoming MCP principal. Continue requires fresh selected PROJECT sources. Clear requires model and PROJECT access, but no query or corpus; it uses the agent's advertised session/delete capability to remove the session from its list, then removes the Graphit binding after real cleanup. Native storage behavior is agent-defined. Delete removes only Graphit metadata.", json!({"type":"object","properties":{"operation":{"enum":["create","continue","list","delete","clear"]},"provider":{"type":"string"},"conversation_id":{"type":"string"},"query":{"type":"string"},"selected_slugs":{"type":"array","items":{"type":"string"}},"model":{"type":"string"},"project_dir":{"type":"string"},"project_version":{"type":"string"}},"required":["operation","provider"],"additionalProperties":false}).as_object().expect("schema").clone())
-}
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 enum Arguments {

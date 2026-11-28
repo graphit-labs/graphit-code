@@ -7,37 +7,6 @@ pub(super) const LIST: &str = "graphit_knowledge_list";
 pub(super) const TASK_REFERENCES: &str = "graphit_task_references";
 pub(super) const KNOWLEDGE_REFERENCES: &str = "graphit_knowledge_references";
 pub(super) const LINT: &str = "graphit_knowledge_lint";
-pub(super) fn definitions() -> Vec<Tool> {
-    let filter = json!({"type":"object","properties":{"kind":{"type":"string"},"source_prefix":{"type":"string"},"stale":{"type":"boolean"},"metadata_errors":{"type":"boolean"}},"additionalProperties":false});
-    let mut tools:Vec<Tool>=[(LIST,"knowledge_list",json!({"filter":filter,"page_size":{"type":"integer","minimum":1,"default":25},"cursor":{"type":"object"}})),(LINT,"knowledge_lint",json!({"max_age_days":{"type":"integer","minimum":1}}))].into_iter().map(|(name,_,properties)|Tool::new(name,
-        "Read the authorized PROJECT Knowledge catalogue or run complete published lint. Generation and no-corpus are explicit; published metadata locations retain slug/source/field without invented authored line numbers. Selectors grant no access.",
-        json!({"type":"object","properties":{"selection":crate::task_server::catalog::selection(),"input":{"type":"object","properties":properties,"additionalProperties":false}},"required":["input"],"additionalProperties":false}).as_object().unwrap().clone())).collect();
-    for (name, input) in [
-        (
-            TASK_REFERENCES,
-            crate::role_tool_server::references::task_input_schema(),
-        ),
-        (
-            KNOWLEDGE_REFERENCES,
-            json!({"type":"object","properties":{"outgoing":{"type":["string","null"]},"incoming":{"type":["object","null"],"properties":{"target_kind":{"enum":["task","session","memory","knowledge"]},"scope":{"type":"object","properties":{"project":{"type":"string"},"user":{"type":"string"}},"oneOf":[{"required":["project"]},{"required":["user"]}],"additionalProperties":false},"id":{"type":"string"},"context":{"type":["string","null"]}},"required":["target_kind","scope","id"],"additionalProperties":false},"page_size":{"type":"integer","minimum":1},"outgoing_cursor":{"type":["object","null"]},"incoming_cursor":{"type":["object","null"]}},"required":["page_size"],"additionalProperties":false}),
-        ),
-    ] {
-        tools.push(Tool::new(name,"Read incoming and outgoing references from the admitted origin corpus. Foreign targets remain logical data, never authority or an implicit content read.",json!({"type":"object","properties":{"selection":crate::task_server::catalog::selection(),"input":input},"required":["input"],"additionalProperties":false}).as_object().unwrap().clone()));
-    }
-    for (name, description) in [
-        (
-            INDEX_STATUS,
-            "Observe actual AST/Knowledge producer phases and last completion/error without running an indexer.",
-        ),
-        (
-            INDEX_RUN,
-            "Request a coalesced full-project rescan from the current supervisor. Configure authority is required. Acceptance is not completion; optional wait_ms follows observations and never cancels shared processing.",
-        ),
-    ] {
-        tools.push(Tool::new(name,description,json!({"type":"object","properties":{"selection":crate::task_server::catalog::selection(),"input":{"type":"object","properties":{"wait_ms":{"type":"integer","minimum":0},"module":{"type":["string","null"],"enum":["ast","knowledge",null]}},"additionalProperties":false}},"required":["input"],"additionalProperties":false}).as_object().unwrap().clone()));
-    }
-    tools
-}
 pub(super) async fn call(
     server: &SourceServer,
     call: CallToolRequestParams,
@@ -52,43 +21,61 @@ pub(super) async fn call(
         KNOWLEDGE_REFERENCES => "knowledge_references",
         _ => return failure("unknown record tool"),
     };
-    let Some(parts) = context.extensions.get::<Parts>() else {
-        return failure("native credentials required");
-    };
-    let tasks = match server.task_server() {
-        Ok(value) => value,
-        Err(_) => return failure("record service unavailable"),
-    };
-    let bytes = match serde_json::to_vec(&Value::Object(call.arguments.unwrap_or_default())) {
-        Ok(value) => value,
-        Err(_) => return failure("invalid arguments"),
-    };
-    if bytes.len() > server.0.policy.content.max_input_bytes {
-        return failure("input limit");
-    }
-    let response = tokio::select! {
-        response=crate::task_server::native_records::http(AxumState(tasks),Path(operation.to_owned()),parts.headers.clone(),bytes.into())=>response,
-        ()=context.ct.cancelled()=>return failure("request cancelled"),
-        ()=server.0.stop.cancelled()=>return failure("service stopped"),
-    };
-    let status = response.status();
-    let bytes = match axum::body::to_bytes(
-        response.into_body(),
-        server.0.policy.content.max_output_bytes,
-    )
-    .await
-    {
-        Ok(value) => value,
-        Err(_) => return failure("result limit"),
-    };
-    let value = match serde_json::from_slice(&bytes) {
-        Ok(value) => value,
-        Err(_) => return failure("invalid record response"),
-    };
-    if status.is_success() {
-        crate::mcp_output::typed(value)
-    } else {
-        crate::mcp_output::typed_error(value)
+    server
+        .forward(
+            operation,
+            Value::Object(call.arguments.unwrap_or_default()),
+            context,
+        )
+        .await
+}
+
+impl SourceServer {
+    /// Run one native record operation (the `/api/records/native/{operation}` producer).
+    pub(super) async fn forward(
+        &self,
+        operation: &str,
+        body: Value,
+        context: McpRequestContext<RoleServer>,
+    ) -> CallToolResult {
+        let Some(parts) = context.extensions.get::<Parts>() else {
+            return failure("native credentials required");
+        };
+        let tasks = match self.task_server() {
+            Ok(value) => value,
+            Err(_) => return failure("record service unavailable"),
+        };
+        let bytes = match serde_json::to_vec(&body) {
+            Ok(value) => value,
+            Err(_) => return failure("invalid arguments"),
+        };
+        if bytes.len() > self.0.policy.content.max_input_bytes {
+            return failure("input limit");
+        }
+        let response = tokio::select! {
+            response=crate::task_server::native_records::http(AxumState(tasks),Path(operation.to_owned()),parts.headers.clone(),bytes.into())=>response,
+            ()=context.ct.cancelled()=>return failure("request cancelled"),
+            ()=self.0.stop.cancelled()=>return failure("service stopped"),
+        };
+        let status = response.status();
+        let bytes = match axum::body::to_bytes(
+            response.into_body(),
+            self.0.policy.content.max_output_bytes,
+        )
+        .await
+        {
+            Ok(value) => value,
+            Err(_) => return failure("result limit"),
+        };
+        let value = match serde_json::from_slice(&bytes) {
+            Ok(value) => value,
+            Err(_) => return failure("invalid record response"),
+        };
+        if status.is_success() {
+            crate::mcp_output::typed(value)
+        } else {
+            crate::mcp_output::typed_error(value)
+        }
     }
 }
 

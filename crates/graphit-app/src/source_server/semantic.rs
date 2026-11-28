@@ -12,22 +12,6 @@ use graphit_core::{
 
 pub(super) const TOOL: &str = "graphit_ast_search";
 
-pub(super) fn definition() -> Tool {
-    Tool::new(
-        TOOL,
-        "Search indexed code with FTS, semantic, vector or hybrid retrieval. Selectors grant no access. Search reads available corpus rows independently of graph and Source updates; missing, empty and disabled indexes are distinct.",
-        json!({"type":"object","properties":{
-            "query":{"type":"string"}, "mode":{"enum":["fts","hybrid","semantic","vector"]},
-            "k":{"type":"integer","minimum":1}, "metric":{"enum":["l2","cosine","dot"]},
-            "rerank":{"type":"boolean"},
-            "context":{"type":"string"},"project_dir":{"type":"string"},"project_version":{"type":"string"}},
-            "required":["query"],"additionalProperties":false})
-        .as_object()
-        .expect("object schema")
-        .clone(),
-    )
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Mode {

@@ -31,10 +31,6 @@ pub(super) const TOOL: &str = "graphit_knowledge_ask";
 pub(super) fn available(state: &State) -> bool {
     state.ask.as_ref().and_then(|ask| ask.service()).is_some()
 }
-pub(super) fn definition() -> Tool {
-    Tool::new(TOOL, "Answer a question from explicitly selected slugs or ranked retrieval in one authorized PROJECT Knowledge corpus using the startup Antigravity, Claude, Codex, Cursor, Grok, Qwen, Kimi, Copilot, Kiro or OpenCode completion provider. Progress contains observed native events; provided slugs and requested model do not confirm model citations or execution identity.",
-        json!({"type":"object","properties":{"query":{"type":"string"},"selected_slugs":{"type":"array","items":{"type":"string"}},"model":{"type":"string"},"retrieval":{"type":"object","properties":{"mode":{"type":"string","enum":["fts","semantic","hybrid"]},"top_k":{"type":"integer","minimum":1},"metric":{"type":"string","enum":["cosine","l2","dot"]}},"required":["mode","top_k"],"additionalProperties":false},"project_dir":{"type":"string"},"project_version":{"type":"string"}},"required":["query","model"],"oneOf":[{"required":["selected_slugs"]},{"required":["retrieval"]}],"additionalProperties":false}).as_object().expect("object schema").clone())
-}
 #[derive(Deserialize)]
 #[serde(try_from = "AskWire")]
 pub(crate) struct AskArguments {

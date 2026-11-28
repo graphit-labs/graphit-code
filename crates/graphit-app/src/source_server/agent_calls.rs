@@ -1,0 +1,526 @@
+//! Root agent catalogue calls. Each lean input is mapped onto the existing Root handler.
+use super::*;
+use crate::agent_catalog::{self as catalog, Entry, Target};
+use serde_json::Map;
+
+type Args = Map<String, Value>;
+
+fn invalid(code: &str) -> CallToolResult {
+    crate::mcp_output::error(code, code.replace('_', " "))
+}
+
+/// The resolved `project` selector of one call.
+enum Selected {
+    Default,
+    Local { dir: Value, version: String },
+    Context(String),
+}
+impl Selected {
+    /// Flat legacy selectors (`project_dir`/`project_version` or `context`).
+    fn flat(&self, args: &mut Args, contexts: bool) -> Result<(), CallToolResult> {
+        match self {
+            Self::Default => {}
+            Self::Local { dir, version } => {
+                args.insert("project_dir".into(), dir.clone());
+                args.insert("project_version".into(), version.clone().into());
+            }
+            Self::Context(context) if contexts => {
+                args.insert("context".into(), context.clone().into());
+            }
+            Self::Context(_) => return Err(invalid("project_context_unsupported")),
+        }
+        Ok(())
+    }
+    /// Envelope selection for native record handlers.
+    fn selection(&self) -> Result<Value, CallToolResult> {
+        match self {
+            Self::Default => Ok(json!({})),
+            Self::Local { dir, version } => {
+                Ok(json!({"project_dir":dir,"project_version":version}))
+            }
+            Self::Context(_) => Err(invalid("project_context_unsupported")),
+        }
+    }
+}
+
+fn take_str(args: &mut Args, key: &str) -> Option<String> {
+    match args.remove(key) {
+        Some(Value::String(value)) => Some(value),
+        _ => None,
+    }
+}
+
+fn lines_selectors(args: &mut Args) -> Value {
+    let mut selectors = Args::new();
+    if let Some(lines) = args.remove("lines") {
+        if let Some(start) = lines.get("start") {
+            selectors.insert("start_line".into(), start.clone());
+        }
+        if let Some(end) = lines.get("end") {
+            selectors.insert("end_line".into(), end.clone());
+        }
+    }
+    Value::Object(selectors)
+}
+
+fn decode_cursor(args: &mut Args) -> Result<Option<Value>, CallToolResult> {
+    catalog::decode_cursor(args.remove("cursor")).map_err(invalid)
+}
+
+fn opaque(mut result: CallToolResult) -> CallToolResult {
+    if let Some(value) = result.structured_content.as_mut() {
+        catalog::encode_cursors(value);
+    }
+    result
+}
+
+impl SourceServer {
+    fn select(&self, project: Option<&str>) -> Result<Selected, CallToolResult> {
+        let Some(project) = project else {
+            return Ok(Selected::Default);
+        };
+        let snapshot = self
+            .0
+            .live_projects
+            .snapshot()
+            .map_err(|_| invalid("project_unavailable"))?;
+        match catalog::resolve_project(project, &snapshot.projects, snapshot.current)
+            .map_err(invalid)?
+        {
+            Target::Local(index) => {
+                let (paths, _, version) = &snapshot.projects[index];
+                let dir = graphit_core::native_path::NativePath::new(paths.root().to_owned())
+                    .ok()
+                    .and_then(|dir| serde_json::to_value(dir).ok())
+                    .ok_or_else(|| invalid("project_unavailable"))?;
+                Ok(Selected::Local {
+                    dir,
+                    version: version.version().to_owned(),
+                })
+            }
+            Target::Context { id, version } => Ok(Selected::Context(format!("{id}@{version}"))),
+        }
+    }
+
+    async fn legacy(
+        &self,
+        name: &str,
+        args: Args,
+        context: McpRequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        self.call_legacy(
+            CallToolRequestParams::new(name.to_owned()).with_arguments(args),
+            context,
+        )
+        .await
+    }
+
+    pub(super) async fn call_entry(
+        &self,
+        entry: &Entry,
+        mut args: Args,
+        context: McpRequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let project = take_str(&mut args, "project");
+        let selected = match self.select(project.as_deref()) {
+            Ok(selected) => selected,
+            Err(error) => return Ok(error.into()),
+        };
+        match self.call_mapped(entry, args, &selected, context).await {
+            Ok(response) => Ok(response),
+            Err(Ok(error)) => Ok(error.into()),
+            Err(Err(error)) => Err(error),
+        }
+    }
+
+    async fn call_mapped(
+        &self,
+        entry: &Entry,
+        mut args: Args,
+        selected: &Selected,
+        context: McpRequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, Result<CallToolResult, ErrorData>> {
+        let legacy = |result: Result<CallToolResponse, ErrorData>| result.map_err(Err);
+        let mut out = Args::new();
+        match entry.name {
+            catalog::AST_SEARCH => {
+                move_key(&mut args, &mut out, "query", "query");
+                move_key(&mut args, &mut out, "mode", "mode");
+                move_key(&mut args, &mut out, "limit", "k");
+                selected.flat(&mut out, true).map_err(Ok)?;
+                legacy(self.legacy(semantic::TOOL, out, context).await)
+            }
+            catalog::AST_QUERY => {
+                move_key(&mut args, &mut out, "cypher", "query");
+                move_key(&mut args, &mut out, "params", "parameters");
+                selected.flat(&mut out, true).map_err(Ok)?;
+                legacy(self.legacy("graphit_ast_query", out, context).await)
+            }
+            catalog::AST_SCHEMA => {
+                let sample = args.remove("sample") == Some(Value::Bool(true));
+                selected.flat(&mut out, true).map_err(Ok)?;
+                let name = if sample {
+                    "graphit_ast_sample"
+                } else {
+                    "graphit_ast_schema"
+                };
+                legacy(self.legacy(name, out, context).await)
+            }
+            catalog::AST_SOURCE => {
+                move_key(&mut args, &mut out, "path", "path");
+                move_key(&mut args, &mut out, "entity", "entity");
+                move_key(&mut args, &mut out, "pattern", "pattern");
+                if let Value::Object(lines) = lines_selectors(&mut args) {
+                    out.extend(lines);
+                }
+                selected.flat(&mut out, true).map_err(Ok)?;
+                legacy(self.legacy(TOOL, out, context).await)
+            }
+            catalog::AST_NEIGHBORHOOD => {
+                move_key(&mut args, &mut out, "label", "anchor_label");
+                if let Some(key) = args.remove("key") {
+                    out.insert("anchor_key".into(), json!({"type":"string","value":key}));
+                }
+                move_key(&mut args, &mut out, "relationship", "relationship");
+                move_key(&mut args, &mut out, "direction", "direction");
+                out.insert(
+                    "limit".into(),
+                    args.remove("limit").unwrap_or_else(|| json!(20)),
+                );
+                if let Some(cursor) = decode_cursor(&mut args).map_err(Ok)? {
+                    out.insert("cursor".into(), cursor);
+                }
+                selected.flat(&mut out, true).map_err(Ok)?;
+                legacy(self.legacy("graphit_ast_neighborhood", out, context).await)
+                    .map(map_complete(opaque))
+            }
+            catalog::KNOWLEDGE_SEARCH => {
+                let mut search = Args::new();
+                move_key(&mut args, &mut search, "query", "query");
+                search.insert(
+                    "mode".into(),
+                    args.remove("mode").unwrap_or_else(|| json!("fts")),
+                );
+                move_key(&mut args, &mut search, "limit", "page_size");
+                if let Some(cursor) = decode_cursor(&mut args).map_err(Ok)? {
+                    search.insert("cursor".into(), cursor);
+                }
+                out.insert("search".into(), Value::Object(search));
+                knowledge_source(selected, &mut out).map_err(Ok)?;
+                legacy(self.legacy(knowledge_search::TOOL, out, context).await)
+                    .map(map_complete(opaque))
+            }
+            catalog::KNOWLEDGE_GET => {
+                let slug = match (take_str(&mut args, "slug"), args.remove("path")) {
+                    (Some(slug), None) => slug,
+                    (None, Some(path)) => crate::knowledge_id::calculate(
+                        Some(json!({"path":path})),
+                        self.0.policy.content,
+                    )
+                    .ok()
+                    .and_then(|value| value["id"].as_str().map(str::to_owned))
+                    .ok_or(Ok(invalid("invalid_path")))?,
+                    _ => return Err(Ok(invalid("slug_or_path_required"))),
+                };
+                out.insert("slug".into(), slug.into());
+                out.insert("selectors".into(), lines_selectors(&mut args));
+                knowledge_source(selected, &mut out).map_err(Ok)?;
+                legacy(self.legacy(knowledge_source::TOOL, out, context).await)
+            }
+            catalog::KNOWLEDGE_LIST => {
+                let limit = args.remove("limit");
+                match take_str(&mut args, "view").as_deref() {
+                    None | Some("heads") => {
+                        let mut input = Args::new();
+                        if let Some(limit) = limit {
+                            input.insert("page_size".into(), limit);
+                        }
+                        if let Some(cursor) = decode_cursor(&mut args).map_err(Ok)? {
+                            input.insert("cursor".into(), cursor);
+                        }
+                        let body =
+                            json!({"selection":selected.selection().map_err(Ok)?,"input":input});
+                        Ok(self.forward("knowledge_list", body, context).await)
+                            .map(|result| opaque(result).into())
+                    }
+                    Some("lint") => {
+                        let body =
+                            json!({"selection":selected.selection().map_err(Ok)?,"input":{}});
+                        Ok(self.forward("knowledge_lint", body, context).await.into())
+                    }
+                    Some("log") => {
+                        let mut history = json!({"limit":limit.unwrap_or_else(|| json!(20))});
+                        if let Some(cursor) = args.remove("cursor") {
+                            history["cursor"] = cursor;
+                        }
+                        out.insert("history".into(), history);
+                        selected.flat(&mut out, false).map_err(Ok)?;
+                        legacy(self.legacy(knowledge_log::TOOL, out, context).await)
+                    }
+                    Some(_) => Err(Ok(invalid("invalid_view"))),
+                }
+            }
+            catalog::KNOWLEDGE_ASK => {
+                move_key(&mut args, &mut out, "question", "query");
+                move_key(&mut args, &mut out, "model", "model");
+                match args.remove("slugs") {
+                    Some(slugs) => {
+                        out.insert("selected_slugs".into(), slugs);
+                    }
+                    None => {
+                        out.insert("retrieval".into(), json!({"mode":"fts","top_k":5}));
+                    }
+                }
+                selected.flat(&mut out, false).map_err(Ok)?;
+                legacy(self.legacy(knowledge_ask::TOOL, out, context).await)
+            }
+            catalog::MEMORY_SEARCH
+            | catalog::MEMORY_GET
+            | catalog::MEMORY_SAVE
+            | catalog::MEMORY_DELETE => {
+                let user = take_str(&mut args, "scope").as_deref() == Some("user");
+                let (operation, input) = memory_input(entry.name, args);
+                let mut body = json!({"input":input});
+                if user {
+                    if !matches!(selected, Selected::Default) {
+                        return Err(Ok(invalid("user_scope_has_no_project")));
+                    }
+                    body["scope"] = json!("user");
+                } else {
+                    body["selection"] = selected.selection().map_err(Ok)?;
+                }
+                Ok(self.forward(operation, body, context).await.into())
+            }
+            catalog::TASK_FIND | catalog::TASK_GET | catalog::TASK_SAVE | catalog::TASK_NOTE => {
+                let operation = entry.name.strip_prefix("task_").expect("task entry");
+                let selection = selected.selection().map_err(Ok)?;
+                Ok(self
+                    .call_task(operation, selection, args, context)
+                    .await
+                    .into())
+            }
+            catalog::HUB_SEARCH => {
+                let limit = args.remove("limit").unwrap_or_else(|| json!(20));
+                if args.remove("remote") == Some(Value::Bool(true)) {
+                    out.insert("transport".into(), json!("broker"));
+                    move_key(&mut args, &mut out, "provider", "provider");
+                    out.insert("limit".into(), limit);
+                    move_key(&mut args, &mut out, "cursor", "cursor");
+                    let name = if args.contains_key("producer") {
+                        move_key(&mut args, &mut out, "producer", "producer");
+                        move_key(&mut args, &mut out, "type", "artifact_type");
+                        move_key(&mut args, &mut out, "id", "id");
+                        remote_hub_catalog::SEARCH_TOOL
+                    } else {
+                        move_key(&mut args, &mut out, "query", "name_prefix");
+                        remote_hub_catalog::TOOL
+                    };
+                    legacy(self.legacy(name, out, context).await)
+                } else {
+                    out.insert("global".into(), Value::Bool(false));
+                    move_key(&mut args, &mut out, "type", "artifact_type");
+                    move_key(&mut args, &mut out, "id", "id");
+                    out.insert("limit".into(), limit);
+                    if let Some(Value::String(cursor)) = args.remove("cursor") {
+                        let offset: u64 =
+                            cursor.parse().map_err(|_| Ok(invalid("invalid_cursor")))?;
+                        out.insert("offset".into(), offset.into());
+                    }
+                    selected.flat(&mut out, false).map_err(Ok)?;
+                    legacy(self.legacy("graphit_hub_list", out, context).await)
+                }
+            }
+            catalog::HUB_READ => {
+                move_key(&mut args, &mut out, "type", "artifact_type");
+                move_key(&mut args, &mut out, "id", "id");
+                move_key(&mut args, &mut out, "version", "version");
+                out.insert("global".into(), Value::Bool(false));
+                selected.flat(&mut out, false).map_err(Ok)?;
+                if args.contains_key("path") {
+                    move_key(&mut args, &mut out, "path", "path");
+                    let body = json!({"installed":out});
+                    let Value::Object(body) = body else {
+                        unreachable!("object literal")
+                    };
+                    legacy(self.legacy("graphit_hub_content", body, context).await)
+                } else {
+                    out.insert("limit".into(), json!(1));
+                    legacy(self.legacy("graphit_hub_list", out, context).await)
+                }
+            }
+            catalog::HUB_INSTALL => {
+                let action = take_str(&mut args, "action");
+                if action.as_deref() == Some("remove") {
+                    move_key(&mut args, &mut out, "type", "artifact_type");
+                    move_key(&mut args, &mut out, "id", "id");
+                    move_key(&mut args, &mut out, "version", "version");
+                    out.insert("scope".into(), json!("project"));
+                    selected.flat(&mut out, false).map_err(Ok)?;
+                    return legacy(self.legacy("graphit_hub_remove", out, context).await);
+                }
+                let name = match action.as_deref() {
+                    Some("install") => "graphit_hub_install",
+                    Some("update") => "graphit_hub_update",
+                    _ => return Err(Ok(invalid("invalid_action"))),
+                };
+                let mut remote = Args::new();
+                remote.insert("transport".into(), json!("broker"));
+                move_key(&mut args, &mut remote, "provider", "provider");
+                move_key(&mut args, &mut remote, "producer", "producer");
+                move_key(&mut args, &mut remote, "type", "artifact_type");
+                move_key(&mut args, &mut remote, "id", "id");
+                remote.insert(
+                    "version".into(),
+                    args.remove("version").unwrap_or_else(|| json!("latest")),
+                );
+                remote.insert("exact".into(), Value::Bool(false));
+                out.insert("selection".into(), Value::Object(remote));
+                out.insert("global".into(), Value::Bool(false));
+                selected.flat(&mut out, false).map_err(Ok)?;
+                legacy(self.legacy(name, out, context).await)
+            }
+            catalog::PROJECTS => {
+                move_key(&mut args, &mut out, "query", "name");
+                move_key(&mut args, &mut out, "cursor", "cursor");
+                legacy(self.legacy(projects::LIST, out, context).await)
+            }
+            catalog::REFERENCES => {
+                let id = args.remove("id").unwrap_or(Value::Null);
+                let kind = take_str(&mut args, "kind");
+                let incoming = take_str(&mut args, "direction").as_deref() == Some("incoming");
+                let cursor_key = if incoming {
+                    "incoming_cursor"
+                } else {
+                    "outgoing_cursor"
+                };
+                let mut input = Args::new();
+                input.insert("page_size".into(), json!(20));
+                let operation = match kind.as_deref() {
+                    Some(kind @ ("task" | "session")) => {
+                        input.insert("focus".into(), json!({ kind: id }));
+                        move_key(&mut args, &mut input, "cursor", cursor_key);
+                        "task_references"
+                    }
+                    Some("knowledge") => {
+                        input.insert("outgoing".into(), id);
+                        if let Some(cursor) = decode_cursor(&mut args).map_err(Ok)? {
+                            input.insert(cursor_key.into(), cursor);
+                        }
+                        "knowledge_references"
+                    }
+                    _ => return Err(Ok(invalid("invalid_kind"))),
+                };
+                let body = json!({"selection":selected.selection().map_err(Ok)?,"input":input});
+                Ok(opaque(self.forward(operation, body, context).await).into())
+            }
+            catalog::MODULE_SKILL => legacy(self.legacy(&self.0.module_skill, args, context).await),
+            _ => Err(Err(ErrorData::new(
+                ErrorCode::METHOD_NOT_FOUND,
+                "unknown tool",
+                None,
+            ))),
+        }
+    }
+
+    pub(super) async fn call_task(
+        &self,
+        operation: &str,
+        selection: Value,
+        input: Args,
+        context: McpRequestContext<RoleServer>,
+    ) -> CallToolResult {
+        let Some(tasks) = &self.0.tasks else {
+            return invalid("task_unavailable");
+        };
+        let Some(parts) = context.extensions.get::<Parts>() else {
+            return invalid("credential_required");
+        };
+        let origin = parts
+            .headers
+            .get("x-graphit-auth-origin")
+            .and_then(|origin| origin.to_str().ok());
+        if !matches!(origin, Some("runtime" | "local")) {
+            return invalid("native_credential_required");
+        }
+        let arguments = match serde_json::from_value(json!({"selection":selection,"input":input})) {
+            Ok(arguments) => arguments,
+            Err(_) => return invalid("invalid_arguments"),
+        };
+        tasks
+            .call_operation(operation, arguments, &parts.headers, context.ct)
+            .await
+    }
+}
+
+fn knowledge_source(selected: &Selected, out: &mut Args) -> Result<(), CallToolResult> {
+    if let Selected::Context(context) = selected {
+        let (id, version) = context.rsplit_once('@').expect("resolved context");
+        out.insert(
+            "source".into(),
+            json!({"kind":"imported_knowledge","artifact":{"id":id,"version":version}}),
+        );
+        return Ok(());
+    }
+    selected.flat(out, false)
+}
+
+fn memory_input(name: &str, mut args: Args) -> (&'static str, Value) {
+    let mut out = Args::new();
+    match name {
+        catalog::MEMORY_SEARCH => {
+            let mut filter = Args::new();
+            for key in ["classification", "tag", "mandatory", "important"] {
+                move_key(&mut args, &mut filter, key, key);
+            }
+            let Some(text) = args.remove("text") else {
+                return ("memory_list", Value::Object(filter));
+            };
+            out.insert("text".into(), text);
+            out.insert(
+                "top_k".into(),
+                args.remove("limit").unwrap_or_else(|| json!(20)),
+            );
+            move_key(&mut args, &mut out, "mode", "mode");
+            move_key(&mut args, &mut out, "deleted", "include_deleted_history");
+            out.insert("filter".into(), Value::Object(filter));
+            ("memory_search", Value::Object(out))
+        }
+        catalog::MEMORY_GET => {
+            let history = args.remove("history") == Some(Value::Bool(true));
+            move_key(&mut args, &mut out, "id", "id");
+            let operation = if history {
+                "memory_history"
+            } else {
+                "memory_get"
+            };
+            (operation, Value::Object(out))
+        }
+        catalog::MEMORY_DELETE => {
+            move_key(&mut args, &mut out, "id", "id");
+            ("memory_delete", Value::Object(out))
+        }
+        _ => {
+            let operation = if args.contains_key("id") {
+                "memory_update"
+            } else {
+                "memory_create"
+            };
+            (operation, Value::Object(args))
+        }
+    }
+}
+
+fn move_key(from: &mut Args, to: &mut Args, key: &str, renamed: &str) {
+    if let Some(value) = from.remove(key) {
+        to.insert(renamed.into(), value);
+    }
+}
+
+fn map_complete(
+    map: fn(CallToolResult) -> CallToolResult,
+) -> impl FnOnce(CallToolResponse) -> CallToolResponse {
+    move |response| match response {
+        CallToolResponse::Complete(result) => map(result).into(),
+        other => other,
+    }
+}

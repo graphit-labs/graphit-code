@@ -556,9 +556,9 @@ pub(super) async fn execute<'a>(
     .map_err(|cause| io_failure(io::Error::new(io::ErrorKind::InvalidInput, cause)))?;
     let brand = installation.brand().key();
     let knowledge_tools = [
-        crate::live_agent_tools::CONTEXT,
-        crate::live_agent_tools::HEADS,
-        crate::live_agent_tools::PAGE,
+        crate::live_agent_tools::PROJECTS,
+        crate::live_agent_tools::LIST,
+        crate::live_agent_tools::GET,
         crate::live_agent_tools::SEARCH,
     ];
     let ast_tools = if ast_contexts.is_empty() {
@@ -586,15 +586,15 @@ pub(super) async fn execute<'a>(
         },
         InstructionVariable {
             name: "mcp_tool_live_context",
-            value: InstructionValue::Text(crate::live_agent_tools::CONTEXT),
+            value: InstructionValue::Text(crate::live_agent_tools::PROJECTS),
         },
         InstructionVariable {
             name: "mcp_tool_knowledge_heads",
-            value: InstructionValue::Text(crate::live_agent_tools::HEADS),
+            value: InstructionValue::Text(crate::live_agent_tools::LIST),
         },
         InstructionVariable {
             name: "mcp_tool_knowledge_page",
-            value: InstructionValue::Text(crate::live_agent_tools::PAGE),
+            value: InstructionValue::Text(crate::live_agent_tools::GET),
         },
         InstructionVariable {
             name: "mcp_tool_knowledge_search",

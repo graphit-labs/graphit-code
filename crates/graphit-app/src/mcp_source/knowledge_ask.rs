@@ -550,7 +550,7 @@ async fn execute(
         upstream,
     );
     let address = crate::source_entry::address(&state.installation, original).await?;
-    let connection = connect_source(
+    let connection = crate::ast_source::connect_admin(
         &state.installation,
         address,
         &state.client,
@@ -662,12 +662,12 @@ async fn execute(
 
 pub(super) async fn call(
     proxy: &SourceProxy,
-    mut call: CallToolRequestParams,
+    call: CallToolRequestParams,
     context: Incoming<RoleServer>,
 ) -> Result<CallToolResponse, ErrorData> {
-    let format = crate::mcp_output::select_format(&mut call)?;
-    // Progress receipts and denial gates consume the typed JSON contract first.
-    crate::mcp_output::json_call(&mut call);
+    // Progress receipts and denial gates consume the typed JSON result of the admin
+    // operation; the agent receives TOON.
+    let call = legacy_call(call);
     let deadline = Instant::now().checked_add(proxy.0.timeout).ok_or_else(|| {
         ErrorData::new(
             ErrorCode::INTERNAL_ERROR,
@@ -683,10 +683,9 @@ pub(super) async fn call(
         let mut jobs = proxy.0.jobs.lock().await;
         while jobs.try_join_next().is_some() {}
         if proxy.0.stop.is_cancelled() || incoming.is_cancelled() {
-            return crate::mcp_output::format_response(
+            return crate::mcp_output::toon_response(
                 CallToolResult::error(vec![ContentBlock::text("Knowledge Ask proxy stopped")])
                     .into(),
-                format,
                 proxy.0.content.max_output_bytes,
             );
         }
@@ -740,7 +739,44 @@ pub(super) async fn call(
     if let Ok(mut jobs) = proxy.0.jobs.try_lock() {
         while jobs.try_join_next().is_some() {}
     }
-    crate::mcp_output::format_response(result.into(), format, proxy.0.content.max_output_bytes)
+    crate::mcp_output::toon_response(result.into(), proxy.0.content.max_output_bytes)
+}
+
+/// Map the lean agent input onto the admin Ask operation.
+fn legacy_call(call: CallToolRequestParams) -> CallToolRequestParams {
+    let mut args = call.arguments.unwrap_or_default();
+    let mut out = serde_json::Map::new();
+    if let Some(question) = args.remove("question") {
+        out.insert("query".into(), question);
+    }
+    if let Some(model) = args.remove("model") {
+        out.insert("model".into(), model);
+    }
+    match args.remove("slugs") {
+        Some(slugs) => {
+            out.insert("selected_slugs".into(), slugs);
+        }
+        None => {
+            out.insert(
+                "retrieval".into(),
+                serde_json::json!({"mode":"fts","top_k":5}),
+            );
+        }
+    }
+    if let Some(Value::String(project)) = args.remove("project") {
+        match project.rsplit_once('@') {
+            Some((dir, version)) if Path::new(dir).is_absolute() => {
+                out.insert("project_dir".into(), dir.into());
+                out.insert("project_version".into(), version.into());
+            }
+            _ => {
+                out.insert("project_dir".into(), project.into());
+            }
+        }
+    }
+    let mut legacy = CallToolRequestParams::new(TOOL).with_arguments(out);
+    legacy.meta = call.meta;
+    legacy
 }
 
 #[cfg(test)]

@@ -305,12 +305,7 @@ async fn exchange(
                     .await
                     .map_err(|_| remote_error())?;
                 let expected = catalog_from_tools(&tools).ok_or_else(remote_error)?;
-                Ok(Output::List(ListToolsResult::with_all_items(
-                    expected
-                        .into_iter()
-                        .map(crate::mcp_output::decorate_tool)
-                        .collect(),
-                )))
+                Ok(Output::List(ListToolsResult::with_all_items(expected)))
             }
         };
         let result = tokio::select! {
@@ -341,7 +336,6 @@ impl ServerHandler for LiveMcpProxy {
         potential_catalog()
             .into_iter()
             .find(|tool| tool.name == name)
-            .map(crate::mcp_output::decorate_tool)
     }
     async fn list_tools(
         &self,

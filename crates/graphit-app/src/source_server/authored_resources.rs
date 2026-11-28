@@ -15,43 +15,6 @@ fn operation(name: &str) -> Option<Operation> {
         _ => None,
     }
 }
-pub(super) fn definition(name: &str) -> Option<Tool> {
-    let operation = operation(name)?;
-    let kinds = json!({"type":"string","enum":["agent","ast","command","knowledge","language","mcp","power","rule","skill","workflow"]});
-    let mut query = json!({"type":"object","properties":{
-        "artifact_type":kinds,"id":{"type":"string"},"version":{"type":"string"}
-    },"additionalProperties":false});
-    let description = match operation {
-        Operation::List => {
-            query["properties"]["limit"] = json!({"type":"integer","minimum":1});
-            query["properties"]["cursor"] = json!({"type":"string"});
-            query["required"] = json!(["limit"]);
-            "List authored Resources identities in an authorized retained PROJECT/version. Returns exact kind/id/version tuples and a bound pagination cursor; no provider or remote storage access."
-        }
-        Operation::Review => {
-            query["properties"]["offset"] = json!({"type":"integer","minimum":0});
-            query["properties"]["limit"] = json!({"type":"integer","minimum":1});
-            query["required"] = json!(["artifact_type", "id", "version", "limit"]);
-            "Review one exact authored Resources tuple in an authorized PROJECT/version. Lists captured relative files and directories; no host paths or remote storage access."
-        }
-        Operation::Content => {
-            query["properties"]["path"] = json!({"type":"string","description":"Text file path relative to the selected Resources tree."});
-            query["required"] = json!(["artifact_type", "id", "version", "path"]);
-            "Read a relative text file from one exact authored Resources tuple in an authorized PROJECT/version. No installed artifact or arbitrary host path fallback."
-        }
-    };
-    Some(Tool::new(
-        name.to_owned(),
-        description,
-        json!({"type":"object","properties":{
-        "project_dir":{"type":"string","description":"Absolute PROJECT path. Omit in a project-bound session or when the daemon has one project selection."},
-        "project_version":{"type":"string"},"query":query
-    },"required":["query"],"additionalProperties":false})
-        .as_object()
-        .expect("static schema")
-        .clone(),
-    ))
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Arguments {

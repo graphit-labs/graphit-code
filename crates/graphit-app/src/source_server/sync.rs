@@ -3,20 +3,6 @@ use super::file_installation::FileEffectFailure;
 use super::*;
 use crate::{remote_file_install::client::UpdateAllArguments, sync_entry::Arguments};
 
-pub(super) fn definition() -> Tool {
-    Tool::new(
-        crate::sync_entry::TOOL,
-        "Reconcile installed Hub artifacts at their recorded versions, native Graphit skills/agents, Coordinator, Git/agent hooks and MCP. Administrative Runtime access required; user modifications are preserved as explicit conflicts.",
-        json!({"type":"object","properties":{
-            "global":{"type":"boolean","default":false},
-            "project_dir":{"type":["string","null"]},"project_version":{"type":["string","null"]},
-            "agent":{"type":["string","null"]},"coordinator_source":{"type":["string","null"]}
-        },"additionalProperties":false})
-        .as_object()
-        .expect("static sync schema")
-        .clone(),
-    )
-}
 pub(super) async fn execute(
     state: &State,
     value: Value,

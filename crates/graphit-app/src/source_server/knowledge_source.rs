@@ -8,24 +8,6 @@ mod read;
 mod tests;
 
 pub(super) const TOOL: &str = "graphit_wiki_source";
-pub(super) fn definition() -> Tool {
-    Tool::new(TOOL,
-        "Read a complete authorized Knowledge page as original Markdown or select a range of its original lines. Slug is the exact page identity, never a filesystem path. PROJECT/version and installed-artifact selections grant no access; output limits fail instead of truncating.",
-        json!({"type":"object","properties":{
-            "slug":{"type":"string","minLength":1},
-            "selectors":{"type":"object","properties":{
-                "head":{"type":"integer","minimum":0},"tail":{"type":"integer","minimum":0},
-                "start_line":{"type":"integer","minimum":0},"end_line":{"type":"integer","minimum":0},
-                "pattern":{"type":"string"},"is_regex":{"type":"boolean"},
-                "before":{"type":"integer","minimum":0},"after":{"type":"integer","minimum":0},
-                "line_numbers":{"type":"boolean"}},"additionalProperties":false},
-            "source":{"type":"object","properties":{"kind":{"enum":["project_knowledge","imported_knowledge"]},
-                "artifact":{"type":"object","properties":{"id":{"type":"string"},"version":{"type":"string"},"context_alias":{"type":"string"}},"required":["id","version"],"additionalProperties":false}},
-                "required":["kind"],"additionalProperties":false},
-            "project_dir":{"type":"string"},"project_version":{"type":"string"}
-        },"required":["slug"],"additionalProperties":false}).as_object().expect("source schema").clone())
-        .with_annotations(rmcp::model::ToolAnnotations::new().read_only(true))
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

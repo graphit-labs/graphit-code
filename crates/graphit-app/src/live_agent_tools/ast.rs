@@ -23,6 +23,53 @@ pub(super) const SEARCH: &str = "graphit_ast_search";
 pub(crate) fn is_tool(name: &str) -> bool {
     matches!(name, SOURCE | SCHEMA | QUERY | SEARCH)
 }
+/// Map a lean Live AST call onto the handler input with its exact selected context.
+pub(super) fn legacy_input(
+    name: &str,
+    selection: ArtifactSelection,
+    mut args: serde_json::Map<String, Value>,
+) -> Result<Value, Error> {
+    let mut out = serde_json::Map::new();
+    out.insert("context".into(), serde_json::to_value(selection)?);
+    let mut rename = |from: &str, to: &str, args: &mut serde_json::Map<String, Value>| {
+        if let Some(value) = args.remove(from).filter(|value| !value.is_null()) {
+            out.insert(to.into(), value);
+        }
+    };
+    match name {
+        SOURCE => {
+            for key in ["path", "entity", "pattern"] {
+                rename(key, key, &mut args);
+            }
+            if let Some(lines) = args.remove("lines") {
+                for (from, to) in [("start", "start_line"), ("end", "end_line")] {
+                    if let Some(value) = lines.get(from) {
+                        out.insert(to.into(), value.clone());
+                    }
+                }
+            }
+        }
+        SCHEMA => {
+            if args.remove("sample") == Some(Value::Bool(true)) {
+                return Err(invalid("sample_unavailable"));
+            }
+        }
+        QUERY => {
+            rename("cypher", "query", &mut args);
+            rename("params", "parameters", &mut args);
+        }
+        SEARCH => {
+            rename("query", "query", &mut args);
+            rename("mode", "mode", &mut args);
+            rename("limit", "k", &mut args);
+        }
+        _ => return Err(invalid("invalid_arguments")),
+    }
+    if !args.is_empty() {
+        return Err(invalid("invalid_arguments"));
+    }
+    Ok(Value::Object(out))
+}
 enum Command {
     Source(SourceParameters),
     Schema,

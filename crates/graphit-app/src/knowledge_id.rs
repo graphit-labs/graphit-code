@@ -7,12 +7,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{num::NonZeroUsize, path::Path};
 
-pub(crate) const DESCRIPTION: &str = "Calculate the deterministic default Knowledge document id for a relative Unicode source path. Does not open the path, read a corpus or write a document; the returned id grants no access. An explicit frontmatter id takes precedence when indexing.";
-
-pub(crate) fn schema() -> Value {
-    json!({"type":"object","properties":{"path":{"type":"string","minLength":1,"description":"Relative Unicode source path, with native path separators, as supplied to the Knowledge publisher."}},"required":["path"],"additionalProperties":false})
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {

@@ -280,7 +280,7 @@ pub async fn call(
         result
     } else {
         let connection =
-            crate::ast_source::connect_source(installation, address, &client, original, ()).await?;
+            crate::ast_source::connect_admin(installation, address, &client, original, ()).await?;
         let result = tokio::select! {
             result = connection.peer().call_tool(prepared) => result.map_err(io::Error::other),
             () = original.cancellation().cancelled() => Err(io::ErrorKind::Interrupted.into()),

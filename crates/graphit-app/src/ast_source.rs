@@ -648,13 +648,44 @@ pub async fn runtime_headers(
     ]))
 }
 
-/// A private SDK connection per operation; the reqwest transport pool is shared.
+/// A private SDK connection to the agent catalogue (`/mcp`, TOON output).
 pub(crate) async fn connect_source<H: rmcp::ClientHandler>(
     installation: &InstallationPaths,
     address: SocketAddr,
     client: &reqwest::Client,
     original: &RequestContext<'_>,
     handler: H,
+) -> io::Result<rmcp::service::RunningService<rmcp::RoleClient, H>> {
+    connect_mount(installation, address, client, original, handler, "mcp").await
+}
+
+/// A private SDK connection to the hidden CLI mount (`/admin/mcp`, JSON output).
+pub(crate) async fn connect_admin<H: rmcp::ClientHandler>(
+    installation: &InstallationPaths,
+    address: SocketAddr,
+    client: &reqwest::Client,
+    original: &RequestContext<'_>,
+    handler: H,
+) -> io::Result<rmcp::service::RunningService<rmcp::RoleClient, H>> {
+    connect_mount(
+        installation,
+        address,
+        client,
+        original,
+        handler,
+        "admin/mcp",
+    )
+    .await
+}
+
+/// A private SDK connection per operation; the reqwest transport pool is shared.
+async fn connect_mount<H: rmcp::ClientHandler>(
+    installation: &InstallationPaths,
+    address: SocketAddr,
+    client: &reqwest::Client,
+    original: &RequestContext<'_>,
+    handler: H,
+    mount: &str,
 ) -> io::Result<rmcp::service::RunningService<rmcp::RoleClient, H>> {
     if !address.ip().is_loopback() {
         return Err(io::Error::new(
@@ -664,7 +695,7 @@ pub(crate) async fn connect_source<H: rmcp::ClientHandler>(
     }
     let deadline = tokio::time::Instant::from_std(original.snapshot().required_deadline()?);
     let headers = runtime_headers(installation, original).await?;
-    let config = StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/mcp"))
+    let config = StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/{mount}"))
         .custom_headers(headers);
     let transport = StreamableHttpClientTransport::with_client(
         SourceHttpClient {
@@ -709,7 +740,7 @@ pub async fn call_source_result(
         .validate()
         .map_err(|cause| io::Error::new(io::ErrorKind::InvalidInput, cause))?;
     let deadline = tokio::time::Instant::from_std(original.snapshot().required_deadline()?);
-    let connection = connect_source(installation, address, client, original, ()).await?;
+    let connection = connect_admin(installation, address, client, original, ()).await?;
 
     let result=async {
         original.snapshot().check()?;

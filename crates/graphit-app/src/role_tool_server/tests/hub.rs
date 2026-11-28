@@ -1,6 +1,5 @@
 use super::*;
 
-mod types;
 use graphit_hub::{
     ArtifactId, ArtifactType, ConcreteVersion, InstallationTarget, SourceRef,
     registry::{

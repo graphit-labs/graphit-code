@@ -1,5 +1,6 @@
 //! Local MCP tools authenticated by the actual run-owned Role credential.
 use crate::{
+    agent_catalog::Surface,
     source_server::SourcePolicy,
     task_server::{
         TaskPolicy, TaskServer,
@@ -154,8 +155,6 @@ struct State {
     hub_verifiers: Option<Arc<graphit_daemon::broker_verifiers::BrokerVerifierCache>>,
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     memory_rescans: std::sync::RwLock<Arc<[graphit_daemon::supervisor::ProjectRescanHandle]>>,
-    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-    now: Option<crate::source_server::now::NowService>,
     #[cfg(test)]
     gate: std::sync::Mutex<Option<NativeGate>>,
     #[cfg(test)]
@@ -251,8 +250,6 @@ impl RoleToolServer {
             hub_verifiers: None,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             memory_rescans: std::sync::RwLock::new(Arc::from([])),
-            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            now: None,
             #[cfg(test)]
             gate: std::sync::Mutex::new(None),
             #[cfg(test)]
@@ -343,16 +340,6 @@ impl RoleToolServer {
         state.semantic = slot;
         Ok(self)
     }
-    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-    pub(crate) fn attach_now(
-        &mut self,
-        now: &crate::source_server::now::NowService,
-    ) -> io::Result<()> {
-        let state = Arc::get_mut(&mut self.0)
-            .ok_or_else(|| io::Error::other("Role Now must be captured before serving"))?;
-        state.now = Some(now.fork(state.stop.child_token()));
-        Ok(())
-    }
     /// Replace the owner's current wake hints; no handle grants project access.
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     pub(crate) fn attach_memory_rescans(
@@ -401,10 +388,6 @@ impl RoleToolServer {
     /// Cancels admission and joins actual native operations before issuer teardown.
     pub async fn shutdown(&self) -> io::Result<()> {
         self.0.stop.cancel();
-        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-        if let Some(now) = &self.0.now {
-            now.shutdown().await?;
-        }
         let tasks = self.0.tasks.shutdown().await;
         let mut jobs = self.0.jobs.lock().await;
         let mut failed = false;
@@ -435,23 +418,16 @@ impl RoleToolServer {
     }
     async fn call(
         &self,
-        name: String,
-        arguments: Arguments,
+        operation: catalog::Operation,
+        selection: Selection,
+        input: Value,
         credential: Credential,
         transport: CancellationToken,
     ) -> CallToolResult {
         if !matches!(&credential.origin, Origin::Role(_)) {
             return failed("role_credential_required");
         }
-        let brand = self.0.policy.source.installation.brand();
-        if let Some((operation, write)) = catalog::task_operation(brand, &name) {
-            return crate::task_server::mcp_result(
-                self.0
-                    .tasks
-                    .call(arguments, operation, write, credential, transport)
-                    .await,
-            );
-        }
+        let input = Some(input);
         let snapshot = match self.0.live_projects.snapshot() {
             Ok(snapshot) => snapshot,
             Err(_) => return failed("selection_unavailable"),
@@ -459,7 +435,7 @@ impl RoleToolServer {
         let Some(current) = snapshot.current else {
             return failed("selection_unavailable");
         };
-        let selected = match arguments.selection.select(&snapshot.projects, current) {
+        let selected = match selection.select(&snapshot.projects, current) {
             Ok(selected) => snapshot.projects[selected].clone(),
             Err(cause) => return failed(cause),
         };
@@ -467,10 +443,6 @@ impl RoleToolServer {
         if let Err(cause) = require_active(&self.0, &selected) {
             return crate::mcp_output::typed_error(cause);
         }
-        let operation = match catalog::operation(brand, &name) {
-            Some(op) => op,
-            None => return failed("unknown_tool"),
-        };
         let cancel = Cancellation::default();
         let _cancel = CancelOnDrop(cancel.clone());
         let state = Arc::clone(&self.0);
@@ -495,7 +467,7 @@ impl RoleToolServer {
                         Arc::clone(&owner),
                         selected,
                         operation,
-                        arguments.input,
+                        input,
                         credential,
                         original_cancel,
                         deadline,
@@ -508,7 +480,7 @@ impl RoleToolServer {
                         &owner,
                         selected,
                         operation,
-                        arguments.input,
+                        input,
                         credential,
                         &original_cancel,
                         deadline,
@@ -644,122 +616,64 @@ async fn execute(
     require_active(state, &selected)?;
     let effective_binding = scope.binding;
     let authority = ProjectRecordAuthority::new(state.auth.issuer());
-    let value =
-        match operation {
-            catalog::Operation::Skill => {
-                skill::read(state, paths, effective_binding, &grant, input, &original)
-            }
-            catalog::Operation::SessionHook => {
-                session_hook::read(state, paths, reference.role(), &grant, input, &original).await
-            }
-            catalog::Operation::TaskSearch => {
-                let admission = authority
-                    .admit_read(&grant, &original, graphit_auth::ProjectReadModule::Task)
-                    .map_err(|_| error("authentication_or_permission_denied"))?;
-                let query: graphit_records::task_store::TaskLexicalQuery = parse(input)?;
-                let semantic = query.mode != graphit_records::task_store::TaskSearchMode::Fts;
-                let resources = if semantic {
-                    let fresh = crate::ast_profile_loader::project_config(
-                        &state.policy.source.installation,
-                        paths,
-                        &state.policy.config,
-                        original.snapshot(),
-                    )
-                    .map_err(|_| error("configuration_unavailable"))?;
-                    if !graphit_core::module_settings::ModuleSettings::resolve(&fresh)
-                        .map_err(|_| error("configuration_unavailable"))?
-                        .enabled(graphit_core::module_settings::Module::Embedding)
-                    {
-                        return Err(error("model_disabled"));
-                    }
-                    state
-                        .semantic
-                        .read()
-                        .map_err(|_| error("model_unavailable"))?
-                        .clone()
-                } else {
-                    None
-                };
-                let mut service = if semantic {
-                    Some(
-                        state
-                            .auth
-                            .issuer()
-                            .capture_role_service(&grant, graphit_auth::ServicePurpose::Embedding)
-                            .map_err(|_| error("authentication_or_permission_denied"))?,
-                    )
-                } else {
-                    None
-                };
-                let read = crate::task_server::search::run(
-                    &original,
-                    &admission,
-                    query,
-                    &state.task,
-                    state.policy.task_max_query_bytes,
-                    resources.as_deref(),
-                    service.as_mut(),
-                )
-                .await;
-                match read {
-                    Ok(value) => {
-                        serde_json::to_value(value).map_err(|_| error("response_encoding_failed"))
-                    }
-                    Err(value) => Err(serde_json::to_value(value)
-                        .map_err(|_| error("response_encoding_failed"))?),
-                }
-            }
-            op if op.memory() => {
-                #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-                let rescans = if op.write() {
-                    let handles = state
-                        .memory_rescans
-                        .read()
-                        .map_err(|_| error("rescan_unavailable"))?;
-                    Some(Arc::clone(&*handles))
-                } else {
-                    None
-                };
-                #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-                let rescan = rescans.as_deref().and_then(|handles| {
-                    handles.iter().find(|handle| {
-                        let key = handle.key();
-                        key.id == *id
-                            && key.checkout == paths.root()
-                            && key.version == version.version()
-                    })
-                });
-                #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-                let rescan = None;
-                memory::execute(state, &authority, &grant, op, input, &original, rescan).await
-            }
-            op if op.knowledge() => {
-                knowledge::execute(state, &authority, &grant, op, input, &original).await
-            }
+    let value = match operation {
+        catalog::Operation::Skill => {
+            skill::read(state, paths, effective_binding, &grant, input, &original)
+        }
+        catalog::Operation::SessionHook => {
+            session_hook::read(state, paths, reference.role(), &grant, input, &original).await
+        }
+        op if op.memory() => {
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            op if op.hub() => {
-                hub::read(
-                    state,
-                    &authority,
-                    &grant,
-                    &selected,
-                    effective_binding,
-                    op,
-                    input,
-                    &original,
-                )
-                .await
-            }
+            let rescans = if op.write() {
+                let handles = state
+                    .memory_rescans
+                    .read()
+                    .map_err(|_| error("rescan_unavailable"))?;
+                Some(Arc::clone(&*handles))
+            } else {
+                None
+            };
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            op if op.references() => {
-                references::read(state, &authority, &grant, op, input, &original).await
-            }
-            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            op if op.ast() => {
-                ast::execute(state, &authority, &grant, &selected, op, input, &original).await
-            }
-            _ => Err(error("unknown_tool")),
-        }?;
+            let rescan = rescans.as_deref().and_then(|handles| {
+                handles.iter().find(|handle| {
+                    let key = handle.key();
+                    key.id == *id
+                        && key.checkout == paths.root()
+                        && key.version == version.version()
+                })
+            });
+            #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+            let rescan = None;
+            memory::execute(state, &authority, &grant, op, input, &original, rescan).await
+        }
+        op if op.knowledge() => {
+            knowledge::execute(state, &authority, &grant, op, input, &original).await
+        }
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        op if op.hub() => {
+            hub::read(
+                state,
+                &authority,
+                &grant,
+                &selected,
+                effective_binding,
+                op,
+                input,
+                &original,
+            )
+            .await
+        }
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        op if op.references() => {
+            references::read(state, &authority, &grant, op, input, &original).await
+        }
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        op if op.ast() => {
+            ast::execute(state, &authority, &grant, &selected, op, input, &original).await
+        }
+        _ => Err(error("unknown_tool")),
+    }?;
     #[cfg(test)]
     {
         let gate = state.before_delivery.lock().unwrap().take();
@@ -779,8 +693,11 @@ async fn execute(
                 .map_err(|_| error("authentication_or_permission_denied"))
         })
         .and_then(|()| require_active(state, &selected));
-    if let Err(cause) = post {
-        return Err(delivery_failure(operation, &value, cause));
+    // A confirmed write stays a success; only reads are withdrawn after a late failure.
+    if let Err(cause) = post
+        && !operation.write()
+    {
+        return Err(cause);
     }
     let length = if operation == catalog::Operation::SessionHook {
         value.as_str().expect("typed Role hook output").len()
@@ -789,38 +706,131 @@ async fn execute(
             .map_err(|_| error("response_encoding_failed"))?
             .len()
     };
-    if length > state.task.content.max_output_bytes {
-        return Err(delivery_failure(operation, &value, error("response_limit")));
+    if length > state.task.content.max_output_bytes && !operation.write() {
+        return Err(error("response_limit"));
     }
     Ok(value)
 }
-fn delivery_failure(operation: catalog::Operation, value: &Value, cause: Value) -> Value {
-    if operation.write() {
-        json!({"code":"write_confirmed", "memory":{"id":value["result"]["id"],"revision":value["result"]["revision"]}, "cause":cause})
-    } else {
-        cause
+impl RoleToolServer {
+    /// Resolve the caller's selection: explicit `project`, else the run's header selection.
+    fn selection(
+        &self,
+        project: Option<Value>,
+        headers: &HeaderMap,
+    ) -> Result<Selection, &'static str> {
+        let Some(project) = project else {
+            return Ok(header_selection(headers, &self.0.task)?.unwrap_or_default());
+        };
+        let project = project.as_str().ok_or("invalid_project")?;
+        let snapshot = self
+            .0
+            .live_projects
+            .snapshot()
+            .map_err(|_| "selection_unavailable")?;
+        match crate::agent_catalog::resolve_project(project, &snapshot.projects, snapshot.current)?
+        {
+            crate::agent_catalog::Target::Local(index) => {
+                let (paths, id, version) = &snapshot.projects[index];
+                Ok(Selection {
+                    project_dir: graphit_core::native_path::NativePath::new(
+                        paths.root().to_owned(),
+                    )
+                    .ok(),
+                    project_id: Some(*id),
+                    project_version: Some(version.version().to_owned()),
+                })
+            }
+            crate::agent_catalog::Target::Context { .. } => Err("project_context_unsupported"),
+        }
+    }
+
+    async fn dispatch(
+        &self,
+        call: CallToolRequestParams,
+        parts: &Parts,
+        transport: CancellationToken,
+    ) -> CallToolResult {
+        let brand = self.0.policy.source.installation.brand();
+        let credential = match Credential::read(&parts.headers, &self.0.task) {
+            Ok(credential) => credential,
+            Err(code) => return failed(code),
+        };
+        let mut args = call.arguments.unwrap_or_default();
+        if catalog::is_session_hook(brand, &call.name) {
+            // The hook command keeps its envelope: `{selection, input}`.
+            let arguments = match serde_json::from_value::<Arguments>(Value::Object(args)) {
+                Ok(arguments) => arguments,
+                Err(_) => return failed("invalid_arguments"),
+            };
+            let selection = match self.selection(None, &parts.headers) {
+                Ok(header)
+                    if arguments.selection.project_dir.is_none()
+                        && arguments.selection.project_id.is_none()
+                        && arguments.selection.project_version.is_none() =>
+                {
+                    header
+                }
+                Ok(_) => arguments.selection,
+                Err(code) => return failed(code),
+            };
+            return self
+                .call(
+                    catalog::Operation::SessionHook,
+                    selection,
+                    arguments.input.unwrap_or_else(|| json!({})),
+                    credential,
+                    transport,
+                )
+                .await;
+        }
+        let Some(entry) = crate::agent_catalog::find(brand, Surface::Role, &call.name) else {
+            return failed("unknown_tool");
+        };
+        let selection = match self.selection(args.remove("project"), &parts.headers) {
+            Ok(selection) => selection,
+            Err(code) => return failed(code),
+        };
+        if let Some(operation) = entry.name.strip_prefix("task_") {
+            let write = crate::task_server::operation(operation).unwrap_or(false);
+            if !matches!(&credential.origin, Origin::Role(_)) {
+                return failed("role_credential_required");
+            }
+            let arguments = Arguments {
+                selection,
+                input: Some(Value::Object(args)),
+            };
+            return crate::task_server::mcp_result(
+                self.0
+                    .tasks
+                    .call(arguments, operation, write, credential, transport)
+                    .await,
+            );
+        }
+        let (operation, input) = match catalog::translate(
+            entry,
+            args,
+            self.0.policy.source.native_install.hub.content(),
+        ) {
+            Ok(translated) => translated,
+            Err(code) => return failed(code),
+        };
+        let mut result = self
+            .call(operation, selection, input, credential, transport)
+            .await;
+        if let Some(value) = result.structured_content.as_mut() {
+            crate::agent_catalog::encode_cursors(value);
+        }
+        result
     }
 }
-fn role_tool(brand: &graphit_core::brand::Brand, tool: Tool) -> Tool {
-    if catalog::operation(brand, &tool.name) == Some(catalog::Operation::SessionHook) {
-        tool
-    } else {
-        crate::mcp_output::decorate_tool(tool)
-    }
-}
+
 impl ServerHandler for RoleToolServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
     }
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-        if let Some(tool) = self.0.now.as_ref().and_then(|now| now.tool(name)) {
-            return Some(crate::mcp_output::decorate_tool(tool));
-        }
-        catalog::tools(self.0.policy.source.installation.brand())
-            .into_iter()
-            .find(|tool| tool.name == name)
-            .map(|tool| role_tool(self.0.policy.source.installation.brand(), tool))
+        let brand = self.0.policy.source.installation.brand();
+        crate::agent_catalog::find(brand, Surface::Role, name).map(|entry| entry.tool(brand))
     }
     async fn list_tools(
         &self,
@@ -896,14 +906,10 @@ impl ServerHandler for RoleToolServer {
             .issuer()
             .verify(&credential.bearer, &reference, scope, &original)
             .map_err(|_| ErrorData::invalid_params("role credential denied", None))?;
-        let mut tools: Vec<Tool> = catalog::tools(paths.brand())
-            .into_iter()
-            .filter(|tool| catalog::allowed(paths.brand(), tool.name.as_ref(), &grant))
+        let tools: Vec<Tool> = crate::agent_catalog::surface(Surface::Role)
+            .filter(|entry| entry.need.granted(&grant))
+            .map(|entry| entry.tool(paths.brand()))
             .collect();
-        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-        if let Some(now) = &self.0.now {
-            tools.extend(now.role_tools(&grant));
-        }
         if context.ct.is_cancelled() || self.0.stop.is_cancelled() {
             cancel.cancel();
         }
@@ -916,119 +922,42 @@ impl ServerHandler for RoleToolServer {
             .map_err(|_| ErrorData::invalid_params("role credential denied", None))?;
         require_active(&self.0, selected)
             .map_err(|_| ErrorData::invalid_params("Role selection unavailable", None))?;
-        Ok(ListToolsResult::with_all_items(
-            tools
-                .into_iter()
-                .map(|tool| role_tool(paths.brand(), tool))
-                .collect(),
-        ))
+        Ok(ListToolsResult::with_all_items(tools))
     }
     async fn call_tool(
         &self,
-        mut call: CallToolRequestParams,
+        call: CallToolRequestParams,
         context: McpRequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let raw_hook = catalog::operation(self.0.policy.source.installation.brand(), &call.name)
-            == Some(catalog::Operation::SessionHook);
         let brand = self.0.policy.source.installation.brand();
-        let write = catalog::task_operation(brand, &call.name)
-            .map(|(_, write)| write)
-            .or_else(|| catalog::operation(brand, &call.name).map(catalog::Operation::write))
-            .unwrap_or(false);
-        let format = if raw_hook {
-            graphit_core::structured_output::OutputFormat::Json
-        } else {
-            crate::mcp_output::select_format(&mut call)?
-        };
+        let hook = catalog::is_session_hook(brand, &call.name);
+        let read_only = crate::agent_catalog::find(brand, Surface::Role, &call.name)
+            .is_some_and(|entry| entry.read_only);
         let incoming = context.ct.clone();
-        let result: Result<CallToolResponse, ErrorData> = async {
-            let Some(parts) = context.extensions.get::<Parts>() else {
-                return Ok(failed("role_credential_required").into());
-            };
-            let credential = match Credential::read(&parts.headers, &self.0.task) {
-                Ok(v) => v,
-                Err(e) => return Ok(failed(e).into()),
-            };
-            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            if let Some(now) = &self.0.now
-                && now.tool(call.name.as_ref()).is_some()
-            {
-                if !matches!(&credential.origin, Origin::Role(_)) {
-                    return Ok(failed("role_credential_required").into());
-                }
-                let snapshot = match self.0.live_projects.snapshot() {
-                    Ok(snapshot) => snapshot,
-                    Err(_) => return Ok(failed("project_selection_unavailable").into()),
-                };
-                let selected =
-                    match header_selection(&parts.headers, &self.0.task).and_then(|value| {
-                        let current = snapshot.current.ok_or("project_selection_unavailable")?;
-                        value
-                            .unwrap_or_default()
-                            .select(&snapshot.projects, current)
-                            .map(|index| snapshot.projects[index].clone())
-                    }) {
-                        Ok(value) => value,
-                        Err(error) => return Ok(failed(error).into()),
-                    };
-                drop(snapshot);
-                return Ok(now
-                    .call(call, credential, context.ct, Some(selected))
-                    .await
-                    .into());
-            }
-            let mut arguments = match serde_json::from_value::<Arguments>(Value::Object(
-                call.arguments.unwrap_or_default(),
-            )) {
-                Ok(v) => v,
-                Err(_) => return Ok(failed("invalid_arguments").into()),
-            };
-            let selected = match header_selection(&parts.headers, &self.0.task) {
-                Ok(v) => v,
-                Err(e) => return Ok(failed(e).into()),
-            };
-            if arguments.selection.project_dir.is_none()
-                && arguments.selection.project_id.is_none()
-                && arguments.selection.project_version.is_none()
-                && let Some(selected) = selected
-            {
-                arguments.selection = selected;
-            }
-            Ok(self
-                .call(call.name.into_owned(), arguments, credential, context.ct)
-                .await
-                .into())
-        }
-        .await;
-        let result = crate::mcp_output::format_response(
-            result?,
-            format,
-            self.0.task.content.max_output_bytes,
-        )?;
-        let CallToolResponse::Complete(mut result) = result else {
-            return Ok(result);
+        let Some(parts) = context.extensions.get::<Parts>() else {
+            return Ok(crate::mcp_output::toon(
+                failed("role_credential_required"),
+                self.0.task.content.max_output_bytes,
+            )?
+            .into());
         };
-        // A confirmed write is not undone by a cancellation observed after its receipt.
-        if !write
+        let mut result = self.dispatch(call, parts, context.ct.clone()).await;
+        // A confirmed write is not undone by a cancellation observed after it.
+        if (read_only || hook)
             && result.is_error != Some(true)
             && (incoming.is_cancelled() || self.0.stop.is_cancelled())
         {
-            let code = if incoming.is_cancelled() {
+            result = failed(if incoming.is_cancelled() {
                 "cancelled"
             } else {
                 "stopped"
-            };
-            result = crate::mcp_output::format_result(
-                failed(code),
-                format,
-                self.0.task.content.max_output_bytes,
-            )?;
+            });
         }
-        if raw_hook {
+        if hook {
             // Session hooks deliver the exact instruction text expected by the agent adapter.
-            result.structured_content = None;
+            return Ok(result.into());
         }
-        Ok(result.into())
+        Ok(crate::mcp_output::toon(result, self.0.task.content.max_output_bytes)?.into())
     }
 }
 

@@ -662,7 +662,6 @@ impl ServerHandler for Forwarder {
         live_agent_tools::potential_catalog()
             .into_iter()
             .find(|tool| tool.name == name)
-            .map(crate::mcp_output::decorate_tool)
     }
     async fn list_tools(
         &self,
@@ -684,35 +683,23 @@ impl ServerHandler for Forwarder {
             .ok_or_else(|| ErrorData::internal_error("Live catalogue unavailable", None))?;
         let tools = live_agent_tools::catalog_from_tools(&tools)
             .ok_or_else(|| ErrorData::internal_error("Live catalogue unavailable", None))?;
-        Ok(ListToolsResult::with_all_items(
-            tools
-                .into_iter()
-                .map(crate::mcp_output::decorate_tool)
-                .collect(),
-        ))
+        Ok(ListToolsResult::with_all_items(tools))
     }
     async fn call_tool(
         &self,
-        mut call: CallToolRequestParams,
+        call: CallToolRequestParams,
         context: Incoming<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let format = crate::mcp_output::select_format(&mut call)?;
         if self.get_tool(&call.name).is_none() {
             return Err(ErrorData::invalid_params("unknown Live tool", None));
         }
         let incoming = context.ct.clone();
         let result = self.forward(Operation::Call(Box::new(call)), context).await;
-        let result =
-            crate::mcp_output::format_result(result, format, self.limits.max_output_bytes)?;
         let result = if result.is_error != Some(true) && incoming.is_cancelled() {
-            crate::mcp_output::format_result(
-                failure("cancelled"),
-                format,
-                self.limits.max_output_bytes,
-            )?
+            failure("cancelled")
         } else {
             result
         };
-        Ok(result.into())
+        Ok(crate::mcp_output::toon(result, self.limits.max_output_bytes)?.into())
     }
 }

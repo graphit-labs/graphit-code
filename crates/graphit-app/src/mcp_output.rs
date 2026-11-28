@@ -1,50 +1,11 @@
-//! MCP-only presentation. Internal calls retain their typed result until delivery.
+//! MCP presentation. Agent surfaces deliver TOON text; the hidden admin mount delivers JSON.
+//! Internal calls retain their typed result until delivery.
 use graphit_core::structured_output::{self, Limits, OutputFormat};
 use rmcp::{
     ErrorData,
-    model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Tool},
+    model::{CallToolResponse, CallToolResult, ContentBlock},
 };
 use serde_json::{Value, json};
-
-pub(crate) fn select_format(call: &mut CallToolRequestParams) -> Result<OutputFormat, ErrorData> {
-    match call
-        .arguments
-        .as_mut()
-        .and_then(|args| args.remove("ai_optimized"))
-    {
-        None | Some(Value::Bool(true)) => Ok(OutputFormat::Toon),
-        Some(Value::Bool(false)) => Ok(OutputFormat::Json),
-        Some(_) => Err(ErrorData::invalid_params(
-            "ai_optimized must be a boolean",
-            None,
-        )),
-    }
-}
-
-pub(crate) fn json_call(call: &mut CallToolRequestParams) {
-    call.arguments
-        .get_or_insert_with(Default::default)
-        .insert("ai_optimized".into(), Value::Bool(false));
-}
-
-pub(crate) fn decorate_tool(mut tool: Tool) -> Tool {
-    let schema = std::sync::Arc::make_mut(&mut tool.input_schema);
-    schema
-        .entry("properties")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .expect("tool input properties are an object")
-        .insert(
-            "ai_optimized".into(),
-            json!({
-                "type":"boolean", "default":true,
-                "description":"Omitted or true: TOON text without duplicate JSON. False: JSON."
-            }),
-        );
-    // A single tool can return TOON text or JSON, so it cannot promise a JSON output schema.
-    tool.output_schema = None;
-    tool
-}
 
 pub(crate) fn typed(value: Value) -> CallToolResult {
     let mut result = CallToolResult::success(Vec::new());
@@ -58,7 +19,82 @@ pub(crate) fn typed_error(value: Value) -> CallToolResult {
     result
 }
 
-pub(crate) fn format_result(
+/// The one tool error shape: `isError: true` with `{error:{code,message}}`.
+pub(crate) fn error(code: &str, message: impl Into<String>) -> CallToolResult {
+    typed_error(json!({"error":{"code":code,"message":message.into()}}))
+}
+
+/// Normalize any handler failure body to `{error:{code,message}}`.
+fn normalize_error(result: &mut CallToolResult) {
+    if result.is_error != Some(true) {
+        return;
+    }
+    let (code, message) = match &result.structured_content {
+        Some(value) => {
+            let inner = value
+                .get("error")
+                .filter(|e| e.is_object())
+                .unwrap_or(value);
+            let code = inner
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or("failed")
+                .to_owned();
+            let message = inner
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| code.replace('_', " "));
+            (code, message)
+        }
+        None => {
+            let message = result
+                .content
+                .iter()
+                .filter_map(|block| block.as_text().map(|text| text.text.as_str()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            ("failed".to_owned(), message)
+        }
+    };
+    result.content.clear();
+    result.structured_content = Some(json!({"error":{"code":code,"message":message}}));
+}
+
+/// Agent delivery: errors normalized, structured values encoded as TOON text only.
+pub(crate) fn toon(
+    mut result: CallToolResult,
+    max_bytes: usize,
+) -> Result<CallToolResult, ErrorData> {
+    normalize_error(&mut result);
+    encode(result, OutputFormat::Toon, max_bytes)
+}
+
+/// Agent delivery for a whole response.
+pub(crate) fn toon_response(
+    response: CallToolResponse,
+    max_bytes: usize,
+) -> Result<CallToolResponse, ErrorData> {
+    match response {
+        CallToolResponse::Complete(result) => toon(result, max_bytes).map(Into::into),
+        other => Ok(other),
+    }
+}
+
+/// Admin (CLI) delivery: JSON text plus the structured value.
+pub(crate) fn json_response(
+    response: CallToolResponse,
+    max_bytes: usize,
+) -> Result<CallToolResponse, ErrorData> {
+    match response {
+        CallToolResponse::Complete(result) => {
+            encode(result, OutputFormat::Json, max_bytes).map(Into::into)
+        }
+        other => Ok(other),
+    }
+}
+
+fn encode(
     mut result: CallToolResult,
     format: OutputFormat,
     max_bytes: usize,
@@ -81,9 +117,8 @@ pub(crate) fn format_result(
             return Err(ErrorData::internal_error("Invalid MCP output policy", None));
         }
         Err(error) => {
-            // Formatting happens after execution, including confirmed writes. A
-            // delivery failure is a tool error, not a failed protocol request or
-            // proof that the operation was rolled back. Never retry in another format.
+            // Formatting happens after execution, including confirmed writes. A delivery
+            // failure is a tool error, not proof that the operation was rolled back.
             let outcome = if result.is_error == Some(true) {
                 "tool_error"
             } else {
@@ -98,9 +133,7 @@ pub(crate) fn format_result(
             if diagnostic.len() > max_bytes {
                 return Err(ErrorData::internal_error(
                     "MCP output policy cannot fit the delivery diagnostic after tool execution",
-                    Some(
-                        json!({"tool_completed":true,"tool_reported_error":result.is_error == Some(true),"reason":reason}),
-                    ),
+                    None,
                 ));
             }
             result.content = vec![ContentBlock::text(diagnostic)];
@@ -116,73 +149,28 @@ pub(crate) fn format_result(
     Ok(result)
 }
 
-pub(crate) fn format_response(
-    response: CallToolResponse,
-    format: OutputFormat,
-    max_bytes: usize,
-) -> Result<CallToolResponse, ErrorData> {
-    match response {
-        CallToolResponse::Complete(result) => {
-            format_result(result, format, max_bytes).map(Into::into)
-        }
-        other => Ok(other),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn strict_selection_and_no_duplicate() {
-        for flag in [
-            None,
-            Some(json!(true)),
-            Some(json!(false)),
-            Some(json!(null)),
-            Some(json!("true")),
-            Some(json!(1)),
+    fn toon_only_and_one_error_shape() {
+        let value =
+            json!({"rows":[{"id":"á\\\"\n", "v":null},{"id":"二", "v":-0.0}], "cursor":"next"});
+        let result = toon(typed(value), 65536).unwrap();
+        assert_eq!(result.content.len(), 1);
+        assert!(result.structured_content.is_none());
+        let raw = CallToolResult::success(vec![ContentBlock::text("fn á() {}\n")]);
+        assert_eq!(toon(raw.clone(), 65536).unwrap(), raw);
+        for failure in [
+            typed_error(json!({"code":"denied"})),
+            typed_error(json!({"status":"error","code":"denied"})),
+            error("denied", "denied"),
         ] {
-            let mut call = CallToolRequestParams::new("example");
-            if let Some(flag) = flag.clone() {
-                call.arguments = Some(serde_json::Map::from_iter([("ai_optimized".into(), flag)]));
-            }
-            let selected = select_format(&mut call);
-            match flag {
-                None | Some(Value::Bool(true)) => {
-                    assert_eq!(selected.as_ref().unwrap(), &OutputFormat::Toon)
-                }
-                Some(Value::Bool(false)) => {
-                    assert_eq!(selected.as_ref().unwrap(), &OutputFormat::Json)
-                }
-                _ => {
-                    assert!(selected.is_err());
-                    continue;
-                }
-            }
-            let value = json!({"rows":[{"id":"á\\\"\n", "v":null},{"id":"二", "v":-0.0}], "cursor":"next", "nested":{"max":u64::MAX}});
-            let format = selected.unwrap();
-            let result = format_result(typed(value.clone()), format, 65536).unwrap();
-            assert_eq!(result.content.len(), 1);
-            if format == OutputFormat::Toon {
-                assert!(result.structured_content.is_none());
-            } else {
-                assert_eq!(result.structured_content, Some(value));
-            }
-        }
-    }
-    #[test]
-    fn text_and_error_are_preserved() {
-        for format in [OutputFormat::Json, OutputFormat::Toon] {
-            let raw =
-                CallToolResult::success(vec![ContentBlock::text("fn á() {\n  // original\n}\n")]);
-            assert_eq!(format_result(raw.clone(), format, 65536).unwrap(), raw);
-            let error = format_result(
-                typed_error(json!({"error":{"code":"denied"}})),
-                format,
-                65536,
-            )
-            .unwrap();
-            assert_eq!(error.is_error, Some(true));
+            let result = toon(failure, 65536).unwrap();
+            assert_eq!(result.is_error, Some(true));
+            let text = &result.content[0].as_text().unwrap().text;
+            assert!(text.contains("code: denied"), "{text}");
         }
     }
 
@@ -190,11 +178,11 @@ mod tests {
     fn formatting_limit_is_a_delivery_error_after_execution() {
         let value = json!({"rows":[[1,2],[3,4],[5,6]]});
         let bound = serde_json::to_vec(&value).unwrap().len();
-        let result = format_result(typed(value), OutputFormat::Toon, bound).unwrap();
+        let result = toon(typed(value), bound).unwrap();
         assert_eq!(result.is_error, Some(true));
-        assert!(result.structured_content.is_none());
-        let text = &result.content[0].as_text().unwrap().text;
-        assert_eq!(text, "completed; response_limit");
-        assert!(text.len() <= bound);
+        assert_eq!(
+            result.content[0].as_text().unwrap().text,
+            "completed; response_limit"
+        );
     }
 }

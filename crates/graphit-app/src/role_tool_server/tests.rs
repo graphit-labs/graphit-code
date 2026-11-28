@@ -4799,5 +4799,3 @@ async fn role_hub_registry_reads_configured_path_without_rewriting_metadata() {
     bound.shutdown().await.unwrap();
     original_server.shutdown().await.unwrap();
 }
-
-mod knowledge_id;

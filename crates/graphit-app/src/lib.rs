@@ -6,6 +6,7 @@
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 mod acp_process;
+pub(crate) mod agent_catalog;
 pub mod ast_export_entry;
 mod ast_parser_resources;
 mod ast_profile_loader;

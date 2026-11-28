@@ -236,7 +236,7 @@ impl Command {
 pub async fn run(
     installation: &InstallationPaths,
     client: &reqwest::Client,
-    mut prepared: CallToolRequestParams,
+    prepared: CallToolRequestParams,
     policy: graphit_hub::native::ContentLimits,
     original: &RequestContext<'_>,
     output: &mut impl io::Write,
@@ -244,9 +244,8 @@ pub async fn run(
     original.check()?;
     let address = crate::source_entry::address(installation, original).await?;
     let connection =
-        crate::ast_source::connect_source(installation, address, client, original, ()).await?;
+        crate::ast_source::connect_admin(installation, address, client, original, ()).await?;
     let deadline = tokio::time::Instant::from_std(original.snapshot().required_deadline()?);
-    crate::mcp_output::json_call(&mut prepared);
     let result = tokio::select! {
         result=connection.peer().call_tool(prepared)=>result.map_err(io::Error::other),
         ()=original.cancellation().cancelled()=>Err(io::ErrorKind::Interrupted.into()),

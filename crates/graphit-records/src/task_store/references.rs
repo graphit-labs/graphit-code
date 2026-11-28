@@ -378,12 +378,40 @@ struct ReferenceBinding {
     focus: TaskReferenceRecord,
 }
 /// Closed continuation data for this exact observed pin; it grants no access.
+/// On the wire it is an opaque string.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(into = "String", try_from = "String")]
 pub struct TaskReferencesCursor {
     binding: Box<ReferenceBinding>,
     direction: Direction,
     offset: usize,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReferencesCursorFields {
+    binding: Box<ReferenceBinding>,
+    direction: Direction,
+    offset: usize,
+}
+impl From<TaskReferencesCursor> for String {
+    fn from(cursor: TaskReferencesCursor) -> Self {
+        graphit_core::opaque_cursor::encode(&ReferencesCursorFields {
+            binding: cursor.binding,
+            direction: cursor.direction,
+            offset: cursor.offset,
+        })
+    }
+}
+impl TryFrom<String> for TaskReferencesCursor {
+    type Error = graphit_core::opaque_cursor::InvalidCursor;
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let fields: ReferencesCursorFields = graphit_core::opaque_cursor::decode(&text)?;
+        Ok(Self {
+            binding: fields.binding,
+            direction: fields.direction,
+            offset: fields.offset,
+        })
+    }
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -980,12 +1008,40 @@ struct BacklinksBinding {
     pin: ReferencePin,
     target: TaskReferenceTarget,
 }
+/// Opaque string on the wire.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(into = "String", try_from = "String")]
 pub struct TaskReferenceBacklinksCursor {
     binding: Box<BacklinksBinding>,
     direction: Direction,
     offset: usize,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BacklinksCursorFields {
+    binding: Box<BacklinksBinding>,
+    direction: Direction,
+    offset: usize,
+}
+impl From<TaskReferenceBacklinksCursor> for String {
+    fn from(cursor: TaskReferenceBacklinksCursor) -> Self {
+        graphit_core::opaque_cursor::encode(&BacklinksCursorFields {
+            binding: cursor.binding,
+            direction: cursor.direction,
+            offset: cursor.offset,
+        })
+    }
+}
+impl TryFrom<String> for TaskReferenceBacklinksCursor {
+    type Error = graphit_core::opaque_cursor::InvalidCursor;
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let fields: BacklinksCursorFields = graphit_core::opaque_cursor::decode(&text)?;
+        Ok(Self {
+            binding: fields.binding,
+            direction: fields.direction,
+            offset: fields.offset,
+        })
+    }
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

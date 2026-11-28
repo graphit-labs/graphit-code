@@ -140,7 +140,7 @@ pub fn prepare(
 
 pub async fn call(
     installation: &InstallationPaths,
-    mut prepared: CallToolRequestParams,
+    prepared: CallToolRequestParams,
     original: &RequestContext<'_>,
     output: &mut impl Write,
 ) -> io::Result<()> {
@@ -148,9 +148,8 @@ pub async fn call(
     let address = crate::source_entry::address(installation, original).await?;
     let client = reqwest::Client::new();
     let connection =
-        crate::ast_source::connect_source(installation, address, &client, original, ()).await?;
+        crate::ast_source::connect_admin(installation, address, &client, original, ()).await?;
     let deadline = original.snapshot().required_deadline()?;
-    crate::mcp_output::json_call(&mut prepared);
     let result = tokio::select! {
         result = connection.peer().call_tool(prepared) => result.map_err(io::Error::other),
         () = original.cancellation().cancelled() => Err(io::ErrorKind::Interrupted.into()),

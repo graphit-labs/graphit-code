@@ -5,9 +5,6 @@ use graphit_core::artifact_store::StoreOwner;
 use graphit_hub::registry::HubScope;
 
 pub(super) const TOOL: &str = "graphit_hub_install_native";
-pub(super) fn definition() -> Tool {
-    Tool::new(TOOL,"Install one exact remote NativeRoot under the authenticated installation; Runtime Native installation and HubRead authority are required separately.",json!({"type":"object","properties":{"installation":{"type":"object","properties":{"provider":{"type":"string"},"producer":{"type":"string"},"artifact_type":{"type":"string","enum":["ast","knowledge"]},"id":{"type":"string"},"version":{"type":"string"}},"required":["provider","producer","artifact_type","id","version"],"additionalProperties":false}},"required":["installation"],"additionalProperties":false}).as_object().unwrap().clone())
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Arguments {

@@ -7,14 +7,6 @@ use graphit_data::knowledge_index::{KnowledgeIndexContentLimits, KnowledgeIndexR
 use std::num::{NonZeroU32, NonZeroUsize};
 
 pub(super) const TOOL: &str = "graphit_wiki_log";
-pub(super) fn definition() -> Tool {
-    Tool::new(TOOL,"Read committed Knowledge document synchronization history for the authorized PROJECT and version. Native cursors grant no access; semantic-only transactions are excluded.",json!({
-        "type":"object","properties":{
-            "history":{"type":"object","properties":{"limit":{"type":"integer","minimum":1},"cursor":{"type":"string"}},"required":["limit"],"additionalProperties":false},
-            "project_dir":{"type":"string"},"project_version":{"type":"string"}
-        },"required":["history"],"additionalProperties":false,
-    }).as_object().expect("closed history schema").clone())
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Arguments {

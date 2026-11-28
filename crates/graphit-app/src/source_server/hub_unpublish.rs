@@ -5,20 +5,6 @@ use graphit_auth::ServiceMode;
 
 pub(super) const TOOL: &str = "graphit_hub_unpublish";
 
-pub(super) fn definition() -> Tool {
-    Tool::new(TOOL,
-        "Retract an explicit remote Broker artifact version or all observed catalog versions. Payloads, source and local installations are preserved; no local PROJECT selection is required.",
-        json!({"type":"object","properties":{
-            "provider":{"type":"string"},"producer":{"type":"string"},
-            "artifact_type":{"type":"string","enum":["agent","ast","command","knowledge","language","mcp","power","rule","skill","workflow"]},
-            "id":{"type":"string"},"target":{"oneOf":[
-                {"type":"object","properties":{"kind":{"const":"version"},"version":{"type":"string"},"expected_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}},"required":["kind","version"],"additionalProperties":false},
-                {"type":"object","properties":{"kind":{"const":"artifact"}},"required":["kind"],"additionalProperties":false}
-            ]}
-        },"required":["provider","producer","artifact_type","id","target"],"additionalProperties":false})
-        .as_object().expect("static schema").clone())
-}
-
 fn failure(code: &str, limit: usize) -> CallToolResult {
     delivery(
         crate::mcp_output::typed_error(

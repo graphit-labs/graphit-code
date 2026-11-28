@@ -17,13 +17,13 @@ use crate::{
 };
 use graphit_hub::policy::RequestContext;
 use rmcp::model::{CallToolRequestParams, CallToolResult, Tool};
-use serde::Deserialize;
+
 use serde_json::{Value, json};
 use std::io;
 
-pub(crate) const CONTEXT: &str = "graphit_live_context";
-pub(crate) const HEADS: &str = "graphit_knowledge_heads";
-pub(crate) const PAGE: &str = "graphit_knowledge_page";
+pub(crate) const PROJECTS: &str = "graphit_projects";
+pub(crate) const LIST: &str = "graphit_knowledge_list";
+pub(crate) const GET: &str = "graphit_knowledge_get";
 pub(crate) const SEARCH: &str = "graphit_knowledge_search";
 
 /// The Source resolver supplies this association from the selected installation.
@@ -120,71 +120,23 @@ fn invalid(code: &'static str) -> Error {
     reference_explorer::Failure::Invalid(code).into()
 }
 
-fn context_schema() -> Value {
-    json!({"type":"object","properties":{
-        "source":{"type":"string"},"project_id":{"type":["string","null"]},
-        "instance_id":{"type":["string","null"]},"project_kind":{"type":["string","null"]},
-        "type":{"type":"string"},"id":{"type":"string"},"version":{"type":"string"}
-    },"required":["source","type","id","version"],"additionalProperties":false})
+fn tools(ast: bool) -> Vec<Tool> {
+    let brand = graphit_core::brand::Brand::default();
+    crate::agent_catalog::surface(crate::agent_catalog::Surface::Live)
+        .filter(|entry| ast || !entry.name.starts_with("ast_"))
+        .map(|entry| entry.tool(&brand))
+        .collect()
 }
+/// The Knowledge and projects tools every Live run has.
 pub(crate) fn catalog() -> Vec<Tool> {
-    let context = context_schema();
-    [
-        (CONTEXT, "Read the authorized Live project and selected contexts; no global catalogue.", json!({"type":"object","additionalProperties":false})),
-        (HEADS, "Read Knowledge heads from the Live project or an exact selected context.", json!({"type":"object","properties":{"context":context},"additionalProperties":false})),
-        (PAGE, "Read one Knowledge page with its real generation and reference binding.", json!({"type":"object","properties":{"context":context,"slug":{"type":"string"}},"required":["slug"],"additionalProperties":false})),
-        (SEARCH, "Search the Live project or one exact selected Knowledge context using the existing fts/semantic/hybrid reader.", json!({"type":"object","properties":{"context":context,"search":{"type":"object","properties":{"query":{"type":"string"},"mode":{"enum":["fts","semantic","hybrid"]},"metric":{"enum":["cosine","l2","dot"],"default":"cosine"},"top_k":{"type":"integer","minimum":0,"default":0},"page_size":{"type":"integer","minimum":1,"maximum":100,"default":20},"preview":{"type":"boolean","default":false},"cursor":{"type":"object"}},"required":["query","mode"],"additionalProperties":false}},"required":["search"],"additionalProperties":false})),
-    ].into_iter().map(|(name, description, schema)| Tool::new(name, description, schema.as_object().expect("object schema").clone())).collect()
+    tools(false)
 }
-
 /// Potential names are closed even before a particular run has selected AST.
 pub(crate) fn potential_catalog() -> Vec<Tool> {
-    let mut tools = catalog();
-    let context = context_schema();
-    let source = json!({"context":context,"path":{"type":"string"},
-        "entity":{"type":"string"},"entity_type":{"type":"string"},"entity_key":crate::graph_server::GraphKey::schema(),
-        "head":{"type":"integer"},"tail":{"type":"integer"},
-        "start_line":{"type":"integer"},"end_line":{"type":"integer"},
-        "pattern":{"type":"string"},"regex":{"type":"boolean","default":false},
-        "before":{"type":"integer"},"after":{"type":"integer"},
-        "line_numbers":{"type":"boolean","default":false}});
-    for (name, description, properties, required) in [
-        (
-            ast::SOURCE,
-            "Read Source only from an exact prepared AST context.",
-            source,
-            vec!["context", "path"],
-        ),
-        (
-            ast::SCHEMA,
-            "Read the schema of an exact prepared AST context.",
-            json!({"context":context}),
-            vec!["context"],
-        ),
-        (
-            ast::QUERY,
-            "Run existing readonly Cypher on an exact prepared AST context.",
-            json!({"context":context,"query":{"type":"string"},"parameters":{"type":"object"}}),
-            vec!["context", "query"],
-        ),
-        (
-            ast::SEARCH,
-            "Search an exact prepared AST context with existing lexical and CodeQuery readers.",
-            json!({"context":context,"query":{"type":"string"},"mode":{"enum":["fts","semantic","vector","hybrid"],"default":"semantic"},"k":{"type":"integer","minimum":1},"metric":{"enum":["cosine","l2","dot"],"default":"cosine"}}),
-            vec!["context", "query"],
-        ),
-    ] {
-        let schema = json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
-        tools.push(Tool::new(
-            name,
-            description,
-            schema.as_object().expect("object schema").clone(),
-        ));
-    }
-    tools
+    tools(true)
 }
 
-/// Accept only the exact four Knowledge names or those four plus all four AST names.
+/// Accept only the exact base names or the base plus all AST names.
 pub(crate) fn catalog_from_names<'a>(
     names: impl IntoIterator<Item = &'a str>,
 ) -> Option<Vec<Tool>> {
@@ -200,78 +152,14 @@ pub(crate) fn catalog_from_names<'a>(
     None
 }
 
-fn catalog_with_ast_contexts(contexts: &[ArtifactSelection]) -> Vec<Tool> {
-    let mut tools = potential_catalog();
-    let values = serde_json::to_value(contexts).expect("context metadata");
-    for tool in &mut tools {
-        if is_ast_tool(&tool.name) {
-            std::sync::Arc::make_mut(&mut tool.input_schema)
-                .get_mut("properties")
-                .expect("canonical properties")
-                .get_mut("context")
-                .expect("canonical context")
-                .as_object_mut()
-                .expect("context schema")
-                .insert("enum".into(), values.clone());
-        }
-    }
-    tools
-}
-
-/// Normalize schemas, retaining only the same typed AST context enum on all four tools.
+/// Normalize a remote listing to the canonical schemas of its exact name set.
 pub(crate) fn catalog_from_tools(tools: &[Tool]) -> Option<Vec<Tool>> {
-    let canonical = catalog_from_names(tools.iter().map(|tool| tool.name.as_ref()))?;
-    if canonical.len() == 4 {
-        return Some(canonical);
-    }
-    let mut contexts: Option<Vec<ArtifactSelection>> = None;
-    for tool in tools.iter().filter(|tool| is_ast_tool(&tool.name)) {
-        let values = tool
-            .input_schema
-            .get("properties")?
-            .get("context")?
-            .get("enum")?;
-        let selected: Vec<ArtifactSelection> = serde_json::from_value(values.clone()).ok()?;
-        if selected.is_empty() {
-            return None;
-        }
-        for (index, selection) in selected.iter().enumerate() {
-            if selection.artifact_type != "ast"
-                || selection.id.is_empty()
-                || selection.version.is_empty()
-                || !matches!(selection.source.as_str(), "project" | "hub")
-                || selected[..index].contains(selection)
-                || selection.source == "project"
-                    && (selection.project_id.as_deref() != Some(selection.id.as_str())
-                        || selection.instance_id.is_some()
-                        || selection.project_kind.is_some())
-            {
-                return None;
-            }
-        }
-        if contexts
-            .as_ref()
-            .is_some_and(|expected| expected != &selected)
-        {
-            return None;
-        }
-        contexts = Some(selected);
-    }
-    Some(catalog_with_ast_contexts(contexts.as_ref()?))
+    catalog_from_names(tools.iter().map(|tool| tool.name.as_ref()))
 }
 
 pub(crate) fn list(context: CallContext<'_>) -> Result<CallToolResult, Error> {
     let stored = context.check()?;
-    let tools = if context.has_ast(&stored)? {
-        let selected = context
-            .ast
-            .iter()
-            .map(|entry| entry.selection.clone())
-            .collect::<Vec<_>>();
-        catalog_with_ast_contexts(&selected)
-    } else {
-        catalog()
-    };
+    let tools = tools(context.has_ast(&stored)?);
     let bytes = crate::task_server::browser::codec::encode_response(
         &json!({"tools":tools}),
         context.resources.policy.content.max_output_bytes,
@@ -281,28 +169,16 @@ pub(crate) fn list(context: CallContext<'_>) -> Result<CallToolResult, Error> {
     )?))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Empty {}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Heads {
-    #[serde(default, deserialize_with = "reference_explorer::present")]
-    context: Option<ArtifactSelection>,
+type Args = serde_json::Map<String, Value>;
+fn take(args: &mut Args, key: &str) -> Option<Value> {
+    args.remove(key).filter(|value| !value.is_null())
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Page {
-    #[serde(default, deserialize_with = "reference_explorer::present")]
-    context: Option<ArtifactSelection>,
-    slug: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Search {
-    #[serde(default, deserialize_with = "reference_explorer::present")]
-    context: Option<ArtifactSelection>,
-    search: foreground_knowledge::search::Input,
+fn text(args: &mut Args, key: &str) -> Result<Option<String>, Error> {
+    match take(args, key) {
+        None => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value)),
+        Some(_) => Err(invalid("invalid_arguments")),
+    }
 }
 
 impl CallContext<'_> {
@@ -391,6 +267,21 @@ impl CallContext<'_> {
         }
         Ok(true)
     }
+    /// Resolve `project` (`id` or `id@version`) to one selected context of `kind`.
+    fn project(&self, project: &str, kind: &str) -> Result<ArtifactSelection, Error> {
+        let mut matches = self.session.artifacts.iter().filter(|selection| {
+            selection.artifact_type == kind
+                && (selection.id == project
+                    || format!("{}@{}", selection.id, selection.version) == project)
+        });
+        let selected = matches
+            .next()
+            .ok_or_else(|| invalid("context_not_selected"))?;
+        if matches.next().is_some() {
+            return Err(invalid("selected_context_ambiguous"));
+        }
+        Ok(selected.clone())
+    }
     fn selected_source(&self, wanted: &ArtifactSelection) -> Result<&SourceKey, Error> {
         if !self.session.artifacts.contains(wanted) {
             return Err(invalid("context_not_selected"));
@@ -435,7 +326,19 @@ pub(crate) async fn call(
     if serde_json::to_vec(&input)?.len() > context.resources.policy.content.max_input_bytes {
         return Err(invalid("invalid_arguments"));
     }
+    let Value::Object(mut args) = input else {
+        return Err(invalid("invalid_arguments"));
+    };
+    let project = text(&mut args, "project")?;
     if is_ast_tool(call.name.as_ref()) {
+        let selection = match project {
+            Some(project) => context.project(&project, "ast")?,
+            None => match context.ast {
+                [only] => only.selection.clone(),
+                _ => return Err(invalid("project_required")),
+            },
+        };
+        let input = ast::legacy_input(call.name.as_ref(), selection, args)?;
         let value = Box::pin(ast::read(&context, &stored, call.name.as_ref(), input)).await?;
         let current = context.check()?;
         if current.contexts != stored.contexts {
@@ -449,35 +352,59 @@ pub(crate) async fn call(
             &bytes,
         )?));
     }
-    let (wanted, command) = match call.name.as_ref() {
-        CONTEXT => {
-            let _: Empty =
-                serde_json::from_value(input).map_err(|_| invalid("invalid_arguments"))?;
-            (None, Command::Viewer)
-        }
-        HEADS => {
-            let input: Heads =
-                serde_json::from_value(input).map_err(|_| invalid("invalid_arguments"))?;
-            (input.context, Command::Heads)
-        }
-        PAGE => {
-            let input: Page =
-                serde_json::from_value(input).map_err(|_| invalid("invalid_arguments"))?;
-            if input.slug.len() > context.resources.policy.content.max_scalar_bytes {
+    let wanted = project
+        .map(|project| context.project(&project, "knowledge"))
+        .transpose()?;
+    let command = match call.name.as_ref() {
+        PROJECTS => Command::Viewer,
+        LIST => match text(&mut args, "view")?.as_deref() {
+            None | Some("heads") => Command::Heads,
+            Some(_) => return Err(invalid("view_unavailable")),
+        },
+        GET => {
+            let slug = match (text(&mut args, "slug")?, take(&mut args, "path")) {
+                (Some(slug), None) => slug,
+                (None, Some(path)) => crate::knowledge_id::calculate(
+                    Some(json!({"path":path})),
+                    context.resources.policy.content,
+                )
+                .ok()
+                .and_then(|value| value["id"].as_str().map(str::to_owned))
+                .ok_or_else(|| invalid("invalid_arguments"))?,
+                _ => return Err(invalid("invalid_arguments")),
+            };
+            if slug.len() > context.resources.policy.content.max_scalar_bytes {
                 return Err(invalid("invalid_arguments"));
             }
-            graphit_data::knowledge_index::validate_slug(&input.slug)
+            graphit_data::knowledge_index::validate_slug(&slug)
                 .map_err(|_| invalid("invalid_arguments"))?;
-            (input.context, Command::Page(input.slug))
+            Command::Page(slug)
         }
         SEARCH => {
-            let input: Search =
-                serde_json::from_value(input).map_err(|_| invalid("invalid_arguments"))?;
-            input
-                .search
+            let mut search = Args::new();
+            search.insert(
+                "query".into(),
+                take(&mut args, "query").unwrap_or(Value::Null),
+            );
+            search.insert(
+                "mode".into(),
+                take(&mut args, "mode").unwrap_or_else(|| json!("fts")),
+            );
+            if let Some(limit) = take(&mut args, "limit") {
+                search.insert("page_size".into(), limit);
+            }
+            if let Some(cursor) = text(&mut args, "cursor")? {
+                let cursor = graphit_core::opaque_cursor::decode::<Value>(&cursor)
+                    .map_err(|_| invalid("invalid_cursor"))?;
+                search.insert("cursor".into(), cursor);
+            }
+            let search: foreground_knowledge::search::Input =
+                serde_json::from_value(Value::Object(search))
+                    .map_err(|_| invalid("invalid_arguments"))?;
+            search
                 .validate(context.resources.policy.content)
                 .map_err(invalid)?;
-            (input.context, Command::Search(input.search))
+            Command::Search(search)
         }
         _ => return Err(invalid("unknown_live_tool")),
     };
@@ -528,9 +455,9 @@ pub(crate) async fn call(
     if current.contexts != stored.contexts {
         return Err(Error::ContextChanged);
     }
-    Ok(crate::mcp_output::typed(serde_json::from_slice::<Value>(
-        &bytes,
-    )?))
+    let mut value = serde_json::from_slice::<Value>(&bytes)?;
+    crate::agent_catalog::encode_cursors(&mut value);
+    Ok(crate::mcp_output::typed(value))
 }
 
 #[cfg(test)]
@@ -538,90 +465,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn live_catalog_requires_exact_known_sets_without_duplicate_or_mixed_names() {
-        let baseline = catalog();
+    fn live_catalog_requires_exact_known_sets() {
+        let base = catalog();
         let complete = potential_catalog();
-        assert_eq!(
-            catalog_from_names(baseline.iter().map(|t| t.name.as_ref()))
-                .unwrap()
-                .len(),
-            4
-        );
-        assert_eq!(
-            catalog_from_names(complete.iter().rev().map(|t| t.name.as_ref()))
-                .unwrap()
-                .len(),
-            8
-        );
-        let mut names = baseline.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>();
-        names[3] = names[0];
-        assert!(catalog_from_names(names).is_none());
-        let mut names = complete.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>();
-        names[7] = names[0];
-        assert!(catalog_from_names(names).is_none());
-        assert!(catalog_from_names([CONTEXT, HEADS, PAGE, ast::SOURCE]).is_none());
-        assert!(catalog_from_names([CONTEXT, HEADS, PAGE, "graphit_ast_write"]).is_none());
-        assert!(catalog_from_names(complete.iter().take(7).map(|t| t.name.as_ref())).is_none());
-    }
-    #[test]
-    fn live_catalog_preserves_only_consistent_prepared_ast_context_metadata() {
-        let selected: ArtifactSelection = serde_json::from_value(json!({
-            "source":"project","project_id":"fixture-project","type":"ast",
-            "id":"fixture-project","version":"main"
-        }))
-        .unwrap();
-        let listed = catalog_with_ast_contexts(std::slice::from_ref(&selected));
-        let normalized = catalog_from_tools(&listed).unwrap();
-        assert_eq!(normalized.len(), 8);
-        let decorated = listed
-            .iter()
-            .cloned()
-            .map(crate::mcp_output::decorate_tool)
-            .collect::<Vec<_>>();
-        let external = catalog_from_tools(&decorated)
-            .unwrap()
-            .into_iter()
-            .map(crate::mcp_output::decorate_tool)
-            .collect::<Vec<_>>();
-        for tool in &external {
-            assert_eq!(
-                tool.input_schema["properties"]["ai_optimized"]["default"],
-                true
-            );
-            assert!(tool.output_schema.is_none());
-        }
-        for tool in external.iter().filter(|tool| is_ast_tool(&tool.name)) {
-            assert_eq!(
-                tool.input_schema["properties"]["context"]["enum"],
-                json!([selected])
-            );
-        }
-        for tool in normalized.iter().filter(|tool| is_ast_tool(&tool.name)) {
-            assert_eq!(
-                tool.input_schema["properties"]["context"]["enum"],
-                json!([selected])
-            );
-        }
-        assert!(catalog_from_tools(&potential_catalog()).is_none());
-        let mut inconsistent = listed.clone();
-        let tool = inconsistent
-            .iter_mut()
-            .find(|tool| is_ast_tool(&tool.name))
-            .unwrap();
-        std::sync::Arc::make_mut(&mut tool.input_schema)
-            .get_mut("properties")
-            .unwrap()["context"]["enum"][0]["version"] = json!("other");
-        assert!(catalog_from_tools(&inconsistent).is_none());
-        assert!(
-            catalog_from_tools(&catalog_with_ast_contexts(&[
-                selected.clone(),
-                selected.clone()
-            ]))
-            .is_none()
-        );
-        let mut wrong = selected;
-        wrong.artifact_type = "knowledge".into();
-        assert!(catalog_from_tools(&catalog_with_ast_contexts(&[wrong])).is_none());
-        assert_eq!(catalog_from_tools(&catalog()).unwrap().len(), 4);
+        assert_eq!(base.len(), 4);
+        assert_eq!(complete.len(), 8);
+        let names = |tools: &[Tool]| tools.iter().map(|t| t.name.to_string()).collect::<Vec<_>>();
+        let complete_names = names(&complete);
+        assert!(catalog_from_names(complete_names.iter().rev().map(String::as_str)).is_some());
+        assert!(catalog_from_names(complete_names.iter().take(7).map(String::as_str)).is_none());
+        let mut duplicate = names(&base);
+        duplicate[3] = duplicate[0].clone();
+        assert!(catalog_from_names(duplicate.iter().map(String::as_str)).is_none());
+        assert!(catalog_from_names([PROJECTS, LIST, GET, "graphit_ast_write"]).is_none());
     }
 }

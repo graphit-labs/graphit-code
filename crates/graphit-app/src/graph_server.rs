@@ -254,102 +254,17 @@ impl GraphServer {
         request.snapshot().check()?;
         result
     }
+    /// Whether this owner serves a legacy graph operation (admin mount and internal calls).
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-    pub(crate) fn tool(&self, name: &str) -> Option<rmcp::model::Tool> {
-        if name != "graphit_ast_imports" && name != export::TOOL {
-            self.0.project.as_ref()?;
+    pub(crate) fn handles(&self, name: &str) -> bool {
+        match name {
+            "graphit_ast_imports" | export::TOOL => true,
+            "graphit_ast_query"
+            | "graphit_ast_schema"
+            | "graphit_ast_sample"
+            | "graphit_ast_neighborhood" => self.0.project.is_some(),
+            _ => false,
         }
-        Self::tool_definitions()
-            .iter()
-            .find(|tool| tool.name == name)
-            .cloned()
-    }
-    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-    pub(crate) fn tools(&self) -> Vec<rmcp::model::Tool> {
-        Self::tool_definitions()
-            .iter()
-            .filter(|tool| {
-                self.0.project.is_some()
-                    || tool.name == "graphit_ast_imports"
-                    || tool.name == export::TOOL
-            })
-            .cloned()
-            .collect()
-    }
-    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-    fn tool_definitions() -> &'static [rmcp::model::Tool] {
-        static TOOLS: std::sync::OnceLock<Vec<rmcp::model::Tool>> = std::sync::OnceLock::new();
-        TOOLS.get_or_init(|| {
-            use serde_json::json;
-            [
-                (
-                    export::TOOL,
-                    "Export an admitted immutable AST graph to a native package file.",
-                ),
-                (
-                    "graphit_ast_imports",
-                    "List exact installed Native AST contexts.",
-                ),
-                (
-                    "graphit_ast_query",
-                    "Execute readonly Cypher over the selected PROJECT or exact installed context.",
-                ),
-                ("graphit_ast_schema", "Read the selected graph schema."),
-                (
-                    "graphit_ast_sample",
-                    "Sample the selected graph nodes and edges.",
-                ),
-                (
-                    "graphit_ast_neighborhood",
-                    "Read a cursor page around an exact graph anchor.",
-                ),
-            ]
-            .into_iter()
-            .map(|(name, description)| {
-                let mut properties = serde_json::Map::from_iter([
-                    ("project_dir".into(), json!({"type":"string"})),
-                    ("project_version".into(), json!({"type":"string"})),
-                    ("context".into(), json!({"type":"string"})),
-                ]);
-                if name == "graphit_ast_imports" {
-                    properties.clear();
-                }
-                let mut required = Vec::new();
-                if name == export::TOOL {
-                    properties.insert("output".into(), json!({"type":"string"}));
-                    required.push("output");
-                }
-                if name == "graphit_ast_query" {
-                    properties.insert("query".into(), json!({"type":"string"}));
-                    properties.insert("parameters".into(), json!({"type":"object"}));
-                    required.push("query");
-                }
-                if name == "graphit_ast_neighborhood" {
-                    for key in ["anchor_label", "relationship", "other_label"] {
-                        properties.insert(key.into(), json!({"type":"string"}));
-                    }
-                    required.push("anchor_label");
-                    properties.insert("anchor_key".into(), json!({"type":"object"}));
-                    properties.insert("direction".into(), json!({"enum":["outgoing","incoming"]}));
-                    properties.insert(
-                        "limit".into(),
-                        json!({"type":"integer","minimum":1,"maximum":1000}),
-                    );
-                    properties.insert("cursor".into(), json!({"type":"object"}));
-                    required.extend(["anchor_key", "limit"]);
-                }
-                rmcp::model::Tool::new(
-                    name,
-                    description,
-                    json!({"type":"object",
-                    "properties":properties,"required":required,"additionalProperties":false})
-                    .as_object()
-                    .expect("object schema")
-                    .clone(),
-                )
-            })
-            .collect()
-        })
     }
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     pub(crate) async fn call_mcp(
@@ -919,9 +834,6 @@ impl GraphKey {
                 io::Error::new(io::ErrorKind::InvalidInput, "invalid graph INT64 key")
             }),
         }
-    }
-    pub(crate) fn schema() -> serde_json::Value {
-        serde_json::json!({"type":"object","properties":{"type":{"enum":["string","int64"]},"value":{"type":"string"}},"required":["type","value"],"additionalProperties":false})
     }
 }
 #[derive(Clone, Deserialize)]

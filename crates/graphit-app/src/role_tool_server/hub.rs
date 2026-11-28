@@ -1,7 +1,6 @@
 //! Installed Hub reads under the actual Role grant and independent origin authority.
 mod content;
 mod remote;
-mod types;
 use super::{SelectedProject, State, ToolResult, catalog::Operation, error, parse};
 use crate::remote_file_install::FileTransport;
 use graphit_auth::{
@@ -79,17 +78,6 @@ pub(super) async fn read<'a>(
     input: Option<Value>,
     original: &'a RequestContext<'a>,
 ) -> ToolResult {
-    if operation == Operation::HubTypePath {
-        return types::read(
-            state,
-            authority,
-            grant,
-            selected,
-            effective_binding,
-            input,
-            original,
-        );
-    }
     if matches!(operation, Operation::HubProjects | Operation::HubSearch) {
         return remote::read(state, authority, grant, operation, input, original).await;
     }

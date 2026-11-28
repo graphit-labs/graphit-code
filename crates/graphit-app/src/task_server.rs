@@ -1,8 +1,8 @@
-//! Authenticated native Task MCP operations and composable HTTP routes.
+//! Authenticated native Task operations and composable HTTP routes.
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State as AxumState},
-    http::{HeaderMap, StatusCode, request::Parts},
+    http::{HeaderMap, StatusCode},
     routing::post,
 };
 use graphit_auth::{
@@ -22,17 +22,7 @@ use graphit_records::{
     task_protocol::execute_read,
     task_store::{TaskStoreError, TaskStoreReadLimits, TaskStoreWriteLimits},
 };
-use rmcp::{
-    ErrorData, RoleServer, ServerHandler,
-    model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, ErrorCode, ListToolsResult,
-        PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
-    },
-    service::RequestContext as McpRequestContext,
-    transport::streamable_http_server::{
-        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
-    },
-};
+use rmcp::model::CallToolResult;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -43,7 +33,6 @@ use std::{
 use tokio::{runtime::Handle, sync::oneshot, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 pub(crate) mod browser;
-pub(crate) mod catalog;
 mod git_records;
 pub(crate) mod native_records;
 pub(crate) mod request;
@@ -385,18 +374,9 @@ impl TaskServer {
             .layer(DefaultBodyLimit::max(self.0.policy.content.max_input_bytes))
             .with_state(self.clone())
     }
-    /// Standalone Task service with the same native routes and MCP handler.
+    /// Standalone Task service with the same native routes.
     pub fn router(&self) -> Router {
-        let factory = self.clone();
-        let mut config = StreamableHttpServerConfig::default();
-        config.cancellation_token = self.0.stop.clone();
-        config.max_request_body_bytes = self.0.policy.content.max_input_bytes;
-        let service = StreamableHttpService::new(
-            move || Ok(factory.clone()),
-            Arc::new(LocalSessionManager::default()),
-            config,
-        );
-        self.native_router().nest_service("/mcp", service)
+        self.native_router()
     }
     /// Serves an already reserved loopback listener; shared application routing is external.
     ///
@@ -923,93 +903,40 @@ pub(crate) fn mcp_result(result: Result<Value, Failure>) -> CallToolResult {
         ),
     }
 }
-impl ServerHandler for TaskServer {
-    fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-    }
-    fn get_tool(&self, name: &str) -> Option<Tool> {
-        catalog::tools()
-            .iter()
-            .find(|tool| tool.name == name)
-            .cloned()
-            .map(crate::mcp_output::decorate_tool)
-    }
-    async fn list_tools(
+/// Native Task operations served at `/api/tasks/native/{operation}`: (name, writes).
+const OPERATIONS: &[(&str, bool)] = &[
+    ("find", false),
+    ("get", false),
+    ("session_heads", false),
+    ("save", true),
+    ("note", true),
+];
+/// Whether `name` is a native Task operation, and whether it writes.
+pub(crate) fn operation(name: &str) -> Option<bool> {
+    OPERATIONS
+        .iter()
+        .find_map(|(operation, write)| (*operation == name).then_some(*write))
+}
+impl TaskServer {
+    /// One native Task operation for an MCP caller, using its own request credential.
+    pub(crate) async fn call_operation(
         &self,
-        _: Option<PaginatedRequestParams>,
-        _: McpRequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(
-            catalog::tools()
-                .iter()
-                .cloned()
-                .map(crate::mcp_output::decorate_tool)
-                .collect::<Vec<_>>(),
-        ))
-    }
-    async fn call_tool(
-        &self,
-        mut call: CallToolRequestParams,
-        context: McpRequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, ErrorData> {
-        let format = crate::mcp_output::select_format(&mut call)?;
-        let incoming = context.ct.clone();
-        let deadline = Instant::now()
-            .checked_add(self.0.policy.timeout)
-            .ok_or_else(|| ErrorData::internal_error("invalid Task MCP deadline", None))?;
-        let finish = |result| {
-            crate::mcp_output::format_result(
-                mcp_result(result),
-                format,
-                self.0.policy.content.max_output_bytes,
-            )
-            .map(Into::into)
+        operation: &str,
+        arguments: Arguments,
+        headers: &axum::http::HeaderMap,
+        transport: CancellationToken,
+    ) -> CallToolResult {
+        let Some(write) = self::operation(operation) else {
+            return mcp_result(Err(Failure::new("unknown_operation")));
         };
-        let Some((_, operation, write, _)) = catalog::OPERATIONS
-            .iter()
-            .find(|(name, _, _, _)| *name == call.name)
-        else {
-            return Err(ErrorData::new(
-                ErrorCode::METHOD_NOT_FOUND,
-                "unknown tool",
-                None,
-            ));
-        };
-        let arguments = match serde_json::from_value::<Arguments>(Value::Object(
-            call.arguments.unwrap_or_default(),
-        )) {
-            Ok(arguments) => arguments,
-            Err(_) => return finish(Err(Failure::new("invalid_arguments"))),
-        };
-        let credential = match context
-            .extensions
-            .get::<Parts>()
-            .ok_or("credential_required")
-            .and_then(|parts| Credential::read(&parts.headers, &self.0.policy))
-        {
+        let credential = match Credential::read(headers, &self.0.policy) {
             Ok(credential) => credential,
-            Err(code) => return finish(Err(Failure::new(code))),
+            Err(code) => return mcp_result(Err(Failure::new(code))),
         };
-        let response = finish(
-            self.call(arguments, operation, *write, credential, context.ct)
+        mcp_result(
+            self.call(arguments, operation, write, credential, transport)
                 .await,
-        )?;
-        // Formatting can outlive a read's Original. Confirmed writes retain
-        // their native result; late delivery cancellation cannot imply rollback.
-        if !*write
-            && matches!(&response, CallToolResponse::Complete(result) if result.is_error != Some(true))
-        {
-            if incoming.is_cancelled() {
-                return finish(Err(Failure::new("cancelled")));
-            }
-            if self.0.stop.is_cancelled() {
-                return finish(Err(Failure::new("stopped")));
-            }
-            if Instant::now() >= deadline {
-                return finish(Err(Failure::new("deadline")));
-            }
-        }
-        Ok(response)
+        )
     }
 }
 type HttpResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -1019,10 +946,7 @@ async fn http_operation(
     headers: HeaderMap,
     Json(arguments): Json<Arguments>,
 ) -> HttpResult {
-    let Some((_, operation, write, _)) = catalog::OPERATIONS
-        .iter()
-        .find(|(_, name, _, _)| *name == operation)
-    else {
+    let Some(write) = self::operation(&operation) else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({"error":{"code":"unknown_operation"}})),
@@ -1033,8 +957,8 @@ async fn http_operation(
             server
                 .call(
                     arguments,
-                    operation,
-                    *write,
+                    &operation,
+                    write,
                     credential,
                     CancellationToken::new(),
                 )

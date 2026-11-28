@@ -11,26 +11,6 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 pub(super) const TOOL: &str = "graphit_memory_search";
 
-pub(super) fn definition() -> Tool {
-    Tool::new(
-        TOOL,
-        "Search PROJECT Memory with FTS (default), semantic distance, or hybrid RRF. Semantic modes use the existing model and never fall back to FTS. Selectors grant no access.",
-        json!({"type":"object","properties":{
-            "text":{"type":"string","minLength":1},
-            "top_k":{"type":"integer","minimum":1},
-            "mode":{"enum":["fts","semantic","hybrid"]},
-            "filter":{"type":"object","properties":{
-                "classification":{"enum":["fact","skill","tension","decision","convention","correction"]},
-                "tag":{"type":"string"},"mandatory":{"type":"boolean"},
-                "important":{"type":"boolean"},"exclude_mandatory":{"type":"boolean"}
-            },"additionalProperties":false},
-            "include_deleted_history":{"type":"boolean"},
-            "project_dir":{"type":"string"},"project_version":{"type":"string"}
-        },"required":["text","top_k"],"additionalProperties":false})
-        .as_object().expect("object schema").clone(),
-    )
-}
-
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Mode {

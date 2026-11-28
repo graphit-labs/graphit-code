@@ -177,11 +177,3 @@ pub(crate) async fn read_admitted(
         .map_err(|_| error("request_cancelled_or_expired"))?;
     Ok(result)
 }
-
-/// Shared Root/Role schema: source-focus pages or literal-target backlinks.
-pub(crate) fn task_input_schema() -> Value {
-    serde_json::json!({"oneOf":[
-        {"type":"object","properties":{"focus":{"type":"object","properties":{"task":{"type":"string"},"session":{"type":"string"}},"oneOf":[{"required":["task"]},{"required":["session"]}],"additionalProperties":false},"page_size":{"type":"integer","minimum":1,"maximum":100},"outgoing_cursor":{"type":["object","null"]},"incoming_cursor":{"type":["object","null"]}},"required":["focus","page_size"],"additionalProperties":false},
-        {"type":"object","properties":{"target":{"type":"object","properties":{"target_kind":{"enum":["task","session","memory","knowledge"]},"scope":{"type":"object","properties":{"project":{"type":"string"},"user":{"type":"string"}},"oneOf":[{"required":["project"]},{"required":["user"]}],"additionalProperties":false},"id":{"type":"string"},"context":{"type":["string","null"]}},"required":["target_kind","scope","id"],"additionalProperties":false},"page_size":{"type":"integer","minimum":1,"maximum":100},"cursor":{"type":["object","null"]}},"required":["target","page_size"],"additionalProperties":false}
-    ]})
-}

@@ -4,10 +4,6 @@ use crate::knowledge_live::{Access, LiveError, LiveSessionService};
 
 pub(super) const TOOL: &str = "graphit_knowledge_live_history";
 use crate::knowledge_live::HistoryOperation;
-pub(super) fn definition() -> Tool {
-    Tool::new(TOOL, "Read or control Live history owned by the authenticated installation. Execution is independently owned; disconnecting a reader does not cancel a run.",
-        json!({"type":"object","properties":{"operation":{"enum":["list","get","replay","cancel","close","delete"]},"id":{"type":"string"},"cursor":{"type":["object","null"],"properties":{"generation":{"type":"string"},"sequence":{"type":"string","pattern":"^(0|[1-9][0-9]*)$"}},"required":["generation","sequence"],"additionalProperties":false}},"required":["operation"],"additionalProperties":false}).as_object().expect("object schema").clone())
-}
 use crate::knowledge_live::dispatch;
 pub(super) fn error(error: &LiveError) -> CallToolResult {
     let code = match error.primary_cause() {

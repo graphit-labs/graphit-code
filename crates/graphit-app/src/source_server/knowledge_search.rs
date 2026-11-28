@@ -13,20 +13,6 @@ use search::ProjectPageCapture;
 use std::num::{NonZeroU32, NonZeroUsize};
 
 pub(super) const TOOL: &str = "graphit_knowledge_search";
-pub(super) fn definition() -> Tool {
-    Tool::new(TOOL,
-        "Find Knowledge pages in an authorized project or installed artifact. Results contain a slug, title and optional Markdown preview. Use the returned cursor for the next page.",
-        json!({"type":"object","properties":{
-            "search":{"type":"object","properties":{"query":{"type":"string"},"mode":{"enum":["fts","semantic","hybrid"]},"metric":{"enum":["cosine","l2","dot"]},
-                "top_k":{"type":"integer","minimum":0},"page_size":{"type":"integer","minimum":1,"maximum":100},
-                "preview":{"type":"boolean"},"rerank":{"type":"boolean"},"cursor":{"type":"object"}},
-                "required":["query","mode"],"additionalProperties":false},
-            "source":{"type":"object","properties":{"kind":{"enum":["project_knowledge","imported_knowledge"]},
-                "artifact":{"type":"object","properties":{"id":{"type":"string"},"version":{"type":"string"},"context_alias":{"type":"string"}},"required":["id","version"],"additionalProperties":false}},
-                "required":["kind"],"additionalProperties":false},
-            "project_dir":{"type":"string"},"project_version":{"type":"string"}
-        },"required":["search"],"additionalProperties":false}).as_object().expect("schema").clone())
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Arguments {

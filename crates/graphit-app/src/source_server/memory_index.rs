@@ -24,21 +24,6 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 pub(super) const TOOL: &str = "graphit_memory_index";
 
-pub(super) fn definition() -> Tool {
-    Tool::new(
-        TOOL,
-        "Ensure Memory lexical indexes, or explicitly refresh them, and maintain embeddings when configured. PROJECT selectors grant no access. USER selects the local installation or verified Native account and rejects PROJECT selectors. Confirmed lexical and embedding effects survive later failures.",
-        json!({"type":"object","properties":{
-            "scope":{"enum":["project","user"],"default":"project"},
-            "refresh":{"type":"boolean","default":false},
-            "project_dir":{"type":"string"},"project_version":{"type":"string"}
-        },"additionalProperties":false})
-        .as_object()
-        .expect("schema")
-        .clone(),
-    )
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Arguments {

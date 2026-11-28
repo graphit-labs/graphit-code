@@ -179,36 +179,6 @@ impl Jobs {
 #[derive(Clone)]
 pub(crate) struct NowService(Arc<Shared>);
 impl NowService {
-    pub(crate) fn fork(&self, stop: CancellationToken) -> Self {
-        Self(Arc::new(Shared {
-            live_projects: Arc::clone(&self.0.live_projects),
-            auth: Arc::clone(&self.0.auth),
-            source: self.0.source.clone(),
-            task: self.0.task.clone(),
-            policy: self.0.policy.clone(),
-            verifiers: self.0.verifiers.clone(),
-            tools: self.0.tools.clone(),
-            stop,
-            jobs: Mutex::new(Jobs::default()),
-        }))
-    }
-    pub(crate) fn role_tools(&self, role: &graphit_auth::VerifiedRoleGrant<'_>) -> Vec<Tool> {
-        use graphit_auth::{ExternalEffect, Permission};
-        use graphit_core::module_settings::Module;
-        let local = [Module::Task, Module::Memory, Module::Knowledge]
-            .into_iter()
-            .any(|m| role.authorize(Permission::Read(m)).is_ok());
-        let remote = role
-            .authorize(Permission::External(ExternalEffect::RemoteRequest))
-            .is_ok();
-        self.0
-            .tools
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| if *i == 0 { local || remote } else { remote })
-            .map(|(_, t)| t.clone())
-            .collect()
-    }
     pub(crate) fn new(
         auth: Arc<DaemonAuth>,
         projects: Arc<Projects>,
@@ -353,9 +323,6 @@ impl NowService {
         Ok((Arc::clone(&snapshot.projects), snapshot.current))
     }
 
-    pub(crate) fn tools(&self) -> impl Iterator<Item = Tool> + '_ {
-        self.0.tools.iter().cloned()
-    }
     pub(crate) fn with_live_projects(
         mut self,
         live: Arc<crate::live_project_selections::LiveProjectSelections>,

@@ -9,31 +9,6 @@ use graphit_core::{
 use graphit_hub::SourceRef;
 
 pub(super) const TOOL: &str = "graphit_hub_publish_file";
-pub(super) fn definition() -> Tool {
-    Tool::new(
-        TOOL,
-        "Publish a captured PROJECT FILE artifact through the configured HubWrite provider. Selects the maintained resource tree by type, full ID and concrete version.",
-        json!({
-            "type":"object","properties":{
-                "publication":{"type":"object","properties":{
-                    "provider":{"type":"string"},
-                    "artifact_type":{"type":"string","enum":["skill","command","workflow","agent","rule","mcp","language","power"]},
-                    "id":{"type":"string"},"version":{"type":"string"},"name":{"type":"string"},
-                    "description":{"type":["string","null"]},"author":{"type":["string","null"]},
-                    "tags":{"type":"array","items":{"type":"string"}},
-                    "dependencies":{"type":["array","null"],"items":{"type":"object","properties":{
-                        "artifact_type":{"type":"string","enum":["skill","command","workflow","agent","rule","mcp","ast","knowledge","language","power"]},
-                        "id":{"type":"string"},"selector":{"type":"string"}
-                    },"required":["artifact_type","id","selector"],"additionalProperties":false}},
-                    "expected_sha256":{"type":["string","null"],"description":"Current archive SHA256 required for a changed digest at the same concrete version."},
-                    "set_latest":{"type":"boolean","description":"Explicitly set latest to the published concrete version; omission preserves the current pointer."}
-                },"required":["provider","artifact_type","id","version","name"],"additionalProperties":false},
-                "project_dir":{"type":"string","description":"Absolute PROJECT path. Omit in a project-bound session or when the daemon has one project selection."},
-                "project_version":{"type":"string"}
-            },"required":["publication"],"additionalProperties":false
-        }).as_object().unwrap().clone(),
-    )
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Arguments {

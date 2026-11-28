@@ -6,40 +6,6 @@ use graphit_core::{artifact_store::PublicationScope, native_path::NativePath};
 use std::num::{NonZeroU32, NonZeroUsize};
 
 pub(super) const TOOL: &str = "graphit_hub_publish_native";
-pub(super) fn definition() -> Tool {
-    Tool::new(
-        TOOL,
-        "Publish captured PROJECT AST or Knowledge SDK snapshots through the active Hub provider. PROJECT read and HubWrite authority are required separately.",
-        json!({
-            "type":"object",
-            "properties":{
-                "publication":{
-                    "type":"object",
-                    "properties":{
-                        "provider":{"type":"string","description":"Configured provider of the active authenticated profile."},
-                        "artifact_type":{"type":"string","enum":["ast","knowledge"]},
-                        "id":{"type":"string","description":"Full artifact ID, including its namespace."},
-                        "version":{"type":"string","description":"Concrete artifact release, separate from project_version; latest is not accepted."},
-                        "name":{"type":"string"},
-                        "description":{"type":["string","null"]},
-                        "author":{"type":["string","null"]},
-                        "tags":{"type":"array","items":{"type":"string"}},
-                        "dependencies":{"type":["array","null"],"description":"Omission preserves current dependencies; an empty array clears them.","items":{"type":"object","properties":{
-                            "artifact_type":{"type":"string","enum":["skill","command","workflow","agent","rule","mcp","ast","knowledge","language","power"]},
-                            "id":{"type":"string"},"selector":{"type":"string"}
-                        },"required":["artifact_type","id","selector"],"additionalProperties":false}}
-                    },
-                    "required":["provider","artifact_type","id","version","name"],
-                    "additionalProperties":false
-                },
-                "project_dir":{"type":"string","description":"Absolute PROJECT path. Omit in a project-bound session or when the daemon has one project selection."},
-                "project_version":{"type":"string"}
-            },
-            "required":["publication"],
-            "additionalProperties":false
-        }).as_object().unwrap().clone(),
-    )
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Arguments {

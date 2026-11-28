@@ -2,7 +2,6 @@
 use super::*;
 use graphit_auth::{Obligation, Permission, ProjectReadModule, ProjectRecordAuthority};
 use graphit_core::{
-    brand::Brand,
     module_settings::{Module, ModuleSettings},
     native_path::NativePath,
 };
@@ -14,13 +13,6 @@ use graphit_runtime::{
     skill_instructions::skill_templates,
 };
 use std::collections::BTreeMap;
-
-pub(super) fn definition(brand: &Brand) -> io::Result<Tool> {
-    Ok(Tool::new(brand.mcp_tool_name(&["module", "skill"])?, "Read one core module skill or its exact framework reference. Omit project_dir for neutral Global guidance; explicit PROJECT and version select current configuration and observed overrides without granting access.",
-        json!({"type":"object","properties":{"module":{"type":"string","enum":["task","memory","ast","hub","knowledge"]},"reference":{"type":"string"},"project_dir":{"type":"string"},"project_version":{"type":"string"}},"required":["module"],"additionalProperties":false})
-            .as_object().expect("object schema").clone())
-        .with_annotations(rmcp::model::ToolAnnotations::new().read_only(true)))
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

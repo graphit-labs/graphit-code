@@ -6,25 +6,6 @@ use graphit_hub::{
     registry::{HubDocument, HubScope},
 };
 
-pub(super) fn schema() -> Value {
-    let text = json!({"type":["string","null"]});
-    let mut schema = install_schema();
-    schema["required"] = json!(["global"]);
-    schema["properties"]["identity_provider"] = text.clone();
-    schema["oneOf"] = json!([install_schema(),{"type":"object","properties":{
-        "global":{"type":"boolean"},"project_dir":text,"project_version":text,
-        "binding":text,"identity_provider":text
-    },"required":["global"],"additionalProperties":false}]);
-    schema
-}
-
-pub(super) fn sync_schema() -> Value {
-    json!({"type":"object","properties":{
-        "global":{"type":"boolean"},
-        "project_dir":{"type":["string","null"]},"project_version":{"type":["string","null"]},
-        "binding":{"type":["string","null"]},"identity_provider":{"type":["string","null"]}
-    },"required":["global"],"additionalProperties":false})
-}
 pub(in crate::source_server) async fn sync(
     state: &State,
     input: UpdateAllArguments,

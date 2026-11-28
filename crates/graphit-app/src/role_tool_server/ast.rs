@@ -14,6 +14,7 @@ struct Empty {}
 enum Read {
     Schema,
     Query(graph_server::QueryData),
+    Neighborhood(graph_server::NeighborhoodData),
     Search(graph_server::search::Input),
 }
 pub(super) async fn execute<'a>(
@@ -34,6 +35,7 @@ pub(super) async fn execute<'a>(
             Read::Schema
         }
         Operation::AstQuery => Read::Query(parse(input)?),
+        Operation::AstNeighborhood => Read::Neighborhood(parse(input)?),
         Operation::AstSearch => {
             let input: graph_server::search::Input = parse(input)?;
             input
@@ -108,11 +110,39 @@ pub(super) async fn execute<'a>(
                 project: selected.1.to_string(),
                 version: selected.2.version().into(),
             };
+            let neighborhood_limits = if matches!(command, Read::Neighborhood(_)) {
+                let config = crate::ast_profile_loader::project_config(
+                    &state.policy.source.installation,
+                    &selected.0,
+                    &state.policy.config,
+                    original.snapshot(),
+                )
+                .map_err(io_failure)?;
+                let limits = graphit_data::LocalGraphPolicy::resolve(&config, original.snapshot())
+                    .map_err(|cause| io_failure(io::Error::other(cause)))?
+                    .limits();
+                Some(
+                    graphit_data::GraphNeighborhoodLimits::new(
+                        state.policy.source.content.max_scalar_bytes,
+                        limits.max_columns,
+                        limits.query_decoded_rows,
+                        limits.query_decoded_rows,
+                        limits.max_pages,
+                        256.min(limits.query_decoded_rows),
+                    )
+                    .map_err(|_| error("ast_read_failed"))?,
+                )
+            } else {
+                None
+            };
             tokio::task::spawn_blocking(move || {
                 let _runtime = runtime.enter();
-                let (operation, input) = match command {
-                    Read::Schema => (graph_server::Operation::Schema, None),
-                    Read::Query(input) => (graph_server::Operation::Query, Some(input)),
+                let (operation, input, neighborhood) = match command {
+                    Read::Schema => (graph_server::Operation::Schema, None, None),
+                    Read::Query(input) => (graph_server::Operation::Query, Some(input), None),
+                    Read::Neighborhood(input) => {
+                        (graph_server::Operation::Neighborhood, None, Some(input))
+                    }
                     Read::Search(_) => unreachable!(),
                 };
                 let bytes = graph_server::live::render_live(
@@ -122,10 +152,10 @@ pub(super) async fn execute<'a>(
                     &scope,
                     operation,
                     input,
-                    None,
+                    neighborhood,
                     policy.graph_query,
                     None,
-                    None,
+                    neighborhood_limits,
                     policy.content.max_output_bytes,
                 )
                 .map_err(query_failure)?;

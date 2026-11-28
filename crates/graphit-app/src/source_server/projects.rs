@@ -14,38 +14,6 @@ pub(super) const LIST: &str = "graphit_projects_list";
 pub(super) const GET: &str = "graphit_projects_get";
 pub(super) const LABEL_SET: &str = "graphit_projects_labels_set";
 pub(super) const LABEL_UNSET: &str = "graphit_projects_labels_unset";
-pub(super) fn definitions() -> [Tool; 4] {
-    let properties = json!({
-        "project_id":{"type":"string"}, "name":{"type":"string"},
-        "version":{"type":"string"}, "online":{"type":"boolean"},
-        "include_paths":{"type":"boolean","default":true},
-        "page_size":{"type":"integer","minimum":1,"default":25},
-        "cursor":{"type":"string"}
-    });
-    [LIST, GET, LABEL_SET, LABEL_UNSET].map(|name| {
-        if matches!(name, LABEL_SET | LABEL_UNSET) {
-            let required = if name == LABEL_SET {
-                json!(["project_id", "project_dir", "key", "value"])
-            } else {
-                json!(["project_id", "project_dir", "key"])
-            };
-            return Tool::new(name,
-                if name == LABEL_SET { "Add a label value to an admitted local checkout. Requires project administration." } else { "Remove a label value or, with value omitted, the entire key. Requires project administration." },
-                json!({"type":"object","properties":{
-                    "project_id":{"type":"string"},"project_dir":{"type":"string"},
-                    "project_version":{"type":"string"},"key":{"type":"string"},"value":{"type":"string"}
-                },"required":required,"additionalProperties":false}).as_object().unwrap().clone());
-        }
-        let mut properties = properties.clone();
-        if name == LIST {
-            properties["label_key"] = json!({"type":"string","description":"Exact local label key"});
-            properties["label_value"] = json!({"type":"string","description":"Exact value of label_key"});
-        }
-        Tool::new(name,
-        "Discover authorized local PROJECT inventory, retained versions and checkouts. Historical registration is not online presence or access. GET requires an exact ID or unique name. Cursor invalidates when the observed authorized catalogue changes; selectors grant no access.",
-        json!({"type":"object","properties":properties,"additionalProperties":false}).as_object().unwrap().clone())
-    })
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Arguments {

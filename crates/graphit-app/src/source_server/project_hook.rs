@@ -167,10 +167,6 @@ impl HookPolicy {
     }
 }
 
-pub(super) fn definition() -> Tool {
-    Tool::new(TOOL, "Render readonly PROJECT hook context and the Coordinator mandatory USER selection at native context events. Supported quiet lifecycle events dispatch project rescan only with Configure permission and read no corpus. Event, version and native path are selectors; they grant no access. Unsupported host/event combinations are rejected.",
-        json!({"type":"object","properties":{"engine":{"enum":Engine::ALL},"event":{"enum":Event::ALL},"project_dir":{"type":"string"},"project_version":{"type":"string"},"task_context":{"type":"object","properties":{"session_id":{"type":"string"},"task_ids":{"type":"array","items":{"type":"string"},"uniqueItems":true}},"required":["session_id"],"additionalProperties":false}},"required":["engine","event"],"additionalProperties":false}).as_object().expect("object schema").clone())
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Arguments {

@@ -394,9 +394,9 @@ impl CapturedHubText {
         let descriptor =
             AgentDescriptor::parse(markdown.as_bytes(), &mut context).map_err(content_error)?;
         let knowledge_tools = [
-            crate::live_agent_tools::CONTEXT,
-            crate::live_agent_tools::HEADS,
-            crate::live_agent_tools::PAGE,
+            crate::live_agent_tools::PROJECTS,
+            crate::live_agent_tools::LIST,
+            crate::live_agent_tools::GET,
             crate::live_agent_tools::SEARCH,
         ];
         let ast_tools: &[&str] = if has_ast {

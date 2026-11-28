@@ -25,10 +25,9 @@ fn invalid(message: &str) -> io::Error {
 }
 async fn read(
     connection: &rmcp::service::RunningService<rmcp::RoleClient, ()>,
-    mut call: CallToolRequestParams,
+    call: CallToolRequestParams,
     original: &RequestContext<'_>,
 ) -> io::Result<Value> {
-    crate::mcp_output::json_call(&mut call);
     let result = tokio::select! {
         result=connection.peer().call_tool(call)=>result.map_err(io::Error::other)?,
         ()=original.cancellation().cancelled()=>return Err(io::ErrorKind::Interrupted.into()),
@@ -84,7 +83,7 @@ pub async fn run(
         .tempfile_in(parent)?;
     let address = crate::source_entry::address(installation, original).await?;
     let connection =
-        crate::ast_source::connect_source(installation, address, client, original, ()).await?;
+        crate::ast_source::connect_admin(installation, address, client, original, ()).await?;
     let collect=async {
         let initial=read(&connection,base.clone(),original).await?;
         let session=base.name=="graphit_task_session_get";

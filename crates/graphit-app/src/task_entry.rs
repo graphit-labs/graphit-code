@@ -290,7 +290,7 @@ impl Command {
         };
         Ok(Some(value))
     }
-    fn wire(&self, limits: ContentLimits) -> io::Result<(&'static str, Map<String, Value>)> {
+    fn wire(&self, limits: ContentLimits) -> io::Result<(String, Map<String, Value>)> {
         let (operation, write, arguments) = self.operation();
         let mut selection = Map::new();
         if let Some(path) = &arguments.project_dir {
@@ -317,13 +317,10 @@ impl Command {
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         crate::task_server::request::Operation::parse(operation, write, decoded.input)
             .map_err(|code| io::Error::new(io::ErrorKind::InvalidInput, code))?;
-        let (name, _, _, _) = crate::task_server::catalog::OPERATIONS
-            .iter()
-            .find(|(_, candidate, active_write, _)| {
-                *candidate == operation && (!*active_write || cfg!(target_os = "linux"))
-            })
-            .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))?;
-        Ok((name, wire))
+        if crate::task_server::operation(operation).is_none() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        Ok((format!("graphit_task_{operation}"), wire))
     }
 }
 
@@ -408,7 +405,7 @@ pub async fn prepare(
 pub async fn run(
     installation: &InstallationPaths,
     client: &reqwest::Client,
-    mut prepared: CallToolRequestParams,
+    prepared: CallToolRequestParams,
     policy: ContentLimits,
     original: &RequestContext<'_>,
     output: &mut impl io::Write,
@@ -420,9 +417,8 @@ pub async fn run(
     );
     let address = crate::source_entry::address(installation, original).await?;
     let connection =
-        crate::ast_source::connect_source(installation, address, client, original, ()).await?;
+        crate::ast_source::connect_admin(installation, address, client, original, ()).await?;
     let deadline = tokio::time::Instant::from_std(original.snapshot().required_deadline()?);
-    crate::mcp_output::json_call(&mut prepared);
     let result = tokio::select! {
         result = connection.peer().call_tool(prepared) => result.map_err(io::Error::other),
         () = original.cancellation().cancelled() => Err(io::ErrorKind::Interrupted.into()),

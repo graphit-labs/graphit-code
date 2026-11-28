@@ -19,21 +19,6 @@ use graphit_data::knowledge_index::{
 use std::num::{NonZeroU32, NonZeroUsize};
 
 pub(super) const TOOL: &str = "graphit_knowledge_export";
-pub(super) fn definition() -> Tool {
-    Tool::new(
-        TOOL,
-        "Export authorized PROJECT or installed Knowledge as an installable native package or a Markdown, OKF or Obsidian directory. Requires explicit filesystem publication permission. Output must be an absolute NativePath outside the datasets; selectors grant no access.",
-        json!({"type":"object","properties":{"output":{"type":"string"},"format":{"enum":["native","markdown","okf","obsidian"],"default":"native"},
-            "source":{"type":"object","properties":{"kind":{"enum":["project_knowledge","imported_knowledge"]},
-                "artifact":{"type":"object","properties":{"id":{"type":"string"},"version":{"type":"string"},"context_alias":{"type":"string"}},"required":["id","version"],"additionalProperties":false}},
-                "required":["kind"],"additionalProperties":false},
-            "project_dir":{"type":"string"},"project_version":{"type":"string"}},
-            "required":["output"],"additionalProperties":false})
-        .as_object()
-        .expect("schema")
-        .clone(),
-    )
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

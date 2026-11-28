@@ -51,6 +51,7 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 const TOOL: &str = "graphit_ast_source";
+mod agent_calls;
 mod entity;
 mod local_ui;
 pub(crate) mod now;
@@ -65,7 +66,6 @@ mod hub_unpublish;
 pub(crate) mod knowledge_ask;
 mod knowledge_conversation;
 mod knowledge_export;
-mod knowledge_id;
 mod knowledge_live;
 mod knowledge_log;
 mod knowledge_search;
@@ -178,7 +178,7 @@ pub(crate) type HumanActivitySlot = Arc<
 
 struct State {
     indices: Arc<crate::index_control::IndexControl>,
-    module_skill: Tool,
+    module_skill: String,
     live_sessions: Arc<crate::knowledge_live::LiveSessionService>,
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     native_http: reqwest::Client,
@@ -236,9 +236,18 @@ impl State {
     }
 }
 
+/// Which MCP mount a handler clone serves.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mount {
+    /// `/mcp`: the agent catalogue, TOON output.
+    Agent,
+    /// Hidden `/admin/mcp`: CLI-only operations, JSON output.
+    Admin,
+}
+
 /// Cloneable SDK handler; authentication is performed for each incoming call.
 #[derive(Clone)]
-pub struct SourceServer(Arc<State>);
+pub struct SourceServer(Arc<State>, Mount);
 
 impl SourceServer {
     pub(crate) fn daemon_status(&self) -> crate::daemon_control::Reply {
@@ -445,40 +454,46 @@ impl SourceServer {
             policy.clone(),
             stop.clone(),
         );
-        Ok(Self(Arc::new(State {
-            indices: Arc::new(crate::index_control::IndexControl::default()),
-            module_skill: module_skill::definition(policy.installation.brand())?,
-            live_sessions: Arc::new(crate::knowledge_live::LiveSessionService::new(
-                crate::knowledge_live::HistoryLimits::capture(policy.content)?,
-            )),
-            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            native_http: graph.native_http(),
-            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            native_allow_loopback_http: false,
-            live_projects,
-            semantic: Arc::new(std::sync::RwLock::new(None)),
-            local_models: Arc::new(std::sync::RwLock::new(None)),
-            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            native_verifiers: None,
-            now: None,
-            hook: None,
-            human_activity: None,
-            user_activity: None,
-            ask: None,
-            conversations: None,
-            graph,
-            admin,
-            install,
-            roles,
-            role_tools: None,
-            tasks: None,
-            auth,
-            policy,
-            stop,
-            jobs: tokio::sync::Mutex::new(NativeSourceJobs::default()),
-            #[cfg(test)]
-            gate: Mutex::new(None),
-        })))
+        Ok(Self(
+            Arc::new(State {
+                indices: Arc::new(crate::index_control::IndexControl::default()),
+                module_skill: policy
+                    .installation
+                    .brand()
+                    .mcp_tool_name(&["module", "skill"])?,
+                live_sessions: Arc::new(crate::knowledge_live::LiveSessionService::new(
+                    crate::knowledge_live::HistoryLimits::capture(policy.content)?,
+                )),
+                #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+                native_http: graph.native_http(),
+                #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+                native_allow_loopback_http: false,
+                live_projects,
+                semantic: Arc::new(std::sync::RwLock::new(None)),
+                local_models: Arc::new(std::sync::RwLock::new(None)),
+                #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+                native_verifiers: None,
+                now: None,
+                hook: None,
+                human_activity: None,
+                user_activity: None,
+                ask: None,
+                conversations: None,
+                graph,
+                admin,
+                install,
+                roles,
+                role_tools: None,
+                tasks: None,
+                auth,
+                policy,
+                stop,
+                jobs: tokio::sync::Mutex::new(NativeSourceJobs::default()),
+                #[cfg(test)]
+                gate: Mutex::new(None),
+            }),
+            Mount::Agent,
+        ))
     }
 
     /// Share the daemon's existing discovery/JWKS owner; this grants no access.
@@ -592,9 +607,6 @@ impl SourceServer {
             state.stop.child_token(),
         )?
         .with_live_projects(Arc::clone(&state.live_projects))?;
-        if let Some(roles) = state.role_tools.as_mut() {
-            roles.attach_now(&service)?;
-        }
         state.now = Some(service);
         Ok(())
     }
@@ -871,18 +883,21 @@ impl SourceServer {
         let listener = listener.into_listener();
         listener.set_nonblocking(true)?;
         let mut listener = tokio::net::TcpListener::from_std(listener)?;
-        let factory = self.clone();
-        let mut config = StreamableHttpServerConfig::default();
-        config.cancellation_token = self.0.stop.clone();
-        config.max_request_body_bytes = self.0.policy.content.max_input_bytes;
-        let service = StreamableHttpService::new(
-            move || Ok(factory.clone()),
-            Arc::new(LocalSessionManager::default()),
-            config,
-        );
+        let service = |mount| {
+            let factory = Self(Arc::clone(&self.0), mount);
+            let mut config = StreamableHttpServerConfig::default();
+            config.cancellation_token = self.0.stop.clone();
+            config.max_request_body_bytes = self.0.policy.content.max_input_bytes;
+            StreamableHttpService::new(
+                move || Ok(factory.clone()),
+                Arc::new(LocalSessionManager::default()),
+                config,
+            )
+        };
         let stop = self.0.stop.clone();
         let router = Router::new()
-            .nest_service("/mcp", service)
+            .nest_service("/mcp", service(Mount::Agent))
+            .nest_service("/admin/mcp", service(Mount::Admin))
             .merge(crate::daemon_control::router(
                 Arc::clone(&self.0.auth),
                 self.0.policy.content,
@@ -1386,37 +1401,183 @@ fn select_read_project(
         })
 }
 
-fn definition() -> Tool {
-    static TOOL_DEFINITION: OnceLock<Tool> = OnceLock::new();
-    TOOL_DEFINITION.get_or_init(build_definition).clone()
-}
-
-fn build_definition() -> Tool {
-    let mut properties = serde_json::Map::new();
-    for field in [
-        "path",
-        "entity",
-        "entity_type",
-        "pattern",
-        "project_dir",
-        "project_version",
-        "context",
-    ] {
-        properties.insert(field.into(), json!({"type":"string"}));
-    }
-    properties.insert("entity_key".into(), crate::graph_server::GraphKey::schema());
-    for field in ["head", "tail", "start_line", "end_line", "before", "after"] {
-        properties.insert(field.into(), json!({"type":"integer"}));
-    }
-    for field in ["regex", "line_numbers"] {
-        properties.insert(field.into(), json!({"type":"boolean"}));
-    }
-    Tool::new(TOOL, "Read Source from a retained local project or installed AST context id@version; imported fallback requires explicit project_dir.",
-        json!({"type":"object","properties":properties,"required":["path"],"additionalProperties":false})
-            .as_object().expect("object literal").clone())
-}
 fn failure(message: &str) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(message)])
+}
+
+/// Operations served only on the hidden `/admin/mcp` mount (JSON, CLI and hooks).
+/// The second group are legacy reads the CLI still calls until it moves to the catalogue.
+const ADMIN_TOOLS: &[&str] = &[
+    "graphit_index_run",
+    "graphit_index_status",
+    "graphit_memory_index",
+    "graphit_projects_labels_set",
+    "graphit_projects_labels_unset",
+    "graphit_hub_publish_file",
+    "graphit_hub_publish_native",
+    "graphit_hub_unpublish",
+    "graphit_hub_install_local",
+    "graphit_hub_install_native",
+    "graphit_hub_sync",
+    "graphit_hub_forget",
+    "graphit_knowledge_export",
+    "graphit_ast_export",
+    "graphit_sync",
+    "graphit_now",
+    "graphit_instances",
+    "graphit_session_hook",
+    "graphit_knowledge_conversation",
+    "graphit_knowledge_live_history",
+    // Legacy CLI reads and writes (WP3 moves the CLI onto the catalogue or HTTP).
+    "graphit_ast_source",
+    "graphit_ast_search",
+    "graphit_ast_query",
+    "graphit_ast_schema",
+    "graphit_ast_sample",
+    "graphit_ast_neighborhood",
+    "graphit_ast_imports",
+    "graphit_wiki_log",
+    "graphit_wiki_source",
+    "graphit_knowledge_search",
+    "graphit_knowledge_ask",
+    "graphit_knowledge_list",
+    "graphit_knowledge_lint",
+    "graphit_task_references",
+    "graphit_knowledge_references",
+    "graphit_memory_search",
+    "graphit_projects_list",
+    "graphit_projects_get",
+    "graphit_hub_install",
+    "graphit_hub_update",
+    "graphit_hub_remove",
+    "graphit_hub_content",
+    "graphit_hub_list",
+    "graphit_hub_projects",
+    "graphit_hub_search",
+    "graphit_hub_authored_list",
+    "graphit_hub_authored_review",
+    "graphit_hub_authored_content",
+    "graphit_task_find",
+    "graphit_task_get",
+    "graphit_task_session_heads",
+    "graphit_task_save",
+    "graphit_task_note",
+    "graphit_module_skill",
+];
+
+impl SourceServer {
+    /// Whether an attached owner serves this catalogue entry.
+    fn entry_available(&self, entry: &crate::agent_catalog::Entry) -> bool {
+        use crate::agent_catalog as catalog;
+        let attached = match entry.name {
+            catalog::TASK_FIND
+            | catalog::TASK_GET
+            | catalog::TASK_SAVE
+            | catalog::TASK_NOTE
+            | catalog::MEMORY_SEARCH
+            | catalog::MEMORY_GET
+            | catalog::MEMORY_SAVE
+            | catalog::MEMORY_DELETE
+            | catalog::REFERENCES
+            | catalog::KNOWLEDGE_LIST => self.0.tasks.is_some(),
+            catalog::KNOWLEDGE_ASK => knowledge_ask::available(&self.0),
+            _ => true,
+        };
+        attached
+            && entry
+                .need
+                .module()
+                .is_none_or(|module| self.module_enabled(module))
+    }
+
+    /// A module is enabled when any retained project enables it (or none is captured yet).
+    fn module_enabled(&self, module: graphit_core::module_settings::Module) -> bool {
+        let cancel = Cancellation::default();
+        let Ok(original) = RequestContext::new(
+            self.0.policy.content,
+            &cancel,
+            Instant::now() + self.0.policy.timeout,
+        ) else {
+            return true;
+        };
+        match self.project_modules(&original) {
+            Ok(modules) if !modules.is_empty() => {
+                modules.iter().any(|settings| settings.enabled(module))
+            }
+            _ => true,
+        }
+    }
+
+    fn admin_available(&self, name: &str) -> bool {
+        let brand = self.0.policy.installation.brand();
+        let branded = |suffix: &str| {
+            brand
+                .mcp_tool_name(&[suffix])
+                .is_ok_and(|branded| branded == name)
+        };
+        if branded("now") || branded("instances") {
+            return self.0.now.is_some();
+        }
+        if name == self.0.module_skill {
+            return true;
+        }
+        if !ADMIN_TOOLS.contains(&name) {
+            return false;
+        }
+        match name {
+            project_hook::TOOL => self.0.hook.is_some(),
+            knowledge_ask::TOOL => knowledge_ask::available(&self.0),
+            knowledge_conversation::TOOL => self.0.conversations.is_some(),
+            "graphit_now" | "graphit_instances" | "graphit_module_skill" => false,
+            name if name.starts_with("graphit_task_")
+                || matches!(
+                    name,
+                    record_tools::LIST
+                        | record_tools::LINT
+                        | record_tools::INDEX_STATUS
+                        | record_tools::INDEX_RUN
+                ) =>
+            {
+                self.0.tasks.is_some()
+            }
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+            name if name.starts_with("graphit_ast_") && name != TOOL && name != semantic::TOOL => {
+                self.0.graph.handles(name)
+            }
+            _ => true,
+        }
+    }
+
+    fn admin_names(&self) -> Vec<String> {
+        let brand = self.0.policy.installation.brand();
+        ADMIN_TOOLS
+            .iter()
+            .map(|name| (*name).to_owned())
+            .chain(
+                ["now", "instances"]
+                    .iter()
+                    .filter_map(|suffix| brand.mcp_tool_name(&[suffix]).ok()),
+            )
+            .chain([self.0.module_skill.clone()])
+            .filter(|name| self.admin_available(name))
+            .fold(Vec::new(), |mut names, name| {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+                names
+            })
+    }
+}
+
+fn admin_tool(name: String) -> Tool {
+    Tool::new(
+        name,
+        "CLI-only operation.",
+        json!({"type":"object"})
+            .as_object()
+            .expect("object")
+            .clone(),
+    )
 }
 
 impl ServerHandler for SourceServer {
@@ -1424,241 +1585,112 @@ impl ServerHandler for SourceServer {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
     }
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        if let Some(tool) = projects::definitions()
-            .into_iter()
-            .find(|tool| tool.name == name)
-        {
-            return Some(crate::mcp_output::decorate_tool(tool));
+        let brand = self.0.policy.installation.brand();
+        match self.1 {
+            Mount::Agent => {
+                crate::agent_catalog::find(brand, crate::agent_catalog::Surface::Root, name)
+                    .filter(|entry| self.entry_available(entry))
+                    .map(|entry| entry.tool(brand))
+            }
+            Mount::Admin => self
+                .admin_available(name)
+                .then(|| admin_tool(name.to_owned())),
         }
-        if self.0.tasks.is_some()
-            && let Some(tool) = record_tools::definitions()
-                .into_iter()
-                .find(|tool| tool.name == name)
-        {
-            return Some(crate::mcp_output::decorate_tool(tool));
-        }
-        (|| {
-            if name == self.0.module_skill.name {
-                return Some(self.0.module_skill.clone());
-            }
-            if let Some(tool) = self.0.tasks.as_ref().and_then(|tasks| tasks.get_tool(name)) {
-                return Some(tool);
-            }
-            if let Some(tool) = self.0.graph.tool(name) {
-                return Some(tool);
-            }
-            if name == semantic::TOOL {
-                return Some(semantic::definition());
-            }
-            if name == memory_search::TOOL {
-                return Some(memory_search::definition());
-            }
-            if name == memory_index::TOOL {
-                return Some(memory_index::definition());
-            }
-            if name == knowledge_id::name(self.0.policy.installation.brand()) {
-                return Some(knowledge_id::definition(self.0.policy.installation.brand()));
-            }
-            if name == knowledge_log::TOOL {
-                return Some(knowledge_log::definition());
-            }
-            if name == knowledge_search::TOOL {
-                return Some(knowledge_search::definition());
-            }
-            if name == knowledge_source::TOOL {
-                return Some(knowledge_source::definition());
-            }
-            if name == knowledge_export::TOOL {
-                return Some(knowledge_export::definition());
-            }
-            if name == file_publication::TOOL {
-                return Some(file_publication::definition());
-            }
-            if name == native_publication::TOOL {
-                return Some(native_publication::definition());
-            }
-            if name == remote_hub_catalog::TOOL {
-                return Some(remote_hub_catalog::definition());
-            }
-            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            if let Some(tool) = authored_resources::definition(name) {
-                return Some(tool);
-            }
-            if name == hub_unpublish::TOOL {
-                return Some(hub_unpublish::definition());
-            }
-            if name == remote_hub_catalog::SEARCH_TOOL {
-                return Some(remote_hub_catalog::search_definition());
-            }
-            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            if let Some(tool) = file_installation::definition(name) {
-                return Some(tool);
-            }
-            if name == native_installation::TOOL {
-                return Some(native_installation::definition());
-            }
-            if name == knowledge_live::TOOL {
-                return Some(knowledge_live::definition());
-            }
-            if let Some(tool) = self.0.now.as_ref().and_then(|now| now.tool(name)) {
-                return Some(tool);
-            }
-            if name == project_hook::TOOL && self.0.hook.is_some() {
-                return Some(project_hook::definition());
-            }
-            if name == knowledge_ask::TOOL && knowledge_ask::available(&self.0) {
-                return Some(knowledge_ask::definition());
-            }
-            if name == knowledge_conversation::TOOL && self.0.conversations.is_some() {
-                return Some(knowledge_conversation::definition());
-            }
-            (name == TOOL).then(definition)
-        })()
-        .map(|tool| {
-            if matches!(name, TOOL | project_hook::TOOL) {
-                tool
-            } else {
-                crate::mcp_output::decorate_tool(tool)
-            }
-        })
     }
     async fn list_tools(
         &self,
         _: Option<PaginatedRequestParams>,
         _: McpRequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let mut tools = vec![definition(), self.0.module_skill.clone()];
-        if self.0.tasks.is_some() {
-            tools.extend(crate::task_server::catalog::tools().iter().cloned());
-        }
-        tools.extend(self.0.graph.tools());
-        tools.push(semantic::definition());
-        tools.push(memory_search::definition());
-        tools.push(memory_index::definition());
-        tools.extend(projects::definitions());
-        if self.0.tasks.is_some() {
-            tools.extend(record_tools::definitions());
-        }
-        tools.push(knowledge_id::definition(self.0.policy.installation.brand()));
-        tools.push(knowledge_log::definition());
-        tools.push(knowledge_search::definition());
-        tools.push(knowledge_source::definition());
-        tools.push(knowledge_export::definition());
-        tools.push(native_publication::definition());
-        tools.push(file_publication::definition());
-        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-        tools.extend(file_installation::definitions());
-        tools.push(remote_hub_catalog::definition());
-        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-        tools.extend(
-            [
-                crate::authored_resources::LIST,
-                crate::authored_resources::REVIEW,
-                crate::authored_resources::CONTENT,
-            ]
-            .into_iter()
-            .filter_map(authored_resources::definition),
-        );
-        tools.push(hub_unpublish::definition());
-        tools.push(remote_hub_catalog::search_definition());
-        tools.push(native_installation::definition());
-        tools.push(knowledge_live::definition());
-        if let Some(now) = &self.0.now {
-            tools.extend(now.tools());
-        }
-        if self.0.hook.is_some() {
-            tools.push(project_hook::definition());
-        }
-        if knowledge_ask::available(&self.0) {
-            tools.push(knowledge_ask::definition());
-        }
-        if self.0.conversations.is_some() {
-            tools.push(knowledge_conversation::definition());
-        }
-        Ok(ListToolsResult::with_all_items(
-            tools
-                .into_iter()
-                .map(|tool| {
-                    if matches!(tool.name.as_ref(), TOOL | project_hook::TOOL) {
-                        tool
-                    } else {
-                        crate::mcp_output::decorate_tool(tool)
-                    }
-                })
+        let brand = self.0.policy.installation.brand();
+        let tools = match self.1 {
+            Mount::Agent => crate::agent_catalog::surface(crate::agent_catalog::Surface::Root)
+                .filter(|entry| self.entry_available(entry))
+                .map(|entry| entry.tool(brand))
                 .collect(),
-        ))
+            Mount::Admin => self.admin_names().into_iter().map(admin_tool).collect(),
+        };
+        Ok(ListToolsResult::with_all_items(tools))
     }
     async fn call_tool(
-        &self,
-        mut call: CallToolRequestParams,
-        context: McpRequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, ErrorData> {
-        // Task owns its MCP boundary and receives the caller's original selection.
-        if self
-            .0
-            .tasks
-            .as_ref()
-            .is_some_and(|tasks| tasks.get_tool(&call.name).is_some())
-        {
-            return self.call_unformatted(call, context).await;
-        }
-        if matches!(call.name.as_ref(), TOOL | project_hook::TOOL) {
-            return self.call_unformatted(call, context).await;
-        }
-        let format = crate::mcp_output::select_format(&mut call)?;
-        let read_only = self
-            .get_tool(&call.name)
-            .and_then(|tool| tool.annotations)
-            .and_then(|annotations| annotations.read_only_hint)
-            == Some(true);
-        let cancel = context.ct.clone();
-        let deadline = Instant::now() + self.0.policy.timeout;
-        let response = self.call_unformatted(call, context).await?;
-        let response = crate::mcp_output::format_response(
-            response,
-            format,
-            self.0.policy.content.max_output_bytes,
-        )?;
-        if let CallToolResponse::Complete(result) = &response
-            && result.is_error != Some(true)
-            && read_only
-        {
-            if cancel.is_cancelled() || self.0.stop.is_cancelled() {
-                return Ok(failure("MCP request cancelled or service stopped").into());
-            }
-            if Instant::now() >= deadline {
-                return Ok(failure("MCP request deadline expired").into());
-            }
-        }
-        Ok(response)
-    }
-}
-
-impl SourceServer {
-    async fn call_unformatted(
         &self,
         call: CallToolRequestParams,
         context: McpRequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        if call.name == self.0.module_skill.name {
-            return Ok(module_skill::call(self, call, context).await.into());
+        let max = self.0.policy.content.max_output_bytes;
+        if self.1 == Mount::Admin {
+            if !self.admin_available(&call.name) {
+                return Err(ErrorData::new(
+                    ErrorCode::METHOD_NOT_FOUND,
+                    "unknown tool",
+                    None,
+                ));
+            }
+            let response = self.call_legacy(call, context).await?;
+            return crate::mcp_output::json_response(response, max);
         }
-        if let Some(tasks) = &self.0.tasks
-            && tasks.get_tool(&call.name).is_some()
+        let brand = self.0.policy.installation.brand();
+        let Some(entry) =
+            crate::agent_catalog::find(brand, crate::agent_catalog::Surface::Root, &call.name)
+                .filter(|entry| self.entry_available(entry))
+        else {
+            return Err(ErrorData::new(
+                ErrorCode::METHOD_NOT_FOUND,
+                "unknown tool",
+                None,
+            ));
+        };
+        let cancel = context.ct.clone();
+        let deadline = Instant::now() + self.0.policy.timeout;
+        let response = self
+            .call_entry(entry, call.arguments.unwrap_or_default(), context)
+            .await?;
+        if let CallToolResponse::Complete(result) = &response
+            && result.is_error != Some(true)
+            && entry.read_only
         {
-            let origin = context
-                .extensions
-                .get::<Parts>()
-                .and_then(|parts| parts.headers.get("x-graphit-auth-origin"))
-                .and_then(|origin| origin.to_str().ok());
-            if !matches!(origin, Some("runtime" | "local")) {
-                return Ok(
-                    failure("Root Task requires native Runtime or Local credentials").into(),
+            if cancel.is_cancelled() || self.0.stop.is_cancelled() {
+                return crate::mcp_output::toon_response(
+                    crate::mcp_output::error("cancelled", "request cancelled or service stopped")
+                        .into(),
+                    max,
                 );
             }
-            return tasks.call_tool(call, context).await;
+            if Instant::now() >= deadline {
+                return crate::mcp_output::toon_response(
+                    crate::mcp_output::error("deadline", "request deadline expired").into(),
+                    max,
+                );
+            }
         }
-        if self.0.graph.tool(&call.name).is_some() {
+        crate::mcp_output::toon_response(response, max)
+    }
+}
+
+impl SourceServer {
+    async fn call_legacy(
+        &self,
+        call: CallToolRequestParams,
+        context: McpRequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        if call.name == self.0.module_skill {
+            return Ok(module_skill::call(self, call, context).await.into());
+        }
+        if let Some(operation) = call.name.strip_prefix("graphit_task_")
+            && crate::task_server::operation(operation).is_some()
+        {
+            let arguments = Value::Object(call.arguments.unwrap_or_default());
+            let input = arguments.get("input").cloned().unwrap_or(Value::Null);
+            let selection = arguments.get("selection").cloned().unwrap_or(json!({}));
+            let Value::Object(input) = input else {
+                return Ok(failure("Task input must be an object").into());
+            };
+            return Ok(self
+                .call_task(operation, selection, input, context)
+                .await
+                .into());
+        }
+        if self.0.graph.handles(&call.name) {
             let Some(parts) = context.extensions.get::<Parts>() else {
                 return Ok(failure("graph incoming HTTP credentials required").into());
             };
@@ -1720,9 +1752,6 @@ impl SourceServer {
         }
         if call.name == knowledge_ask::TOOL {
             return Ok(knowledge_ask::call(self, call, context).await.into());
-        }
-        if call.name == knowledge_id::name(self.0.policy.installation.brand()) {
-            return Ok(knowledge_id::call(self, call, context).await.into());
         }
         if call.name == knowledge_log::TOOL {
             return Ok(knowledge_log::call(self, call, context).await.into());

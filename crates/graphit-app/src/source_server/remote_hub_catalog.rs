@@ -10,22 +10,11 @@ use graphit_core::module_settings::Module;
 
 pub(super) const TOOL: &str = "graphit_hub_projects";
 pub(super) const SEARCH_TOOL: &str = "graphit_hub_search";
-pub(super) fn search_definition() -> Tool {
-    Tool::new(SEARCH_TOOL, "List current artifact manifests of an explicit authorized remote PROJECT. Exact kind/id/version filters; no payload reads.", json!({"type":"object","properties":{
-        "transport":{"type":"string","enum":["broker","standalone"]},"provider":{"type":"string"},"profile":{"type":"string"},"identity_provider":{"type":"string"},"producer":{"type":"string"},
-        "artifact_type":{"type":"string","enum":["agent","ast","command","knowledge","language","mcp","power","rule","skill","workflow"]},"id":{"type":"string"},"version":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":1000},"cursor":{"type":"string"}
-    },"required":["transport","provider","producer","limit"],"additionalProperties":false}).as_object().expect("static schema").clone())
-}
 enum Query {
     Projects(ProjectsArguments),
     Search(SearchArguments),
 }
 
-pub(super) fn definition() -> Tool {
-    Tool::new(TOOL,"Discover currently authorized remote Hub project metadata. Discovery does not grant artifact or payload access.",json!({"type":"object","properties":{
-        "transport":{"type":"string","enum":["broker","standalone"]},"provider":{"type":"string"},"profile":{"type":"string"},"identity_provider":{"type":"string"},"id":{"type":"string"},"name_prefix":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":1000},"cursor":{"type":"string"}
-    },"required":["transport","provider","limit"],"additionalProperties":false,"not":{"required":["id","name_prefix"]}}).as_object().expect("static schema").clone())
-}
 fn failure(code: &str) -> CallToolResult {
     crate::mcp_output::typed_error(json!({"status":"error","code":code}))
 }

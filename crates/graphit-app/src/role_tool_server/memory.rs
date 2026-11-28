@@ -60,13 +60,6 @@ struct Get {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Source {
-    id: MemoryId,
-    #[serde(default)]
-    selectors: graphit_core::text_slice::Request,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Search {
     text: String,
     #[serde(default)]
@@ -214,39 +207,11 @@ pub(super) async fn execute<'a>(
                     )
                     .await
                 }
-                Operation::MemoryMarkMandatory | Operation::MemoryUnmarkMandatory => {
-                    let v: Change = parse(input)?;
-                    NativeMemoryStore::update(
-                        original.snapshot(),
-                        &admission,
-                        v.id,
-                        UpdateMemory {
-                            mandatory: Some(operation == Operation::MemoryMarkMandatory),
-                            ..UpdateMemory::default()
-                        },
-                        state.policy.memory_write,
-                    )
-                    .await
-                }
-                Operation::MemoryPromote | Operation::MemoryDemote => {
-                    let v: Change = parse(input)?;
-                    NativeMemoryStore::update(
-                        original.snapshot(),
-                        &admission,
-                        v.id,
-                        UpdateMemory {
-                            important: Some(operation == Operation::MemoryPromote),
-                            ..UpdateMemory::default()
-                        },
-                        state.policy.memory_write,
-                    )
-                    .await
-                }
                 _ => return Err(error("unknown_tool")),
             };
             request_published_rescan(&result, rescan);
             let result = result.map_err(failure)?;
-            return Ok(json!({"kind":"memory","result":result}));
+            return Ok(json!({"id":result.id,"revision":result.revision}));
         }
     }
     let admission = authority
@@ -267,25 +232,6 @@ pub(super) async fn execute<'a>(
                 None => json!({"kind":"absent"}),
                 Some(v) => {
                     json!({"kind":"found","memory":v.memory,"generation":generation(&v.generation)})
-                }
-            }
-        }
-        Operation::MemorySource => {
-            let v: Source = parse(input)?;
-            match NativeMemoryStore::get(
-                original.snapshot(),
-                &admission,
-                v.id,
-                state.policy.memory_read,
-            )
-            .await
-            .map_err(failure)?
-            {
-                None => json!({"kind":"absent"}),
-                Some(m) => {
-                    let selection = graphit_core::text_slice::apply(&m.memory.body, &v.selectors)
-                        .map_err(|_| error("invalid_selection"))?;
-                    json!({"kind":"found","id":m.memory.id,"revision":m.memory.revision,"generation":generation(&m.generation),"selection":selection})
                 }
             }
         }
@@ -335,14 +281,8 @@ pub(super) async fn execute<'a>(
                 }
             }
         }
-        Operation::MemoryList | Operation::MemoryMandatory | Operation::MemoryImportant => {
-            let mut filter: MemoryListFilter = parse::<Filter>(input)?.into();
-            if operation == Operation::MemoryMandatory {
-                filter.mandatory = Some(true);
-            }
-            if operation == Operation::MemoryImportant {
-                filter.important = Some(true);
-            }
+        Operation::MemoryList => {
+            let filter: MemoryListFilter = parse::<Filter>(input)?.into();
             match NativeMemoryStore::list(
                 original.snapshot(),
                 &admission,
@@ -365,36 +305,4 @@ pub(super) async fn execute<'a>(
         .recheck()
         .map_err(|_| error("authentication_or_permission_denied"))?;
     Ok(value)
-}
-pub(super) fn filter_schema() -> Value {
-    json!({"type":"object","properties":{"classification":{"enum":["fact","skill","tension","decision","convention","correction",null]},"tag":{"type":["string","null"]},"mandatory":{"type":["boolean","null"]},"important":{"type":["boolean","null"]},"exclude_mandatory":{"type":"boolean"}},"additionalProperties":false})
-}
-pub(super) fn write_schema(op: Operation) -> Value {
-    let mut properties = serde_json::Map::from_iter([("id".into(), json!({"type":"string"}))]);
-    let mut required = vec!["id"];
-    if op == Operation::MemoryInsert || op == Operation::MemoryUpdate {
-        for name in ["title", "body"] {
-            properties.insert(name.into(), json!({"type":"string"}));
-        }
-        properties.insert(
-            "classification".into(),
-            json!({"enum":["fact","skill","tension","decision","convention","correction"]}),
-        );
-        for name in ["mandatory", "important"] {
-            properties.insert(name.into(), json!({"type":"boolean"}));
-        }
-        properties.insert(
-            "tags".into(),
-            json!({"type":"array","items":{"type":"string"}}),
-        );
-        properties.insert(
-            "references".into(),
-            json!({"type":["array","null"],"items":{"type":"object"}}),
-        );
-    }
-    if op == Operation::MemoryInsert {
-        properties.remove("id");
-        required = vec!["title", "body", "classification"];
-    }
-    json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
 }

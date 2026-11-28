@@ -5,21 +5,6 @@ pub(in crate::source_server) mod global;
 use graphit_core::artifact_store::ArtifactStore;
 use graphit_hub::publication::{PublicationError, PublicationFailure};
 
-pub(super) fn schema(operation: Operation) -> Value {
-    let text = json!({"type":["string","null"]});
-    let (kinds, scopes) = match operation {
-        Operation::Remove => (
-            json!({"type":"string","enum":ArtifactType::ALL}),
-            json!([Scope::Project, Scope::GlobalCache, Scope::GlobalNative]),
-        ),
-        Operation::Forget => (file_kind_schema(), json!([Scope::Project])),
-    };
-    json!({"type":"object","properties":{
-        "artifact_type":kinds,"scope":{"type":"string","enum":scopes},"id":{"type":"string"},"version":text,
-        "project_dir":text,"project_version":text,"binding":text
-    },"required":["artifact_type","scope","id"],"additionalProperties":false})
-}
-
 pub(super) async fn execute(
     state: &State,
     operation: Operation,
