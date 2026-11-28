@@ -912,11 +912,15 @@ mod tests {
         .unwrap();
         let address = socket.address();
         let server = f.server.clone();
-        let serving = tokio::spawn(async move { server.serve(socket).await });
+        let serving =
+            tokio::spawn(
+                async move { crate::source_server::Handlers::serve(&server, socket).await },
+            );
         let client = crate::source_server::test_http_client();
-        let connection = crate::ast_source::connect_admin(&f.paths, address, &client, &request, ())
-            .await
-            .unwrap();
+        let connection =
+            crate::ast_source::connect_handlers(&f.paths, address, &client, &request, ())
+                .await
+                .unwrap();
         let tools = connection.peer().list_all_tools().await.unwrap();
         for name in [LABEL_SET, LABEL_UNSET] {
             assert!(tools.iter().any(|tool| tool.name == name));

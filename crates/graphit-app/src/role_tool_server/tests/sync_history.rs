@@ -5,12 +5,21 @@ async fn role_knowledge_log_and_root_cli_read_actual_commit_history_without_mode
     let (_temp, roles, raw) = fixture();
     references::knowledge_with_references(&roles, &raw).await;
     let snapshot = project_snapshot(&roles);
-    let root = crate::source_server::SourceServer::new(
+    let mut root = crate::source_server::SourceServer::new(
         Arc::clone(&roles.0.auth),
         Arc::clone(&snapshot.projects),
         0,
         roles.0.policy.source.clone(),
         CancellationToken::new(),
+    )
+    .unwrap();
+    // Foreground startup attaches Task records; the catalogue's Knowledge list needs them.
+    root.attach_tasks(
+        crate::foreground_tasks::task_policy(
+            &roles.0.policy.source.native_install.hub,
+            NativeBinding::Codex,
+        )
+        .unwrap(),
     )
     .unwrap();
     let cancel = Cancellation::default();

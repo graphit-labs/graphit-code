@@ -563,11 +563,29 @@ async fn execute_prepared(
     service.reap().await;
     let response = match result {
         Ok(result) => terminal(result),
-        Err(error) => failure(&error.to_string()),
+        Err(error) => {
+            // The native cause: the completion failure, else the process or wire reason.
+            let cause = match error.execution() {
+                Some(Ok(receipt)) => completion_failure(receipt),
+                Some(Err(native)) => completion_failure(native.receipt())
+                    .or_else(|| Some(format!("{:?}", native.reason()))),
+                None => None,
+            };
+            match cause {
+                Some(cause) => failure(&format!("{error}: {cause}")),
+                None => failure(&error.to_string()),
+            }
+        }
     };
     match original.snapshot().check() {
         Ok(()) => response,
         Err(_) => cancelled("Knowledge Ask request cancelled or expired"),
+    }
+}
+fn completion_failure(receipt: &graphit_ai::cli_codex::CodexReceipt<'_>) -> Option<String> {
+    match receipt.completion() {
+        Some(CompletionOutcome::Failed(error)) => Some(format!("{:?}", error.kind())),
+        _ => None,
     }
 }
 /// Ask failures share one error shape.
@@ -618,9 +636,9 @@ pub(super) fn terminal(result: KnowledgeQuestionResult<'_>) -> CallToolResult {
                     | KnowledgeQuestionDisposition::EmptyAnswer,
                     Some(CompletionOutcome::Answer(answer)),
                 ) => Ok(Some(answer.text())),
+                (_, Some(CompletionOutcome::Failed(error))) => Err(format!("{:?}", error.kind())),
                 (KnowledgeQuestionDisposition::EvidenceUnavailable, _) => Ok(None),
-                (KnowledgeQuestionDisposition::Failed, _) => Err("completion failed".to_owned()),
-                _ => Err("no completion observed".to_owned()),
+                (disposition, _) => Err(format!("{disposition:?}")),
             };
             answered(answer, &provided_pages)
         }

@@ -1939,8 +1939,9 @@ async fn native_import_catalog_http_mcp_and_cli_use_real_installation_and_read_a
     )
     .unwrap();
     let server = f.server.clone();
-    let served = tokio::spawn(async move { server.serve(listener).await });
-    let imports = crate::cli_catalog::admin_call(&f.paths, "ast_imports", json!({}), &original)
+    let served =
+        tokio::spawn(async move { crate::source_server::Handlers::serve(&server, listener).await });
+    let imports = crate::cli_catalog::handler_call(&f.paths, "ast_imports", json!({}), &original)
         .await
         .unwrap();
     assert_eq!(imports, expected);

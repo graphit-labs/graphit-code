@@ -424,8 +424,9 @@ async fn live_task_call(
     let call = rmcp::model::CallToolRequestParams::new(name.to_owned())
         .with_arguments(input.as_object().unwrap().clone());
     let result = client.peer().call_tool(call).await.unwrap();
-    let value: serde_json::Value =
-        serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap();
+    let value =
+        graphit_core::structured_output::decode_toon(&result.content[0].as_text().unwrap().text)
+            .unwrap();
     assert_eq!(result.is_error, Some(error), "{name}: {value}");
     value
 }
@@ -475,13 +476,7 @@ async fn live_role_task_consumer_follows_switch_and_retirement() {
     let running = tokio::spawn(async move { foreground.run(&run_signal).await });
     let role_main = sdk_task_role(&auth, &projects[0], &original);
     let main = sdk_task_client(address, &role_main, fixture.policy.content(), &original).await;
-    let main_view = live_task_call(
-        &main,
-        "graphit_task_find",
-        json!({"input":{"limit":1}}),
-        false,
-    )
-    .await;
+    let main_view = live_task_call(&main, "graphit_task_find", json!({"limit":1}), false).await;
     assert_eq!(main_view, json!({"items":[]}));
     let http = reqwest::Client::new();
     let (status, observed) = send(
@@ -504,11 +499,11 @@ async fn live_role_task_consumer_follows_switch_and_retirement() {
     let stale = live_task_call(
         &main,
         "graphit_task_find",
-        json!({"selection":{"project_id":projects[0].1,"project_version":"main"},"input":{"limit":1}}),
+        json!({"project":format!("{}@main", projects[0].1),"limit":1}),
         true,
     )
     .await;
-    assert_eq!(stale["code"], "selection_unavailable");
+    assert!(stale["error"]["code"].is_string());
     let checkout =
         GitCheckout::inspect(projects[0].0.root(), Duration::from_secs(5), &cancellation).unwrap();
     let version = VersionContext::select(
@@ -524,13 +519,8 @@ async fn live_role_task_consumer_follows_switch_and_retirement() {
     let feature =
         sdk_task_client(address, &role_feature, fixture.policy.content(), &original).await;
     // The signed Role scope is feature/live. A stale main default would fail Auth.
-    let feature_view = live_task_call(
-        &feature,
-        "graphit_task_find",
-        json!({"input":{"limit":1}}),
-        false,
-    )
-    .await;
+    let feature_view =
+        live_task_call(&feature, "graphit_task_find", json!({"limit":1}), false).await;
     assert_eq!(feature_view, json!({"items":[]}));
     let (status, observed) = send(
         &fixture.installation,
@@ -549,11 +539,11 @@ async fn live_role_task_consumer_follows_switch_and_retirement() {
     let retired = live_task_call(
         &feature,
         "graphit_task_find",
-        json!({"selection":{"project_id":projects[0].1},"input":{"limit":1}}),
+        json!({"project":projects[0].1.to_string(),"limit":1}),
         true,
     )
     .await;
-    assert_eq!(retired["code"], "selection_unavailable");
+    assert!(retired["error"]["code"].is_string());
     let role_sibling = sdk_task_role(&auth, &projects[1], &original);
     let sibling =
         sdk_task_client(address, &role_sibling, fixture.policy.content(), &original).await;
@@ -1441,11 +1431,14 @@ impl Fixture {
             .take()
             .expect("the original published Source listener");
         let server = source.clone();
-        let serving = tokio::spawn(async move { server.serve(listener).await });
+        let serving =
+            tokio::spawn(
+                async move { crate::source_server::Handlers::serve(&server, listener).await },
+            );
         let mut results = Vec::new();
         for (tool, args) in commands {
             results.push(
-                crate::cli_catalog::admin_call(&self.installation, tool, args.clone(), &original)
+                crate::cli_catalog::handler_call(&self.installation, tool, args.clone(), &original)
                     .await
                     .unwrap(),
             );

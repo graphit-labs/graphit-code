@@ -56,11 +56,13 @@ async fn serve(server: &SourceServer) -> (String, tokio::task::JoinHandle<io::Re
         original.snapshot(),
     )
     .unwrap();
-    let uri = format!("http://{}/admin/mcp", listener.address());
+    let uri = format!("http://{}/handlers", listener.address());
     let serving = server.clone();
     (
         uri,
-        tokio::spawn(async move { SourceServer::serve(&serving, listener).await }),
+        tokio::spawn(
+            async move { crate::source_server::Handlers::serve(&serving, listener).await },
+        ),
     )
 }
 async fn client(uri: &str, raw: &str, origin: &str) -> RunningService<RoleClient, ()> {
@@ -315,7 +317,7 @@ async fn root_catalog_dispatch_current_project_settings_and_neutral_global() {
         .unwrap();
     assert_eq!(oversized.is_error, Some(true));
     assert_eq!(
-        oversized.content[0].as_text().unwrap().text,
+        oversized.structured_content.unwrap()["error"]["message"],
         "Module skill argument limit or encoding invalid"
     );
     runtime.cancel().await.unwrap();
@@ -872,7 +874,7 @@ async fn synced_broker_skill_is_below_local_rules_and_deactivation_restores_defa
         .unwrap()
         .post(format!(
             "{}{}",
-            uri.strip_suffix("/admin/mcp").unwrap(),
+            uri.strip_suffix("/handlers").unwrap(),
             crate::managed_roles::http::ROUTE
         ))
         .header("x-graphit-auth-origin", "runtime")

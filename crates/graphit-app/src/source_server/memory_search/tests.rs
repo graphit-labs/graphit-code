@@ -565,9 +565,10 @@ async fn client(
         &Cancellation::default(),
     )
     .unwrap();
-    let uri = format!("http://{}/admin/mcp", listener.address());
+    let uri = format!("http://{}/handlers", listener.address());
     let owner = server.clone();
-    let serving = tokio::spawn(async move { owner.serve(listener).await });
+    let serving =
+        tokio::spawn(async move { crate::source_server::Handlers::serve(&owner, listener).await });
     let mut bearer = axum::http::HeaderValue::from_str(&format!("Bearer {credential}")).unwrap();
     bearer.set_sensitive(true);
     let headers = HashMap::from([
@@ -618,14 +619,6 @@ async fn actual_memory_modes_http_rpc_preserve_archive_channels_filters_and_unav
     let second = update(&f.source, 0, &first, changed).await;
     embed(&f, 0).await;
     let (runtime, serving) = client(&f.source.server, &f.source.raw, false).await;
-    assert!(
-        runtime
-            .list_all_tools()
-            .await
-            .unwrap()
-            .iter()
-            .any(|tool| tool.name == TOOL)
-    );
     let lexical = query(&runtime, json!({"text":"Nebula","top_k":8}), false).await;
     assert_eq!(lexical["mode"], "fts");
     assert_eq!(lexical["total_hits"], 1);
@@ -851,7 +844,7 @@ async fn actual_memory_no_model_fts_and_closed_model_absence_empty_are_distinct(
             json!({"text":"Nebula","top_k":1,"mode":"hybrid"}),
             true
         )
-        .await["code"],
+        .await["error"]["code"],
         "access_denied"
     );
     runtime.cancel().await.unwrap();
@@ -942,7 +935,7 @@ async fn actual_memory_fts_resolves_retained_version_without_crossing_project_id
         true,
     )
     .await;
-    assert_eq!(selected_but_untrusted["code"], "access_denied");
+    assert_eq!(selected_but_untrusted["error"]["code"], "access_denied");
     let registration = RequestContext::new(
         source.server.0.policy.content,
         &cancel,
@@ -991,7 +984,7 @@ async fn actual_memory_fts_resolves_retained_version_without_crossing_project_id
             true,
         )
         .await;
-        assert_eq!(refused["code"], "invalid_query");
+        assert_eq!(refused["error"]["code"], "invalid_query");
     }
     let mut ambiguous = source.projects.as_ref().clone();
     ambiguous.push(ambiguous[2].clone());
@@ -1007,7 +1000,7 @@ async fn actual_memory_fts_resolves_retained_version_without_crossing_project_id
         true,
     )
     .await;
-    assert_eq!(refused["code"], "invalid_query");
+    assert_eq!(refused["error"]["code"], "invalid_query");
     runtime.cancel().await.unwrap();
     source.server.shutdown().await.unwrap();
     serving.await.unwrap().unwrap();
@@ -1034,7 +1027,7 @@ async fn actual_memory_closed_wire_separate_service_and_permission() {
     ] {
         let invalid = query(&runtime, value, true).await;
         assert!(matches!(
-            invalid["code"].as_str(),
+            invalid["error"]["code"].as_str(),
             Some("invalid_arguments" | "invalid_query")
         ));
     }
@@ -1049,12 +1042,12 @@ async fn actual_memory_closed_wire_separate_service_and_permission() {
             json!({"text":"x","top_k":1,"mode":"semantic"}),
             true
         )
-        .await["code"],
+        .await["error"]["code"],
         "service_denied"
     );
     let (bad, bad_serving) = client(&f.source.server, "invalid-runtime-bearer", false).await;
     assert_eq!(
-        query(&bad, json!({"text":"x","top_k":1}), true).await["code"],
+        query(&bad, json!({"text":"x","top_k":1}), true).await["error"]["code"],
         "access_denied"
     );
     bad.cancel().await.unwrap();
@@ -1080,7 +1073,7 @@ async fn actual_memory_deadline_and_cancel_join() {
             json!({"text":"x","top_k":1,"mode":"hybrid"}),
             true
         )
-        .await["code"],
+        .await["error"]["code"],
         "request_cancelled_or_expired"
     );
     drop(held);

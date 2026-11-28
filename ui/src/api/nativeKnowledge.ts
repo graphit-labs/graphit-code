@@ -5,7 +5,6 @@ import { readAgentStream } from './agentStream'
 import { importedSourceKey, nativeSelectionKey } from './nativeRecordNavigation'
 import type { TaskContext } from './task'
 
-export interface NativeKnowledgeGeneration { version: NativeInteger }
 export interface NativeKnowledgeHead { slug: string; title: string; updated_at: string | null; source_path?: string }
 export interface NativeKnowledgePageLink { target: string; slug: string | null; title: string | null }
 export interface NativeKnowledgeDocument {
@@ -46,12 +45,8 @@ export type NativeKnowledgeAskInput = { query: string; model: string } & (
   { selected_slugs?: never; retrieval: { top_k: NativeInteger } & ({ mode: 'fts'; metric?: never } | { mode: 'semantic' | 'hybrid'; metric?: NativeKnowledgeSearchMetric }) }
 )
 export type NativeKnowledgeAskProgress = Record<string, unknown>
-export interface NativeKnowledgeAskResult {
-  status: string; generation?: NativeKnowledgeGeneration; provided_slugs?: string[]
-  receipt?: { completion?: { status?: string; answer?: string; requested_model?: string; [key: string]: unknown }; [key: string]: unknown }
-  retrieval?: Record<string, unknown>; error?: string; category?: string; execution_error?: string | null; delivery_error?: string
-  [key: string]: unknown
-}
+/** The answer and the page slugs given to the provider; failures arrive as stream errors. */
+export interface NativeKnowledgeAskResult { answer: string; sources: string[] }
 
 async function readKnowledge<T>(operation: 'heads' | 'page' | 'search', selection: TaskContext, input: unknown, signal?: AbortSignal): Promise<KnowledgeEnvelope<T>> {
   const result = await nativeRecordRead<KnowledgeEnvelope<T>>('/knowledge/' + operation, { selection, input }, signal)

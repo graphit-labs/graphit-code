@@ -139,15 +139,11 @@ fn kimi_incoming_continuity_cold_reopen_selected_binding_and_user_isolation() {
                     result.structured_content
                 );
                 let payload = result.structured_content.unwrap();
-                assert_eq!(payload["persistence"]["status"], "persisted");
-                assert_eq!(payload["persistence"]["conversation"]["engine"], "kimi");
-                assert!(
-                    payload["persistence"]["conversation"]
-                        .get("native_id")
-                        .is_none()
-                );
-                assert_eq!(payload["receipt"]["completion"]["answer"], peer::ANSWER);
-                assert!(payload["receipt"].get("session_id").is_none());
+                assert_eq!(payload["answer"], peer::ANSWER);
+                assert_eq!(payload["sources"], json!(["Paris"]));
+                assert_eq!(payload["conversation"]["engine"], "kimi");
+                assert!(payload["conversation"].get("native_id").is_none());
+                assert!(!payload.to_string().contains(peer::SESSION));
             }
             if restart == 1 {
                 let other =
@@ -248,11 +244,11 @@ fn kimi_native_session_and_turn_failures_never_create_replacement_or_publish_ans
             );
             let payload = result.structured_content.unwrap();
             if mode == "answer" {
-                assert_eq!(payload["persistence"]["status"], "persisted");
-                assert_eq!(payload["receipt"]["completion"]["answer"], peer::ANSWER);
+                assert_eq!(payload["answer"], peer::ANSWER);
+                assert!(payload["conversation"].is_object());
             } else {
-                assert!(payload["receipt"]["completion"].get("answer").is_none());
-                assert!(payload["receipt"]["native_result_json"].is_null());
+                assert!(payload.get("answer").is_none(), "{mode}: {payload}");
+                assert!(payload["error"]["code"].is_string(), "{mode}: {payload}");
             }
             if operation == "continue" {
                 assert_eq!(
@@ -380,22 +376,20 @@ fn kimi_incoming_progress_precedes_exit_and_actual_cleanup_releases_writer() {
                     else {
                         panic!("call result")
                     };
-                    let payload = result.structured_content.unwrap();
-                    assert_eq!(result.is_error, Some(mode == "store-fault"), "{payload}");
                     if mode == "store-fault" {
-                        assert_eq!(payload["persistence"]["status"], "failed");
-                        assert!(payload["receipt"]["completion"].get("answer").is_none());
-                        assert!(payload["receipt"]["native_result_json"].is_null());
+                        let (code, message) = tool_error(&result);
+                        assert_eq!(code, "conversation_not_saved", "{message}");
                         assert_eq!(
                             std::fs::read(&target).unwrap(),
                             b"foreign-owned-destination"
                         );
                     } else {
-                        assert_eq!(payload["persistence"]["status"], "persisted");
-                        assert!(payload["receipt"]["completion"]["answer"].is_string());
+                        assert_eq!(result.is_error, Some(false), "{result:?}");
+                        let payload = result.structured_content.unwrap();
+                        assert!(payload["answer"].is_string());
+                        assert!(payload["conversation"].is_object());
                         assert!(target.is_file());
                     }
-                    assert_eq!(payload["receipt"]["process"]["cleanup"], "Complete");
                 }
             }
             if mode == "rename" {

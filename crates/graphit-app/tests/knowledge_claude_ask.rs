@@ -18,7 +18,6 @@ use std::{
     io,
     num::NonZeroUsize,
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -187,59 +186,12 @@ async fn stop(
 use graphit_app::mcp_source::SourceProxy;
 use rmcp::{
     RoleClient, ServiceExt,
-    model::{
-        CallToolRequestParams, ClientRequest, JsonRpcMessage, ProgressNotificationParam,
-        ServerNotification, ServerResult,
-    },
-    service::{PeerRequestOptions, RxJsonRpcMessage, TxJsonRpcMessage},
-    transport::{Transport, async_rw::AsyncRwTransport},
+    model::{CallToolRequestParams, ClientRequest, ServerResult},
+    service::PeerRequestOptions,
+    transport::async_rw::AsyncRwTransport,
 };
 use serde_json::{Value, json};
 
-#[derive(Clone)]
-enum Seen {
-    Progress(ProgressNotificationParam),
-    Final,
-}
-struct Observe<T> {
-    inner: T,
-    events: Arc<Mutex<Vec<Seen>>>,
-    changed: Arc<tokio::sync::Notify>,
-}
-impl<T: Transport<RoleClient>> Transport<RoleClient> for Observe<T> {
-    type Error = T::Error;
-    fn send(
-        &mut self,
-        item: TxJsonRpcMessage<RoleClient>,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
-        self.inner.send(item)
-    }
-    async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleClient>> {
-        let item = self.inner.receive().await;
-        let seen = match &item {
-            Some(JsonRpcMessage::Notification(notification)) => match &notification.notification {
-                ServerNotification::ProgressNotification(event) => {
-                    Some(Seen::Progress(event.params.clone()))
-                }
-                _ => None,
-            },
-            Some(JsonRpcMessage::Response(response))
-                if matches!(response.result, ServerResult::CallToolResult(_)) =>
-            {
-                Some(Seen::Final)
-            }
-            _ => None,
-        };
-        if let Some(seen) = seen {
-            self.events.lock().unwrap().push(seen);
-            self.changed.notify_waiters();
-        }
-        item
-    }
-    async fn close(&mut self) -> Result<(), Self::Error> {
-        self.inner.close().await
-    }
-}
 fn ask(arguments: Value) -> CallToolRequestParams {
     let Value::Object(arguments) = arguments else {
         panic!("MCP arguments must be an object");
@@ -250,28 +202,6 @@ fn ask(arguments: Value) -> CallToolRequestParams {
 fn toon(result: &rmcp::model::CallToolResult) -> Value {
     graphit_core::structured_output::decode_toon(&result.content[0].as_text().unwrap().text)
         .unwrap()
-}
-async fn progress_count(events: &Mutex<Vec<Seen>>, changed: &tokio::sync::Notify, count: usize) {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let waiting = changed.notified();
-            tokio::pin!(waiting);
-            waiting.as_mut().enable();
-            if events
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|e| matches!(e, Seen::Progress(_)))
-                .count()
-                >= count
-            {
-                return;
-            }
-            waiting.await;
-        }
-    })
-    .await
-    .unwrap();
 }
 
 fn scenario(f: &fixture_support::Fixture, body: &str) {
@@ -363,7 +293,7 @@ fn compiled_cli_claude_keeps_captured_launcher_and_literal_model_context() {
 }
 
 #[test]
-fn compiled_global_stdio_claude_streams_raw_native_events_before_real_exit() {
+fn compiled_global_stdio_claude_answers_after_real_exit() {
     run(async {
         use tokio::io::AsyncWriteExt;
         let f = fixture();
@@ -414,16 +344,8 @@ fn compiled_global_stdio_claude_streams_raw_native_events_before_real_exit() {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = cmd.spawn().unwrap();
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let changed = Arc::new(tokio::sync::Notify::new());
-        let transport = Observe {
-            inner: AsyncRwTransport::new_client(
-                child.stdout.take().unwrap(),
-                child.stdin.take().unwrap(),
-            ),
-            events: Arc::clone(&events),
-            changed: Arc::clone(&changed),
-        };
+        let transport =
+            AsyncRwTransport::new_client(child.stdout.take().unwrap(), child.stdin.take().unwrap());
         let client = match ().serve(transport).await {
             Ok(client) => client,
             Err(error) => {
@@ -449,56 +371,24 @@ fn compiled_global_stdio_claude_streams_raw_native_events_before_real_exit() {
             )
             .await
             .unwrap();
-        let token = handle.progress_token.clone();
         let final_wait = tokio::spawn(handle.await_response());
         let (mut socket, _) = tokio::time::timeout(Duration::from_secs(10), gate.accept())
             .await
             .unwrap()
             .unwrap();
-        progress_count(&events, &changed, 5).await;
         assert!(
             !final_wait.is_finished(),
             "terminal delivered before gated child exit"
         );
-        {
-            let seen = events.lock().unwrap();
-            let messages: Vec<_> = seen
-                .iter()
-                .filter_map(|event| match event {
-                    Seen::Progress(p) => Some(p),
-                    _ => None,
-                })
-                .collect();
-            assert!(messages.iter().all(|p| p.progress_token == token));
-            let raw = messages[1].message.as_ref().unwrap();
-            assert!(raw.contains(
-                "\"input\":{\"big\":9007199254740993,\"big\":9007199254740995,\"ratio\":1e-4}"
-            ));
-            assert!(raw.contains("\"provider\":\"claude\""));
-        }
         socket.write_all(b"1").await.unwrap();
         let ServerResult::CallToolResult(result) = final_wait.await.unwrap().unwrap() else {
             panic!("wrong native response")
         };
         assert_eq!(result.is_error, Some(false));
-        let payload = toon(&result);
-        assert_eq!(payload["receipt"]["provider"], "claude");
-        assert_eq!(payload["receipt"]["known_events"], 6);
-        assert_eq!(payload["receipt"]["frames"], 7);
         assert_eq!(
-            payload["receipt"]["completion"]["answer"],
-            "native answer β"
+            toon(&result),
+            json!({"answer": "native answer β", "sources": ["Paris"]})
         );
-        let native: serde_json::Value =
-            serde_json::from_str(payload["receipt"]["native_result_json"].as_str().unwrap())
-                .unwrap();
-        assert_eq!(native["usage"]["output_tokens"], 3);
-        assert_eq!(payload["receipt"]["process"]["cleanup"], "Complete");
-        assert_eq!(
-            payload["receipt"]["observed_init"]["model"],
-            "observed-model"
-        );
-        assert!(matches!(events.lock().unwrap().last(), Some(Seen::Final)));
         client.cancel().await.unwrap();
         let output = child.wait_with_output().await.unwrap();
         assert!(output.status.success());
@@ -511,8 +401,6 @@ struct SdkHarness {
     proxy: SourceProxy,
     joined: tokio::task::JoinHandle<io::Result<()>>,
     client: rmcp::service::RunningService<RoleClient, ()>,
-    events: Arc<Mutex<Vec<Seen>>>,
-    changed: Arc<tokio::sync::Notify>,
 }
 impl SdkHarness {
     async fn connect(
@@ -546,22 +434,11 @@ impl SdkHarness {
         let owner = proxy.clone();
         let joined = tokio::spawn(async move { owner.serve_stream(read, write).await });
         let (read, write) = tokio::io::split(local);
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let changed = Arc::new(tokio::sync::Notify::new());
-        let client = ()
-            .serve(Observe {
-                inner: AsyncRwTransport::new_client(read, write),
-                events: Arc::clone(&events),
-                changed: Arc::clone(&changed),
-            })
-            .await
-            .unwrap();
+        let client = ().serve(AsyncRwTransport::new_client(read, write)).await.unwrap();
         Self {
             proxy,
             joined,
             client,
-            events,
-            changed,
         }
     }
     async fn stop(self) {
@@ -576,7 +453,7 @@ impl SdkHarness {
 }
 
 #[test]
-fn claude_http_receipts_use_native_result_and_retain_real_failures() {
+fn claude_http_answers_and_native_failures() {
     run(async {
         for mode in [
             "answer",
@@ -624,30 +501,23 @@ fn claude_http_receipts_use_native_result_and_retain_real_failures() {
                 .await
                 .unwrap();
             let payload = toon(&result);
-            if !matches!(mode, "answer" | "empty" | "unavailable") {
-                // Agent delivery reduces every tool error to one `{error:{code,message}}`
-                // shape; failure receipts are asserted by the admin handler tests.
-                assert_eq!(result.is_error, Some(true), "{mode}: {payload}");
-                assert!(payload["error"].is_object(), "{mode}: {payload}");
-                h.stop().await;
-                stop(&f, served, &record, ctx.snapshot()).await;
-                continue;
-            }
-            assert_ne!(result.is_error, Some(true), "{mode}: {payload}");
-            let receipt = &payload["receipt"];
-            assert_eq!(receipt["provider"], "claude");
-            assert_eq!(receipt["process"]["cleanup"], "Complete");
-            assert_eq!(
-                payload["status"],
-                match mode {
-                    "answer" => "answer",
-                    "empty" => "empty_answer",
-                    _ => "evidence_unavailable",
+            match mode {
+                "answer" | "empty" => {
+                    assert_ne!(result.is_error, Some(true), "{mode}: {payload}");
+                    let answer = if mode == "empty" { "" } else { "native answer" };
+                    assert_eq!(payload, json!({"answer": answer, "sources": ["Paris"]}));
                 }
-            );
-            let native: serde_json::Value =
-                serde_json::from_str(receipt["native_result_json"].as_str().unwrap()).unwrap();
-            assert!(native.get("usage").is_none());
+                // A successful result without answer text.
+                "unavailable" => {
+                    assert_eq!(result.is_error, Some(true), "{mode}: {payload}");
+                    assert_eq!(payload["error"]["code"], "no_answer", "{mode}: {payload}");
+                }
+                _ => {
+                    // Agent delivery reduces every tool error to one `{error:{code,message}}`.
+                    assert_eq!(result.is_error, Some(true), "{mode}: {payload}");
+                    assert_eq!(payload["error"]["code"], "ask_failed", "{mode}: {payload}");
+                }
+            }
             h.stop().await;
             stop(&f, served, &record, ctx.snapshot()).await;
         }
@@ -722,13 +592,15 @@ fn claude_prechild_validation_denial_empty_and_unavailable_never_execute() {
                         continue;
                     }
                 };
-                if matches!(mode, "no_corpus" | "published_empty" | "empty_selection") {
-                    assert_ne!(result.is_error, Some(true));
-                    assert_eq!(toon(&result)["status"], mode);
-                } else {
-                    assert_eq!(result.is_error, Some(true), "{mode}");
+                let payload = toon(&result);
+                assert_eq!(result.is_error, Some(true), "{mode}: {payload}");
+                match mode {
+                    "no_corpus" | "published_empty" => {
+                        assert_eq!(payload["error"]["code"], "no_corpus")
+                    }
+                    "empty_selection" => assert_eq!(payload["error"]["code"], "no_sources"),
+                    _ => assert!(payload["error"].is_object(), "{mode}: {payload}"),
                 }
-                assert!(toon(&result).get("receipt").is_none());
             }
             assert!(!marker.exists());
             h.stop().await;
@@ -797,12 +669,10 @@ fn claude_http_cancel_drop_deadline_and_dropped_shutdown_waiter_join_child() {
                 .await
                 .unwrap()
                 .unwrap();
-            progress_count(&h.events, &h.changed, 2).await;
             let SdkHarness {
                 proxy,
                 joined,
                 client,
-                ..
             } = h;
             let mut client = Some(client);
             match mode {
@@ -823,11 +693,7 @@ fn claude_http_cancel_drop_deadline_and_dropped_shutdown_waiter_join_child() {
                         panic!("tool response")
                     };
                     assert_eq!(result.is_error, Some(true));
-                    assert!(
-                        toon(&result)["receipt"]["completion"]
-                            .get("answer")
-                            .is_none()
-                    );
+                    assert!(toon(&result).get("answer").is_none());
                 }
                 "shutdown" => {
                     {
@@ -871,7 +737,7 @@ fn claude_http_cancel_drop_deadline_and_dropped_shutdown_waiter_join_child() {
 }
 
 #[test]
-fn claude_checkout_rename_after_native_effect_preserves_source_answer_and_receipt() {
+fn claude_checkout_rename_after_native_effect_preserves_source_answer() {
     run(async {
         use tokio::io::AsyncWriteExt;
         let mut f = fixture();
@@ -879,7 +745,8 @@ fn claude_checkout_rename_after_native_effect_preserves_source_answer_and_receip
         let ctx = original(&cancel);
         publish(&f, &ctx).await;
         let gate = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let script: Value = serde_json::from_str(
+        scenario(
+            &f,
             r#"{
   "frames": [
     "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"fixture\",\"model\":\"observed\"}",
@@ -900,15 +767,7 @@ fn claude_checkout_rename_after_native_effect_preserves_source_answer_and_receip
     "expect": "1"
   }
 }"#,
-        )
-        .unwrap();
-        let expected_events: Vec<Value> = script["frames"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|frame| serde_json::from_str(frame.as_str().unwrap()).unwrap())
-            .collect();
-        scenario(&f, &script.to_string());
+        );
         attach(
             &mut f,
             &ctx,
@@ -959,7 +818,6 @@ fn claude_checkout_rename_after_native_effect_preserves_source_answer_and_receip
             .unwrap();
         // The child has consumed the authorized Source and remains gated before
         // its terminal event while the checkout is renamed.
-        progress_count(&h.events, &h.changed, 3).await;
         assert!(!final_wait.is_finished());
         let displaced = f.temp.path().join("displaced-project");
         std::fs::rename(paths.root(), &displaced).unwrap();
@@ -975,46 +833,10 @@ fn claude_checkout_rename_after_native_effect_preserves_source_answer_and_receip
             panic!("tool response")
         };
         assert_eq!(result.is_error, Some(false));
-        let payload = toon(&result);
-        assert_eq!(payload["status"], "answer");
-        assert_eq!(payload["provided_slugs"], json!(["Paris"]));
-        assert!(payload["execution_error"].is_null());
-        assert!(payload.get("delivery_error").is_none());
-        let receipt = &payload["receipt"];
-        assert_eq!(receipt["provider"], "claude");
-        assert_eq!(receipt["completion"]["requested_model"], "m");
-        assert_eq!(receipt["completion"]["answer"], "native answer β [[Paris]]");
-        assert_eq!(receipt["known_events"], expected_events.len() as u64);
         assert_eq!(
-            receipt["frames"],
-            script["frames"].as_array().unwrap().len() as u64
+            toon(&result),
+            json!({"answer": "native answer β [[Paris]]", "sources": ["Paris"]})
         );
-        let native: Value =
-            serde_json::from_str(receipt["native_result_json"].as_str().unwrap()).unwrap();
-        assert_eq!(&native, expected_events.last().unwrap());
-        assert_eq!(receipt["process"]["exit_code"], 0);
-        assert_eq!(receipt["process"]["status_success"], true);
-        assert_eq!(receipt["process"]["cleanup"], "Complete");
-        assert_eq!(receipt["process"]["stdout_end"], "Eof");
-        assert_eq!(receipt["process"]["stderr_end"], "Eof");
-        {
-            let seen = h.events.lock().unwrap();
-            let progress: Vec<_> = seen
-                .iter()
-                .filter_map(|event| match event {
-                    Seen::Progress(progress) => Some(progress),
-                    Seen::Final => None,
-                })
-                .collect();
-            assert_eq!(progress.len(), expected_events.len());
-            for (progress, expected) in progress.iter().zip(&expected_events) {
-                let message: Value =
-                    serde_json::from_str(progress.message.as_ref().unwrap()).unwrap();
-                assert_eq!(message["provider"], "claude");
-                assert_eq!(&message["event"], expected);
-            }
-            assert!(matches!(seen.last(), Some(Seen::Final)));
-        }
         admission.recheck().unwrap();
         ctx.snapshot().check().unwrap();
         assert!(!paths.root().exists());

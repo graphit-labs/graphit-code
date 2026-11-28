@@ -17,7 +17,6 @@ use std::{
     io,
     num::NonZeroUsize,
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -186,59 +185,12 @@ async fn stop(
 use graphit_app::mcp_source::SourceProxy;
 use rmcp::{
     RoleClient, ServiceExt,
-    model::{
-        CallToolRequestParams, ClientRequest, JsonRpcMessage, ProgressNotificationParam,
-        ServerNotification, ServerResult,
-    },
-    service::{PeerRequestOptions, RxJsonRpcMessage, TxJsonRpcMessage},
-    transport::{Transport, async_rw::AsyncRwTransport},
+    model::{CallToolRequestParams, ClientRequest, ServerResult},
+    service::PeerRequestOptions,
+    transport::async_rw::AsyncRwTransport,
 };
 use serde_json::{Value, json};
 
-#[derive(Clone)]
-enum Seen {
-    Progress(ProgressNotificationParam),
-    Final,
-}
-struct Observe<T> {
-    inner: T,
-    events: Arc<Mutex<Vec<Seen>>>,
-    changed: Arc<tokio::sync::Notify>,
-}
-impl<T: Transport<RoleClient>> Transport<RoleClient> for Observe<T> {
-    type Error = T::Error;
-    fn send(
-        &mut self,
-        item: TxJsonRpcMessage<RoleClient>,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
-        self.inner.send(item)
-    }
-    async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleClient>> {
-        let item = self.inner.receive().await;
-        let seen = match &item {
-            Some(JsonRpcMessage::Notification(notification)) => match &notification.notification {
-                ServerNotification::ProgressNotification(event) => {
-                    Some(Seen::Progress(event.params.clone()))
-                }
-                _ => None,
-            },
-            Some(JsonRpcMessage::Response(response))
-                if matches!(response.result, ServerResult::CallToolResult(_)) =>
-            {
-                Some(Seen::Final)
-            }
-            _ => None,
-        };
-        if let Some(seen) = seen {
-            self.events.lock().unwrap().push(seen);
-            self.changed.notify_waiters();
-        }
-        item
-    }
-    async fn close(&mut self) -> Result<(), Self::Error> {
-        self.inner.close().await
-    }
-}
 fn ask(arguments: Value) -> CallToolRequestParams {
     let Value::Object(arguments) = arguments else {
         panic!("MCP arguments must be an object");
@@ -249,22 +201,6 @@ fn ask(arguments: Value) -> CallToolRequestParams {
 fn toon(result: &rmcp::model::CallToolResult) -> Value {
     graphit_core::structured_output::decode_toon(&result.content[0].as_text().unwrap().text)
         .unwrap()
-}
-async fn progress_delta(events: &Mutex<Vec<Seen>>, changed: &tokio::sync::Notify) {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let waiting = changed.notified();
-            tokio::pin!(waiting);
-            waiting.as_mut().enable();
-            if events.lock().unwrap().iter().any(|value|matches!(value, Seen::Progress(progress) if progress.message.as_deref().is_some_and(|message|message.contains("assistant.message_delta"))))
-            {
-                return;
-            }
-            waiting.await;
-        }
-    })
-    .await
-    .unwrap();
 }
 
 fn copilot_config(brand: &Brand) -> graphit_core::config::ConfigSnapshot {
@@ -307,8 +243,6 @@ struct McpHarness {
     proxy: SourceProxy,
     joined: tokio::task::JoinHandle<io::Result<()>>,
     client: rmcp::service::RunningService<RoleClient, ()>,
-    events: Arc<Mutex<Vec<Seen>>>,
-    changed: Arc<tokio::sync::Notify>,
 }
 impl McpHarness {
     async fn connect(
@@ -342,22 +276,11 @@ impl McpHarness {
         let owner = proxy.clone();
         let joined = tokio::spawn(async move { owner.serve_stream(read, write).await });
         let (read, write) = tokio::io::split(local);
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let changed = Arc::new(tokio::sync::Notify::new());
-        let client = ()
-            .serve(Observe {
-                inner: AsyncRwTransport::new_client(read, write),
-                events: Arc::clone(&events),
-                changed: Arc::clone(&changed),
-            })
-            .await
-            .unwrap();
+        let client = ().serve(AsyncRwTransport::new_client(read, write)).await.unwrap();
         Self {
             proxy,
             joined,
             client,
-            events,
-            changed,
         }
     }
     async fn stop(self) {
@@ -411,6 +334,9 @@ fn captured(f: &fixture_support::Fixture, mode: &str) -> Vec<(OsString, OsString
 fn arguments() -> Value {
     json!({"question":"  literal β\n  ","slugs":["Paris"],"model":"provider/literal;$(copilot)"})
 }
+fn answered() -> Value {
+    json!({"answer": ANSWER, "sources": ["Paris"]})
+}
 async fn release(f: &fixture_support::Fixture) -> Result<(), reqwest::Error> {
     let port = gate_port(&f.temp.path().join("gate.port")).await;
     reqwest::Client::new()
@@ -421,8 +347,9 @@ async fn release(f: &fixture_support::Fixture) -> Result<(), reqwest::Error> {
     Ok(())
 }
 
+/// The held peer publishes its gate after the main turn's deltas and turn end.
 async fn gate_port(path: &std::path::Path) -> u16 {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if let Ok(text) = std::fs::read_to_string(path)
                 && let Ok(port) = text.parse::<u16>()
@@ -434,20 +361,6 @@ async fn gate_port(path: &std::path::Path) -> u16 {
     })
     .await
     .unwrap()
-}
-fn assert_joined(payload: &Value) {
-    let process = &payload["receipt"]["process"];
-    assert_eq!(process["cleanup"], "Complete", "{payload}");
-    assert!(process["stdout_end"].is_string(), "{payload}");
-    assert!(process["stderr_end"].is_string(), "{payload}");
-}
-fn assert_success_process(payload: &Value) {
-    assert_joined(payload);
-    let process = &payload["receipt"]["process"];
-    assert_eq!(process["exit_code"], 0);
-    assert_eq!(process["status_success"], true);
-    assert_eq!(process["stdout_end"], "Eof");
-    assert_eq!(process["stderr_end"], "Eof");
 }
 #[test]
 fn compiled_cli_uses_captured_copilot_environment_literal_model_and_documentary_prompt() {
@@ -467,9 +380,9 @@ fn compiled_cli_uses_captured_copilot_environment_literal_model_and_documentary_
         cmd.env("PATH", "/unavailable-client-path")
             .env("COPILOT_CAPTURED_ENV", "different caller")
             .args([
+                "--json",
                 "knowledge",
                 "ask",
-                "--query",
                 "  literal β\n  ",
                 "--slug",
                 "Paris",
@@ -486,7 +399,8 @@ fn compiled_cli_uses_captured_copilot_environment_literal_model_and_documentary_
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert_eq!(output.stdout, format!("{}\n", ANSWER).as_bytes());
+        let payload: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(payload, answered());
         assert!(output.stderr.is_empty());
         let journal: Vec<Value> = std::fs::read_to_string(journal)
             .unwrap()
@@ -508,7 +422,7 @@ fn compiled_cli_uses_captured_copilot_environment_literal_model_and_documentary_
     });
 }
 #[test]
-fn http_mcp_requires_native_main_terminal_and_clean_process_and_preserves_raw_progress() {
+fn mcp_answers_only_from_native_main_terminal_and_clean_process() {
     run(async {
         for mode in [
             "answer",
@@ -536,58 +450,18 @@ fn http_mcp_requires_native_main_terminal_and_clean_process_and_preserves_raw_pr
             let h = McpHarness::connect(&f, &ctx, record.address(), Duration::from_secs(15)).await;
             let result = h.client.peer().call_tool(ask(arguments())).await.unwrap();
             let payload = toon(&result);
-            {
-                let seen = h.events.lock().unwrap();
-                assert!(!seen.iter().any(|seen|matches!(seen,Seen::Progress(progress) if progress.message.as_deref().is_some_and(|message|message.contains("private-native-error-canary")))));
-            }
             if matches!(
                 mode,
                 "answer" | "transient" | "fragmented" | "final_fragment"
             ) {
-                assert_ne!(result.is_error, Some(true));
-                assert_eq!(payload["receipt"]["provider"], "copilot");
-                assert_joined(&payload);
-                assert_eq!(payload["status"], "answer");
-                assert_eq!(payload["receipt"]["completion"]["answer"], ANSWER);
-                assert!(
-                    uuid::Uuid::parse_str(payload["receipt"]["session_id"].as_str().unwrap())
-                        .is_ok()
-                );
-                assert_eq!(payload["receipt"]["prompt_id"], "native-prompt");
-                assert_eq!(payload["receipt"]["turn_id"], "main-turn");
-                assert_success_process(&payload);
-                let native: Value = serde_json::from_str(
-                    payload["receipt"]["native_result_json"].as_str().unwrap(),
-                )
-                .unwrap();
-                assert_eq!(native["type"], "result");
-                assert_eq!(native["exitCode"], 0);
-                assert_eq!(native["sessionId"], payload["receipt"]["session_id"]);
-                let seen = h.events.lock().unwrap();
-                let messages: Vec<_> = seen
-                    .iter()
-                    .filter_map(|seen| match seen {
-                        Seen::Progress(value) => value.message.as_deref(),
-                        _ => None,
-                    })
-                    .collect();
-                assert_eq!(payload["receipt"]["accepted_notifications"], messages.len());
-                assert!(
-                    messages
-                        .iter()
-                        .any(|message| message.contains("assistant.message_delta"))
-                );
-                assert!(
-                    messages
-                        .iter()
-                        .any(|message| message.contains("tool-canary"))
-                );
-                assert!(matches!(seen.last(), Some(Seen::Final)));
+                assert_ne!(result.is_error, Some(true), "mode={mode}: {payload}");
+                assert_eq!(payload, answered(), "mode={mode}");
             } else {
-                // Agent delivery reduces every tool error to one `{error:{code,message}}`
-                // shape; failure receipts are asserted by the admin handler tests.
                 assert_eq!(result.is_error, Some(true), "mode={mode}");
-                assert!(payload["error"].is_object(), "mode={mode}: {payload}");
+                assert!(
+                    payload["error"]["code"].is_string(),
+                    "mode={mode}: {payload}"
+                );
                 assert!(!payload.to_string().contains("private-native-error-canary"));
             }
             h.stop().await;
@@ -596,7 +470,7 @@ fn http_mcp_requires_native_main_terminal_and_clean_process_and_preserves_raw_pr
     });
 }
 #[test]
-fn compiled_global_stdio_streams_copilot_before_native_terminal_and_process_retirement() {
+fn compiled_global_stdio_waits_for_copilot_native_terminal_and_process_retirement() {
     run(async {
         let f = fixture();
         let cancel = Cancellation::default();
@@ -617,17 +491,11 @@ fn compiled_global_stdio_streams_copilot_before_native_terminal_and_process_reti
             .await
             .unwrap();
         let mut child = cmd.spawn().unwrap();
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let changed = Arc::new(tokio::sync::Notify::new());
         let client = ()
-            .serve(Observe {
-                inner: AsyncRwTransport::new_client(
-                    child.stdout.take().unwrap(),
-                    child.stdin.take().unwrap(),
-                ),
-                events: Arc::clone(&events),
-                changed: Arc::clone(&changed),
-            })
+            .serve(AsyncRwTransport::new_client(
+                child.stdout.take().unwrap(),
+                child.stdin.take().unwrap(),
+            ))
             .await
             .unwrap();
         let mut input = arguments();
@@ -641,16 +509,8 @@ fn compiled_global_stdio_streams_copilot_before_native_terminal_and_process_reti
             .await
             .unwrap();
         let completion = tokio::spawn(handle.await_response());
-        progress_delta(&events, &changed).await;
-        assert!(!completion.is_finished());
-        assert!(
-            !events
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|value| matches!(value, Seen::Final))
-        );
         let port = gate_port(&port_path).await;
+        assert!(!completion.is_finished());
         reqwest::Client::new()
             .post(format!("http://127.0.0.1:{port}/fixture/release"))
             .send()
@@ -667,10 +527,7 @@ fn compiled_global_stdio_streams_copilot_before_native_terminal_and_process_reti
         else {
             panic!("call tool result")
         };
-        let payload = toon(&result);
-        assert_eq!(payload["receipt"]["completion"]["answer"], ANSWER);
-        assert_joined(&payload);
-        assert!(matches!(events.lock().unwrap().last(), Some(Seen::Final)));
+        assert_eq!(toon(&result), answered());
         client.cancel().await.unwrap();
         let output = tokio::time::timeout(Duration::from_secs(15), child.wait_with_output())
             .await
@@ -708,7 +565,7 @@ fn actual_read_denial_prevents_copilot_spawn() {
     });
 }
 #[test]
-fn renaming_project_after_copilot_delta_preserves_answer_source_and_cleanup() {
+fn renaming_project_after_copilot_delta_preserves_answer_and_source() {
     run(async {
         let mut f = fixture();
         let cancel = Cancellation::default();
@@ -729,7 +586,7 @@ fn renaming_project_after_copilot_delta_preserves_answer_source_and_cleanup() {
             .await
             .unwrap();
         let completion = tokio::spawn(handle.await_response());
-        progress_delta(&h.events, &h.changed).await;
+        gate_port(&f.temp.path().join("gate.port")).await;
         assert!(!completion.is_finished());
         let displaced = f.temp.path().join("displaced-project");
         std::fs::rename(f.projects[0].0.root(), &displaced).unwrap();
@@ -746,25 +603,8 @@ fn renaming_project_after_copilot_delta_preserves_answer_source_and_cleanup() {
             panic!("call tool result")
         };
         let payload = toon(&result);
-        assert_eq!(result.is_error, Some(false), "{payload}");
-        assert_eq!(payload["status"], "answer");
-        assert!(payload["generation"]["version"].is_u64());
-        assert!(payload["generation"].get("corpus_uri").is_none());
-        assert_eq!(payload["provided_slugs"], json!(["Paris"]));
-        assert!(payload["execution_error"].is_null(), "{payload}");
-        assert!(payload["delivery_error"].is_null(), "{payload}");
-        assert_eq!(payload["receipt"]["provider"], "copilot");
-        assert_eq!(payload["receipt"]["completion"]["answer"], ANSWER);
-        assert_success_process(&payload);
-        let native: Value =
-            serde_json::from_str(payload["receipt"]["native_result_json"].as_str().unwrap())
-                .unwrap();
-        assert_eq!(native["type"], "result");
-        assert_eq!(native["exitCode"], 0);
-        assert_eq!(native["sessionId"], payload["receipt"]["session_id"]);
-        assert!(uuid::Uuid::parse_str(payload["receipt"]["session_id"].as_str().unwrap()).is_ok());
-        assert_eq!(payload["receipt"]["prompt_id"], "native-prompt");
-        assert_eq!(payload["receipt"]["turn_id"], "main-turn");
+        assert_ne!(result.is_error, Some(true), "{payload}");
+        assert_eq!(payload, answered());
         let journal: Vec<Value> = std::fs::read_to_string(f.temp.path().join("native.journal"))
             .unwrap()
             .lines()
@@ -777,18 +617,6 @@ fn renaming_project_after_copilot_delta_preserves_answer_source_and_cleanup() {
         assert_eq!(documentary["question"], arguments()["question"]);
         assert_eq!(documentary["pages"][0]["slug"], "Paris");
         assert_eq!(documentary["pages"][0]["body"], "Paris é a capital.\n");
-        {
-            let seen = h.events.lock().unwrap();
-            let messages: Vec<_> = seen
-                .iter()
-                .filter_map(|seen| match seen {
-                    Seen::Progress(value) => value.message.as_deref(),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(payload["receipt"]["accepted_notifications"], messages.len());
-            assert!(matches!(seen.last(), Some(Seen::Final)));
-        }
         h.stop().await;
         stop(&f, served, &record, ctx.snapshot()).await;
     });
@@ -815,7 +643,7 @@ fn actual_source_shutdown_joins_active_copilot_after_abandoned_request_waiter() 
             .await
             .unwrap();
         let completion = tokio::spawn(request.await_response());
-        progress_delta(&h.events, &h.changed).await;
+        gate_port(&f.temp.path().join("gate.port")).await;
         assert!(!completion.is_finished());
         completion.abort();
         let _ = completion.await;

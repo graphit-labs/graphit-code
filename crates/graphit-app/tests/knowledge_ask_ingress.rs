@@ -157,7 +157,7 @@ fn run(test: impl std::future::Future<Output = ()> + Send + 'static) {
         .unwrap();
 }
 #[test]
-fn compiled_cli_preserves_query_model_and_startup_capture_and_writes_only_final_answer() {
+fn compiled_cli_preserves_question_model_and_startup_capture_and_writes_only_answer_and_sources() {
     run(async {
         let brand = Brand::new(env!("GRAPHIT_COMPILED_BUILD_BRAND")).unwrap();
         let f = fixture_support::fixture(
@@ -197,9 +197,9 @@ fn compiled_cli_preserves_query_model_and_startup_capture_and_writes_only_final_
         cmd.env("PATH", "/no-codex-in-client-path")
             .env("CAPTURED", "client differs")
             .args([
+                "--json",
                 "knowledge",
                 "ask",
-                "--query",
                 "  literal β\n  ",
                 "--slug",
                 "Paris",
@@ -212,7 +212,10 @@ fn compiled_cli_preserves_query_model_and_startup_capture_and_writes_only_final_
             "compiled Ask failed: {}",
             String::from_utf8_lossy(&result.stderr)
         );
-        assert_eq!(result.stdout, "actual β [[Paris]]\n".as_bytes());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap(),
+            serde_json::json!({"answer":"actual β [[Paris]]","sources":["Paris"]})
+        );
         assert!(result.stderr.is_empty());
         std::fs::write(
             program.with_extension("fixture.json"),
@@ -224,65 +227,32 @@ fn compiled_cli_preserves_query_model_and_startup_capture_and_writes_only_final_
             .unwrap(),
         )
         .unwrap();
-        for mode in ["fts", "hybrid"] {
-            let mut automatic = command();
-            automatic
-                .env("PATH", "/no-codex-in-client-path")
-                .env("CAPTURED", "client differs")
-                .args([
-                    "knowledge",
-                    "ask",
-                    "--query",
-                    "Paris",
-                    "--retrieval",
-                    mode,
-                    "--top-k",
-                    "1",
-                    "--model",
-                    "retrieval model;$(native)",
-                ]);
-            let automatic = cli_daemon::output(automatic).await;
-            assert!(
-                automatic.status.success(),
-                "{}",
-                String::from_utf8_lossy(&automatic.stderr)
-            );
-            assert_eq!(automatic.stdout, "retrieved β [[Paris]]\n".as_bytes());
-            assert!(automatic.stderr.is_empty());
-        }
-        for flags in [
-            vec!["--retrieval", "fts"],
-            vec!["--retrieval", "fts", "--top-k", "0"],
-            vec!["--retrieval", "fts", "--top-k", "1", "--slug", "Paris"],
-            vec!["--retrieval", "fts", "--top-k", "1", "--metric", "dot"],
-            vec!["--slug", "Paris", "--top-k", "1"],
-        ] {
-            let mut invalid = command();
-            invalid
-                .args([
-                    "knowledge",
-                    "ask",
-                    "--query",
-                    "Paris",
-                    "--model",
-                    "literal model;$(native)",
-                ])
-                .args(flags);
-            let invalid = cli_daemon::output(invalid).await;
-            assert!(!invalid.status.success());
-            assert!(invalid.stdout.is_empty());
-        }
+        // Without slugs the service retrieves the pages it gives the provider.
+        let mut automatic = command();
+        automatic
+            .env("PATH", "/no-codex-in-client-path")
+            .env("CAPTURED", "client differs")
+            .args([
+                "--json",
+                "knowledge",
+                "ask",
+                "Paris",
+                "--model",
+                "retrieval model;$(native)",
+            ]);
+        let automatic = cli_daemon::output(automatic).await;
+        assert!(
+            automatic.status.success(),
+            "{}",
+            String::from_utf8_lossy(&automatic.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&automatic.stdout).unwrap(),
+            serde_json::json!({"answer":"retrieved β [[Paris]]","sources":["Paris"]})
+        );
+        assert!(automatic.stderr.is_empty());
         let mut invalid = command();
-        invalid.args([
-            "knowledge",
-            "ask",
-            "--query",
-            "q",
-            "--slug",
-            "missing",
-            "--model",
-            "m",
-        ]);
+        invalid.args(["knowledge", "ask", "q", "--slug", "missing", "--model", "m"]);
         let invalid = cli_daemon::output(invalid).await;
         assert!(!invalid.status.success());
         assert!(invalid.stdout.is_empty());
@@ -316,16 +286,7 @@ fn missing_optional_codex_keeps_source_and_compiled_ask_has_actionable_error() {
             .await
             .unwrap();
         let mut cmd = command();
-        cmd.args([
-            "knowledge",
-            "ask",
-            "--query",
-            "q",
-            "--slug",
-            "Paris",
-            "--model",
-            "m",
-        ]);
+        cmd.args(["knowledge", "ask", "q", "--slug", "Paris", "--model", "m"]);
         let output = cli_daemon::output(cmd).await;
         assert!(!output.status.success());
         assert!(output.stdout.is_empty());
@@ -403,9 +364,9 @@ fn compiled_cli_kiro_v3_preserves_captured_inputs_and_waits_for_terminal() {
                 "different client question",
             )
             .args([
+                "--json",
                 "knowledge",
                 "ask",
-                "--query",
                 query,
                 "--slug",
                 "Paris",
@@ -470,7 +431,10 @@ fn compiled_cli_kiro_v3_preserves_captured_inputs_and_waits_for_terminal() {
         std::fs::write(journal.with_extension("finish"), b"finish").unwrap();
         let output = cli_daemon::child_output(child, Duration::from_secs(10)).await;
         assert!(output.status.success(), "compiled Kiro V3 Ask must succeed");
-        assert_eq!(output.stdout, b"fresh fixture answer\n");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+            serde_json::json!({"answer":"fresh fixture answer","sources":["Paris"]})
+        );
         assert!(output.stderr.is_empty());
         let events = std::fs::read_to_string(&journal).unwrap();
         let events: Vec<_> = events.lines().collect();

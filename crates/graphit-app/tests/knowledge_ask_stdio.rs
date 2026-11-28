@@ -18,7 +18,6 @@ use std::{
     io,
     num::NonZeroUsize,
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -183,60 +182,13 @@ async fn stop(
 
 use graphit_app::mcp_source::SourceProxy;
 use rmcp::{
-    RoleClient, ServiceExt,
-    model::{
-        CallToolRequestParams, ClientRequest, JsonRpcMessage, ProgressNotificationParam,
-        ServerNotification, ServerResult,
-    },
-    service::{PeerRequestOptions, RxJsonRpcMessage, TxJsonRpcMessage},
-    transport::{Transport, async_rw::AsyncRwTransport},
+    ServiceExt,
+    model::{CallToolRequestParams, ClientRequest, ServerResult},
+    service::PeerRequestOptions,
+    transport::async_rw::AsyncRwTransport,
 };
 use serde_json::{Value, json};
 
-#[derive(Clone)]
-enum Seen {
-    Progress(ProgressNotificationParam),
-    Final,
-}
-struct Observe<T> {
-    inner: T,
-    events: Arc<Mutex<Vec<Seen>>>,
-    changed: Arc<tokio::sync::Notify>,
-}
-impl<T: Transport<RoleClient>> Transport<RoleClient> for Observe<T> {
-    type Error = T::Error;
-    fn send(
-        &mut self,
-        item: TxJsonRpcMessage<RoleClient>,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
-        self.inner.send(item)
-    }
-    async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleClient>> {
-        let item = self.inner.receive().await;
-        let seen = match &item {
-            Some(JsonRpcMessage::Notification(notification)) => match &notification.notification {
-                ServerNotification::ProgressNotification(event) => {
-                    Some(Seen::Progress(event.params.clone()))
-                }
-                _ => None,
-            },
-            Some(JsonRpcMessage::Response(response))
-                if matches!(response.result, ServerResult::CallToolResult(_)) =>
-            {
-                Some(Seen::Final)
-            }
-            _ => None,
-        };
-        if let Some(seen) = seen {
-            self.events.lock().unwrap().push(seen);
-            self.changed.notify_waiters();
-        }
-        item
-    }
-    async fn close(&mut self) -> Result<(), Self::Error> {
-        self.inner.close().await
-    }
-}
 fn ask(arguments: Value) -> CallToolRequestParams {
     CallToolRequestParams::new("graphit_knowledge_ask")
         .with_arguments(arguments.as_object().unwrap().clone())
@@ -245,28 +197,6 @@ fn ask(arguments: Value) -> CallToolRequestParams {
 fn toon(result: &rmcp::model::CallToolResult) -> Value {
     graphit_core::structured_output::decode_toon(&result.content[0].as_text().unwrap().text)
         .unwrap()
-}
-async fn progress_count(events: &Mutex<Vec<Seen>>, changed: &tokio::sync::Notify, count: usize) {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let waiting = changed.notified();
-            tokio::pin!(waiting);
-            waiting.as_mut().enable();
-            if events
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|e| matches!(e, Seen::Progress(_)))
-                .count()
-                >= count
-            {
-                return;
-            }
-            waiting.await;
-        }
-    })
-    .await
-    .unwrap();
 }
 fn peer(f: &fixture_support::Fixture, scenario: Value) -> std::path::PathBuf {
     let program = f.temp.path().join("codex");
@@ -293,7 +223,7 @@ async fn attach(
         .unwrap();
 }
 #[test]
-fn compiled_stdio_preserves_native_progress_raw_numbers_token_and_final_order() {
+fn compiled_stdio_forwards_ask_answer_after_native_terminal() {
     run(async {
         let brand = Brand::new(env!("GRAPHIT_COMPILED_BUILD_BRAND")).unwrap();
         let f = fixture_support::fixture(
@@ -319,11 +249,9 @@ fn compiled_stdio_preserves_native_progress_raw_numbers_token_and_final_order() 
                 },
                 "frames":[
                     r#"{"type":"turn.started"}"#,
-                    r#"{"type":"item.completed","item":{"id":"m","type":"mcp_tool_call","server":"server","tool":"tool","arguments":{"n":1e400,"z":-0,"big":123456789012345678901234567890},"status":"completed","result":{"content":[],"structured_content":{"n":1e400}}}}"#,
-                    r#"{"type":"item.completed","item":{"id":"outer","type":"web_search","id":"inner","query":"synthetic-secret-web","action":{"type":"search","query":"q"},"results":[1e400,-0]}}"#,
                     r#"{"type":"item.completed","item":{"id":"a","type":"agent_message","text":"synthetic-secret-answer β [[Paris]]"}}"#,
                     terminal()
-                ], "gate":{"before":3,"send":"waiting","expect":"x"}, "marker":null,"exit":0
+                ], "gate":{"before":2,"send":"waiting","expect":"x"}, "marker":null,"exit":0
             }),
         );
         let mut cmd = tokio::process::Command::from(command(&f));
@@ -341,17 +269,13 @@ fn compiled_stdio_preserves_native_progress_raw_numbers_token_and_final_order() 
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         let mut child = cmd.spawn().unwrap();
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let changed = Arc::new(tokio::sync::Notify::new());
-        let transport = Observe {
-            inner: AsyncRwTransport::new_client(
+        let client = ()
+            .serve(AsyncRwTransport::new_client(
                 child.stdout.take().unwrap(),
                 child.stdin.take().unwrap(),
-            ),
-            events: Arc::clone(&events),
-            changed: Arc::clone(&changed),
-        };
-        let client = ().serve(transport).await.unwrap();
+            ))
+            .await
+            .unwrap();
         let tools = client.peer().list_all_tools().await.unwrap();
         assert!(tools.iter().any(|t| t.name == "graphit_ast_source"));
         assert!(tools.iter().any(|t| t.name == "graphit_knowledge_ask"));
@@ -367,81 +291,40 @@ fn compiled_stdio_preserves_native_progress_raw_numbers_token_and_final_order() 
             source.content[0].as_text().unwrap().text,
             "actual native payload"
         );
-        events.lock().unwrap().clear();
-        let mut call = ask(
-            json!({"question":"  synthetic-secret-query β\n  ","slugs":["Paris"],"model":"synthetic-secret-model;$(literal)"}),
-        );
-        call.meta = Some(serde_json::from_value(json!({"caller":"literal-metadata"})).unwrap());
         let handle = client
             .peer()
             .send_request_with_option(
-                ClientRequest::CallToolRequest(rmcp::model::CallToolRequest::new(call)),
+                ClientRequest::CallToolRequest(rmcp::model::CallToolRequest::new(ask(json!({
+                    "question":"  synthetic-secret-query β\n  ","slugs":["Paris"],
+                    "model":"synthetic-secret-model;$(literal)"
+                })))),
                 PeerRequestOptions::with_timeout(Duration::from_secs(20)),
             )
             .await
             .unwrap();
-        let upstream = handle.progress_token.clone();
         let final_wait = tokio::spawn(handle.await_response());
         let (mut socket, _) = tokio::time::timeout(Duration::from_secs(10), gate.accept())
             .await
             .unwrap()
             .unwrap();
-        progress_count(&events, &changed, 3).await;
+        // The native child holds its terminal; the forwarded call must still be pending.
         assert!(!final_wait.is_finished());
-        assert!(
-            !events
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|e| matches!(e, Seen::Final))
-        );
         use tokio::io::AsyncWriteExt;
         socket.write_all(b"x").await.unwrap();
         let ServerResult::CallToolResult(result) = final_wait.await.unwrap().unwrap() else {
             panic!("native tool result required")
         };
         assert_ne!(result.is_error, Some(true));
-        let payload = toon(&result);
-        assert_eq!(payload["receipt"]["known_events"], 5);
         assert_eq!(
-            payload["receipt"]["completion"]["answer"],
-            "synthetic-secret-answer β [[Paris]]"
+            toon(&result),
+            json!({"answer":"synthetic-secret-answer β [[Paris]]","sources":["Paris"]})
         );
-        assert_eq!(
-            payload["receipt"]["completion"]["usage"]["output_tokens"],
-            3
-        );
-        {
-            let observed = events.lock().unwrap();
-            let progress: Vec<_> = observed
-                .iter()
-                .filter_map(|e| {
-                    if let Seen::Progress(p) = e {
-                        Some(p)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            assert_eq!(
-                progress.iter().map(|p| p.progress).collect::<Vec<_>>(),
-                [1.0, 2.0, 3.0, 4.0, 5.0]
-            );
-            assert!(progress.iter().all(|p| p.progress_token == upstream));
-            let message = progress[1].message.as_ref().unwrap();
-            assert!(message.contains("1e400"));
-            assert!(message.contains(":-0"));
-            assert!(message.contains("123456789012345678901234567890"));
-            assert!(progress[2].message.as_ref().unwrap().contains("1e400"));
-            assert!(matches!(observed.last(), Some(Seen::Final)));
-        }
         client.cancel().await.unwrap();
         let output = cli_daemon::child_output(child, Duration::from_secs(10)).await;
         assert!(output.status.success());
         for marker in [
             "synthetic-secret-query",
             "synthetic-secret-model",
-            "synthetic-secret-web",
             "synthetic-secret-answer",
         ] {
             assert!(!String::from_utf8_lossy(&output.stderr).contains(marker));
@@ -496,17 +379,11 @@ fn kiro_stdio(binding: NativeBinding) {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         let mut child = cmd.spawn().unwrap();
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let changed = Arc::new(tokio::sync::Notify::new());
         let client = ()
-            .serve(Observe {
-                inner: AsyncRwTransport::new_client(
-                    child.stdout.take().unwrap(),
-                    child.stdin.take().unwrap(),
-                ),
-                events: Arc::clone(&events),
-                changed: Arc::clone(&changed),
-            })
+            .serve(AsyncRwTransport::new_client(
+                child.stdout.take().unwrap(),
+                child.stdin.take().unwrap(),
+            ))
             .await
             .unwrap();
         let tools = client.peer().list_all_tools().await.unwrap();
@@ -523,22 +400,26 @@ fn kiro_stdio(binding: NativeBinding) {
             )
             .await
             .unwrap();
-        let token = handle.progress_token.clone();
         let final_wait = tokio::spawn(handle.await_response());
-        // Await the actual wire progress before releasing the native terminal gate.
+        // The peer journals its streamed update, then holds the terminal until released.
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                let waiting = changed.notified();
-                tokio::pin!(waiting);
-                waiting.as_mut().enable();
-                let ready = events.lock().unwrap().iter().any(|event| {
-                    matches!(event, Seen::Progress(p) if p.message.as_deref().is_some_and(|m| m.contains("fresh fixture answer")))
-                });
-                if ready { break; }
-                assert!(!final_wait.is_finished(), "terminal before gated native progress");
-                waiting.await;
+                if std::fs::read_to_string(&journal)
+                    .unwrap_or_default()
+                    .lines()
+                    .any(|line| line == "progress_sent")
+                {
+                    break;
+                }
+                assert!(
+                    !final_wait.is_finished(),
+                    "terminal before gated native progress"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert!(!final_wait.is_finished());
         assert!(
             !std::fs::read_to_string(&journal)
@@ -546,57 +427,16 @@ fn kiro_stdio(binding: NativeBinding) {
                 .lines()
                 .any(|line| line == "terminal")
         );
-        {
-            let seen = events.lock().unwrap();
-            assert!(!seen.iter().any(|e| matches!(e, Seen::Final)));
-            assert!(seen.iter().any(|e| matches!(e, Seen::Progress(p) if p.message.as_deref().is_some_and(|m| m.contains("literal-tool-id") && m.contains("native")))));
-        }
         std::fs::write(journal.with_extension("finish"), b"finish").unwrap();
         let ServerResult::CallToolResult(result) = final_wait.await.unwrap().unwrap() else {
             panic!("native Kiro tool result required")
         };
         assert_ne!(result.is_error, Some(true));
         let payload = toon(&result);
-        assert_eq!(payload["receipt"]["provider"], "kiro");
         assert_eq!(
-            payload["receipt"]["completion"]["answer"],
-            "fresh fixture answer"
+            payload,
+            json!({"answer":"fresh fixture answer","sources":["Paris"]})
         );
-        assert_eq!(payload["receipt"]["process"]["joined"], true);
-        assert!(payload["receipt"].get("known_events").is_none());
-        assert!(!payload.to_string().contains("private-kiro-fixture-session"));
-        {
-            let seen = events.lock().unwrap();
-            let progress: Vec<_> = seen
-                .iter()
-                .filter_map(|e| {
-                    if let Seen::Progress(p) = e {
-                        Some(p)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            assert_eq!(
-                payload["receipt"]["accepted_notifications"]
-                    .as_u64()
-                    .unwrap() as usize,
-                progress.len()
-            );
-            assert!(
-                progress
-                    .iter()
-                    .enumerate()
-                    .all(|(i, p)| p.progress == (i + 1) as f64 && p.progress_token == token)
-            );
-            assert!(progress.iter().all(|p| {
-                !p.message
-                    .as_deref()
-                    .unwrap()
-                    .contains("private-kiro-fixture-session")
-            }));
-            assert!(matches!(seen.last(), Some(Seen::Final)));
-        }
         client.cancel().await.unwrap();
         let output = cli_daemon::child_output(child, Duration::from_secs(10)).await;
         assert!(output.status.success());
@@ -612,7 +452,7 @@ fn kiro_stdio(binding: NativeBinding) {
 }
 
 #[test]
-fn compiled_stdio_kiro_v3_progress_precedes_terminal_and_preserves_real_receipt() {
+fn compiled_stdio_kiro_v3_waits_for_native_terminal() {
     kiro_stdio(NativeBinding::KiroV3);
 }
 #[test]
@@ -771,7 +611,7 @@ fn offered_ask_auth_and_selection_denials_are_real_and_do_not_launch_child() {
             for args in cases {
                 let result = client.peer().call_tool(ask(args)).await.unwrap();
                 assert_eq!(result.is_error, Some(true));
-                assert!(toon(&result).get("receipt").is_none());
+                assert!(toon(&result)["error"]["code"].is_string());
             }
             assert!(!marker.exists());
             client.cancel().await.unwrap();

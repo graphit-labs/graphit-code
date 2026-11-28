@@ -80,7 +80,7 @@ fn owner_constructor_accepts_canonical_spelling_and_denies_another_installation(
 
 #[cfg(unix)]
 #[test]
-fn owner_constructor_keeps_logical_selection_without_granting_runtime_authority() {
+fn owner_constructor_keeps_logical_selection_after_the_root_moves() {
     run(async {
         let cancel = Cancellation::default();
         let ctx = context(&cancel);
@@ -93,7 +93,7 @@ fn owner_constructor_keeps_logical_selection_without_granting_runtime_authority(
         let held = f.temp.path().join("held-installation");
         std::fs::rename(f.paths.root(), held).unwrap();
         std::fs::create_dir(f.paths.root()).unwrap();
-        let owner = NativeInstallHttp::new(
+        NativeInstallHttp::new(
             Arc::clone(&f.auth),
             f.paths.clone(),
             f.registry.clone(),
@@ -101,7 +101,6 @@ fn owner_constructor_keeps_logical_selection_without_granting_runtime_authority(
             CancellationToken::new(),
         )
         .unwrap();
-        assert!(owner.0.auth.runtime().check(ctx.snapshot()).is_err());
     });
 }
 

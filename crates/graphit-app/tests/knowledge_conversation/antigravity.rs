@@ -87,28 +87,10 @@ fn antigravity_incoming_continuity_cold_reopen_selected_binding_and_user_isolati
                     result.structured_content
                 );
                 let payload = result.structured_content.unwrap();
-                assert_eq!(payload["persistence"]["status"], "persisted");
-                assert_eq!(
-                    payload["persistence"]["conversation"]["engine"],
-                    "antigravity"
-                );
-                assert!(
-                    payload["persistence"]["conversation"]
-                        .get("native_id")
-                        .is_none()
-                );
-                assert_eq!(payload["receipt"]["completion"]["answer"], "Paris answer");
-                let native: Value = serde_json::from_str(
-                    payload["receipt"]["native_result_json"].as_str().unwrap(),
-                )
-                .unwrap();
-                assert_eq!(native["result"]["num_turns"], 13);
-                assert_eq!(native["result"]["usage"]["total_tokens"], 13023);
-                assert_eq!(native["result"]["duration_seconds"], 42.125);
-                assert_eq!(
-                    payload["receipt"]["observed_init"]["model"],
-                    "observed-native"
-                );
+                assert_eq!(payload["answer"], "Paris answer");
+                assert_eq!(payload["sources"], json!(["Paris"]));
+                assert_eq!(payload["conversation"]["engine"], "antigravity");
+                assert!(payload["conversation"].get("native_id").is_none());
             }
             if restart == 1 {
                 let other =
@@ -201,7 +183,6 @@ fn antigravity_incoming_native_failures_never_publish_answer_or_create_binding()
                 "{query}: {:?}",
                 result.structured_content
             );
-            let payload = result.structured_content.unwrap();
             let cause = match query {
                 "mismatch" => "Sink(ConsumerFailed)",
                 "missing init" | "result mismatch" => "State",
@@ -211,41 +192,9 @@ fn antigravity_incoming_native_failures_never_publish_answer_or_create_binding()
                 "nonzero" => "NonzeroExit",
                 _ => unreachable!(),
             };
-            assert_eq!(payload["execution_error"], cause, "{query}: {payload}");
-            assert!(payload["receipt"].get("classification").is_none());
-            let known = payload["receipt"]["known_events"].as_u64().unwrap();
-            if query == "mismatch" || query == "missing init" {
-                assert_eq!(
-                    known, 0,
-                    "unconfirmed session must not accept a known event"
-                );
-            } else {
-                assert!(known >= 1, "{query}: native Init prefix lost");
-            }
-            assert!(payload["receipt"]["frames"].as_u64().unwrap() >= 1);
-            assert!(payload["receipt"]["frames"].as_u64().unwrap() >= known);
-            assert!(
-                payload["receipt"]["process"]["observed"]["stdout"]
-                    .as_u64()
-                    .unwrap()
-                    > 0
-            );
-            if query != "mismatch" && query != "missing init" {
-                assert!(payload["receipt"]["accepted"]["stdout"].as_u64().unwrap() > 0);
-            }
-            if query == "nonzero" {
-                assert_eq!(payload["receipt"]["process"]["exit_code"], 7);
-            }
-
-            assert!(
-                payload["receipt"]["completion"].get("answer").is_none(),
-                "{query}: {payload}"
-            );
-            assert!(
-                payload["receipt"].get("native_result_json").is_none()
-                    || payload["receipt"]["native_result_json"].is_null()
-            );
-            assert!(payload["persistence"].get("conversation").is_none());
+            let (code, message) = tool_error(&result);
+            assert_eq!(code, "ask_failed", "{query}: {message}");
+            assert!(message.contains(cause), "{query}: {message}");
         }
         let listed = client
             .call_tool(
@@ -425,22 +374,20 @@ fn antigravity_incoming_progress_precedes_exit_and_actual_cleanup_releases_write
                     else {
                         panic!("call result")
                     };
-                    let payload = result.structured_content.unwrap();
-                    assert_eq!(result.is_error, Some(mode == "store-fault"), "{payload}");
                     if mode == "store-fault" {
-                        assert_eq!(payload["persistence"]["status"], "failed");
-                        assert!(payload["receipt"]["completion"].get("answer").is_none());
-                        assert!(payload["receipt"]["native_result_json"].is_null());
+                        let (code, message) = tool_error(&result);
+                        assert_eq!(code, "conversation_not_saved", "{message}");
                         assert_eq!(
                             std::fs::read(&target).unwrap(),
                             b"foreign-owned-destination"
                         );
                     } else {
-                        assert_eq!(payload["persistence"]["status"], "persisted");
-                        assert!(payload["receipt"]["completion"]["answer"].is_string());
+                        assert_eq!(result.is_error, Some(false), "{result:?}");
+                        let payload = result.structured_content.unwrap();
+                        assert!(payload["answer"].is_string());
+                        assert!(payload["conversation"].is_object());
                         assert!(target.is_file());
                     }
-                    assert_eq!(payload["receipt"]["process"]["cleanup"], "Complete");
                 }
             }
             if mode == "cancel" {

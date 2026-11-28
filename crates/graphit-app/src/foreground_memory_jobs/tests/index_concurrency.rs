@@ -192,7 +192,8 @@ async fn project_writer_contention_does_not_serialize_another_project_index() {
         });
         let listener = foreground.listener.take().unwrap();
         let server = source.clone();
-        let serving = tokio::spawn(async move { server.serve(listener).await });
+        let serving =
+            tokio::spawn(async move { crate::source_server::Handlers::serve(&server, listener).await });
         let mut completed = None;
         let consumer = std::panic::AssertUnwindSafe(async {
             tokio::time::timeout(Duration::from_secs(30), async {
@@ -212,7 +213,7 @@ async fn project_writer_contention_does_not_serialize_another_project_index() {
                     query["project_version"] = selection["project_version"].clone();
                     let mut results = Vec::<serde_json::Value>::new();
                     for (tool, args) in [("ast_schema", selection), ("ast_query", query)] {
-                        results.push(crate::cli_catalog::admin_call(&fixture.installation, tool, args, &original).await.unwrap());
+                        results.push(crate::cli_catalog::handler_call(&fixture.installation, tool, args, &original).await.unwrap());
                     }
                     results
                 };

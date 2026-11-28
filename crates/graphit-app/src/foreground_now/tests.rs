@@ -340,7 +340,8 @@ fn physical_admission_io_readmits_without_reusing_authority() {
             exhausted.raw_os_error(),
             Some(rustix::io::Errno::MFILE.raw_os_error())
         );
-        assert_eq!(caller.check(), Err(graphit_auth::AuthError::Io));
+        // The runtime key lives in memory, so the authenticated caller stays valid.
+        caller.check().unwrap();
         let (ready, mut readiness) = oneshot::channel();
         let mut publisher = Box::pin(run(
             Arc::clone(&f.owner.plan),

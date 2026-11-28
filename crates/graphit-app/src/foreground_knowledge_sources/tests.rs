@@ -1192,7 +1192,9 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
         let owner = pending_owner.as_mut().unwrap();
         let source = owner.server.as_ref().unwrap().clone();
         let listener = owner.listener.take().unwrap();
-        Some(tokio::spawn(async move { source.serve(listener).await }))
+        Some(tokio::spawn(async move {
+            crate::source_server::Handlers::serve(&source, listener).await
+        }))
     };
     let run_stop = Cancellation::default();
     let mut running = None;
@@ -1225,7 +1227,7 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
                 // The genuine provider request is held before its response:
                 // Source/FTS must already be available through the real MCP.
                 let address = crate::source_entry::address(&installation, &observe).await.unwrap();
-                let connection = crate::ast_source::connect_admin(&installation, address, &http, &observe, ()).await.unwrap();
+                let connection = crate::ast_source::connect_handlers(&installation, address, &http, &observe, ()).await.unwrap();
                 let call = knowledge_search(project.root(), "orbital", Some(false), 3);
                 let reply = connection.peer().call_tool(call).await.unwrap();
                 assert_ne!(reply.is_error, Some(true), "Source/FTS before NN: {reply:?}");
@@ -1290,7 +1292,7 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
         // Exercise the actual CLI codec and one Source MCP session so the opaque
         // cursor binding is identical across all six precedence combinations.
         let address = crate::source_entry::address(&installation, &observe).await.unwrap();
-        let connection = crate::ast_source::connect_admin(&installation, address, &http, &observe, ()).await.unwrap();
+        let connection = crate::ast_source::connect_handlers(&installation, address, &http, &observe, ()).await.unwrap();
         let arguments = |rerank: Option<bool>| ("orbital", rerank);
         let prepare = |(query, rerank): &(&str, Option<bool>)| {
             knowledge_search(project.root(), query, *rerank, 2)

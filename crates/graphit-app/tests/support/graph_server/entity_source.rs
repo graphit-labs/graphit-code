@@ -160,12 +160,12 @@ async fn source_socket(
     let server = f.server.clone();
     (
         address,
-        tokio::spawn(async move { server.serve(listener).await }),
+        tokio::spawn(async move { crate::source_server::Handlers::serve(&server, listener).await }),
     )
 }
 /// The Source handler behind the catalogue, with every selector (entity keys and types).
 async fn source_handler(
-    graph: &GraphServer,
+    address: std::net::SocketAddr,
     installation: &graphit_core::project_paths::InstallationPaths,
     arguments: &SourceArguments,
     original: &RequestContext<'_>,
@@ -176,17 +176,18 @@ async fn source_handler(
     if let Some(key) = arguments.source.wire_key().map_err(io::Error::other)? {
         wire.insert("entity_key".into(), serde_json::to_value(key)?);
     }
-    let headers = crate::ast_source::runtime_headers(installation, original)
-        .await?
-        .into_iter()
-        .collect();
-    Ok(graph
-        .call_mcp(
+    let connection =
+        crate::ast_source::connect_handlers(installation, address, &source_client(), original, ())
+            .await?;
+    let result = connection
+        .peer()
+        .call_tool(
             rmcp::model::CallToolRequestParams::new("graphit_ast_source").with_arguments(wire),
-            headers,
-            tokio_util::sync::CancellationToken::new(),
         )
-        .await)
+        .await
+        .map_err(io::Error::other);
+    connection.cancel().await.map_err(io::Error::other)?;
+    result
 }
 fn text(result: rmcp::model::CallToolResult) -> String {
     assert_ne!(result.is_error, Some(true), "{result:?}");
@@ -203,6 +204,7 @@ async fn native_entity_source_primary_keys_preserve_types_extents_and_raw_bindin
     let raw = "// header\npub fn hello() {\n    work();\n}\n// upper\n// tail\n";
     publish_entity_payload(&f, &graph, "entity-pk", Some(raw)).await;
     publish_entity_payload(&f, &graph, "entity-pk-null", None).await;
+    let (address, served) = source_socket(&f).await;
     let cancellation = Cancellation::default();
     let original = RequestContext::new(
         content(),
@@ -221,7 +223,7 @@ async fn native_entity_source_primary_keys_preserve_types_extents_and_raw_bindin
             "entity_type":label,"entity_key":{"type":kind,"value":value}
         }))
         .unwrap();
-        let result = source_handler(&graph, &f.paths, &args, &original)
+        let result = source_handler(address, &f.paths, &args, &original)
             .await
             .unwrap();
         assert_eq!(text(result), "pub fn hello() {\n    work();\n}");
@@ -250,7 +252,7 @@ async fn native_entity_source_primary_keys_preserve_types_extents_and_raw_bindin
             "entity_type":label,"entity_key":{"type":kind,"value":value}
         }))
         .unwrap();
-        let result = source_handler(&graph, &f.paths, &args, &original)
+        let result = source_handler(address, &f.paths, &args, &original)
             .await
             .unwrap();
         assert_eq!(
@@ -262,7 +264,7 @@ async fn native_entity_source_primary_keys_preserve_types_extents_and_raw_bindin
     let mut ambiguous = arguments("entity-pk");
     ambiguous.source.entity = Some("dup".into());
     assert_eq!(
-        source_handler(&graph, &f.paths, &ambiguous, &original)
+        source_handler(address, &f.paths, &ambiguous, &original)
             .await
             .unwrap()
             .is_error,
@@ -270,6 +272,7 @@ async fn native_entity_source_primary_keys_preserve_types_extents_and_raw_bindin
         "equal extents must not erase name ambiguity"
     );
     f.server.shutdown().await.unwrap();
+    served.await.unwrap().unwrap();
     graph.shutdown().await.unwrap();
 }
 
@@ -297,7 +300,7 @@ async fn native_entity_source_mcp_cli_windows_types_and_raw_binding() {
     )
     .unwrap();
     let mut args = arguments("entity-1");
-    let result = source_handler(&graph, &f.paths, &args, &original)
+    let result = source_handler(address, &f.paths, &args, &original)
         .await
         .unwrap();
     assert_eq!(text(result), "pub fn hello() {\n    let value = \"α\";\n}");
@@ -308,7 +311,7 @@ async fn native_entity_source_mcp_cli_windows_types_and_raw_binding() {
     .unwrap();
     assert_eq!(
         text(
-            source_handler(&graph, &f.paths, &c_arguments, &original)
+            source_handler(address, &f.paths, &c_arguments, &original)
                 .await
                 .unwrap()
         ),
@@ -324,24 +327,23 @@ async fn native_entity_source_mcp_cli_windows_types_and_raw_binding() {
         .await
         .unwrap();
     assert_eq!(c_output, b"int\nmain(void){}");
-    let mut cli: SourceArguments = serde_json::from_value(json!({
-        "path":"main.rs", "context":"actual-graph@entity-1", "entity":"hello"
+    // "hello" names a Function and a Method; the catalogue CLI selects by name only.
+    let cli: SourceArguments = serde_json::from_value(json!({
+        "path":"main.rs", "context":"actual-graph@entity-1", "entity":"HELLO"
     }))
     .unwrap();
-    cli.source.start_line = Some(2);
-    cli.source.end_line = Some(2);
     let mut output = Vec::new();
     run_source(&f.paths, address, &client, &cli, &original, &mut output)
         .await
         .unwrap();
-    assert_eq!(String::from_utf8(output).unwrap(), "    let value = \"α\";");
+    assert_eq!(output, b"// exact upper");
     args = arguments("entity-1");
     args.source.start_line = Some(2);
     args.source.end_line = Some(2);
     args.source.line_numbers = true;
     assert_eq!(
         text(
-            source_handler(&graph, &f.paths, &args, &original)
+            source_handler(address, &f.paths, &args, &original)
                 .await
                 .unwrap()
         ),
@@ -351,7 +353,7 @@ async fn native_entity_source_mcp_cli_windows_types_and_raw_binding() {
     args.source.pattern = Some("let.*α".into());
     args.source.regex = true;
     let matched = text(
-        source_handler(&graph, &f.paths, &args, &original)
+        source_handler(address, &f.paths, &args, &original)
             .await
             .unwrap(),
     );
@@ -362,7 +364,7 @@ async fn native_entity_source_mcp_cli_windows_types_and_raw_binding() {
     args.source.before = Some(1);
     args.source.after = Some(1);
     let value = text(
-        source_handler(&graph, &f.paths, &args, &original)
+        source_handler(address, &f.paths, &args, &original)
             .await
             .unwrap(),
     );
@@ -373,14 +375,14 @@ async fn native_entity_source_mcp_cli_windows_types_and_raw_binding() {
     args.source.entity = Some("HELLO".into());
     assert_eq!(
         text(
-            source_handler(&graph, &f.paths, &args, &original)
+            source_handler(address, &f.paths, &args, &original)
                 .await
                 .unwrap()
         ),
         "// exact upper"
     );
     args.source.entity = Some("HeLLo".into());
-    let result = source_handler(&graph, &f.paths, &args, &original)
+    let result = source_handler(address, &f.paths, &args, &original)
         .await
         .unwrap();
     assert_eq!(
@@ -391,7 +393,7 @@ async fn native_entity_source_mcp_cli_windows_types_and_raw_binding() {
     args.source.entity = Some("αlpha".into());
     assert_eq!(
         text(
-            source_handler(&graph, &f.paths, &args, &original)
+            source_handler(address, &f.paths, &args, &original)
                 .await
                 .unwrap()
         ),
@@ -417,7 +419,7 @@ async fn native_entity_source_mcp_cli_windows_types_and_raw_binding() {
         args = arguments(version);
         args.source.entity = Some(name.into());
         args.source.entity_type = kind.map(str::to_owned);
-        let result = source_handler(&graph, &f.paths, &args, &original)
+        let result = source_handler(address, &f.paths, &args, &original)
             .await
             .unwrap();
         assert_eq!(
@@ -430,7 +432,7 @@ async fn native_entity_source_mcp_cli_windows_types_and_raw_binding() {
     args.source.entity = Some("blank".into());
     assert_eq!(
         text(
-            source_handler(&graph, &f.paths, &args, &original)
+            source_handler(address, &f.paths, &args, &original)
                 .await
                 .unwrap()
         ),
@@ -441,7 +443,7 @@ async fn native_entity_source_mcp_cli_windows_types_and_raw_binding() {
     args.source.entity_type = None;
     assert_eq!(
         text(
-            source_handler(&graph, &f.paths, &args, &original)
+            source_handler(address, &f.paths, &args, &original)
                 .await
                 .unwrap()
         ),
@@ -590,7 +592,7 @@ async fn project_entity_source_mcp_and_cli_consume_live_graph_and_bound_raw() {
     let mut args: SourceArguments =
         serde_json::from_value(json!({"path":"main.rs","entity":"hello","entity_type":"Function"}))
             .unwrap();
-    let result = source_handler(&graph, &f.paths, &args, &original)
+    let result = source_handler(address, &f.paths, &args, &original)
         .await
         .unwrap();
     assert_eq!(text(result), "fn hello() {\n  work();\n}");
@@ -602,7 +604,7 @@ async fn project_entity_source_mcp_and_cli_consume_live_graph_and_bound_raw() {
         .unwrap();
         assert_eq!(
             text(
-                source_handler(&graph, &f.paths, &keyed, &original)
+                source_handler(address, &f.paths, &keyed, &original)
                     .await
                     .unwrap()
             ),
@@ -616,7 +618,7 @@ async fn project_entity_source_mcp_and_cli_consume_live_graph_and_bound_raw() {
         }))
         .unwrap();
         assert_eq!(
-            source_handler(&graph, &f.paths, &keyed, &original)
+            source_handler(address, &f.paths, &keyed, &original)
                 .await
                 .unwrap()
                 .is_error,
@@ -634,7 +636,7 @@ async fn project_entity_source_mcp_and_cli_consume_live_graph_and_bound_raw() {
         .unwrap();
     assert_eq!(String::from_utf8(output).unwrap(), "  work();");
     args.source.entity = Some("duplicate".into());
-    let result = source_handler(&graph, &f.paths, &args, &original)
+    let result = source_handler(address, &f.paths, &args, &original)
         .await
         .unwrap();
     assert_eq!(result.is_error, Some(true));
@@ -665,7 +667,7 @@ async fn project_entity_source_mcp_and_cli_consume_live_graph_and_bound_raw() {
     )
     .unwrap();
     args.source = serde_json::from_value(json!({"path":"arbitrary.unsupported","head":1})).unwrap();
-    let result = source_handler(&graph, &f.paths, &args, &original)
+    let result = source_handler(address, &f.paths, &args, &original)
         .await
         .unwrap();
     assert_eq!(text(result), "disk fallback");

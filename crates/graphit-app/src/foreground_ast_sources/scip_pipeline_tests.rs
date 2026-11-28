@@ -1205,7 +1205,9 @@ async fn grammar_failure_acknowledgement_preserves_source_and_recovers_without_m
     )?;
     let source_address = listener.address();
     let serving_source = source.clone();
-    let source_server = tokio::spawn(async move { serving_source.serve(listener).await });
+    let source_server = tokio::spawn(async move {
+        crate::source_server::Handlers::serve(&serving_source, listener).await
+    });
     let source_client = reqwest::Client::builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(5))
@@ -1998,9 +2000,12 @@ async fn custom_image_journey(real_docker: bool) -> TestResult {
             },
             &cancellation,
         )?;
-        let uri = format!("http://{}/admin/mcp", listener.address());
+        let uri = format!("http://{}/handlers", listener.address());
         let serving = source.clone();
-        let server = tokio::spawn(async move { serving.serve(listener).await });
+        let server =
+            tokio::spawn(
+                async move { crate::source_server::Handlers::serve(&serving, listener).await },
+            );
         let client = tokio::time::timeout(
             Duration::from_secs(30),
             ().serve_with_lifecycle(

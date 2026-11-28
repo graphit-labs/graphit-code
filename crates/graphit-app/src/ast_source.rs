@@ -716,6 +716,27 @@ pub(crate) async fn connect_admin<H: rmcp::ClientHandler>(
     .await
 }
 
+/// A unit-test connection to the handlers behind the catalogue (`Handlers` route).
+#[cfg(test)]
+pub(crate) async fn connect_handlers<H: rmcp::ClientHandler>(
+    installation: &InstallationPaths,
+    address: SocketAddr,
+    client: &reqwest::Client,
+    original: &RequestContext<'_>,
+    handler: H,
+) -> io::Result<rmcp::service::RunningService<rmcp::RoleClient, H>> {
+    connect_mount(
+        installation,
+        address,
+        client,
+        original,
+        handler,
+        "handlers",
+        false,
+    )
+    .await
+}
+
 /// A private SDK connection per operation; the reqwest transport pool is shared.
 async fn connect_mount<H: rmcp::ClientHandler>(
     installation: &InstallationPaths,

@@ -26,10 +26,10 @@ describe('native Knowledge browser readers', () => {
     await expect(nativeKnowledgeApi.importedHeads(source)).rejects.toMatchObject({ status: 500, code: 'knowledge_capture_failure' })
   })
   it('uses the own-module Ask stream with literal model, explicit empty selection and exclusive retrieval', async () => {
-    const fetcher = vi.fn().mockImplementation(async () => new Response('event: progress\ndata: {"provider":"kiro","phase":"update","count":18446744073709551615}\n\nevent: final\ndata: {"status":"empty_selection","provided_slugs":[]}\n\n', { headers: { 'Content-Type': 'text/event-stream' } }))
+    const fetcher = vi.fn().mockImplementation(async () => new Response('event: progress\ndata: {"provider":"kiro","phase":"update","count":18446744073709551615}\n\nevent: final\ndata: {"answer":"literal answer","sources":[]}\n\n', { headers: { 'Content-Type': 'text/event-stream' } }))
     vi.stubGlobal('fetch', fetcher)
     const controller = new AbortController(), onProgress = vi.fn()
-    expect(await nativeKnowledgeApi.ask(selection, { query: ' literal question ', model: ' literal model ', selected_slugs: [] }, { signal: controller.signal, onProgress })).toEqual({ status: 'empty_selection', provided_slugs: [] })
+    expect(await nativeKnowledgeApi.ask(selection, { query: ' literal question ', model: ' literal model ', selected_slugs: [] }, { signal: controller.signal, onProgress })).toEqual({ answer: 'literal answer', sources: [] })
     expect(onProgress).toHaveBeenCalledWith({ provider: 'kiro', phase: 'update', count: 18446744073709551615n })
     expect(fetcher.mock.calls[0][0]).toBe('/api/knowledge/ask')
     expect(fetcher.mock.calls[0][1]).toMatchObject({ credentials: 'same-origin', signal: controller.signal, headers: { 'Content-Type': 'application/json', 'X-Graphit-Request': 'ui' } })

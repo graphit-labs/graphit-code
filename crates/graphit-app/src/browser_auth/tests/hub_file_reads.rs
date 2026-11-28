@@ -626,9 +626,9 @@ async fn real_web_installed_file_reads_join_project_and_verify_existing_cache() 
             ports: graphit_core::tcp_listener::PortSelection::Ephemeral,
             timeout: Duration::from_secs(5),
         }, &Cancellation::default()), "actual Native Source listener");
-        let uri = format!("http://{}/admin/mcp", listener.address());
+        let uri = format!("http://{}/handlers", listener.address());
         let serving = fixture.server.clone();
-        native_server = Some(tokio::spawn(async move { serving.serve(listener).await }));
+        native_server = Some(tokio::spawn(async move { crate::source_server::Handlers::serve(&serving, listener).await }));
         let mut headers = std::collections::HashMap::new();
         let mut bearer = checked(axum::http::HeaderValue::from_str(&format!("Bearer {}", fixture.raw)), "private Native setup authorization");
         bearer.set_sensitive(true);

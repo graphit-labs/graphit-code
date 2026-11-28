@@ -5,7 +5,7 @@ import { nativeSelectionKey, projectRecordHref } from '@/api/nativeRecordNavigat
 import { parseNativeJson, stringifyNativeJson, type NativeInteger } from '@/api/nativeJson'
 import type { TaskContext } from '@/api/task'
 import { usePageRefresh } from '@/components/layout/WorkspaceRefresh'
-import { FactList, WorkEmpty, WorkNotice, WorkSection } from '@/components/shared/EngineeringUI'
+import { WorkNotice, WorkSection } from '@/components/shared/EngineeringUI'
 import { StyledSelect } from '@/components/shared/StyledSelect'
 import { MarkdownContent } from './WikiMarkdown'
 
@@ -55,7 +55,6 @@ export function NativeKnowledgeAsk({ selection, heads }: { selection: TaskContex
   const events = progress?.binding === binding ? progress.events : []
   const error = failure?.binding === binding ? failure.message : ''
   const loading = pending === binding
-  const answer = result?.status === 'answer' && typeof result.receipt?.completion?.answer === 'string' ? result.receipt.completion.answer : null
   return <WorkSection title="Ask Knowledge">
     <form className="knowledge-ask-form" onSubmit={event => { event.preventDefault(); submit() }}>
       <label className="work-field knowledge-ask-question">Question<textarea aria-label="Knowledge question" value={query} onChange={event => { clear(); setQuery(event.target.value) }} /></label>
@@ -84,11 +83,8 @@ export function NativeKnowledgeAsk({ selection, heads }: { selection: TaskContex
     {error && <WorkNotice title="Unable to complete question" tone="error">{error}{captured?.binding === binding && <button className="work-button" onClick={() => void run(captured.input)}>Retry question</button>}</WorkNotice>}
     {events.length > 0 && <details className="work-disclosure"><summary>Question progress</summary><pre className="work-code">{events.map(event => stringifyNativeJson(event)).join('\n')}</pre></details>}
     {result && <>
-      <FactList items={[["Question status", result.status], ["Source publication", result.generation?.version], ["Requested model", result.receipt?.completion?.requested_model]]} />
-      {answer !== null ? <article aria-label="Knowledge answer"><MarkdownContent content={answer} /></article> : <WorkEmpty title={'Question result: ' + result.status} />}
-      {(result.error || result.execution_error || result.delivery_error || result.category) && <WorkNotice title="Question execution details" tone="error">{[result.error, result.execution_error, result.delivery_error, result.category].filter(Boolean).join(' · ')}</WorkNotice>}
-      {result.provided_slugs && <div><p>Pages provided to the model</p><ul>{result.provided_slugs.map((slug, index) => <li key={index}><Link className="work-button" to={projectRecordHref('knowledge', slug, selection)}>{heads?.find(head => head.slug === slug)?.title || slug}</Link></li>)}</ul></div>}
-      <details className="work-disclosure"><summary>Question result</summary><pre className="work-code">{stringifyNativeJson(result, 2)}</pre></details>
+      <article aria-label="Knowledge answer"><MarkdownContent content={result.answer} /></article>
+      {result.sources.length > 0 && <div><p>Pages provided to the model</p><ul>{result.sources.map((slug, index) => <li key={index}><Link className="work-button" to={projectRecordHref('knowledge', slug, selection)}>{heads?.find(head => head.slug === slug)?.title || slug}</Link></li>)}</ul></div>}
     </>}
   </WorkSection>
 }

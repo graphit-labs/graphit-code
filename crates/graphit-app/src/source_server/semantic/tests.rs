@@ -939,9 +939,10 @@ async fn client(
         &Cancellation::default(),
     )
     .unwrap();
-    let uri = format!("http://{}/admin/mcp", listener.address());
+    let uri = format!("http://{}/handlers", listener.address());
     let owner = server.clone();
-    let serving = tokio::spawn(async move { owner.serve(listener).await });
+    let serving =
+        tokio::spawn(async move { crate::source_server::Handlers::serve(&owner, listener).await });
     let mut bearer = axum::http::HeaderValue::from_str(&format!("Bearer {credential}")).unwrap();
     bearer.set_sensitive(true);
     let headers = HashMap::from([
