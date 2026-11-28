@@ -548,13 +548,8 @@ async fn live_role_task_consumer_follows_switch_and_retirement() {
     let sibling =
         sdk_task_client(address, &role_sibling, fixture.policy.content(), &original).await;
     // This credential is scoped to the sibling, not the retired checkout.
-    let sibling_view = live_task_call(
-        &sibling,
-        "graphit_task_find",
-        json!({"input":{"limit":1}}),
-        false,
-    )
-    .await;
+    let sibling_view =
+        live_task_call(&sibling, "graphit_task_find", json!({"limit":1}), false).await;
     assert_eq!(sibling_view, json!({"items":[]}));
     for client in [main, feature, sibling] {
         client.cancel().await.unwrap();
