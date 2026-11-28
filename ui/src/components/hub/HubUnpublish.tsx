@@ -57,7 +57,7 @@ export function HubUnpublish({ contextKey, onCompleted, children }: { contextKey
       if (alive.current && generation === epoch.current) { busy.current = false; setPending(false) }
     }
     if (completed && alive.current && current.current.contextKey === originalContext) {
-      // A refresh failure must not rewrite an already confirmed remote receipt.
+      // A refresh failure must not rewrite an already confirmed remote confirmation.
       try { await current.current.onCompleted() } catch { /* The catalogue loader owns its read error. */ }
     }
   }
@@ -80,8 +80,8 @@ export function HubUnpublish({ contextKey, onCompleted, children }: { contextKey
     <TargetFacts request={result.request} />
     {pending ? <><p role="status">Unpublishing the captured remote target…</p><button type="button" className="work-button" onClick={() => work.current?.abort()}>Cancel unpublication</button></>
       : <WorkNotice title={result.error ? 'Unpublication not completed' : 'Artifact unpublished'} tone={result.error ? 'error' : 'success'}>{result.error ? failure(result.error) : 'The remote catalogue was retracted. Payloads, source and existing installations are preserved.'}</WorkNotice>}
-    {result.error instanceof HubUnpublishError && !result.error.receiptCorrelated && <p role="alert">The returned receipt does not match the captured request. Its catalogue effects cannot be attributed to this target; inspect the original catalogue.</p>}
-    {result.effects && !(result.error instanceof HubUnpublishError && !result.error.receiptCorrelated) && <FactList items={[[ 'Catalogue effect', result.effects.retraction?.catalog ], ['Retracted versions', Array.isArray(result.effects.retraction?.targeted_versions) ? result.effects.retraction.targeted_versions.join(', ') : null], ['Declared latest after retraction', result.effects.retraction?.desired_latest === null ? 'Not declared' : result.effects.retraction?.desired_latest], ['Stage', result.effects.stage], ['Cause', result.effects.cause], ['Observation', result.effects.observation_failed ? 'Not confirmed' : null]]} />}
+    {result.error instanceof HubUnpublishError && !result.error.correlated && <p role="alert">The returned confirmation does not match the captured request. Its catalogue effects cannot be attributed to this target; inspect the original catalogue.</p>}
+    {result.effects && !(result.error instanceof HubUnpublishError && !result.error.correlated) && <FactList items={[[ 'Catalogue effect', result.effects.retraction?.catalog ], ['Retracted versions', Array.isArray(result.effects.retraction?.targeted_versions) ? result.effects.retraction.targeted_versions.join(', ') : null], ['Declared latest after retraction', result.effects.retraction?.desired_latest === null ? 'Not declared' : result.effects.retraction?.desired_latest], ['Stage', result.effects.stage], ['Cause', result.effects.cause], ['Observation', result.effects.observation_failed ? 'Not confirmed' : null]]} />}
     {!pending && <><button type="button" className="work-button" disabled={inspecting} onClick={() => { void inspect() }}>{inspecting ? 'Inspecting original catalogue…' : 'Inspect original catalogue'}</button>
       {blocked && <p>Inspect this original result before another unpublication. No operation is retried automatically.</p>}
       {inspectionError && <p role="alert">The original catalogue could not be inspected. Retry the inspection explicitly.</p>}

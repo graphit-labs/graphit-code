@@ -40,7 +40,7 @@ export function Sidebar({ onClose }: { onClose?: () => void }) {
       items: [
         { to: "/workspace", label: "Workspace", icon: LayoutDashboard },
         { to: "/task/sessions", label: "Sessions", icon: Workflow },
-        { to: "/task/explorer", label: "Tasks & evidence", icon: ListChecks },
+        { to: "/task/explorer", label: "Tasks", icon: ListChecks },
         ...(agentFeaturesEnabled()
           ? [{ to: "/live", label: "Live search", icon: Search }]
           : []),

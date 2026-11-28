@@ -1,8 +1,18 @@
+import { z } from 'zod'
 import type { AstImportedSource, AstInstalledContext } from './nativeAst'
 import type { TaskContext } from './task'
 import type { ImportedKnowledgeSource } from './nativeKnowledge'
 import type { ProjectReadModule } from './nativeRecordRead'
 import { parseNativeJson, stringifyNativeJson } from './nativeJson'
+
+// URI encoding rejects lone UTF-16 surrogates, so a locator that fails it is refused rather than normalized.
+const locatorPart = z.string().min(1).refine(value => !value.includes('\0')).refine(value => { try { encodeURIComponent(value); return true } catch { return false } })
+const recordSelection = z.strictObject({ project_id: locatorPart, project_version: locatorPart })
+const importedAstSource = z.strictObject({ id: z.string().min(1), version: z.string().min(1) })
+export const importedKnowledgeSource = z.strictObject({
+  kind: z.literal('imported_knowledge'),
+  artifact: z.strictObject({ id: z.string(), version: z.string(), context_alias: z.string().optional() }),
+})
 
 export type ProjectRecordKind = 'task' | 'session' | 'memory' | 'knowledge'
 export type ProjectLocator = Pick<TaskContext, 'project_id' | 'project_version'>
@@ -37,11 +47,9 @@ export function requestedImportedAstSource(search: string): AstImportedSource | 
   if (params.has('selection')) throw new Error('Imported AST readers do not accept a PROJECT selection')
   if (!params.has('source')) return null
   if (params.getAll('source').length !== 1) throw new Error('The imported AST source is ambiguous')
-  const source = parseNativeJson<unknown>(params.get('source')!)
-  if (!source || typeof source !== 'object' || Array.isArray(source)) throw new Error('The imported AST source is invalid')
-  const value = source as Record<string, unknown>
-  if (Object.keys(value).some(key => key !== 'id' && key !== 'version') || typeof value.id !== 'string' || typeof value.version !== 'string' || !value.id || !value.version) throw new Error('The imported AST source is invalid')
-  return { id: value.id, version: value.version }
+  const source = importedAstSource.safeParse(parseNativeJson<unknown>(params.get('source')!))
+  if (!source.success) throw new Error('The imported AST source is invalid')
+  return source.data
 }
 export const importedAstRoute = (search: string) => new URLSearchParams(search).get('library') === 'imported'
 export const projectOperationsRoute = (pathname: string) => pathname === '/system/ecosystem' || pathname === '/system/dream'
@@ -83,11 +91,7 @@ export function requestedImportedKnowledgeSource(search: string): ImportedKnowle
   if (libraries[0] === 'project' || params.has('selection')) throw new Error('The imported Knowledge selection is invalid')
   if (params.getAll('source').length !== 1) throw new Error('The imported Knowledge selection is ambiguous')
   const source = parseNativeJson<unknown>(params.get('source')!)
-  if (!source || typeof source !== 'object' || Array.isArray(source)) throw new Error('The imported Knowledge selection is invalid')
-  const fields = source as Record<string, unknown>
-  if (fields.kind !== 'imported_knowledge' || Object.keys(fields).some(key => !['kind', 'artifact'].includes(key)) || !fields.artifact || typeof fields.artifact !== 'object' || Array.isArray(fields.artifact)) throw new Error('The imported Knowledge selection is invalid')
-  const artifact = fields.artifact as Record<string, unknown>
-  if (Object.keys(artifact).some(key => !['id', 'version', 'context_alias'].includes(key)) || typeof artifact.id !== 'string' || typeof artifact.version !== 'string' || (Object.prototype.hasOwnProperty.call(artifact, 'context_alias') && typeof artifact.context_alias !== 'string')) throw new Error('The imported Knowledge selection is invalid')
+  if (!importedKnowledgeSource.safeParse(source).success) throw new Error('The imported Knowledge selection is invalid')
   return source as ImportedKnowledgeSource
 }
 
@@ -109,14 +113,7 @@ export function requestedRecordSelection(search: string): ProjectLocator | null 
   const params = new URLSearchParams(search)
   if (!params.has('selection')) return null
   if (params.getAll('selection').length !== 1) throw new Error('The record selection is ambiguous')
-  const value = parseNativeJson<unknown>(params.get('selection')!)
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('The record selection is invalid')
-  const fields = value as Record<string, unknown>
-  if (Object.keys(fields).some(key => !['project_id', 'project_version'].includes(key)) ||
-    typeof fields.project_id !== 'string' || !fields.project_id || fields.project_id.includes('\0') ||
-    typeof fields.project_version !== 'string' || !fields.project_version || fields.project_version.includes('\0')) throw new Error('The record selection is invalid')
-  // URI encoding rejects lone UTF-16 surrogates without normalizing the locator.
-  try { encodeURIComponent(fields.project_id); encodeURIComponent(fields.project_version) }
-  catch { throw new Error('The record selection is invalid') }
-  return { project_id: fields.project_id, project_version: fields.project_version }
+  const selection = recordSelection.safeParse(parseNativeJson<unknown>(params.get('selection')!))
+  if (!selection.success) throw new Error('The record selection is invalid')
+  return selection.data
 }

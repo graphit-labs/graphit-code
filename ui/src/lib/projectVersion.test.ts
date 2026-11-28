@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { describeVersion, publishedForVersion } from './projectVersion'
+import { describeVersion } from './projectVersion'
 
 describe('describeVersion', () => {
   it('says what a version is and holds in one sentence', () => {
@@ -11,14 +11,5 @@ describe('describeVersion', () => {
       .toBe('No Graphit data yet.')
     expect(describeVersion({ name: '', default: true, current: false, in_git: false, sources: [] }, { remote: true, git: false }))
       .toBe("The project's main line.")
-  })
-})
-
-describe('publishedForVersion', () => {
-  const entry = { id: 'api-ast', versions: ['branch/main', 'branch/feature/x', '1.0.0'], qualified_latest: 'api-ast@1.0.0' }
-  it('reads the publication of the selected branch, else the latest', () => {
-    expect(publishedForVersion(entry, 'feature/x')).toEqual({ context: 'api-ast@branch/feature/x', matched: true })
-    expect(publishedForVersion(entry, 'feature/y')).toEqual({ context: 'api-ast@1.0.0', matched: false })
-    expect(publishedForVersion(entry, '')).toEqual({ context: 'api-ast@1.0.0', matched: true })
   })
 })

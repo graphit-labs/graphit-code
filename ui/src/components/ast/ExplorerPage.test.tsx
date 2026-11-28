@@ -31,7 +31,7 @@ beforeEach(() => {
  vi.resetAllMocks(); stopTaskWorkspace();
  vi.mocked(nativeRecordContexts).mockResolvedValue({ contexts: [selection], current: selection });
  for (const [name,value] of Object.entries({schema:nativeSchema,sample:nativeSample,query:nativeQuery,neighborhood:neighborhoodPage(),source:{origin:'indexed',selection:{source:'fn observed() {}\n',total_lines:1,start_line:1,end_line:1}},imports:{imports:[installed]},importedSchema:nativeSchema,importedSample:nativeSample,importedQuery:resolvedQuery,importedNeighborhood:neighborhoodPage(),importedSource:{origin:'indexed',selection:{source:'fn imported_observed() {}\n',total_lines:1,start_line:1,end_line:1}},importedSearch:searchReply})) vi.mocked(nativeAstApi[name as keyof typeof nativeAstApi]).mockResolvedValue(value as never);
- useAppStore.setState({activeProjectKey:'workspace:demo:/project',activeProjectOrigin:'workspace',activeProjectId:'demo',activeProjectDir:'/project',projectsError:'',loadProjects:vi.fn(async()=>{})});
+ useAppStore.setState({activeProjectId:'demo',activeProjectDir:'/project',projectsError:'',loadProjects:vi.fn(async()=>{})});
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 function setup() {
@@ -132,7 +132,7 @@ it('retains the same file and exposes the causal entity error locally until an e
  expect(screen.queryByRole('alert')).toBeNull();
 });
 it('keeps installed readers independent of PROJECT changes',async()=>{
- const user=setup();await searchIndex(user);await screen.findByRole('button',{name:/Anchor src\/file.rs/});act(()=>useAppStore.setState({activeProjectKey:'workspace:next:/next',activeProjectDir:'/next'}));
+ const user=setup();await searchIndex(user);await screen.findByRole('button',{name:/Anchor src\/file.rs/});act(()=>useAppStore.setState({activeProjectDir:'/next'}));
  expect(screen.getByRole('button',{name:/Anchor src\/file.rs/})).toBeTruthy();expect(nativeAstApi.importedSchema).toHaveBeenCalledTimes(1);
 });
 it('refuses renderer identity when no primary key was observed',async()=>{

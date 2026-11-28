@@ -8,7 +8,7 @@ import { useTaskWorkspace, taskContextKey } from '@/components/task/taskWorkspac
 import { usePageRefresh } from '../layout/WorkspaceRefresh';
 import { SessionTaskProgress, WorkEmpty, WorkNotice, WorkSection } from '../shared/EngineeringUI';
 
-const sections = [['sessions', 'Active sessions', 'No session is currently claimed.', 'session'], ['tasks', 'Active tasks', 'No task is currently claimed.', 'task'], ['memories', 'Recent memory', 'No project memories yet.', 'memory'], ['knowledge', 'Recently maintained knowledge', 'No indexed project documents yet.', 'knowledge']] as const;
+const sections = [['sessions', 'Active sessions', 'No session is in progress.', 'session'], ['tasks', 'Active tasks', 'No task is in progress.', 'task'], ['memories', 'Recent memory', 'No project memories yet.', 'memory'], ['knowledge', 'Recently maintained knowledge', 'No indexed project documents yet.', 'knowledge']] as const;
 function dateLabel(value: string) {
  if (/^-?\d+$/.test(value)) { const milliseconds = Number(BigInt(value) / 1000000n); return Math.abs(milliseconds) <= 8640000000000000 ? new Date(milliseconds).toLocaleString() : value; }
  return new Date(value).toLocaleString();
@@ -70,7 +70,7 @@ export function WorkspaceNow() {
    <span className="now-live-dot" /> <strong>{local ? 'Local project activity' : 'Project activity · all contributors'}</strong>
    <span>{status === 'live' ? local ? 'Refreshes every 15 seconds' : 'Live updates' : status === 'reconnecting' ? 'Reconnecting…' : status === 'error' ? 'Disconnected' : 'Connecting…'}{data && ` · Version ${data.selection.project_version}`}</span>
   </div>
-  <p className="text-sm text-muted-foreground">Active work has a current owner and an unexpired lease.</p>
+  <p className="text-sm text-muted-foreground">Active work is in progress with a current owner.</p>
   {error && <WorkNotice title="Activity unavailable" tone="error">{error}{status === 'reconnecting' ? ' Reconnecting automatically.' : ' Use the header refresh to retry.'}</WorkNotice>}
   {!data && !error && <p role="status">Loading project activity…</p>}
   {data && !observations.length && <WorkEmpty title="No online instances">Activity appears when an authorized instance publishes this project version.</WorkEmpty>}
@@ -84,7 +84,7 @@ export function WorkspaceNow() {
       const id = item.id ?? item.slug!;
       return <article className="now-record" key={id}>
        <Link className="record-title" to={projectRecordHref(kind as ProjectRecordKind, id, data.selection)}>{item.title || id}</Link>
-       <div className="now-record-meta"><code>{id}</code>{(item.owner || item.updated_by) && <span>Responsible: {item.owner || item.updated_by}</span>}{item.updated_at && <time dateTime={item.updated_at}>{dateLabel(item.updated_at)}</time>}{item.lease_expires_at && <span>Lease until {dateLabel(item.lease_expires_at)}</span>}</div>
+       <div className="now-record-meta"><code>{id}</code>{(item.owner || item.updated_by) && <span>Responsible: {item.owner || item.updated_by}</span>}{item.updated_at && <time dateTime={item.updated_at}>{dateLabel(item.updated_at)}</time>}</div>
        {key === 'sessions' && <SessionTaskProgress completed={item.completed_tasks ?? 0} total={item.total_tasks ?? 0} />}
       </article>;
      })}

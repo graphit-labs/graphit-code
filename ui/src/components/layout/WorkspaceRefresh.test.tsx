@@ -28,7 +28,7 @@ function mount(list: () => Promise<unknown>, detail: () => Promise<unknown>) {
     <Routes><Route path="/one" element={<Sources list={list} detail={detail} />} /><Route path="/two" element={<p>Second page</p>} /></Routes>
   </WorkspaceRefreshProvider></MemoryRouter>)
 }
-beforeEach(() => useAppStore.setState({ activeProjectDir: '/one', activeAgent: 'codex', projectsError: '', projectsLoaded: true, projects: [], supportedAgents: [], loadProjects: vi.fn(async () => {}) }))
+beforeEach(() => useAppStore.setState({ activeProjectDir: '/one', activeAgent: 'codex', projectsError: '', projectsLoaded: true, projects: [],loadProjects: vi.fn(async () => {}) }))
 
 describe('Combined header refresh', () => {
   it('loads global context and every page source once, waits for all and preserves drafts', async () => {

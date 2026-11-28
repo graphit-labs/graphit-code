@@ -33,7 +33,7 @@ it('refuses a producer-crossed catalog and preserves a real cursor restart inste
   await expect(hubNative.search({ ...query, cursor: 'old-cursor' })).rejects.toMatchObject({ status: 409, code: 'catalog_restart_required', outcome: null })
 })
 
-it('retains the original immutable target and bounded effects when a mutation receipt exceeds the output limit', async () => {
+it('retains the original immutable target and bounded effects when a mutation confirmation exceeds the output limit', async () => {
   let finish!: (response: Response) => void
   vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { finish = resolve })))
   const selection = input()
@@ -73,7 +73,7 @@ it('accepts semantically identical installed scopes regardless of field order an
   await expect(hubNative.installed({ scope, offset: 20, limit: 20 })).rejects.toThrow('Invalid installed FILE page')
 })
 
-function receipt(selection = input()): FileOutcome {
+function confirmation(selection = input()): FileOutcome {
   return { status: 'ok', operation: 'install', scope: selection.scope, artifact_type: selection.selection.artifact_type, id: selection.selection.id, version: selection.selection.version, producer: selection.selection.producer, binding: selection.binding, cache: 'Created', publication: 'Physical(Created)' }
 }
 
@@ -85,8 +85,8 @@ it.each([
   { version: 'another-release' },
   { producer: 'another-producer' },
   { binding: 'antigravity' },
-])('preserves effects and requires inspection for a crossed mutation receipt: %j', async crossed => {
-  const outcome = { ...receipt(), ...crossed }
+])('preserves effects and requires inspection for a crossed mutation confirmation: %j', async crossed => {
+  const outcome = { ...confirmation(), ...crossed }
   vi.stubGlobal('fetch', vi.fn(async () => respond(outcome)))
   await expect(hubNative.mutate('install', input())).rejects.toMatchObject({
     code: 'invalid_response', inspectionRequired: true, outcome, effects: outcome, request: input(),
@@ -96,13 +96,13 @@ it.each([
 it('correlates a success with the immutable submitted selection and permits a genuinely resolved non-exact version', async () => {
   let finish!: (response: Response) => void
   vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { finish = resolve })))
-  const selection = input(), outcome = receipt(selection)
+  const selection = input(), outcome = confirmation(selection)
   const pending = hubNative.mutate('install', selection)
   selection.binding = 'opencode'; selection.selection.version = 'changed-after-send'
   finish(respond(outcome))
   await expect(pending).resolves.toEqual(outcome)
   const resolved = input(); resolved.selection.exact = false
-  vi.stubGlobal('fetch', vi.fn(async () => respond({ ...receipt(resolved), version: 'resolved-release' })))
+  vi.stubGlobal('fetch', vi.fn(async () => respond({ ...confirmation(resolved), version: 'resolved-release' })))
   await expect(hubNative.mutate('install', resolved)).resolves.toMatchObject({ version: 'resolved-release' })
 })
 
@@ -117,12 +117,12 @@ it('accepts PROJECT lifecycle without an invented producer and enforces the sele
 })
 
 it('does not infer successful publication from unknown changes or commitment alone', () => {
-  expect(mutationCompleted({ ...receipt(), publication: 'Unsupported' })).toBe(false)
-  expect(mutationCompleted({ ...receipt(), publication: 'FutureChange' })).toBe(false)
-  expect(mutationCompleted({ ...receipt(), publication: { effect: 'Applied' } })).toBe(false)
-  expect(mutationCompleted({ ...receipt(), publication: 'Physical(Updated)' })).toBe(true)
-  expect(mutationCompleted({ ...receipt(), publication: { change: 'MetadataRemoved', effect: 'Applied' } })).toBe(true)
-  expect(mutationCompleted({ ...receipt(), publication: { change: 'VerifiedUnchanged', effect: 'NotApplied' } })).toBe(true)
+  expect(mutationCompleted({ ...confirmation(), publication: 'Unsupported' })).toBe(false)
+  expect(mutationCompleted({ ...confirmation(), publication: 'FutureChange' })).toBe(false)
+  expect(mutationCompleted({ ...confirmation(), publication: { effect: 'Applied' } })).toBe(false)
+  expect(mutationCompleted({ ...confirmation(), publication: 'Physical(Updated)' })).toBe(true)
+  expect(mutationCompleted({ ...confirmation(), publication: { change: 'MetadataRemoved', effect: 'Applied' } })).toBe(true)
+  expect(mutationCompleted({ ...confirmation(), publication: { change: 'VerifiedUnchanged', effect: 'NotApplied' } })).toBe(true)
   expect(effectsNeedInspection({ publication: { effect: 'NotApplied' } })).toBe(false)
   expect(effectsNeedInspection({ publication: { effect: 'MayHaveApplied' } })).toBe(true)
   expect(effectsNeedInspection({ publication: { change: 'Unknown', effect: 'MayHaveApplied' } })).toBe(true)
@@ -130,11 +130,11 @@ it('does not infer successful publication from unknown changes or commitment alo
 
 it('requires a confirmed installed cache for install/update while lifecycle retains its separate publication result', () => {
   for (const cache of [undefined, 'not_attempted', 'Removed', 'FutureChange']) {
-    expect(mutationCompleted({ ...receipt(), cache })).toBe(false)
-    expect(mutationCompleted({ ...receipt(), operation: 'update', cache })).toBe(false)
+    expect(mutationCompleted({ ...confirmation(), cache })).toBe(false)
+    expect(mutationCompleted({ ...confirmation(), operation: 'update', cache })).toBe(false)
   }
   expect(effectsNeedInspection({ cache: 'FutureChange' })).toBe(true)
-  expect(mutationCompleted({ ...receipt(), operation: 'remove', cache: 'not_attempted', publication: { change: 'MetadataRemoved', effect: 'Applied' } })).toBe(true)
+  expect(mutationCompleted({ ...confirmation(), operation: 'remove', cache: 'not_attempted', publication: { change: 'MetadataRemoved', effect: 'Applied' } })).toBe(true)
 })
 
 it.each(['install','update'] as const)('physical mode %s captures copy or actual omission without ambient defaults',async operation=>{
@@ -144,7 +144,7 @@ it.each(['install','update'] as const)('physical mode %s captures copy or actual
     const request={...input(),...(mode?{mode}:{}),entry_name:'review.md'},captured=structuredClone(request)
     const pending=hubNative.mutate(operation,request)
     request.mode=mode==='copy'?undefined:'copy';request.scope={kind:'global_cache'};request.alias='other'
-    finish(respond({...receipt(captured),operation}))
+    finish(respond({...confirmation(captured),operation}))
     await expect(pending).resolves.toMatchObject({operation,scope:captured.scope})
     const [,init]=fetcher.mock.calls[0] as unknown as [string,RequestInit]
     const body=JSON.parse(init.body as string)

@@ -20,7 +20,7 @@ export interface UserMemoryGeneration { owner: UserMemoryOwner; sdk_version: Nat
 export type MemoryGeneration = ProjectMemoryGeneration | UserMemoryGeneration
 export interface MemoryCreation {
   project_id?: string; operation_version?: string; owner?: UserMemoryOwner; actor: string
-  input: { idempotency_key: string; title: string; body: string; attributes: NativeMemory['attributes']; tags: string[]; references: MemoryReference[] | null }
+  input: { title: string; body: string; attributes: NativeMemory['attributes']; tags: string[]; references: MemoryReference[] | null }
   memory: NativeMemory
 }
 export interface MemoryRevision {

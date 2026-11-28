@@ -7,7 +7,6 @@ import { lazy, Suspense, useEffect } from "react";
 import { LoadingSpinner } from "./components/shared/LoadingSpinner";
 import { GlobalLoader } from "./components/shared/GlobalLoader";
 import { WorkNotice } from './components/shared/EngineeringUI';
-import { LocalProjectRoute } from "./components/shared/RemoteProjectUnavailable";
 import { agentFeaturesEnabled } from "@/lib/utils";
 import { TaskWorkspaceBootstrap } from "./components/task/TaskWorkspace";
 import { fileHubRoute, importedKnowledgeLocation, installedHubRoute, projectOperationsRoute, projectReadModule, sharedEcosystemRoute, userMemoryRoute } from '@/api/nativeRecordNavigation';
@@ -182,7 +181,7 @@ export default function App() {
                         path="/live"
                         element={
                           agentFeaturesEnabled() ? (
-                            <LocalProjectRoute capability="Live workspace search"><LiveSearchPage /></LocalProjectRoute>
+                            <LiveSearchPage />
                           ) : (
                             <Navigate to="/hub/registry" replace />
                           )
@@ -207,7 +206,7 @@ export default function App() {
                       />
                       <Route
                         path="/system/dream"
-                        element={<LocalProjectRoute capability="Dream workspace analysis"><DreamDashboard /></LocalProjectRoute>}
+                        element={<DreamDashboard />}
                       />
                       <Route
                         path="/system/ecosystem"

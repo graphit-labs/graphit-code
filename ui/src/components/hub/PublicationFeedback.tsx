@@ -16,10 +16,10 @@ function message(error: unknown) {
 }
 export function PublicationFeedback({ result, pending, inspected, inspecting, inspectionError, onInspect }: { result: PublicationResult; pending: boolean; inspected: string | null; inspecting: boolean; inspectionError: unknown; onInspect: () => void }) {
   const effects = result.effects
-  const receipt = typeof effects?.publication === 'object' ? effects.publication : null
+  const confirmation = typeof effects?.publication === 'object' ? effects.publication : null
   const native = 'format' in result.request.publication && result.request.publication.format === 'native'
-  const receiptFacts: Array<[string, ReactNode]> = native ? [['Root SHA256', observed(receipt?.root_sha256)]]
-    : [['Payload', observed(receipt?.payload) ?? (typeof effects?.publication === 'string' ? effects.publication : 'Not observed')], ['Archive SHA256', observed(receipt?.archive_sha256)]]
+  const confirmationFacts: Array<[string, ReactNode]> = native ? [['Root SHA256', observed(confirmation?.root_sha256)]]
+    : [['Payload', observed(confirmation?.payload) ?? (typeof effects?.publication === 'string' ? effects.publication : 'Not observed')], ['Archive SHA256', observed(confirmation?.archive_sha256)]]
   const responseFacts: Array<[string, ReactNode]> = result.error instanceof HubPublicationError ? [['HTTP status', String(result.error.status)], ['Error code', result.error.code]] : []
   return <section className="hub-outcome" role="region" aria-label="Publication outcome" aria-live="polite">
     <h3>{pending ? 'Publishing artifact…' : result.error ? 'Publication needs review' : 'Publication confirmed'}</h3>
@@ -27,8 +27,8 @@ export function PublicationFeedback({ result, pending, inspected, inspecting, in
       ['Source project', result.request.project_id + ' @ ' + result.request.project_version], ['Provider', result.request.publication.provider],
       ['Artifact', result.request.publication.artifact_type + ' / ' + result.request.publication.id], ['Concrete version', result.request.publication.version],
       ...responseFacts,
-      ['Project metadata', observed(effects?.project_metadata) ?? 'Not observed'], ...receiptFacts,
-      ['Catalogue', observed(receipt?.catalog) ?? 'Not observed'], ['Stage', observed(effects?.stage)], ['Cause', observed(effects?.cause)],
+      ['Project metadata', observed(effects?.project_metadata) ?? 'Not observed'], ...confirmationFacts,
+      ['Catalogue', observed(confirmation?.catalog) ?? 'Not observed'], ['Stage', observed(effects?.stage)], ['Cause', observed(effects?.cause)],
       ['Temporary residue', observed(effects?.owned_temporary_residue)], ['Observation', effects?.observation_failed === true ? 'Unavailable' : null],
     ]} />
     {!pending && result.error != null && <p role="alert">{message(result.error)}</p>}

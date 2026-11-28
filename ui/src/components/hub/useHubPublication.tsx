@@ -41,7 +41,7 @@ export function useHubPublication<T extends PublicationTarget>() {
       const page = await hubNative.search({ transport: 'broker', provider: artifact.provider, producer: input.project_id, artifact_type: artifact.artifact_type, id: artifact.id, version: artifact.version, limit: 20 }, controller.signal)
       if (!controller.signal.aborted && epoch.current === captured.epoch) {
         const found = page.artifacts.find(item => item.id === artifact.id && item.artifact_type === artifact.artifact_type && item.versions.includes(artifact.version))
-        setInspected({ epoch: captured.epoch, text: found ? 'The original concrete version is listed. Latest: ' + (found.latest ?? 'not declared') + '. Review the recorded receipt and source before publishing again.' : 'The original concrete version is not listed. This does not prove that no payload or temporary residue remains.' })
+        setInspected({ epoch: captured.epoch, text: found ? 'The original concrete version is listed. Latest: ' + (found.latest ?? 'not declared') + '. Review the recorded confirmation and source before publishing again.' : 'The original concrete version is not listed. This does not prove that no payload or temporary residue remains.' })
       }
     } catch (error) { if (!controller.signal.aborted) setInspectionError(error) }
     finally { if (!controller.signal.aborted) setInspecting(false) }

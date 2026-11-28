@@ -94,7 +94,7 @@ it.each(['identity','api','logout'] as const)('aborts and discards private pendi
   expect(screen.queryByText('Artifact unpublished')).not.toBeInTheDocument()
   expect(screen.queryByText('Unpublication result')).not.toBeInTheDocument()
 })
-it('retains post-effect HTTP failure receipt and requires inspection for uncertain413 before another mutation',async()=>{
+it('retains post-effect HTTP failure confirmation and requires inspection for uncertain413 before another mutation',async()=>{
   vi.mocked(hubNative.unpublish).mockImplementationOnce(async request=>{throw new HubUnpublishError(413,'hub_unpublish_too_large',{retraction:{...outcome(request).retraction,catalog:'uncertain'},stage:'catalog_update',cause:'deadline'},true,request)})
   const user=userEvent.setup();render(<RegistryPage/>);const dialog=await open(user);await confirm(user,dialog)
   await screen.findByText('uncertain');expect(within(dialog).getByRole('button',{name:'Unpublish version'})).toBeDisabled()
@@ -142,7 +142,7 @@ it('does not let an earlier inspection unlock a later uncertain result',async()=
   expect(screen.queryByText(/Original catalogue versions:/)).not.toBeInTheDocument()
   expect(hubNative.unpublish).toHaveBeenCalledTimes(2)
 })
-it('preserves post-effect401 as a failure with a confirmed catalogue receipt',async()=>{
+it('preserves post-effect401 as a failure with a confirmed catalogue confirmation',async()=>{
   vi.mocked(hubNative.unpublish).mockImplementationOnce(async request=>{throw new HubUnpublishError(401,'unauthorized',outcome(request),false,request)})
   const user=userEvent.setup();render(<RegistryPage/>);const dialog=await open(user);await confirm(user,dialog)
   await screen.findByText('Unpublication not completed')
@@ -151,10 +151,10 @@ it('preserves post-effect401 as a failure with a confirmed catalogue receipt',as
   expect(screen.getByText(/Recorded catalogue effects still apply/)).toBeInTheDocument()
 })
 
-it('keeps a crossed error receipt without displaying its effects as the original target',async()=>{
+it('keeps a crossed error confirmation without displaying its effects as the original target',async()=>{
   vi.mocked(hubNative.unpublish).mockImplementationOnce(async request=>{throw new HubUnpublishError(503,'unavailable',{retraction:{...outcome(request).retraction,id:'another/private-target',targeted_versions:['another/private-version']}},true,request,false)})
   const user=userEvent.setup();render(<RegistryPage/>);const dialog=await open(user);await confirm(user,dialog)
-  await screen.findByText(/returned receipt does not match/)
+  await screen.findByText(/returned confirmation does not match/)
   expect(screen.queryByText('another/private-version')).not.toBeInTheDocument()
   expect(screen.queryByText('updated')).not.toBeInTheDocument()
   expect(within(dialog).getByRole('button',{name:'Unpublish version'})).toBeDisabled()
