@@ -19,7 +19,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { Flag, ShieldCheck } from "lucide-react";
 
-import { nativeMemoryMutationApi, type MemoryDraft, type MemoryMutationResult } from '@/api/nativeMemoryMutation';
+import { nativeMemoryMutationApi, type MemoryDraft, type MemoryWritten } from '@/api/nativeMemoryMutation';
 type MemoryScope = 'project' | 'user';
 import { nativeMemoryApi, type NativeMemory, type NativeMemoryHistory, type NativeMemoryList, type MemoryEnvelope, type MemoryReadScope, type MemoryClassification, type NativeMemorySearch, type MemorySearchHit, type MemorySearchMode } from '@/api/nativeMemory'
 import { encodeProjectLocator, nativeSelectionKey, projectRecordHref, requestedRecordSelection, sameProjectVersion, userMemoryHref } from '@/api/nativeRecordNavigation'
@@ -64,17 +64,11 @@ function MemoryForm({ initial, saving, notice, onClose, onSave }: MemoryFormProp
   const [tags, setTags] = useState<string[]>(initial?.tags ?? []);
   const [important, setImportant] = useState(initial?.attributes.important ?? false);
   const [mandatory, setMandatory] = useState(initial?.attributes.mandatory ?? false);
-  const [reason, setReason] = useState("Updated from Memory explorer");
-  const valid = title.trim() !== "" && body.trim() !== "" && tags.every(tag => tag.trim() !== '') && (!initial || reason.trim() !== "");
+  const valid = title.trim() !== "" && body.trim() !== "" && tags.every(tag => tag.trim() !== '');
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
-    if (!valid) return;
-    const value: MemoryDraft = {
-      title, body, classification: type as MemoryClassification, important, mandatory,
-      tags, reason,
-    };
-    onSave(value);
+    if (valid) onSave({ title, body, classification: type as MemoryClassification, important, mandatory, tags });
   };
 
   return (
@@ -151,7 +145,6 @@ function MemoryForm({ initial, saving, notice, onClose, onSave }: MemoryFormProp
                 {tags.map((tag, index) => <label key={index} className="work-field"><span>Tag {index + 1}</span><textarea aria-label={'Tag ' + (index + 1)} value={tag} onChange={event => setTags(values => values.map((value, item) => item === index ? event.target.value : value))} /><button className="work-button" type="button" aria-label={'Remove tag ' + (index + 1)} disabled={saving} onClick={() => setTags(values => values.filter((_value, item) => item !== index))}>Remove tag</button></label>)}
                 <button className="work-button" type="button" disabled={saving} onClick={() => setTags(values => [...values, ''])}>Add tag</button>
               </div>
-              {initial && <label className="work-field"><span>Revision reason</span><input aria-label="Memory revision reason" value={reason} onChange={event => setReason(event.target.value)} /></label>}
               <label className="work-check">
                 <input
                   aria-label="Important memory"
@@ -176,11 +169,6 @@ function MemoryForm({ initial, saving, notice, onClose, onSave }: MemoryFormProp
                   <small>Loaded in full at session start.</small>
                 </span>
               </label>
-              {initial && (
-                <WorkNotice title="A traceable revision">
-                  Content and tag changes retain their history.
-                </WorkNotice>
-              )}
             </aside>
           </div>
           <footer>
@@ -188,7 +176,7 @@ function MemoryForm({ initial, saving, notice, onClose, onSave }: MemoryFormProp
               Cancel
             </button>
             <button className="work-button primary" disabled={!valid || saving}>
-              {saving ? "Saving…" : initial ? "Save revision" : "Create memory"}
+              {saving ? "Saving…" : initial ? "Save memory" : "Create memory"}
             </button>
           </footer>
         </form>
@@ -198,22 +186,19 @@ function MemoryForm({ initial, saving, notice, onClose, onSave }: MemoryFormProp
 }
 
 function MemoryRemovalForm({ memory, saving, notice, onClose, onRemove }: {
-  memory: NativeMemory; saving: boolean; notice: React.ReactNode; onClose: () => void; onRemove: (reason: string) => void
+  memory: NativeMemory; saving: boolean; notice: React.ReactNode; onClose: () => void; onRemove: () => void
 }) {
-  const [reason, setReason] = useState('')
   return <ModalPortal onClose={onClose}><div className="work-modal-backdrop">
     <form role="dialog" aria-modal="true" aria-label="Remove memory" className="work-dialog"
-      onSubmit={event => { event.preventDefault(); if (!saving && reason.trim()) onRemove(reason) }}>
+      onSubmit={event => { event.preventDefault(); if (!saving) onRemove() }}>
       <header><div><h2>Remove this memory?</h2><p>Its final revision will remain in history.</p></div>
         <button type="button" className="work-button" disabled={saving} onClick={onClose}>Close</button></header>
       <section className="work-form">
         <p><strong>{memory.title}</strong> · revision {memory.revision}</p>
-        <label className="work-field"><span>Removal reason</span><input aria-label="Memory removal reason" autoFocus required
-          disabled={saving} value={reason} onChange={event => setReason(event.target.value)} /></label>
         {notice}
       </section>
       <footer><button type="button" className="work-button" disabled={saving} onClick={onClose}>Cancel</button>
-        <button type="submit" className="work-button danger" disabled={saving || !reason.trim()}>{saving ? 'Removing…' : 'Remove memory'}</button></footer>
+        <button type="submit" className="work-button danger" autoFocus disabled={saving}>{saving ? 'Removing…' : 'Remove memory'}</button></footer>
     </form>
   </div></ModalPortal>
 }
@@ -324,7 +309,7 @@ export default function MemoryExplorerPage() {
   const currentTrace = trace?.key === scopeKey && trace.id === memoryId ? trace.value : null
   const detailTrace = currentTrace?.native ?? null
   const removalKey = stringifyNativeJson([scopeKey, memoryId, detailTrace?.current.revision, detailTrace?.deleted, currentTrace && 'scope_id' in currentTrace ? currentTrace.scope_id : null])
-  const [removal, setRemoval] = useState<{ key: string; memory: NativeMemory; scope: MemoryReadScope } | null>(null)
+  const [removal, setRemoval] = useState<{ key: string; memory: NativeMemory } | null>(null)
   if (removal && removal.key !== removalKey) setRemoval(null)
   const currentRemoval = removal?.key === removalKey ? removal : null
   const detailError = traceFailure?.key === scopeKey && traceFailure.id === memoryId ? traceFailure.message : ''
@@ -395,73 +380,35 @@ export default function MemoryExplorerPage() {
   const showList = () => { setTrace(null); navigate(href()) }
   const changeScope = (next: MemoryScope) => { setTrace(null); setCatalog(null); setForm(null); setQuery(''); setType('all'); setTag('all'); setImportant('all'); setMandatory('all'); navigate(href(undefined, next)) }
 
-  const [mutation, setMutation] = useState<{ key: string; nextKey?: string; result?: MemoryMutationResult; error?: string } | null>(null)
+  const [mutation, setMutation] = useState<{ key: string; written?: MemoryWritten; error?: string } | null>(null)
   const mutationRequest = useRef<AbortController | null>(null)
-  const mutationKey = useRef<{ payload: string; id: string } | null>(null)
   const activeScope = useRef(scopeKey)
-  const activeFocus = useRef(memoryId)
   useLayoutEffect(() => { activeScope.current = scopeKey }, [scopeKey])
-  useLayoutEffect(() => { activeFocus.current = memoryId }, [memoryId])
   useEffect(() => () => { mutationRequest.current?.abort() }, [scopeKey])
-  const writeScope = (): MemoryReadScope => scope === 'project' ? { kind: 'project', selection: selection! } : {
-    kind: 'user', requested_scope_id: currentTrace && 'scope_id' in currentTrace ? currentTrace.scope_id : currentCatalog && 'scope_id' in currentCatalog ? currentCatalog.scope_id : requestedUserScope,
-  }
-  const operationKey = (operation: string, input: unknown) => {
-    const payload = stringifyNativeJson([scopeKey, operation, input])
-    if (mutationKey.current?.payload !== payload) mutationKey.current = { payload, id: crypto.randomUUID() }
-    return mutationKey.current.id
-  }
-  const acceptMutation = async (result: MemoryMutationResult, removing = false) => {
-    if (activeScope.current !== scopeKey) return
-    const receipt = result.delivery === 'receipt' ? result.envelope.native : result.receipt
-    if (receipt.state === 'completed' || receipt.state === 'confirmed') mutationKey.current = null
-    if (removing && activeFocus.current !== memoryId) return
-    const observedUser = result.delivery === 'receipt' && 'scope_id' in result.envelope ? result.envelope.scope_id : currentCatalog && 'scope_id' in currentCatalog ? currentCatalog.scope_id : undefined
-    setMutation({ key: scopeKey, nextKey: scope === 'user' && observedUser ? stringifyNativeJson(['user', observedUser]) : undefined, result })
-    if (activeFocus.current !== memoryId || receipt.state === 'uncertain' || receipt.state === 'not_applied') return
-    setForm(null)
-    setRemoval(null)
-    if (currentCatalog || currentTrace) {
+  const write = async (run: (target: MemoryReadScope, signal: AbortSignal) => Promise<MemoryWritten>, removing = false) => {
+    const target: MemoryReadScope | null = scope === 'user' ? { kind: 'user' } : selection ? { kind: 'project', selection } : null
+    if (saving || selectionError || !target) return
+    setWritePending({ key: scopeKey, busy: true }); setMutation(null)
+    const controller = new AbortController(); mutationRequest.current = controller
+    try {
+      const written = await run(target, controller.signal)
+      if (activeScope.current !== scopeKey) return
+      setMutation({ key: scopeKey, written }); setForm(null); setRemoval(null)
       if (removing) { setTrace(null); navigate(href(), { replace: true }) }
-      else if (receipt.id) {
-        const target = scope === 'user' && result.delivery === 'receipt' && 'scope_id' in result.envelope ? userMemoryHref(receipt.id, result.envelope.scope_id) : href(receipt.id)
-        navigate(target, { replace: true })
-      }
-      await Promise.all([loadCatalog(), !removing && receipt.id === memoryId ? loadTrace(receipt.id) : Promise.resolve()])
-    }
-  }
-  const save = async (value: MemoryDraft) => {
-    if (saving || selectionError || (scope === 'project' && !selection)) return
-    const editing = form === 'edit'
-    if (editing && (!detailTrace?.current || detailTrace.deleted)) return
-    if (scope === 'user' && requestedUserScope !== undefined && !currentCatalog && !currentTrace) {
-      setMutation({ key: scopeKey, error: 'Read this User Memory namespace before writing to its addressed records.' }); return
-    }
-    setWritePending({ key: scopeKey, busy: true }); setMutation(null)
-    const controller = new AbortController(); mutationRequest.current = controller
-    try {
-      const input = editing ? { id: detailTrace!.current.id, expected_revision: detailTrace!.current.revision, reason: value.reason, title: value.title, body: value.body, classification: value.classification, important: value.important, mandatory: value.mandatory, tags: value.tags }
-        : { title: value.title, body: value.body, attributes: { classification: value.classification, important: value.important, mandatory: value.mandatory }, tags: value.tags, references: [] }
-      const idempotency_key = operationKey(editing ? 'update' : 'create', input)
-      const result = editing
-        ? await nativeMemoryMutationApi.update(writeScope(), { ...input, id: detailTrace!.current.id, expected_revision: detailTrace!.current.revision, reason: value.reason, idempotency_key }, controller.signal)
-        : await nativeMemoryMutationApi.create(writeScope(), { title: value.title, body: value.body, attributes: { classification: value.classification, important: value.important, mandatory: value.mandatory }, tags: value.tags, references: [], idempotency_key }, controller.signal)
-      await acceptMutation(result)
+      else navigate(href(written.id), { replace: true })
+      await Promise.all([loadCatalog(), !removing && written.id === memoryId ? loadTrace(written.id) : Promise.resolve()])
     } catch (cause) {
-      if (activeScope.current === scopeKey) setMutation({ key: scopeKey, error: (cause instanceof Error ? cause.message : 'Unable to save memory') + '. Inspect the record before submitting again; a failed delivery can follow an applied write.' })
+      if (activeScope.current === scopeKey) setMutation({ key: scopeKey, error: cause instanceof Error ? cause.message : 'Unable to save memory' })
     } finally { if (activeScope.current === scopeKey) setWritePending({ key: scopeKey, busy: false }) }
   }
-  const remove = async (reason: string) => {
-    if (saving || !currentRemoval || !reason.trim() || !detailTrace?.current || detailTrace.deleted) return
-    setWritePending({ key: scopeKey, busy: true }); setMutation(null)
-    const controller = new AbortController(); mutationRequest.current = controller
-    const input = { id: currentRemoval.memory.id, expected_revision: currentRemoval.memory.revision, reason }
-    try {
-      const result = await nativeMemoryMutationApi.remove(currentRemoval.scope, { ...input, idempotency_key: operationKey('delete', input) }, controller.signal)
-      await acceptMutation(result, true)
-    } catch (cause) {
-      if (activeScope.current === scopeKey && activeFocus.current === memoryId) setMutation({ key: scopeKey, error: (cause instanceof Error ? cause.message : 'Unable to remove memory') + '. Inspect the record before submitting again.' })
-    } finally { if (activeScope.current === scopeKey) setWritePending({ key: scopeKey, busy: false }) }
+  const save = (value: MemoryDraft) => {
+    const id = form === 'edit' ? detailTrace?.current.id : undefined
+    if (form === 'edit' && (!id || detailTrace?.deleted)) return
+    void write((target, signal) => id ? nativeMemoryMutationApi.update(target, { id, ...value }, signal) : nativeMemoryMutationApi.create(target, value, signal))
+  }
+  const remove = () => {
+    const id = currentRemoval?.memory.id
+    if (id) void write((target, signal) => nativeMemoryMutationApi.remove(target, id, signal), true)
   }
 
   usePageRefresh(() => refreshAll([loadCatalog(), memoryId ? loadTrace(memoryId) : Promise.resolve()]));
@@ -489,7 +436,7 @@ export default function MemoryExplorerPage() {
           </>
         }
       />
-      {mutation && !currentRemoval && !form && (mutation.key === scopeKey || mutation.nextKey === scopeKey) && <MemoryMutationNotice mutation={mutation} />}
+      {mutation && !currentRemoval && !form && mutation.key === scopeKey && <MemoryMutationNotice mutation={mutation} />}
       <WorkTabs
         value={scope}
         onChange={(id) => changeScope(id as MemoryScope)}
@@ -624,7 +571,7 @@ export default function MemoryExplorerPage() {
           scopeLabel={scope === 'user' && currentTrace && 'scope_id' in currentTrace ? currentTrace.scope_id : selection?.project_id ?? ''}
           onBack={showList}
           onEdit={() => { setMutation(null); setForm("edit") }}
-          onRemove={() => { setMutation(null); setRemoval({ key: removalKey, memory: detailTrace.current, scope: writeScope() }) }}
+          onRemove={() => { setMutation(null); setRemoval({ key: removalKey, memory: detailTrace.current }) }}
         />
       ) : !loading && memories.length > 0 ? (
         <WorkEmpty title="Select a memory">
@@ -634,30 +581,23 @@ export default function MemoryExplorerPage() {
       ) : null}
       {currentRemoval && <MemoryRemovalForm key={removalKey} memory={currentRemoval.memory} saving={saving}
         notice={mutation?.key === scopeKey ? <MemoryMutationNotice mutation={mutation} /> : null}
-        onClose={() => { if (!saving) setRemoval(null) }} onRemove={reason => void remove(reason)} />}
+        onClose={() => { if (!saving) setRemoval(null) }} onRemove={remove} />}
       {form && (
         <MemoryForm
-          notice={mutation && (mutation.key === scopeKey || mutation.nextKey === scopeKey) ? <MemoryMutationNotice mutation={mutation} /> : null}
+          notice={mutation && mutation.key === scopeKey ? <MemoryMutationNotice mutation={mutation} /> : null}
           key={scopeKey + ":" + form + "-" + (detailTrace ? String(detailTrace.current.revision) : "new")}
           initial={form === "edit" ? detailTrace?.current : undefined}
           saving={saving}
           onClose={() => setForm(null)}
-          onSave={(value) => void save(value)}
+          onSave={save}
         />
       )}
     </WorkPage>
   );
 }
 
-function MemoryMutationNotice({ mutation }: { mutation: { result?: MemoryMutationResult; error?: string } }) {
-  if (mutation.error) return <WorkNotice title="Unable to complete Memory write" tone="error">{mutation.error}</WorkNotice>
-  if (!mutation.result) return null
-  const result = mutation.result
-  const receipt = result.delivery === 'receipt' ? result.envelope.native : result.receipt
-  const indexVersion = result.delivery === 'receipt' ? result.envelope.native.index_publication?.sdk_version : result.receipt.index_sdk_version
-  return <WorkNotice title={receipt.state === 'not_applied' ? 'Memory write not applied' : receipt.state === 'uncertain' ? 'Memory write outcome uncertain' : receipt.state === 'confirmed' ? 'Memory write effect confirmed' : 'Memory write completed'} tone={receipt.state === 'uncertain' || receipt.state === 'not_applied' ? 'neutral' : 'success'}>
-    <p>{receipt.state === 'not_applied' ? 'The search index was published, but the Memory change was not applied. Review the receipt before trying again.' : receipt.state === 'uncertain' ? 'Inspect the original record and recovery receipt before making another change.' : 'The write was applied. Delivery or completion errors do not mean it should be repeated.'}</p>
-    <FactList items={[["Memory ID", receipt.id], ["Revision", receipt.revision], ["SDK version", receipt.sdk_version], ...(indexVersion === undefined ? [] : [["Index SDK version", indexVersion] as [string, React.ReactNode]]), ["Completion error", receipt.completion_error], ["Delivery error", receipt.delivery_error], ["Response error", result.delivery === 'headers' ? result.receipt.response_error : null]]} />
-    <details className="work-disclosure"><summary>Write receipt</summary><pre className="work-code">{stringifyNativeJson(result, 2)}</pre></details>
-  </WorkNotice>
+function MemoryMutationNotice({ mutation }: { mutation: { written?: MemoryWritten; error?: string } }) {
+  if (mutation.error) return <WorkNotice title="Unable to save memory" tone="error">{mutation.error}</WorkNotice>
+  if (!mutation.written) return null
+  return <WorkNotice title="Memory saved" tone="success"><p><code>{mutation.written.id}</code> · revision {String(mutation.written.revision)}</p></WorkNotice>
 }

@@ -19,7 +19,7 @@ describe('native Memory browser readers', () => {
   })
 
   it('keeps history operations, before/after, deleted and missing observations without flattening', async () => {
-    const history = { creation: { actor: 'fixture actor' }, current: { id: 'memory1', revision: 18446744073709551615n }, deleted: true, revisions: [{ actor: 'fixture actor', operation: { delete: { expected_revision: 9007199254740993n, reason: 'literal reason' } }, before: { revision: 9007199254740993n }, after: { revision: 18446744073709551615n } }], generation: { sdk_version: 18446744073709551615n } }
+    const history = { creation: { actor: 'fixture actor' }, current: { id: 'memory1', revision: 18446744073709551615n }, deleted: true, revisions: [{ actor: 'fixture actor', operation: { delete: { id: 'memory1' } }, before: { revision: 9007199254740993n }, after: { revision: 18446744073709551615n } }], generation: { sdk_version: 18446744073709551615n } }
     const fetcher = vi.fn().mockImplementationOnce(async () => new Response(stringifyNativeJson({ selection, native: history })))
       .mockImplementationOnce(async () => new Response(JSON.stringify({ selection, native: null })))
     vi.stubGlobal('fetch', fetcher)
