@@ -454,7 +454,8 @@ fn missing_captured_path_and_other_binding_keep_source_active_and_ask_unavailabl
             let (client, served) = client(&server, &raw, ()).await;
             let tools = client.list_all_tools().await.unwrap();
             assert!(tools.iter().any(|tool| tool.name == super::super::TOOL));
-            assert!(!tools.iter().any(|tool| tool.name == TOOL));
+            // A configured Ask stays listed so a call can explain the missing CLI.
+            assert!(tools.iter().any(|tool| tool.name == TOOL));
             let source = client
                 .call_tool(
                     CallToolRequestParams::new(super::super::TOOL)

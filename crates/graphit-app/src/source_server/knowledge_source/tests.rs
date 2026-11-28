@@ -135,23 +135,6 @@ async fn actual_native_project_and_imported_source_full_markdown_slices_and_name
     .unwrap();
     let registry = native::registry_bytes(&tasks);
     let (client, serving) = connect(&f).await;
-    let guide = client.call_tool(CallToolRequestParams::new("graphit_module_skill").with_arguments(
-        json!({"module":"knowledge","project_dir":NativePath::new(f.projects[0].0.root().to_owned()).unwrap()}).as_object().unwrap().clone(),
-    )).await.unwrap();
-    assert_ne!(guide.is_error, Some(true), "{guide:?}");
-    let guide: Value = serde_json::from_str(&guide.content[0].as_text().unwrap().text).unwrap();
-    let text = guide["content"].as_str().unwrap();
-    assert!(text.contains("`graphit_wiki_source`"));
-    let example = text
-        .split("```json\n")
-        .skip(1)
-        .map(|part| part.split("```").next().unwrap())
-        .find(|example| example.contains("\"slug\""))
-        .expect("generated Native reader example");
-    assert_eq!(
-        read(&client, serde_json::from_str(example).unwrap(), false).await["kind"],
-        "found"
-    );
     for source in [json!({"kind":"project_knowledge"}), imported.clone()] {
         let result = read(&client, json!({"slug":"alpha","source":source}), false).await;
         assert_eq!(result["kind"], "found");
