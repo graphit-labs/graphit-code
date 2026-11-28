@@ -549,7 +549,77 @@ pub struct ConversationTurn {
     observed: Option<String>,
     session_failed: bool,
 }
+impl ConversationEngine {
+    /// The provider name a binding of this engine must carry. Codex bindings
+    /// name their configured provider; Kiro checks its provider only on delete.
+    fn fixed_provider(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Antigravity => "antigravity",
+            Self::Kimi => "kimi",
+            Self::OpenCode => "opencode",
+            Self::Copilot => "copilot",
+            Self::Claude => "claude",
+            Self::Qwen => "qwen",
+            Self::Cursor => "cursor",
+            Self::Grok => "grok",
+            Self::Codex | Self::KiroV3 => return None,
+        })
+    }
+}
+/// How a one-shot CLI request carries its prompt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Prompt {
+    Stdin,
+    LastArg,
+    File,
+}
+fn binding_changed() -> ConversationError {
+    ConversationError::new(ConversationErrorKind::BindingChanged)
+}
+fn is_uuid(id: &str) -> bool {
+    id.len() == 36 && uuid::Uuid::try_parse(id).is_ok()
+}
 impl ConversationTurn {
+    /// The held binding must be `engine` under its fixed provider name.
+    fn bound(&self, engine: ConversationEngine) -> Result<()> {
+        if self.binding.engine != engine
+            || engine
+                .fixed_provider()
+                .is_some_and(|provider| self.binding.provider != provider)
+        {
+            return Err(binding_changed());
+        }
+        Ok(())
+    }
+    /// The App supplies an absolute cwd within the field limit.
+    fn checked_cwd(&self, cwd: &Path) -> Result<()> {
+        if !cwd.is_absolute() {
+            return Err(ConversationError::new(ConversationErrorKind::InvalidInput));
+        }
+        if cwd.as_os_str().as_encoded_bytes().len() > self.limits.field_bytes.get() {
+            return Err(ConversationError::new(ConversationErrorKind::Limit));
+        }
+        Ok(())
+    }
+    /// Admit a long-lived native session for the held binding; yields the held
+    /// private ID only to build the engine's own Create/Load selection.
+    fn session_start(
+        &self,
+        engine: ConversationEngine,
+        program: &Path,
+        model: &str,
+        cwd: &Path,
+        current: &Arc<SnapshotContext>,
+    ) -> Result<Option<&str>> {
+        original(&self.original, current)?;
+        current.required_deadline().map_err(request)?;
+        self.bound(engine)?;
+        if program != self.binding.program || model != self.binding.model || self.session_failed {
+            return Err(binding_changed());
+        }
+        self.checked_cwd(cwd)?;
+        Ok(self.expected.as_deref())
+    }
     /// Select Create or Load of the held private OpenCode identity without a stored-ID getter.
     pub fn configure_opencode_session(
         &self,
@@ -558,48 +628,15 @@ impl ConversationTurn {
         cwd: &Path,
         current: &Arc<SnapshotContext>,
     ) -> Result<crate::cli_opencode::OpencodeSessionStart> {
-        original(&self.original, current)?;
-        current.required_deadline().map_err(request)?;
-        if self.binding.engine != ConversationEngine::OpenCode
-            || self.binding.provider != "opencode"
-            || program != self.binding.program
-            || model != self.binding.model
-            || self.session_failed
-        {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        if !cwd.is_absolute() {
-            return Err(ConversationError::new(ConversationErrorKind::InvalidInput));
-        }
-        if cwd.as_os_str().as_encoded_bytes().len() > self.limits.field_bytes.get() {
-            return Err(ConversationError::new(ConversationErrorKind::Limit));
-        }
-        Ok(match &self.expected {
-            Some(id) => crate::cli_opencode::OpencodeSessionStart::Load(
-                agent_client_protocol::schema::v1::SessionId::new(id.as_str()),
-            ),
-            None => crate::cli_opencode::OpencodeSessionStart::Create,
+        use crate::cli_opencode::OpencodeSessionStart;
+        let held =
+            self.session_start(ConversationEngine::OpenCode, program, model, cwd, current)?;
+        Ok(match held {
+            Some(id) => {
+                OpencodeSessionStart::Load(agent_client_protocol::schema::v1::SessionId::new(id))
+            }
+            None => OpencodeSessionStart::Create,
         })
-    }
-    /// Create confirms the native response; Load confirms the SDK ACK bound to
-    /// the already observed ID, without an invented response ID or interpretation of ACP metadata.
-    pub fn observe_opencode_session(
-        &mut self,
-        id: &str,
-        loaded: bool,
-        current: &Arc<SnapshotContext>,
-    ) -> Result<()> {
-        if self.binding.engine != ConversationEngine::OpenCode
-            || self.binding.provider != "opencode"
-            || loaded != self.expected.is_some()
-        {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        self.observe_session(id, current)
     }
     /// Select the exact private native session, without exposing a stored-ID getter.
     pub fn configure_kimi_session(
@@ -609,37 +646,11 @@ impl ConversationTurn {
         cwd: &Path,
         current: &Arc<SnapshotContext>,
     ) -> Result<crate::cli_kimi::KimiSessionStart> {
-        original(&self.original, current)?;
-        current.required_deadline().map_err(request)?;
-        if self.binding.engine != ConversationEngine::Kimi
-            || self.binding.provider != "kimi"
-            || program != self.binding.program
-            || model != self.binding.model
-            || self.session_failed
-        {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        if !cwd.is_absolute() {
-            return Err(ConversationError::new(ConversationErrorKind::InvalidInput));
-        }
-        if cwd.as_os_str().as_encoded_bytes().len() > self.limits.field_bytes.get() {
-            return Err(ConversationError::new(ConversationErrorKind::Limit));
-        }
-        Ok(match &self.expected {
-            Some(id) => crate::cli_kimi::KimiSessionStart::Resume(id.clone()),
-            None => crate::cli_kimi::KimiSessionStart::Create,
-        })
-    }
-    /// The native session response and correlated main turn establish this identity.
-    pub fn observe_kimi_session(&mut self, id: &str, current: &Arc<SnapshotContext>) -> Result<()> {
-        if self.binding.engine != ConversationEngine::Kimi || self.binding.provider != "kimi" {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        self.observe_session(id, current)
+        use crate::cli_kimi::KimiSessionStart;
+        let held = self.session_start(ConversationEngine::Kimi, program, model, cwd, current)?;
+        Ok(held.map_or(KimiSessionStart::Create, |id| {
+            KimiSessionStart::Resume(id.to_owned())
+        }))
     }
     /// Select Create or resume of the held private Copilot identity without a stored-ID getter.
     pub fn configure_copilot_session(
@@ -649,46 +660,11 @@ impl ConversationTurn {
         cwd: &Path,
         current: &Arc<SnapshotContext>,
     ) -> Result<crate::cli_copilot::CopilotSessionStart> {
-        original(&self.original, current)?;
-        current.required_deadline().map_err(request)?;
-        if self.binding.engine != ConversationEngine::Copilot
-            || self.binding.provider != "copilot"
-            || program != self.binding.program
-            || model != self.binding.model
-            || self.session_failed
-        {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        if !cwd.is_absolute() {
-            return Err(ConversationError::new(ConversationErrorKind::InvalidInput));
-        }
-        if cwd.as_os_str().as_encoded_bytes().len() > self.limits.field_bytes.get() {
-            return Err(ConversationError::new(ConversationErrorKind::Limit));
-        }
-        Ok(match &self.expected {
-            Some(id) => crate::cli_copilot::CopilotSessionStart::Resume(id.to_owned()),
-            None => crate::cli_copilot::CopilotSessionStart::Create,
-        })
-    }
-    /// Observe the exact native CLI result session after a successful turn.
-    /// Resume must confirm the previously held ID; flags alone are not confirmation.
-    pub fn observe_copilot_session(
-        &mut self,
-        id: &str,
-        resumed: bool,
-        current: &Arc<SnapshotContext>,
-    ) -> Result<()> {
-        if self.binding.engine != ConversationEngine::Copilot
-            || self.binding.provider != "copilot"
-            || resumed != self.expected.is_some()
-        {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        self.observe_session(id, current)
+        use crate::cli_copilot::CopilotSessionStart;
+        let held = self.session_start(ConversationEngine::Copilot, program, model, cwd, current)?;
+        Ok(held.map_or(CopilotSessionStart::Create, |id| {
+            CopilotSessionStart::Resume(id.to_owned())
+        }))
     }
     /// Build supported literal Codex exec/resume arguments without a native ID getter.
     pub fn configure_codex_request(
@@ -697,13 +673,9 @@ impl ConversationTurn {
         current: &Arc<SnapshotContext>,
     ) -> Result<()> {
         original(&self.original, current)?;
-        if self.binding.engine != ConversationEngine::Codex
-            || command.program != self.binding.program
-            || command.stdin.is_some()
-        {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
+        self.bound(ConversationEngine::Codex)?;
+        if command.program != self.binding.program || command.stdin.is_some() {
+            return Err(binding_changed());
         }
         let models: Vec<_> = command
             .args
@@ -715,14 +687,51 @@ impl ConversationTurn {
             || models.len() != 1
             || models[0][1] != self.binding.model.as_str()
         {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
+            return Err(binding_changed());
         }
         if let Some(id) = &self.expected {
             let position = command.args.len() - 1;
             command.args.insert(position, OsString::from("resume"));
             command.args.insert(position + 1, OsString::from(id));
+        }
+        Ok(())
+    }
+    /// Bind a captured one-shot CLI request: exactly `args` (then the prompt
+    /// argument for [`Prompt::LastArg`]), then the held private session as
+    /// `resume <id>` right after `args`.
+    fn configure_request(
+        &self,
+        engine: ConversationEngine,
+        command: &mut graphit_process::Request,
+        prompt: Prompt,
+        args: &[&std::ffi::OsStr],
+        resume: &str,
+        current: &Arc<SnapshotContext>,
+    ) -> Result<()> {
+        original(&self.original, current)?;
+        self.bound(engine)?;
+        if command.program != self.binding.program
+            || command.stdin.is_some() != (prompt == Prompt::Stdin)
+        {
+            return Err(binding_changed());
+        }
+        self.checked_cwd(&command.cwd)?;
+        if command.args.len() != args.len() + usize::from(prompt == Prompt::LastArg)
+            || command
+                .args
+                .iter()
+                .zip(args)
+                .any(|(arg, expected)| arg != expected)
+        {
+            return Err(binding_changed());
+        }
+        if let Some(id) = &self.expected {
+            command
+                .args
+                .try_reserve(2)
+                .map_err(|error| ConversationError::caused(ConversationErrorKind::Limit, error))?;
+            command.args.insert(args.len(), OsString::from(resume));
+            command.args.insert(args.len() + 1, OsString::from(id));
         }
         Ok(())
     }
@@ -732,46 +741,19 @@ impl ConversationTurn {
         command: &mut graphit_process::Request,
         current: &Arc<SnapshotContext>,
     ) -> Result<()> {
-        original(&self.original, current)?;
-        if self.binding.engine != ConversationEngine::Claude
-            || self.binding.provider != "claude"
-            || command.program != self.binding.program
-            || command.stdin.is_none()
-        {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        if !command.cwd.is_absolute() {
-            return Err(ConversationError::new(ConversationErrorKind::InvalidInput));
-        }
-        if command.cwd.as_os_str().as_encoded_bytes().len() > self.limits.field_bytes.get() {
-            return Err(ConversationError::new(ConversationErrorKind::Limit));
-        }
-        let args = &command.args;
-        if args.len() != 7
-            || args[0] != "-p"
-            || args[1] != "--output-format"
-            || args[2] != "stream-json"
-            || args[3] != "--verbose"
-            || args[4] != "--include-partial-messages"
-            || args[5] != "--model"
-            || args[6] != self.binding.model.as_str()
-        {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        if let Some(id) = &self.expected {
-            command
-                .args
-                .try_reserve(2)
-                .map_err(|error| ConversationError::caused(ConversationErrorKind::Limit, error))?;
-            command
-                .args
-                .extend([OsString::from("--resume"), OsString::from(id)]);
-        }
-        Ok(())
+        let model = self.binding.model.as_str();
+        let args = [
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--model",
+            model,
+        ];
+        let args = args.map(std::ffi::OsStr::new);
+        let engine = ConversationEngine::Claude;
+        self.configure_request(engine, command, Prompt::Stdin, &args, "--resume", current)
     }
     /// Configure the captured native stdin request with the exact private Antigravity conversation.
     pub fn configure_antigravity_request(
@@ -779,45 +761,25 @@ impl ConversationTurn {
         command: &mut graphit_process::Request,
         current: &Arc<SnapshotContext>,
     ) -> Result<()> {
-        original(&self.original, current)?;
-        if self.binding.engine != ConversationEngine::Antigravity
-            || self.binding.provider != "antigravity"
-            || command.program != self.binding.program
-            || command.stdin.is_none()
-        {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        if !command.cwd.is_absolute() {
-            return Err(ConversationError::new(ConversationErrorKind::InvalidInput));
-        }
-        if command.cwd.as_os_str().as_encoded_bytes().len() > self.limits.field_bytes.get() {
-            return Err(ConversationError::new(ConversationErrorKind::Limit));
-        }
-        let args = &command.args;
-        if args.len() != 6
-            || args[0] != "--input-format"
-            || args[1] != "stream-json"
-            || args[2] != "--output-format"
-            || args[3] != "stream-json"
-            || args[4] != "--model"
-            || args[5] != self.binding.model.as_str()
-        {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        if let Some(id) = &self.expected {
-            command
-                .args
-                .try_reserve(2)
-                .map_err(|error| ConversationError::caused(ConversationErrorKind::Limit, error))?;
-            command
-                .args
-                .extend([OsString::from("--conversation"), OsString::from(id)]);
-        }
-        Ok(())
+        let model = self.binding.model.as_str();
+        let args = [
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--model",
+            model,
+        ];
+        let args = args.map(std::ffi::OsStr::new);
+        let engine = ConversationEngine::Antigravity;
+        self.configure_request(
+            engine,
+            command,
+            Prompt::Stdin,
+            &args,
+            "--conversation",
+            current,
+        )
     }
     /// Configure the captured print request with the expected private Qwen session.
     pub fn configure_qwen_request(
@@ -825,46 +787,19 @@ impl ConversationTurn {
         command: &mut graphit_process::Request,
         current: &Arc<SnapshotContext>,
     ) -> Result<()> {
-        original(&self.original, current)?;
-        if self.binding.engine != ConversationEngine::Qwen
-            || self.binding.provider != "qwen"
-            || command.program != self.binding.program
-            || command.stdin.is_none()
-        {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        if !command.cwd.is_absolute() {
-            return Err(ConversationError::new(ConversationErrorKind::InvalidInput));
-        }
-        if command.cwd.as_os_str().as_encoded_bytes().len() > self.limits.field_bytes.get() {
-            return Err(ConversationError::new(ConversationErrorKind::Limit));
-        }
-        let args = &command.args;
-        if args.len() != 7
-            || args[0] != "--input-format"
-            || args[1] != "text"
-            || args[2] != "--output-format"
-            || args[3] != "stream-json"
-            || args[4] != "--include-partial-messages"
-            || args[5] != "--model"
-            || args[6] != self.binding.model.as_str()
-        {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        if let Some(id) = &self.expected {
-            command
-                .args
-                .try_reserve(2)
-                .map_err(|error| ConversationError::caused(ConversationErrorKind::Limit, error))?;
-            command
-                .args
-                .extend([OsString::from("--resume"), OsString::from(id)]);
-        }
-        Ok(())
+        let model = self.binding.model.as_str();
+        let args = [
+            "--input-format",
+            "text",
+            "--output-format",
+            "stream-json",
+            "--include-partial-messages",
+            "--model",
+            model,
+        ];
+        let args = args.map(std::ffi::OsStr::new);
+        let engine = ConversationEngine::Qwen;
+        self.configure_request(engine, command, Prompt::Stdin, &args, "--resume", current)
     }
     /// Configure the captured print request with the expected private Cursor session.
     pub fn configure_cursor_request(
@@ -872,45 +807,19 @@ impl ConversationTurn {
         command: &mut graphit_process::Request,
         current: &Arc<SnapshotContext>,
     ) -> Result<()> {
-        original(&self.original, current)?;
-        if self.binding.engine != ConversationEngine::Cursor
-            || self.binding.provider != "cursor"
-            || command.program != self.binding.program
-            || command.stdin.is_some()
-        {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        if !command.cwd.is_absolute() {
-            return Err(ConversationError::new(ConversationErrorKind::InvalidInput));
-        }
-        if command.cwd.as_os_str().as_encoded_bytes().len() > self.limits.field_bytes.get() {
-            return Err(ConversationError::new(ConversationErrorKind::Limit));
-        }
-        let args = &command.args;
-        if args.len() != 8
-            || args[0] != "--print"
-            || args[1] != "--output-format"
-            || args[2] != "stream-json"
-            || args[3] != "--model"
-            || args[4] != self.binding.model.as_str()
-            || args[5] != "--mode"
-            || args[6] != "ask"
-        {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        if let Some(id) = &self.expected {
-            command
-                .args
-                .try_reserve(2)
-                .map_err(|error| ConversationError::caused(ConversationErrorKind::Limit, error))?;
-            command.args.insert(7, OsString::from("--resume"));
-            command.args.insert(8, OsString::from(id));
-        }
-        Ok(())
+        let model = self.binding.model.as_str();
+        let args = [
+            "--print",
+            "--output-format",
+            "stream-json",
+            "--model",
+            model,
+            "--mode",
+            "ask",
+        ];
+        let args = args.map(std::ffi::OsStr::new);
+        let engine = ConversationEngine::Cursor;
+        self.configure_request(engine, command, Prompt::LastArg, &args, "--resume", current)
     }
     /// Configure the captured print request with the expected private Grok session.
     pub fn configure_grok_request(
@@ -919,51 +828,28 @@ impl ConversationTurn {
         prompt_file: &Path,
         current: &Arc<SnapshotContext>,
     ) -> Result<()> {
-        original(&self.original, current)?;
-        if self.binding.engine != ConversationEngine::Grok
-            || self.binding.provider != "grok"
-            || command.program != self.binding.program
-            || command.stdin.is_some()
-        {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        if !command.cwd.is_absolute() || !prompt_file.is_absolute() {
+        if !prompt_file.is_absolute() {
             return Err(ConversationError::new(ConversationErrorKind::InvalidInput));
         }
-        if command.cwd.as_os_str().as_encoded_bytes().len() > self.limits.field_bytes.get() {
-            return Err(ConversationError::new(ConversationErrorKind::Limit));
+        if self.expected.as_deref().is_some_and(|id| !is_uuid(id)) {
+            return Err(ConversationError::new(ConversationErrorKind::NativeSession));
         }
-        let args = &command.args;
-        if args.len() != 9
-            || args[0] != "--prompt-file"
-            || args[1] != prompt_file.as_os_str()
-            || args[2] != "--output-format"
-            || args[3] != "streaming-json"
-            || args[4] != "--model"
-            || args[5] != self.binding.model.as_str()
-            || args[6] != "--verbatim"
-            || args[7] != "--deny"
-            || args[8] != "*"
-        {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        if let Some(id) = &self.expected {
-            if id.len() != 36 || uuid::Uuid::try_parse(id).is_err() {
-                return Err(ConversationError::new(ConversationErrorKind::NativeSession));
-            }
-            command
-                .args
-                .try_reserve(2)
-                .map_err(|error| ConversationError::caused(ConversationErrorKind::Limit, error))?;
-            command
-                .args
-                .extend([OsString::from("--resume"), OsString::from(id)]);
-        }
-        Ok(())
+        let model = self.binding.model.as_str();
+        let mut args = [
+            "--prompt-file",
+            "",
+            "--output-format",
+            "streaming-json",
+            "--model",
+            model,
+            "--verbatim",
+            "--deny",
+            "*",
+        ]
+        .map(std::ffi::OsStr::new);
+        args[1] = prompt_file.as_os_str();
+        let engine = ConversationEngine::Grok;
+        self.configure_request(engine, command, Prompt::File, &args, "--resume", current)
     }
     /// Build New or the expected private Load request. The App supplies the
     /// admitted PROJECT cwd and must still own and join the native child.
@@ -977,19 +863,11 @@ impl ConversationTurn {
         use agent_client_protocol::schema::v1::{LoadSessionRequest, NewSessionRequest};
         original(&self.original, current)?;
         current.required_deadline().map_err(request)?;
-        if !matches!(self.binding.engine, ConversationEngine::KiroV3)
-            || program != self.binding.program
-        {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
+        self.bound(ConversationEngine::KiroV3)?;
+        if program != self.binding.program {
+            return Err(binding_changed());
         }
-        if !cwd.is_absolute() {
-            return Err(ConversationError::new(ConversationErrorKind::InvalidInput));
-        }
-        if cwd.as_os_str().as_encoded_bytes().len() > self.limits.field_bytes.get() {
-            return Err(ConversationError::new(ConversationErrorKind::Limit));
-        }
+        self.checked_cwd(cwd)?;
         // Kiro receives its initial model on both New and Load.
         let meta = Some({
             let mut model = serde_json::Map::new();
@@ -1011,14 +889,10 @@ impl ConversationTurn {
     ) -> Result<agent_client_protocol::schema::v1::DeleteSessionRequest> {
         original(&self.original, current)?;
         current.required_deadline().map_err(request)?;
-        if !matches!(self.binding.engine, ConversationEngine::KiroV3)
-            || self.binding.provider != "kiro"
-            || self.binding.program != program
-            || self.session_failed
+        self.bound(ConversationEngine::KiroV3)?;
+        if self.binding.provider != "kiro" || self.binding.program != program || self.session_failed
         {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
+            return Err(binding_changed());
         }
         let id = self
             .expected
@@ -1026,81 +900,37 @@ impl ConversationTurn {
             .ok_or_else(|| ConversationError::new(ConversationErrorKind::NativeSession))?;
         Ok(agent_client_protocol::schema::v1::DeleteSessionRequest::new(id.clone()))
     }
-    /// Consume the real native ThreadStarted view. Mismatch remains failure
-    /// even when the vendor executed a newly created session.
-    pub fn observe_thread_started(
+    /// Consume the native session identity `engine` announced, without exposing
+    /// the persisted one. A mismatch remains failure even when the vendor
+    /// executed a newly created session. Grok identities must be UUIDs.
+    pub fn observe_engine_session(
         &mut self,
+        engine: ConversationEngine,
         id: &str,
         current: &Arc<SnapshotContext>,
     ) -> Result<()> {
-        if self.binding.engine != ConversationEngine::Codex {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
+        self.bound(engine)?;
+        if engine == ConversationEngine::Grok {
+            original(&self.original, current)?;
+            if !is_uuid(id) {
+                self.session_failed = true;
+                return Err(ConversationError::new(ConversationErrorKind::InvalidInput));
+            }
         }
         self.observe_session(id, current)
     }
-    /// Observe the decoded Claude Init without exposing the persisted native identity.
-    pub fn observe_claude_session(
+    /// Resume/Load must confirm the previously held ID; flags alone are not
+    /// confirmation (OpenCode Load ACK, Copilot resume).
+    pub fn observe_resumed_session(
         &mut self,
+        engine: ConversationEngine,
         id: &str,
+        resumed: bool,
         current: &Arc<SnapshotContext>,
     ) -> Result<()> {
-        if self.binding.engine != ConversationEngine::Claude || self.binding.provider != "claude" {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        self.observe_session(id, current)
-    }
-    /// Observe the decoded Qwen Init without exposing the persisted native identity.
-    pub fn observe_antigravity_session(
-        &mut self,
-        id: &str,
-        current: &Arc<SnapshotContext>,
-    ) -> Result<()> {
-        if self.binding.engine != ConversationEngine::Antigravity
-            || self.binding.provider != "antigravity"
-        {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        self.observe_session(id, current)
-    }
-    /// Observe the decoded Cursor Init without exposing the persisted native identity.
-    pub fn observe_qwen_session(&mut self, id: &str, current: &Arc<SnapshotContext>) -> Result<()> {
-        if self.binding.engine != ConversationEngine::Qwen || self.binding.provider != "qwen" {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        self.observe_session(id, current)
-    }
-    /// Observe the decoded Cursor Init without exposing the persisted native identity.
-    pub fn observe_cursor_session(
-        &mut self,
-        id: &str,
-        current: &Arc<SnapshotContext>,
-    ) -> Result<()> {
-        if self.binding.engine != ConversationEngine::Cursor || self.binding.provider != "cursor" {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        self.observe_session(id, current)
-    }
-    /// Observe the decoded Grok End without exposing the persisted native identity.
-    pub fn observe_grok_session(&mut self, id: &str, current: &Arc<SnapshotContext>) -> Result<()> {
-        if self.binding.engine != ConversationEngine::Grok || self.binding.provider != "grok" {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        original(&self.original, current)?;
-        if id.len() != 36 || uuid::Uuid::try_parse(id).is_err() {
-            self.session_failed = true;
-            return Err(ConversationError::new(ConversationErrorKind::InvalidInput));
+        self.bound(engine)?;
+        if resumed != self.expected.is_some() {
+            return Err(binding_changed());
         }
         self.observe_session(id, current)
     }
@@ -1110,12 +940,7 @@ impl ConversationTurn {
         id: &agent_client_protocol::schema::v1::SessionId,
         current: &Arc<SnapshotContext>,
     ) -> Result<()> {
-        if !matches!(self.binding.engine, ConversationEngine::KiroV3) {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        self.observe_session(&id.0, current)
+        self.observe_engine_session(ConversationEngine::KiroV3, &id.0, current)
     }
     fn observe_session(&mut self, id: &str, current: &Arc<SnapshotContext>) -> Result<()> {
         original(&self.original, current)?;

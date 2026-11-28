@@ -31,7 +31,7 @@ fn kimi_create_and_cold_reopen_use_exact_private_session_binding() {
         kind(turn.commit(&current)),
         ConversationErrorKind::NativeSession
     );
-    turn.observe_kimi_session("private-native-kimi", &current)
+    turn.observe_engine_session(ConversationEngine::Kimi, "private-native-kimi", &current)
         .unwrap();
     let record = serde_json::to_string(&turn.commit(&current).unwrap()).unwrap();
     assert!(!record.contains("private-native-kimi"));
@@ -61,7 +61,7 @@ fn kimi_create_and_cold_reopen_use_exact_private_session_binding() {
         ConversationErrorKind::NativeSession
     );
     // The exact native session response and correlated turn confirm continuation.
-    turn.observe_kimi_session("private-native-kimi", &next)
+    turn.observe_engine_session(ConversationEngine::Kimi, "private-native-kimi", &next)
         .unwrap();
     turn.commit(&next).unwrap();
     drop(turn);
@@ -113,7 +113,7 @@ fn kimi_config_rejects_wrong_original_selection_and_sticky_native_mismatch() {
         )
         .is_err()
     );
-    turn.observe_kimi_session("private-native-kimi", &current)
+    turn.observe_engine_session(ConversationEngine::Kimi, "private-native-kimi", &current)
         .unwrap();
     turn.commit(&current).unwrap();
     drop(turn);
@@ -121,11 +121,19 @@ fn kimi_config_rejects_wrong_original_selection_and_sticky_native_mismatch() {
         .begin_turn("kimi-selected", &metadata, &current)
         .unwrap();
     assert_eq!(
-        kind(resumed.observe_kimi_session("different-native", &current)),
+        kind(resumed.observe_engine_session(
+            ConversationEngine::Kimi,
+            "different-native",
+            &current
+        )),
         ConversationErrorKind::NativeSession
     );
     assert_eq!(
-        kind(resumed.observe_kimi_session("private-native-kimi", &current)),
+        kind(resumed.observe_engine_session(
+            ConversationEngine::Kimi,
+            "private-native-kimi",
+            &current
+        )),
         ConversationErrorKind::NativeSession
     );
     assert_eq!(
@@ -142,7 +150,7 @@ fn kimi_changed_binding_denies_before_native_selector_is_available() {
     let mut turn = store
         .begin_create("kimi-selected", metadata.clone(), &current)
         .unwrap();
-    turn.observe_kimi_session("private-native-kimi", &current)
+    turn.observe_engine_session(ConversationEngine::Kimi, "private-native-kimi", &current)
         .unwrap();
     turn.commit(&current).unwrap();
     drop(turn);

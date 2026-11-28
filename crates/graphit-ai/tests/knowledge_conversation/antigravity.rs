@@ -50,8 +50,12 @@ fn antigravity_native_continuity_cold_reopen_keeps_exact_private_identity_and_re
         kind(turn.commit(&current)),
         ConversationErrorKind::NativeSession
     );
-    turn.observe_antigravity_session("00000000-0000-4000-8000-000000000001", &current)
-        .unwrap();
+    turn.observe_engine_session(
+        ConversationEngine::Antigravity,
+        "00000000-0000-4000-8000-000000000001",
+        &current,
+    )
+    .unwrap();
     let projection = turn.commit(&current).unwrap();
     assert_eq!(
         serde_json::to_value(projection).unwrap()["engine"],
@@ -86,8 +90,12 @@ fn antigravity_native_continuity_cold_reopen_keeps_exact_private_identity_and_re
     );
     assert_eq!(resumed.environment, environment);
     assert_eq!(resumed.cwd, cwd);
-    turn.observe_antigravity_session("00000000-0000-4000-8000-000000000001", &next)
-        .unwrap();
+    turn.observe_engine_session(
+        ConversationEngine::Antigravity,
+        "00000000-0000-4000-8000-000000000001",
+        &next,
+    )
+    .unwrap();
     turn.commit(&next).unwrap();
 }
 #[test]
@@ -126,11 +134,11 @@ fn antigravity_continuity_rejects_invalid_requests_originals_and_sticky_mismatch
         ConversationErrorKind::Request
     );
     assert_eq!(
-        kind(turn.observe_antigravity_session("", &current)),
+        kind(turn.observe_engine_session(ConversationEngine::Antigravity, "", &current)),
         ConversationErrorKind::InvalidInput
     );
     assert_eq!(
-        kind(turn.observe_antigravity_session("later-valid", &current)),
+        kind(turn.observe_engine_session(ConversationEngine::Antigravity, "later-valid", &current)),
         ConversationErrorKind::NativeSession
     );
     assert_eq!(
@@ -141,7 +149,7 @@ fn antigravity_continuity_rejects_invalid_requests_originals_and_sticky_mismatch
     let mut turn = store
         .begin_create("antigravity-mismatch", antigravity_binding(), &current)
         .unwrap();
-    turn.observe_antigravity_session("expected-native", &current)
+    turn.observe_engine_session(ConversationEngine::Antigravity, "expected-native", &current)
         .unwrap();
     turn.commit(&current).unwrap();
     drop(turn);
@@ -149,11 +157,19 @@ fn antigravity_continuity_rejects_invalid_requests_originals_and_sticky_mismatch
         .begin_turn("antigravity-mismatch", &antigravity_binding(), &current)
         .unwrap();
     assert_eq!(
-        kind(continued.observe_antigravity_session("different-native", &current)),
+        kind(continued.observe_engine_session(
+            ConversationEngine::Antigravity,
+            "different-native",
+            &current
+        )),
         ConversationErrorKind::NativeSession
     );
     assert_eq!(
-        kind(continued.observe_antigravity_session("expected-native", &current)),
+        kind(continued.observe_engine_session(
+            ConversationEngine::Antigravity,
+            "expected-native",
+            &current
+        )),
         ConversationErrorKind::NativeSession
     );
     assert_eq!(
@@ -172,7 +188,11 @@ fn antigravity_continuity_rejects_invalid_requests_originals_and_sticky_mismatch
     assert_eq!(request.args[7], "expected-native");
     current.cancellation().cancel();
     assert_eq!(
-        kind(valid.observe_antigravity_session("expected-native", &current)),
+        kind(valid.observe_engine_session(
+            ConversationEngine::Antigravity,
+            "expected-native",
+            &current
+        )),
         ConversationErrorKind::Request
     );
 }
@@ -213,7 +233,7 @@ fn antigravity_engine_cannot_enter_any_kiro_api_and_other_engines_cannot_enter_a
         ConversationErrorKind::BindingChanged
     );
     assert_eq!(
-        kind(turn.observe_claude_session("claude", &current)),
+        kind(turn.observe_engine_session(ConversationEngine::Claude, "claude", &current)),
         ConversationErrorKind::BindingChanged
     );
     assert_eq!(
@@ -221,7 +241,7 @@ fn antigravity_engine_cannot_enter_any_kiro_api_and_other_engines_cannot_enter_a
         ConversationErrorKind::BindingChanged
     );
     assert_eq!(
-        kind(turn.observe_thread_started("codex", &current)),
+        kind(turn.observe_engine_session(ConversationEngine::Codex, "codex", &current)),
         ConversationErrorKind::BindingChanged
     );
     drop(turn);
@@ -241,7 +261,11 @@ fn antigravity_engine_cannot_enter_any_kiro_api_and_other_engines_cannot_enter_a
             ConversationErrorKind::BindingChanged
         );
         assert_eq!(
-            kind(turn.observe_antigravity_session("antigravity", &current)),
+            kind(turn.observe_engine_session(
+                ConversationEngine::Antigravity,
+                "antigravity",
+                &current
+            )),
             ConversationErrorKind::BindingChanged
         );
         drop(turn);

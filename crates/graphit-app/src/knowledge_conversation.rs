@@ -43,37 +43,30 @@ impl ConversationCustodyEntry {
             failure: None,
         }))
     }
-    pub(crate) fn configure_opencode(
+    /// Build the native request or session selection through the held turn.
+    pub(crate) fn configure<T>(
         &self,
-        program: &std::path::Path,
-        model: &str,
-        cwd: &std::path::Path,
-        original: &Arc<SnapshotContext>,
-    ) -> Result<graphit_ai::cli_opencode::OpencodeSessionStart, ConversationError> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .turn
-            .as_ref()
-            .expect("held turn")
-            .configure_opencode_session(program, model, cwd, original)
+        configure: impl FnOnce(&ConversationTurn) -> Result<T, ConversationError>,
+    ) -> Result<T, ConversationError> {
+        configure(
+            self.0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .turn
+                .as_ref()
+                .expect("held turn"),
+        )
     }
-    pub(crate) fn observe_opencode_session(
+    /// Record a native session observation on the held turn; false fails the run.
+    pub(crate) fn observe(
         &self,
-        id: &str,
-        loaded: bool,
-        original: &Arc<SnapshotContext>,
+        observe: impl FnOnce(&mut ConversationTurn) -> Result<(), ConversationError>,
     ) -> bool {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if state.failure.is_some() {
             return false;
         }
-        if let Err(error) = state
-            .turn
-            .as_mut()
-            .expect("held turn")
-            .observe_opencode_session(id, loaded, original)
-        {
+        if let Err(error) = observe(state.turn.as_mut().expect("held turn")) {
             state.failure = Some(error);
             return false;
         }
@@ -118,37 +111,6 @@ impl ConversationCustodyEntry {
         }
         true
     }
-    pub(crate) fn configure_kimi(
-        &self,
-        program: &std::path::Path,
-        model: &str,
-        cwd: &std::path::Path,
-        original: &Arc<SnapshotContext>,
-    ) -> Result<graphit_ai::cli_kimi::KimiSessionStart, ConversationError> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .turn
-            .as_ref()
-            .expect("held turn")
-            .configure_kimi_session(program, model, cwd, original)
-    }
-    pub(crate) fn observe_kimi(&self, id: &str, original: &Arc<SnapshotContext>) -> bool {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if state.failure.is_some() {
-            return false;
-        }
-        if let Err(error) = state
-            .turn
-            .as_mut()
-            .expect("held turn")
-            .observe_kimi_session(id, original)
-        {
-            state.failure = Some(error);
-            return false;
-        }
-        true
-    }
     /// Refer to the registered native owner before the next await, including
     /// startup failures. This does not create a second Process owner.
     pub(crate) fn retain_kimi(&self, owner: Arc<graphit_ai::cli_kimi::KimiServer>) {
@@ -178,42 +140,6 @@ impl ConversationCustodyEntry {
             state.turn = None;
         }
     }
-    pub(crate) fn configure_copilot(
-        &self,
-        program: &std::path::Path,
-        model: &str,
-        cwd: &std::path::Path,
-        original: &Arc<SnapshotContext>,
-    ) -> Result<graphit_ai::cli_copilot::CopilotSessionStart, ConversationError> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .turn
-            .as_ref()
-            .expect("held turn")
-            .configure_copilot_session(program, model, cwd, original)
-    }
-    pub(crate) fn observe_copilot(
-        &self,
-        id: &str,
-        resumed: bool,
-        original: &Arc<SnapshotContext>,
-    ) -> bool {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if state.failure.is_some() {
-            return false;
-        }
-        if let Err(error) = state
-            .turn
-            .as_mut()
-            .expect("held turn")
-            .observe_copilot_session(id, resumed, original)
-        {
-            state.failure = Some(error);
-            return false;
-        }
-        true
-    }
     /// Transfer the actual CLI Process receipt before projection or persistence.
     pub(crate) fn retain_copilot(&self, receipt: &mut graphit_ai::cli_copilot::CopilotReceipt) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -228,135 +154,6 @@ impl ConversationCustodyEntry {
         } else {
             state.terminal = true;
         }
-    }
-    pub(crate) fn configure(
-        &self,
-        request: &mut Request,
-        original: &Arc<SnapshotContext>,
-    ) -> Result<(), ConversationError> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .turn
-            .as_ref()
-            .expect("held turn")
-            .configure_codex_request(request, original)
-    }
-    pub(crate) fn configure_claude(
-        &self,
-        request: &mut Request,
-        original: &Arc<SnapshotContext>,
-    ) -> Result<(), ConversationError> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .turn
-            .as_ref()
-            .expect("held turn")
-            .configure_claude_request(request, original)
-    }
-    pub(crate) fn observe_claude(&self, id: &str, original: &Arc<SnapshotContext>) -> bool {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if state.failure.is_some() {
-            return false;
-        }
-        if let Err(error) = state
-            .turn
-            .as_mut()
-            .expect("held turn")
-            .observe_claude_session(id, original)
-        {
-            state.failure = Some(error);
-            return false;
-        }
-        true
-    }
-    pub(crate) fn configure_antigravity(
-        &self,
-        request: &mut Request,
-        original: &Arc<SnapshotContext>,
-    ) -> Result<(), ConversationError> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .turn
-            .as_ref()
-            .expect("held turn")
-            .configure_antigravity_request(request, original)
-    }
-    pub(crate) fn observe_antigravity(&self, id: &str, original: &Arc<SnapshotContext>) -> bool {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if state.failure.is_some() {
-            return false;
-        }
-        if let Err(error) = state
-            .turn
-            .as_mut()
-            .expect("held turn")
-            .observe_antigravity_session(id, original)
-        {
-            state.failure = Some(error);
-            return false;
-        }
-        true
-    }
-    pub(crate) fn configure_qwen(
-        &self,
-        request: &mut Request,
-        original: &Arc<SnapshotContext>,
-    ) -> Result<(), ConversationError> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .turn
-            .as_ref()
-            .expect("held turn")
-            .configure_qwen_request(request, original)
-    }
-    pub(crate) fn observe_qwen(&self, id: &str, original: &Arc<SnapshotContext>) -> bool {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if state.failure.is_some() {
-            return false;
-        }
-        if let Err(error) = state
-            .turn
-            .as_mut()
-            .expect("held turn")
-            .observe_qwen_session(id, original)
-        {
-            state.failure = Some(error);
-            return false;
-        }
-        true
-    }
-    pub(crate) fn configure_cursor(
-        &self,
-        request: &mut Request,
-        original: &Arc<SnapshotContext>,
-    ) -> Result<(), ConversationError> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .turn
-            .as_ref()
-            .expect("held turn")
-            .configure_cursor_request(request, original)
-    }
-    pub(crate) fn observe_cursor(&self, id: &str, original: &Arc<SnapshotContext>) -> bool {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if state.failure.is_some() {
-            return false;
-        }
-        if let Err(error) = state
-            .turn
-            .as_mut()
-            .expect("held turn")
-            .observe_cursor_session(id, original)
-        {
-            state.failure = Some(error);
-            return false;
-        }
-        true
     }
     pub(crate) fn configure_grok(
         &self,
@@ -373,22 +170,6 @@ impl ConversationCustodyEntry {
         assert!(state.prompt_file.is_none());
         state.prompt_file = Some(prompt_file);
         Ok(())
-    }
-    pub(crate) fn observe_grok(&self, id: &str, original: &Arc<SnapshotContext>) -> bool {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if state.failure.is_some() {
-            return false;
-        }
-        if let Err(error) = state
-            .turn
-            .as_mut()
-            .expect("held turn")
-            .observe_grok_session(id, original)
-        {
-            state.failure = Some(error);
-            return false;
-        }
-        true
     }
     /// Take the actual Process receipt before projection, persistence or another await.
     pub(crate) fn retain_stream<P: StreamProtocol>(&self, receipt: &mut StreamReceipt<P>) {
@@ -418,69 +199,6 @@ impl ConversationCustodyEntry {
         {
             self.release_unsubmitted();
         }
-    }
-    pub(crate) fn observe(&self, id: &str, original: &Arc<SnapshotContext>) -> bool {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if state.failure.is_some() {
-            return false;
-        }
-        if let Err(error) = state
-            .turn
-            .as_mut()
-            .expect("held turn")
-            .observe_thread_started(id, original)
-        {
-            state.failure = Some(error);
-            return false;
-        }
-        true
-    }
-    pub(crate) fn configure_kiro(
-        &self,
-        program: &std::path::Path,
-        cwd: &std::path::Path,
-        original: &Arc<SnapshotContext>,
-    ) -> Result<graphit_ai::cli_kiro::KiroSessionStart, ConversationError> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .turn
-            .as_ref()
-            .expect("held turn")
-            .configure_kiro_session(program, cwd, original)
-    }
-    pub(crate) fn configure_kiro_delete(
-        &self,
-        program: &std::path::Path,
-        original: &Arc<SnapshotContext>,
-    ) -> Result<agent_client_protocol::schema::v1::DeleteSessionRequest, ConversationError> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .turn
-            .as_ref()
-            .expect("held turn")
-            .configure_kiro_delete(program, original)
-    }
-    pub(crate) fn observe_kiro(
-        &self,
-        id: &agent_client_protocol::schema::v1::SessionId,
-        original: &Arc<SnapshotContext>,
-    ) -> bool {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if state.failure.is_some() {
-            return false;
-        }
-        if let Err(error) = state
-            .turn
-            .as_mut()
-            .expect("held turn")
-            .observe_kiro_session(id, original)
-        {
-            state.failure = Some(error);
-            return false;
-        }
-        true
     }
     /// Called synchronously on the actual receipt, before persistence or any await.
     pub(crate) fn retain(&self, receipt: &mut CodexReceipt<'_>) {

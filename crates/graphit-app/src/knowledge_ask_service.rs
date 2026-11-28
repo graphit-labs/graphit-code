@@ -1085,7 +1085,11 @@ pub(crate) mod tests {
                 _: &'a SnapshotContext,
             ) -> Result<(), graphit_process::SinkFailure> {
                 if let CodexEventView::ThreadStarted { thread_id } = event {
-                    assert!(self.entry.observe(thread_id, self.original));
+                    assert!(self.entry.observe(|turn| turn.observe_engine_session(
+                        ConversationEngine::Codex,
+                        thread_id,
+                        self.original
+                    )));
                     self.started.notify_one();
                 }
                 Ok(())
@@ -1301,7 +1305,9 @@ pub(crate) mod tests {
         )
         .unwrap()
         .0;
-        entry.configure_claude(&mut request, &original).unwrap();
+        entry
+            .configure(|turn| turn.configure_claude_request(&mut request, &original))
+            .unwrap();
         let mut failure = run_stream::<Claude, _>(
             &original,
             &host,
@@ -1392,7 +1398,11 @@ pub(crate) mod tests {
                 _: &'a SnapshotContext,
             ) -> Result<(), graphit_process::SinkFailure> {
                 if let ClaudeEventData::Init(init) = &event.data {
-                    assert!(self.entry.observe_claude(&init.session_id, self.original));
+                    assert!(self.entry.observe(|turn| turn.observe_engine_session(
+                        ConversationEngine::Claude,
+                        &init.session_id,
+                        self.original
+                    )));
                     self.started.notify_one();
                 }
                 Ok(())
@@ -1413,7 +1423,9 @@ pub(crate) mod tests {
         )
         .unwrap()
         .0;
-        entry.configure_claude(&mut request, &original).unwrap();
+        entry
+            .configure(|turn| turn.configure_claude_request(&mut request, &original))
+            .unwrap();
         decision.submitted();
         let mut execution = Box::pin(run_stream::<Claude, _>(
             &original,
@@ -1494,7 +1506,11 @@ pub(crate) mod tests {
                 _: &'a SnapshotContext,
             ) -> Result<(), graphit_process::SinkFailure> {
                 if let ClaudeEventData::Init(init) = &event.data {
-                    assert!(self.entry.observe_claude(&init.session_id, self.original));
+                    assert!(self.entry.observe(|turn| turn.observe_engine_session(
+                        ConversationEngine::Claude,
+                        &init.session_id,
+                        self.original
+                    )));
                     self.entered.take().unwrap().send(()).unwrap();
                 }
                 Ok(())
@@ -1514,7 +1530,9 @@ pub(crate) mod tests {
         )
         .unwrap()
         .0;
-        entry.configure_claude(&mut request, &original).unwrap();
+        entry
+            .configure(|turn| turn.configure_claude_request(&mut request, &original))
+            .unwrap();
         decision.submitted();
         let mut execution = Box::pin(run_stream::<Claude, _>(
             &original,
@@ -1780,7 +1798,7 @@ pub(crate) mod tests {
             notified: Arc::clone(&notified),
             hold_notification: !after_receipt,
         };
-        let mut future=Box::pin(run_kiro(&original,transport,service.kiro_engine().unwrap(),custody.configure_kiro(service.program(),temp.path(),&original).unwrap(),service.kiro_prompt(serde_json::json!({"question":"bounded","pages":[{"slug":"Paris","body":"physical fixture"}]}).to_string(),"fixture-model"),service.kiro_limits(),&mut sink));
+        let mut future=Box::pin(run_kiro(&original,transport,service.kiro_engine().unwrap(),custody.configure(|turn| turn.configure_kiro_session(service.program(),temp.path(),&original)).unwrap(),service.kiro_prompt(serde_json::json!({"question":"bounded","pages":[{"slug":"Paris","body":"physical fixture"}]}).to_string(),"fixture-model"),service.kiro_limits(),&mut sink));
         if after_receipt {
             let receipt = future.as_mut().await.unwrap();
             assert!(receipt.response().is_some());
@@ -1987,7 +2005,9 @@ pub(crate) trait StreamCli: StreamProtocol + 'static {
         custody: &ConversationCustodyEntry,
         id: &str,
         original: &Arc<SnapshotContext>,
-    ) -> bool;
+    ) -> bool {
+        custody.observe(|turn| turn.observe_engine_session(Self::ENGINE, id, original))
+    }
 }
 fn stream_args(items: &[&str]) -> Vec<OsString> {
     items.iter().map(OsString::from).collect()
@@ -2029,14 +2049,7 @@ impl StreamCli for Claude {
         _: Option<tempfile::TempPath>,
         original: &Arc<SnapshotContext>,
     ) -> Result<(), ConversationError> {
-        custody.configure_claude(request, original)
-    }
-    fn observe_session(
-        custody: &ConversationCustodyEntry,
-        id: &str,
-        original: &Arc<SnapshotContext>,
-    ) -> bool {
-        custody.observe_claude(id, original)
+        custody.configure(|turn| turn.configure_claude_request(request, original))
     }
     fn session<'e>(data: &'e ClaudeEventData<'_>) -> Option<&'e str> {
         match data {
@@ -2074,14 +2087,7 @@ impl StreamCli for Qwen {
         _: Option<tempfile::TempPath>,
         original: &Arc<SnapshotContext>,
     ) -> Result<(), ConversationError> {
-        custody.configure_qwen(request, original)
-    }
-    fn observe_session(
-        custody: &ConversationCustodyEntry,
-        id: &str,
-        original: &Arc<SnapshotContext>,
-    ) -> bool {
-        custody.observe_qwen(id, original)
+        custody.configure(|turn| turn.configure_qwen_request(request, original))
     }
     fn session<'e>(data: &'e QwenEventData<'_>) -> Option<&'e str> {
         match data {
@@ -2117,14 +2123,7 @@ impl StreamCli for Cursor {
         _: Option<tempfile::TempPath>,
         original: &Arc<SnapshotContext>,
     ) -> Result<(), ConversationError> {
-        custody.configure_cursor(request, original)
-    }
-    fn observe_session(
-        custody: &ConversationCustodyEntry,
-        id: &str,
-        original: &Arc<SnapshotContext>,
-    ) -> bool {
-        custody.observe_cursor(id, original)
+        custody.configure(|turn| turn.configure_cursor_request(request, original))
     }
     fn session<'e>(data: &'e CursorEventData<'_>) -> Option<&'e str> {
         match data {
@@ -2154,13 +2153,6 @@ impl StreamCli for Grok {
         original: &Arc<SnapshotContext>,
     ) -> Result<(), ConversationError> {
         custody.configure_grok(request, prompt_file.expect("Grok prompt file"), original)
-    }
-    fn observe_session(
-        custody: &ConversationCustodyEntry,
-        id: &str,
-        original: &Arc<SnapshotContext>,
-    ) -> bool {
-        custody.observe_grok(id, original)
     }
     fn session<'e>(data: &'e GrokEventData<'_>) -> Option<&'e str> {
         match data {
@@ -2198,14 +2190,7 @@ impl StreamCli for Antigravity {
         _: Option<tempfile::TempPath>,
         original: &Arc<SnapshotContext>,
     ) -> Result<(), ConversationError> {
-        custody.configure_antigravity(request, original)
-    }
-    fn observe_session(
-        custody: &ConversationCustodyEntry,
-        id: &str,
-        original: &Arc<SnapshotContext>,
-    ) -> bool {
-        custody.observe_antigravity(id, original)
+        custody.configure(|turn| turn.configure_antigravity_request(request, original))
     }
     fn session<'e>(data: &'e AntigravityEventData<'_>) -> Option<&'e str> {
         match data {

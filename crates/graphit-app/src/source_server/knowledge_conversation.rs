@@ -426,7 +426,9 @@ async fn execute(
         let custody = service.hold_conversation_turn(turn);
         let mut decision =
             crate::knowledge_conversation::ConversationDecisionGuard::new(Arc::clone(&custody));
-        let request = match custody.configure_kiro_delete(service.program(), original.snapshot()) {
+        let request = match custody
+            .configure(|turn| turn.configure_kiro_delete(service.program(), original.snapshot()))
+        {
             Ok(request) => request,
             Err(error) => {
                 custody.release_unsubmitted();
@@ -694,14 +696,15 @@ async fn execute(
         let custody = service.hold_conversation_turn(turn);
         let mut decision =
             crate::knowledge_conversation::ConversationDecisionGuard::new(Arc::clone(&custody));
-        let session =
-            match custody.configure_kiro(service.program(), paths.root(), original.snapshot()) {
-                Ok(v) => v,
-                Err(e) => {
-                    custody.release_unsubmitted();
-                    return failure(&e.to_string());
-                }
-            };
+        let session = match custody.configure(|turn| {
+            turn.configure_kiro_session(service.program(), paths.root(), original.snapshot())
+        }) {
+            Ok(v) => v,
+            Err(e) => {
+                custody.release_unsubmitted();
+                return failure(&e.to_string());
+            }
+        };
         if !allowed() {
             custody.release_unsubmitted();
             return failure(
@@ -765,7 +768,7 @@ async fn execute(
         if (receipt.new_response().is_some() || receipt.load_response().is_some())
             && let Some(id) = receipt.session()
         {
-            custody.observe_kiro(id, original.snapshot());
+            custody.observe(|turn| turn.observe_kiro_session(id, original.snapshot()));
         }
         let persistence = custody.finish(original.snapshot(), allowed() && joined && clean);
         decision.decided();
@@ -848,7 +851,9 @@ async fn execute(
     };
     let custody = service.hold_conversation_turn(turn);
     let mut request = service.request(paths.root(), model);
-    if let Err(error) = custody.configure(&mut request, original.snapshot()) {
+    if let Err(error) =
+        custody.configure(|turn| turn.configure_codex_request(&mut request, original.snapshot()))
+    {
         custody.release_unsubmitted();
         return failure(&error.to_string());
     }
@@ -957,7 +962,13 @@ impl CodexSink for ConversationSink<'_> {
             return Err(SinkFailure::Closed);
         }
         if let CodexEventView::ThreadStarted { thread_id } = event {
-            return if self.custody.observe(thread_id, self.original) {
+            return if self.custody.observe(|turn| {
+                turn.observe_engine_session(
+                    graphit_ai::knowledge_conversation::ConversationEngine::Codex,
+                    thread_id,
+                    self.original,
+                )
+            }) {
                 Ok(())
             } else {
                 Err(SinkFailure::ConsumerFailed)

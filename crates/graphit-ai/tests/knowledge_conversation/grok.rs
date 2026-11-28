@@ -47,8 +47,12 @@ fn grok_native_continuity_cold_reopen_keeps_exact_private_identity_and_request()
         kind(turn.commit(&current)),
         ConversationErrorKind::NativeSession
     );
-    turn.observe_grok_session("00000000-0000-4000-8000-000000000001", &current)
-        .unwrap();
+    turn.observe_engine_session(
+        ConversationEngine::Grok,
+        "00000000-0000-4000-8000-000000000001",
+        &current,
+    )
+    .unwrap();
     let projection = turn.commit(&current).unwrap();
     assert_eq!(serde_json::to_value(projection).unwrap()["engine"], "grok");
     drop(turn);
@@ -81,8 +85,12 @@ fn grok_native_continuity_cold_reopen_keeps_exact_private_identity_and_request()
     assert!(resumed.stdin.is_none());
     assert_eq!(resumed.environment, environment);
     assert_eq!(resumed.cwd, cwd);
-    turn.observe_grok_session("00000000-0000-4000-8000-000000000001", &next)
-        .unwrap();
+    turn.observe_engine_session(
+        ConversationEngine::Grok,
+        "00000000-0000-4000-8000-000000000001",
+        &next,
+    )
+    .unwrap();
     turn.commit(&next).unwrap();
 }
 #[test]
@@ -121,11 +129,15 @@ fn grok_continuity_rejects_invalid_requests_originals_and_sticky_mismatch() {
         ConversationErrorKind::Request
     );
     assert_eq!(
-        kind(turn.observe_grok_session("", &current)),
+        kind(turn.observe_engine_session(ConversationEngine::Grok, "", &current)),
         ConversationErrorKind::InvalidInput
     );
     assert_eq!(
-        kind(turn.observe_grok_session("00000000-0000-4000-8000-000000000001", &current)),
+        kind(turn.observe_engine_session(
+            ConversationEngine::Grok,
+            "00000000-0000-4000-8000-000000000001",
+            &current
+        )),
         ConversationErrorKind::NativeSession
     );
     assert_eq!(
@@ -145,7 +157,7 @@ fn grok_continuity_rejects_invalid_requests_originals_and_sticky_mismatch() {
             )
             .unwrap();
         assert_eq!(
-            kind(invalid_turn.observe_grok_session(invalid, &current)),
+            kind(invalid_turn.observe_engine_session(ConversationEngine::Grok, invalid, &current)),
             ConversationErrorKind::InvalidInput
         );
         assert_eq!(
@@ -157,19 +169,31 @@ fn grok_continuity_rejects_invalid_requests_originals_and_sticky_mismatch() {
     let mut turn = store
         .begin_create("grok-mismatch", grok_binding(), &current)
         .unwrap();
-    turn.observe_grok_session("00000000-0000-4000-8000-000000000001", &current)
-        .unwrap();
+    turn.observe_engine_session(
+        ConversationEngine::Grok,
+        "00000000-0000-4000-8000-000000000001",
+        &current,
+    )
+    .unwrap();
     turn.commit(&current).unwrap();
     drop(turn);
     let mut continued = store
         .begin_turn("grok-mismatch", &grok_binding(), &current)
         .unwrap();
     assert_eq!(
-        kind(continued.observe_grok_session("00000000-0000-4000-8000-000000000002", &current)),
+        kind(continued.observe_engine_session(
+            ConversationEngine::Grok,
+            "00000000-0000-4000-8000-000000000002",
+            &current
+        )),
         ConversationErrorKind::NativeSession
     );
     assert_eq!(
-        kind(continued.observe_grok_session("00000000-0000-4000-8000-000000000001", &current)),
+        kind(continued.observe_engine_session(
+            ConversationEngine::Grok,
+            "00000000-0000-4000-8000-000000000001",
+            &current
+        )),
         ConversationErrorKind::NativeSession
     );
     assert_eq!(
@@ -187,7 +211,11 @@ fn grok_continuity_rejects_invalid_requests_originals_and_sticky_mismatch() {
     assert_eq!(request.args[10], "00000000-0000-4000-8000-000000000001");
     current.cancellation().cancel();
     assert_eq!(
-        kind(valid.observe_grok_session("00000000-0000-4000-8000-000000000001", &current)),
+        kind(valid.observe_engine_session(
+            ConversationEngine::Grok,
+            "00000000-0000-4000-8000-000000000001",
+            &current
+        )),
         ConversationErrorKind::Request
     );
 }
@@ -228,7 +256,7 @@ fn grok_engine_cannot_enter_any_kiro_api_and_other_engines_cannot_enter_grok() {
         ConversationErrorKind::BindingChanged
     );
     assert_eq!(
-        kind(turn.observe_claude_session("claude", &current)),
+        kind(turn.observe_engine_session(ConversationEngine::Claude, "claude", &current)),
         ConversationErrorKind::BindingChanged
     );
     assert_eq!(
@@ -236,7 +264,7 @@ fn grok_engine_cannot_enter_any_kiro_api_and_other_engines_cannot_enter_grok() {
         ConversationErrorKind::BindingChanged
     );
     assert_eq!(
-        kind(turn.observe_thread_started("codex", &current)),
+        kind(turn.observe_engine_session(ConversationEngine::Codex, "codex", &current)),
         ConversationErrorKind::BindingChanged
     );
     drop(turn);
@@ -259,7 +287,7 @@ fn grok_engine_cannot_enter_any_kiro_api_and_other_engines_cannot_enter_grok() {
             ConversationErrorKind::BindingChanged
         );
         assert_eq!(
-            kind(turn.observe_grok_session("grok", &current)),
+            kind(turn.observe_engine_session(ConversationEngine::Grok, "grok", &current)),
             ConversationErrorKind::BindingChanged
         );
         drop(turn);

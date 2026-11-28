@@ -249,7 +249,7 @@ fn create(store: &KnowledgeConversationStore, id: &str, current: &Arc<SnapshotCo
                 .map(|e| (e.kind(), e.raw_os_error()));
             panic!("begin_create {:?} IO kind/code {:?}", e.kind(), cause);
         });
-    turn.observe_thread_started("fixture-native-session", current)
+    turn.observe_engine_session(ConversationEngine::Codex, "fixture-native-session", current)
         .unwrap();
     turn.commit(current).unwrap();
 }
@@ -347,8 +347,12 @@ fn create_reserves_absence_before_child_and_guard_is_owned_send() {
         ConversationErrorKind::NativeSession
     );
     assert!(!f.record_path("A", "new").exists());
-    turn.observe_thread_started("fixture-native-session", &current)
-        .unwrap();
+    turn.observe_engine_session(
+        ConversationEngine::Codex,
+        "fixture-native-session",
+        &current,
+    )
+    .unwrap();
     turn.commit(&current).unwrap();
     drop(turn);
     assert!(!FileLock::is_locked(lock).unwrap());
@@ -510,7 +514,7 @@ fn kiro_session_mismatch_remains_failed_and_never_publishes_replacement() {
         .unwrap();
     let id = agent_client_protocol::schema::v1::SessionId::new("private-kiro-session");
     assert_eq!(
-        kind(created.observe_thread_started("wrong-protocol", &current)),
+        kind(created.observe_engine_session(ConversationEngine::Codex, "wrong-protocol", &current)),
         ConversationErrorKind::BindingChanged
     );
     created.observe_kiro_session(&id, &current).unwrap();
@@ -681,10 +685,14 @@ fn resume_preserves_captured_request_and_mismatch_is_sticky() {
     assert_eq!(request.environment, environment);
     assert_eq!(request.cwd, cwd);
     assert_eq!(request.limits.stdin_bytes, 4096);
-    turn.observe_thread_started("fixture-native-session", &current)
-        .unwrap();
+    turn.observe_engine_session(
+        ConversationEngine::Codex,
+        "fixture-native-session",
+        &current,
+    )
+    .unwrap();
     let error = turn
-        .observe_thread_started("fixture-new-session", &current)
+        .observe_engine_session(ConversationEngine::Codex, "fixture-new-session", &current)
         .err()
         .unwrap();
     assert_eq!(error.kind(), ConversationErrorKind::NativeSession);
@@ -694,7 +702,11 @@ fn resume_preserves_captured_request_and_mismatch_is_sticky() {
         ConversationErrorKind::NativeSession
     );
     assert_eq!(
-        kind(turn.observe_thread_started("fixture-native-session", &current)),
+        kind(turn.observe_engine_session(
+            ConversationEngine::Codex,
+            "fixture-native-session",
+            &current
+        )),
         ConversationErrorKind::NativeSession
     );
 }
@@ -839,8 +851,12 @@ fn canceled_commit_retains_actual_writer_without_persisting_or_renewing_original
     let current = original(Duration::from_secs(20));
     let store = f.store("A", &current, limits());
     let mut turn = store.begin_create("selected", binding(), &current).unwrap();
-    turn.observe_thread_started("fixture-native-session", &current)
-        .unwrap();
+    turn.observe_engine_session(
+        ConversationEngine::Codex,
+        "fixture-native-session",
+        &current,
+    )
+    .unwrap();
     current.cancellation().cancel();
     let error = turn.commit(&current).err().unwrap();
     assert_eq!(error.kind(), ConversationErrorKind::Request);
@@ -938,8 +954,12 @@ fn claude_native_continuity_cold_reopen_keeps_exact_private_identity_and_request
         kind(turn.commit(&current)),
         ConversationErrorKind::NativeSession
     );
-    turn.observe_claude_session("00000000-0000-4000-8000-000000000001", &current)
-        .unwrap();
+    turn.observe_engine_session(
+        ConversationEngine::Claude,
+        "00000000-0000-4000-8000-000000000001",
+        &current,
+    )
+    .unwrap();
     let projection = turn.commit(&current).unwrap();
     assert_eq!(
         serde_json::to_value(projection).unwrap()["engine"],
@@ -972,8 +992,12 @@ fn claude_native_continuity_cold_reopen_keeps_exact_private_identity_and_request
     );
     assert_eq!(resumed.environment, environment);
     assert_eq!(resumed.cwd, cwd);
-    turn.observe_claude_session("00000000-0000-4000-8000-000000000001", &next)
-        .unwrap();
+    turn.observe_engine_session(
+        ConversationEngine::Claude,
+        "00000000-0000-4000-8000-000000000001",
+        &next,
+    )
+    .unwrap();
     turn.commit(&next).unwrap();
 }
 #[test]
@@ -1010,11 +1034,11 @@ fn claude_continuity_rejects_invalid_requests_originals_and_sticky_mismatch() {
         ConversationErrorKind::Request
     );
     assert_eq!(
-        kind(turn.observe_claude_session("", &current)),
+        kind(turn.observe_engine_session(ConversationEngine::Claude, "", &current)),
         ConversationErrorKind::InvalidInput
     );
     assert_eq!(
-        kind(turn.observe_claude_session("later-valid", &current)),
+        kind(turn.observe_engine_session(ConversationEngine::Claude, "later-valid", &current)),
         ConversationErrorKind::NativeSession
     );
     assert_eq!(
@@ -1025,7 +1049,7 @@ fn claude_continuity_rejects_invalid_requests_originals_and_sticky_mismatch() {
     let mut turn = store
         .begin_create("claude-mismatch", claude_binding(), &current)
         .unwrap();
-    turn.observe_claude_session("expected-native", &current)
+    turn.observe_engine_session(ConversationEngine::Claude, "expected-native", &current)
         .unwrap();
     turn.commit(&current).unwrap();
     drop(turn);
@@ -1033,11 +1057,19 @@ fn claude_continuity_rejects_invalid_requests_originals_and_sticky_mismatch() {
         .begin_turn("claude-mismatch", &claude_binding(), &current)
         .unwrap();
     assert_eq!(
-        kind(continued.observe_claude_session("different-native", &current)),
+        kind(continued.observe_engine_session(
+            ConversationEngine::Claude,
+            "different-native",
+            &current
+        )),
         ConversationErrorKind::NativeSession
     );
     assert_eq!(
-        kind(continued.observe_claude_session("expected-native", &current)),
+        kind(continued.observe_engine_session(
+            ConversationEngine::Claude,
+            "expected-native",
+            &current
+        )),
         ConversationErrorKind::NativeSession
     );
     assert_eq!(
@@ -1055,7 +1087,7 @@ fn claude_continuity_rejects_invalid_requests_originals_and_sticky_mismatch() {
     assert_eq!(request.args[8], "expected-native");
     current.cancellation().cancel();
     assert_eq!(
-        kind(valid.observe_claude_session("expected-native", &current)),
+        kind(valid.observe_engine_session(ConversationEngine::Claude, "expected-native", &current)),
         ConversationErrorKind::Request
     );
 }
@@ -1103,7 +1135,7 @@ fn claude_engine_cannot_enter_any_kiro_api_and_other_engines_cannot_enter_claude
             ConversationErrorKind::BindingChanged
         );
         assert_eq!(
-            kind(turn.observe_claude_session("claude", &current)),
+            kind(turn.observe_engine_session(ConversationEngine::Claude, "claude", &current)),
             ConversationErrorKind::BindingChanged
         );
         drop(turn);
@@ -1137,14 +1169,22 @@ fn overlapping_creates_cannot_replace_a_confirmed_native_session() {
     let second_store = f.store("A", &second_context, limits());
     let second = second_store.begin_create("same", binding(), &second_context);
     first
-        .observe_thread_started("first-native-session", &first_context)
+        .observe_engine_session(
+            ConversationEngine::Codex,
+            "first-native-session",
+            &first_context,
+        )
         .unwrap();
     first.commit(&first_context).unwrap();
     drop(first);
     match second {
         Ok(mut second) => {
             second
-                .observe_thread_started("second-native-session", &second_context)
+                .observe_engine_session(
+                    ConversationEngine::Codex,
+                    "second-native-session",
+                    &second_context,
+                )
                 .unwrap();
             assert!(
                 second.commit(&second_context).is_err(),

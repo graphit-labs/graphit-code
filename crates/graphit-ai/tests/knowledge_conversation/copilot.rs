@@ -31,8 +31,13 @@ fn copilot_create_and_cold_reopen_use_exact_private_session_binding() {
         kind(turn.commit(&current)),
         ConversationErrorKind::NativeSession
     );
-    turn.observe_copilot_session("private-native-copilot", false, &current)
-        .unwrap();
+    turn.observe_resumed_session(
+        ConversationEngine::Copilot,
+        "private-native-copilot",
+        false,
+        &current,
+    )
+    .unwrap();
     let record = serde_json::to_string(&turn.commit(&current).unwrap()).unwrap();
     assert!(!record.contains("private-native-copilot"));
     assert!(!record.contains("native_id"));
@@ -61,8 +66,13 @@ fn copilot_create_and_cold_reopen_use_exact_private_session_binding() {
         ConversationErrorKind::NativeSession
     );
     // This confirmation is the native CLI result session, not the resume argument.
-    turn.observe_copilot_session("private-native-copilot", true, &next)
-        .unwrap();
+    turn.observe_resumed_session(
+        ConversationEngine::Copilot,
+        "private-native-copilot",
+        true,
+        &next,
+    )
+    .unwrap();
     turn.commit(&next).unwrap();
     drop(turn);
     assert!(
@@ -114,22 +124,42 @@ fn copilot_config_rejects_wrong_original_selection_and_sticky_native_mismatch() 
         .is_err()
     );
     assert!(
-        turn.observe_copilot_session("private-native-copilot", true, &current)
-            .is_err()
+        turn.observe_resumed_session(
+            ConversationEngine::Copilot,
+            "private-native-copilot",
+            true,
+            &current
+        )
+        .is_err()
     );
-    turn.observe_copilot_session("private-native-copilot", false, &current)
-        .unwrap();
+    turn.observe_resumed_session(
+        ConversationEngine::Copilot,
+        "private-native-copilot",
+        false,
+        &current,
+    )
+    .unwrap();
     turn.commit(&current).unwrap();
     drop(turn);
     let mut resumed = store
         .begin_turn("copilot-selected", &metadata, &current)
         .unwrap();
     assert_eq!(
-        kind(resumed.observe_copilot_session("different-native", true, &current)),
+        kind(resumed.observe_resumed_session(
+            ConversationEngine::Copilot,
+            "different-native",
+            true,
+            &current
+        )),
         ConversationErrorKind::NativeSession
     );
     assert_eq!(
-        kind(resumed.observe_copilot_session("private-native-copilot", true, &current)),
+        kind(resumed.observe_resumed_session(
+            ConversationEngine::Copilot,
+            "private-native-copilot",
+            true,
+            &current
+        )),
         ConversationErrorKind::NativeSession
     );
     assert_eq!(
@@ -146,8 +176,13 @@ fn copilot_changed_binding_denies_before_native_selector_is_available() {
     let mut turn = store
         .begin_create("copilot-selected", metadata.clone(), &current)
         .unwrap();
-    turn.observe_copilot_session("private-native-copilot", false, &current)
-        .unwrap();
+    turn.observe_resumed_session(
+        ConversationEngine::Copilot,
+        "private-native-copilot",
+        false,
+        &current,
+    )
+    .unwrap();
     turn.commit(&current).unwrap();
     drop(turn);
     for change in 0..6 {

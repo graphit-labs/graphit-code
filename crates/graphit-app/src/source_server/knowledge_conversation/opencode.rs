@@ -119,12 +119,14 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
     };
     let custody = input.service.hold_conversation_turn(turn);
     let mut decision = ConversationDecisionGuard::new(Arc::clone(&custody));
-    let session = match custody.configure_opencode(
-        input.service.program(),
-        input.model,
-        input.cwd,
-        input.original.snapshot(),
-    ) {
+    let session = match custody.configure(|turn| {
+        turn.configure_opencode_session(
+            input.service.program(),
+            input.model,
+            input.cwd,
+            input.original.snapshot(),
+        )
+    }) {
         Ok(session) => session,
         Err(error) => return failure(&error.to_string()),
     };
@@ -235,7 +237,14 @@ impl OpencodeSink for Sink<'_, '_, '_> {
             .custody
             .as_ref()
             .expect("turn held before native execution")
-            .observe_opencode_session(id, loaded, self.original)
+            .observe(|turn| {
+                turn.observe_resumed_session(
+                    graphit_ai::knowledge_conversation::ConversationEngine::OpenCode,
+                    id,
+                    loaded,
+                    self.original,
+                )
+            })
         {
             return Err(io::ErrorKind::InvalidData.into());
         }

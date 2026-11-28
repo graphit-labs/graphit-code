@@ -115,12 +115,14 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
     };
     let custody = input.service.hold_conversation_turn(turn);
     let mut decision = ConversationDecisionGuard::new(Arc::clone(&custody));
-    let session = match custody.configure_kimi(
-        input.service.program(),
-        input.model,
-        input.cwd,
-        input.original.snapshot(),
-    ) {
+    let session = match custody.configure(|turn| {
+        turn.configure_kimi_session(
+            input.service.program(),
+            input.model,
+            input.cwd,
+            input.original.snapshot(),
+        )
+    }) {
         Ok(session) => session,
         Err(error) => return failure(&error.to_string()),
     };
@@ -198,9 +200,15 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
         Ok(receipt) => receipt,
         Err(error) => error.receipt(),
     });
-    let bound = receipt
-        .and_then(KimiReceipt::session)
-        .is_some_and(|id| custody.observe_kimi(id, input.original.snapshot()));
+    let bound = receipt.and_then(KimiReceipt::session).is_some_and(|id| {
+        custody.observe(|turn| {
+            turn.observe_engine_session(
+                graphit_ai::knowledge_conversation::ConversationEngine::Kimi,
+                id,
+                input.original.snapshot(),
+            )
+        })
+    });
     let error = execution
         .as_ref()
         .and_then(|result| result.as_ref().err())
