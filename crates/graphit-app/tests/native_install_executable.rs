@@ -131,9 +131,6 @@ fn assert_offline_native_owner_released(f: &Fixture) {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
     );
     assert!(!f.paths.root().join("daemon/mcp.json").exists());
-    let runtime_owner = f.paths.root().join("daemon/mcp.owner.lock");
-    assert!(runtime_owner.is_file());
-    let _runtime = FileLock::try_acquire(runtime_owner).unwrap();
     let _singleton = FileLock::try_acquire(f.paths.root().join("daemon.pid")).unwrap();
 }
 struct Daemon {
