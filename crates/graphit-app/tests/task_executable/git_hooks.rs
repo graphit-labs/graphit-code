@@ -1,4 +1,4 @@
-//! Real notifications retain the authenticated Task/Memory producer while checks share each event.
+//! Git hooks bind records to commits: branch records merge with their branch.
 use super::*;
 
 fn command(f: &Fixture, executable: &str, args: &[&str]) -> Result<std::process::Output> {
@@ -44,26 +44,51 @@ fn graphit_git(f: &Fixture, args: &[&str]) -> Result {
     command(f, env!("CARGO_BIN_EXE_graphit"), &args)?;
     Ok(())
 }
-fn create(f: &Fixture, key: &str, version: &str) -> Result<Value> {
-    let selected = ["--project-version", version];
-    let session = f.task(
-        "create-session",
-        Some(
-            json!({"idempotency_key":format!("session-{key}"),"title":key,
-        "description":"Git hook integration","strategy":"native Git events"}),
-        ),
-        &selected,
-    )?;
-    let id = session["result"]["id"].clone();
-    f.task(
-        "claim-session",
-        Some(json!({"id":id,"lease_ms":120000})),
-        &selected,
-    )?;
-    let task=f.task("create-task",Some(json!({"idempotency_key":format!("task-{key}"),"session_id":id,"title":key,
-        "description":"Git notification preserves native record","task_type":"TASK","priority":1,
-        "checks":[{"kind":"acceptance","text":"Preserve record"},{"kind":"test","text":"Read after Git transition"}]})),&selected)?;
-    Ok(task["result"]["specification"]["id"].clone())
+fn create(f: &Fixture, key: &str, version: &str) -> Result<String> {
+    let session = f.json(&[
+        "--project-version",
+        version,
+        "task",
+        "save",
+        "--kind",
+        "session",
+        "--title",
+        key,
+        "--description",
+        "Git hook integration",
+        "--strategy",
+        "native Git events",
+    ])?;
+    let task = f.json(&[
+        "--project-version",
+        version,
+        "task",
+        "save",
+        "--kind",
+        "task",
+        "--session-id",
+        id(&session),
+        "--title",
+        key,
+        "--description",
+        "Git notification preserves the record",
+        "--task-type",
+        "TASK",
+        "--priority",
+        "1",
+    ])?;
+    Ok(id(&task).to_owned())
+}
+fn main_tasks(f: &Fixture) -> Result<String> {
+    Ok(f.json(&[
+        "--project-version",
+        "main",
+        "task",
+        "find",
+        "--kind",
+        "task",
+    ])?
+    .to_string())
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -80,7 +105,7 @@ async fn native_git_hooks_keep_record_snapshots_checkout_rewrite_and_merge() -> 
         Duration::from_secs(5),
         &Cancellation::default(),
     )?;
-    let daemon = f.daemon(&["--project-version", "main"]).await?;
+    let daemon = f.daemon().await?;
     let main = create(&f, "main-record", "main")?;
     graphit_git(&f, &["install"])?;
     git(
@@ -136,13 +161,9 @@ async fn native_git_hooks_keep_record_snapshots_checkout_rewrite_and_merge() -> 
         ],
     )?;
     git(&f, &["switch", "main"])?;
-    let view = f.task(
-        "query",
-        Some(query_input("tasks")),
-        &["--project-version", "main"],
-    )?;
-    assert!(view.to_string().contains(main.as_str().unwrap()));
-    assert!(!view.to_string().contains(feature.as_str().unwrap()));
+    let view = main_tasks(&f)?;
+    assert!(view.contains(&main));
+    assert!(!view.contains(&feature));
     git(
         &f,
         &[
@@ -155,13 +176,9 @@ async fn native_git_hooks_keep_record_snapshots_checkout_rewrite_and_merge() -> 
             "feature",
         ],
     )?;
-    let view = f.task(
-        "query",
-        Some(query_input("tasks")),
-        &["--project-version", "main"],
-    )?;
-    assert!(view.to_string().contains(main.as_str().unwrap()));
-    assert!(view.to_string().contains(feature.as_str().unwrap()));
+    let view = main_tasks(&f)?;
+    assert!(view.contains(&main));
+    assert!(view.contains(&feature));
     assert_eq!(
         git(
             &f,
@@ -178,6 +195,5 @@ async fn native_git_hooks_keep_record_snapshots_checkout_rewrite_and_merge() -> 
         fs::read_to_string(f.projects[0].root().join("merge-hook-count"))?,
         "x"
     );
-    daemon.stop("-INT").await?;
-    Ok(())
+    daemon.stop().await
 }
