@@ -1,71 +1,55 @@
-import { render, screen } from '@testing-library/react'
+import '@/test/contextControls'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { MemoryRouter, useLocation } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { projectsApi, type Project } from '@/api/projects'
+import { parseNativeJson } from '@/api/nativeJson'
 import { useAppStore } from '@/store/appStore'
+import { useTaskWorkspace } from '@/components/task/taskWorkspaceState'
 import EcosystemDashboard from './EcosystemDashboard'
 
-vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
-
-vi.mock('@/api/hub', async importOriginal => {
-  const original = await importOriginal<typeof import('@/api/hub')>()
-  return { ...original, hubApi: { ...original.hubApi, setClusterLabel: vi.fn(), unsetClusterLabel: vi.fn(), unregisterProject: vi.fn() } }
+vi.mock('@/api/projects', () => ({ projectsApi: { list: vi.fn() } }))
+const platform: Project = { id: 'p1', name: 'Platform', dir: '/work/platform', version: 'main', current: true, index_state: 'ready' }
+const service: Project = { id: 'p2', name: 'Service', dir: '/work/service', version: 'feature', current: false, index_state: 'indexing' }
+const serviceContext = { project_id: 'p2', project_dir: '/work/service', project_version: 'feature' }
+function Location() { return <output data-testid="location">{useLocation().search}</output> }
+function page() { return render(<MemoryRouter initialEntries={['/system/ecosystem']}><Location /><EcosystemDashboard /></MemoryRouter>) }
+afterEach(cleanup)
+beforeEach(() => {
+  vi.resetAllMocks()
+  vi.mocked(projectsApi.list).mockResolvedValue([platform, service])
+  useAppStore.setState({ projects: [platform, service], activeProjectDir: platform.dir, activeProjectId: platform.id })
+  useTaskWorkspace.setState({ module: 'now', contexts: [serviceContext], selection: null, phase: 'ready' })
 })
 
-describe('Project ecosystem catalogue', () => {
-  beforeEach(() => {
-    const id = '01ARZ3NDEKTSV4RRFFQ69G5FAV'
-    useAppStore.setState({
-      projectCatalog: [{
-        id, name: 'Platform', description: 'Shared platform', cluster: { team: ['core'] },
-        workspace: { id, name: 'Platform', dir: '/workspace/platform', cluster: { team: ['core'] } },
-        hub: { id, name: 'Platform', revision: 3, status: 'active', cluster: { team: ['core'] } },
-      }],
-      projects: [{ id, name: 'Platform', dir: '/workspace/platform', cluster: { team: ['core'] } }],
-      projectTargets: [
-        { key: `workspace:${id}:/workspace/platform`, origin: 'workspace', id, name: 'Platform', dir: '/workspace/platform' },
-        { key: `hub:${id}`, origin: 'hub', id, name: 'Platform' },
-      ],
-      activeProjectKey: `workspace:${id}:/workspace/platform`, activeProjectId: id,
-      activeProjectOrigin: 'workspace', activeProjectDir: '/workspace/platform', projectName: 'Platform',
-      projectsLoaded: true, workspaceProjectsError: '', hubProjectsError: '',
-    })
+describe('Project ecosystem', () => {
+  it('lists projects from GET /api/projects with their version and index state', async () => {
+    page()
+    const directory = await screen.findByRole('region', { name: 'Project directory' })
+    expect(within(directory).getAllByRole('row')).toHaveLength(3)
+    expect(within(directory).getByText('indexing')).toBeTruthy()
+    expect(within(directory).getByText('Active')).toBeTruthy()
+    expect(projectsApi.list).toHaveBeenCalledOnce()
   })
 
-  it('shows one identity with both presences and selects its Hub target', async () => {
-    const user = userEvent.setup()
-    render(<EcosystemDashboard />)
-    expect(screen.getAllByRole('row')).toHaveLength(2)
-    expect(screen.getAllByText('Workspace').length).toBeGreaterThan(0)
-    expect(screen.getByText('Hub · remote')).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: 'Use Hub context' }))
-    expect(useAppStore.getState().activeProjectOrigin).toBe('hub')
-    expect(useAppStore.getState().activeProjectDir).toBe('')
+  it('switches the working project and its native selection', async () => {
+    const user = userEvent.setup(); page()
+    await user.click(await screen.findByRole('button', { name: 'Service' }))
+    await user.click(screen.getByRole('button', { name: 'Use project' }))
+    expect(useAppStore.getState()).toMatchObject({ activeProjectDir: service.dir, activeProjectId: service.id })
+    expect(useTaskWorkspace.getState().selection).toEqual(serviceContext)
+    const search = new URLSearchParams(screen.getByTestId('location').textContent!)
+    expect(parseNativeJson(search.get('selection')!)).toEqual({ project_id: 'p2', project_version: 'feature' })
   })
 
-  it('keeps the healthy source usable during a partial catalogue failure', () => {
-    useAppStore.setState({ hubProjectsError: 'Hub unavailable' })
-    render(<EcosystemDashboard />)
-    expect(screen.getByRole('status').textContent).toContain('Partial project catalogue')
-    expect(screen.getByRole('status').textContent).toContain('Hub unavailable')
-    expect(screen.getByRole('button', { name: 'Retry project catalogue' })).toBeTruthy()
-    expect((screen.getByRole('button', { name: 'Use workspace' }) as HTMLButtonElement).disabled).toBe(false)
-  })
-
-  it('offers retry and names both failures when the catalogue is unavailable', async () => {
-    const loadProjects = vi.fn(async () => {})
-    const previous = useAppStore.getState().loadProjects
-    useAppStore.setState({ projectCatalog: [], workspaceProjectsError: 'Workspace unavailable', hubProjectsError: 'Hub unavailable', loadProjects })
-    try {
-      render(<EcosystemDashboard />)
-      const status = screen.getByRole('status')
-      expect(status.textContent).toContain('Project catalogue unavailable')
-      expect(status.textContent).toContain('Workspace unavailable')
-      expect(status.textContent).toContain('Hub unavailable')
-      expect(screen.queryByText('No projects available')).toBeNull()
-      await userEvent.setup().click(screen.getByRole('button', { name: 'Retry project catalogue' }))
-      expect(loadProjects).toHaveBeenCalledOnce()
-    } finally {
-      useAppStore.setState({ loadProjects: previous })
-    }
+  it('filters by text and retries a failed read', async () => {
+    vi.mocked(projectsApi.list).mockRejectedValueOnce(new Error('HTTP 503'))
+    const user = userEvent.setup(); page()
+    expect(await screen.findByText('HTTP 503')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    await screen.findByRole('region', { name: 'Project directory' })
+    await user.type(screen.getByLabelText('Search projects'), 'service')
+    expect(within(screen.getByRole('region', { name: 'Project directory' })).getAllByRole('row')).toHaveLength(2)
   })
 })

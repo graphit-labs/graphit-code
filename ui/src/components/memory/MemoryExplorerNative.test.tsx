@@ -22,7 +22,7 @@ beforeEach(() => {
   vi.stubGlobal('matchMedia', vi.fn((query: string) => ({ matches: false, media: query, onchange: null, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn() })))
   vi.clearAllMocks()
   useTaskWorkspace.setState({ module: 'memory', selection, contexts: [selection], phase: 'ready', error: '' })
-  useAppStore.setState({ activeProjectKey: '', activeProjectOrigin: '', activeProjectId: '', activeProjectDir: '', projectsLoaded: true })
+  useAppStore.setState({activeProjectId: '', activeProjectDir: '', projectsLoaded: true })
   vi.mocked(nativeMemoryApi.list).mockResolvedValue({ selection, native: list })
   vi.mocked(nativeMemoryApi.history).mockResolvedValue({ selection, native: history })
 })

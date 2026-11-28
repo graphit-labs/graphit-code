@@ -27,17 +27,3 @@ export function describeVersion(version: ProjectVersion, response: Pick<ProjectV
   const sentence = parts.join(', ');
   return sentence.charAt(0).toUpperCase() + sentence.slice(1) + '.';
 }
-
-/**
- * The exact published artifact to read for a Hub project's selected version: the version
- * published from that branch (`branch/<version>`) when there is one, otherwise the latest.
- * The default version ("") always reads the latest.
- */
-export function publishedForVersion(
-  entry: { id: string; versions?: string[]; qualified_latest?: string },
-  version: string,
-): { context: string; matched: boolean } {
-  const published = `branch/${version}`;
-  if (version && entry.versions?.includes(published)) return { context: `${entry.id}@${published}`, matched: true };
-  return { context: entry.qualified_latest || '', matched: !version };
-}

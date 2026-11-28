@@ -35,7 +35,7 @@ beforeEach(() => {
   window.history.replaceState(null, '', '/memory/explorer/user/memory1?scope_id=literal-user-scope')
   useAppStore.setState(useAppStore.getInitialState(), true)
   useAppStore.setState({ webIdentity: { state: 'authenticated', provider: 'broker', subject: 'browser-fixture' } })
-  useAppStore.setState({ activeProjectDir: '/project', activeProjectVersion: 'project-version', activeAgent: 'codex', projectsLoaded: true, projectsError: '', projects: [], supportedAgents: [], loadProjects: vi.fn(async () => {}) })
+  useAppStore.setState({ activeProjectDir: '/project', activeProjectVersion: 'project-version', activeAgent: 'codex', projectsLoaded: true, projectsError: '', projects: [],loadProjects: vi.fn(async () => {}) })
 })
 afterEach(() => {
   cleanup()
@@ -161,7 +161,7 @@ describe('FILE Hub real App routes', () => {
     ])
   })
   beforeEach(() => {
-    useAppStore.setState({ webMode: true, apiBase: '/api', activeProjectOrigin: 'hub', activeProjectKey: 'hub:' + projectA,
+    useAppStore.setState({ webMode: true, apiBase: '/api',
       activeProjectId: projectA, activeProjectDir: '', activeProjectVersion: 'release/a', activeAgent: 'kiro-v3',
       webIdentity: { state: 'authenticated', provider: 'corporate', subject: 'route-user' } })
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -176,7 +176,6 @@ describe('FILE Hub real App routes', () => {
     window.history.replaceState(null, '', path)
     render(<App />)
     await screen.findByRole('heading', { name: title }, { timeout: 5000 })
-    expect(screen.queryByText('Local workspace required')).toBeNull()
     expect(screen.getByText('Signed-in identity')).toBeTruthy()
     expect(screen.getByRole('combobox', { name: 'Project' })).toBeTruthy()
     expect(useAppStore.getState().loadProjects).not.toHaveBeenCalled()
@@ -279,7 +278,6 @@ describe('FILE Hub real App routes', () => {
     window.history.replaceState(null, '', '/hub/upload')
     render(<App />)
     await screen.findByRole('heading', { name: 'Choose what you are sharing' })
-    expect(screen.queryByText('Local workspace required')).toBeNull()
     expect(screen.getByRole('combobox', { name: 'Project' })).toBeTruthy()
     expect(screen.getByRole('combobox', { name: 'Version' })).toBeTruthy()
     expect(fetch).toHaveBeenCalledWith('/api/hub/contexts', expect.objectContaining({ method: 'POST', body: '{}' }))

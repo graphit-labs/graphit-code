@@ -15,10 +15,9 @@ import {
 } from "@/components/shared/EngineeringUI";
 
 export default function WorkspacePage() {
-  const { projects, webMode } = useAppStore();
+  const { webMode } = useAppStore();
   const provider = useProviderMode();
   const { selection } = useTaskWorkspace();
-  const project = projects.find(item => item.id === selection?.project_id && item.dir === selection?.project_dir);
   const [intent, setIntent] = useState("now");
   const activeIntent = intent === 'share' && provider !== 'broker' ? 'now' : intent;
   const jobs: Record<string, Array<[string, string, string]>> = {
@@ -84,7 +83,7 @@ export default function WorkspacePage() {
     operate: [
       [
         "Manage the ecosystem",
-        "Choose projects and maintain cluster relationships.",
+        "Choose a registered project and see its index state.",
         "/system/ecosystem",
       ],
       [
@@ -126,14 +125,11 @@ export default function WorkspacePage() {
         </section>
         <aside>
           <WorkSection title="Project context">
-            {project?.description && <div className="markdown-preview"><MarkdownContent content={project.description} /></div>}
             <FactList
               items={[
                 ["Project ID", selection?.project_id],
                 ["Data version", selection?.project_version],
                 ["Directory", selection?.project_dir],
-                ...(project?.registered_at ? [["Registered", new Date(project.registered_at).toLocaleDateString()] as const] : []).map(([label, value]): [string, string] => [label, value]),
-                ...Object.entries(project?.cluster ?? {}).map(([key, values]): [string, string] => [key, values.join(", ")]),
               ]}
             />
           </WorkSection>
@@ -145,4 +141,3 @@ export default function WorkspacePage() {
     </WorkPage>
   );
 }
-import { MarkdownContent } from "@/components/wiki/WikiMarkdown";

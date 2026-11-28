@@ -24,7 +24,7 @@ function renderSelect(path = '/task/explorer') {
 beforeEach(() => {
   list.mockReset()
   useAppStore.setState({
-    activeProjectKey: 'workspace:p1:/platform', activeProjectOrigin: 'workspace', activeProjectDir: '/platform',
+    activeProjectDir: '/platform',
     activeProjectId: 'p1', activeProjectVersion: '', projectVersions: {}, projectsLoaded: true,
   })
 })
@@ -49,7 +49,7 @@ describe('Version selector', () => {
     expect(screen.getByText('Has code index, branch no longer in Git.')).toBeTruthy()
     await user.click(screen.getByRole('option', { name: /feature\/x/ }))
     expect(useAppStore.getState().activeProjectVersion).toBe('feature/x')
-    expect(useAppStore.getState().projectVersions['workspace:p1']).toBe('feature/x')
+    expect(useAppStore.getState().projectVersions['p1']).toBe('feature/x')
     await user.click(trigger)
     await user.click(screen.getByRole('option', { name: /^main/ }))
     expect(useAppStore.getState().activeProjectVersion).toBe('')
@@ -64,27 +64,8 @@ describe('Version selector', () => {
     expect(trigger.textContent).toContain('feature/x')
   })
 
-  it('offers a Hub project its default version and shared branches, and re-picks published artifacts', async () => {
-    list.mockResolvedValue({
-      remote: true, git: false, default: '', current: '', versions: [
-        { name: '', default: true, current: false, in_git: false, sources: [] },
-        { name: 'feature/r', default: false, current: false, in_git: false, sources: ['memory', 'task'] },
-      ],
-    })
-    useAppStore.setState({ activeProjectKey: 'hub:p9', activeProjectOrigin: 'hub', activeProjectDir: '', activeProjectId: 'p9' })
-    const user = userEvent.setup()
-    renderSelect('/ast/explorer/api-ast%401.0.0')
-    const trigger = screen.getByRole('combobox', { name: 'Version' })
-    await waitFor(() => expect(trigger.textContent).toContain('Default version'))
-    expect(list).toHaveBeenCalledWith({ projectId: 'p9' })
-    await user.click(trigger)
-    await user.click(screen.getByRole('option', { name: /feature\/r/ }))
-    expect(useAppStore.getState().activeProjectVersion).toBe('feature/r')
-    expect(screen.getByTestId('where').textContent).toBe('/ast/explorer')
-  })
-
   it('waits for a project before listing versions', () => {
-    useAppStore.setState({ activeProjectKey: '', activeProjectOrigin: '', activeProjectDir: '', activeProjectId: '' })
+    useAppStore.setState({ activeProjectDir: '', activeProjectId: '' })
     renderSelect()
     const trigger = screen.getByRole('combobox', { name: 'Version' })
     expect(trigger.textContent).toContain('Select a project')

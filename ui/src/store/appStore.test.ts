@@ -1,33 +1,20 @@
 import { describe, test, expect, vi, beforeEach } from 'vitest'
 import { useAppStore } from './appStore'
-import { hubApi } from '@/api/hub'
+import { projectsApi, type Project } from '@/api/projects'
 
-vi.mock('@/api/hub', () => ({
-  hubApi: {
-    getGlobalProjects: vi.fn(),
-    getProjectCatalog: vi.fn(),
-  },
-}))
+vi.mock('@/api/projects', () => ({ projectsApi: { list: vi.fn() } }))
+const platform: Project = { id: 'p1', name: 'Platform', dir: '/work/platform', version: 'main', current: false, index_state: 'ready' }
+const service: Project = { id: 'p2', name: 'Service', dir: '/work/service', version: 'feature', current: true, index_state: 'indexing' }
 
 describe('appStore', () => {
   beforeEach(() => {
-    const store = useAppStore.getState()
-    store.setTypeFilter('all')
-    store.setProjectFilter('all')
-    store.setSearch('')
-    store.setActiveAgent('')
-    store.setActiveContextId(null)
+    vi.resetAllMocks()
     useAppStore.setState({
-      projects: [], activeProjectDir: '', activeProjectId: '', projectName: '',
-      projectTargets: [], projectCatalog: [], activeProjectKey: '', activeProjectOrigin: '',
-      projectVersions: {}, activeProjectVersion: '',
-      projectsLoaded: false, projectsError: '', workspaceProjectsError: '', hubProjectsError: '', supportedAgents: [],
+      typeFilter: 'all', projectFilter: 'all', search: '', activeAgent: '', activeContextId: null,
+      projects: [], activeProjectDir: '', activeProjectId: '', projectName: '', projectVersions: {}, activeProjectVersion: '',
+      projectsLoaded: false, projectsError: '',
     })
-    vi.mocked(hubApi.getProjectCatalog).mockResolvedValue({ workspace_projects: [], hub_projects: [] })
-
-    while (useAppStore.getState().activeRequests > 0) {
-      useAppStore.getState().decrementLoading()
-    }
+    while (useAppStore.getState().activeRequests > 0) useAppStore.getState().decrementLoading()
   })
 
   test('basic setters and filters', () => {
@@ -84,191 +71,41 @@ describe('appStore', () => {
     expect(useAppStore.getState().activeRequests).toBe(0)
   })
 
-  test('loadProjects success - initial load without active project', async () => {
-    const mockProjects = [
-      { id: '1', name: 'Project One', dir: '/dir/one' },
-      { id: '2', name: 'Project Two', dir: '/dir/two' },
-    ]
-
-    vi.mocked(hubApi.getGlobalProjects).mockResolvedValueOnce({
-      projects: mockProjects,
-      current_project_dir: '/dir/two',
-      current_agent: 'cursor',
-      supported_agents: ['cursor', 'antigravity'],
-    })
-
-    const store = useAppStore.getState()
-    await store.loadProjects()
-
-    const updated = useAppStore.getState()
-    expect(updated.projectsLoaded).toBe(true)
-    expect(updated.projects).toEqual(mockProjects)
-    expect(updated.activeProjectDir).toBe('/dir/two')
-    expect(updated.activeProjectId).toBe('2')
-    expect(updated.projectName).toBe('Project Two')
-    expect(updated.activeAgent).toBe('cursor')
-    expect(updated.supportedAgents).toEqual(['cursor', 'antigravity'])
-  })
-
-  test('loadProjects success - with active project matching and non-matching fallback', async () => {
-    const mockProjects = [
-      { id: '1', name: 'Project One', dir: '/dir/one' },
-      { id: '2', name: 'Project Two', dir: '/dir/two' },
-    ]
-
-    useAppStore.setState({ activeProjectDir: '/dir/one' })
-
-    vi.mocked(hubApi.getGlobalProjects).mockResolvedValueOnce({
-      projects: mockProjects,
-      current_project_dir: '/dir/two',
-      current_agent: '',
-      supported_agents: [],
-    })
-
-    await useAppStore.getState().loadProjects()
-    expect(useAppStore.getState().activeProjectDir).toBe('/dir/one')
-    expect(useAppStore.getState().activeProjectId).toBe('1')
-    expect(useAppStore.getState().projectName).toBe('Project One')
-    expect(useAppStore.getState().activeAgent).toBe('claude')
-
-    useAppStore.setState({ activeProjectDir: '/dir/not-exist' })
-    vi.mocked(hubApi.getGlobalProjects).mockResolvedValueOnce({
-      projects: mockProjects,
-      current_project_dir: '/dir/one',
-      current_agent: 'antigravity',
-      supported_agents: ['antigravity'],
-    })
-
-    await useAppStore.getState().loadProjects()
-    expect(useAppStore.getState().activeProjectDir).toBe('/dir/one')
-    expect(useAppStore.getState().activeProjectId).toBe('1')
-    expect(useAppStore.getState().projectName).toBe('Project One')
-  })
-
-  test('loadProjects clears an unavailable selection instead of treating the global dir as a project', async () => {
-    useAppStore.setState({
-      activeProjectDir: '/home/graphit/.graphit',
-      activeProjectId: 'stale-project',
-      projectName: '.graphit',
-    })
-    vi.mocked(hubApi.getGlobalProjects).mockResolvedValueOnce({
-      projects: [],
-      current_project_dir: '',
-      current_agent: 'codex',
-      supported_agents: ['codex'],
-    })
-
-    await useAppStore.getState().loadProjects()
-
-    const state = useAppStore.getState()
-    expect(state.activeProjectDir).toBe('')
-    expect(state.activeProjectId).toBe('')
-    expect(state.projectName).toBe('')
-  })
-
-  test('loadProjects ignores a current project directory that is absent from the catalogue', async () => {
-    useAppStore.setState({ activeProjectDir: '/missing', activeProjectId: 'stale', projectName: 'Missing' })
-    vi.mocked(hubApi.getGlobalProjects).mockResolvedValueOnce({
-      projects: [{ id: '1', name: 'Project One', dir: '/dir/one' }],
-      current_project_dir: '/also-missing',
-      current_agent: 'codex',
-      supported_agents: ['codex'],
-    })
-
-    await useAppStore.getState().loadProjects()
-
-    const state = useAppStore.getState()
-    expect(state.activeProjectDir).toBe('')
-    expect(state.activeProjectId).toBe('')
-    expect(state.projectName).toBe('')
-  })
-
-  test('loadProjects failure', async () => {
-    vi.mocked(hubApi.getGlobalProjects).mockRejectedValueOnce(new Error('Network error'))
-
-    const store = useAppStore.getState()
-    await store.loadProjects()
-
-    expect(useAppStore.getState().projectsLoaded).toBe(true)
-  })
-
-  test('switchProject action', () => {
-    const mockProjects = [
-      { id: '1', name: 'Project One', dir: '/dir/one' },
-      { id: '2', name: 'Project Two', dir: '/dir/two' },
-    ]
-    useAppStore.setState({ projects: mockProjects })
-
-    const store = useAppStore.getState()
-
-    store.switchProject('/dir/one')
-    let state = useAppStore.getState()
-    expect(state.activeProjectDir).toBe('/dir/one')
-    expect(state.projectName).toBe('Project One')
-    expect(state.activeProjectId).toBe('1')
-
-    store.switchProject('/dir/three')
-    state = useAppStore.getState()
-    expect(state.activeProjectDir).toBe('/dir/three')
-    expect(state.projectName).toBe('three')
-    expect(state.activeProjectId).toBe('')
-  })
-
-  test('restores a project version after the checkout moves to another machine', async () => {
-    const id = 'project1'
-    const dir = '/old/work/project'
-    useAppStore.setState({ projects: [{ id, name: 'Project', dir }] })
-    useAppStore.getState().switchProject(dir)
-    useAppStore.getState().setProjectVersion('feature/ação')
-    const persisted = localStorage.getItem('graphit-app-state')!
-    expect(JSON.parse(persisted).state.projectVersions).toEqual({ 'workspace:project1': 'feature/ação' })
-    expect(persisted).not.toContain(dir)
-    useAppStore.setState({ activeProjectKey: '', activeProjectDir: '', activeProjectOrigin: '', activeProjectId: '', projectVersions: {} })
-    localStorage.setItem('graphit-app-state', persisted)
-    await useAppStore.persist.rehydrate()
-    const moved = String.raw`D:\\workspace\\project`
-    vi.mocked(hubApi.getGlobalProjects).mockResolvedValueOnce({
-      projects: [{ id, name: 'Project', dir: moved }, { id, name: 'Project', dir: '/another/checkout' }],
-      current_project_dir: moved, current_agent: 'codex', supported_agents: ['codex'],
-    })
-    await useAppStore.getState().loadProjects()
-    expect(useAppStore.getState()).toMatchObject({ activeProjectId: id, activeProjectDir: moved, activeProjectVersion: 'feature/ação' })
-  })
-
-  test('keeps a Hub target selected without fabricating a workspace directory', async () => {
-    const remote = { id: '01ARZ3NDEKTSV4RRFFQ69G5FAV', name: 'Remote project', revision: 4, status: 'active' }
-    useAppStore.setState({
-      activeProjectKey: `hub:${remote.id}`, activeProjectId: remote.id,
-      activeProjectOrigin: 'hub', activeProjectDir: '', projectName: remote.name,
-    })
-    vi.mocked(hubApi.getGlobalProjects).mockResolvedValueOnce({
-      projects: [{ id: remote.id, name: remote.name, dir: '/workspace/remote' }],
-      current_project_dir: '/workspace/remote', current_agent: 'codex', supported_agents: ['codex'],
-    })
-    vi.mocked(hubApi.getProjectCatalog).mockResolvedValueOnce({
-      workspace_projects: [], hub_projects: [remote],
-    })
-
+  test('loadProjects selects the server current project on first load', async () => {
+    vi.mocked(projectsApi.list).mockResolvedValue([platform, service])
     await useAppStore.getState().loadProjects()
     const state = useAppStore.getState()
-    expect(state.activeProjectKey).toBe(`hub:${remote.id}`)
-    expect(state.activeProjectOrigin).toBe('hub')
-    expect(state.activeProjectDir).toBe('')
-    expect(state.projectCatalog).toHaveLength(1)
-    expect(state.projectCatalog[0].workspace?.dir).toBe('/workspace/remote')
-    expect(state.projectCatalog[0].hub?.revision).toBe(4)
+    expect(state.projectsLoaded).toBe(true)
+    expect(state.projects).toEqual([platform, service])
+    expect(state).toMatchObject({ activeProjectDir: service.dir, activeProjectId: service.id, projectName: 'Service' })
   })
 
-  test('retains a stale Hub selection during a partial Hub failure', async () => {
-    const id = '01ARZ3NDEKTSV4RRFFQ69G5FAV'
-    useAppStore.setState({ activeProjectKey: `hub:${id}`, activeProjectId: id, activeProjectOrigin: 'hub', projectName: 'Remote', activeProjectDir: '' })
-    vi.mocked(hubApi.getGlobalProjects).mockResolvedValueOnce({ projects: [], current_project_dir: '', current_agent: 'codex', supported_agents: ['codex'] })
-    vi.mocked(hubApi.getProjectCatalog).mockResolvedValueOnce({ workspace_projects: [], hub_projects: [], hub_error: 'offline' })
-
+  test('loadProjects keeps the active checkout and clears one that disappeared', async () => {
+    vi.mocked(projectsApi.list).mockResolvedValue([platform, service])
+    useAppStore.setState({ activeProjectDir: platform.dir })
     await useAppStore.getState().loadProjects()
-    const state = useAppStore.getState()
-    expect(state.activeProjectOrigin).toBe('hub')
-    expect(state.activeProjectDir).toBe('')
-    expect(state.projectTargets[0].availability).toBe('stale')
+    expect(useAppStore.getState().activeProjectDir).toBe(platform.dir)
+    vi.mocked(projectsApi.list).mockResolvedValue([{ ...platform, dir: '/elsewhere' }])
+    useAppStore.setState({ activeProjectDir: '/gone', activeProjectId: 'missing' })
+    await useAppStore.getState().loadProjects()
+    expect(useAppStore.getState()).toMatchObject({ activeProjectDir: '', activeProjectId: '', projectName: '' })
+  })
+
+  test('loadProjects reports a failure', async () => {
+    vi.mocked(projectsApi.list).mockRejectedValue(new Error('HTTP 503'))
+    await useAppStore.getState().loadProjects()
+    expect(useAppStore.getState()).toMatchObject({ projectsLoaded: true, projectsError: 'HTTP 503' })
+  })
+
+  test('remembers a version per project across switches', () => {
+    useAppStore.setState({ projects: [platform, service] })
+    useAppStore.getState().switchProject(platform.dir)
+    useAppStore.getState().setProjectVersion('feature/x')
+    useAppStore.getState().switchProject(service.dir)
+    expect(useAppStore.getState().activeProjectVersion).toBe('')
+    useAppStore.getState().switchProject(platform.dir)
+    expect(useAppStore.getState().activeProjectVersion).toBe('feature/x')
+    useAppStore.getState().setProjectVersion('')
+    expect(useAppStore.getState().projectVersions[platform.id]).toBeUndefined()
   })
 })
