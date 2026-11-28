@@ -136,7 +136,7 @@ async fn compiled_fresh_init_opens_anonymous_local_ui_without_browser_configurat
     assert!(default["sync"]["steps"]["native_global"]["roles_skills"]["roles"].is_array());
     f.output(&[
         "memory",
-        "create",
+        "save",
         "--scope",
         "user",
         "--title",

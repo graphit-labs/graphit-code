@@ -301,7 +301,6 @@ fn compiled_cli_grok_keeps_captured_launcher_and_literal_model_context() {
             .args([
                 "knowledge",
                 "ask",
-                "--query",
                 "  literal β\n  ",
                 "--slug",
                 "Paris",

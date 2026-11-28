@@ -1442,7 +1442,7 @@ impl SourceServer {
             | catalog::MEMORY_DELETE
             | catalog::REFERENCES
             | catalog::KNOWLEDGE_LIST => self.0.tasks.is_some(),
-            catalog::KNOWLEDGE_ASK => knowledge_ask::available(&self.0),
+            catalog::KNOWLEDGE_ASK => self.0.ask.is_some(),
             _ => true,
         };
         // Source reads physical files too, so it stays available without AST indexing.

@@ -152,7 +152,7 @@ async fn ordinary_source_starts_maintains_reuses_and_stops_private_daemon() -> R
     fixture.assert_not_started();
     let mut role = tokio::process::Command::from(fixture.command());
     role.env("GRAPHIT_ROLE_BEARER", "not-a-root-credential")
-        .args(["ast", "source", "notes.unsupported"])
+        .args(["ast", "source", "--path", "notes.unsupported"])
         .kill_on_drop(true);
     let denied = tokio::time::timeout(Duration::from_secs(90), role.output()).await??;
     assert_eq!(
@@ -185,12 +185,15 @@ async fn ordinary_source_starts_maintains_reuses_and_stops_private_daemon() -> R
                 "main",
                 "ast",
                 "source",
+                "--path",
                 "notes.unsupported",
-                "--head",
+                "--start",
+                "1",
+                "--end",
                 "1",
             ])
             .await?,
-        b"alpha"
+        b"alpha\n"
     );
     let first: serde_json::Value =
         serde_json::from_slice(&fixture.success(&["daemon", "status", "--json"]).await?)?;
@@ -227,12 +230,13 @@ async fn ordinary_source_starts_maintains_reuses_and_stops_private_daemon() -> R
                 "main",
                 "ast",
                 "source",
+                "--path",
                 "notes.unsupported",
-                "--tail",
-                "1",
+                "--start",
+                "3",
             ])
             .await?,
-        b"gamma"
+        b"gamma\n"
     );
     let second: serde_json::Value =
         serde_json::from_slice(&fixture.success(&["daemon", "status", "--json"]).await?)?;

@@ -442,7 +442,6 @@ fn missing_captured_path_and_other_binding_keep_source_active_and_ask_unavailabl
                 )
                 .await
                 .unwrap();
-            assert!(!available(&server.0));
             assert!(server.0.ask.as_ref().unwrap().service().is_none());
             // Installation after capture does not change optional availability.
             let late = temp.path().join("codex");
@@ -464,8 +463,15 @@ fn missing_captured_path_and_other_binding_keep_source_active_and_ask_unavailabl
                 .await
                 .unwrap();
             assert_eq!(source.is_error, Some(false));
-            // The catalogue does not offer an unavailable Ask.
-            assert!(client.call_tool(params("question")).await.is_err());
+            // A configured Ask whose CLI is missing reports the actionable cause.
+            let result = client.call_tool(params("question")).await.unwrap();
+            assert_eq!(result.is_error, Some(true));
+            assert!(
+                result.structured_content.unwrap()["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("restart")
+            );
             stop(&server, served, client).await;
         }
     });

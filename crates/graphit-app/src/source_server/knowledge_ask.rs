@@ -28,9 +28,6 @@ mod opencode;
 pub(in crate::source_server) mod stream;
 
 pub(super) const TOOL: &str = "graphit_knowledge_ask";
-pub(super) fn available(state: &State) -> bool {
-    state.ask.as_ref().and_then(|ask| ask.service()).is_some()
-}
 #[derive(Deserialize)]
 #[serde(try_from = "AskWire")]
 pub(crate) struct AskArguments {
@@ -485,9 +482,8 @@ async fn execute_prepared(
             Ok(v) => v,
             Err(e) => return failure(&e.to_string()),
         };
-        let crate::knowledge_question::DocumentaryQuestionContent::Ready {
-            documents, prompt, ..
-        } = content
+        let crate::knowledge_question::DocumentaryQuestionContent::Ready { documents, prompt } =
+            content
         else {
             let crate::knowledge_question::DocumentaryQuestionContent::Empty(empty) = content
             else {

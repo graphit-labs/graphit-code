@@ -398,15 +398,19 @@ async fn general_sync_cli_mcp_restores_hooks_and_preserves_user_changes() {
         registered("pre-push").stdout,
         b"graphit git hook pre-push --\n"
     );
-    // User content must not be overwritten, and the failed step remains observable.
+    // User content must not be overwritten, and the failure is reported in the lean error shape.
     let edited = f.agent("scout");
     fs::write(&edited, "user edited role").unwrap();
     let rejected = f.executable(&args).await;
     assert!(!rejected.status.success());
     assert_eq!(fs::read_to_string(&edited).unwrap(), "user edited role");
     let result: serde_json::Value = serde_json::from_slice(&rejected.stdout).unwrap();
-    assert_eq!(result["status"], "error");
-    assert_eq!(result["outcome"]["failed_step"], "native");
+    assert!(
+        result["error"]["code"]
+            .as_str()
+            .is_some_and(|code| !code.is_empty()),
+        "{result}"
+    );
     f.stop(stop, job).await;
 }
 

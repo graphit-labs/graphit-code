@@ -1255,7 +1255,7 @@ async fn compiled_foreground_signed_cookie_reads_schedule_dependencies_and_sourc
     broker.issuer.allowed.store(true, Ordering::SeqCst);
     let source = fixture
         .command()
-        .args(["ast", "source", "raw"])
+        .args(["ast", "source", "--path", "raw"])
         .output()
         .unwrap();
     assert!(
@@ -1263,7 +1263,7 @@ async fn compiled_foreground_signed_cookie_reads_schedule_dependencies_and_sourc
         "{}",
         String::from_utf8_lossy(&source.stderr)
     );
-    assert_eq!(source.stdout, b"Source sibling text");
+    assert_eq!(source.stdout, b"Source sibling text\n");
     assert_eq!(
         fs::read(fixture.paths.root().join("daemon/mcp.json")).unwrap(),
         discovery

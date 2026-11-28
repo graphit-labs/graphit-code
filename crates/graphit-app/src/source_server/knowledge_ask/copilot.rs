@@ -21,10 +21,7 @@ pub(super) async fn execute(
         Ok(content) => content,
         Err(error) => return failure(&error.to_string()),
     };
-    let DocumentaryQuestionContent::Ready {
-        documents, prompt, ..
-    } = content
-    else {
+    let DocumentaryQuestionContent::Ready { documents, prompt } = content else {
         let DocumentaryQuestionContent::Empty(empty) = content else {
             unreachable!()
         };

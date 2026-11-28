@@ -91,10 +91,7 @@ pub(super) async fn execute<P: StreamCli>(input: Invocation<'_, '_, '_>) -> Call
         Ok(content) => content,
         Err(error) => return failure(&error.to_string()),
     };
-    let DocumentaryQuestionContent::Ready {
-        documents, prompt, ..
-    } = content
-    else {
+    let DocumentaryQuestionContent::Ready { documents, prompt } = content else {
         unreachable!()
     };
     let mut sink = Sink::<P> {

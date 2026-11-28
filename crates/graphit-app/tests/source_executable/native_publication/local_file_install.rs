@@ -110,10 +110,9 @@ async fn denied_runtime(f: &Fixture, selection: serde_json::Value) -> Result {
         let denied = denied
             .structured_content
             .ok_or("missing authority refusal")?;
-        assert_eq!(denied["code"], "authentication_or_permission_denied");
         assert_eq!(
-            denied["outcome"],
-            json!({"status":"error","operation":"install_local","source":"local"})
+            denied["error"]["code"],
+            "authentication_or_permission_denied"
         );
         let denied = client
             .peer()
@@ -128,7 +127,10 @@ async fn denied_runtime(f: &Fixture, selection: serde_json::Value) -> Result {
             .await?;
         assert_eq!(denied.is_error, Some(true));
         let denied = denied.structured_content.ok_or("sync authority refusal")?;
-        assert_eq!(denied["code"], "authentication_or_permission_denied");
+        assert_eq!(
+            denied["error"]["code"],
+            "authentication_or_permission_denied"
+        );
         Ok(())
     }
     .await;
@@ -163,7 +165,7 @@ async fn mcp_agent(f: &Fixture, source: &std::path::Path, producer: &str) -> Res
             .structured_content
             .ok_or("missing selection refusal")?;
         assert_ne!(
-            denied["code"], "artifact_not_found",
+            denied["error"]["code"], "artifact_not_found",
             "selection must fail before reading a missing source"
         );
         assert!(physical(f, kind, AGENT).is_err());
@@ -177,11 +179,7 @@ async fn mcp_agent(f: &Fixture, source: &std::path::Path, producer: &str) -> Res
     let refused = refused
         .structured_content
         .ok_or("missing linked publication refusal")?;
-    assert_eq!(refused["code"], "invalid_arguments");
-    assert_eq!(
-        refused["outcome"],
-        json!({"status":"error","operation":"install_local","source":"local"})
-    );
+    assert_eq!(refused["error"]["code"], "invalid_arguments");
     assert!(physical(f, kind, AGENT).is_err());
     assert_eq!(fs::read(source.join("AGENT.md"))?, canonical_agent);
     let installed = admin_call(&f.paths, "graphit_hub_install_local", selection.clone()).await?;
@@ -210,8 +208,14 @@ async fn mcp_agent(f: &Fixture, source: &std::path::Path, producer: &str) -> Res
     assert!(body.contains("local agent rendered"));
     assert!(!body.contains("{{brand}}"));
     assert!(fs::symlink_metadata(&destination)?.file_type().is_file());
-    let removed = admin_call(&f.paths, "graphit_hub_remove", json!({"artifact_type":"agent","scope":"project","id":AGENT,"version":VERSION,"project_dir":root,"project_version":"main","binding":"codex"})).await?;
-    assert_ne!(removed.is_error, Some(true));
+    let project = format!("{}@main", root.display());
+    let removed = catalog_call(
+        &f.paths,
+        "graphit_hub_install",
+        json!({"action":"remove","type":"agent","id":AGENT,"version":VERSION,"project":project}),
+    )
+    .await?;
+    assert_ne!(removed.is_error, Some(true), "{removed:?}");
     assert!(!destination.try_exists()?);
     assert_eq!(fs::read(source.join("AGENT.md"))?, canonical_agent);
     Ok(())
@@ -289,7 +293,7 @@ async fn compiled_local_hub_install_reapplies_and_removes_without_touching_sourc
         let synced = success(&f, &["hub","sync","--binding","codex"])?;
         assert_eq!(synced["items"].as_array().ok_or("original FILE sync items")?.len(), 2);
         assert!(synced["items"].as_array().unwrap().iter().all(|item| item["status"] == "ok"));
-        success(&f, &["hub","remove","--kind","skill","--id",SKILL,"--version",VERSION,"--project-dir",project,"--binding","codex"])?;
+        success(&f, &["hub","remove","--type","skill","--id",SKILL,"--version",VERSION,"--project",project])?;
         assert!(!destination.exists());
         assert!(skill.join("SKILL.md").exists());
         assert_eq!(fs::read_to_string(skill.join("assets/companion.txt"))?, "companion two");

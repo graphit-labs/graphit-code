@@ -715,9 +715,8 @@ async fn execute(
                 return failure(&e.to_string());
             }
         };
-        let crate::knowledge_question::DocumentaryQuestionContent::Ready {
-            documents, prompt, ..
-        } = content
+        let crate::knowledge_question::DocumentaryQuestionContent::Ready { documents, prompt } =
+            content
         else {
             unreachable!()
         };

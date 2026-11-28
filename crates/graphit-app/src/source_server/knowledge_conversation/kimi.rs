@@ -87,10 +87,7 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
         Ok(content) => content,
         Err(error) => return failure(&error.to_string()),
     };
-    let DocumentaryQuestionContent::Ready {
-        documents, prompt, ..
-    } = content
-    else {
+    let DocumentaryQuestionContent::Ready { documents, prompt } = content else {
         unreachable!()
     };
     let mut sink = Sink {

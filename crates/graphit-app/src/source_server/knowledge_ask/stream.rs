@@ -25,10 +25,7 @@ pub(super) async fn execute<P: StreamCli>(
         Ok(content) => content,
         Err(error) => return failure(&error.to_string()),
     };
-    let DocumentaryQuestionContent::Ready {
-        documents, prompt, ..
-    } = content
-    else {
+    let DocumentaryQuestionContent::Ready { documents, prompt } = content else {
         let DocumentaryQuestionContent::Empty(empty) = content else {
             unreachable!()
         };
@@ -64,7 +61,6 @@ pub(super) async fn execute<P: StreamCli>(
         &mut sink,
     )
     .await;
-    drop(prompt_file);
     service.reap().await;
     let answer = match &execution {
         Ok(receipt) => Ok(receipt.answer()),

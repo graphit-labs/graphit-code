@@ -429,8 +429,8 @@ impl Fixture {
             &Cancellation::default(),
         )
         .unwrap();
-        // These suites drive the legacy Source handler and its selectors on the admin mount.
-        let uri = format!("http://{}/admin/mcp", listener.address());
+        // These suites drive the catalogue's Source tool on the agent mount, as the CLI does.
+        let uri = format!("http://{}/mcp", listener.address());
         let handler = self.server(Duration::from_secs(30));
         let running = handler.clone();
         let task = tokio::spawn(async move { SourceServer::serve(&running, listener).await });
@@ -460,6 +460,11 @@ impl Endpoint {
                 HeaderValue::from_str(origin).unwrap(),
             );
         }
+        // JSON delivery, as the CLI receives it: raw text stays raw, errors are `{error:{code,message}}`.
+        headers.insert(
+            HeaderName::from_static("x-graphit-output"),
+            HeaderValue::from_static("json"),
+        );
         let config =
             StreamableHttpClientTransportConfig::with_uri(self.uri.clone()).custom_headers(headers);
         let client = ().serve(StreamableHttpClientTransport::with_client(
@@ -538,8 +543,8 @@ async fn real_sdk_lists_schema_and_reads_raw_files_with_exact_selectors() -> Tes
     let expected = graphit_core::text_slice::apply(
         raw,
         &graphit_core::text_slice::Request {
-            head: 2,
-            line_numbers: true,
+            start_line: 1,
+            end_line: 2,
             ..Default::default()
         },
     )
@@ -548,7 +553,7 @@ async fn real_sdk_lists_schema_and_reads_raw_files_with_exact_selectors() -> Tes
     success(
         call(
             &client,
-            json!({"path":"unindexed.unknown","head":2,"line_numbers":true}),
+            json!({"path":"unindexed.unknown","lines":{"start":1,"end":2}}),
         )
         .await,
         &expected,
@@ -557,19 +562,13 @@ async fn real_sdk_lists_schema_and_reads_raw_files_with_exact_selectors() -> Tes
         raw,
         &graphit_core::text_slice::Request {
             pattern: "β".into(),
-            before: 1,
-            after: 1,
             ..Default::default()
         },
     )
     .unwrap()
     .source;
     success(
-        call(
-            &client,
-            json!({"path":"unindexed.unknown","pattern":"β","before":1,"after":1}),
-        )
-        .await,
+        call(&client, json!({"path":"unindexed.unknown","pattern":"β"})).await,
         &expected,
     );
     success(
@@ -649,21 +648,29 @@ async fn selected_real_project_and_named_version_are_independent_of_server_cwd()
     let e = f.start().await;
     let client = e.client(Some(&f.raw), Some("runtime")).await;
     success(call(&client, json!({"path":"same"})).await, "first indexed");
-    success(call(&client,json!({"path":"same","project_dir":f.projects[2].0.root(),"project_version":f.projects[2].2.version()})).await,"second physical");
+    let second = format!(
+        "{}@{}",
+        f.projects[2].0.root().display(),
+        f.projects[2].2.version()
+    );
     success(
-        call(&client, json!({"path":"same","project_version":"feature"})).await,
+        call(&client, json!({"path":"same","project":second})).await,
+        "second physical",
+    );
+    success(
+        call(&client, json!({"path":"same","project":"@feature"})).await,
         "named indexed",
     );
     success(
         call(
             &client,
-            json!({"path":"same","project_dir":f.projects[0].0.root()}),
+            json!({"path":"same","project":f.projects[0].0.root()}),
         )
         .await,
         "first indexed",
     );
     error(
-        call(&client, json!({"path":"same","project_version":"unknown"})).await,
+        call(&client, json!({"path":"same","project":"@unknown"})).await,
         "unavailable",
     );
     client.cancel().await?;
@@ -782,10 +789,16 @@ async fn strict_schema_paths_and_unavailable_routes_produce_typed_errors() -> Te
     for args in [
         json!({}),
         json!({"path":null}),
-        json!({"path":"raw","head":null}),
-        json!({"path":"raw","head":true}),
-        json!({"path":"raw","head":1.5}),
+        json!({"path":"raw","lines":{"start":true}}),
+        json!({"path":"raw","lines":{"end":1.5}}),
+        json!({"path":"raw","lines":{"start":-1}}),
+        json!({"path":"raw","lines":{"first":1}}),
         json!({"path":"raw","extra":1}),
+        // Removed selectors are unknown arguments of the catalogue input.
+        json!({"path":"raw","head":1}),
+        json!({"path":"raw","line_numbers":true}),
+        json!({"path":"raw","context":"vendor/context@release-1"}),
+        json!({"path":"raw","project_dir":"/raw"}),
     ] {
         error(call(&client, args).await, "arguments");
     }
@@ -797,15 +810,15 @@ async fn strict_schema_paths_and_unavailable_routes_produce_typed_errors() -> Te
         "PROJECT graph or bound text unavailable or invalid",
     );
     error(
-        call(&client, json!({"path":"raw","context":"foreign"})).await,
-        "context",
+        call(&client, json!({"path":"raw","project":"foreign"})).await,
+        "project_unavailable",
     );
     error(
-        call(&client, json!({"path":"raw","project_version":""})).await,
-        "invalid",
+        call(&client, json!({"path":"raw","project":""})).await,
+        "invalid_project",
     );
     error(
-        call(&client, json!({"path":"raw","head":-1})).await,
+        call(&client, json!({"path":"raw","lines":{"start":3,"end":1}})).await,
         "inspection",
     );
     let unknown = tokio::time::timeout(
@@ -903,7 +916,7 @@ async fn imported_context_namespaces_raw_and_current_checkout_independence() -> 
         success(
             call(
                 &client,
-                json!({"path":"same","context":format!("{id}@release-1")}),
+                json!({"path":"same","project":format!("{id}@release-1")}),
             )
             .await,
             text,
@@ -911,7 +924,7 @@ async fn imported_context_namespaces_raw_and_current_checkout_independence() -> 
         success(
             call(
                 &client,
-                json!({"path":"empty","context":format!("{id}@release-1")}),
+                json!({"path":"empty","project":format!("{id}@release-1")}),
             )
             .await,
             "",
@@ -922,7 +935,7 @@ async fn imported_context_namespaces_raw_and_current_checkout_independence() -> 
     success(
         call(
             &local,
-            json!({"path":"same","context":"vendorA/context@release-1"}),
+            json!({"path":"same","project":"vendorA/context@release-1"}),
         )
         .await,
         "A raw",
@@ -943,50 +956,45 @@ async fn imported_context_misses_require_explicit_unambiguous_runtime_fallback()
     )
     .await;
     f.imported("vendor/absent", 0, None).await;
-    f.imported("vendor/foreign", 2, None).await;
     let e = f.start().await;
     let client = e.client(Some(&f.raw), Some("runtime")).await;
-    let root = f.projects[0].0.root().to_str().unwrap();
+    // The `project` selector names the imported context alone; a miss never falls back to
+    // the producer's physical checkout.
     for context in ["vendor/context@release-1", "vendor/absent@release-1"] {
-        error(
-            call(&client, json!({"path":"same","context":context})).await,
-            "text unavailable",
-        );
-        error(
-            call(
-                &client,
-                json!({"path":"same","context":context,"project_dir":root}),
-            )
-            .await,
-            "ambiguous",
-        );
-        error(
-            call(
-                &client,
-                json!({"path":"same","context":context,"project_version":"feature"}),
-            )
-            .await,
-            "explicit project_dir",
-        );
-        success(call(&client,json!({"path":"same","context":context,"project_dir":root,"project_version":"feature"})).await,"actual producer physical");
+        let result = call(&client, json!({"path":"same","project":context})).await;
+        assert!(!text(&result).contains("actual producer physical"));
+        error(result, "text unavailable");
     }
-    success(call(&client,json!({"path":"empty","context":"vendor/context@release-1","project_dir":root,"project_version":"feature"})).await,"");
-    error(call(&client,json!({"path":"same","context":"vendor/foreign@release-1","project_dir":root,"project_version":"feature"})).await,"project or path invalid");
-    for context in [
+    success(
+        call(
+            &client,
+            json!({"path":"empty","project":"vendor/context@release-1"}),
+        )
+        .await,
         "",
-        "vendor/context",
-        "@release-1",
-        "vendor/context@",
-        "vendor/context@wrong",
+    );
+    for (context, category) in [
+        ("", "invalid_project"),
+        ("vendor/context", "project_unavailable"),
+        ("@release-1", "project_unavailable"),
+        ("vendor/context@", "invalid_project"),
+        ("vendor/context@wrong", "imported"),
     ] {
         error(
-            call(&client, json!({"path":"same","context":context})).await,
-            "imported",
+            call(&client, json!({"path":"same","project":context})).await,
+            category,
         );
     }
     let bad = f.imported("vendor/broken", 0, None).await;
     fs::create_dir(bad.directory().as_path().join("graph.icebug/source.lance"))?;
-    error(call(&client,json!({"path":"same","context":"vendor/broken@release-1","project_dir":root,"project_version":"feature"})).await,"storage unavailable or invalid");
+    error(
+        call(
+            &client,
+            json!({"path":"same","project":"vendor/broken@release-1"}),
+        )
+        .await,
+        "storage unavailable or invalid",
+    );
     let wrong = f.imported("vendor/schema", 0, None).await;
     let schema = Arc::new(source_schema().project(&[0])?);
     LanceModuleStore::create(
@@ -1000,7 +1008,14 @@ async fn imported_context_misses_require_explicit_unambiguous_runtime_fallback()
         vec![RecordBatch::new_empty(schema)],
     )
     .await?;
-    error(call(&client, json!({"path":"same","context":"vendor/schema@release-1","project_dir":root,"project_version":"feature"})).await,"storage unavailable or invalid");
+    error(
+        call(
+            &client,
+            json!({"path":"same","project":"vendor/schema@release-1"}),
+        )
+        .await,
+        "storage unavailable or invalid",
+    );
     assert!(
         !f._directory
             .path()
@@ -1013,7 +1028,7 @@ async fn imported_context_misses_require_explicit_unambiguous_runtime_fallback()
     error(
         call(
             &malformed,
-            json!({"path":"same","context":"vendor/context@release-1"}),
+            json!({"path":"same","project":"vendor/context@release-1"}),
         )
         .await,
         "remote acquisition or selection failed",
@@ -1039,27 +1054,13 @@ async fn imported_auth_precedes_malformed_registry_and_corpus() -> TestResult {
         error(
             call(
                 &client,
-                json!({"path":"same","context":"vendor/context@release-1"}),
+                json!({"path":"same","project":"vendor/context@release-1"}),
             )
             .await,
             "authentication or imported permission denied",
         );
         client.cancel().await?;
     }
-    e.stop().await;
-    Ok(())
-}
-
-#[tokio::test]
-async fn imported_fallback_omitted_version_uses_only_a_unique_retained_root() -> TestResult {
-    let mut f = Fixture::new(false);
-    f.projects = Arc::new(vec![f.projects[0].clone()]);
-    f.file(0, "same", "unique retained producer");
-    f.imported("vendor/unique", 0, None).await;
-    let e = f.start().await;
-    let client = e.client(Some(&f.raw), Some("runtime")).await;
-    success(call(&client,json!({"path":"same","context":"vendor/unique@release-1","project_dir":f.projects[0].0.root()})).await,"unique retained producer");
-    client.cancel().await?;
     e.stop().await;
     Ok(())
 }

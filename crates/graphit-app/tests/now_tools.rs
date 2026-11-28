@@ -131,9 +131,11 @@ async fn real_http_catalog_local_heads_and_independent_module_denials() {
     let (address, served, discovery) = serve(&f).await;
     let caller = client(address, &f.raw, "runtime").await;
     let tools = caller.peer().list_all_tools().await.unwrap();
-    for name in ["graphit_now", "graphit_instances", "graphit_ast_source"] {
+    for name in ["graphit_now", "graphit_instances"] {
         assert!(tools.iter().any(|tool| tool.name == name));
     }
+    // Source reads belong to the agent catalogue (`/mcp`), not the admin mount.
+    assert!(!tools.iter().any(|tool| tool.name == "graphit_ast_source"));
     let now = value(
         caller
             .peer()

@@ -273,7 +273,6 @@ fn compiled_cli_qwen_keeps_captured_launcher_and_literal_model_context() {
             .args([
                 "knowledge",
                 "ask",
-                "--query",
                 "  literal β\n  ",
                 "--slug",
                 "Paris",
@@ -520,10 +519,10 @@ fn qwen_http_answers_and_native_failures() {
                     let answer = if mode == "empty" { "" } else { "native answer" };
                     assert_eq!(payload, json!({"answer": answer, "sources": ["Paris"]}));
                 }
-                // A successful result without answer text.
+                // A successful result without answer text is a wire failure.
                 "missing_text" => {
                     assert_eq!(result.is_error, Some(true), "{mode}: {payload}");
-                    assert_eq!(payload["error"]["code"], "no_answer", "{mode}: {payload}");
+                    assert_eq!(payload["error"]["code"], "ask_failed", "{mode}: {payload}");
                 }
                 _ => {
                     // Agent delivery reduces every tool error to one `{error:{code,message}}`.

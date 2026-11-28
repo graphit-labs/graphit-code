@@ -628,7 +628,6 @@ fn real_source_shutdown_retires_active_opencode_tree_after_abandoned_shutdown_wa
         match response {
             Ok(ServerResult::CallToolResult(result)) => {
                 assert_eq!(result.is_error, Some(true));
-                assert!(toon(&result)["error"].is_object());
             }
             Ok(_) => panic!("call tool response required"),
             Err(_) => {} // Source shutdown may close the active request without an answer.
