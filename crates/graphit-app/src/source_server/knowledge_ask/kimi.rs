@@ -4,7 +4,7 @@ use crate::{
     knowledge_ask_service::AskService,
     knowledge_question::{DocumentaryQuestionContent, PreparedDocumentaryQuestion, check_read},
 };
-use graphit_ai::cli_kimi::{KimiReceipt, KimiRequest, KimiSink, run_kimi};
+use graphit_ai::cli_kimi::{KimiRequest, KimiSink, run_kimi};
 use graphit_auth::ProjectReadAdmission;
 use std::{io, path::Path, sync::Arc};
 
@@ -22,9 +22,7 @@ pub(super) async fn execute(
         Err(error) => return failure(&error.to_string()),
     };
     let DocumentaryQuestionContent::Ready {
-        generation,
-        documents,
-        prompt,
+        documents, prompt, ..
     } = content
     else {
         let DocumentaryQuestionContent::Empty(empty) = content else {
@@ -43,7 +41,6 @@ pub(super) async fn execute(
         original: original.snapshot(),
         admission,
         progress,
-        accepted: 0,
     };
     let endpoint = owner.ready(original.snapshot()).await;
     let (execution, startup_error) = match endpoint {
@@ -80,60 +77,24 @@ pub(super) async fn execute(
         .checked_add(service.policy.process.cleanup)
         .unwrap_or_else(Instant::now);
     let observed = owner.observe(cleanup_deadline).await;
-    let delivery = check_read(original.snapshot(), admission);
-    let receipt = execution.as_ref().map(|result| match result {
-        Ok(receipt) => receipt,
-        Err(error) => error.receipt(),
-    });
-    let answer = (error.is_none() && observed.joined && observed.clean && delivery.is_ok())
-        .then(|| receipt.and_then(KimiReceipt::eligible_text))
-        .flatten();
-    let status = if error.is_some() || !observed.joined || !observed.clean {
-        "failed"
-    } else {
-        match answer {
-            Some(text) if text.trim().is_empty() => "empty_answer",
-            Some(_) => "answer",
-            None => "evidence_unavailable",
-        }
-    };
-    let mut completion = json!({"status":status,"requested_model":input.model});
-    if let Some(answer) = answer {
-        completion["answer"] = json!(answer);
-    }
-    let mut value = json!({"provider":"kimi","accepted_notifications":sink.accepted,
-        "session_id":receipt.and_then(KimiReceipt::session),"prompt_id":receipt.and_then(KimiReceipt::prompt),
-        "turn_id":receipt.and_then(KimiReceipt::turn),"server_version":receipt.and_then(KimiReceipt::version),
-        "completion":completion,"process":{"joined":observed.joined,"clean":observed.clean,
-        "status_code":observed.status_code,"cleanup":observed.cleanup.map(|value|format!("{value:?}")),
-        "reason":observed.process_reason.map(|value|format!("{value:?}")),
-        "stdout_eof":observed.stdout_eof,"stderr_eof":observed.stderr_eof,"driver_cancelled":observed.driver_cancelled}});
-    // Failure payloads remain private in the native receipt; do not publish upstream messages.
-    if error.is_none()
-        && delivery.is_ok()
-        && let Some(terminal) = receipt.and_then(KimiReceipt::terminal)
-    {
-        value["native_result_json"] = json!(terminal.get());
-    }
-    let payload = json!({"status":status,"generation":generation_value(&generation),
-        "provided_slugs":documents.iter().map(|document|document.slug.as_str()).collect::<Vec<_>>(),
-        "execution_error":error,"receipt":value});
-    let response = if status == "failed" {
-        crate::mcp_output::typed_error(payload)
-    } else {
-        crate::mcp_output::typed(payload)
-    };
     service.reap().await;
-    match (delivery, check_read(original.snapshot(), admission)) {
-        (Ok(()), Ok(())) => response,
-        _ => delivery_denied(response, "ProjectDeliveryDenied"),
+    let answer = match (error, &execution) {
+        (Some(error), _) => Err(error),
+        (None, _) if !observed.joined || !observed.clean => {
+            Err("process cleanup incomplete".to_owned())
+        }
+        (None, Some(Ok(receipt))) => Ok(receipt.eligible_text()),
+        (None, _) => Ok(None),
+    };
+    match check_read(original.snapshot(), admission) {
+        Ok(()) => answered(answer, &documents),
+        Err(_) => denied(),
     }
 }
 struct AuthoritySink<'a, 'admission, 'sink> {
     original: &'a Arc<SnapshotContext>,
     admission: &'a ProjectReadAdmission<'admission>,
     progress: &'a mut ProgressSink<'sink>,
-    accepted: u64,
 }
 impl KimiSink for AuthoritySink<'_, '_, '_> {
     async fn push<'a>(
@@ -149,11 +110,6 @@ impl KimiSink for AuthoritySink<'_, '_, '_> {
             .emit(&ProgressEvent(event), original)
             .await
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
-        // This is the actual successful callback prefix consumed by the existing MCP gate.
-        self.accepted = self
-            .accepted
-            .checked_add(1)
-            .ok_or(io::ErrorKind::FileTooLarge)?;
         check_read(self.original, self.admission)
             .map_err(|_| io::ErrorKind::PermissionDenied.into())
     }

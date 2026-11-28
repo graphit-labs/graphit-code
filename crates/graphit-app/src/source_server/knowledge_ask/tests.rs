@@ -1,9 +1,5 @@
 //! Real Auth/FULL16/Process/HTTP fixtures. No commercial Codex qualification.
 use super::*;
-use crate::knowledge_ask::{
-    AuthenticatedKnowledgeQuestion, CodexQuestionExecution, KnowledgeCodexQuestion,
-    ask_knowledge_codex_authenticated,
-};
 use futures_util::FutureExt;
 use graphit_auth::{Permission, ProjectWriteOperation};
 use graphit_core::module_settings::Module;
@@ -447,14 +443,6 @@ fn missing_captured_path_and_other_binding_keep_source_active_and_ask_unavailabl
             assert_eq!(source.is_error, Some(false));
             let result = client.call_tool(params("question")).await.unwrap();
             assert_eq!(result.is_error, Some(true));
-            let denied = delivery_denied(result.clone(), "Cancelled")
-                .structured_content
-                .unwrap();
-            assert_eq!(
-                denied["error_content"][0]["text"],
-                result.content[0].as_text().unwrap().text
-            );
-            assert_eq!(denied["delivery_error"], "Cancelled");
             assert!(
                 result.content[0]
                     .as_text()
@@ -595,13 +583,7 @@ else:
         ] {
             let result = client.call_tool(params(query)).await.unwrap();
             assert_eq!(result.is_error, Some(true));
-            let denied = delivery_denied(result.clone(), "Cancelled");
             let payload = result.structured_content.unwrap();
-            let denied = denied.structured_content.unwrap();
-            assert_eq!(denied["category"], payload["category"]);
-            assert_eq!(denied["execution_error"], payload["execution_error"]);
-            assert_eq!(denied["receipt"], payload["receipt"]);
-            assert_eq!(denied["delivery_error"], "Cancelled");
             assert!(
                 payload.to_string().contains(expected),
                 "expected native category {expected}; observed execution={:?} completion={:?} category={:?}",
@@ -617,104 +599,6 @@ else:
         assert_eq!(payload["status"], "empty_answer");
         assert_eq!(payload["receipt"]["completion"]["answer"], "  ");
         stop(&server, served, client).await;
-    });
-}
-
-#[test]
-fn denied_delivery_omits_native_answer_and_preserves_actual_observations() {
-    struct Ignore;
-    impl CodexSink for Ignore {
-        async fn push<'a>(
-            &'a mut self,
-            _: CodexEventView<'a>,
-            _: &'a SnapshotContext,
-        ) -> Result<(), SinkFailure> {
-            Ok(())
-        }
-    }
-    run(async {
-        let (temp, mut server, raw) = fixture(true);
-        publish(&server, &raw, false).await;
-        launch(temp.path(), &mut server, r#"print('{"type":"turn.started"}',flush=True)
-print('{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"observed answer"}}',flush=True)
-print('{"type":"turn.completed","usage":{"input_tokens":8,"cached_input_tokens":0,"output_tokens":3,"reasoning_output_tokens":0,"cache_write_input_tokens":0}}',flush=True)
-"#, Vec::new()).await;
-        let cancel = Cancellation::default();
-        let original = original(&cancel);
-        let state = &server.0;
-        let snapshot = state.live_projects.snapshot().unwrap();
-        let (paths, id, version) = &snapshot.projects[0];
-        let live = PublicationScope::project(paths, *id).unwrap();
-
-        let scope = ScopeInput {
-            installation: state.auth.installation(),
-            project: Some(ProjectSelection {
-                scope: &live,
-                version,
-            }),
-            providers: &[],
-            binding: state.policy.binding,
-            global_version: "",
-        };
-        let caller = state
-            .auth
-            .issuer()
-            .authenticate_runtime(&raw, &original)
-            .unwrap();
-        let authority = ProjectRecordAuthority::new(state.auth.issuer());
-        let service = state.ask.as_ref().unwrap().service().unwrap();
-        let host = service.host().unwrap();
-        let result = ask_knowledge_codex_authenticated(
-            AuthenticatedKnowledgeQuestion {
-                authority: &authority,
-                caller: &caller,
-                scope,
-                original: &original,
-            },
-            KnowledgeCodexQuestion {
-                query: "q",
-                selected_slugs: &["Paris"],
-                model: KnowledgeQuestionModel {
-                    requested_model: "m",
-                    wire_limits: &service.policy.wire,
-                    completion_limits: service.policy.completion,
-                },
-                limits: service.policy.question,
-            },
-            CodexQuestionExecution {
-                host: &host,
-                request: service.request(paths.root(), "m"),
-                stream_limits: CodexStreamLimits {
-                    stdout_bytes: service.policy.process.stdout_bytes,
-                    stderr_bytes: service.policy.process.stderr_bytes,
-                },
-                sink: &mut Ignore,
-            },
-        )
-        .await
-        .unwrap();
-        let KnowledgeQuestionResult::Executed { receipt, .. } = &result else {
-            panic!("native receipt")
-        };
-        let internal = receipt_value(receipt.as_ref(), true);
-        assert_eq!(internal["completion"]["answer"], "observed answer");
-        let denied = receipt_value(receipt.as_ref(), false);
-        assert!(denied["completion"].get("answer").is_none());
-        assert_eq!(
-            denied["completion"]["usage"],
-            internal["completion"]["usage"]
-        );
-        assert_eq!(denied["process"], internal["process"]);
-        cancel.cancel();
-        assert!(original.snapshot().check().is_err());
-        let denied = delivery_denied(terminal(result), "Cancelled")
-            .structured_content
-            .unwrap();
-        assert!(denied["receipt"]["completion"].get("answer").is_none());
-        assert_eq!(denied["receipt"]["completion"]["usage"]["input_tokens"], 8);
-        assert_eq!(denied["receipt"]["process"]["cleanup"], "Complete");
-        drop(host);
-        server.shutdown().await.unwrap();
     });
 }
 
@@ -769,52 +653,6 @@ fn actual_http_cancel_and_deadline_join_native_child_and_cancelled_shutdown_wait
             assert_eq!(eof, 0);
             stop(&server, served, client).await;
         }
-    });
-}
-
-#[test]
-fn native_receipt_exposes_usage_independently_of_completion() {
-    run(async {
-        let (temp, mut server, raw) = fixture(true);
-        publish(&server, &raw, false).await;
-        launch(temp.path(),&mut server,r#"import json,sys
-query=json.load(sys.stdin)['question']
-print('{"type":"turn.started"}',flush=True)
-print('{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"actual answer"}}',flush=True)
-print('{"type":"turn.completed","usage":{"input_tokens":8,"cached_input_tokens":2,"output_tokens":3,"reasoning_output_tokens":1,"cache_write_input_tokens":9}}',flush=True)
-if query == 'nonzero': sys.exit(7)
-"#,Vec::new()).await;
-        let (client, served) = client(&server, &raw, ()).await;
-        for query in ["nonzero", "answer"] {
-            let result = client.call_tool(params(query)).await.unwrap();
-            let payload = result.structured_content.unwrap();
-            assert_eq!(payload["receipt"]["usage"]["provenance"], "observed");
-            for (name, value) in [
-                ("input_tokens", 8),
-                ("cached_input_tokens", 2),
-                ("output_tokens", 3),
-                ("reasoning_output_tokens", 1),
-                ("cache_write_input_tokens", 9),
-            ] {
-                assert_eq!(payload["receipt"]["usage"][name], value);
-            }
-            assert_eq!(payload["receipt"]["known_events"], 3);
-            assert_eq!(payload["receipt"]["process"]["cleanup"], "Complete");
-            if query == "nonzero" {
-                assert_eq!(result.is_error, Some(true));
-                assert_eq!(payload["execution_error"], "NonzeroExit");
-                assert!(payload["receipt"].get("completion").is_none());
-                assert_eq!(payload["receipt"]["process"]["exit_code"], 7);
-            } else {
-                assert_ne!(result.is_error, Some(true));
-                assert_eq!(payload["receipt"]["completion"]["answer"], "actual answer");
-                assert_eq!(
-                    payload["receipt"]["completion"]["usage"],
-                    payload["receipt"]["usage"]
-                );
-            }
-        }
-        stop(&server, served, client).await;
     });
 }
 

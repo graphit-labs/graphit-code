@@ -146,9 +146,8 @@ async fn execute(
                 BrowserReadOutput::MemoryWrite(_) => {}
                 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
                 BrowserReadOutput::KnowledgeAsk(output) => {
-                    *output = crate::source_server::knowledge_ask::delivery_denied(
-                        std::mem::take(output),
-                        "RequestDeliveryDenied",
+                    *output = crate::source_server::knowledge_ask::cancelled(
+                        "Knowledge Ask request cancelled or expired",
                     )
                 }
                 _ => return Err(Failure::Unavailable.into()),
@@ -162,10 +161,8 @@ async fn execute(
                 BrowserReadOutput::MemoryWrite(_) => {}
                 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
                 BrowserReadOutput::KnowledgeAsk(output) => {
-                    *output = crate::source_server::knowledge_ask::delivery_denied(
-                        std::mem::take(output),
-                        "SessionDeliveryDenied",
-                    )
+                    *output =
+                        crate::source_server::knowledge_ask::cancelled("the browser session ended")
                 }
                 _ => return Err(Failure::Unauthorized.into()),
             }
@@ -323,27 +320,20 @@ async fn read_ask(
                 .unwrap_or_else(|_| Err(Failure::Unavailable.into()));
             let event = match result {
                 Ok(BrowserReadOutput::KnowledgeAsk(result)) => {
-                    let mut payload = result.structured_content.unwrap_or_else(
-                        || serde_json::json!({"status":"failed","error_content":result.content}),
-                    );
-                    let mut bytes = crate::task_server::browser::codec::encode_response(
+                    let name = if result.is_error == Some(true) {
+                        "error"
+                    } else {
+                        "final"
+                    };
+                    let payload = result
+                        .structured_content
+                        .unwrap_or_else(|| serde_json::json!({"error":{"code":"ask_failed"}}));
+                    match crate::task_server::browser::codec::encode_response(
                         &payload,
                         limits.max_output_bytes,
-                    );
-                    if bytes.is_err() {
-                        let denied = crate::source_server::knowledge_ask::delivery_denied(
-                            rmcp::model::CallToolResult::structured(payload),
-                            "ResponseLimit",
-                        );
-                        payload = denied.structured_content.expect("structured denial");
-                        bytes = crate::task_server::browser::codec::encode_response(
-                            &payload,
-                            limits.max_output_bytes,
-                        );
-                    }
-                    match bytes {
+                    ) {
                         Ok(bytes) => Event::default()
-                            .event("final")
+                            .event(name)
                             .data(String::from_utf8(bytes).expect("JSON is UTF-8")),
                         Err(_) => Event::default()
                             .event("error")

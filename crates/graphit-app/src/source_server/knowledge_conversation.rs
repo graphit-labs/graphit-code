@@ -141,7 +141,7 @@ pub(super) async fn call(
     }
     tokio::select! {
     result = receive => match result {
-        Ok(result) if context.ct.is_cancelled() || cancel.is_cancelled() || state.stop.is_cancelled() || Instant::now() >= deadline => deny_delivery(result,"CancelledOrExpired"),
+        Ok(_) if context.ct.is_cancelled() || cancel.is_cancelled() || state.stop.is_cancelled() || Instant::now() >= deadline => knowledge_ask::cancelled("Knowledge conversation cancelled or expired"),
         Ok(result) => result, Err(_) => failure("Knowledge conversation native worker failed") },
     () = context.ct.cancelled() => failure("Knowledge conversation cancelled"),
     () = state.stop.cancelled() => failure("Knowledge conversation stopped"),
@@ -483,45 +483,22 @@ async fn execute(
             native_success && joined && clean && allowed(),
         );
         decision.decided();
-        let (local_status, local_error) = match deletion {
-            ConversationDeletion::Deleted => ("deleted", None),
-            ConversationDeletion::Failed(error) => ("failed", Some(error.to_string())),
-            ConversationDeletion::Pending => ("pending_process", None),
-            ConversationDeletion::NotStarted => ("not_started", None),
-            ConversationDeletion::Denied => ("retained", None),
+        let error = match (&execution, &join, deletion) {
+            (Err(error), _, _) => Some(format!("native clear failed: {:?}", error.reason())),
+            (_, Err(error), _) => Some(format!("process join failed: {:?}", error.kind())),
+            _ if !native_success => Some("native clear unconfirmed".to_owned()),
+            _ if !joined || !clean => Some("process cleanup incomplete".to_owned()),
+            (_, _, ConversationDeletion::Deleted) => None,
+            (_, _, ConversationDeletion::Failed(error)) => Some(error.to_string()),
+            (_, _, ConversationDeletion::Pending) => Some("process still running".to_owned()),
+            (_, _, ConversationDeletion::NotStarted) => Some("deletion not started".to_owned()),
+            (_, _, ConversationDeletion::Denied) => Some("deletion denied".to_owned()),
         };
-        let mut payload = json!({
-            "status": if native_success && joined && clean && local_status == "deleted" { "cleared" } else { "clear_failed" },
-            "conversation_id":conversation_id,
-            "receipt": {
-                "provider":"kiro", "engine":format!("{engine:?}"), "requested_model":model,
-                "initialize_response_observed":receipt.initialize_response().is_some(),
-                "delete_capability":receipt.initialize_response().map(|r| r.agent_capabilities.session_capabilities.delete.is_some()),
-                "delete_response_observed":receipt.delete_response().is_some(),
-                "driver_success":receipt.driver().map(Result::is_ok),
-                "observed_notifications":receipt.observed(), "accepted_notifications":receipt.accepted(),
-                "process":owner.public_observation().await,
-            },
-            "local_deletion":{"status":local_status, "error":local_error},
-            "execution_error":execution.as_ref().err().map(|error| format!("{:?}", error.reason())),
-            "sdk_error_code":execution.as_ref().err().and_then(|error| error.sdk_error()).map(|error| i32::from(error.code)),
-            "join_error":join.as_ref().err().map(|error| format!("{:?}", error.kind())),
-        });
-        let success = native_success && joined && clean && local_status == "deleted";
         service.reap().await;
-        let authorized = allowed();
-        if !authorized {
-            payload["status"] = json!("clear_failed");
-        }
-        let response = if success && authorized {
-            crate::mcp_output::typed(payload)
-        } else {
-            crate::mcp_output::typed_error(payload)
-        };
-        return if authorized {
-            response
-        } else {
-            deny_delivery(response, "UserOrProjectDeliveryDenied")
+        return match (allowed(), error) {
+            (false, _) => knowledge_ask::denied(),
+            (true, Some(message)) => crate::mcp_output::error("clear_failed", message),
+            (true, None) => crate::mcp_output::typed(json!({"conversation_id":conversation_id})),
         };
     }
     let (query, selected_slugs) = match &input {
@@ -675,7 +652,7 @@ async fn execute(
             return if user_allowed() && project_read.recheck().is_ok() {
                 response
             } else {
-                deny_delivery(response, "UserOrProjectDeliveryDenied")
+                knowledge_ask::denied()
             };
         };
         let metadata = ConversationBinding {
@@ -739,9 +716,7 @@ async fn execute(
             }
         };
         let crate::knowledge_question::DocumentaryQuestionContent::Ready {
-            generation,
-            documents,
-            prompt,
+            documents, prompt, ..
         } = content
         else {
             unreachable!()
@@ -795,51 +770,12 @@ async fn execute(
         }
         let persistence = custody.finish(original.snapshot(), allowed() && joined && clean);
         decision.decided();
-        let response = knowledge_ask::kiro_terminal(
-            &generation,
-            &documents,
-            &execution,
-            &owner,
-            model,
-            joined && clean && allowed(),
-        )
-        .await;
-        let mut payload = response
-            .structured_content
-            .unwrap_or_else(|| json!({"status":"failed"}));
-        let persisted = match persistence {
-            ConversationPersistence::Persisted(record) => {
-                payload["persistence"] = json!({"status":"persisted","conversation":record});
-                true
-            }
-            ConversationPersistence::Failed(e) => {
-                payload["persistence"] = json!({"status":"failed","error":e.to_string()});
-                false
-            }
-            ConversationPersistence::Pending => {
-                payload["persistence"] = json!({"status":"pending_process"});
-                false
-            }
-            ConversationPersistence::NotStarted => {
-                payload["persistence"] = json!({"status":"not_started"});
-                false
-            }
-            ConversationPersistence::Denied => {
-                payload["persistence"] = json!({"status":"denied"});
-                false
-            }
-        };
         service.reap().await;
-        let response = if persisted && response.is_error != Some(true) {
-            crate::mcp_output::typed(payload)
-        } else {
-            crate::mcp_output::typed_error(payload)
-        };
-        return if persisted && allowed() {
-            response
-        } else {
-            deny_delivery(response, "ContinuationOrDeliveryDenied")
-        };
+        return deliver_turn(
+            knowledge_ask::kiro_terminal(&documents, &execution, joined && clean),
+            persistence,
+            allowed(),
+        );
     }
     let host = match service.host() {
         Ok(v) => v,
@@ -876,7 +812,7 @@ async fn execute(
         return if user_allowed() && project_read.recheck().is_ok() {
             response
         } else {
-            deny_delivery(response, "UserOrProjectDeliveryDenied")
+            knowledge_ask::denied()
         };
     };
     let metadata = ConversationBinding {
@@ -970,71 +906,41 @@ async fn execute(
     service.reap().await;
     let response = match result {
         Ok(result) => knowledge_ask::terminal(result),
-        Err(error) => {
-            let mut payload = json!({"status":"failed","error":error.to_string()});
-            if let Some(execution) = error.execution() {
-                let receipt = match execution {
-                    Ok(r) => r,
-                    Err(e) => {
-                        payload["execution_error"] = json!(format!("{:?}", e.reason()));
-                        e.receipt()
-                    }
-                };
-                payload["receipt"] = knowledge_ask::receipt_value(receipt, false);
-            }
-            crate::mcp_output::typed_error(payload)
-        }
+        Err(error) => failure(&error.to_string()),
     };
-    let mut payload = response
-        .structured_content
-        .unwrap_or_else(|| json!({"status":"failed"}));
-    let persisted = match persistence {
+    deliver_turn(response, persistence, allowed())
+}
+/// A conversation turn delivers the Ask result with its stored conversation record.
+fn deliver_turn(
+    response: CallToolResult,
+    persistence: ConversationPersistence,
+    allowed: bool,
+) -> CallToolResult {
+    if !allowed {
+        return knowledge_ask::denied();
+    }
+    if response.is_error == Some(true) {
+        return response;
+    }
+    match persistence {
         ConversationPersistence::Persisted(record) => {
-            payload["persistence"] = json!({"status":"persisted","conversation":record});
-            true
+            let mut payload = response.structured_content.unwrap_or_else(|| json!({}));
+            payload["conversation"] = json!(record);
+            crate::mcp_output::typed(payload)
         }
         ConversationPersistence::Failed(error) => {
-            payload["persistence"] = json!({"status":"failed","error":error.to_string()});
-            false
+            crate::mcp_output::error("conversation_not_saved", error.to_string())
         }
-        ConversationPersistence::Pending => {
-            payload["persistence"] = json!({"status":"pending_process"});
-            false
-        }
-        ConversationPersistence::NotStarted => {
-            payload["persistence"] = json!({"status":"not_started"});
-            false
-        }
-        ConversationPersistence::Denied => {
-            payload["persistence"] = json!({"status":"denied"});
-            false
-        }
-    };
-    let response = if !persisted || response.is_error == Some(true) {
-        crate::mcp_output::typed_error(payload)
-    } else {
-        crate::mcp_output::typed(payload)
-    };
-    if !persisted || !allowed() {
-        deny_delivery(response, "ContinuationOrDeliveryDenied")
-    } else {
-        response
+        ConversationPersistence::Pending => crate::mcp_output::error(
+            "conversation_pending",
+            "the provider process has not finished",
+        ),
+        ConversationPersistence::NotStarted => crate::mcp_output::error(
+            "conversation_not_saved",
+            "the conversation turn did not start",
+        ),
+        ConversationPersistence::Denied => knowledge_ask::denied(),
     }
-}
-fn deny_delivery(mut response: CallToolResult, reason: &str) -> CallToolResult {
-    if let Some(payload) = response.structured_content.as_mut()
-        && payload.get("status").and_then(Value::as_str) == Some("cleared")
-    {
-        payload["status"] = json!("clear_failed");
-    }
-    if let Some(payload) = response.structured_content.as_mut()
-        && let Some(persistence) = payload
-            .get_mut("persistence")
-            .and_then(Value::as_object_mut)
-    {
-        persistence.remove("conversation");
-    }
-    knowledge_ask::delivery_denied(response, reason)
 }
 struct ConversationSink<'a> {
     progress: knowledge_ask::ProgressSink<'static>,

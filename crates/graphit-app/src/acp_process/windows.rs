@@ -3,19 +3,10 @@ use super::windows_child::{self, Child, reason_error as spawn_error};
 use super::*;
 use graphit_process::{Reason, SpawnPhase};
 
+/// Owners kept alive until the Job tree is confirmed gone.
 pub(super) struct Retained {
-    child: Option<Child>,
-    spawn_failure: Option<Box<graphit_process::SpawnFailure>>,
-    phase: Option<SpawnPhase>,
-    reason: Option<Reason>,
-    status: Option<ExitStatus>,
-    wait_error: Option<io::ErrorKind>,
-    signal_error: Option<io::ErrorKind>,
-}
-impl Retained {
-    pub(super) fn observation(&self) -> serde_json::Value {
-        serde_json::json!({"joined":false,"native_owner_retained":self.child.is_some() || self.spawn_failure.as_ref().is_some_and(|failure|failure.child.is_some()),"tree_unconfirmed":true,"spawn_phase":self.phase.map(|phase|match phase {SpawnPhase::BeforeNative=>"before_native",SpawnPhase::NativeAttempted=>"native_attempted",SpawnPhase::ChildObserved=>"child_observed"}),"spawn_cause":self.reason.map(|reason|format!("{reason:?}")),"exit_code":self.status.and_then(|status|status.code()),"wait_error":self.wait_error.map(|kind|format!("{kind:?}")),"signal_error":self.signal_error.map(|kind|format!("{kind:?}"))})
-    }
+    _child: Option<Child>,
+    _spawn_failure: Option<Box<graphit_process::SpawnFailure>>,
 }
 pub(super) fn spawn(
     command: Command,
@@ -87,13 +78,8 @@ pub(super) fn spawn(
             let stop = Cancellation::default();
             stop.cancel();
             let state = OwnerState::Retained(Retained {
-                child: None,
-                phase: Some(failure.phase),
-                reason: Some(failure.reason),
-                spawn_failure: Some(failure),
-                status: None,
-                wait_error: None,
-                signal_error: None,
+                _child: None,
+                _spawn_failure: Some(failure),
             });
             let owner = Arc::new(AcpProcessOwner {
                 state: Mutex::new(state),
@@ -223,21 +209,14 @@ impl Run {
         let status = waited.ok();
         if unconfirmed.is_some() || status.is_none() || !child.tree_joined() {
             return Retirement::Retained(Retained {
-                child: Some(child),
-                spawn_failure: None,
-                phase: unconfirmed.map(|value| value.0),
-                reason: unconfirmed.map(|value| value.1),
-                status,
-                wait_error,
-                signal_error,
+                _child: Some(child),
+                _spawn_failure: None,
             });
         }
         Retirement::Joined(Observation {
             status: status.expect("successful whole-Job wait"),
-            group_kill_completed: signal_error.is_none(),
             wait_error,
             signal_error,
-            stderr_bytes,
             stderr_eof,
             stderr_error,
         })
@@ -355,10 +334,6 @@ mod tests {
         drop(transport);
         assert!(owner.observe(Instant::now() + Duration::from_secs(5)).await);
         assert!(owner.clean().await);
-        let observation = owner.public_observation().await;
-        assert_eq!(observation["job_wait_completed"], true);
-        assert_eq!(observation["stdout_eof"], true);
-        assert_eq!(observation["stderr_eof"], true);
         assert_eq!(slots.available_permits(), 1);
     }
     #[tokio::test]
@@ -415,10 +390,6 @@ mod tests {
                 owner.observe(Instant::now() + Duration::from_secs(8)).await,
                 "{mode}"
             );
-            let observation = owner.public_observation().await;
-            assert_eq!(observation["job_wait_completed"], true);
-            assert_eq!(observation["stdout_eof"], true);
-            assert_eq!(observation["stderr_eof"], true);
             assert_eq!(slots.available_permits(), 1);
             assert!(!owner.clean().await);
         }

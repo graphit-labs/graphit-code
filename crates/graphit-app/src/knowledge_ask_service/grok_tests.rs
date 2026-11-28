@@ -7,26 +7,6 @@ use graphit_ai::{
 use graphit_core::file_io::SnapshotContext;
 use std::io::Write;
 
-struct CancelAfterText<'a> {
-    prompt: &'a Path,
-}
-impl StreamSink<Grok> for CancelAfterText<'_> {
-    async fn push<'a, 'e>(
-        &'a mut self,
-        event: &'a GrokEvent<'e>,
-        original: &'a SnapshotContext,
-    ) -> Result<(), graphit_process::SinkFailure> {
-        assert!(matches!(&event.data, GrokEventData::Text(text) if text.data == "native prefix"));
-        assert_eq!(
-            std::fs::read_to_string(self.prompt).unwrap(),
-            "private prompt"
-        );
-        original.cancellation().cancel();
-        // Keep the callback pending so the actual Process cancellation wins.
-        std::future::pending().await
-    }
-}
-
 fn cancelled_process_has_remaining(receipt: &StreamReceipt<Grok>) -> bool {
     assert_eq!(receipt.frames(), 1);
     assert!(receipt.answer().is_none());
@@ -45,95 +25,6 @@ fn cancelled_process_has_remaining(receipt: &StreamReceipt<Grok>) -> bool {
         );
     }
     remaining
-}
-
-#[tokio::test]
-async fn grok_cancelled_process_keeps_prompt_until_actual_observation() {
-    let temp = tempfile::tempdir().unwrap();
-    let program = temp.path().join("grok");
-    let mut file = tempfile::NamedTempFile::new().unwrap();
-    file.write_all(b"private prompt").unwrap();
-    let file = file.into_temp_path();
-    let path = file.to_path_buf();
-    crate::test_agent_fixture::install(
-        &program,
-        serde_json::json!({
-            "kind":"raw", "process":{
-                "args":["--prompt-file",path,"--output-format","streaming-json","--model","literal model","--verbatim","--deny","*"],
-                "prompt_file":{"flag":"--prompt-file","expected":"private prompt"},
-                "stdout":"{\"type\":\"text\",\"data\":\"native prefix\"}\n", "hold":true
-            }
-        }),
-    );
-
-    let available = AskAvailability::capture(
-        CliCompletionProvider::Grok,
-        program.as_os_str(),
-        Vec::new(),
-        temp.path(),
-    )
-    .unwrap();
-    let service = available.service().unwrap();
-    let host = service.host().unwrap();
-    assert!(matches!(
-        host.ready(Instant::now() + Duration::from_secs(5)).await,
-        HostReadiness::Ready
-    ));
-    let original = Arc::new(SnapshotContext::new(
-        Instant::now() + Duration::from_secs(10),
-        Cancellation::default(),
-    ));
-
-    let mut request = service.grok_request(temp.path(), "literal model", file.as_ref());
-    assert!(request.stdin.is_none());
-    // A short observation can return Remaining or consume an already reaped child.
-    request.limits.cleanup = Duration::from_nanos(2);
-    request.limits.termination_grace = Duration::from_nanos(1);
-    let mut execution = run_stream::<Grok, _>(
-        &original,
-        &host,
-        request,
-        service.stream_limits(),
-        &mut CancelAfterText { prompt: &path },
-    )
-    .await;
-    let receipt = execution
-        .as_mut()
-        .expect_err("cancelled Grok must not deliver a final answer")
-        .receipt_mut();
-    let pending = cancelled_process_has_remaining(receipt);
-    service.retain_stream(receipt, Some(file));
-    assert_eq!(
-        path.exists(),
-        pending,
-        "prompt custody follows the actual receipt"
-    );
-    assert_eq!(
-        service.remaining.lock().unwrap().len(),
-        usize::from(pending)
-    );
-    if pending {
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "private prompt");
-    }
-    drop(execution);
-    assert_eq!(
-        path.exists(),
-        pending,
-        "custody must outlive the caller receipt"
-    );
-    drop(host);
-    let joined = service.shutdown().await;
-    service.reap().await;
-    assert!(service.remaining.lock().unwrap().is_empty());
-    assert!(
-        !path.exists(),
-        "observing the process must release its prompt file"
-    );
-    assert_eq!(
-        joined.is_err(),
-        service.cleanup_failure.lock().unwrap().is_some(),
-        "{joined:?}"
-    );
 }
 
 #[tokio::test]

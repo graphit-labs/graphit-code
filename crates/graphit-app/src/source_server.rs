@@ -1497,9 +1497,7 @@ impl SourceServer {
     /// Admin calls reach the handler even when it is unavailable; it reports why.
     fn admin_known(&self, name: &str) -> bool {
         let brand = self.0.policy.installation.brand();
-        // Unit tests exercise the handlers behind the catalogue directly.
-        (cfg!(test) && name.starts_with("graphit_"))
-            || ADMIN_TOOLS.contains(&name)
+        ADMIN_TOOLS.contains(&name)
             || ["now", "instances"].iter().any(|suffix| {
                 brand
                     .mcp_tool_name(&[suffix])
@@ -1920,11 +1918,7 @@ mod tests {
                 .contains("controlled join failure after actual Host shutdown")
         );
         // This only reads the actual join receipt; it does not observe/join the child.
-        assert!(
-            owner.clean_joined().await,
-            "{}",
-            owner.public_observation().await
-        );
+        assert!(owner.clean_joined().await);
         fixture.server.shutdown().await.unwrap();
         native.service().unwrap().shutdown().await.unwrap();
     }

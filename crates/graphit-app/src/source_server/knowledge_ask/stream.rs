@@ -6,7 +6,7 @@ use crate::{
     knowledge_question::{DocumentaryQuestionContent, PreparedDocumentaryQuestion, check_read},
 };
 use graphit_ai::{
-    cli_stream::{StreamReceipt, StreamSink, run_stream},
+    cli_stream::{StreamSink, run_stream},
     cli_stream_wire::StreamEvent,
 };
 use graphit_auth::ProjectReadAdmission;
@@ -26,9 +26,7 @@ pub(super) async fn execute<P: StreamCli>(
         Err(error) => return failure(&error.to_string()),
     };
     let DocumentaryQuestionContent::Ready {
-        generation,
-        documents,
-        prompt,
+        documents, prompt, ..
     } = content
     else {
         let DocumentaryQuestionContent::Empty(empty) = content else {
@@ -58,7 +56,7 @@ pub(super) async fn execute<P: StreamCli>(
         progress,
         protocol: PhantomData,
     };
-    let mut execution = run_stream::<P, _>(
+    let execution = run_stream::<P, _>(
         original.snapshot(),
         &host,
         request,
@@ -66,62 +64,16 @@ pub(super) async fn execute<P: StreamCli>(
         &mut sink,
     )
     .await;
-    // Transfer actual Remaining before formatting an error or projecting any native data.
-    match &mut execution {
-        Ok(receipt) => service.retain_stream(receipt, prompt_file),
-        Err(error) => service.retain_stream(error.receipt_mut(), prompt_file),
-    }
-    let (receipt, error) = match &execution {
-        Ok(receipt) => (receipt, None),
-        Err(error) => (error.receipt(), Some(format!("{:?}", error.reason()))),
-    };
-    let delivery = check_read(original.snapshot(), admission);
-    let answer = delivery.as_ref().ok().and_then(|()| receipt.answer());
-    let status = if error.is_some() {
-        "failed"
-    } else {
-        match answer {
-            Some(text) if text.trim().is_empty() => "empty_answer",
-            Some(_) => "answer",
-            None => "evidence_unavailable",
-        }
-    };
-    let mut completion = json!({"status": status, "requested_model": input.model});
-    if let Some(answer) = answer {
-        completion["answer"] = json!(answer);
-    }
-    let mut value = receipt_value(receipt);
-    P::project_ask(receipt, &mut value);
-    value["completion"] = completion;
-    let payload = json!({"status":status,"generation":generation_value(&generation),
-        "provided_slugs":documents.iter().map(|document| document.slug.as_str()).collect::<Vec<_>>(),
-        "execution_error":error,"receipt":value});
-    let result = if error.is_some() {
-        crate::mcp_output::typed_error(payload)
-    } else {
-        crate::mcp_output::typed(payload)
-    };
+    drop(prompt_file);
     service.reap().await;
-    match (delivery, check_read(original.snapshot(), admission)) {
-        (Ok(()), Ok(())) => result,
-        _ => delivery_denied(result, "ProjectDeliveryDenied"),
+    let answer = match &execution {
+        Ok(receipt) => Ok(receipt.answer()),
+        Err(error) => Err(format!("{:?}", error.reason())),
+    };
+    match check_read(original.snapshot(), admission) {
+        Ok(()) => answered(answer, &documents),
+        Err(_) => denied(),
     }
-}
-/// The receipt projection shared by Ask and conversation turns.
-pub(in crate::source_server) fn receipt_value<P: StreamCli>(receipt: &StreamReceipt<P>) -> Value {
-    let counts = receipt.accepted();
-    let mut value = json!({"provider":P::PROVIDER,"known_events":receipt.known_events(),
-        "frames":receipt.frames(),
-        "accepted":{"stdout":counts.stdout,"stderr":counts.stderr},
-        "native_result_json":receipt.native_result_json()});
-    if P::CLASSIFIED {
-        value["classification"] = json!(format!("{:?}", receipt.classification()));
-    }
-    P::project(receipt, &mut value);
-    if let Some(process) = receipt.process() {
-        value["process"] = process_value(process);
-    }
-    value
 }
 struct AuthoritySink<'a, 'admission, 'sink, P> {
     original: &'a Arc<SnapshotContext>,

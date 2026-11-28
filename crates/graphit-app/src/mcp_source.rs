@@ -1,6 +1,5 @@
 //! SDK stdio proxy for the authenticated Source service catalog.
 mod failure;
-mod knowledge_ask;
 mod stdio;
 use crate::ast_source::connect_source;
 use failure::ForwardFailure;
@@ -349,9 +348,6 @@ impl ServerHandler for SourceProxy {
                 None,
             ));
         };
-        if call.name == knowledge_ask::TOOL {
-            return knowledge_ask::call(self, call, context).await;
-        }
         let call = self.select_catalog_call(call, tool)?;
         self.call_remote(call, context).await
     }

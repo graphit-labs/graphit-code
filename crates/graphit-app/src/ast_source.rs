@@ -465,7 +465,7 @@ impl SourceParameters {
         }
     }
     #[cfg(test)]
-    fn wire_key(&self) -> Result<Option<crate::graph_server::GraphKey>, &'static str> {
+    pub(crate) fn wire_key(&self) -> Result<Option<crate::graph_server::GraphKey>, &'static str> {
         Ok(self.native_key()?.map(|key| match key {
             graphit_data::GraphAnchorKey::String(value) => {
                 crate::graph_server::GraphKey::String(value.to_owned())
@@ -791,38 +791,6 @@ pub async fn call_source_result(
         .map_err(io::Error::other)?;
     let wire = catalog_source(arguments)?;
     call_mount(installation, address, client, original, true, name, wire).await
-}
-
-/// The handler behind the catalogue, with every Source selector (unit tests only).
-#[cfg(test)]
-pub(crate) async fn call_source_legacy(
-    installation: &InstallationPaths,
-    address: SocketAddr,
-    client: &reqwest::Client,
-    arguments: &SourceArguments,
-    original: &RequestContext<'_>,
-) -> io::Result<CallToolResult> {
-    arguments
-        .source
-        .validate()
-        .map_err(|cause| io::Error::new(io::ErrorKind::InvalidInput, cause))?;
-    let serde_json::Value::Object(mut wire) =
-        serde_json::to_value(arguments).map_err(io::Error::other)?
-    else {
-        unreachable!("Source struct serializes as an object")
-    };
-    if let Some(key) = arguments
-        .source
-        .wire_key()
-        .map_err(|cause| io::Error::new(io::ErrorKind::InvalidInput, cause))?
-    {
-        wire.insert(
-            "entity_key".into(),
-            serde_json::to_value(key).map_err(io::Error::other)?,
-        );
-    }
-    let name = "graphit_ast_source".to_owned();
-    call_mount(installation, address, client, original, false, name, wire).await
 }
 
 /// The catalogue input for these Source arguments; selectors it lacks are rejected.

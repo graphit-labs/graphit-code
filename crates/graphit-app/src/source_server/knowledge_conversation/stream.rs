@@ -1,6 +1,6 @@
 //! Conversation continuation over any stream-JSON CLI; borrows the actual
 //! Incoming USER and PROJECT admissions.
-use super::super::knowledge_ask::stream::{ProgressEvent, receipt_value};
+use super::super::knowledge_ask::stream::ProgressEvent;
 use super::*;
 use crate::{
     knowledge_ask_service::{AskService, StreamCli},
@@ -63,7 +63,7 @@ pub(super) async fn execute<P: StreamCli>(input: Invocation<'_, '_, '_>) -> Call
         {
             response
         } else {
-            deny_delivery(response, "UserOrProjectDeliveryDenied")
+            knowledge_ask::denied()
         };
     };
     let metadata = ConversationBinding {
@@ -92,9 +92,7 @@ pub(super) async fn execute<P: StreamCli>(input: Invocation<'_, '_, '_>) -> Call
         Err(error) => return failure(&error.to_string()),
     };
     let DocumentaryQuestionContent::Ready {
-        generation,
-        documents,
-        prompt,
+        documents, prompt, ..
     } = content
     else {
         unreachable!()
@@ -174,60 +172,16 @@ pub(super) async fn execute<P: StreamCli>(input: Invocation<'_, '_, '_>) -> Call
     let allowed = execution.is_ok() && sink.check().is_ok();
     let persistence = custody.finish(input.original.snapshot(), allowed);
     decision.decided();
-    let (receipt, error) = match &execution {
-        Ok(receipt) => (receipt, None),
-        Err(error) => (error.receipt(), Some(format!("{:?}", error.reason()))),
-    };
-    let answer = allowed.then(|| receipt.answer()).flatten();
-    let status = if error.is_some() {
-        "failed"
-    } else {
-        match answer {
-            Some(text) if text.trim().is_empty() => "empty_answer",
-            Some(_) => "answer",
-            None => "evidence_unavailable",
-        }
-    };
-    let mut completion = json!({"status":status,"requested_model":input.model});
-    if let Some(answer) = answer {
-        completion["answer"] = json!(answer);
-    }
-    let mut native = receipt_value(receipt);
-    native["completion"] = completion;
-    let mut payload = json!({"status":status,"generation":knowledge_ask::generation_value(&generation),"provided_slugs":documents.iter().map(|d|d.slug.as_str()).collect::<Vec<_>>(),"execution_error":error,"receipt":native});
-    let persisted = match persistence {
-        ConversationPersistence::Persisted(record) => {
-            payload["persistence"] = json!({"status":"persisted","conversation":record});
-            true
-        }
-        ConversationPersistence::Failed(error) => {
-            payload["persistence"] = json!({"status":"failed","error":error.to_string()});
-            false
-        }
-        ConversationPersistence::Pending => {
-            payload["persistence"] = json!({"status":"pending_process"});
-            false
-        }
-        ConversationPersistence::NotStarted => {
-            payload["persistence"] = json!({"status":"not_started"});
-            false
-        }
-        ConversationPersistence::Denied => {
-            payload["persistence"] = json!({"status":"denied"});
-            false
-        }
-    };
-    let response = if persisted && error.is_none() {
-        crate::mcp_output::typed(payload)
-    } else {
-        crate::mcp_output::typed_error(payload)
+    let answer = match &execution {
+        Ok(receipt) => Ok(receipt.answer()),
+        Err(error) => Err(format!("{:?}", error.reason())),
     };
     input.service.reap().await;
-    if !persisted || sink.check().is_err() {
-        deny_delivery(response, "ContinuationOrDeliveryDenied")
-    } else {
-        response
-    }
+    deliver_turn(
+        knowledge_ask::answered(answer, &documents),
+        persistence,
+        sink.check().is_ok(),
+    )
 }
 struct Sink<'a, 'user, 'project, P> {
     original: &'a Arc<graphit_core::file_io::SnapshotContext>,

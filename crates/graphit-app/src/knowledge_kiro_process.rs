@@ -49,7 +49,6 @@ pub(crate) struct ChildObservation {
     pub status: Option<ExitStatus>,
     pub wait_error: Option<io::Error>,
     pub signal_error: Option<io::Error>,
-    pub stderr_bytes: usize,
     pub stderr_eof: bool,
     pub stderr_error: Option<io::Error>,
 }
@@ -66,10 +65,9 @@ enum OwnerState {
     #[cfg(windows)]
     BirthUnobserved {
         _permit: OwnedSemaphorePermit,
-        reason: graphit_process::Reason,
     },
     Joined(ChildObservation),
-    JoinFailed(tokio::task::JoinError),
+    JoinFailed,
 }
 pub(crate) struct KiroProcessOwner {
     stop: Cancellation,
@@ -109,7 +107,7 @@ impl KiroProcessOwner {
             *state = match result {
                 Ok(result) if result.child.is_none() => OwnerState::Joined(result.observation),
                 Ok(result) => OwnerState::Retained(Box::new(result)),
-                Err(error) => OwnerState::JoinFailed(error),
+                Err(_) => OwnerState::JoinFailed,
             };
         }
         // A Windows Job wait error cannot be repaired by the SDK's cached leader status.
@@ -136,28 +134,6 @@ impl KiroProcessOwner {
             custody.observed_terminal();
         }
         joined
-    }
-    pub(crate) async fn public_observation(&self) -> serde_json::Value {
-        let Ok(state) = self.state.try_lock() else {
-            return serde_json::json!({"joined":false,"observation_pending":true});
-        };
-        match &*state {
-            OwnerState::Joined(o) => {
-                serde_json::json!({"joined":true,"exit_code":o.status.and_then(|s|s.code()),"status_success":o.status.map(|s|s.success()),"wait_error":o.wait_error.as_ref().map(|e|format!("{:?}",e.kind())),"signal_error":o.signal_error.as_ref().map(|e|format!("{:?}",e.kind())),"stderr_bytes":o.stderr_bytes,"stderr_eof":o.stderr_eof,"stderr_error":o.stderr_error.as_ref().map(|e|format!("{:?}",e.kind()))})
-            }
-            OwnerState::Retained(retained) => {
-                let o = &retained.observation;
-                serde_json::json!({"joined":false,"native_owner_retained":retained.child.is_some(),"admission_retained":retained.permit.is_some(),"leader_exit_code":o.status.and_then(|status|status.code()),"wait_error":o.wait_error.as_ref().map(|e|format!("{:?}",e.kind())),"signal_error":o.signal_error.as_ref().map(|e|format!("{:?}",e.kind())),"stderr_bytes":o.stderr_bytes,"stderr_eof":o.stderr_eof,"stderr_error":o.stderr_error.as_ref().map(|e|format!("{:?}",e.kind()))})
-            }
-            #[cfg(windows)]
-            OwnerState::BirthUnobserved { reason, .. } => {
-                serde_json::json!({"joined":false,"birth_unobserved":true,"spawn_error":format!("{reason:?}")})
-            }
-            OwnerState::JoinFailed(e) => {
-                serde_json::json!({"joined":false,"join_error":{"panic":e.is_panic(),"cancelled":e.is_cancelled()}})
-            }
-            _ => serde_json::json!({"joined":false,"spawned":self.spawned()}),
-        }
     }
     pub(crate) async fn clean_joined(&self) -> bool {
         self.state.try_lock().is_ok_and(|state|matches!(&*state,OwnerState::Joined(o) if o.status.is_some() && o.wait_error.is_none() && o.signal_error.is_none() && o.stderr_eof && o.stderr_error.is_none()))
@@ -233,10 +209,7 @@ impl ConnectTo<Client> for KiroProcess {
                 let error = windows::reason_error(failure.reason);
                 if !matches!(failure.phase, graphit_process::SpawnPhase::BeforeNative) {
                     *self.owner.state.try_lock().expect("unpolled child owner") =
-                        OwnerState::BirthUnobserved {
-                            _permit: permit,
-                            reason: failure.reason,
-                        };
+                        OwnerState::BirthUnobserved { _permit: permit };
                     self.owner.spawned.store(true, Ordering::Release);
                 }
                 return Err(agent_client_protocol::Error::into_internal_error(error));
@@ -309,7 +282,7 @@ impl ConnectTo<Client> for KiroProcess {
             #[cfg(windows)]
             let waited = child.terminate_and_join(&mut signal_error).await;
             // Keep the real drain owned until EOF or an observed IO/size failure.
-            let (stderr_bytes, stderr_eof, stderr_error) = match stderr_join.await {
+            let (_, stderr_eof, stderr_error) = match stderr_join.await {
                 Ok(result) => result,
                 Err(error) => (0, false, Some(io::Error::other(error))),
             };
@@ -333,7 +306,6 @@ impl ConnectTo<Client> for KiroProcess {
                     status,
                     wait_error,
                     signal_error,
-                    stderr_bytes,
                     stderr_eof,
                     stderr_error,
                 },
@@ -600,7 +572,6 @@ mod tests {
             status: Some(status),
             wait_error: None,
             signal_error: None,
-            stderr_bytes: 0,
             stderr_eof: false,
             stderr_error: None,
         });

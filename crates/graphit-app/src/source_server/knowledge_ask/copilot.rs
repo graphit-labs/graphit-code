@@ -4,9 +4,7 @@ use crate::{
     knowledge_ask_service::AskService,
     knowledge_question::{DocumentaryQuestionContent, PreparedDocumentaryQuestion, check_read},
 };
-use graphit_ai::cli_copilot::{
-    CopilotReceipt, CopilotRequest, CopilotSessionStart, CopilotSink, run_copilot,
-};
+use graphit_ai::cli_copilot::{CopilotRequest, CopilotSessionStart, CopilotSink, run_copilot};
 use graphit_auth::ProjectReadAdmission;
 use std::{io, path::Path, sync::Arc};
 
@@ -24,9 +22,7 @@ pub(super) async fn execute(
         Err(error) => return failure(&error.to_string()),
     };
     let DocumentaryQuestionContent::Ready {
-        generation,
-        documents,
-        prompt,
+        documents, prompt, ..
     } = content
     else {
         let DocumentaryQuestionContent::Empty(empty) = content else {
@@ -45,9 +41,8 @@ pub(super) async fn execute(
         original: original.snapshot(),
         admission,
         progress,
-        accepted: 0,
     };
-    let mut execution = run_copilot(
+    let execution = run_copilot(
         original.snapshot(),
         admission,
         &host,
@@ -61,67 +56,20 @@ pub(super) async fn execute(
         &mut sink,
     )
     .await;
-    match &mut execution {
-        Ok(receipt) => service.retain_copilot(receipt),
-        Err(error) => service.retain_copilot(error.receipt_mut()),
-    }
-    let error = execution
-        .as_ref()
-        .err()
-        .map(|error| format!("{:?}", error.reason()));
-    let delivery = check_read(original.snapshot(), admission);
-    let receipt = Some(match &execution {
-        Ok(receipt) => receipt,
-        Err(error) => error.receipt(),
-    });
-    let answer = (error.is_none() && delivery.is_ok())
-        .then(|| receipt.and_then(CopilotReceipt::eligible_text))
-        .flatten();
-    let status = if error.is_some() {
-        "failed"
-    } else {
-        match answer {
-            Some(text) if text.trim().is_empty() => "empty_answer",
-            Some(_) => "answer",
-            None => "evidence_unavailable",
-        }
-    };
-    let mut completion = json!({"status":status,"requested_model":input.model});
-    if let Some(answer) = answer {
-        completion["answer"] = json!(answer);
-    }
-    let mut value = json!({"provider":"copilot","accepted_notifications":sink.accepted,
-        "session_id":receipt.and_then(CopilotReceipt::session),"prompt_id":receipt.and_then(CopilotReceipt::prompt),
-        "turn_id":receipt.and_then(CopilotReceipt::turn),"completion":completion});
-    if let Some(process) = receipt.and_then(CopilotReceipt::process) {
-        value["process"] = process_value(process);
-    }
-    // Failure payloads remain private in the native receipt; do not publish upstream messages.
-    if error.is_none()
-        && delivery.is_ok()
-        && let Some(terminal) = receipt.and_then(CopilotReceipt::terminal)
-    {
-        value["native_result_json"] = json!(terminal.get());
-    }
-    let payload = json!({"status":status,"generation":generation_value(&generation),
-        "provided_slugs":documents.iter().map(|document|document.slug.as_str()).collect::<Vec<_>>(),
-        "execution_error":error,"receipt":value});
-    let response = if status == "failed" {
-        crate::mcp_output::typed_error(payload)
-    } else {
-        crate::mcp_output::typed(payload)
-    };
     service.reap().await;
-    match (delivery, check_read(original.snapshot(), admission)) {
-        (Ok(()), Ok(())) => response,
-        _ => delivery_denied(response, "ProjectDeliveryDenied"),
+    let answer = match &execution {
+        Ok(receipt) => Ok(receipt.eligible_text()),
+        Err(error) => Err(format!("{:?}", error.reason())),
+    };
+    match check_read(original.snapshot(), admission) {
+        Ok(()) => answered(answer, &documents),
+        Err(_) => denied(),
     }
 }
 struct AuthoritySink<'a, 'admission, 'sink> {
     original: &'a Arc<SnapshotContext>,
     admission: &'a ProjectReadAdmission<'admission>,
     progress: &'a mut ProgressSink<'sink>,
-    accepted: u64,
 }
 impl CopilotSink for AuthoritySink<'_, '_, '_> {
     fn recheck(&self, original: &SnapshotContext) -> io::Result<()> {
@@ -151,11 +99,6 @@ impl CopilotSink for AuthoritySink<'_, '_, '_> {
             .emit(&ProgressEvent(event), original)
             .await
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
-        // This is the actual successful callback prefix consumed by the existing MCP gate.
-        self.accepted = self
-            .accepted
-            .checked_add(1)
-            .ok_or(io::ErrorKind::FileTooLarge)?;
         check_read(self.original, self.admission)
             .map_err(|_| io::ErrorKind::PermissionDenied.into())
     }

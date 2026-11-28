@@ -376,7 +376,6 @@ fn provided_heads(documents: Vec<KnowledgeDocument>) -> Vec<KnowledgeHead> {
 pub(crate) enum DocumentaryQuestionContent {
     Empty(KnowledgeQuestionResult<'static>),
     Ready {
-        generation: KnowledgeGeneration,
         documents: Vec<KnowledgeHead>,
         prompt: String,
     },
@@ -409,13 +408,9 @@ impl PreparedDocumentaryQuestion<'_, '_, '_> {
             }
             Preparation::Ready(ready) => {
                 let PreparedKnowledgeExecution {
-                    generation,
-                    documents,
-                    prompt,
-                    ..
+                    documents, prompt, ..
                 } = *ready;
                 DocumentaryQuestionContent::Ready {
-                    generation,
                     documents: provided_heads(documents),
                     prompt,
                 }

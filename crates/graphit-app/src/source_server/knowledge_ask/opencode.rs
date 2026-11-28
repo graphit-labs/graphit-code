@@ -5,7 +5,7 @@ use crate::{
     knowledge_question::{DocumentaryQuestionContent, PreparedDocumentaryQuestion, check_read},
 };
 use graphit_ai::{
-    cli_opencode::{OpencodePhase, OpencodeReceipt, OpencodeSink, run_opencode},
+    cli_opencode::{OpencodePhase, OpencodeSink, run_opencode},
     cli_opencode_wire::OpencodeUpdate,
 };
 use graphit_auth::ProjectReadAdmission;
@@ -25,9 +25,7 @@ pub(super) async fn execute(
         Err(error) => return failure(&error.to_string()),
     };
     let DocumentaryQuestionContent::Ready {
-        generation,
-        documents,
-        prompt,
+        documents, prompt, ..
     } = content
     else {
         let DocumentaryQuestionContent::Empty(empty) = content else {
@@ -64,53 +62,16 @@ pub(super) async fn execute(
     // Custody was registered before run_opencode's first await; join borrows that same owner.
     let joined = service.join_opencode(&owner).await.unwrap_or(false);
     let clean = owner.clean().await;
-    let (receipt, error) = match &execution {
-        Ok(receipt) => (receipt, None),
-        Err(error) => (error.receipt(), Some(format!("{:?}", error.reason()))),
-    };
-    let delivery = check_read(original.snapshot(), admission);
-    let answer = (error.is_none() && joined && clean && delivery.is_ok())
-        .then(|| receipt.eligible_text())
-        .flatten();
-    let status = if error.is_some() || !joined || !clean {
-        "failed"
-    } else {
-        match answer {
-            Some(text) if text.trim().is_empty() => "empty_answer",
-            Some(_) => "answer",
-            None => "evidence_unavailable",
-        }
-    };
-    let mut value = receipt_value(receipt);
-    let mut completion = json!({"status":status,"requested_model":input.model});
-    if let Some(answer) = answer {
-        completion["answer"] = json!(answer);
-    }
-    value["completion"] = completion;
-    value["process"] = owner.public_observation().await;
-    let payload = json!({"status":status,"generation":generation_value(&generation),
-        "provided_slugs":documents.iter().map(|document|document.slug.as_str()).collect::<Vec<_>>(),
-        "execution_error":error,"receipt":value});
-    let response = if status == "failed" {
-        crate::mcp_output::typed_error(payload)
-    } else {
-        crate::mcp_output::typed(payload)
-    };
     service.reap().await;
-    match (delivery, check_read(original.snapshot(), admission)) {
-        (Ok(()), Ok(())) => response,
-        _ => delivery_denied(response, "ProjectDeliveryDenied"),
+    let answer = match &execution {
+        Ok(_) if !joined || !clean => Err("process cleanup incomplete".to_owned()),
+        Ok(receipt) => Ok(receipt.eligible_text()),
+        Err(error) => Err(format!("{:?}", error.reason())),
+    };
+    match check_read(original.snapshot(), admission) {
+        Ok(()) => answered(answer, &documents),
+        Err(_) => denied(),
     }
-}
-fn receipt_value(receipt: &OpencodeReceipt) -> Value {
-    // Semantic SDK responses only. Private pre-SDK bytes never enter this projection.
-    let native = json!({"initialize":receipt.initialize(),"session":receipt.created(),
-        "configured":receipt.configured(),"prompt_response":receipt.response()});
-    json!({"provider":"opencode","observed_notifications":receipt.observed(),
-        "accepted_notifications":receipt.accepted(),"denied_permissions":receipt.denied_permissions(),
-        "sdk_driver_completed":receipt.driver().map(Result::is_ok),
-        "cancel_enqueued":receipt.cancel_enqueue().map(Result::is_ok),
-        "native_result_json":native.to_string()})
 }
 struct AuthoritySink<'a, 'admission, 'sink> {
     original: &'a Arc<SnapshotContext>,
