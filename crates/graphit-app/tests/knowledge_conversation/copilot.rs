@@ -184,7 +184,7 @@ fn copilot_incoming_create_continue_cold_reopen_and_fresh_binding_are_private() 
         let mut native_id = String::new();
         for restart in 0..3 {
             let owner = f.start_copilot(&broker, None).await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let cancel = Cancellation::default();
             let stopped = cancel.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -277,7 +277,7 @@ fn copilot_resume_result_mismatch_missing_session_and_save_failure_never_commit_
         let broker = Broker::new().await;
         let f = Fixture::new(&broker).await;
         let owner = f.start_copilot(&broker, None).await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -358,7 +358,7 @@ fn copilot_post_effect_project_rename_preserves_prefix_commit_and_delivery() {
         let f = Fixture::new(&broker).await;
         f.copilot_mode("hold");
         let owner = f.start_copilot(&broker, None).await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -470,7 +470,7 @@ fn copilot_original_deadline_during_native_turn_never_persists_partial_answer() 
         let f = Fixture::new(&broker).await;
         f.copilot_mode("hold");
         let owner = f.start_copilot(&broker, Some(5000)).await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -513,7 +513,7 @@ fn copilot_actual_user_destination_conflict_suppresses_answer_after_clean_native
         let f = Fixture::new(&broker).await;
         f.copilot_mode("hold");
         let owner = f.start_copilot(&broker, None).await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -583,7 +583,7 @@ fn copilot_project_renamed_after_cli_launch_preserves_commit_and_delivery() {
         let f = Fixture::new(&broker).await;
         f.copilot_mode("start_hold");
         let owner = f.start_copilot(&broker, None).await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -644,7 +644,7 @@ fn copilot_user_alias_after_cli_launch_preserves_create_and_resume_commit() {
         let broker = Broker::new().await;
         let f = Fixture::new(&broker).await;
         let owner = f.start_copilot(&broker, None).await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });

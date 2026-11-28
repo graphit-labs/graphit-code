@@ -109,7 +109,7 @@ fn kimi_incoming_continuity_cold_reopen_selected_binding_and_user_isolation() {
         let raw = broker.state.token("caller-A", RESOURCE, expiry());
         for restart in 0..4 {
             let owner = f.start_kimi(&broker, None).await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let cancel = Cancellation::default();
             let stopped = cancel.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -228,7 +228,7 @@ fn kimi_native_session_and_turn_failures_never_create_replacement_or_publish_ans
         ] {
             f.kimi_mode(mode);
             let owner = f.start_kimi(&broker, None).await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let stop = Cancellation::default();
             let stopped = stop.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -298,7 +298,7 @@ fn kimi_incoming_progress_precedes_exit_and_actual_cleanup_releases_writer() {
                     (mode == "deadline").then_some(BLOCKED_TURN_DEADLINE_MS),
                 )
                 .await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let stop = Cancellation::default();
             let stopped = stop.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });

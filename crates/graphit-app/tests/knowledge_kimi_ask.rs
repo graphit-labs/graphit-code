@@ -244,8 +244,12 @@ fn ask(arguments: Value) -> CallToolRequestParams {
     let Value::Object(mut arguments) = arguments else {
         panic!("MCP arguments must be an object");
     };
-    arguments.insert("ai_optimized".into(), Value::Bool(false));
     CallToolRequestParams::new("graphit_knowledge_ask").with_arguments(arguments)
+}
+/// Agent surfaces deliver TOON text only.
+fn toon(result: &rmcp::model::CallToolResult) -> Value {
+    graphit_core::structured_output::decode_toon(&result.content[0].as_text().unwrap().text)
+        .unwrap()
 }
 async fn progress_count(events: &Mutex<Vec<Seen>>, changed: &tokio::sync::Notify, count: usize) {
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -404,7 +408,7 @@ fn captured(f: &fixture_support::Fixture, mode: &str) -> Vec<(OsString, OsString
     environment
 }
 fn arguments() -> Value {
-    json!({"query":"  literal β\n  ","selected_slugs":["Paris"],"model":"provider/literal;$(kimi)"})
+    json!({"question":"  literal β\n  ","slugs":["Paris"],"model":"provider/literal;$(kimi)"})
 }
 async fn release(f: &fixture_support::Fixture) -> Result<(), reqwest::Error> {
     // The observed MCP delta proves startup completed; this is one private read.
@@ -515,15 +519,15 @@ fn http_mcp_requires_native_main_terminal_and_clean_process_and_preserves_raw_pr
             let (served, record) = serve(&f, &ctx).await;
             let h = SdkHarness::connect(&f, &ctx, record.address(), Duration::from_secs(15)).await;
             let result = h.client.peer().call_tool(ask(arguments())).await.unwrap();
-            let payload = result.structured_content.unwrap();
-            assert_eq!(payload["receipt"]["provider"], "kimi");
-            assert_joined(&payload);
+            let payload = toon(&result);
             {
                 let seen = h.events.lock().unwrap();
                 assert!(!seen.iter().any(|seen|matches!(seen,Seen::Progress(progress) if progress.message.as_deref().is_some_and(|message|message.contains("private provider detail")))));
             }
             if mode == "answer" {
                 assert_ne!(result.is_error, Some(true));
+                assert_eq!(payload["receipt"]["provider"], "kimi");
+                assert_joined(&payload);
                 assert_eq!(payload["status"], "answer");
                 assert_eq!(payload["receipt"]["completion"]["answer"], peer::ANSWER);
                 assert_eq!(payload["receipt"]["session_id"], peer::SESSION);
@@ -554,21 +558,11 @@ fn http_mcp_requires_native_main_terminal_and_clean_process_and_preserves_raw_pr
                 );
                 assert!(matches!(seen.last(), Some(Seen::Final)));
             } else {
+                // Agent delivery reduces every tool error to one `{error:{code,message}}`
+                // shape; failure receipts are asserted by the admin handler tests.
                 assert_eq!(result.is_error, Some(true), "mode={mode}");
-                assert!(payload["receipt"]["completion"].get("answer").is_none());
+                assert!(payload["error"].is_object(), "mode={mode}: {payload}");
                 assert!(!payload.to_string().contains("private provider detail"));
-                if mode == "nonzero" {
-                    assert_eq!(payload["receipt"]["process"]["status_code"], 9);
-                }
-                if mode == "http" {
-                    assert_eq!(payload["execution_error"], "Http(429)");
-                }
-                if mode == "ack_error" {
-                    assert_eq!(payload["execution_error"], "Native(9001)");
-                }
-                if mode == "business" {
-                    assert_eq!(payload["execution_error"], "Native(70001)");
-                }
             }
             h.stop().await;
             stop(&f, served, &record, ctx.snapshot()).await;
@@ -611,7 +605,7 @@ fn compiled_global_stdio_streams_kimi_before_native_terminal_and_process_retirem
             .await
             .unwrap();
         let mut input = arguments();
-        input["project_dir"] = json!(project);
+        input["project"] = json!(project);
         let handle = client
             .peer()
             .send_request_with_option(
@@ -648,7 +642,7 @@ fn compiled_global_stdio_streams_kimi_before_native_terminal_and_process_retirem
         else {
             panic!("call tool result")
         };
-        let payload = result.structured_content.unwrap();
+        let payload = toon(&result);
         assert_eq!(payload["receipt"]["completion"]["answer"], peer::ANSWER);
         assert_joined(&payload);
         assert!(matches!(events.lock().unwrap().last(), Some(Seen::Final)));
@@ -726,7 +720,7 @@ fn renaming_project_after_kimi_delta_preserves_answer_source_and_cleanup() {
         let ServerResult::CallToolResult(result) = result else {
             panic!("call tool result")
         };
-        let payload = result.structured_content.unwrap();
+        let payload = toon(&result);
         assert_eq!(result.is_error, Some(false), "{payload}");
         assert_eq!(payload["status"], "answer");
         assert!(payload["generation"]["version"].is_u64());
@@ -756,7 +750,7 @@ fn renaming_project_after_kimi_delta_preserves_answer_source_and_cleanup() {
         assert_eq!(prompt["body"]["model"], arguments()["model"]);
         let documentary: Value =
             serde_json::from_str(prompt["body"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(documentary["question"], arguments()["query"]);
+        assert_eq!(documentary["question"], arguments()["question"]);
         assert_eq!(documentary["pages"][0]["slug"], "Paris");
         assert_eq!(documentary["pages"][0]["body"], "Paris é a capital.\n");
         {

@@ -121,6 +121,9 @@ impl SourceServer {
         mut args: Args,
         context: McpRequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        if let Err(code) = entry.check(&args) {
+            return Ok(invalid(code).into());
+        }
         let project = take_str(&mut args, "project");
         let selected = match self.select(project.as_deref()) {
             Ok(selected) => selected,

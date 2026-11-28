@@ -883,7 +883,6 @@ async fn assert_local_source_operational(
     assert_eq!(status.state, graphit_app::daemon_control::State::Running);
     assert_eq!(status.pid, std::process::id());
     let arguments = json!({
-        "ai_optimized": false,
         "selection": {"project_dir": project.root().to_str().unwrap()},
         "input": {"limit": 1}
     });

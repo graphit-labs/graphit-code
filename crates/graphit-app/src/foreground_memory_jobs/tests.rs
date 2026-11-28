@@ -421,7 +421,7 @@ async fn live_task_call(
     input: serde_json::Value,
     error: bool,
 ) -> serde_json::Value {
-    let mut call = rmcp::model::CallToolRequestParams::new(name.to_owned())
+    let call = rmcp::model::CallToolRequestParams::new(name.to_owned())
         .with_arguments(input.as_object().unwrap().clone());
     let result = client.peer().call_tool(call).await.unwrap();
     let value: serde_json::Value =

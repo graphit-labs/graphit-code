@@ -121,15 +121,15 @@ async fn client(uri: &str, bearer: &str, web: &str) -> RunningService<rmcp::Role
     .unwrap()
 }
 fn call(name: &'static str, input: Value) -> CallToolRequestParams {
-    let mut arguments = input.as_object().unwrap().clone();
-    arguments.insert("ai_optimized".into(), serde_json::Value::Bool(false));
-    CallToolRequestParams::new(name).with_arguments(arguments)
+    CallToolRequestParams::new(name).with_arguments(input.as_object().unwrap().clone())
 }
 fn value(result: CallToolResult) -> Value {
     assert_ne!(result.is_error, Some(true), "readonly call failed");
-    result
-        .structured_content
-        .expect("structured Knowledge response")
+    crate::mcp_output::value(&result)
+}
+/// The `project` selector naming one selected context: `id@version`.
+fn selector(selection: &ArtifactSelection) -> String {
+    format!("{}@{}", selection.id, selection.version)
 }
 fn run_context<'a>(
     resources: &'a Resources<'a>,
@@ -790,7 +790,7 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
                 let absent = value(
                     connection
                         .peer()
-                        .call_tool(call(live_agent_tools::HEADS, json!({})))
+                        .call_tool(call(live_agent_tools::LIST, json!({})))
                         .await
                         .unwrap(),
                 );
@@ -810,7 +810,7 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
                 let published = value(
                     connection
                         .peer()
-                        .call_tool(call(live_agent_tools::HEADS, json!({})))
+                        .call_tool(call(live_agent_tools::LIST, json!({})))
                         .await
                         .unwrap(),
                 );
@@ -821,7 +821,7 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
                 let again = value(
                     connection
                         .peer()
-                        .call_tool(call(live_agent_tools::HEADS, json!({})))
+                        .call_tool(call(live_agent_tools::LIST, json!({})))
                         .await
                         .unwrap(),
                 );
@@ -859,7 +859,7 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
             assert_eq!(
                 denied
                     .peer()
-                    .call_tool(call(live_agent_tools::HEADS, json!({})))
+                    .call_tool(call(live_agent_tools::LIST, json!({})))
                     .await
                     .unwrap()
                     .is_error,
@@ -875,63 +875,21 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
                 .map(|tool| tool.name.as_ref())
                 .collect::<Vec<_>>(),
             vec![
-                live_agent_tools::CONTEXT,
-                live_agent_tools::HEADS,
-                live_agent_tools::PAGE,
-                live_agent_tools::SEARCH
+                live_agent_tools::SEARCH,
+                live_agent_tools::GET,
+                live_agent_tools::LIST,
+                live_agent_tools::PROJECTS
             ]
         );
+        for tool in &tools {
+            assert!(tool.output_schema.is_none());
+        }
         let viewer = value(
             connection
                 .peer()
-                .call_tool(call(live_agent_tools::CONTEXT, json!({})))
+                .call_tool(call(live_agent_tools::PROJECTS, json!({})))
                 .await
                 .unwrap(),
-        );
-        for tool in &tools {
-            assert_eq!(
-                tool.input_schema["properties"]["ai_optimized"]["type"],
-                "boolean"
-            );
-            assert!(tool.output_schema.is_none());
-        }
-        let expected = graphit_core::structured_output::encode(
-            &viewer,
-            graphit_core::structured_output::OutputFormat::Toon,
-            graphit_core::structured_output::Limits {
-                max_depth: 64,
-                max_nodes: 100_000,
-                max_input_bytes: 1_048_576,
-                max_output_bytes: 1_048_576,
-            },
-        )
-        .unwrap();
-        for arguments in [json!({}), json!({"ai_optimized":true})] {
-            let optimized = connection
-                .peer()
-                .call_tool(
-                    CallToolRequestParams::new(live_agent_tools::CONTEXT)
-                        .with_arguments(arguments.as_object().unwrap().clone()),
-                )
-                .await
-                .unwrap();
-            assert_eq!(optimized.is_error, Some(false));
-            assert!(optimized.structured_content.is_none());
-            assert_eq!(optimized.content.len(), 1);
-            assert_eq!(
-                optimized.content[0].as_text().unwrap().text,
-                expected.as_str()
-            );
-        }
-        assert!(
-            connection
-                .peer()
-                .call_tool(
-                    CallToolRequestParams::new(live_agent_tools::CONTEXT)
-                        .with_arguments(json!({"ai_optimized":null}).as_object().unwrap().clone())
-                )
-                .await
-                .is_err()
         );
         assert_eq!(viewer["contexts"].as_array().unwrap().len(), 2);
         assert_eq!(
@@ -945,7 +903,7 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
         let project = value(
             connection
                 .peer()
-                .call_tool(call(live_agent_tools::HEADS, json!({})))
+                .call_tool(call(live_agent_tools::LIST, json!({})))
                 .await
                 .unwrap(),
         );
@@ -953,7 +911,10 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
         let imported = value(
             connection
                 .peer()
-                .call_tool(call(live_agent_tools::HEADS, json!({"context":selected})))
+                .call_tool(call(
+                    live_agent_tools::LIST,
+                    json!({"project":selector(&selected)}),
+                ))
                 .await
                 .unwrap(),
         );
@@ -963,8 +924,8 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
             connection
                 .peer()
                 .call_tool(call(
-                    live_agent_tools::HEADS,
-                    json!({"context": selected_project}),
+                    live_agent_tools::LIST,
+                    json!({"project":selector(&selected_project)}),
                 ))
                 .await
                 .unwrap(),
@@ -980,22 +941,22 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
         for context in [None, Some(selected.clone()), Some(selected_project.clone())] {
             let mut input = json!({"slug":"same"});
             if let Some(context) = &context {
-                input["context"] = serde_json::to_value(context).unwrap();
+                input["project"] = json!(selector(context));
             }
             let page = value(
                 connection
                     .peer()
-                    .call_tool(call(live_agent_tools::PAGE, input))
+                    .call_tool(call(live_agent_tools::GET, input))
                     .await
                     .unwrap(),
             );
             assert!(page.get("native").is_some());
-            let mut input = json!({"search":{"query":"text","mode":"fts"}});
+            let mut input = json!({"query":"text","mode":"fts"});
             if context.as_ref() == Some(&selected_project) {
                 assert_eq!(page["selection"]["project_id"], selected_project.id);
             }
             if let Some(context) = &context {
-                input["context"] = serde_json::to_value(context).unwrap();
+                input["project"] = json!(selector(context));
             }
             let search = value(
                 connection
@@ -1010,11 +971,10 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
             }
         }
         for (tool, input) in [
-            (live_agent_tools::HEADS, json!({"unknown":true})),
-            (live_agent_tools::HEADS, json!({"context":null})),
+            (live_agent_tools::LIST, json!({"unknown":true})),
             (
                 live_agent_tools::SEARCH,
-                json!({"search":{"query":"text","mode":"invalid"}}),
+                json!({"query":"text","mode":"invalid"}),
             ),
         ] {
             let invalid = connection
@@ -1024,25 +984,19 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
                 .unwrap();
             assert_eq!(invalid.is_error, Some(true));
             assert_eq!(
-                invalid.structured_content.as_ref().unwrap()["error"]["code"],
+                crate::mcp_output::value(&invalid)["error"]["code"],
                 "invalid_arguments"
             );
         }
-        let mut unselected = selected.clone();
-        unselected.instance_id = Some("different-instance".into());
-        let denied = connection
-            .peer()
-            .call_tool(call(live_agent_tools::HEADS, json!({"context":unselected})))
-            .await
-            .unwrap();
-        assert_eq!(denied.is_error, Some(true));
-        for mismatch in ["version", "project_id"] {
-            let mut invalid = serde_json::to_value(&selected_project).unwrap();
-            invalid[mismatch] = json!("not-selected");
+        for unselected in [
+            "vendor/other-knowledge@1.0.0".to_owned(),
+            format!("{}@not-selected", selected_project.id),
+            format!("not-selected@{}", selected_project.version),
+        ] {
             assert_eq!(
                 connection
                     .peer()
-                    .call_tool(call(live_agent_tools::HEADS, json!({"context":invalid})))
+                    .call_tool(call(live_agent_tools::LIST, json!({"project":unselected}),))
                     .await
                     .unwrap()
                     .is_error,
@@ -1063,44 +1017,16 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
         let proxy_owner = tokio::spawn(proxy.serve_stream(proxy_read, proxy_write));
         let (native_read, native_write) = tokio::io::split(native_side);
         let native_client = ().serve((native_read, native_write)).await.unwrap();
-        let proxied_tools = native_client.peer().list_all_tools().await.unwrap();
-        assert_eq!(proxied_tools.len(), 4);
-        for tool in &proxied_tools {
-            assert_eq!(
-                tool.input_schema["properties"]["ai_optimized"]["default"],
-                true
-            );
-        }
-        let proxied = value(
+        assert_eq!(
+            native_client.peer().list_all_tools().await.unwrap().len(),
+            4
+        );
+        value(
             native_client
                 .peer()
-                .call_tool(call(live_agent_tools::HEADS, json!({})))
+                .call_tool(call(live_agent_tools::LIST, json!({})))
                 .await
                 .unwrap(),
-        );
-        let optimized = native_client
-            .peer()
-            .call_tool(
-                CallToolRequestParams::new(live_agent_tools::HEADS)
-                    .with_arguments(serde_json::Map::new()),
-            )
-            .await
-            .unwrap();
-        assert!(optimized.structured_content.is_none());
-        let expected = graphit_core::structured_output::encode(
-            &proxied,
-            graphit_core::structured_output::OutputFormat::Toon,
-            graphit_core::structured_output::Limits {
-                max_depth: 64,
-                max_nodes: 100_000,
-                max_input_bytes: 1_048_576,
-                max_output_bytes: 1_048_576,
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            optimized.content[0].as_text().unwrap().text,
-            expected.as_str()
         );
         assert!(
             native_client
@@ -1129,7 +1055,7 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
             assert_eq!(
                 denied
                     .peer()
-                    .call_tool(call(live_agent_tools::HEADS, json!({})))
+                    .call_tool(call(live_agent_tools::LIST, json!({})))
                     .await
                     .unwrap()
                     .is_error,
@@ -1143,7 +1069,7 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
         assert_eq!(
             connection
                 .peer()
-                .call_tool(call(live_agent_tools::HEADS, json!({})))
+                .call_tool(call(live_agent_tools::LIST, json!({})))
                 .await
                 .unwrap()
                 .is_error,
@@ -1154,8 +1080,8 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
             connection
                 .peer()
                 .call_tool(call(
-                    live_agent_tools::HEADS,
-                    json!({"context":selected_project})
+                    live_agent_tools::LIST,
+                    json!({"project":selector(&selected_project)})
                 ))
                 .await
                 .unwrap()
@@ -1166,7 +1092,10 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
         value(
             connection
                 .peer()
-                .call_tool(call(live_agent_tools::HEADS, json!({"context":selected})))
+                .call_tool(call(
+                    live_agent_tools::LIST,
+                    json!({"project":selector(&selected)}),
+                ))
                 .await
                 .unwrap(),
         );
@@ -1178,7 +1107,7 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
             .peer()
             .send_cancellable_request(
                 rmcp::model::ClientRequest::CallToolRequest(rmcp::model::CallToolRequest::new(
-                    call(live_agent_tools::HEADS, json!({})),
+                    call(live_agent_tools::LIST, json!({})),
                 )),
                 rmcp::service::PeerRequestOptions::no_options(),
             )
@@ -1203,7 +1132,7 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
             Duration::from_secs(5),
             connection
                 .peer()
-                .call_tool(call(live_agent_tools::HEADS, json!({}))),
+                .call_tool(call(live_agent_tools::LIST, json!({}))),
         )
         .await;
         fixture.issuer.release_project.notify_waiters();
@@ -1216,9 +1145,12 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
             // Revoke PROJECT membership during the fresh async Broker admission.
             fixture.issuer.hold_project.store(true, Ordering::Release);
             let (tool, input) = if retire_selected {
-                (live_agent_tools::HEADS, json!({"context":selected_project}))
+                (
+                    live_agent_tools::LIST,
+                    json!({"project":selector(&selected_project)}),
+                )
             } else {
-                (live_agent_tools::CONTEXT, json!({}))
+                (live_agent_tools::PROJECTS, json!({}))
             };
             let response = connection.peer().call_tool(call(tool, input));
             tokio::pin!(response);
@@ -1231,12 +1163,12 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
         let remaining = if retire_selected {
             json!({})
         } else {
-            json!({"context":selected_project})
+            json!({"project":selector(&selected_project)})
         };
         let remaining = value(
             connection
                 .peer()
-                .call_tool(call(live_agent_tools::HEADS, remaining))
+                .call_tool(call(live_agent_tools::LIST, remaining))
                 .await
                 .unwrap(),
         );
@@ -1252,7 +1184,10 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
         value(
             connection
                 .peer()
-                .call_tool(call(live_agent_tools::HEADS, json!({"context":selected})))
+                .call_tool(call(
+                    live_agent_tools::LIST,
+                    json!({"project":selector(&selected)}),
+                ))
                 .await
                 .unwrap(),
         );
@@ -1262,8 +1197,8 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
             // real Broker admission. The newly published title is available to the fresh read.
             fixture.issuer.hold_project.store(true, Ordering::Release);
             let response = connection.peer().call_tool(call(
-                live_agent_tools::PAGE,
-                json!({"context":selected_project,"slug":"same"}),
+                live_agent_tools::GET,
+                json!({"project":selector(&selected_project),"slug":"same"}),
             ));
             tokio::pin!(response);
             tokio::select! {
@@ -1304,7 +1239,10 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
         assert_eq!(
             connection
                 .peer()
-                .call_tool(call(live_agent_tools::HEADS, json!({"context":selected})))
+                .call_tool(call(
+                    live_agent_tools::LIST,
+                    json!({"project":selector(&selected)})
+                ))
                 .await
                 .unwrap()
                 .is_error,
@@ -1317,7 +1255,10 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
         assert_eq!(
             connection
                 .peer()
-                .call_tool(call(live_agent_tools::HEADS, json!({"context":selected})))
+                .call_tool(call(
+                    live_agent_tools::LIST,
+                    json!({"project":selector(&selected)})
+                ))
                 .await
                 .unwrap()
                 .is_error,
@@ -1336,7 +1277,10 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
         assert_eq!(
             connection
                 .peer()
-                .call_tool(call(live_agent_tools::HEADS, json!({"context":selected})))
+                .call_tool(call(
+                    live_agent_tools::LIST,
+                    json!({"project":selector(&selected)})
+                ))
                 .await
                 .unwrap()
                 .is_error,
@@ -1363,7 +1307,7 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
     assert_eq!(
         stale
             .peer()
-            .call_tool(call(live_agent_tools::HEADS, json!({})))
+            .call_tool(call(live_agent_tools::LIST, json!({})))
             .await
             .unwrap()
             .is_error,

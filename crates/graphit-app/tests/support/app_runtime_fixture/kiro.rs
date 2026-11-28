@@ -236,12 +236,8 @@ impl Peer {
             let result = tokio::time::timeout(
                 Duration::from_secs(10),
                 client.peer().call_tool(
-                    CallToolRequestParams::new("graphit_ast_source").with_arguments(
-                        json!({"ai_optimized":false,"input":{"path":"raw"}})
-                            .as_object()
-                            .unwrap()
-                            .clone(),
-                    ),
+                    CallToolRequestParams::new("graphit_ast_source")
+                        .with_arguments(json!({"path":"raw"}).as_object().unwrap().clone()),
                 ),
             )
             .await;
@@ -312,7 +308,7 @@ impl Peer {
         let mut mcp = self.role_mcp(true).await?;
         self.mark("stdio-source")?;
         let source = mcp
-            .call("graphit_ast_source", json!({"input":{"path":"raw"}}), 2)
+            .call("graphit_ast_source", json!({"path":"raw"}), 2)
             .await?;
         self.check(
             source.get("result").is_some()
@@ -321,27 +317,23 @@ impl Peer {
         )?;
         if self.role()? == "tracker" {
             self.mark("stdio-git-status")?;
-            let status = mcp
-                .call(
-                    "graphit_git_status",
-                    json!({"ai_optimized":false,"input":{}}),
-                    3,
-                )
-                .await?;
+            let toon = |value: &Value| {
+                value["result"]["content"][0]["text"]
+                    .as_str()
+                    .and_then(|text| graphit_core::structured_output::decode_toon(text).ok())
+                    .unwrap_or(Value::Null)
+            };
+            let status = mcp.call("graphit_git", json!({}), 3).await?;
             self.check(
-                status["result"]["isError"] != true
-                    && status["result"]["structuredContent"]["object_format"] == "sha1",
+                status["result"]["isError"] != true && toon(&status)["object_format"] == "sha1",
             )?;
             self.mark("stdio-git-diff")?;
             let diff = mcp
-                .call(
-                    "graphit_git_diff",
-                    json!({"ai_optimized":false,"input":{}}),
-                    4,
-                )
+                .call("graphit_git", json!({"diff":"worktree"}), 4)
                 .await?;
             self.check(diff["result"]["isError"] != true)?;
-            let patches = diff["result"]["structuredContent"]["patches"]
+            let diff = toon(&diff);
+            let patches = diff["patches"]
                 .as_array()
                 .ok_or(io::ErrorKind::InvalidData)?;
             let tracked = patches
@@ -370,11 +362,11 @@ impl Peer {
     ) -> io::Result<()> {
         let value = mcp
             .call(
-                &format!("{}_memory_insert", self.string(&self.case["brand"])?),
-                json!({"input":{
-                    "idempotency_key":id,"title":"PROJECT mandatory hook qualification","body":body,
+                &format!("{}_memory_save", self.string(&self.case["brand"])?),
+                json!({
+                    "title":format!("PROJECT mandatory hook qualification {id}"),"body":body,
                     "classification":"convention","mandatory":mandatory,"important":false,"tags":[]
-                }}),
+                }),
                 number,
             )
             .await?;
@@ -437,7 +429,7 @@ impl Peer {
             let answer = mcp
                 .call(
                     &format!("{brand}_module_skill"),
-                    json!({"input":{"module":"task"}}),
+                    json!({"module":"task"}),
                     2,
                 )
                 .await?;
@@ -449,13 +441,13 @@ impl Peer {
                         .contains(&format!("{brand}_task")),
             )?;
             let denied = mcp
-                .call(&format!("{brand}_memory_list"), json!({"input":{}}), 3)
+                .call(&format!("{brand}_memory_search"), json!({}), 3)
                 .await?;
             self.check(denied.get("result").is_some() && denied["result"]["isError"] == true)?;
-            let denied=mcp.call(&format!("{brand}_memory_insert"),json!({"input":{
-                "idempotency_key":"hook-native-tracker-denied","title":"Tracker must not write Memory",
+            let denied=mcp.call(&format!("{brand}_memory_save"),json!({
+                "title":"Tracker must not write Memory",
                 "body":"must remain denied","classification":"convention","mandatory":false,"important":false,"tags":[]
-            }}),4).await?;
+            }),4).await?;
             self.check(denied.get("result").is_some() && denied["result"]["isError"] == true)?;
         }
         self.mark("hooks-mcp-close")?;

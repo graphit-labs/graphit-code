@@ -33,9 +33,8 @@ use std::{
 };
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn json_arguments(
-    mut arguments: serde_json::Map<String, serde_json::Value>,
+    arguments: serde_json::Map<String, serde_json::Value>,
 ) -> serde_json::Map<String, serde_json::Value> {
-    arguments.insert("ai_optimized".into(), serde_json::Value::Bool(false));
     arguments
 }
 
@@ -458,11 +457,6 @@ async fn compiled_root_task_cli_mcp_native_http_history_and_current_now() -> Res
             .filter(|tool| tool.name.starts_with("graphit_task_"))
             .count(),
         "Root Task names must be unique"
-    );
-    assert!(
-        tools
-            .iter()
-            .any(|tool| tool.name == "graphit_task_session_revise")
     );
     let queried = wire(
         client

@@ -31,7 +31,6 @@ use secrecy::SecretString;
 use serde_json::{Value, json};
 use std::{
     fs, io,
-    io::Read,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
@@ -203,48 +202,34 @@ impl Installation {
         if name.starts_with("graphit_task_") {
             arguments = json!({"selection":{"project_id":self.project_id,"project_version":self.version},"input":arguments});
         }
-        let Value::Object(mut arguments) = arguments else {
+        let Value::Object(arguments) = arguments else {
             return Err("MCP arguments must be an object".into());
         };
-        arguments.insert("ai_optimized".into(), Value::Bool(false));
-        let mut command = tokio::process::Command::from(self.command());
-        let diagnostic = self.temporary.path().join("mcp-stderr.log");
-        let mut child = command
-            .args(["mcp", "--stdio", "--non-interactive"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(fs::File::create(&diagnostic)?)
-            .kill_on_drop(true)
-            .spawn()?;
-        let initialized = ()
-            .serve((
-                child.stdout.take().ok_or("MCP stdout missing")?,
-                child.stdin.take().ok_or("MCP stdin missing")?,
-            ))
-            .await;
-        let sdk = match initialized {
-            Ok(sdk) => sdk,
-            Err(error) => {
-                let status = tokio::time::timeout(WAIT, child.wait()).await;
-                let cleanup = if matches!(&status, Ok(Ok(_))) {
-                    None
-                } else {
-                    let requested = child.start_kill();
-                    Some((requested, child.wait().await))
-                };
-                let mut diagnostic_text = String::new();
-                let _ = fs::File::open(&diagnostic)?
-                    .take(8192)
-                    .read_to_string(&mut diagnostic_text);
-                let diagnostic_text =
-                    diagnostic_text.replace(self.temporary.path().to_str().unwrap(), "<temporary>");
-                return Err(format!(
-                    "MCP {name} initialize: {error}; child: {status:?}; cleanup: {cleanup:?}; stderr: {}",
-                    sanitized_diagnostic(&diagnostic_text)
-                )
-                .into());
-            }
+        // Now, instances and enveloped Task writes are CLI operations on the admin mount (JSON).
+        use rmcp::transport::{
+            StreamableHttpClientTransport,
+            streamable_http_client::StreamableHttpClientTransportConfig,
         };
+        let discovery: Value =
+            serde_json::from_slice(&fs::read(self.paths.root().join("daemon/mcp.json"))?)?;
+        let address: std::net::SocketAddr = discovery["address"]
+            .as_str()
+            .ok_or("Runtime discovery address missing")?
+            .parse()?;
+        let policy = HubResourcePolicy::resolve(&ConfigSnapshot::new(self.paths.brand(), [])?)?;
+        let cancel = Cancellation::default();
+        let original = policy.request_context(Instant::now(), &cancel)?;
+        let headers = graphit_app::ast_source::runtime_headers(&self.paths, &original).await?;
+        let sdk = ()
+            .serve(StreamableHttpClientTransport::with_client(
+                reqwest::Client::builder().no_proxy().build()?,
+                StreamableHttpClientTransportConfig::with_uri(format!(
+                    "http://{address}/admin/mcp"
+                ))
+                .custom_headers(headers),
+            ))
+            .await
+            .map_err(|e| format!("MCP {name} initialize: {e}"))?;
         let result = tokio::time::timeout(
             WAIT,
             sdk.peer()
@@ -252,19 +237,7 @@ impl Installation {
         )
         .await
         .map_err(|e| format!("MCP {name} response: {e}"))?;
-        let failed_schema = if result.as_ref().is_ok_and(|r| r.is_error == Some(true)) {
-            sdk.peer()
-                .list_all_tools()
-                .await?
-                .into_iter()
-                .find(|tool| tool.name == name)
-                .map(|tool| tool.input_schema)
-        } else {
-            None
-        };
         sdk.cancel().await?;
-        let status = tokio::time::timeout(WAIT, child.wait()).await??;
-        assert!(status.success(), "MCP subprocess did not join cleanly");
         let result = result?;
         if result.is_error == Some(true) {
             let cause: String = result
@@ -274,7 +247,7 @@ impl Installation {
                 .map(|c| c.text.as_str())
                 .collect();
             return Err(format!(
-                "MCP operation failed: {name}, schema {failed_schema:?}: {}",
+                "MCP operation failed: {name}: {}",
                 cause.replace(self.temporary.path().to_str().unwrap(), "<temporary>")
             )
             .into());

@@ -50,65 +50,45 @@ async fn root_task_dispatch_preserves_real_permissions_and_rejects_role_origin()
         )
     };
     let client = ().serve(connect(headers.clone())).await.unwrap();
-    assert!(
-        client
-            .peer()
-            .list_all_tools()
-            .await
+    // The agent catalogue delivers TOON; errors are `{error:{code,message}}`.
+    let toon = |result: &rmcp::model::CallToolResult| -> Value {
+        graphit_core::structured_output::decode_toon(&result.content[0].as_text().unwrap().text)
             .unwrap()
-            .iter()
-            .any(|tool| tool.name == "graphit_task_session_create")
-    );
+    };
     let tools = client.peer().list_all_tools().await.unwrap();
-    let query_tool = tools
-        .iter()
-        .find(|tool| tool.name == "graphit_task_query")
-        .unwrap();
-    assert!(
-        query_tool.input_schema["properties"]["input"]["properties"]
-            .get("columns")
-            .is_some()
-    );
-    assert!(tools.iter().any(|tool| tool.name == "graphit_task_schema"));
-    let query = json!({"ai_optimized":false,"input":{"selection":{"table":"tasks"},"columns":["id","status"],"page_size":1,"top_k":1}});
+    for name in ["graphit_task_find", "graphit_task_save"] {
+        assert!(tools.iter().any(|tool| tool.name == name), "{name}");
+    }
+    let query = json!({"limit":1});
     let read = client
         .peer()
         .call_tool(
-            CallToolRequestParams::new("graphit_task_query")
+            CallToolRequestParams::new("graphit_task_find")
                 .with_arguments(query.as_object().unwrap().clone()),
         )
         .await
         .unwrap();
     assert_ne!(read.is_error, Some(true));
-    let read: Value =
-        serde_json::from_str(&read.content.first().unwrap().as_text().unwrap().text).unwrap();
-    assert_eq!(read["operation"], "query");
-    assert_eq!(read["result"]["state"], "no_corpus");
-    let body = json!({"input":{"idempotency_key":"denied-root-create","title":"Denied","description":"ReadTask does not grant write","strategy":"Actual issuer policy"}});
+    assert!(toon(&read)["items"].as_array().is_some_and(Vec::is_empty));
+    let body = json!({"kind":"session","title":"Denied","description":"ReadTask does not grant write","strategy":"Actual issuer policy"});
     let denied = client
         .peer()
         .call_tool(
-            CallToolRequestParams::new("graphit_task_session_create")
+            CallToolRequestParams::new("graphit_task_save")
                 .with_arguments(body.as_object().unwrap().clone()),
         )
         .await
         .unwrap();
     assert_eq!(denied.is_error, Some(true));
-    assert!(
-        denied
-            .content
-            .first()
-            .unwrap()
-            .as_text()
-            .unwrap()
-            .text
-            .contains("authentication_or_permission_denied")
+    assert_eq!(
+        toon(&denied)["error"]["code"],
+        "authentication_or_permission_denied"
     );
     let header_map: reqwest::header::HeaderMap = headers.clone().into_iter().collect();
     let response = http
-        .post(format!("http://{address}/api/tasks/native/create_session"))
+        .post(format!("http://{address}/api/tasks/native/save"))
         .headers(header_map)
-        .json(&body)
+        .json(&json!({"input":body}))
         .send()
         .await
         .unwrap();
@@ -122,22 +102,13 @@ async fn root_task_dispatch_preserves_real_permissions_and_rejects_role_origin()
     let denied = role
         .peer()
         .call_tool(
-            CallToolRequestParams::new("graphit_task_query")
+            CallToolRequestParams::new("graphit_task_find")
                 .with_arguments(query.as_object().unwrap().clone()),
         )
         .await
         .unwrap();
     assert_eq!(denied.is_error, Some(true));
-    assert!(
-        denied
-            .content
-            .first()
-            .unwrap()
-            .as_text()
-            .unwrap()
-            .text
-            .contains("Root Task requires native Runtime or Local credentials")
-    );
+    assert_eq!(toon(&denied)["error"]["code"], "native_credential_required");
     role.cancel().await.unwrap();
     client.cancel().await.unwrap();
     fixture.server.shutdown().await.unwrap();

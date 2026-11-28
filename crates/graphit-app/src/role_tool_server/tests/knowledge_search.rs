@@ -202,21 +202,12 @@ fn rows() -> [(&'static str, &'static str, &'static str, &'static str); 3] {
 }
 
 #[tokio::test]
-async fn rerank_real_role_consumer_preserves_disabled_search_and_applies_all_six_overrides() {
+async fn rerank_real_role_consumer_preserves_disabled_search_and_applies_configured_rerank() {
     use graphit_core::config::{ConfigKey, ConfigStore};
     // This existing fixture has no AI service rules, HTTP transport or model
     // resources. Any attempted rerank admission/resolution must fail. A disabled
     // request must still complete the real authorized Native lexical query.
-    for (configured, cases) in [
-        (
-            false,
-            [(None, false), (Some(false), false), (Some(true), true)],
-        ),
-        (
-            true,
-            [(None, true), (Some(false), false), (Some(true), true)],
-        ),
-    ] {
+    for configured in [false, true] {
         let (_temp, server, raw) = fixture();
         ConfigStore::global(&server.0.policy.source.installation)
             .unwrap()
@@ -241,36 +232,25 @@ async fn rerank_real_role_consumer_preserves_disabled_search_and_applies_all_six
             role_credential(&reference, &bearer, server.0.task.content),
         )
         .await;
-        let mut disabled_observation = None;
-        for (flag, enabled) in cases {
-            let mut input = json!({"query":"orbital","page_size":1,"preview":true});
-            if let Some(flag) = flag {
-                input["rerank"] = json!(flag);
-            }
-            let page = call(
-                &client,
-                "graphit_knowledge_search",
-                json!({"input":input}),
-                enabled,
-            )
-            .await;
-            if enabled {
-                assert_eq!(page["code"], "authentication_or_permission_denied");
-            } else {
-                assert_eq!(page["kind"], "hits");
-                assert_eq!(page["total"], 3);
-                assert_eq!(page["hits"].as_array().unwrap().len(), 1);
-                assert!(page["next_cursor"].is_object());
-                if let Some(previous) = &disabled_observation {
-                    assert_eq!(&page, previous);
-                }
-                disabled_observation = Some(page);
-            }
+        let page = call(
+            &client,
+            "graphit_knowledge_search",
+            json!({"query":"orbital","limit":1}),
+            configured,
+        )
+        .await;
+        if configured {
+            assert_eq!(page["error"]["code"], "authentication_or_permission_denied");
+        } else {
+            assert_eq!(page["kind"], "hits");
+            assert_eq!(page["total"], 3);
+            assert_eq!(page["hits"].as_array().unwrap().len(), 1);
+            assert!(page["next_cursor"].is_string());
         }
         let empty = call(
             &client,
             "graphit_knowledge_search",
-            json!({"input":{"query":"absentzzzz","rerank":true}}),
+            json!({"query":"absentzzzz"}),
             false,
         )
         .await;
@@ -306,15 +286,12 @@ async fn knowledge_search_native_states_pages_previews_and_schema() {
         .unwrap();
     let schema = serde_json::to_value(tool).unwrap();
     assert_eq!(schema["inputSchema"]["additionalProperties"], false);
-    assert_eq!(
-        schema["inputSchema"]["properties"]["input"]["required"],
-        json!(["query"])
-    );
+    assert_eq!(schema["inputSchema"]["required"], json!(["query"]));
     assert_eq!(
         call(
             &client,
             "graphit_knowledge_search",
-            json!({"input":{"query":"orbital"}}),
+            json!({"query":"orbital"}),
             false
         )
         .await["kind"],
@@ -322,22 +299,12 @@ async fn knowledge_search_native_states_pages_previews_and_schema() {
     );
     for input in [
         json!({"query":" "}),
-        json!({"query":"orbital","page_size":0}),
-        json!({"query":"orbital","cursor":null}),
-        json!({"query":"orbital","mode":"hybrid"}),
-        json!({"query":"orbital","page_size":101}),
-        json!({"query":"orbital","top_k":-1}),
-        json!({"query":"orbital","unknown":true}),
+        json!({"query":"orbital","limit":0}),
+        json!({"query":"orbital","limit":101}),
         json!({"query":"bad\0term"}),
     ] {
         assert_eq!(
-            call(
-                &client,
-                "graphit_knowledge_search",
-                json!({"input":input}),
-                true
-            )
-            .await["code"],
+            call(&client, "graphit_knowledge_search", input, true).await["error"]["code"],
             "invalid_arguments"
         );
     }
@@ -346,7 +313,7 @@ async fn knowledge_search_native_states_pages_previews_and_schema() {
         call(
             &client,
             "graphit_knowledge_search",
-            json!({"input":{"query":"orbital"}}),
+            json!({"query":"orbital"}),
             false
         )
         .await["kind"],
@@ -373,7 +340,7 @@ async fn knowledge_search_native_states_pages_previews_and_schema() {
     let empty = call(
         &client,
         "graphit_knowledge_search",
-        json!({"input":{"query":"unmatchedterm"}}),
+        json!({"query":"unmatchedterm"}),
         false,
     )
     .await;
@@ -382,17 +349,11 @@ async fn knowledge_search_native_states_pages_previews_and_schema() {
     let mut seen = std::collections::BTreeSet::new();
     let mut cursor = None;
     loop {
-        let mut input = json!({"query":"orbital","page_size":1});
+        let mut input = json!({"query":"orbital","limit":1});
         if let Some(value) = cursor.take() {
             input["cursor"] = value;
         }
-        let page = call(
-            &client,
-            "graphit_knowledge_search",
-            json!({"input":input}),
-            false,
-        )
-        .await;
+        let page = call(&client, "graphit_knowledge_search", input, false).await;
         assert_eq!(page["kind"], "hits");
         assert_eq!(page["total"], 3);
         assert_eq!(page["hits"].as_array().unwrap().len(), 1);
@@ -416,28 +377,15 @@ async fn knowledge_search_native_states_pages_previews_and_schema() {
             .map(str::to_owned)
             .collect()
     );
-    let preview = call(
+    let full = call(
         &client,
         "graphit_knowledge_search",
-        json!({"input":{"query":"orbital","preview":true,"page_size":3}}),
+        json!({"query":"orbital","limit":3}),
         false,
     )
     .await;
-    for hit in preview["hits"].as_array().unwrap() {
-        let rows = rows();
-        let row = rows.iter().find(|row| row.0 == hit["slug"]).unwrap();
-        assert_eq!(hit["preview"]["text"], row.3);
-    }
-    let cut = call(
-        &client,
-        "graphit_knowledge_search",
-        json!({"input":{"query":"orbital","top_k":2,"page_size":3}}),
-        false,
-    )
-    .await;
-    assert_eq!(cut["total"], 2);
-    assert_eq!(cut["hits"].as_array().unwrap().len(), 2);
-    assert!(cut["next_cursor"].is_null());
+    assert_eq!(full["hits"].as_array().unwrap().len(), 3);
+    assert!(full["next_cursor"].is_null());
     assert!(matches!(
         RoleDefinition::tool_owned(
             Role::Scribe,
@@ -478,11 +426,11 @@ async fn knowledge_search_native_states_pages_previews_and_schema() {
         let result = call(
             &recipient,
             "graphit_knowledge_search",
-            json!({"input":{"query":"orbital","preview":true,"page_size":3}}),
+            json!({"query":"orbital","limit":3}),
             false,
         )
         .await;
-        assert_eq!(result, preview);
+        assert_eq!(result, full);
         recipient.cancel().await.unwrap();
     }
     client.cancel().await.unwrap();
@@ -559,56 +507,56 @@ async fn knowledge_search_role_scope_cursor_generation_and_revocation() {
         call(
             &denied,
             "graphit_knowledge_search",
-            json!({"input":{"query":"orbital"}}),
+            json!({"query":"orbital"}),
             true
         )
-        .await["code"],
+        .await["error"]["code"],
         "authentication_or_permission_denied"
     );
     let page = call(
         &client,
         "graphit_knowledge_search",
-        json!({"input":{"query":"orbital","page_size":1}}),
+        json!({"query":"orbital","limit":1}),
         false,
     )
     .await;
     let cursor = page["next_cursor"].clone();
-    assert!(cursor.is_object());
+    assert!(cursor.is_string());
     assert_eq!(
         call(
             &other,
             "graphit_knowledge_search",
-            json!({"input":{"query":"orbital","page_size":1,"cursor":cursor}}),
+            json!({"query":"orbital","limit":1,"cursor":cursor}),
             true
         )
-        .await["code"],
+        .await["error"]["code"],
         "invalid_cursor"
     );
     assert_eq!(
         call(
             &client,
             "graphit_knowledge_search",
-            json!({"input":{"query":"alpha","page_size":1,"cursor":cursor}}),
+            json!({"query":"alpha","limit":1,"cursor":cursor}),
             true
         )
-        .await["code"],
+        .await["error"]["code"],
         "invalid_cursor"
     );
     assert_eq!(
         call(
             &client,
             "graphit_knowledge_search",
-            json!({"selection":{"project_id":projects[1].1},"input":{"query":"orbital"}}),
+            json!({"project":projects[1].1.to_string(),"query":"orbital"}),
             true
         )
-        .await["code"],
+        .await["error"]["code"],
         "authentication_or_permission_denied"
     );
     assert_eq!(
         call(
             &peer,
             "graphit_knowledge_search",
-            json!({"input":{"query":"orbital"}}),
+            json!({"query":"orbital"}),
             false
         )
         .await["kind"],
@@ -618,31 +566,31 @@ async fn knowledge_search_role_scope_cursor_generation_and_revocation() {
         call(
             &peer,
             "graphit_knowledge_search",
-            json!({"input":{"query":"orbital","page_size":1,"cursor":cursor}}),
+            json!({"query":"orbital","limit":1,"cursor":cursor}),
             true
         )
-        .await["code"],
+        .await["error"]["code"],
         "generation_changed"
     );
     assert_eq!(
         call(
             &client,
             "graphit_knowledge_search",
-            json!({"selection":{"project_version":"unknown-version"},"input":{"query":"orbital"}}),
+            json!({"project":format!("{}@unknown-version", projects[0].0.root().display()),"query":"orbital"}),
             true
         )
-        .await["code"],
-        "selection_unavailable"
+        .await["error"]["code"],
+        "project_unavailable"
     );
     update_alpha(&server, &raw).await;
     assert_eq!(
         call(
             &client,
             "graphit_knowledge_search",
-            json!({"input":{"query":"orbital","page_size":1,"cursor":cursor}}),
+            json!({"query":"orbital","limit":1,"cursor":cursor}),
             true
         )
-        .await["code"],
+        .await["error"]["code"],
         "generation_changed"
     );
     let cancel = Cancellation::default();
@@ -653,14 +601,7 @@ async fn knowledge_search_role_scope_cursor_generation_and_revocation() {
     let (started, observed) = std::sync::mpsc::channel();
     let (release, waiting) = oneshot::channel();
     *server.0.before_delivery.lock().unwrap() = Some((started, waiting));
-    let operation = client.call_tool(
-        CallToolRequestParams::new("graphit_knowledge_search").with_arguments(
-            json!({"ai_optimized":false,"input":{"query":"orbital"}})
-                .as_object()
-                .unwrap()
-                .clone(),
-        ),
-    );
+    let operation = client.call_tool(tool("graphit_knowledge_search", json!({"query":"orbital"})));
     let revoke = async {
         tokio::task::spawn_blocking(move || {
             observed.recv_timeout(Duration::from_secs(10)).unwrap()
@@ -674,13 +615,16 @@ async fn knowledge_search_role_scope_cursor_generation_and_revocation() {
     let reply = reply.unwrap();
     assert_eq!(reply.is_error, Some(true));
     let revoked: Value = typed_value(&reply);
-    assert_eq!(revoked["code"], "authentication_or_permission_denied");
+    assert_eq!(
+        revoked["error"]["code"],
+        "authentication_or_permission_denied"
+    );
     assert!(revoked.get("hits").is_none());
     assert_eq!(
         call(
             &other,
             "graphit_knowledge_search",
-            json!({"input":{"query":"orbital"}}),
+            json!({"query":"orbital"}),
             false
         )
         .await["total"],
@@ -695,17 +639,17 @@ async fn knowledge_search_role_scope_cursor_generation_and_revocation() {
         call(
             &other,
             "graphit_knowledge_search",
-            json!({"selection":{"project_id":projects[0].1},"input":{"query":"orbital"}}),
+            json!({"project":projects[0].1.to_string(),"query":"orbital"}),
             true
         )
-        .await["code"],
-        "selection_unavailable"
+        .await["error"]["code"],
+        "project_unavailable"
     );
     assert_eq!(
         call(
             &peer,
             "graphit_knowledge_search",
-            json!({"input":{"query":"orbital"}}),
+            json!({"query":"orbital"}),
             false
         )
         .await["kind"],
@@ -720,7 +664,7 @@ async fn knowledge_search_role_scope_cursor_generation_and_revocation() {
 }
 
 #[tokio::test]
-async fn knowledge_search_preview_failure_is_not_hits_and_runtime_is_not_role() {
+async fn knowledge_search_large_page_oversized_query_and_runtime_is_not_role() {
     let (_temp, mut server, raw) = fixture();
     Arc::get_mut(&mut server.0)
         .unwrap()
@@ -752,48 +696,35 @@ async fn knowledge_search_preview_failure_is_not_hits_and_runtime_is_not_role() 
         call(
             &client,
             "graphit_knowledge_search",
-            json!({"input":{"query":"orbital","preview":false}}),
+            json!({"query":"orbital"}),
             false
         )
         .await["kind"],
         "hits"
     );
-    let failed = call(
-        &client,
+    let oversized = dispatch(
+        &server,
         "graphit_knowledge_search",
-        json!({"input":{"query":"orbital","preview":true}}),
-        true,
+        json!({"query":"x".repeat(server.0.task.content.max_scalar_bytes + 1)}),
+        role_credential(&reference, &bearer, server.0.task.content),
+        CancellationToken::new(),
     )
     .await;
-    assert_eq!(failed["code"], "knowledge_preview_failed");
-    assert!(failed.get("hits").is_none());
-    let oversized = server
-        .call(
-            "graphit_knowledge_search".into(),
-            serde_json::from_value(
-                json!({"input":{"query":"x".repeat(server.0.task.content.max_scalar_bytes + 1)}}),
-            )
-            .unwrap(),
-            role_credential(&reference, &bearer, server.0.task.content),
-            CancellationToken::new(),
-        )
-        .await;
     assert_eq!(oversized.is_error, Some(true));
     let oversized: Value = typed_value(&oversized);
     assert_eq!(oversized["code"], "invalid_arguments");
-    let args = serde_json::from_value(json!({"input":{"query":"orbital"}})).unwrap();
-    let denied = server
-        .call(
-            "graphit_knowledge_search".into(),
-            args,
-            Credential {
-                role_binding: None,
-                bearer: Zeroizing::new(raw),
-                origin: Origin::Runtime,
-            },
-            CancellationToken::new(),
-        )
-        .await;
+    let denied = dispatch(
+        &server,
+        "graphit_knowledge_search",
+        json!({"query":"orbital"}),
+        Credential {
+            role_binding: None,
+            bearer: Zeroizing::new(raw),
+            origin: Origin::Runtime,
+        },
+        CancellationToken::new(),
+    )
+    .await;
     assert_eq!(denied.is_error, Some(true));
     let denied: Value = typed_value(&denied);
     assert_eq!(denied["code"], "role_credential_required");
@@ -827,12 +758,7 @@ async fn knowledge_search_cancel_deadline_and_owned_shutdown() {
         let (started, observed) = std::sync::mpsc::channel();
         let (release, waiting) = oneshot::channel();
         *server.0.before_delivery.lock().unwrap() = Some((started, waiting));
-        let params = CallToolRequestParams::new("graphit_knowledge_search").with_arguments(
-            json!({"ai_optimized":false,"input":{"query":"orbital"}})
-                .as_object()
-                .unwrap()
-                .clone(),
-        );
+        let params = tool("graphit_knowledge_search", json!({"query":"orbital"}));
         if deadline {
             let operation = client.call_tool(params);
             let observe = tokio::task::spawn_blocking(move || {
@@ -842,7 +768,7 @@ async fn knowledge_search_cancel_deadline_and_owned_shutdown() {
             let reply = reply.unwrap();
             assert_eq!(reply.is_error, Some(true));
             let value: Value = typed_value(&reply);
-            assert_eq!(value["code"], "deadline");
+            assert_eq!(value["error"]["code"], "deadline");
             assert!(cancellation.unwrap().is_cancelled());
         } else {
             let pending = client
@@ -871,7 +797,7 @@ async fn knowledge_search_cancel_deadline_and_owned_shutdown() {
             call(
                 &client,
                 "graphit_knowledge_search",
-                json!({"input":{"query":"orbital"}}),
+                json!({"query":"orbital"}),
                 false
             )
             .await["kind"],

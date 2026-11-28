@@ -522,11 +522,26 @@ fn loopback_client() -> reqwest::Client {
         .build()
         .unwrap()
 }
+/// The JSON value of an internal (typed) or delivered (TOON) result.
 fn typed_value(result: &CallToolResult) -> Value {
-    result
-        .structured_content
-        .clone()
-        .expect("typed internal or explicit JSON response")
+    crate::mcp_output::value(result)
+}
+/// One catalogue call with flat arguments.
+fn tool(name: &str, args: Value) -> CallToolRequestParams {
+    CallToolRequestParams::new(name.to_owned())
+        .with_arguments(args.as_object().expect("object arguments").clone())
+}
+/// Dispatch one catalogue call in-process with the caller's own credential.
+async fn dispatch(
+    server: &RoleToolServer,
+    name: &str,
+    args: Value,
+    credential: Credential,
+    transport: CancellationToken,
+) -> CallToolResult {
+    server
+        .dispatch(tool(name, args), &HeaderMap::new(), credential, transport)
+        .await
 }
 async fn call(
     client: &RunningService<RoleClient, ()>,
@@ -534,21 +549,16 @@ async fn call(
     args: Value,
     expected_error: bool,
 ) -> Value {
-    let mut arguments = args.as_object().unwrap().clone();
-    arguments.insert("ai_optimized".into(), Value::Bool(false));
-    let result = tokio::time::timeout(
-        Duration::from_secs(30),
-        client.call_tool(CallToolRequestParams::new(name.to_owned()).with_arguments(arguments)),
-    )
-    .await
-    .expect("Role MCP tool response deadline")
-    .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(30), client.call_tool(tool(name, args)))
+        .await
+        .expect("Role MCP tool response deadline")
+        .unwrap();
     let value: Value = typed_value(&result);
     assert_eq!(
         result.is_error,
         Some(expected_error),
         "{name}: {}",
-        value.get("code").unwrap_or(&Value::Null)
+        value["error"]["code"]
     );
     value
 }
@@ -582,13 +592,13 @@ async fn seed_tasks(server: &RoleToolServer, raw: &str) -> Value {
         origin: Origin::Runtime,
     };
     let args = |v: Value| serde_json::from_value::<Arguments>(v).unwrap();
-    let session=server.0.tasks.call(args(json!({"input":{"idempotency_key":"role-session","title":"Role current corpus","description":"Native records","strategy":"SDK"}})),"create_session",true,runtime(),CancellationToken::new()).await.unwrap_or_else(|error_value|panic!("native seed failed: {}",serde_json::to_value(error_value).unwrap()["code"]));
-    let session_id = session["result"]["id"].clone();
-    let task=server.0.tasks.call(args(json!({"input":{"idempotency_key":"role-task","session_id":session_id,"title":"Nebula semantic delivery","description":"literal native lexical payload","task_type":"TASK","priority":1,"checks":[{"kind":"acceptance","text":"preserve same Original"},{"kind":"test","text":"exercise the actual native SDK"}]}})),"create_task",true,runtime(),CancellationToken::new()).await.unwrap_or_else(|error_value|panic!("native seed failed: {}",serde_json::to_value(error_value).unwrap()["code"]));
+    let session=server.0.tasks.call(args(json!({"input":{"kind":"session","title":"Role current corpus","description":"Native records","strategy":"SDK"}})),"save",true,runtime(),CancellationToken::new()).await.unwrap_or_else(|failure|panic!("native seed failed: {}",serde_json::to_value(failure).unwrap()["code"]));
+    let session_id = session["id"].clone();
+    let task=server.0.tasks.call(args(json!({"input":{"kind":"task","session_id":session_id,"title":"Nebula semantic delivery","description":"literal native lexical payload","task_type":"TASK","priority":1,"acceptance":["preserve same Original"]}})),"save",true,runtime(),CancellationToken::new()).await.unwrap_or_else(|failure|panic!("native seed failed: {}",serde_json::to_value(failure).unwrap()["code"]));
     crate::task_entry::tests::assert_known_result_delivery(
         &rmcp::model::CallToolResult::structured(task.clone()),
     );
-    task["result"]["specification"]["id"].clone()
+    task["id"].clone()
 }
 async fn seed_knowledge(server: &RoleToolServer, raw: &str) {
     use graphit_auth::ProjectWriteOperation;
@@ -714,11 +724,7 @@ async fn actual_role_socket_catalogue_native_reads_writes_and_lexical_search() {
     .await;
     let scout_tools = scout.list_all_tools().await.unwrap();
     assert!(scout_tools.iter().any(|t| t.name == "graphit_module_skill"));
-    assert!(
-        !scout_tools
-            .iter()
-            .any(|t| t.name == "graphit_memory_insert")
-    );
+    assert!(!scout_tools.iter().any(|t| t.name == "graphit_memory_save"));
     let tracker_tools = tracker.list_all_tools().await.unwrap();
     assert!(
         !tracker_tools
@@ -726,71 +732,58 @@ async fn actual_role_socket_catalogue_native_reads_writes_and_lexical_search() {
             .any(|t| t.name.starts_with("graphit_memory_"))
     );
     let scribe_tools = scribe.list_all_tools().await.unwrap();
-    assert!(
-        scribe_tools
-            .iter()
-            .any(|t| t.name == "graphit_memory_insert")
-    );
-    assert!(!scribe_tools.iter().any(|t| t.name == "graphit_task_claim"));
+    assert!(scribe_tools.iter().any(|t| t.name == "graphit_memory_save"));
+    assert!(!scribe_tools.iter().any(|t| t.name == "graphit_task_save"));
     assert!(!scribe_tools.iter().any(|t| t.name == "graphit_ast_source"));
-    let insert = json!({"input":{"idempotency_key":"role-memory","title":"Nebula decision","body":"Nebula literal
-second line","classification":"decision","mandatory":true,"important":false,"tags":["native"]}});
-    let denied = call(&scout, "graphit_memory_insert", insert.clone(), true).await;
-    assert_eq!(denied["code"], "authentication_or_permission_denied");
-    let memory = call(&scribe, "graphit_memory_insert", insert, false).await;
-    let memory_id = memory["result"]["id"].clone();
-    let read = json!({"input":{"id":memory_id}});
+    let insert = json!({"title":"Nebula decision","body":"Nebula literal
+second line","classification":"decision","mandatory":true,"important":false,"tags":["native"]});
+    let denied = call(&scout, "graphit_memory_save", insert.clone(), true).await;
+    assert_eq!(
+        denied["error"]["code"],
+        "authentication_or_permission_denied"
+    );
+    let memory = call(&scribe, "graphit_memory_save", insert, false).await;
+    let memory_id = memory["id"].clone();
+    let read = json!({"id":memory_id});
     let (one, two) = tokio::join!(
         call(&scout, "graphit_memory_get", read.clone(), false),
         call(&scribe, "graphit_memory_get", read.clone(), false)
     );
     assert_eq!(one["memory"]["id"], two["memory"]["id"]);
     assert_eq!(
-        call(&tracker, "graphit_memory_get", read, true).await["code"],
+        call(&tracker, "graphit_memory_get", read, true).await["error"]["code"],
         "authentication_or_permission_denied"
     );
-    let source = call(
-        &scout,
-        "graphit_memory_source",
-        json!({"input":{"id":memory_id,"selectors":{"head":1,"line_numbers":true}}}),
+    let changed = call(
+        &scribe,
+        "graphit_memory_save",
+        json!({"id":memory_id,"body":"Nebula updated
+line2"}),
         false,
     )
     .await;
-    assert!(
-        source["selection"]["source"]
-            .as_str()
-            .unwrap()
-            .contains("Nebula literal")
-    );
-    let changed=call(&scribe,"graphit_memory_update",json!({"input":{"id":memory_id,"expected_revision":1,"idempotency_key":"role-update","reason":"decided","body":"Nebula updated
-line2"}}),false).await;
-    assert_eq!(changed["result"]["revision"], 2);
+    assert_eq!(changed["revision"], 2);
     let history = call(
         &scout,
-        "graphit_memory_history",
-        json!({"input":{"id":memory_id}}),
+        "graphit_memory_get",
+        json!({"id":memory_id,"history":true}),
         false,
     )
     .await;
     assert_eq!(history["revisions"].as_array().unwrap().len(), 1);
-    let stale=call(&scribe,"graphit_memory_update",json!({"input":{"id":memory_id,"expected_revision":1,"idempotency_key":"role-stale","reason":"must fail","body":"should not publish"}}),true).await;
-    assert_eq!(stale["code"], "revision_conflict");
     seed_knowledge(&server, &raw).await;
     let task_search = call(
         &scout,
-        "graphit_task_search",
-        json!({"input":{"text":"Nebula","filter":{},"page_size":8,"top_k":8,"cursor":null}}),
+        "graphit_task_find",
+        json!({"text":"Nebula","limit":8}),
         false,
     )
     .await;
-    assert_eq!(
-        task_search["Published"]["results"][0]["task"]["id"],
-        task_id
-    );
+    assert_eq!(task_search["items"][0]["id"], task_id);
     let memory_search = call(
         &scout,
         "graphit_memory_search",
-        json!({"input":{"text":"Nebula","top_k":8}}),
+        json!({"text":"Nebula","limit":8}),
         false,
     )
     .await;
@@ -798,8 +791,8 @@ line2"}}),false).await;
     assert_eq!(memory_search["hits"][0]["current"]["id"], memory_id);
     let page = call(
         &tracker,
-        "graphit_wiki_source",
-        json!({"input":{"slug":"native-guide"}}),
+        "graphit_knowledge_get",
+        json!({"slug":"native-guide"}),
         false,
     )
     .await;
@@ -812,81 +805,16 @@ line2"}}),false).await;
     );
     let absent = call(
         &scout,
-        "graphit_wiki_source",
-        json!({"input":{"slug":"not-present"}}),
+        "graphit_knowledge_get",
+        json!({"slug":"not-present"}),
         false,
     )
     .await;
     assert_eq!(absent["kind"], "page_absent");
-    let heads = call(&scout, "graphit_knowledge_list", json!({"input":{}}), false).await;
+    let heads = call(&scout, "graphit_knowledge_list", json!({}), false).await;
     assert_eq!(heads["heads"][0]["slug"], "native-guide");
-    let schema = call(
-        &tracker,
-        "graphit_knowledge_schema",
-        json!({"input":{}}),
-        false,
-    )
-    .await;
-    let columns = schema["columns"].as_array().unwrap();
-    assert_eq!(columns.len(), 18);
-    assert_eq!(columns[16]["name"], "document_state");
-    assert_eq!(columns[16]["nullable"], false);
-    assert_eq!(columns[17]["name"], "reference_projection");
-    assert_eq!(columns[17]["nullable"], true);
-    let ast = call(
-        &scout,
-        "graphit_ast_source",
-        json!({"input":{"path":"raw"}}),
-        false,
-    )
-    .await;
+    let ast = call(&scout, "graphit_ast_source", json!({"path":"raw"}), false).await;
     assert_eq!(ast["result"]["source"], "actual native payload");
-    assert!(
-        call(
-            &scout,
-            "graphit_task_claim",
-            json!({"input":{"id":task_id,"lease_ms":1000}}),
-            true
-        )
-        .await["code"]
-            .as_str()
-            .is_some()
-    );
-    // The coordinator's real fence never transfers to a delegated Role actor.
-    let claimed = server
-        .0
-        .tasks
-        .call(
-            serde_json::from_value(json!({"input":{"id":task_id,"lease_ms":120000}})).unwrap(),
-            "claim_task",
-            true,
-            Credential {
-                role_binding: None,
-                bearer: Zeroizing::new(raw.clone()),
-                origin: Origin::Runtime,
-            },
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap_or_else(|_| panic!("native coordinator claim failed"));
-    let refused = call(&scribe, "graphit_task_comment_add", json!({"input":{
-        "target":{"id":task_id,"claim":{"token":claimed["result"]["token"],"expected_revision":claimed["result"]["record"]["specification"]["revision"]}},
-        "lease_ms":120000,"idempotency_key":"foreign-coordinator-fence","kind":"decision","body":"must not publish"
-    }}), true).await;
-    assert_ne!(refused["code"], "invalid_arguments");
-    let unchanged = call(
-        &scout,
-        "graphit_task_get",
-        json!({"input":{"id":task_id,"comments":{"page_size":100}}}),
-        false,
-    )
-    .await;
-    assert_eq!(
-        unchanged["result"]["task"]["specification"]["revision"],
-        claimed["result"]["record"]["specification"]["revision"]
-    );
-    assert_eq!(unchanged["result"]["comments"]["comments"], json!([]));
-    assert!(unchanged["result"]["comments"]["next_cursor"].is_null());
     let cancel = Cancellation::default();
     let original = request(&cancel, server.0.task.content);
     let caller = server
@@ -909,14 +837,14 @@ line2"}}),false).await;
         .unwrap();
     assert!(scout.list_all_tools().await.is_err());
     assert_eq!(
-        call(&scout, "graphit_memory_list", json!({"input":{}}), true).await["code"],
+        call(&scout, "graphit_memory_search", json!({}), true).await["error"]["code"],
         "authentication_or_permission_denied"
     );
     assert_eq!(
         call(
             &scribe,
             "graphit_memory_get",
-            json!({"input":{"id":memory_id}}),
+            json!({"id":memory_id}),
             false
         )
         .await["kind"],
@@ -944,14 +872,15 @@ async fn module_skill_captured_precedence_exact_reference_and_denied_module() {
         Duration::from_secs(60),
     );
     let run = |v: Value| {
-        server.call(
-            "graphit_module_skill".into(),
-            serde_json::from_value(v).unwrap(),
+        dispatch(
+            &server,
+            "graphit_module_skill",
+            v,
             role_credential(&reference, &bearer, server.0.task.content),
             CancellationToken::new(),
         )
     };
-    let default = run(json!({"input":{"module":"task"}})).await;
+    let default = run(json!({"module":"task"})).await;
     assert_eq!(default.is_error, Some(false));
     let value: Value = typed_value(&default);
     assert_eq!(value["origin"], "CompiledDefault");
@@ -961,29 +890,16 @@ async fn module_skill_captured_precedence_exact_reference_and_denied_module() {
             .unwrap()
             .contains("graphit_task_get")
     );
-    let companion =
-        run(json!({"input":{"module":"task","reference":"references/execution.md"}})).await;
+    let companion = run(json!({"module":"task","reference":"references/execution.md"})).await;
     assert_eq!(companion.is_error, Some(false));
     assert_eq!(
-        run(json!({"input":{"module":"task","reference":"../private"}}))
+        run(json!({"module":"task","reference":"../private"}))
             .await
             .is_error,
         Some(true)
     );
-    assert_eq!(
-        run(json!({"input":{"module":"ast"}})).await.is_error,
-        Some(true)
-    );
-    assert_eq!(
-        run(json!({"input":{"module":"unknown"}})).await.is_error,
-        Some(true)
-    );
-    assert_eq!(
-        run(json!({"input":{"module":"task","hub":{"id":"vendor/task","version":"1"}}}))
-            .await
-            .is_error,
-        Some(true)
-    ); // Scribe has no ReadHub.
+    assert_eq!(run(json!({"module":"ast"})).await.is_error, Some(true));
+    assert_eq!(run(json!({"module":"unknown"})).await.is_error, Some(true));
     let root = &project_snapshot(&server).projects[0].0;
     let project = root
         .root()
@@ -1008,117 +924,19 @@ async fn module_skill_captured_precedence_exact_reference_and_denied_module() {
         "project {{ brand_display }} {{ mcp_tool_task_get }}",
     )
     .unwrap();
-    let selected = run(json!({"input":{"module":"task"}})).await;
+    let selected = run(json!({"module":"task"})).await;
     assert_eq!(selected.is_error, Some(false));
     let value: Value = typed_value(&selected);
     assert_eq!(value["origin"], "Project");
     assert_eq!(value["source"], "project graphit graphit_task_get");
     std::fs::remove_file(project.join("entry.md")).unwrap();
-    let selected = run(json!({"input":{"module":"task"}})).await;
+    let selected = run(json!({"module":"task"})).await;
     let value: Value = typed_value(&selected);
     assert_eq!(value["origin"], "Global");
     assert_eq!(value["source"], "global graphit graphit_task_get");
     std::fs::remove_file(global.join("entry.md")).unwrap();
-    let (_scout_session, _scout_run, scout_reference, scout_bearer) = credential(
-        &server,
-        &raw,
-        Role::Scout,
-        &[
-            Permission::Read(Module::Task),
-            Permission::Read(Module::Hub),
-        ],
-        Duration::from_secs(60),
-    );
-    let hub_root = server
-        .0
-        .policy
-        .source
-        .installation
-        .root()
-        .join("skill-source");
-    std::fs::create_dir_all(hub_root.join("skills/task")).unwrap();
-    std::fs::write(hub_root.join("SKILL.md"), "# Actual published skill").unwrap();
-    std::fs::write(
-        hub_root.join("skills/task/entry.md"),
-        "hub {{ brand_display }} {{ mcp_tool_task_get }}",
-    )
-    .unwrap();
-    // The registry keeps the configured link spelling and reads its current target.
-    let installation = server.0.policy.source.installation.root();
-    #[cfg(unix)]
-    let logical_source = {
-        let alias = installation.parent().unwrap().join("skill-source-alias");
-        std::os::unix::fs::symlink(installation, &alias).unwrap();
-        alias.join("skill-source")
-    };
-    #[cfg(not(unix))]
-    let logical_source = installation.join("skill-source");
-    #[cfg(unix)]
-    assert!(!logical_source.starts_with(installation));
-    let hub = &server.0.policy.source.native_install.hub;
-    let source = graphit_hub::SourceRef::local_link(
-        graphit_core::native_path::NativePath::new(logical_source).unwrap(),
-        project_snapshot(&server).projects[0].1,
-        graphit_hub::ArtifactType::Skill,
-        graphit_hub::ArtifactId::new("vendor/task", hub.projection()).unwrap(),
-        graphit_hub::ConcreteVersion::new("v1", hub.projection()).unwrap(),
-        hub.projection(),
-    )
-    .unwrap();
-    let store = graphit_core::artifact_store::ArtifactStore::new(
-        server.0.auth.installation().clone(),
-        hub.artifacts(),
-    );
-    let coordinator = graphit_hub::publication::ScopedCoordinator::new(
-        server.0.policy.source.registry.clone(),
-        store,
-        graphit_core::native_path::NativePath::new(
-            server.0.policy.source.installation.root().to_owned(),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let cancel = Cancellation::default();
-    let original = request(&cancel, server.0.task.content);
-    coordinator
-        .writer(&original)
-        .unwrap()
-        .publish(
-            graphit_hub::ProjectionRequest {
-                binding: server.0.task.binding,
-                source: &source,
-                alias: None,
-                entry_name: None,
-            },
-            graphit_core::artifact_store::ArtifactMode::Copy(CopyPolicy::RejectEntryLinks),
-            None,
-        )
-        .unwrap();
-    let registry_before = std::fs::read(server.0.policy.source.registry.path()).unwrap();
-    let selected = server
-        .call(
-            "graphit_module_skill".into(),
-            serde_json::from_value(
-                json!({"input":{"module":"task","hub":{"id":"vendor/task","version":"v1"}}}),
-            )
-            .unwrap(),
-            role_credential(&scout_reference, &scout_bearer, server.0.task.content),
-            CancellationToken::new(),
-        )
-        .await;
-    assert_eq!(selected.is_error, Some(false));
-    let value: Value = typed_value(&selected);
-    assert_eq!(value["origin"], "Hub");
-    assert_eq!(value["source"], "hub graphit graphit_task_get");
-    assert_eq!(
-        std::fs::read(server.0.policy.source.registry.path()).unwrap(),
-        registry_before
-    );
     std::fs::write(project.join("entry.md"), "{{ missing_live_secret }}").unwrap();
-    assert_eq!(
-        run(json!({"input":{"module":"task"}})).await.is_error,
-        Some(true)
-    );
+    assert_eq!(run(json!({"module":"task"})).await.is_error, Some(true));
     server.shutdown().await.unwrap();
 }
 #[tokio::test]
@@ -1131,75 +949,66 @@ async fn role_scope_reference_expiry_and_no_runtime_fallback() {
         &[Permission::Read(Module::Memory)],
         Duration::from_secs(60),
     );
-    let args = |v: Value| serde_json::from_value::<Arguments>(v).unwrap();
     let token = || CancellationToken::new();
     let runtime = Credential {
         role_binding: None,
         bearer: Zeroizing::new(raw.clone()),
         origin: Origin::Runtime,
     };
-    let denied = server
-        .call(
-            "graphit_memory_list".into(),
-            args(json!({"input":{}})),
-            runtime,
-            token(),
-        )
-        .await;
+    let denied = dispatch(
+        &server,
+        "graphit_memory_search",
+        json!({}),
+        runtime,
+        token(),
+    )
+    .await;
     assert_eq!(denied.is_error, Some(true));
     let wrong = RoleCredentialReference::new(Role::Scout, reference.source().clone(), [9; 32]);
     assert_eq!(
-        server
-            .call(
-                "graphit_memory_list".into(),
-                args(json!({"input":{}})),
-                role_credential(&wrong, &bearer, server.0.task.content),
-                token()
-            )
-            .await
-            .is_error,
+        dispatch(
+            &server,
+            "graphit_memory_search",
+            json!({}),
+            role_credential(&wrong, &bearer, server.0.task.content),
+            token()
+        )
+        .await
+        .is_error,
         Some(true)
     );
     let peer = graphit_core::native_path::NativePath::new(
         project_snapshot(&server).projects[1].0.root().to_owned(),
     )
     .unwrap();
-    assert_eq!(
-        server
-            .call(
-                "graphit_memory_list".into(),
-                args(json!({"selection":{"project_dir":peer},"input":{}})),
+    let current_root = project_snapshot(&server).projects[0]
+        .0
+        .root()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    for project in [
+        project_snapshot(&server).projects[1]
+            .0
+            .root()
+            .to_str()
+            .unwrap()
+            .to_owned(),
+        format!("{current_root}@other"),
+    ] {
+        assert_eq!(
+            dispatch(
+                &server,
+                "graphit_memory_search",
+                json!({"project":project}),
                 role_credential(&reference, &bearer, server.0.task.content),
                 token()
             )
             .await
             .is_error,
-        Some(true)
-    );
-    assert_eq!(
-        server
-            .call(
-                "graphit_memory_list".into(),
-                args(json!({"selection":{"project_version":"other"},"input":{}})),
-                role_credential(&reference, &bearer, server.0.task.content),
-                token()
-            )
-            .await
-            .is_error,
-        Some(true)
-    );
-    assert_eq!(
-        server
-            .call(
-                "graphit_memory_list".into(),
-                args(json!({"input":{"actor":"forged"}})),
-                role_credential(&reference, &bearer, server.0.task.content),
-                token()
-            )
-            .await
-            .is_error,
-        Some(true)
-    );
+            Some(true)
+        );
+    }
     let (_peer_session, _peer_run, peer_reference, peer_bearer) = credential_at(
         &server,
         &raw,
@@ -1222,15 +1031,9 @@ async fn role_scope_reference_expiry_and_no_runtime_fallback() {
             .await
             .unwrap()
             .iter()
-            .any(|tool| tool.name == "graphit_memory_list")
+            .any(|tool| tool.name == "graphit_memory_search")
     );
-    let peer_list = call(
-        &peer_client,
-        "graphit_memory_list",
-        json!({"input":{}}),
-        false,
-    )
-    .await;
+    let peer_list = call(&peer_client, "graphit_memory_search", json!({}), false).await;
     assert_eq!(peer_list["kind"], "no_corpus");
     peer_client.cancel().await.unwrap();
     // Header selection only picks facts: it never widens this run to the daemon current PROJECT.
@@ -1255,15 +1058,15 @@ async fn role_scope_reference_expiry_and_no_runtime_fallback() {
     );
     tokio::time::sleep(Duration::from_millis(110)).await;
     assert_eq!(
-        server
-            .call(
-                "graphit_memory_list".into(),
-                args(json!({"input":{}})),
-                role_credential(&short_reference, &short_bearer, server.0.task.content),
-                token()
-            )
-            .await
-            .is_error,
+        dispatch(
+            &server,
+            "graphit_memory_search",
+            json!({}),
+            role_credential(&short_reference, &short_bearer, server.0.task.content),
+            token()
+        )
+        .await
+        .is_error,
         Some(true)
     );
     // Foreign or expired originals cannot pass the actual execute path.
@@ -1305,14 +1108,7 @@ async fn actual_role_cancel_eof_and_confirmed_memory_delivery() {
     let (started, observed) = std::sync::mpsc::channel();
     let (release, waiting) = oneshot::channel();
     *server.0.gate.lock().unwrap() = Some((started, waiting));
-    let params = || {
-        CallToolRequestParams::new("graphit_memory_list").with_arguments(
-            json!({"ai_optimized":false,"input":{}})
-                .as_object()
-                .unwrap()
-                .clone(),
-        )
-    };
+    let params = || tool("graphit_memory_search", json!({}));
     let pending = client
         .send_cancellable_request(
             ClientRequest::CallToolRequest(CallToolRequest::new(params())),
@@ -1333,14 +1129,17 @@ async fn actual_role_cancel_eof_and_confirmed_memory_delivery() {
     .await
     .unwrap();
     assert_eq!(
-        call(&client, "graphit_memory_list", json!({"input":{}}), false).await["kind"],
+        call(&client, "graphit_memory_search", json!({}), false).await["kind"],
         "no_corpus"
     );
     release.send(()).unwrap();
     let (published, observed) = std::sync::mpsc::channel();
     let (release, waiting) = oneshot::channel();
     *server.0.before_delivery.lock().unwrap() = Some((published, waiting));
-    let created=client.call_tool(CallToolRequestParams::new("graphit_memory_insert").with_arguments(json!({"ai_optimized":false,"input":{"idempotency_key":"confirmed-role","title":"Confirmed","body":"real committed body","classification":"decision"}}).as_object().unwrap().clone()));
+    let created = client.call_tool(tool(
+        "graphit_memory_save",
+        json!({"title":"Confirmed","body":"real committed body","classification":"decision"}),
+    ));
     let observe = tokio::task::spawn_blocking(move || {
         observed.recv_timeout(Duration::from_secs(10)).unwrap()
     });
@@ -1352,18 +1151,13 @@ async fn actual_role_cancel_eof_and_confirmed_memory_delivery() {
     };
     let (result, ()) = tokio::join!(created, cancellation);
     let result = result.unwrap();
-    assert_eq!(result.is_error, Some(true));
+    // A committed write stays a success after a late post-check failure.
+    assert_eq!(result.is_error, Some(false));
     let value: Value = typed_value(&result);
-    assert_eq!(value["code"], "write_confirmed");
-    let id = value["memory"]["id"].clone();
+    assert_eq!(value["revision"], 1);
+    let id = value["id"].clone();
     assert_eq!(
-        call(
-            &client,
-            "graphit_memory_get",
-            json!({"input":{"id":id}}),
-            false
-        )
-        .await["memory"]["body"],
+        call(&client, "graphit_memory_get", json!({"id":id}), false).await["memory"]["body"],
         "real committed body"
     );
     let (started, observed) = std::sync::mpsc::channel();
@@ -1520,13 +1314,7 @@ async fn run_proxy_stdio_keeps_real_role_grants_and_never_accepts_runtime() {
     let tools = client.peer().list_all_tools().await.unwrap();
     assert!(tools.iter().any(|tool| tool.name == "graphit_ast_source"));
     assert!(tools.iter().any(|tool| tool.name == "graphit_task_get"));
-    let answer = call(
-        &client,
-        "graphit_ast_source",
-        json!({"input":{"path":"raw"}}),
-        false,
-    )
-    .await;
+    let answer = call(&client, "graphit_ast_source", json!({"path":"raw"}), false).await;
     assert_eq!(answer["result"]["source"], "actual native payload");
     let issuer = server.0.auth.issuer();
     let caller = issuer.authenticate_runtime(&raw, &original).unwrap();
@@ -1535,14 +1323,7 @@ async fn run_proxy_stdio_keeps_real_role_grants_and_never_accepts_runtime() {
     assert!(
         client
             .peer()
-            .call_tool(
-                CallToolRequestParams::new("graphit_ast_source").with_arguments(
-                    json!({"ai_optimized":false,"input":{"path":"raw"}})
-                        .as_object()
-                        .unwrap()
-                        .clone()
-                )
-            )
+            .call_tool(tool("graphit_ast_source", json!({"path":"raw"})))
             .await
             .unwrap()
             .is_error
@@ -1950,84 +1731,59 @@ async fn actual_role_memory_rescan_crud_filters_reads_and_pre_effect_errors() {
         role_credential(&denied_reference, &denied_bearer, server.0.task.content),
     )
     .await;
-    let insert = json!({"input":{"idempotency_key":"rescan-crud","title":"Rescan","body":"real stored body","classification":"decision"}});
+    let insert = json!({"title":"Rescan","body":"real stored body","classification":"decision"});
     assert_eq!(
-        call(&denied, "graphit_memory_insert", insert.clone(), true).await["code"],
+        call(&denied, "graphit_memory_save", insert.clone(), true).await["error"]["code"],
         "authentication_or_permission_denied"
     );
     expect_no_memory_rescan(&mut batches).await;
     call(
         &client,
-        "graphit_memory_insert",
-        json!({"input":{"idempotency_key":"malformed"}}),
+        "graphit_memory_save",
+        json!({"title":"missing body"}),
         true,
     )
     .await;
     expect_no_memory_rescan(&mut batches).await;
-    let created = call(&client, "graphit_memory_insert", insert.clone(), false).await;
+    let created = call(&client, "graphit_memory_save", insert, false).await;
     expect_memory_rescan(&mut batches).await;
-    let id = created["result"]["id"].clone();
-    let same = call(&client, "graphit_memory_insert", insert, false).await;
-    assert_eq!(same["result"]["revision"], created["result"]["revision"]);
-    expect_memory_rescan(&mut batches).await;
+    let id = created["id"].clone();
     assert_eq!(
-        call(
-            &client,
-            "graphit_memory_get",
-            json!({"input":{"id":id}}),
-            false
-        )
-        .await["memory"]["body"],
+        call(&client, "graphit_memory_get", json!({"id":id}), false).await["memory"]["body"],
         "real stored body"
     );
     expect_no_memory_rescan(&mut batches).await;
-    let unchanged = call(&client, "graphit_memory_update", json!({"input":{"id":id,"expected_revision":1,"idempotency_key":"same-title","reason":"unchanged","title":"Rescan"}}), true).await;
-    assert_eq!(unchanged["code"], "no_change");
-    expect_no_memory_rescan(&mut batches).await;
-    assert_eq!(call(&client, "graphit_memory_update", json!({"input":{"id":id,"expected_revision":99,"idempotency_key":"conflict","reason":"stale","body":"no effect"}}), true).await["code"], "revision_conflict");
-    expect_no_memory_rescan(&mut batches).await;
-    let updated = call(&client, "graphit_memory_update", json!({"input":{"id":id,"expected_revision":1,"idempotency_key":"changed-body","reason":"new decision","body":"updated real body"}}), false).await;
+    let updated = call(
+        &client,
+        "graphit_memory_save",
+        json!({"id":id,"body":"updated real body"}),
+        false,
+    )
+    .await;
     expect_memory_rescan(&mut batches).await;
-    let mut revision = updated["result"]["revision"].as_u64().unwrap();
-    for name in [
-        "graphit_memory_mark_mandatory",
-        "graphit_memory_unmark_mandatory",
-        "graphit_memory_promote",
-        "graphit_memory_demote",
-    ] {
-        let changed = call(&client, name, json!({"input":{"id":id,"expected_revision":revision,"idempotency_key":name,"reason":"change flag"}}), false).await;
-        assert_eq!(
-            changed["result"]["revision"].as_u64().unwrap(),
-            revision + 1
-        );
-        revision += 1;
-        expect_memory_rescan(&mut batches).await;
-    }
+    let revision = updated["revision"].as_u64().unwrap();
     assert_eq!(
-        call(
-            &client,
-            "graphit_memory_get",
-            json!({"input":{"id":id}}),
-            false
-        )
-        .await["memory"]["body"],
+        call(&client, "graphit_memory_get", json!({"id":id}), false).await["memory"]["body"],
         "updated real body"
     );
     expect_no_memory_rescan(&mut batches).await;
-    let removed = call(&client, "graphit_memory_delete", json!({"input":{"id":id,"expected_revision":revision,"idempotency_key":"removed","reason":"retire decision"}}), false).await;
-    assert_eq!(
-        removed["result"]["revision"].as_u64().unwrap(),
-        revision + 1
-    );
+    let removed = call(&client, "graphit_memory_delete", json!({"id":id}), false).await;
+    assert_eq!(removed["revision"].as_u64().unwrap(), revision + 1);
     expect_memory_rescan(&mut batches).await;
     owner.stop().await.unwrap();
     assert!(!handle.request_rescan());
-    let after_stop = call(&client, "graphit_memory_insert", json!({"input":{"idempotency_key":"stale-owner","title":"After stop","body":"valid CRUD without compute","classification":"decision"}}), false).await;
+    let after_stop = call(
+        &client,
+        "graphit_memory_save",
+        json!({"title":"After stop","body":"valid CRUD without compute","classification":"decision"}),
+        false,
+    )
+    .await;
     assert_eq!(
         call(
             &client,
             "graphit_memory_get",
-            json!({"input":{"id":after_stop["result"]["id"]}}),
+            json!({"id":after_stop["id"]}),
             false
         )
         .await["memory"]["body"],
@@ -2073,16 +1829,16 @@ async fn actual_role_memory_rescan_exact_selection_empty_projection_and_attachme
         &[Permission::Read(Module::Memory), Permission::WriteMemory],
         Duration::from_secs(180),
     );
-    let direct = |key: &str| json!({"input":{"idempotency_key":key,"title":key,"body":"actual isolated publication","classification":"decision"}});
+    let direct = |key: &str| json!({"title":key,"body":"actual isolated publication","classification":"decision"});
     // Empty projection is legitimate when no compute owner was selected.
-    let empty = server
-        .call(
-            "graphit_memory_insert".into(),
-            serde_json::from_value(direct("empty")).unwrap(),
-            role_credential(&reference, &bearer, server.0.task.content),
-            CancellationToken::new(),
-        )
-        .await;
+    let empty = dispatch(
+        &server,
+        "graphit_memory_save",
+        direct("empty"),
+        role_credential(&reference, &bearer, server.0.task.content),
+        CancellationToken::new(),
+    )
+    .await;
     assert_eq!(empty.is_error, Some(false));
     let real = memory_context(&server, 0);
     let mut wrong_id = real.clone();
@@ -2111,14 +1867,14 @@ async fn actual_role_memory_rescan_exact_selection_empty_projection_and_attachme
         receivers.push(batches);
     }
     server.attach_memory_rescans(Arc::from(handles)).unwrap();
-    let result = server
-        .call(
-            "graphit_memory_insert".into(),
-            serde_json::from_value(direct("mismatch")).unwrap(),
-            role_credential(&reference, &bearer, server.0.task.content),
-            CancellationToken::new(),
-        )
-        .await;
+    let result = dispatch(
+        &server,
+        "graphit_memory_save",
+        direct("mismatch"),
+        role_credential(&reference, &bearer, server.0.task.content),
+        CancellationToken::new(),
+    )
+    .await;
     assert_eq!(result.is_error, Some(false));
     for receiver in &mut receivers {
         expect_no_memory_rescan(receiver).await;
@@ -2693,10 +2449,9 @@ async fn git_inspection_native_sdk_socket_preserves_scope_formats_and_no_helpers
         )
         .await;
         let tools = client.list_all_tools().await.unwrap();
-        assert!(tools.iter().any(|t| t.name == "graphit_git_status"));
-        assert!(tools.iter().any(|t| t.name == "graphit_git_diff"));
+        assert!(tools.iter().any(|t| t.name == "graphit_git"));
         assert!(!tools.iter().any(|t| t.name.starts_with("graphit_memory_")));
-        let status = call(&client, "graphit_git_status", json!({"input":{}}), false).await;
+        let status = call(&client, "graphit_git", json!({}), false).await;
         assert_eq!(status["object_format"], format);
         assert!(status["entries"].as_array().unwrap().iter().any(|row| {
             row["phase"] == "index_worktree"
@@ -2706,7 +2461,7 @@ async fn git_inspection_native_sdk_socket_preserves_scope_formats_and_no_helpers
                     .unwrap()
                     == b"tracked"
         }));
-        let diff = call(&client, "graphit_git_diff", json!({"input":{}}), false).await;
+        let diff = call(&client, "graphit_git", json!({"diff":"worktree"}), false).await;
         let patches = diff["patches"].as_array().unwrap();
         let text = patches
             .iter()
@@ -2737,13 +2492,7 @@ async fn git_inspection_native_sdk_socket_preserves_scope_formats_and_no_helpers
                 STANDARD.decode(p["path_base64"].as_str().unwrap()).unwrap() == b"non-utf8-\xff"
             }));
         }
-        let staged = call(
-            &client,
-            "graphit_git_diff",
-            json!({"input":{"comparison":"staged"}}),
-            false,
-        )
-        .await;
+        let staged = call(&client, "graphit_git", json!({"diff":"staged"}), false).await;
         let added = staged["patches"]
             .as_array()
             .unwrap()
@@ -2752,19 +2501,9 @@ async fn git_inspection_native_sdk_socket_preserves_scope_formats_and_no_helpers
             .unwrap();
         assert_eq!(added["old_bytes"], 0);
         assert_eq!(added["new_bytes"], 6);
+        let other = json!({"project":project_snapshot(&server).projects[1-selected].0.root().to_str().unwrap()});
         assert_eq!(
-            call(
-                &client,
-                "graphit_git_status",
-                json!({"input":{"cwd":"forbidden"}}),
-                true
-            )
-            .await["code"],
-            "invalid_arguments"
-        );
-        let other = json!({"selection":{"project_dir":graphit_core::native_path::NativePath::new(project_snapshot(&server).projects[1-selected].0.root().to_owned()).unwrap()},"input":{}});
-        assert_eq!(
-            call(&client, "graphit_git_status", other, true).await["code"],
+            call(&client, "graphit_git", other, true).await["error"]["code"],
             "authentication_or_permission_denied"
         );
         client.cancel().await.unwrap();
@@ -2788,10 +2527,10 @@ async fn git_inspection_native_sdk_socket_preserves_scope_formats_and_no_helpers
                 .await
                 .unwrap()
                 .iter()
-                .any(|t| t.name.starts_with("graphit_git_"))
+                .any(|t| t.name == "graphit_git")
         );
         assert_eq!(
-            call(&client, "graphit_git_status", json!({"input":{}}), true).await["code"],
+            call(&client, "graphit_git", json!({}), true).await["error"]["code"],
             "authentication_or_permission_denied"
         );
         client.cancel().await.unwrap();
@@ -2833,14 +2572,14 @@ async fn git_inspection_whole_response_bounds_and_owned_cancel_join() {
         .task
         .content
         .max_output_bytes = 16;
-    let result = server
-        .call(
-            "graphit_git_diff".into(),
-            serde_json::from_value(json!({"input":{}})).unwrap(),
-            role_credential(&reference, &bearer, server.0.task.content),
-            CancellationToken::new(),
-        )
-        .await;
+    let result = dispatch(
+        &server,
+        "graphit_git",
+        json!({"diff":"worktree"}),
+        role_credential(&reference, &bearer, server.0.task.content),
+        CancellationToken::new(),
+    )
+    .await;
     assert_eq!(result.is_error, Some(true));
     let value: Value = typed_value(&result);
     assert_eq!(value["io_kind"], "InvalidInput");
@@ -2858,14 +2597,7 @@ async fn git_inspection_whole_response_bounds_and_owned_cancel_join() {
     let caller = server.clone();
     let credential = role_credential(&reference, &bearer, server.0.task.content);
     let call = tokio::spawn(async move {
-        caller
-            .call(
-                "graphit_git_status".into(),
-                serde_json::from_value(json!({"input":{}})).unwrap(),
-                credential,
-                client_cancel,
-            )
-            .await
+        dispatch(&caller, "graphit_git", json!({}), credential, client_cancel).await
     });
     let original_cancel = entered.recv_timeout(Duration::from_secs(5)).unwrap();
     token.cancel();
@@ -3009,18 +2741,9 @@ async fn git_inspection_nested_linked_scope_revocation_and_deadline() {
         let service = server.clone();
         let credential = role_credential(&reference, &bearer, server.0.task.content);
         let name = name.to_owned();
-        async move {
-            service
-                .call(
-                    name,
-                    serde_json::from_value(input).unwrap(),
-                    credential,
-                    CancellationToken::new(),
-                )
-                .await
-        }
+        async move { dispatch(&service, &name, input, credential, CancellationToken::new()).await }
     };
-    let response = invoke("graphit_git_status", json!({"input":{}})).await;
+    let response = invoke("graphit_git", json!({})).await;
     assert_eq!(response.is_error, Some(false));
     let value: Value = typed_value(&response);
     let nested_row = value["entries"]
@@ -3038,7 +2761,7 @@ async fn git_inspection_nested_linked_scope_revocation_and_deadline() {
     assert_eq!(nested_row["submodule"]["worktree_changed"], true);
     assert_eq!(nested_row["submodule"]["index_id"], id);
     assert_eq!(nested_row["submodule"]["checked_out_head_id"], id);
-    let response = invoke("graphit_git_diff", json!({"input":{}})).await;
+    let response = invoke("graphit_git", json!({"diff":"worktree"})).await;
     assert_eq!(response.is_error, Some(false));
     let value: Value = typed_value(&response);
     let gitlink = value["patches"]
@@ -3057,7 +2780,14 @@ async fn git_inspection_nested_linked_scope_revocation_and_deadline() {
         &[Permission::InspectGit],
         Duration::from_secs(90),
     );
-    let response=server.call("graphit_git_diff".into(),serde_json::from_value(json!({"selection":{"project_dir":graphit_core::native_path::NativePath::new(peer.clone()).unwrap()},"input":{}})).unwrap(),role_credential(&peer_ref,&peer_bearer,server.0.task.content),CancellationToken::new()).await;
+    let response = dispatch(
+        &server,
+        "graphit_git",
+        json!({"project":peer.to_str().unwrap(),"diff":"worktree"}),
+        role_credential(&peer_ref, &peer_bearer, server.0.task.content),
+        CancellationToken::new(),
+    )
+    .await;
     assert_eq!(response.is_error, Some(false));
     let value: Value = typed_value(&response);
     assert!(value["patches"].as_array().unwrap().iter().any(|p| {
@@ -3085,7 +2815,7 @@ async fn git_inspection_nested_linked_scope_revocation_and_deadline() {
     let outside = temp.path().join("outside");
     std::fs::rename(&nested, &outside).unwrap();
     symlink(&outside, &nested).unwrap();
-    let response = invoke("graphit_git_status", json!({"input":{}})).await;
+    let response = invoke("graphit_git", json!({})).await;
     assert_eq!(response.is_error, Some(false));
     let value: Value = typed_value(&response);
     let changed: Vec<_> = value["entries"]
@@ -3116,7 +2846,7 @@ async fn git_inspection_nested_linked_scope_revocation_and_deadline() {
         &root,
         &["config", "core.worktree", outside.to_str().unwrap()],
     );
-    let response = invoke("graphit_git_status", json!({"input":{}})).await;
+    let response = invoke("graphit_git", json!({})).await;
     assert_eq!(response.is_error, Some(false));
     let value: Value = typed_value(&response);
     assert!(
@@ -3136,7 +2866,7 @@ async fn git_inspection_nested_linked_scope_revocation_and_deadline() {
     std::fs::remove_file(root.join("tracked")).unwrap();
     symlink("link-target", root.join("tracked")).unwrap();
     git_fixture_command(&root, &["add", "tracked"]);
-    let response = invoke("graphit_git_status", json!({"input":{}})).await;
+    let response = invoke("graphit_git", json!({})).await;
     assert_eq!(response.is_error, Some(false));
     let value: Value = typed_value(&response);
     assert!(value["entries"].as_array().unwrap().iter().any(|row| {
@@ -3145,7 +2875,7 @@ async fn git_inspection_nested_linked_scope_revocation_and_deadline() {
             && row["old_entry_kind"] == "blob"
             && row["new_entry_kind"] == "link"
     }));
-    let response = invoke("graphit_git_diff", json!({"input":{"comparison":"staged"}})).await;
+    let response = invoke("graphit_git", json!({"diff":"staged"})).await;
     assert_eq!(response.is_error, Some(false));
     std::fs::remove_file(root.join("tracked")).unwrap();
     std::fs::write(root.join("tracked"), "alpha\n").unwrap();
@@ -3170,7 +2900,7 @@ async fn git_inspection_nested_linked_scope_revocation_and_deadline() {
             &format!("160000,{parent_id},added-module"),
         ],
     );
-    let response = invoke("graphit_git_status", json!({"input":{}})).await;
+    let response = invoke("graphit_git", json!({})).await;
     assert_eq!(response.is_error, Some(false));
     let value: Value = typed_value(&response);
     let rows = value["entries"].as_array().unwrap();
@@ -3181,7 +2911,7 @@ async fn git_inspection_nested_linked_scope_revocation_and_deadline() {
     assert!(rows.iter().any(|r| r["phase"] == "tree_index"
         && r["kind"] == "added"
         && r["new_entry_kind"] == "commit"));
-    let response = invoke("graphit_git_diff", json!({"input":{"comparison":"staged"}})).await;
+    let response = invoke("graphit_git", json!({"diff":"staged"})).await;
     assert_eq!(response.is_error, Some(false));
     let value: Value = typed_value(&response);
     assert!(
@@ -3194,7 +2924,7 @@ async fn git_inspection_nested_linked_scope_revocation_and_deadline() {
                 && p["gitlink_new_id"] == parent_id)
     );
     git_fixture_command(&root, &["update-index", "--force-remove", "nested"]);
-    let response = invoke("graphit_git_status", json!({"input":{}})).await;
+    let response = invoke("graphit_git", json!({})).await;
     assert_eq!(response.is_error, Some(false));
     let value: Value = typed_value(&response);
     assert!(
@@ -3221,7 +2951,7 @@ async fn git_inspection_nested_linked_scope_revocation_and_deadline() {
             &format!("100644,{},nested", blob.trim()),
         ],
     );
-    let response = invoke("graphit_git_diff", json!({"input":{"comparison":"staged"}})).await;
+    let response = invoke("graphit_git", json!({"diff":"staged"})).await;
     assert_eq!(response.is_error, Some(true));
     let value: Value = typed_value(&response);
     assert_eq!(value["io_kind"], "Unsupported");
@@ -3257,7 +2987,7 @@ async fn git_inspection_nested_linked_scope_revocation_and_deadline() {
         .write_all(entries.as_bytes())
         .unwrap();
     assert!(child.wait_with_output().unwrap().status.success());
-    let response = invoke("graphit_git_status", json!({"input":{}})).await;
+    let response = invoke("graphit_git", json!({})).await;
     assert_eq!(response.is_error, Some(false));
     let value: Value = typed_value(&response);
     assert!(
@@ -3268,11 +2998,7 @@ async fn git_inspection_nested_linked_scope_revocation_and_deadline() {
             .any(|r| r["kind"] == "conflict")
     );
     for comparison in ["worktree", "staged"] {
-        let response = invoke(
-            "graphit_git_diff",
-            json!({"input":{"comparison":comparison}}),
-        )
-        .await;
+        let response = invoke("graphit_git", json!({"diff":comparison})).await;
         assert_eq!(response.is_error, Some(true));
         let value: Value = typed_value(&response);
         assert_eq!(value["io_kind"], "Unsupported");
@@ -3283,7 +3009,7 @@ async fn git_inspection_nested_linked_scope_revocation_and_deadline() {
     let (started, entered) = std::sync::mpsc::channel();
     let (release, resume) = oneshot::channel();
     *server.0.before_delivery.lock().unwrap() = Some((started, resume));
-    let pending = tokio::spawn(invoke("graphit_git_status", json!({"input":{}})));
+    let pending = tokio::spawn(invoke("graphit_git", json!({})));
     entered.recv_timeout(Duration::from_secs(5)).unwrap();
     let cancel = Cancellation::default();
     let original = request(&cancel, server.0.task.content);
@@ -3313,14 +3039,14 @@ async fn git_inspection_nested_linked_scope_revocation_and_deadline() {
     let service = server.clone();
     let credential = role_credential(&reference, &bearer, server.0.task.content);
     let pending = tokio::spawn(async move {
-        service
-            .call(
-                "graphit_git_status".into(),
-                serde_json::from_value(json!({"input":{}})).unwrap(),
-                credential,
-                CancellationToken::new(),
-            )
-            .await
+        dispatch(
+            &service,
+            "graphit_git",
+            json!({}),
+            credential,
+            CancellationToken::new(),
+        )
+        .await
     });
     let cancel = entered.recv_timeout(Duration::from_secs(5)).unwrap();
     let response = pending.await.unwrap();
@@ -3514,30 +3240,44 @@ async fn actual_role_live_selection_add_switch_and_current_rescan() {
     .await;
     assert!(!peer.list_all_tools().await.unwrap().is_empty());
     assert!(first.list_all_tools().await.is_err());
-    let denied = call(&first, "graphit_memory_list", json!({"input":{}}), true).await;
-    assert_eq!(denied["code"], "authentication_or_permission_denied");
+    let denied = call(&first, "graphit_memory_search", json!({}), true).await;
+    assert_eq!(
+        denied["error"]["code"],
+        "authentication_or_permission_denied"
+    );
     let (peer_owner, mut peer_batches) = memory_rescan_owner(peer_context).await;
     // Publish the current owner's handles after the HTTP handler was already cloned.
     server
         .attach_memory_rescans(Arc::from([peer_owner.rescan_handle()]))
         .unwrap();
-    let created = call(&peer, "graphit_memory_insert", json!({"input":{
-        "idempotency_key":"live-peer", "title":"Current peer", "body":"actual peer body", "classification":"decision"
-    }}), false).await;
+    let created = call(
+        &peer,
+        "graphit_memory_save",
+        json!({"title":"Current peer", "body":"actual peer body", "classification":"decision"}),
+        false,
+    )
+    .await;
     expect_memory_rescan(&mut peer_batches).await;
     expect_no_memory_rescan(&mut first_batches).await;
     let found = call(
         &peer,
         "graphit_memory_get",
-        json!({"input":{"id":created["result"]["id"]}}),
+        json!({"id":created["id"]}),
         false,
     )
     .await;
     assert_eq!(found["memory"]["body"], "actual peer body");
-    let foreign = call(&peer, "graphit_memory_list", json!({
-        "selection":{"project_dir":graphit_core::native_path::NativePath::new(projects[0].0.root().to_owned()).unwrap()}, "input":{}
-    }), true).await;
-    assert_eq!(foreign["code"], "authentication_or_permission_denied");
+    let foreign = call(
+        &peer,
+        "graphit_memory_search",
+        json!({"project":projects[0].0.root().to_str().unwrap()}),
+        true,
+    )
+    .await;
+    assert_eq!(
+        foreign["error"]["code"],
+        "authentication_or_permission_denied"
+    );
     live.retire_checkout(projects[1].1, projects[1].0.root())
         .unwrap();
     assert!(peer.list_all_tools().await.is_err());
@@ -3585,9 +3325,14 @@ async fn actual_role_live_retirement_gates_before_store_and_after_confirmed_writ
             "retired-before"
         };
         let pending = tokio::spawn(async move {
-            handler.call("graphit_memory_insert".into(), serde_json::from_value(json!({"input":{
-                "idempotency_key":key,"title":key,"body":"actual native publication","classification":"decision"
-            }})).unwrap(), credential, CancellationToken::new()).await
+            dispatch(
+                &handler,
+                "graphit_memory_save",
+                json!({"title":key,"body":"actual native publication","classification":"decision"}),
+                credential,
+                CancellationToken::new(),
+            )
+            .await
         });
         tokio::task::spawn_blocking(move || {
             observed.recv_timeout(Duration::from_secs(10)).unwrap()
@@ -3598,27 +3343,27 @@ async fn actual_role_live_retirement_gates_before_store_and_after_confirmed_writ
             .unwrap();
         release.send(()).unwrap();
         let result = pending.await.unwrap();
-        assert_eq!(result.is_error, Some(true));
         let value: Value = typed_value(&result);
         if after_commit {
-            assert_eq!(value["code"], "write_confirmed");
-            assert_eq!(value["cause"]["code"], "selection_unavailable");
-            assert!(value["memory"]["id"].is_string());
-            assert_eq!(value["memory"]["revision"], 1);
+            // A committed write stays a success after a late selection failure.
+            assert_eq!(result.is_error, Some(false));
+            assert!(value["id"].is_string());
+            assert_eq!(value["revision"], 1);
         } else {
+            assert_eq!(result.is_error, Some(true));
             assert_eq!(value["code"], "selection_unavailable");
         }
     }
     // Reinstating operational membership leaves the original real grant unchanged.
     live.replace(Arc::clone(&projects), 0).unwrap();
-    let result = server
-        .call(
-            "graphit_memory_list".into(),
-            serde_json::from_value(json!({"input":{}})).unwrap(),
-            role_credential(&reference, &bearer, server.0.task.content),
-            CancellationToken::new(),
-        )
-        .await;
+    let result = dispatch(
+        &server,
+        "graphit_memory_search",
+        json!({}),
+        role_credential(&reference, &bearer, server.0.task.content),
+        CancellationToken::new(),
+    )
+    .await;
     assert_eq!(result.is_error, Some(false));
     let value: Value = typed_value(&result);
     assert!(
@@ -3846,14 +3591,14 @@ async fn actual_role_live_git_retirement_before_inspection_and_delivery() {
         let handler = server.clone();
         let credential = role_credential(&reference, &bearer, server.0.task.content);
         let pending = tokio::spawn(async move {
-            handler
-                .call(
-                    "graphit_git_status".into(),
-                    serde_json::from_value(json!({"input":{}})).unwrap(),
-                    credential,
-                    CancellationToken::new(),
-                )
-                .await
+            dispatch(
+                &handler,
+                "graphit_git",
+                json!({}),
+                credential,
+                CancellationToken::new(),
+            )
+            .await
         });
         tokio::task::spawn_blocking(move || {
             observed.recv_timeout(Duration::from_secs(10)).unwrap()
@@ -4005,7 +3750,7 @@ async fn role_hook_v3_actual_factory_catalogue_complete_memory_and_tracker_quiet
         )
         .await;
         assert!(
-            client
+            !client
                 .peer()
                 .list_all_tools()
                 .await
@@ -4016,14 +3761,10 @@ async fn role_hook_v3_actual_factory_catalogue_complete_memory_and_tracker_quiet
         for event in ["SessionStart", "UserPromptSubmit"] {
             let result = client
                 .peer()
-                .call_tool(
-                    CallToolRequestParams::new("graphit_session_hook").with_arguments(
-                        json!({"input":{"engine":"kiro","event":event}})
-                            .as_object()
-                            .unwrap()
-                            .clone(),
-                    ),
-                )
+                .call_tool(tool(
+                    "graphit_session_hook",
+                    json!({"input":{"engine":"kiro","event":event}}),
+                ))
                 .await
                 .unwrap();
             assert_eq!(result.is_error, Some(false));
@@ -4065,17 +3806,12 @@ async fn role_hook_v3_authentication_scope_modules_absence_errors_and_bounds() {
         &[Permission::Read(Module::Memory)],
         Duration::from_secs(60),
     );
-    let input = || {
-        serde_json::from_value::<Arguments>(
-            json!({"input":{"engine":"kiro","event":"SessionStart"}}),
-        )
-        .unwrap()
-    };
+    let input = || json!({"input":{"engine":"kiro","event":"SessionStart"}});
     let original_credential = || role_credential(&reference, &bearer, server.0.task.content);
     let absent = server
-        .call(
-            "graphit_session_hook".into(),
-            input(),
+        .dispatch(
+            tool("graphit_session_hook", input()),
+            &HeaderMap::new(),
             original_credential(),
             CancellationToken::new(),
         )
@@ -4096,9 +3832,9 @@ async fn role_hook_v3_authentication_scope_modules_absence_errors_and_bounds() {
     ] {
         assert_eq!(
             server
-                .call(
-                    "graphit_session_hook".into(),
-                    serde_json::from_value(args).unwrap(),
+                .dispatch(
+                    tool("graphit_session_hook", args),
+                    &HeaderMap::new(),
                     original_credential(),
                     CancellationToken::new()
                 )
@@ -4109,9 +3845,9 @@ async fn role_hook_v3_authentication_scope_modules_absence_errors_and_bounds() {
     }
     assert_eq!(
         server
-            .call(
-                "graphit_session_hook".into(),
-                input(),
+            .dispatch(
+                tool("graphit_session_hook", input()),
+                &HeaderMap::new(),
                 role_credential(&wrong, &bearer, server.0.task.content),
                 CancellationToken::new()
             )
@@ -4121,9 +3857,9 @@ async fn role_hook_v3_authentication_scope_modules_absence_errors_and_bounds() {
     );
     assert_eq!(
         server
-            .call(
-                "graphit_session_hook".into(),
-                input(),
+            .dispatch(
+                tool("graphit_session_hook", input()),
+                &HeaderMap::new(),
                 Credential {
                     role_binding: None,
                     bearer: Zeroizing::new(raw.clone()),
@@ -4148,9 +3884,9 @@ async fn role_hook_v3_authentication_scope_modules_absence_errors_and_bounds() {
             )
             .unwrap();
         let quiet = server
-            .call(
-                "graphit_session_hook".into(),
-                input(),
+            .dispatch(
+                tool("graphit_session_hook", input()),
+                &HeaderMap::new(),
                 original_credential(),
                 CancellationToken::new(),
             )
@@ -4159,9 +3895,9 @@ async fn role_hook_v3_authentication_scope_modules_absence_errors_and_bounds() {
         assert!(quiet.content[0].as_text().unwrap().text.is_empty());
         assert_eq!(
             server
-                .call(
-                    "graphit_session_hook".into(),
-                    input(),
+                .dispatch(
+                    tool("graphit_session_hook", input()),
+                    &HeaderMap::new(),
                     role_credential(&wrong, &bearer, server.0.task.content),
                     CancellationToken::new()
                 )
@@ -4187,9 +3923,9 @@ async fn role_hook_v3_authentication_scope_modules_absence_errors_and_bounds() {
         .content
         .max_output_bytes = 8;
     let bounded = server
-        .call(
-            "graphit_session_hook".into(),
-            input(),
+        .dispatch(
+            tool("graphit_session_hook", input()),
+            &HeaderMap::new(),
             role_credential(&reference, &bearer, server.0.task.content),
             CancellationToken::new(),
         )
@@ -4215,9 +3951,9 @@ async fn role_hook_v3_authentication_scope_modules_absence_errors_and_bounds() {
         .max_output_bytes = maximum;
     assert_eq!(
         server
-            .call(
-                "graphit_session_hook".into(),
-                input(),
+            .dispatch(
+                tool("graphit_session_hook", input()),
+                &HeaderMap::new(),
                 role_credential(&reference, &bearer, server.0.task.content),
                 CancellationToken::new()
             )
@@ -4303,17 +4039,13 @@ async fn role_hook_v3_original_cancel_drop_and_transport_owner_join() {
         let (started, ready) = std::sync::mpsc::channel();
         let (release, waiting) = oneshot::channel();
         *server.0.gate.lock().unwrap() = Some((started, waiting));
-        let mut call = Box::pin(
-            proxy.call_tool_original(
-                CallToolRequestParams::new("graphit_session_hook").with_arguments(
-                    json!({"input":{"engine":"kiro","event":"SessionStart"}})
-                        .as_object()
-                        .unwrap()
-                        .clone(),
-                ),
-                &original,
+        let mut call = Box::pin(proxy.call_tool_original(
+            tool(
+                "graphit_session_hook",
+                json!({"input":{"engine":"kiro","event":"SessionStart"}}),
             ),
-        );
+            &original,
+        ));
         let ready = tokio::task::spawn_blocking(move || {
             ready.recv_timeout(Duration::from_secs(5)).unwrap()
         });
@@ -4440,10 +4172,14 @@ async fn role_hook_v3_published_empty_store_failure_expiry_and_retirement() {
         Duration::from_secs(60),
     );
     for memory in &memories {
-        let result = server.call("graphit_memory_unmark_mandatory".into(),
-            serde_json::from_value(json!({"input":{"id":memory.id,"expected_revision":memory.revision,
-                "idempotency_key":format!("hook-empty-{}",memory.id),"reason":"Qualify published empty mandatory selection"}})).unwrap(),
-            role_credential(&scribe_ref,&scribe_bearer,server.0.task.content),CancellationToken::new()).await;
+        let result = dispatch(
+            &server,
+            "graphit_memory_save",
+            json!({"id":memory.id,"mandatory":false}),
+            role_credential(&scribe_ref, &scribe_bearer, server.0.task.content),
+            CancellationToken::new(),
+        )
+        .await;
         assert_eq!(result.is_error, Some(false));
     }
     let (_session, _run, reference, bearer) = credential(
@@ -4453,16 +4189,11 @@ async fn role_hook_v3_published_empty_store_failure_expiry_and_retirement() {
         &[Permission::Read(Module::Memory)],
         Duration::from_secs(60),
     );
-    let args = || {
-        serde_json::from_value::<Arguments>(
-            json!({"input":{"engine":"kiro","event":"SessionStart"}}),
-        )
-        .unwrap()
-    };
+    let args = || json!({"input":{"engine":"kiro","event":"SessionStart"}});
     let empty = server
-        .call(
-            "graphit_session_hook".into(),
-            args(),
+        .dispatch(
+            tool("graphit_session_hook", args()),
+            &HeaderMap::new(),
             role_credential(&reference, &bearer, server.0.task.content),
             CancellationToken::new(),
         )
@@ -4484,9 +4215,9 @@ async fn role_hook_v3_published_empty_store_failure_expiry_and_retirement() {
     std::fs::rename(&corpus, &retained).unwrap();
     std::fs::write(&corpus, b"actual invalid native corpus shape").unwrap();
     let failed = server
-        .call(
-            "graphit_session_hook".into(),
-            args(),
+        .dispatch(
+            tool("graphit_session_hook", args()),
+            &HeaderMap::new(),
             role_credential(&reference, &bearer, server.0.task.content),
             CancellationToken::new(),
         )
@@ -4505,9 +4236,9 @@ async fn role_hook_v3_published_empty_store_failure_expiry_and_retirement() {
     );
     tokio::time::sleep(Duration::from_millis(30)).await;
     let expired = server
-        .call(
-            "graphit_session_hook".into(),
-            args(),
+        .dispatch(
+            tool("graphit_session_hook", args()),
+            &HeaderMap::new(),
             role_credential(&expired_ref, &expired_bearer, server.0.task.content),
             CancellationToken::new(),
         )
@@ -4518,8 +4249,9 @@ async fn role_hook_v3_published_empty_store_failure_expiry_and_retirement() {
     let (started, ready) = std::sync::mpsc::channel();
     let (release, waiting) = oneshot::channel();
     *server.0.gate.lock().unwrap() = Some((started, waiting));
-    let mut call = Box::pin(server.call(
-        "graphit_session_hook".into(),
+    let mut call = Box::pin(dispatch(
+        &server,
+        "graphit_session_hook",
         args(),
         role_credential(&reference, &bearer, server.0.task.content),
         CancellationToken::new(),
@@ -4544,139 +4276,11 @@ async fn role_hook_v3_published_empty_store_failure_expiry_and_retirement() {
 mod ast;
 #[cfg(target_os = "linux")]
 mod hub;
-#[cfg(target_os = "linux")]
-mod instructions;
 mod knowledge_search;
 #[cfg(target_os = "linux")]
 mod references;
 #[cfg(target_os = "linux")]
 mod sync_history;
-
-#[tokio::test]
-async fn role_socket_output_modes_preserve_typed_results_errors_and_hook_contract() {
-    use graphit_core::structured_output::{Limits, OutputFormat, encode};
-    let (_temp, server, raw) = fixture();
-    let (_session, _run, reference, bearer) = credential(
-        &server,
-        &raw,
-        Role::Scout,
-        &[Permission::Read(Module::Memory)],
-        Duration::from_secs(60),
-    );
-    let (uri, serving) = serve(&server).await;
-    let client = connect(
-        &uri,
-        role_credential(&reference, &bearer, server.0.task.content),
-    )
-    .await;
-    let tools = client.list_all_tools().await.unwrap();
-    let schema = &tools
-        .iter()
-        .find(|tool| tool.name == "graphit_memory_list")
-        .unwrap()
-        .input_schema;
-    assert_eq!(schema["properties"]["ai_optimized"]["type"], "boolean");
-    assert_eq!(schema["properties"]["ai_optimized"]["default"], true);
-    let hook = tools
-        .iter()
-        .find(|tool| tool.name == "graphit_session_hook")
-        .unwrap();
-    assert!(
-        hook.input_schema["properties"]
-            .get("ai_optimized")
-            .is_none()
-    );
-    let json = client
-        .call_tool(
-            CallToolRequestParams::new("graphit_memory_list").with_arguments(
-                json!({"input":{},"ai_optimized":false})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            ),
-        )
-        .await
-        .unwrap();
-    assert_eq!(json.is_error, Some(false));
-    let value = json.structured_content.as_ref().unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&json.content[0].as_text().unwrap().text).unwrap(),
-        *value
-    );
-    let expected = encode(
-        value,
-        OutputFormat::Toon,
-        Limits {
-            max_depth: 64,
-            max_nodes: 10_000,
-            max_input_bytes: 1_048_576,
-            max_output_bytes: 1_048_576,
-        },
-    )
-    .unwrap();
-    for arguments in [json!({"input":{}}), json!({"input":{},"ai_optimized":true})] {
-        let result = client
-            .call_tool(
-                CallToolRequestParams::new("graphit_memory_list")
-                    .with_arguments(arguments.as_object().unwrap().clone()),
-            )
-            .await
-            .unwrap();
-        assert_eq!(result.is_error, Some(false));
-        assert!(result.structured_content.is_none());
-        assert_eq!(result.content.len(), 1);
-        assert_eq!(result.content[0].as_text().unwrap().text, expected.as_str());
-    }
-    for invalid in [Value::Null, json!("true"), json!(1)] {
-        assert!(
-            client
-                .call_tool(
-                    CallToolRequestParams::new("graphit_memory_list").with_arguments(
-                        json!({"input":{},"ai_optimized":invalid})
-                            .as_object()
-                            .unwrap()
-                            .clone()
-                    )
-                )
-                .await
-                .is_err()
-        );
-    }
-    let denied = client
-        .call_tool(
-            CallToolRequestParams::new("graphit_memory_insert").with_arguments(
-                json!({"input":{"idempotency_key":"toon-denied","title":"never admitted","body":"denied","classification":"decision"}})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            ),
-        )
-        .await
-        .unwrap();
-    assert_eq!(denied.is_error, Some(true));
-    assert!(denied.structured_content.is_none());
-    assert!(
-        denied.content[0]
-            .as_text()
-            .unwrap()
-            .text
-            .contains("authentication_or_permission_denied")
-    );
-    let credential = role_credential(&reference, &bearer, server.0.task.content);
-    let internal = server
-        .call(
-            "graphit_memory_list".into(),
-            serde_json::from_value(json!({"input":{}})).unwrap(),
-            credential,
-            CancellationToken::new(),
-        )
-        .await;
-    assert!(internal.structured_content.is_some());
-    assert!(internal.content.is_empty());
-    client.cancel().await.unwrap();
-    server.shutdown().await.unwrap();
-    serving.await.unwrap().unwrap();
-}
 
 #[tokio::test]
 async fn configured_installation_link_preserves_native_paths_and_current_reads() {
@@ -4738,64 +4342,6 @@ async fn configured_installation_link_preserves_native_paths_and_current_reads()
     let rebound = rebound.unwrap();
     assert_eq!(rebound.0.policy.source.installation.root(), alias);
     rebound.shutdown().await.unwrap();
-    bound.shutdown().await.unwrap();
-    original_server.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn role_hub_registry_reads_configured_path_without_rewriting_metadata() {
-    let (_temp, original_server, raw) = fixture();
-    let snapshot = original_server.0.live_projects.snapshot().unwrap();
-    let mut policy = original_server.0.policy.clone();
-    let root = policy.source.installation.root();
-    let logical = root.to_path_buf();
-    let logical_paths = InstallationPaths::resolve(
-        policy.source.installation.brand().clone(),
-        policy.source.installation.start_directory(),
-        policy.source.installation.home_directory(),
-        Some(&logical),
-    )
-    .unwrap();
-    let StoreOwner::Installation { installation_id } =
-        original_server.0.auth.installation().owner()
-    else {
-        panic!("installation scope expected")
-    };
-    policy.source.registry = HubRegistry::global(
-        &logical_paths,
-        installation_id,
-        policy.source.registry.limits(),
-    )
-    .unwrap();
-    let expected_path = policy.source.registry.path();
-    let bound = RoleToolServer::new(
-        Arc::clone(&original_server.0.auth),
-        Arc::clone(&snapshot.projects),
-        snapshot.current.unwrap(),
-        policy,
-        CancellationToken::new(),
-    )
-    .unwrap();
-    let (_session, _run, reference, bearer) = credential(
-        &bound,
-        &raw,
-        Role::Scout,
-        &[Permission::Read(Module::Hub)],
-        Duration::from_secs(60),
-    );
-    let response = bound
-        .call(
-            "graphit_hub_list".into(),
-            serde_json::from_value(json!({"input":{"scope":"global_installation","limit":8}}))
-                .unwrap(),
-            role_credential(&reference, &bearer, bound.0.task.content),
-            CancellationToken::new(),
-        )
-        .await;
-    assert_eq!(response.is_error, Some(false));
-    assert_eq!(typed_value(&response)["entries"], json!([]));
-    assert_eq!(bound.0.policy.source.registry.path(), expected_path);
-    assert!(!expected_path.exists());
     bound.shutdown().await.unwrap();
     original_server.shutdown().await.unwrap();
 }

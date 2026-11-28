@@ -20,6 +20,12 @@ fn http_client() -> reqwest::Client {
         .expect("loopback fixture HTTP client")
 }
 
+/// Agent catalogue results are TOON text.
+fn toon(result: &rmcp::model::CallToolResult) -> serde_json::Value {
+    graphit_core::structured_output::decode_toon(&result.content[0].as_text().unwrap().text)
+        .expect("TOON result")
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn imported_context_through_proxy_never_injects_current_project_or_version() -> TestResult {
     let fixture = support::Fixture::in_directory(
@@ -68,7 +74,7 @@ async fn imported_context_through_proxy_never_injects_current_project_or_version
     let client = ().serve(local).await?;
     for (id, text) in [("vendorA/context", "A raw"), ("vendorB/context", "B raw")] {
         let call = CallToolRequestParams::new("graphit_ast_source").with_arguments(
-            json!({"path":"same","context":format!("{id}@release-1")})
+            json!({"path":"same","project":format!("{id}@release-1")})
                 .as_object()
                 .unwrap()
                 .clone(),
@@ -132,31 +138,22 @@ async fn sdk_stdio_forwards_real_source_catalog_text_empty_and_schema() -> TestR
         serde_json::to_value(&tools)?,
         serde_json::to_value(&actual_catalog)?
     );
-    assert_eq!(tools[0].name, "graphit_ast_source");
-    #[cfg(target_os = "linux")]
-    {
-        assert!(
-            tools
-                .iter()
-                .any(|tool| tool.name == "graphit_memory_search")
-        );
-        let memory = || {
-            CallToolRequestParams::new("graphit_memory_search").with_arguments(
-                json!({"text":"catalog authority", "top_k":1})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            )
-        };
-        let expected = direct.peer().call_tool(memory()).await?;
-        let forwarded = client.peer().call_tool(memory()).await?;
-        // Read(Ast) never authorizes Memory, on either authenticated path.
-        assert_eq!(expected.is_error, Some(true));
-        assert_eq!(
-            serde_json::to_value(&forwarded)?,
-            serde_json::to_value(&expected)?
-        );
-    }
+    assert_eq!(tools[0].name, "graphit_ast_search");
+    // Arguments are checked against the entry schema: a tool error, identical on both paths.
+    let invalid = CallToolRequestParams::new("graphit_ast_source").with_arguments(
+        json!({"path":"raw","unknown":true})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    let expected = direct.peer().call_tool(invalid.clone()).await?;
+    let forwarded = client.peer().call_tool(invalid).await?;
+    assert_eq!(expected.is_error, Some(true));
+    assert_eq!(toon(&expected)["error"]["code"], "invalid_arguments");
+    assert_eq!(
+        serde_json::to_value(&forwarded)?,
+        serde_json::to_value(&expected)?
+    );
     let unknown = client
         .peer()
         .call_tool(CallToolRequestParams::new("unlisted_tool"))
@@ -167,10 +164,6 @@ async fn sdk_stdio_forwards_real_source_catalog_text_empty_and_schema() -> TestR
     };
     assert_eq!(error.code, ErrorCode::METHOD_NOT_FOUND);
     direct.cancel().await?;
-    assert_eq!(
-        tools[0].input_schema.get("additionalProperties"),
-        Some(&json!(false))
-    );
     for (args, expected) in [
         (json!({"path":"raw"}), "\u{feff}a\r\nβ\0\r\n"),
         (json!({"path":"empty"}), ""),
@@ -192,23 +185,6 @@ async fn sdk_stdio_forwards_real_source_catalog_text_empty_and_schema() -> TestR
                 .map(|c| c.as_text().unwrap().text.as_str())
                 .collect::<String>(),
             expected
-        );
-    }
-    for args in [
-        json!({"path":"raw","head":null}),
-        json!({"path":"raw","regex":null}),
-        json!({"path":"raw","head":1.5}),
-        json!({"path":"raw","unknown":true}),
-    ] {
-        assert!(
-            client
-                .peer()
-                .call_tool(
-                    CallToolRequestParams::new("graphit_ast_source")
-                        .with_arguments(args.as_object().unwrap().clone())
-                )
-                .await
-                .is_err()
         );
     }
     client.cancel().await?;
@@ -348,43 +324,15 @@ async fn same_stdio_proxy_discovers_replacement_endpoint_for_each_new_request() 
         first_result.content[0].as_text().unwrap().text,
         "first endpoint payload"
     );
-    #[cfg(target_os = "linux")]
-    let memory = || {
-        CallToolRequestParams::new("graphit_memory_search").with_arguments(
-            json!({"text":"endpoint authority","top_k":1})
-                .as_object()
-                .unwrap()
-                .clone(),
-        )
-    };
-    #[cfg(target_os = "linux")]
-    let expected_memory = {
-        let result = client.peer().call_tool(memory()).await?;
-        assert_eq!(result.is_error, Some(true));
-        assert!(!result.content.iter().any(|content| {
-            content
-                .as_text()
-                .is_some_and(|text| text.text.contains("Source forwarding failed ("))
-        }));
-        serde_json::to_value(result)?
-    };
     let first_address = first.address;
     assert!(first.stop().await?);
-    assert_eq!(
-        client.peer().call_tool(source()).await?.is_error,
-        Some(true)
-    );
-    #[cfg(target_os = "linux")]
-    {
-        let missing = client.peer().call_tool(memory()).await?;
-        assert_eq!(missing.is_error, Some(true));
-        assert!(missing.content.iter().any(|content| {
-            content
-                .as_text()
-                .is_some_and(|text| text.text.contains("stage=discovery, category=not_found"))
-        }));
-        assert_ne!(serde_json::to_value(missing)?, expected_memory);
-    }
+    let missing = client.peer().call_tool(source()).await?;
+    assert_eq!(missing.is_error, Some(true));
+    assert!(missing.content.iter().any(|content| {
+        content
+            .as_text()
+            .is_some_and(|text| text.text.contains("stage=discovery, category=not_found"))
+    }));
     assert!(!fixture.paths.global_path(&["daemon", "mcp.json"])?.exists());
     // Keep the old port reserved, proving that the next request cannot reuse it.
     let old_port = std::net::TcpListener::bind(first_address)?;
@@ -397,14 +345,6 @@ async fn same_stdio_proxy_discovers_replacement_endpoint_for_each_new_request() 
         replacement.content[0].as_text().unwrap().text,
         "replacement endpoint payload"
     );
-    #[cfg(target_os = "linux")]
-    {
-        // The Source's real Read(Ast) authority still denies Memory after replacement.
-        assert_eq!(
-            serde_json::to_value(client.peer().call_tool(memory()).await?)?,
-            expected_memory
-        );
-    }
     client.cancel().await?;
     joined.await??;
     proxy.shutdown().await?;
@@ -536,12 +476,17 @@ async fn root_proxy_project_defaults_preserve_explicit_other_project_and_version
     let server = proxy.clone();
     let joined = tokio::spawn(async move { server.serve_stream(read, write).await });
     let client = ().serve(local).await?;
+    let first = first.to_str().unwrap();
+    let second = second.to_str().unwrap();
     for (arguments, expected) in [
         (json!({"path":"selected"}), "FIRST"),
-        (json!({"path":"selected","project_dir":first}), "FIRST"),
-        (json!({"path":"selected","project_version":"main"}), "FIRST"),
+        (json!({"path":"selected","project":first}), "FIRST"),
         (
-            json!({"path":"selected","project_dir":second,"project_version":"feature"}),
+            json!({"path":"selected","project":format!("{first}@main")}),
+            "FIRST",
+        ),
+        (
+            json!({"path":"selected","project":format!("{second}@feature")}),
             "SECOND",
         ),
     ] {
@@ -558,14 +503,10 @@ async fn root_proxy_project_defaults_preserve_explicit_other_project_and_version
 
     #[cfg(target_os = "linux")]
     {
-        let second_path = serde_json::to_value(graphit_core::native_path::NativePath::new(
-            second.to_path_buf(),
-        )?)?;
-        // Valid semantic selections reach the missing hook (503). A different
-        // explicit root without its required version remains an invalid request (400).
+        // Valid semantic selections reach the missing hook (503).
         for arguments in [
-            json!({"ai_optimized":false,"query":"selection"}),
-            json!({"ai_optimized":false,"query":"selection","project_dir":second_path,"project_version":"main"}),
+            json!({"query":"selection"}),
+            json!({"query":"selection","project":format!("{second}@main")}),
         ] {
             let result = client
                 .peer()
@@ -575,117 +516,23 @@ async fn root_proxy_project_defaults_preserve_explicit_other_project_and_version
                 )
                 .await?;
             assert_eq!(result.is_error, Some(true));
-            assert_eq!(
-                result.structured_content,
-                Some(json!({"status":"error","http_status":503,"message":"not connected"}))
-            );
+            assert_eq!(toon(&result)["error"]["message"], "not connected");
         }
-        let result = client
-            .peer()
-            .call_tool(
-                CallToolRequestParams::new("graphit_ast_search").with_arguments(
-                    json!({"ai_optimized":false,"query":"selection","project_dir":second_path})
-                        .as_object()
-                        .unwrap()
-                        .clone(),
-                ),
-            )
-            .await?;
-        assert_eq!(result.is_error, Some(true));
-        assert_eq!(
-            result.structured_content,
-            Some(json!({
-                "status":"error","http_status":400,"message":"invalid graph request"
-            }))
-        );
     }
-    for arguments in [
-        json!({"path":"selected","project_dir":17}),
-        json!({"path":"selected","project_version":17}),
-    ] {
-        let result = client
-            .peer()
-            .call_tool(
-                CallToolRequestParams::new("graphit_ast_source")
-                    .with_arguments(arguments.as_object().unwrap().clone()),
-            )
-            .await;
-        assert!(result.is_err());
-    }
-    client.cancel().await?;
-    joined.await??;
-    proxy.shutdown().await?;
-    assert!(endpoint.stop().await?);
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stdio_proxy_preserves_protocol_error_code_and_domain_error_result() -> TestResult {
-    let fixture = support::Fixture::new();
-    let endpoint = fixture.start().await;
-    let cancel = Cancellation::default();
-    let original = support::request(&cancel);
-    let proxy = SourceProxy::new(
-        fixture.paths.clone(),
-        endpoint.address,
-        http_client(),
-        (support::content(), Duration::from_secs(30)),
-        None,
-        &original,
-    )
-    .await?;
-    let headers = graphit_app::ast_source::runtime_headers(&fixture.paths, &original).await?;
-    let direct = ()
-        .serve(StreamableHttpClientTransport::with_client(
-            http_client(),
-            StreamableHttpClientTransportConfig::with_uri(format!(
-                "http://{}/mcp",
-                endpoint.address
-            ))
-            .custom_headers(headers),
-        ))
-        .await?;
-    let (local, remote) = tokio::io::duplex(65536);
-    let (read, write) = tokio::io::split(remote);
-    let server = proxy.clone();
-    let joined = tokio::spawn(async move { server.serve_stream(read, write).await });
-    let client = ().serve(local).await?;
-    assert!(
-        client
-            .peer()
-            .list_all_tools()
-            .await?
-            .iter()
-            .any(|tool| tool.name == "graphit_memory_search")
-    );
-    let invalid = CallToolRequestParams::new("graphit_memory_search")
-        .with_arguments(json!({"ai_optimized":null}).as_object().unwrap().clone());
-    let error = client
+    // A different root without its version names two retained projects.
+    let result = client
         .peer()
-        .call_tool(invalid)
-        .await
-        .expect_err("invalid flag is a JSON-RPC error");
-    let rmcp::ServiceError::McpError(error) = error else {
-        panic!("expected forwarded MCP protocol error")
-    };
-    assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
-    assert!(error.data.is_none());
-    assert!(error.message.contains("category=rpc_error"));
-    let domain = CallToolRequestParams::new("graphit_memory_search").with_arguments(
-        json!({"text":"catalog authority","top_k":1,"ai_optimized":false})
-            .as_object()
-            .unwrap()
-            .clone(),
-    );
-    let expected = direct.peer().call_tool(domain.clone()).await?;
-    assert_eq!(expected.is_error, Some(true));
-    let actual = client.peer().call_tool(domain).await?;
-    assert_eq!(
-        serde_json::to_value(actual)?,
-        serde_json::to_value(expected)?
-    );
-    direct.cancel().await?;
+        .call_tool(
+            CallToolRequestParams::new("graphit_ast_source").with_arguments(
+                json!({"path":"selected","project":second})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await?;
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(toon(&result)["error"]["code"], "project_ambiguous");
     client.cancel().await?;
     joined.await??;
     proxy.shutdown().await?;

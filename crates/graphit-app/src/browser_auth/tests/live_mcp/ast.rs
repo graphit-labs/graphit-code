@@ -356,33 +356,24 @@ async fn ast_case(
             let mut native = ().serve((read, write)).await.unwrap();
             let tools = native.peer().list_all_tools().await.unwrap();
             assert_eq!(tools.len(), 8);
-            for tool in tools
-                .iter()
-                .filter(|tool| live_agent_tools::is_ast_tool(&tool.name))
-            {
-                assert_eq!(
-                    tool.input_schema["properties"]["context"]["enum"],
-                    json!(session.artifacts)
-                );
-            }
             if matches!(end, End::Incoming) {
                 for (tool, input) in [
-                    ("graphit_ast_schema", json!({"context":selected})),
+                    ("graphit_ast_schema", json!({"project":selector(&selected)})),
                     (
                         "graphit_ast_query",
-                        json!({"context":selected,"query":"MATCH (n:Function) RETURN n.name LIMIT 10"}),
+                        json!({"project":selector(&selected),"cypher":"MATCH (n:Function) RETURN n.name LIMIT 10"}),
                     ),
                     (
                         "graphit_ast_source",
-                        json!({"context":selected,"path":"browser_search.rs","entity":"browser_search_sum","entity_type":"Function","line_numbers":true}),
+                        json!({"project":selector(&selected),"path":"browser_search.rs","entity":"browser_search_sum"}),
                     ),
                     (
                         "graphit_ast_search",
-                        json!({"context":selected,"query":"browser_search_sum","mode":"fts","k":8}),
+                        json!({"project":selector(&selected),"query":"browser_search_sum","mode":"fts","limit":8}),
                     ),
                     (
                         "graphit_ast_source",
-                        json!({"context":selected,"path":"notes.unindexed","pattern":"needle","before":1,"after":1,"line_numbers":true}),
+                        json!({"project":selector(&selected),"path":"notes.unindexed","pattern":"needle"}),
                     ),
                 ] {
                     let result = value(
@@ -450,7 +441,7 @@ async fn ast_case(
                         call(
                             "graphit_ast_source",
                             json!({
-                                "context":selected, "path":"browser_search.rs", "entity":"browser_search_sum", "entity_type":"Function",
+                                "project":selector(&selected), "path":"browser_search.rs", "entity":"browser_search_sum",
                             }),
                         )
                     };
@@ -494,7 +485,7 @@ async fn ast_case(
                         "changed Source must reject stale entity extents"
                     );
                     assert_eq!(
-                        stale.structured_content.unwrap()["error"]["code"],
+                        crate::mcp_output::value(&stale)["error"]["code"],
                         "native_capture_or_registry_failure"
                     );
                     let entity_options: crate::ast_source::SourceParameters = serde_json::from_value(json!({
@@ -534,7 +525,7 @@ async fn ast_case(
                         "FileAbsent cannot use the still-existing physical file"
                     );
                     assert_eq!(
-                        absent.structured_content.unwrap()["error"]["code"],
+                        crate::mcp_output::value(&absent)["error"]["code"],
                         "native_capture_or_registry_failure"
                     );
                     let missing = prepared.source(&entity_options).await.unwrap_err();
@@ -571,18 +562,18 @@ async fn ast_case(
                     );
                 }
                 for (tool, input) in [
-                    ("graphit_ast_schema", json!({"context":imported})),
+                    ("graphit_ast_schema", json!({"project":selector(&imported)})),
                     (
                         "graphit_ast_query",
-                        json!({"context":imported,"query":"MATCH (n:Function) RETURN n.name LIMIT 10"}),
+                        json!({"project":selector(&imported),"cypher":"MATCH (n:Function) RETURN n.name LIMIT 10"}),
                     ),
                     (
                         "graphit_ast_source",
-                        json!({"context":imported,"path":"browser_search.rs","entity":"browser_search_sum","entity_type":"Function","line_numbers":true}),
+                        json!({"project":selector(&imported),"path":"browser_search.rs","entity":"browser_search_sum"}),
                     ),
                     (
                         "graphit_ast_search",
-                        json!({"context":imported,"query":"browser_search_sum","mode":"fts","k":8}),
+                        json!({"project":selector(&imported),"query":"browser_search_sum","mode":"fts","limit":8}),
                     ),
                 ] {
                     let result = value(native.peer().call_tool(call(tool, input)).await.unwrap());
@@ -599,7 +590,7 @@ async fn ast_case(
                         .call_tool(call(
                             "graphit_ast_source",
                             json!({
-                                "context":imported,"path":"notes.unindexed"
+                                "project":selector(&imported),"path":"notes.unindexed"
                             })
                         ))
                         .await
@@ -608,7 +599,7 @@ async fn ast_case(
                     Some(true),
                     "an imported miss cannot read the current PROJECT file"
                 );
-                for bad in [json!({}), json!({"context":null})] {
+                for bad in [json!({}), json!({"project":null})] {
                     assert_eq!(
                         native
                             .peer()
@@ -620,40 +611,19 @@ async fn ast_case(
                     );
                 }
                 for wrong in [
-                    ArtifactSelection {
-                        project_id: Some("different-project".into()),
-                        ..selected.clone()
-                    },
-                    ArtifactSelection {
-                        artifact_type: "knowledge".into(),
-                        ..selected.clone()
-                    },
-                    ArtifactSelection {
-                        source: "hub".into(),
-                        ..selected.clone()
-                    },
+                    format!("different-project@{}", selected.version),
+                    format!("{}@{}-other", selected.id, selected.version),
                 ] {
                     assert_eq!(
                         native
                             .peer()
-                            .call_tool(call("graphit_ast_schema", json!({"context":wrong})))
+                            .call_tool(call("graphit_ast_schema", json!({"project":wrong})))
                             .await
                             .unwrap()
                             .is_error,
                         Some(true)
                     );
                 }
-                let mut wrong = selected.clone();
-                wrong.version.push_str("-other");
-                assert_eq!(
-                    native
-                        .peer()
-                        .call_tool(call("graphit_ast_schema", json!({"context":wrong})))
-                        .await
-                        .unwrap()
-                        .is_error,
-                    Some(true)
-                );
                 fixture
                     .issuer
                     .denied_modules
@@ -665,14 +635,17 @@ async fn ast_case(
                 value(
                     separate
                         .peer()
-                        .call_tool(call("graphit_ast_schema", json!({"context":selected})))
+                        .call_tool(call(
+                            "graphit_ast_schema",
+                            json!({"project":selector(&selected)}),
+                        ))
                         .await
                         .unwrap(),
                 );
                 assert_eq!(
                     separate
                         .peer()
-                        .call_tool(call(live_agent_tools::HEADS, json!({})))
+                        .call_tool(call(live_agent_tools::LIST, json!({})))
                         .await
                         .unwrap()
                         .is_error,
@@ -695,7 +668,10 @@ async fn ast_case(
                 assert_eq!(
                     separate
                         .peer()
-                        .call_tool(call("graphit_ast_schema", json!({"context":selected})))
+                        .call_tool(call(
+                            "graphit_ast_schema",
+                            json!({"project":selector(&selected)})
+                        ))
                         .await
                         .unwrap()
                         .is_error,
@@ -704,7 +680,7 @@ async fn ast_case(
                 value(
                     separate
                         .peer()
-                        .call_tool(call(live_agent_tools::HEADS, json!({})))
+                        .call_tool(call(live_agent_tools::LIST, json!({})))
                         .await
                         .unwrap(),
                 );
@@ -723,7 +699,7 @@ async fn ast_case(
                     ClientRequest::CallToolRequest(CallToolRequest::new(call(
                         "graphit_ast_query",
                         json!({
-                            "context":selected,"query":"MATCH (n:Function) RETURN n.name LIMIT 10"
+                            "project":selector(&selected),"cypher":"MATCH (n:Function) RETURN n.name LIMIT 10"
                         }),
                     ))),
                     PeerRequestOptions::no_options(),
@@ -803,8 +779,7 @@ async fn ast_case(
                                 .unwrap()
                                 .contains("browser_search_sum")
                         );
-                        let code =
-                            result.structured_content.as_ref().unwrap()["error"]["code"].clone();
+                        let code = crate::mcp_output::value(&result)["error"]["code"].clone();
                         if matches!(end, End::Original) {
                             assert_eq!(code, "cancelled");
                         }

@@ -238,11 +238,13 @@ impl<T: Transport<RoleClient>> Transport<RoleClient> for Observe<T> {
     }
 }
 fn ask(arguments: Value) -> CallToolRequestParams {
-    let mut arguments = arguments.as_object().unwrap().clone();
-    arguments
-        .entry("ai_optimized")
-        .or_insert(Value::Bool(false));
-    CallToolRequestParams::new("graphit_knowledge_ask").with_arguments(arguments)
+    CallToolRequestParams::new("graphit_knowledge_ask")
+        .with_arguments(arguments.as_object().unwrap().clone())
+}
+/// Agent surfaces deliver TOON text only.
+fn toon(result: &rmcp::model::CallToolResult) -> Value {
+    graphit_core::structured_output::decode_toon(&result.content[0].as_text().unwrap().text)
+        .unwrap()
 }
 async fn progress_count(events: &Mutex<Vec<Seen>>, changed: &tokio::sync::Notify, count: usize) {
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -367,7 +369,7 @@ fn compiled_stdio_preserves_native_progress_raw_numbers_token_and_final_order() 
         );
         events.lock().unwrap().clear();
         let mut call = ask(
-            json!({"query":"  synthetic-secret-query β\n  ","selected_slugs":["Paris"],"model":"synthetic-secret-model;$(literal)"}),
+            json!({"question":"  synthetic-secret-query β\n  ","slugs":["Paris"],"model":"synthetic-secret-model;$(literal)"}),
         );
         call.meta = Some(serde_json::from_value(json!({"caller":"literal-metadata"})).unwrap());
         let handle = client
@@ -399,7 +401,7 @@ fn compiled_stdio_preserves_native_progress_raw_numbers_token_and_final_order() 
             panic!("native tool result required")
         };
         assert_ne!(result.is_error, Some(true));
-        let payload = result.structured_content.unwrap();
+        let payload = toon(&result);
         assert_eq!(payload["receipt"]["known_events"], 5);
         assert_eq!(
             payload["receipt"]["completion"]["answer"],
@@ -433,34 +435,6 @@ fn compiled_stdio_preserves_native_progress_raw_numbers_token_and_final_order() 
             assert!(progress[2].message.as_ref().unwrap().contains("1e400"));
             assert!(matches!(observed.last(), Some(Seen::Final)));
         }
-        // A valid explicit version still receives the missing current root literally.
-        let mut toon_call = ask(
-            json!({"query":"  synthetic-secret-query β\n  ","selected_slugs":["Paris"],"model":"synthetic-secret-model;$(literal)","project_version":"main"}),
-        );
-        toon_call.arguments.as_mut().unwrap().remove("ai_optimized");
-        let request = client
-            .peer()
-            .send_request_with_option(
-                ClientRequest::CallToolRequest(rmcp::model::CallToolRequest::new(toon_call)),
-                PeerRequestOptions::with_timeout(Duration::from_secs(20)),
-            )
-            .await
-            .unwrap();
-        let response = tokio::spawn(request.await_response());
-        let (mut selected, _) = tokio::time::timeout(Duration::from_secs(10), gate.accept())
-            .await
-            .unwrap()
-            .unwrap();
-        selected.write_all(b"x").await.unwrap();
-        let ServerResult::CallToolResult(selected) = response.await.unwrap().unwrap() else {
-            panic!("selected native tool response")
-        };
-        assert_ne!(selected.is_error, Some(true));
-        assert!(selected.structured_content.is_none());
-        let toon = &selected.content[0].as_text().unwrap().text;
-        assert!(toon.contains("receipt:"));
-        assert!(toon.contains("output_tokens: 3"));
-        assert!(toon.contains("synthetic-secret-answer β [[Paris]]"));
         client.cancel().await.unwrap();
         let output = cli_daemon::child_output(child, Duration::from_secs(10)).await;
         assert!(output.status.success());
@@ -542,7 +516,7 @@ fn kiro_stdio(binding: NativeBinding) {
             .peer()
             .send_request_with_option(
                 ClientRequest::CallToolRequest(rmcp::model::CallToolRequest::new(ask(json!({
-                    "query":"  literal β\n  ", "selected_slugs":["Paris"],
+                    "question":"  literal β\n  ", "slugs":["Paris"],
                     "model":"literal model;$(native)"
                 })))),
                 PeerRequestOptions::with_timeout(Duration::from_secs(20)),
@@ -582,7 +556,7 @@ fn kiro_stdio(binding: NativeBinding) {
             panic!("native Kiro tool result required")
         };
         assert_ne!(result.is_error, Some(true));
-        let payload = result.structured_content.unwrap();
+        let payload = toon(&result);
         assert_eq!(payload["receipt"]["provider"], "kiro");
         assert_eq!(
             payload["receipt"]["completion"]["answer"],
@@ -701,9 +675,7 @@ fn unoffered_ask_preserves_source_and_never_launches_child() {
         // tool fails at the actual MCP catalogue boundary before input validation.
         let error = client
             .peer()
-            .call_tool(ask(
-                json!({"query":"q","selected_slugs":["Paris"],"model":"m"}),
-            ))
+            .call_tool(ask(json!({"question":"q","slugs":["Paris"],"model":"m"})))
             .await
             .unwrap_err();
         let rmcp::ServiceError::McpError(error) = error else {
@@ -789,118 +761,19 @@ fn offered_ask_auth_and_selection_denials_are_real_and_do_not_launch_child() {
                     .any(|t| t.name == "graphit_knowledge_ask")
             );
             let cases = if denied {
-                vec![json!({"query":"q","selected_slugs":["Paris"],"model":"m"})]
+                vec![json!({"question":"q","slugs":["Paris"],"model":"m"})]
             } else {
                 vec![
-                    json!({"query":"q","selected_slugs":["missing"],"model":"m"}),
-                    json!({"query":"q","selected_slugs":["Paris"],"model":"m","project_version":null}),
-                    json!({"query":"q","selected_slugs":["Paris"],"model":"m","project_dir":"/foreign"}),
-                    json!({"query":"q","selected_slugs":["Paris"],"model":"m","project_dir":null}),
-                    json!({"query":"q","selected_slugs":["Paris"],"model":"m","extra":true}),
+                    json!({"question":"q","slugs":["missing"],"model":"m"}),
+                    json!({"question":"q","slugs":["Paris"],"model":"m","project":"/foreign"}),
                 ]
             };
             for args in cases {
                 let result = client.peer().call_tool(ask(args)).await.unwrap();
                 assert_eq!(result.is_error, Some(true));
-                assert!(
-                    result
-                        .structured_content
-                        .as_ref()
-                        .is_none_or(|v| v.get("receipt").is_none())
-                );
+                assert!(toon(&result).get("receipt").is_none());
             }
             assert!(!marker.exists());
-            client.cancel().await.unwrap();
-            joined.await.unwrap().unwrap();
-            proxy.shutdown().await.unwrap();
-            stop(&f, served, &record, ctx.snapshot()).await;
-        }
-    });
-}
-#[test]
-fn native_nonzero_and_malformed_stdout_preserve_error_usage_and_receipt() {
-    run(async {
-        for malformed in [false, true] {
-            let brand = Brand::new(env!("GRAPHIT_COMPILED_BUILD_BRAND")).unwrap();
-            let mut f = fixture_support::fixture(
-                &[
-                    Permission::Read(Module::Ast),
-                    Permission::Read(Module::Knowledge),
-                    Permission::MutateModule(Module::Knowledge),
-                ],
-                brand,
-                NativeBinding::Codex,
-            );
-            let cancel = Cancellation::default();
-            let ctx = original(&cancel);
-            publish(&f, &ctx).await;
-            let mut frames = vec![
-                r#"{"type":"turn.started"}"#.to_owned(),
-                r#"{"type":"item.completed","item":{"id":"a","type":"agent_message","text":"must-not-be-an-answer"}}"#.to_owned(),
-                terminal()
-            ];
-            if malformed {
-                frames.push("{invalid-native-json".to_owned());
-            }
-            peer(
-                &f,
-                json!({"kind":"wire","protocol":"codex","frames":frames,
-                "checks":{},"gate":null,"marker":null,"exit":if malformed {0} else {9}}),
-            );
-            attach(&mut f, &ctx, vec![]).await;
-            let (served, record) = serve(&f, &ctx).await;
-            let proxy = SourceProxy::new(
-                f.paths.clone(),
-                record.address(),
-                reqwest::Client::new(),
-                (
-                    ContentLimits {
-                        max_input_bytes: 1048576,
-                        max_output_bytes: 8388608,
-                        max_depth: 64,
-                        max_nodes: 65536,
-                        max_scalar_bytes: 1048576,
-                        max_collection_entries: 65536,
-                    },
-                    Duration::from_secs(10),
-                ),
-                Some((f.projects[0].0.root(), None)),
-                &ctx,
-            )
-            .await
-            .unwrap();
-            let (local, remote) = tokio::io::duplex(65536);
-            let (read, write) = tokio::io::split(remote);
-            let owner = proxy.clone();
-            let joined = tokio::spawn(async move { owner.serve_stream(read, write).await });
-            let client = ().serve(local).await.unwrap();
-            let result = client
-                .peer()
-                .call_tool(ask(
-                    json!({"query":"q","selected_slugs":["Paris"],"model":"m"}),
-                ))
-                .await
-                .unwrap();
-            assert_eq!(result.is_error, Some(true));
-            let payload = result.structured_content.unwrap();
-            assert_eq!(payload["receipt"]["known_events"], 3);
-            assert_eq!(payload["receipt"]["usage"]["provenance"], "observed");
-            assert_eq!(payload["receipt"]["usage"]["output_tokens"], 3);
-            if malformed {
-                assert_eq!(
-                    payload["receipt"]["completion"]["usage"],
-                    payload["receipt"]["usage"]
-                );
-            } else {
-                assert!(payload["receipt"].get("completion").is_none());
-                assert_eq!(payload["execution_error"], "NonzeroExit");
-            }
-            assert!(payload["receipt"]["completion"].get("answer").is_none());
-            assert!(payload["receipt"]["process"]["cleanup"].is_string());
-            if !malformed {
-                assert_eq!(payload["receipt"]["process"]["exit_code"], 9);
-                assert_eq!(payload["receipt"]["process"]["status_success"], false);
-            }
             client.cancel().await.unwrap();
             joined.await.unwrap().unwrap();
             proxy.shutdown().await.unwrap();
@@ -975,7 +848,7 @@ fn cancellation_eof_deadline_and_shutdown_keep_owned_cleanup() {
                 .peer()
                 .send_request_with_option(
                     ClientRequest::CallToolRequest(rmcp::model::CallToolRequest::new(ask(
-                        json!({"query":"q","selected_slugs":["Paris"],"model":"m"}),
+                        json!({"question":"q","slugs":["Paris"],"model":"m"}),
                     ))),
                     PeerRequestOptions::with_timeout(Duration::from_secs(15)),
                 )

@@ -6,88 +6,6 @@ use graphit_hub::{
     registry::{HubRegistry, InstalledBackend},
 };
 
-use rmcp::{
-    ServiceExt,
-    model::{CallToolRequestParams, CallToolResult},
-};
-
-async fn mcp(
-    fixture: &Fixture,
-    project: &ProjectPaths,
-    tool: &str,
-    input: serde_json::Value,
-) -> Result<CallToolResult> {
-    let mut command = tokio::process::Command::from(fixture.command());
-    command
-        .current_dir(project.root())
-        .args(["mcp", "--stdio", "--non-interactive"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let mut child = command.spawn()?;
-    let sdk = match ()
-        .serve((
-            child.stdout.take().ok_or("MCP stdout")?,
-            child.stdin.take().ok_or("MCP stdin")?,
-        ))
-        .await
-    {
-        Ok(sdk) => sdk,
-        Err(cause) => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return Err(cause.into());
-        }
-    };
-    let result: Result<CallToolResult> =
-        async {
-            let catalog = sdk.peer().list_tools(Default::default()).await?;
-            let advertised = catalog
-                .tools
-                .iter()
-                .find(|entry| entry.name == tool)
-                .ok_or("missing FILE tool")?;
-            let schema = serde_json::to_value(&advertised.input_schema)?;
-            if tool == "graphit_hub_sync" {
-                assert_eq!(schema["properties"]["global"]["type"], "boolean");
-            } else {
-                assert_eq!(schema["properties"]["mode"]["enum"], json!(["copy"]));
-            }
-            Ok(sdk
-                .peer()
-                .call_tool(CallToolRequestParams::new(tool.to_owned()).with_arguments(
-                    json_arguments(input.as_object().ok_or("MCP object")?.clone()),
-                ))
-                .await?)
-        }
-        .await;
-    let cancel = sdk.cancel().await;
-    let reaped = match tokio::time::timeout(Duration::from_secs(30), child.wait()).await {
-        Ok(status) => status,
-        Err(_) => {
-            child.kill().await?;
-            child.wait().await
-        }
-    };
-    let cleanup: Result = async {
-        cancel?;
-        if !reaped?.success() {
-            return Err("MCP physical-mode process did not join successfully".into());
-        }
-        Ok(())
-    }
-    .await;
-    match (result, cleanup) {
-        (Ok(result), Ok(())) => Ok(result),
-        (Err(primary), Ok(())) => Err(primary),
-        (Ok(_), Err(cleanup)) => Err(cleanup),
-        (Err(primary), Err(cleanup)) => {
-            Err(io::Error::other(format!("{primary}; cleanup: {cleanup}")).into())
-        }
-    }
-}
-
 pub(super) fn project_consumer(
     project: &ProjectPaths,
 ) -> Result<graphit_core::artifact_store::PublicationSlot> {
@@ -147,7 +65,7 @@ async fn compiled_update_all_cli_mcp_preserves_local_and_reports_unattempted() -
             let installed = &document.get_for_consumer(&slot, ArtifactType::Skill, id).ok_or("pinned installation")?.installations[0];
             assert_eq!(installed.original_source.version().as_str(), ONE);
         }
-        let synced = mcp(&fixture, consumer, "graphit_hub_sync", json!({"global":false,"project_dir":consumer.root(),"project_version":"main"})).await?;
+        let synced = admin_call(&fixture.paths, "graphit_hub_sync", json!({"global":false,"project_dir":consumer.root(),"project_version":"main"})).await?;
         assert_ne!(synced.is_error, Some(true), "{synced:?}");
         let updated = cli(&fixture, &["--project-version", "main", "hub", "update", "--binding", "codex"])?;
         let items = updated["items"].as_array().ok_or("collective items")?;
@@ -162,7 +80,7 @@ async fn compiled_update_all_cli_mcp_preserves_local_and_reports_unattempted() -
             assert_eq!(installed.original_source.remote_file_origin(), Some(&RemoteFileOrigin::Broker { provider: PROVIDER.into() }));
         }
         assert_eq!(registry.load()?.get_for_consumer(&slot, ArtifactType::Skill, "fixture/local-stays"), Some(&local_before));
-        let repeated = mcp(&fixture, consumer, "graphit_hub_update", json!({"global":false,"project_dir":consumer.root(),"project_version":"main","binding":"codex"})).await?;
+        let repeated = admin_call(&fixture.paths, "graphit_hub_update", json!({"global":false,"project_dir":consumer.root(),"project_version":"main","binding":"codex"})).await?;
         assert_ne!(repeated.is_error, Some(true), "{repeated:?}");
         assert_eq!(repeated.structured_content.ok_or("collective MCP result")?["items"].as_array().ok_or("MCP items")?.len(), 2);
         let store = broker.store(producer).await?;
@@ -170,7 +88,7 @@ async fn compiled_update_all_cli_mcp_preserves_local_and_reports_unattempted() -
         // The publication grant supports PUT, not DELETE; corrupt metadata tests
         // a real first-item read failure without expanding fixture permissions.
         store.put(&object_key(&broker.ready.prefix, &registry_key(producer, ArtifactType::Skill, &id)?), b"{}".to_vec().into()).await?;
-        let refused = mcp(&fixture, consumer, "graphit_hub_update", json!({"global":false,"project_dir":consumer.root(),"project_version":"main","binding":"codex"})).await?;
+        let refused = admin_call(&fixture.paths, "graphit_hub_update", json!({"global":false,"project_dir":consumer.root(),"project_version":"main","binding":"codex"})).await?;
         assert_eq!(refused.is_error, Some(true));
         let failure = refused.structured_content.ok_or("collective failure result")?;
         assert_eq!(failure["outcome"]["items"][0]["status"], "error");
@@ -1015,7 +933,7 @@ async fn compiled_files_preserve_updates_retarget_forget_and_reject_generated_li
         let mut update = json!({"selection":{"transport":"broker","provider":PROVIDER,"producer":producer,"artifact_type":"skill","id":ID,"version":ONE,"exact":true},
             "global":false,"project_dir":consumer.root(),"project_version":"main","binding":"codex","mode":"link"});
         {
-            let rejected = mcp(&fixture, consumer, "graphit_hub_install", json!({"selection":update["selection"],"global":true,"mode":"copy"})).await?;
+            let rejected = admin_call(&fixture.paths, "graphit_hub_install", json!({"selection":update["selection"],"global":true,"mode":"copy"})).await?;
             assert_eq!(rejected.is_error, Some(true));
             assert_eq!(rejected.structured_content.ok_or("missing global mode refusal")?["outcome"]["cache"], "not_attempted");
         }
@@ -1027,7 +945,7 @@ async fn compiled_files_preserve_updates_retarget_forget_and_reject_generated_li
         assert_eq!(first.original_source.producer(), producer);
         assert_eq!(first.original_source.version().as_str(), ONE);
         let first_path = projection(&first, ArtifactMode::Copy(CopyPolicy::RejectEntryLinks), &rendered("journey_one", ONE)?)?;
-        let linked = mcp(&fixture, consumer, "graphit_hub_update", update.clone()).await?;
+        let linked = admin_call(&fixture.paths, "graphit_hub_update", update.clone()).await?;
         assert_eq!(linked.is_error, Some(true), "generated links must be rejected: {linked:?}");
         let first_link = installed(consumer, &policy)?;
         assert_eq!(projection(&first_link, ArtifactMode::Copy(CopyPolicy::RejectEntryLinks), &rendered("journey_one", ONE)?)?, first_path);
@@ -1043,7 +961,7 @@ async fn compiled_files_preserve_updates_retarget_forget_and_reject_generated_li
         update["selection"]["version"] = TWO.into();
         update.as_object_mut().unwrap().remove("mode");
         update["alias"] = "mode-next".into();
-        let retargeted = mcp(&fixture, consumer, "graphit_hub_update", update.clone()).await?;
+        let retargeted = admin_call(&fixture.paths, "graphit_hub_update", update.clone()).await?;
         assert_ne!(retargeted.is_error, Some(true), "{retargeted:?}");
         let retargeted = installed(consumer, &policy)?;
         let final_path = projection(&retargeted, ArtifactMode::Copy(CopyPolicy::RejectEntryLinks), &rendered("journey_two", TWO)?)?;
@@ -1053,7 +971,7 @@ async fn compiled_files_preserve_updates_retarget_forget_and_reject_generated_li
         publish("update", TWO, Some("copy"), None)?;
         projection(&installed(consumer, &policy)?, ArtifactMode::Copy(CopyPolicy::RejectEntryLinks), &rendered("journey_two", TWO)?)?;
         update["mode"] = "link".into();
-        let linked = mcp(&fixture, consumer, "graphit_hub_update", update.clone()).await?;
+        let linked = admin_call(&fixture.paths, "graphit_hub_update", update.clone()).await?;
         assert_eq!(linked.is_error, Some(true), "generated links must be rejected: {linked:?}");
         let linked = installed(consumer, &policy)?;
         let final_path = projection(&linked, ArtifactMode::Copy(CopyPolicy::RejectEntryLinks), &rendered("journey_two", TWO)?)?;
@@ -1069,7 +987,7 @@ async fn compiled_files_preserve_updates_retarget_forget_and_reject_generated_li
         fs::write(foreign.join("SKILL.md"), "foreign bytes must remain")?;
         update["alias"] = "mode-foreign".into();
         update["mode"] = "copy".into();
-        let refused = mcp(&fixture, consumer, "graphit_hub_install", update).await?;
+        let refused = admin_call(&fixture.paths, "graphit_hub_install", update).await?;
         assert_eq!(refused.is_error, Some(true));
         assert_eq!(fs::read_to_string(foreign.join("SKILL.md"))?, "foreign bytes must remain");
         assert!(final_path.is_dir(), "forget preserves the effective files");

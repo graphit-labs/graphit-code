@@ -23,8 +23,10 @@ async fn stdio_current_project_and_version_preserve_explicit_and_sibling_selecti
     let current_root = fixture.projects[1].0.root().to_path_buf();
     let current_main = fixture.projects[1].2.version();
     let current_feature = fixture.projects[2].2.version();
-    let sibling_root = fixture.projects[0].0.root();
+    let sibling_root = fixture.projects[0].0.root().to_str().unwrap();
     let sibling_main = fixture.projects[0].2.version();
+    let current = current_root.to_str().unwrap();
+    let current_main_project = format!("{current}@{current_main}");
     let client = http_client();
     for global in [Some(current_feature), Some("unavailable-version"), None] {
         let (local, remote) = tokio::io::duplex(65536);
@@ -53,46 +55,37 @@ async fn stdio_current_project_and_version_preserve_explicit_and_sibling_selecti
             proxy.serve_stream(read, write).await
         });
         let peer = ().serve(local).await?;
+        // An explicit `project` is never rewritten; omitted, the launch root@version is injected.
+        // Errors are TOON codes.
         let cases = if global == Some(current_feature) {
             vec![
                 (json!({"path":"selected"}), Ok("current feature")),
                 (
-                    json!({"path":"selected","project_dir":current_root}),
-                    Ok("current feature"),
-                ),
-                (
-                    json!({"path":"selected","project_version":current_main}),
+                    json!({"path":"selected","project":current_main_project}),
                     Ok("current main"),
                 ),
                 (
-                    json!({"path":"selected","project_dir":current_root,"project_version":current_main}),
-                    Ok("current main"),
-                ),
-                (
-                    json!({"path":"selected","project_dir":sibling_root}),
+                    json!({"path":"selected","project":sibling_root}),
                     Ok("sibling main"),
                 ),
                 (
-                    json!({"path":"selected","project_dir":sibling_root,"project_version":sibling_main}),
+                    json!({"path":"selected","project":format!("{sibling_root}@{sibling_main}")}),
                     Ok("sibling main"),
                 ),
                 (
-                    json!({"path":"selected","project_version":"unavailable-version"}),
-                    Err("Source project/version unavailable"),
+                    json!({"path":"selected","project":format!("{current}@unavailable-version")}),
+                    Err("project_unavailable"),
                 ),
             ]
         } else if global.is_some() {
             vec![
+                (json!({"path":"selected"}), Err("project_unavailable")),
                 (
-                    json!({"path":"selected"}),
-                    Err("Source project/version unavailable"),
-                ),
-                (
-                    json!({"path":"selected","project_version":current_main}),
+                    json!({"path":"selected","project":current_main_project}),
                     Ok("current main"),
                 ),
                 (
-                    json!({"path":"selected","project_dir":sibling_root}),
+                    json!({"path":"selected","project":sibling_root}),
                     Ok("sibling main"),
                 ),
             ]
@@ -100,16 +93,12 @@ async fn stdio_current_project_and_version_preserve_explicit_and_sibling_selecti
             vec![
                 (json!({"path":"selected"}), Ok("sibling main")),
                 (
-                    json!({"path":"selected","project_version":sibling_main}),
-                    Ok("sibling main"),
-                ),
-                (
-                    json!({"path":"selected","project_dir":current_root,"project_version":current_main}),
+                    json!({"path":"selected","project":current_main_project}),
                     Ok("current main"),
                 ),
                 (
-                    json!({"path":"selected","project_dir":current_root}),
-                    Err("Source project/version selection ambiguous"),
+                    json!({"path":"selected","project":current}),
+                    Err("project_ambiguous"),
                 ),
             ]
         };
@@ -121,27 +110,20 @@ async fn stdio_current_project_and_version_preserve_explicit_and_sibling_selecti
                         .with_arguments(args.as_object().unwrap().clone()),
                 )
                 .await?;
-            assert_eq!(result.is_error == Some(true), expected.is_err());
-            assert_eq!(
-                result.content[0].as_text().unwrap().text,
-                match expected {
-                    Ok(text) | Err(text) => text,
+            let text = &result.content[0].as_text().unwrap().text;
+            match expected {
+                Ok(expected) => {
+                    assert_ne!(result.is_error, Some(true), "{args}: {text}");
+                    assert_eq!(text, expected);
                 }
-            );
-        }
-        for args in [
-            json!({"path":"selected","project_version":null}),
-            json!({"path":"selected","project_dir":null}),
-        ] {
-            assert!(
-                peer.peer()
-                    .call_tool(
-                        CallToolRequestParams::new("graphit_ast_source")
-                            .with_arguments(args.as_object().unwrap().clone())
-                    )
-                    .await
-                    .is_err()
-            );
+                Err(code) => {
+                    assert_eq!(result.is_error, Some(true), "{args}: {text}");
+                    assert_eq!(
+                        graphit_core::structured_output::decode_toon(text)?["error"]["code"],
+                        code
+                    );
+                }
+            }
         }
         peer.cancel().await?;
         serving.await??;
@@ -360,108 +342,5 @@ async fn stdio_entry_joins_eof_and_service_cancellation_without_retiring_the_ser
         assert_eq!(output, b"real service payload");
     }
     assert!(endpoint.stop().await?);
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stdio_omitted_version_uses_retained_current_and_preserves_sibling_ambiguity() -> TestResult
-{
-    let fixture = support::Fixture::new();
-    fixture
-        .publish(0, &[("selected", Some("current main"))])
-        .await;
-    fixture
-        .publish_named(1, &[("selected", Some("current feature"))])
-        .await?;
-    fixture
-        .publish(2, &[("selected", Some("sibling main"))])
-        .await;
-    fixture
-        .publish_named(3, &[("selected", Some("sibling feature"))])
-        .await?;
-    let root = fixture.projects[0].0.root().to_path_buf();
-    let sibling = fixture.projects[2].0.root();
-    let client = http_client();
-    for (current, expected_current) in [(0, "current main"), (1, "current feature")] {
-        let (endpoint, _) = fixture.advertised_current(current).await;
-        let (local, remote) = tokio::io::duplex(65536);
-        let (read, write) = tokio::io::split(remote);
-        let installation = fixture.paths.clone();
-        let transport = client.clone();
-        let physical = root.clone();
-        let address = endpoint.address;
-        let serving = tokio::spawn(async move {
-            let cancel = Cancellation::default();
-            let startup = support::request(&cancel);
-            let proxy = graphit_app::mcp_source::SourceProxy::new(
-                installation,
-                address,
-                transport,
-                (support::content(), Duration::from_secs(30)),
-                Some((physical.as_path(), None)),
-                &startup,
-            )
-            .await?;
-            proxy.serve_stream(read, write).await
-        });
-        let peer = ().serve(local).await?;
-        for (args, expected) in [
-            (json!({"path":"selected"}), Ok(expected_current)),
-            (
-                json!({"path":"selected","project_dir":root}),
-                Ok(expected_current),
-            ),
-            (
-                json!({"path":"selected","project_version":"main"}),
-                Ok("current main"),
-            ),
-            (
-                json!({"path":"selected","project_version":"feature"}),
-                Ok("current feature"),
-            ),
-            (
-                json!({"path":"selected","project_dir":root,"project_version":"main"}),
-                Ok("current main"),
-            ),
-            (
-                json!({"path":"selected","project_dir":sibling}),
-                Err("Source project/version selection ambiguous"),
-            ),
-            (
-                json!({"path":"selected","project_dir":sibling,"project_version":"main"}),
-                Ok("sibling main"),
-            ),
-            (
-                json!({"path":"selected","project_dir":sibling,"project_version":"feature"}),
-                Ok("sibling feature"),
-            ),
-            (
-                json!({"path":"selected","project_version":"missing"}),
-                Err("Source project/version unavailable"),
-            ),
-            (
-                json!({"path":"selected","project_version":""}),
-                Err("Source project selection invalid"),
-            ),
-        ] {
-            let result = peer
-                .peer()
-                .call_tool(
-                    CallToolRequestParams::new("graphit_ast_source")
-                        .with_arguments(args.as_object().unwrap().clone()),
-                )
-                .await?;
-            assert_eq!(result.is_error == Some(true), expected.is_err());
-            assert_eq!(
-                result.content[0].as_text().unwrap().text,
-                match expected {
-                    Ok(text) | Err(text) => text,
-                }
-            );
-        }
-        peer.cancel().await?;
-        serving.await??;
-        assert!(endpoint.stop().await?);
-    }
     Ok(())
 }

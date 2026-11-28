@@ -329,6 +329,11 @@ pub(crate) async fn call(
     let Value::Object(mut args) = input else {
         return Err(invalid("invalid_arguments"));
     };
+    let brand = graphit_core::brand::Brand::default();
+    crate::agent_catalog::find(&brand, crate::agent_catalog::Surface::Live, &call.name)
+        .ok_or_else(|| invalid("unknown_live_tool"))?
+        .check(&args)
+        .map_err(invalid)?;
     let project = text(&mut args, "project")?;
     if is_ast_tool(call.name.as_ref()) {
         let selection = match project {

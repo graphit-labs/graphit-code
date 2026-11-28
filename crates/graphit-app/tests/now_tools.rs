@@ -8,7 +8,7 @@ use graphit_core::{
 };
 use graphit_hub::{NativeBinding, policy::RequestContext};
 use rmcp::{
-    RoleClient, ServerHandler, ServiceExt,
+    RoleClient, ServiceExt,
     model::{CallToolRequestParams, CallToolResult},
     service::RunningService,
     transport::{
@@ -73,7 +73,7 @@ async fn client(address: SocketAddr, raw: &str, origin: &str) -> RunningService<
     );
     let transport = StreamableHttpClientTransport::with_client(
         http_client(),
-        StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/mcp"))
+        StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/admin/mcp"))
             .custom_headers(headers),
     );
     tokio::time::timeout(Duration::from_secs(8), ().serve(transport))
@@ -82,10 +82,9 @@ async fn client(address: SocketAddr, raw: &str, origin: &str) -> RunningService<
         .unwrap()
 }
 fn params(name: &str, value: Value) -> CallToolRequestParams {
-    let Value::Object(mut arguments) = value else {
+    let Value::Object(arguments) = value else {
         panic!("MCP arguments must be an object");
     };
-    arguments.insert("ai_optimized".into(), Value::Bool(false));
     CallToolRequestParams::new(name.to_owned()).with_arguments(arguments)
 }
 fn value(result: CallToolResult) -> Value {
@@ -129,11 +128,6 @@ async fn real_http_catalog_local_heads_and_independent_module_denials() {
     );
     wire::install_local_profile(&f, "http://127.0.0.1:9");
     attach(&mut f);
-    let before = f.server.get_tool("graphit_now").unwrap();
-    assert_eq!(
-        before.input_schema.get("additionalProperties"),
-        Some(&json!(false))
-    );
     let (address, served, discovery) = serve(&f).await;
     let caller = client(address, &f.raw, "runtime").await;
     let tools = caller.peer().list_all_tools().await.unwrap();
@@ -250,66 +244,7 @@ async fn strict_selectors_invalid_credentials_and_remote_permission_remain_failu
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn real_sdk_stdio_forwards_now_and_instances_without_source_argument_rewrites() {
-    let mut f = support::fixture(
-        &[Permission::Read(Module::Task)],
-        Brand::default(),
-        NativeBinding::Codex,
-    );
-    attach(&mut f);
-    let (address, served, discovery) = serve(&f).await;
-    let cancel = Cancellation::default();
-    let original = original(&cancel);
-    let proxy = SourceProxy::new(
-        f.paths.clone(),
-        address,
-        http_client(),
-        (content(), Duration::from_secs(30)),
-        None,
-        &original,
-    )
-    .await
-    .unwrap();
-    let (local_io, remote_io) = tokio::io::duplex(65536);
-    let (read, write) = tokio::io::split(remote_io);
-    let task_proxy = proxy.clone();
-    let joined = tokio::spawn(async move { task_proxy.serve_stream(read, write).await });
-    let caller = tokio::time::timeout(Duration::from_secs(8), ().serve(local_io))
-        .await
-        .expect("MCP negotiation deadline")
-        .unwrap();
-    let tools = caller.peer().list_all_tools().await.unwrap();
-    for name in ["graphit_now", "graphit_instances", "graphit_ast_source"] {
-        assert!(tools.iter().any(|t| t.name == name));
-    }
-    let result = value(
-        caller
-            .peer()
-            .call_tool(params("graphit_now", local(&f)))
-            .await
-            .unwrap(),
-    );
-    assert_eq!(result["project_id"], json!(f.projects[0].1));
-    assert_eq!(
-        caller
-            .peer()
-            .call_tool(params(
-                "graphit_instances",
-                json!({"project_id":f.projects[0].1,"provider":"now"})
-            ))
-            .await
-            .unwrap()
-            .is_error,
-        Some(true)
-    );
-    caller.cancel().await.unwrap();
-    joined.await.unwrap().unwrap();
-    proxy.shutdown().await.unwrap();
-    stop(&f, served, &discovery).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stdio_now_shutdown_cancels_a_pending_http_handshake_and_joins() {
+async fn stdio_shutdown_cancels_a_pending_http_handshake_and_joins() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut f = support::fixture(
         &[Permission::Read(Module::Task)],
@@ -370,8 +305,11 @@ async fn stdio_now_shutdown_cancels_a_pending_http_handshake_and_joins() {
         .expect("MCP negotiation deadline")
         .unwrap();
     let peer = caller.peer().clone();
-    let arguments = local(&f);
-    let call = tokio::spawn(async move { peer.call_tool(params("graphit_now", arguments)).await });
+    // Now is CLI-only; any catalogue call exercises the proxy's pending handshake.
+    let call = tokio::spawn(async move {
+        peer.call_tool(params("graphit_ast_source", json!({"path":"pending"})))
+            .await
+    });
     tokio::time::timeout(Duration::from_secs(5), observed)
         .await
         .unwrap()

@@ -183,7 +183,7 @@ async fn exercise(expires: Expires) {
         value(
             connection
                 .peer()
-                .call_tool(call(live_agent_tools::HEADS, json!({})))
+                .call_tool(call(live_agent_tools::LIST, json!({})))
                 .await
                 .unwrap(),
         );
@@ -195,11 +195,11 @@ async fn exercise(expires: Expires) {
         tokio::time::sleep_until(deadline.into()).await;
         let denied = connection
             .peer()
-            .call_tool(call(live_agent_tools::HEADS, json!({})))
+            .call_tool(call(live_agent_tools::LIST, json!({})))
             .await
             .unwrap();
         assert_eq!(denied.is_error, Some(true));
-        let code = &denied.structured_content.as_ref().unwrap()["error"]["code"];
+        let code = &crate::mcp_output::value(&denied)["error"]["code"];
         match expires {
             Expires::Original => {
                 assert_eq!(code, "deadline");

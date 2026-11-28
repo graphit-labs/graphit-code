@@ -596,7 +596,7 @@ fn params(value: Value) -> CallToolRequestParams {
 }
 async fn query(
     client: &rmcp::service::RunningService<RoleClient, ()>,
-    mut value: Value,
+    value: Value,
     error: bool,
 ) -> Value {
     let result = client.call_tool(params(value)).await.unwrap();

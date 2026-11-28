@@ -403,7 +403,7 @@ async fn genuine_role_endpoint_lists_local_now_and_preserves_grant_scope_and_rev
     assert!(tools.iter().any(|t| t.name == "graphit_task_list"));
     let local = json!({"mode":"local", "project_id":id, "version":version.version()});
     let params = |name: &str, arguments: Value| {
-        let mut arguments = arguments.as_object().unwrap().clone();
+        let arguments = arguments.as_object().unwrap().clone();
         CallToolRequestParams::new(name.to_owned()).with_arguments(arguments)
     };
     for arguments in [

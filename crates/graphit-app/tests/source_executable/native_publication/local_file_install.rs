@@ -75,7 +75,7 @@ async fn denied_runtime(f: &Fixture, selection: serde_json::Value) -> Result {
     let discovery: serde_json::Value =
         serde_json::from_slice(&fs::read(f.paths.root().join("daemon/mcp.json"))?)?;
     let uri = format!(
-        "http://{}/mcp",
+        "http://{}/admin/mcp",
         discovery["address"].as_str().ok_or("discovery address")?
     );
     let mut headers = std::collections::HashMap::new();
@@ -103,7 +103,7 @@ async fn denied_runtime(f: &Fixture, selection: serde_json::Value) -> Result {
             .peer()
             .call_tool(
                 CallToolRequestParams::new("graphit_hub_install_local")
-                    .with_arguments(json_arguments(selection.as_object().unwrap().clone())),
+                    .with_arguments(selection.as_object().unwrap().clone()),
             )
             .await?;
         assert_eq!(denied.is_error, Some(true));
@@ -118,12 +118,12 @@ async fn denied_runtime(f: &Fixture, selection: serde_json::Value) -> Result {
         let denied = client
             .peer()
             .call_tool(
-                CallToolRequestParams::new("graphit_sync").with_arguments(json_arguments(
+                CallToolRequestParams::new("graphit_sync").with_arguments(
                     json!({"project_dir":f.projects[0].root()})
                         .as_object()
                         .unwrap()
                         .clone(),
-                )),
+                ),
             )
             .await?;
         assert_eq!(denied.is_error, Some(true));
@@ -136,112 +136,89 @@ async fn denied_runtime(f: &Fixture, selection: serde_json::Value) -> Result {
     result.and(cleanup)
 }
 async fn mcp_agent(f: &Fixture, source: &std::path::Path, producer: &str) -> Result {
-    let mut command = tokio::process::Command::from(f.command());
-    command
-        .args([
-            "--project-version",
-            "main",
-            "mcp",
-            "--stdio",
-            "--non-interactive",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let mut child = command.spawn()?;
-    let sdk = match ()
-        .serve((
-            child.stdout.take().ok_or("MCP stdout")?,
-            child.stdin.take().ok_or("MCP stdin")?,
-        ))
-        .await
-    {
-        Ok(sdk) => sdk,
-        Err(cause) => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return Err(cause.into());
-        }
-    };
-    let result: Result = async {
-        let tools = sdk.peer().list_tools(Default::default()).await?;
-        for name in ["graphit_hub_install_local", "graphit_hub_authored_list", "graphit_hub_authored_review",
-            "graphit_hub_authored_content", "graphit_hub_publish_file", "graphit_hub_publish_native"] {
-            let tool = tools.tools.iter().find(|tool| tool.name == name).ok_or("missing Hub tool")?;
-            assert!(tool.input_schema["properties"]["project_dir"].is_object(), "{name}");
-            assert!(!tool.input_schema["required"].as_array().unwrap().iter().any(|key| key == "project_dir"), "{name}");
-        }
-        let selection = json!({"source_dir":source,"producer":producer,"artifact_type":"agent","id":AGENT,"version":VERSION,"project_dir":f.projects[0].root(),"project_version":"main","binding":"codex","alias":"local-worker","mode":"copy"});
-        let canonical_agent = fs::read(source.join("AGENT.md"))?;
-        let mut denied_selection = selection.clone();
-        denied_selection["source_dir"] = source.join("missing-source").to_string_lossy().as_ref().into();
-        denied_runtime(f, denied_selection).await?;
-        let (kind, root) = (ArtifactType::Agent, f.projects[0].root());
-        for (field, value) in [("global",json!(true)), ("project_version",json!("not-monitored"))] {
-            let mut invalid = selection.clone(); invalid[field] = value;
-            invalid["source_dir"] = source.join("missing-source").to_string_lossy().as_ref().into();
-            let denied = sdk.peer().call_tool(CallToolRequestParams::new("graphit_hub_install_local").with_arguments(json_arguments(invalid.as_object().unwrap().clone()))).await?;
-            assert_eq!(denied.is_error, Some(true));
-            let denied = denied.structured_content.ok_or("missing selection refusal")?;
-            assert_ne!(denied["code"], "artifact_not_found", "selection must fail before reading a missing source");
-            assert!(physical(f, kind, AGENT).is_err());
-        }
-        // Generated/rendered publications have only their effective destination;
-        // no retained payload exists to serve as a symlink target.
-        let mut linked = selection.clone();
-        linked["mode"] = "link".into();
-        let refused = sdk.peer().call_tool(CallToolRequestParams::new("graphit_hub_install_local").with_arguments(json_arguments(linked.as_object().unwrap().clone()))).await?;
-        assert_eq!(refused.is_error, Some(true));
-        let refused = refused.structured_content.ok_or("missing linked publication refusal")?;
-        assert_eq!(refused["code"], "invalid_arguments");
-        assert_eq!(refused["outcome"], json!({"status":"error","operation":"install_local","source":"local"}));
+    let selection = json!({"source_dir":source,"producer":producer,"artifact_type":"agent","id":AGENT,"version":VERSION,"project_dir":f.projects[0].root(),"project_version":"main","binding":"codex","alias":"local-worker","mode":"copy"});
+    let canonical_agent = fs::read(source.join("AGENT.md"))?;
+    let mut denied_selection = selection.clone();
+    denied_selection["source_dir"] = source
+        .join("missing-source")
+        .to_string_lossy()
+        .as_ref()
+        .into();
+    denied_runtime(f, denied_selection).await?;
+    let (kind, root) = (ArtifactType::Agent, f.projects[0].root());
+    for (field, value) in [
+        ("global", json!(true)),
+        ("project_version", json!("not-monitored")),
+    ] {
+        let mut invalid = selection.clone();
+        invalid[field] = value;
+        invalid["source_dir"] = source
+            .join("missing-source")
+            .to_string_lossy()
+            .as_ref()
+            .into();
+        let denied = admin_call(&f.paths, "graphit_hub_install_local", invalid).await?;
+        assert_eq!(denied.is_error, Some(true));
+        let denied = denied
+            .structured_content
+            .ok_or("missing selection refusal")?;
+        assert_ne!(
+            denied["code"], "artifact_not_found",
+            "selection must fail before reading a missing source"
+        );
         assert!(physical(f, kind, AGENT).is_err());
-        assert_eq!(fs::read(source.join("AGENT.md"))?, canonical_agent);
-        let mut implicit = selection.as_object().unwrap().clone();
-        implicit.remove("project_dir");
-        implicit.remove("project_version");
-        let installed = sdk.peer().call_tool(CallToolRequestParams::new("graphit_hub_install_local").with_arguments(json_arguments(implicit))).await?;
-        assert_ne!(installed.is_error, Some(true), "{:?}", installed.structured_content);
-        assert_eq!(installed.structured_content.ok_or("missing local result")?["status"], "ok");
-        let (entry, destination) = physical(f, kind, AGENT)?;
-        assert_eq!(entry.original_source.origin(), SourceOrigin::LocalLink);
-        assert_eq!(entry.original_source.directory().as_path(), source);
-        assert!(matches!(entry.backend, InstalledBackend::Physical { mode: ArtifactMode::Copy(_), .. }));
-        assert!(matches!(entry.payload, InstalledPayload::Derived(_)));
-        let body = fs::read_to_string(&destination)?;
-        assert!(body.contains("local agent rendered"));
-        assert!(!body.contains("{{brand}}"));
-        assert!(fs::symlink_metadata(&destination)?.file_type().is_file());
-        let removed = sdk.peer().call_tool(CallToolRequestParams::new("graphit_hub_remove").with_arguments(json_arguments(json!({"artifact_type":"agent","scope":"project","id":AGENT,"version":VERSION,"project_dir":root,"project_version":"main","binding":"codex"}).as_object().unwrap().clone()))).await?;
-        assert_ne!(removed.is_error, Some(true));
-        assert!(!destination.try_exists()?);
-        assert_eq!(fs::read(source.join("AGENT.md"))?, canonical_agent);
-        Ok(())
-    }.await;
-    let cancelled = sdk.cancel().await;
-    let joined = match tokio::time::timeout(Duration::from_secs(30), child.wait()).await {
-        Ok(status) => status,
-        Err(_) => {
-            child.kill().await?;
-            child.wait().await
-        }
-    };
-    let cleanup: Result = async {
-        cancelled?;
-        if !joined?.success() {
-            return Err("MCP local process failed to join".into());
-        }
-        Ok(())
     }
-    .await;
-    match (result, cleanup) {
-        (Err(primary), Err(cleanup)) => {
-            Err(io::Error::other(format!("{primary}; MCP cleanup: {cleanup}")).into())
+    // Generated/rendered publications have only their effective destination;
+    // no retained payload exists to serve as a symlink target.
+    let mut linked = selection.clone();
+    linked["mode"] = "link".into();
+    let refused = admin_call(&f.paths, "graphit_hub_install_local", linked).await?;
+    assert_eq!(refused.is_error, Some(true));
+    let refused = refused
+        .structured_content
+        .ok_or("missing linked publication refusal")?;
+    assert_eq!(refused["code"], "invalid_arguments");
+    assert_eq!(
+        refused["outcome"],
+        json!({"status":"error","operation":"install_local","source":"local"})
+    );
+    assert!(physical(f, kind, AGENT).is_err());
+    assert_eq!(fs::read(source.join("AGENT.md"))?, canonical_agent);
+    // Without a PROJECT selector the daemon installs into its current PROJECT.
+    let mut implicit = selection.clone();
+    implicit.as_object_mut().unwrap().remove("project_dir");
+    implicit.as_object_mut().unwrap().remove("project_version");
+    let installed = admin_call(&f.paths, "graphit_hub_install_local", implicit).await?;
+    assert_ne!(
+        installed.is_error,
+        Some(true),
+        "{:?}",
+        installed.structured_content
+    );
+    assert_eq!(
+        installed.structured_content.ok_or("missing local result")?["status"],
+        "ok"
+    );
+    let (entry, destination) = physical(f, kind, AGENT)?;
+    assert_eq!(entry.original_source.origin(), SourceOrigin::LocalLink);
+    assert_eq!(entry.original_source.directory().as_path(), source);
+    assert!(matches!(
+        entry.backend,
+        InstalledBackend::Physical {
+            mode: ArtifactMode::Copy(_),
+            ..
         }
-        (Err(primary), _) => Err(primary),
-        (Ok(()), cleanup) => cleanup,
-    }
+    ));
+    assert!(matches!(entry.payload, InstalledPayload::Derived(_)));
+    let body = fs::read_to_string(&destination)?;
+    assert!(body.contains("local agent rendered"));
+    assert!(!body.contains("{{brand}}"));
+    assert!(fs::symlink_metadata(&destination)?.file_type().is_file());
+    let removed = admin_call(&f.paths, "graphit_hub_remove", json!({"artifact_type":"agent","scope":"project","id":AGENT,"version":VERSION,"project_dir":root,"project_version":"main","binding":"codex"})).await?;
+    assert_ne!(removed.is_error, Some(true));
+    assert!(!destination.try_exists()?);
+    assert_eq!(fs::read(source.join("AGENT.md"))?, canonical_agent);
+    Ok(())
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn compiled_local_hub_install_reapplies_and_removes_without_touching_source() -> Result {

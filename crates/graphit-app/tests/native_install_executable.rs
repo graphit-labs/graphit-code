@@ -338,7 +338,7 @@ fn compiled_active_install_then_exact_cli_mcp_and_independent_versions() {
                 .unwrap();
         for (args, text) in [
             (
-                serde_json::json!({"path":"file.any","context":"vendor/context@release-1"}),
+                serde_json::json!({"path":"file.any","project":"vendor/context@release-1"}),
                 "first compiled installed source\nsecond line",
             ),
             (serde_json::json!({"path":"sibling"}), "sibling actual FILE"),

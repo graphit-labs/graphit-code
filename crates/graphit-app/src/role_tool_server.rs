@@ -785,6 +785,9 @@ impl RoleToolServer {
         let Some(entry) = crate::agent_catalog::find(brand, Surface::Role, &call.name) else {
             return failed("unknown_tool");
         };
+        if let Err(code) = entry.check(&args) {
+            return failed(code);
+        }
         let selection = match self.selection(args.remove("project"), headers) {
             Ok(selection) => selection,
             Err(code) => return failed(code),

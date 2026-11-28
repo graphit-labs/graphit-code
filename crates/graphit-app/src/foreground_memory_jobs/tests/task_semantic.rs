@@ -4,13 +4,6 @@ use super::*;
 use crate::rerank_test_http as wire;
 use graphit_auth::profile::DirectProtocol;
 use graphit_daemon::supervisor::ProjectContext;
-use rmcp::{
-    ServiceExt,
-    model::CallToolRequestParams,
-    transport::{
-        StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
-    },
-};
 
 #[tokio::test]
 async fn task_direct_background_reuses_vectors_and_mcp_http_search() {
@@ -196,7 +189,7 @@ async fn task_direct_background_reuses_vectors_and_mcp_http_search() {
         .await
         .unwrap();
     assert_eq!(denied.status(), axum::http::StatusCode::UNAUTHORIZED);
-    let semantic = call(semantic_input).await.unwrap();
+    let semantic = call(semantic_input.clone()).await.unwrap();
     assert_eq!(semantic.status(), axum::http::StatusCode::OK);
     let response: serde_json::Value = semantic.json().await.unwrap();
     assert_eq!(response["items"][0]["id"], task_id, "{response}");
@@ -214,10 +207,9 @@ async fn task_direct_background_reuses_vectors_and_mcp_http_search() {
         .await
         .unwrap();
     assert_eq!(response["items"][0]["id"], task_id, "{response}");
-    let malformed = call(json!({"input":semantic_input})).await.unwrap();
-    assert_eq!(
-        malformed.is_error,
-        Some(true),
+    let malformed = call(semantic_input).await.unwrap();
+    assert!(
+        !malformed.status().is_success(),
         "a configured service failure cannot become empty success"
     );
     let requests = wire.server.await.unwrap();

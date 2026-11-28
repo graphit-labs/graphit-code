@@ -134,28 +134,29 @@ async fn role_client(
 async fn call(client: &Client, name: &'static str, input: Value, failure: bool) -> Value {
     let result = client
         .call_tool(
-            CallToolRequestParams::new(name).with_arguments(
-                json!({"ai_optimized":false,"input":input})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            ),
+            CallToolRequestParams::new(name).with_arguments(input.as_object().unwrap().clone()),
         )
         .await
         .unwrap();
     assert_eq!(result.is_error, Some(failure));
-    serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap()
+    crate::mcp_output::value(&result)
+}
+
+/// Writes return `{id, revision}`; read the current record back.
+async fn read(client: &Client, id: &Value) -> Memory {
+    let value = call(client, "graphit_memory_get", json!({"id":id}), false).await;
+    serde_json::from_value(value["memory"].clone()).unwrap()
 }
 
 async fn insert(client: &Client, key: &str) -> Memory {
     let value = call(
         client,
-        "graphit_memory_insert",
+        "graphit_memory_save",
         json!({"title":key,"body":"Tokyo is the capital of Japan.","classification":"decision"}),
         false,
     )
     .await;
-    serde_json::from_value(value["result"].clone()).unwrap()
+    read(client, &value["id"]).await
 }
 
 async fn snapshot_generation(
@@ -422,26 +423,26 @@ async fn role_http_mutations_reach_real_main_model_on_two_projects_and_park_inde
     let first_b = insert(&b, "queued-b").await;
     let updated = call(
         &a,
-        "graphit_memory_update",
+        "graphit_memory_save",
         json!({"id":first_a.id,"body":"Japan has Tokyo as its capital."}),
         false,
     )
     .await;
-    let mut current_a: Memory = serde_json::from_value(updated["result"].clone()).unwrap();
+    let current_a = read(&a, &updated["id"]).await;
     assert_eq!(current_a.revision, first_a.revision + 1);
     assert_eq!(
         call(
             &reader,
-            "graphit_memory_insert",
+            "graphit_memory_save",
             json!({"title":"denied","body":"no effect","classification":"decision"}),
             true
         )
-        .await["code"],
+        .await["error"]["code"],
         "authentication_or_permission_denied"
     );
     call(
         &a,
-        "graphit_memory_insert",
+        "graphit_memory_save",
         json!({"title":"malformed"}),
         true,
     )
@@ -452,16 +453,6 @@ async fn role_http_mutations_reach_real_main_model_on_two_projects_and_park_inde
     );
     assert_indexed(&foreground, 0, &current_a).await;
     assert_indexed(&foreground, 1, &first_b).await;
-    for name in [
-        "graphit_memory_mark_mandatory",
-        "graphit_memory_unmark_mandatory",
-        "graphit_memory_promote",
-        "graphit_memory_demote",
-    ] {
-        let value = call(&a, name, json!({"id":current_a.id}), false).await;
-        current_a = serde_json::from_value(value["result"].clone()).unwrap();
-        assert_indexed(&foreground, 0, &current_a).await;
-    }
     // This separate real resource uses a bound TCP endpoint without a model responder.
     // Fully covered captures must return Complete without opening any RPC connection.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -539,7 +530,7 @@ async fn role_http_mutations_reach_real_main_model_on_two_projects_and_park_inde
     let later_b = insert(&b, "b-after-a-parked").await;
     assert_indexed(&foreground, 1, &later_b).await;
     let deleted = call(&b, "graphit_memory_delete", json!({"id":later_b.id}), false).await;
-    assert_eq!(deleted["result"]["revision"], later_b.revision + 1);
+    assert_eq!(deleted["revision"], later_b.revision + 1);
     assert_eq!(
         call(&b, "graphit_memory_get", json!({"id": later_b.id}), false).await["kind"],
         "absent"

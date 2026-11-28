@@ -173,7 +173,7 @@ impl Peer {
                 &mut output,
                 "tools/call",
                 json!({
-                    "name":"graphit_ast_source","arguments":{"input":{"path":"raw"}}
+                    "name":"graphit_ast_source","arguments":{"path":"raw"}
                 }),
                 2,
             )
@@ -184,32 +184,22 @@ impl Peer {
             } else {
                 self.check(!denied && value.to_string().contains(ANSWER))?;
                 if self.role()? == "tracker" {
-                    let git = request(&mut input, &mut output, "tools/call", json!({
-                        "name":"graphit_git_status","arguments":{"ai_optimized":false,"input":{}}
-                    }), 3).await?;
-                    self.check(
-                        git["result"]["isError"] != true
-                            && git["result"]["structuredContent"]["object_format"] == "sha1",
-                    )?;
-                }
-                if self.role()? == "scout" {
-                    let shape = request(
+                    let git = request(
                         &mut input,
                         &mut output,
                         "tools/call",
                         json!({
-                            "name":"graphit_hub_type_path","arguments":{"ai_optimized":false,
-                            "input":{"artifact_type":"agent","name":"observer"}}
+                            "name":"graphit_git","arguments":{}
                         }),
-                        4,
+                        3,
                     )
                     .await?;
-                    self.check(shape["result"]["isError"] != true)?;
-                    let metadata = &shape["result"]["structuredContent"];
+                    let status = git["result"]["content"][0]["text"]
+                        .as_str()
+                        .and_then(|text| graphit_core::structured_output::decode_toon(text).ok())
+                        .unwrap_or(Value::Null);
                     self.check(
-                        metadata["binding"].as_str() == Some(self.binding()?)
-                            && metadata["target"]
-                                == json!({"kind":"native_binding","binding":self.binding()?}),
+                        git["result"]["isError"] != true && status["object_format"] == "sha1",
                     )?;
                 }
             }

@@ -11,24 +11,6 @@ use rmcp::{
 };
 use serde_json::Value;
 
-async fn task_call(
-    client: &rmcp::service::RunningService<rmcp::RoleClient, ()>,
-    name: &str,
-    input: Value,
-    error: bool,
-) -> Value {
-    let response = client
-        .peer()
-        .call_tool(
-            CallToolRequestParams::new(name.to_owned())
-                .with_arguments(input.as_object().unwrap().clone()),
-        )
-        .await
-        .unwrap();
-    let value: Value = serde_json::from_str(&response.content[0].as_text().unwrap().text).unwrap();
-    assert_eq!(response.is_error, Some(error), "{name}: {value}");
-    value
-}
 async fn inventory(client: &reqwest::Client, origin: &str, instance: &str, bearer: &str) -> Value {
     let response = client
         .get(format!("{origin}/v1/instances/{instance}/inventory"))
@@ -347,14 +329,19 @@ async fn live_add_switch_retire_publish_complete_inventory_and_source_selection(
         ))
         .await
         .unwrap();
-    let denied = task_call(
-        &role_runtime,
-        "graphit_task_find",
-        json!({"input":{"limit":1}}),
-        true,
-    )
-    .await;
-    assert_eq!(denied["code"], "role_credential_required");
+    let denied = role_runtime
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("graphit_task_find")
+                .with_arguments(json!({"limit":1}).as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied.is_error, Some(true));
+    let denied: Value =
+        graphit_core::structured_output::decode_toon(&denied.content[0].as_text().unwrap().text)
+            .unwrap();
+    assert_eq!(denied["error"]["code"], "role_credential_required");
     role_runtime.cancel().await.unwrap();
     for (project, source) in [
         (&first.project_paths, "first live\n"),
@@ -485,7 +472,7 @@ async fn live_add_switch_retire_publish_complete_inventory_and_source_selection(
         }
     }
     current("sibling live\n").await;
-    let removed = client.peer().call_tool(CallToolRequestParams::new("graphit_ast_source").with_arguments(json!({"path":"selection.source","project_dir":first.project_paths.root().to_str().unwrap()}).as_object().unwrap().clone())).await.unwrap();
+    let removed = client.peer().call_tool(CallToolRequestParams::new("graphit_ast_source").with_arguments(json!({"path":"selection.source","project":first.project_paths.root().to_str().unwrap()}).as_object().unwrap().clone())).await.unwrap();
     assert_eq!(
         removed.is_error,
         Some(true),

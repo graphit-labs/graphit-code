@@ -97,20 +97,22 @@ async fn check_live_http(cwd: &Path) -> Result<(), Error> {
         .map(|value| serde_json::from_str::<serde_json::Value>(&value))
         .transpose()
         .map_err(Error::into_internal_error)?;
-    let mut expected = vec![
-        "graphit_live_context",
-        "graphit_knowledge_heads",
-        "graphit_knowledge_page",
-        "graphit_knowledge_search",
-    ];
+    // Live tools list in catalogue order: AST (when selected) before Knowledge and projects.
+    let mut expected = Vec::new();
     if ast_context.is_some() {
         expected.extend([
-            "graphit_ast_source",
-            "graphit_ast_schema",
-            "graphit_ast_query",
             "graphit_ast_search",
+            "graphit_ast_query",
+            "graphit_ast_schema",
+            "graphit_ast_source",
         ]);
     }
+    expected.extend([
+        "graphit_knowledge_search",
+        "graphit_knowledge_get",
+        "graphit_knowledge_list",
+        "graphit_projects",
+    ]);
     let rules = profile["permissions"]["rules"]
         .as_array()
         .ok_or_else(Error::internal_error)?;
@@ -191,25 +193,13 @@ async fn check_live_http(cwd: &Path) -> Result<(), Error> {
             {
                 return Err(Error::internal_error());
             }
-            if let Some(context) = &ast_context {
-                for tool in &tools[4..] {
-                    if tool.input_schema.get("properties")
-                        .and_then(|v| v.get("context"))
-                        .and_then(|v| v.get("enum"))
-                        .and_then(serde_json::Value::as_array)
-                        .map(Vec::as_slice) != Some(std::slice::from_ref(context))
-                    {
-                        return Err(Error::internal_error());
-                    }
-                }
-            }
             for (name, arguments) in [
-                (expected[0], serde_json::json!({})),
-                (expected[1], serde_json::json!({})),
-                (expected[2], serde_json::json!({"slug":"same"})),
+                ("graphit_projects", serde_json::json!({})),
+                ("graphit_knowledge_list", serde_json::json!({})),
+                ("graphit_knowledge_get", serde_json::json!({"slug":"same"})),
                 (
-                    expected[3],
-                    serde_json::json!({"search":{"query":"Live","mode":"fts"}}),
+                    "graphit_knowledge_search",
+                    serde_json::json!({"query":"Live","mode":"fts"}),
                 ),
             ] {
                 let result = connection
@@ -229,11 +219,17 @@ async fn check_live_http(cwd: &Path) -> Result<(), Error> {
                 }
             }
             if let Some(context) = &ast_context {
+                // The selected AST context is named by its `id@version` project selector.
+                let project = format!(
+                    "{}@{}",
+                    context["id"].as_str().ok_or_else(Error::internal_error)?,
+                    context["version"].as_str().ok_or_else(Error::internal_error)?
+                );
                 for (name, arguments) in [
-                    ("graphit_ast_source", serde_json::json!({"ai_optimized":false,"context":context,"path":"browser_search.rs","head":1})),
-                    ("graphit_ast_schema", serde_json::json!({"ai_optimized":false,"context":context})),
-                    ("graphit_ast_query", serde_json::json!({"ai_optimized":false,"context":context,"query":"MATCH (n:Function) RETURN n.name","parameters":{}})),
-                    ("graphit_ast_search", serde_json::json!({"ai_optimized":false,"context":context,"query":"browser_search_sum","mode":"fts","k":8})),
+                    ("graphit_ast_source", serde_json::json!({"project":project,"path":"browser_search.rs","lines":{"start":1,"end":1}})),
+                    ("graphit_ast_schema", serde_json::json!({"project":project})),
+                    ("graphit_ast_query", serde_json::json!({"project":project,"cypher":"MATCH (n:Function) RETURN n.name","params":{}})),
+                    ("graphit_ast_search", serde_json::json!({"project":project,"query":"browser_search_sum","mode":"fts","limit":8})),
                 ] {
                     let reply = connection.peer().call_tool(
                         rmcp::model::CallToolRequestParams::new(name)
@@ -243,10 +239,19 @@ async fn check_live_http(cwd: &Path) -> Result<(), Error> {
                         journal(&format!("live_mcp_tool_error:{name}"));
                         return Err(Error::internal_error());
                     }
-                    let value = reply.structured_content.as_ref().ok_or_else(|| {
-                        journal(&format!("live_mcp_missing_json:{name}"));
-                        Error::internal_error()
-                    })?;
+                    // Live MCP delivers TOON text only.
+                    let value = reply
+                        .content
+                        .first()
+                        .and_then(|content| content.as_text())
+                        .and_then(|text| {
+                            graphit_core::structured_output::decode_toon(&text.text).ok()
+                        })
+                        .ok_or_else(|| {
+                            journal(&format!("live_mcp_missing_toon:{name}"));
+                            Error::internal_error()
+                        })?;
+                    let value = &value;
                     let observed = match name {
                         "graphit_ast_source" => value["selection"]["source"].as_str().is_some_and(|s| s.contains("browser_search_sum")),
                         "graphit_ast_schema" => value.to_string().contains("Function"),

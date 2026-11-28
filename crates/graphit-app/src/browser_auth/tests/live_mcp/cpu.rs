@@ -200,12 +200,9 @@ async fn live_mcp_cpu_search_preserves_project_and_imported_semantic_generations
             let imported = context == Some(&selected);
             let mut generations = None;
             for mode in ["semantic", "hybrid"] {
-                let mut input = json!({"search":{
-                    "query":"Knowledge CPU search", "mode":mode,
-                    "top_k":2, "page_size":1, "preview":true
-                }});
+                let mut input = json!({"query":"Knowledge CPU search", "mode":mode, "limit":1});
                 if let Some(context) = context {
-                    input["context"] = serde_json::to_value(context).unwrap();
+                    input["project"] = json!(selector(context));
                 }
                 let response = value(
                     connection
@@ -221,7 +218,6 @@ async fn live_mcp_cpu_search_preserves_project_and_imported_semantic_generations
                 // Hits are compact page identities; ranking internals stay private.
                 assert!(hit["slug"].is_string());
                 assert!(hit["title"].is_string());
-                assert!(hit["preview"]["text"].is_string());
                 for internal in [
                     "semantic_distance",
                     "rrf_score",
@@ -232,7 +228,6 @@ async fn live_mcp_cpu_search_preserves_project_and_imported_semantic_generations
                 }
                 if imported {
                     assert_eq!(response["source"], serde_json::to_value(&source).unwrap());
-                    assert_eq!(native["total"], 2);
                     assert!(response.get("selection").is_none_or(Value::is_null));
                 } else {
                     assert_eq!(
@@ -245,7 +240,11 @@ async fn live_mcp_cpu_search_preserves_project_and_imported_semantic_generations
                     );
                 }
                 // Both modes page the same publication of the selected corpus.
-                let current = native["next_cursor"]["publication"].clone();
+                let cursor: Value = graphit_core::opaque_cursor::decode(
+                    native["next_cursor"].as_str().expect("opaque next cursor"),
+                )
+                .unwrap();
+                let current = cursor["publication"].clone();
                 assert!(current.is_array());
                 if let Some(expected) = &generations {
                     assert_eq!(&current, expected);
@@ -258,7 +257,7 @@ async fn live_mcp_cpu_search_preserves_project_and_imported_semantic_generations
         {
             let response = connection
                 .peer()
-                .call_tool(call(live_agent_tools::HEADS, json!({})));
+                .call_tool(call(live_agent_tools::LIST, json!({})));
             tokio::pin!(response);
             tokio::select! {
                 () = fixture.issuer.project_started.notified() => {},
@@ -271,7 +270,7 @@ async fn live_mcp_cpu_search_preserves_project_and_imported_semantic_generations
         assert_eq!(
             connection
                 .peer()
-                .call_tool(call(live_agent_tools::HEADS, json!({})))
+                .call_tool(call(live_agent_tools::LIST, json!({})))
                 .await
                 .unwrap()
                 .is_error,

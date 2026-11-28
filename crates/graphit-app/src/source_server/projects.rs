@@ -864,7 +864,7 @@ mod tests {
             result.structured_content.as_ref().unwrap()["project"]["project_id"],
             json!(f.projects[0].1)
         );
-        let call = |name: &'static str, mut input: Value| {
+        let call = |name: &'static str, input: Value| {
             connection.peer().call_tool(
                 CallToolRequestParams::new(name).with_arguments(input.as_object().unwrap().clone()),
             )

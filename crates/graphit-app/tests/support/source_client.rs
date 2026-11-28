@@ -404,51 +404,6 @@ impl Fixture {
         (endpoint, record)
     }
 
-    pub async fn advertised_current(
-        &self,
-        current: usize,
-    ) -> (Endpoint, graphit_daemon::source_discovery::DiscoveryRecord) {
-        let cancel = Cancellation::default();
-        let original = request(&cancel);
-        let listener = tcp_listener::reserve(
-            Options {
-                address: std::net::Ipv4Addr::LOCALHOST.into(),
-                ports: PortSelection::Ephemeral,
-                timeout: Duration::from_secs(5),
-            },
-            &cancel,
-        )
-        .unwrap();
-        let address = listener.address();
-        let stop = CancellationToken::new();
-        let handler = SourceServer::new(
-            Arc::clone(&self.auth),
-            Arc::clone(&self.projects),
-            current,
-            self.source_policy(Duration::from_secs(30)),
-            stop.clone(),
-        )
-        .unwrap();
-        let record = graphit_daemon::source_discovery::publish_discovery(
-            &self.auth,
-            &listener,
-            65536,
-            original.snapshot(),
-        )
-        .unwrap();
-        let task = tokio::spawn(async move { SourceServer::serve(&handler, listener).await });
-        (
-            Endpoint {
-                auth: Arc::clone(&self.auth),
-                discovery: record.clone(),
-                stop,
-                task,
-                address,
-            },
-            record,
-        )
-    }
-
     pub fn retract(&self, record: &graphit_daemon::source_discovery::DiscoveryRecord) {
         let cancel = Cancellation::default();
         let original = request(&cancel);

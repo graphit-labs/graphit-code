@@ -188,7 +188,7 @@ fn opencode_incoming_create_continue_cold_load_and_metadata_keep_native_identity
         let mut native_id = String::new();
         for restart in 0..3 {
             let owner = f.start_opencode(&broker, None).await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let cancel = Cancellation::default();
             let stopped = cancel.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -280,7 +280,7 @@ fn opencode_load_errors_capability_model_and_foreign_replay_never_create_replace
         let f = Fixture::new(&broker).await;
         f.opencode_mode("answer");
         let owner = f.start_opencode(&broker, None).await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -351,7 +351,7 @@ fn opencode_user_alias_during_initialize_preserves_create_and_load() {
         let f = Fixture::new(&broker).await;
         f.opencode_mode("answer");
         let owner = f.start_opencode(&broker, None).await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -408,7 +408,7 @@ fn opencode_project_renamed_after_replay_load_preserves_select_and_prompt() {
         let f = Fixture::new(&broker).await;
         f.opencode_mode("answer");
         let owner = f.start_opencode(&broker, None).await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -457,7 +457,7 @@ fn opencode_post_effect_project_rename_preserves_current_prefix_and_delivery() {
         let f = Fixture::new(&broker).await;
         f.opencode_mode("gate");
         let owner = f.start_opencode(&broker, None).await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -518,7 +518,7 @@ fn opencode_actual_user_destination_conflict_suppresses_clean_native_answer() {
         let f = Fixture::new(&broker).await;
         f.opencode_mode("gate");
         let owner = f.start_opencode(&broker, None).await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -558,7 +558,7 @@ fn opencode_original_deadline_after_native_prompt_never_commits_partial_answer()
         let f = Fixture::new(&broker).await;
         f.opencode_mode("gate");
         let owner = f.start_opencode(&broker, Some(5000)).await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -587,7 +587,7 @@ fn opencode_real_cancel_and_dropped_waiter_source_shutdown_retire_tree_before_wr
             let f = Fixture::new(&broker).await;
             f.opencode_mode("shutdown");
             let owner = f.start_opencode(&broker, None).await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let cancel = Cancellation::default();
             let stopped = cancel.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });

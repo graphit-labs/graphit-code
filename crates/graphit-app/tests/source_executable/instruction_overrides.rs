@@ -1,6 +1,5 @@
 //! Executable composition: active Broker -> sync -> installed skills and live MCP.
 use super::*;
-use rmcp::{RoleClient, service::RunningService};
 
 const ENTRY: &str = "skills/memory/entry.md";
 
@@ -45,13 +44,13 @@ async fn cli(f: &Fixture, args: &[&str]) -> Result<serde_json::Value> {
     })?)
 }
 
-async fn skill(client: &RunningService<RoleClient, ()>, f: &Fixture) -> Result<String> {
-    let result = client.peer().call_tool(
-        CallToolRequestParams::new(f.paths.brand().mcp_tool_name(&["module", "skill"])?).with_arguments(json_arguments(
-            json!({"module":"memory", "project_dir":f.projects[0].root(), "project_version":"main"})
-                .as_object().unwrap().clone(),
-        )),
-    ).await?;
+async fn skill(f: &Fixture) -> Result<String> {
+    let result = admin_call(
+        &f.paths,
+        &f.paths.brand().mcp_tool_name(&["module", "skill"])?,
+        json!({"module":"memory", "project_dir":f.projects[0].root(), "project_version":"main"}),
+    )
+    .await?;
     assert_ne!(result.is_error, Some(true), "{result:?}");
     Ok(result
         .structured_content
@@ -97,23 +96,8 @@ async fn compiled_broker_instructions_sync_specific_general_precedence_errors_an
     );
     activate_memory_index_native_profile(&f, &broker)?;
     let daemon = f.daemon(&["--project-version", "main"]).await?;
-    let mut command = tokio::process::Command::from(f.command());
-    command
-        .args(["mcp", "--stdio", "--project-dir"])
-        .arg(f.projects[0].root())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let mut child = command.spawn()?;
-    let client = ()
-        .serve((
-            child.stdout.take().ok_or("MCP stdout")?,
-            child.stdin.take().ok_or("MCP stdin")?,
-        ))
-        .await?;
     let result: Result = async {
-        let default = skill(&client, &f).await?;
+        let default = skill(&f).await?;
         let first = format!("Broker first {}.", f.paths.brand().key());
         let updated = format!("Broker updated {}.", f.paths.brand().key());
         let global_body = format!("Global selected {}.", f.paths.brand().key());
@@ -125,7 +109,7 @@ async fn compiled_broker_instructions_sync_specific_general_precedence_errors_an
         let synced = cli(&f, &["sync", "--agent", "codex", "--coordinator-source", source.to_str().ok_or("non-Unicode source")?]).await?;
         assert_eq!(synced["steps"]["broker_instructions"]["status"], "reconciled");
         assert_eq!(broker.instruction_requests(), initial_requests + 1);
-        assert_eq!(skill(&client, &f).await?, first);
+        assert_eq!(skill(&f).await?, first);
         assert!(installed(&f)?.contains(&first));
 
         let global = f.paths.root().join("rules").join(ENTRY);
@@ -133,21 +117,21 @@ async fn compiled_broker_instructions_sync_specific_general_precedence_errors_an
         fs::create_dir_all(global.parent().ok_or("global parent")?)?;
         fs::write(&global, "Global selected {{ brand }}.")?;
         cli(&f, &["skills", "sync", "--agent", "codex"]).await?;
-        assert_eq!(skill(&client, &f).await?, global_body);
+        assert_eq!(skill(&f).await?, global_body);
         assert!(installed(&f)?.contains(&global_body));
         fs::create_dir_all(project.parent().ok_or("project parent")?)?;
         fs::write(&project, "Project selected {{ brand }}.")?;
         cli(&f, &["skills", "sync", "--agent", "codex"]).await?;
-        assert_eq!(skill(&client, &f).await?, project_body);
+        assert_eq!(skill(&f).await?, project_body);
         assert!(installed(&f)?.contains(&project_body));
         fs::remove_file(project)?;
-        assert_eq!(skill(&client, &f).await?, global_body);
+        assert_eq!(skill(&f).await?, global_body);
         fs::remove_file(global)?;
-        assert_eq!(skill(&client, &f).await?, first);
+        assert_eq!(skill(&f).await?, first);
 
         broker.instruction_reply(200, json!({"version":1,"templates":{ENTRY:"Broker updated {{ brand }}."}}));
         cli(&f, &["skills", "sync", "--agent", "codex"]).await?;
-        assert_eq!(skill(&client, &f).await?, updated);
+        assert_eq!(skill(&f).await?, updated);
         assert!(installed(&f)?.contains(&updated));
         let cache = f.paths.root().join("broker-agent-instructions.json");
         let valid_cache = fs::read(&cache)?;
@@ -160,14 +144,16 @@ async fn compiled_broker_instructions_sync_specific_general_precedence_errors_an
         assert!(String::from_utf8_lossy(&denied.stdout).contains("401") || String::from_utf8_lossy(&denied.stderr).contains("401"), "{denied:?}");
         assert_eq!(fs::read(&cache)?, valid_cache);
         assert_eq!(installed(&f)?, valid_installed);
-        assert_eq!(skill(&client, &f).await?, updated);
+        assert_eq!(skill(&f).await?, updated);
 
         broker.instruction_reply(503, json!({"error":"unavailable"}));
         let requests_before_unavailable = broker.instruction_requests();
-        let failed = client.peer().call_tool(CallToolRequestParams::new(f.paths.brand().mcp_tool_name(&["sync"])?).with_arguments(
-            json_arguments(json!({"project_dir":f.projects[0].root(),"project_version":"main","agent":"codex","coordinator_source":source})
-                .as_object().unwrap().clone()),
-        )).await?;
+        let failed = admin_call(
+            &f.paths,
+            &f.paths.brand().mcp_tool_name(&["sync"])?,
+            json!({"project_dir":f.projects[0].root(),"project_version":"main","agent":"codex","coordinator_source":source}),
+        )
+        .await?;
         assert_eq!(failed.is_error, Some(true), "{failed:?}");
         assert_eq!(broker.instruction_requests(), requests_before_unavailable + 1);
         let failure = failed.structured_content.as_ref().ok_or("sync error result missing")?;
@@ -175,33 +161,30 @@ async fn compiled_broker_instructions_sync_specific_general_precedence_errors_an
         assert_eq!(failure["outcome"]["failed_step"], "broker_instructions");
         assert_eq!(fs::read(&cache)?, valid_cache);
         assert_eq!(installed(&f)?, valid_installed);
-        assert_eq!(skill(&client, &f).await?, updated);
+        assert_eq!(skill(&f).await?, updated);
 
         broker.instruction_reply(200, json!({"version":1,"templates":{}}));
         cli(&f, &["skills", "sync", "--agent", "codex"]).await?;
-        assert_eq!(skill(&client, &f).await?, default);
+        assert_eq!(skill(&f).await?, default);
         assert!(!installed(&f)?.contains("Broker updated"));
         broker.instruction_reply(200, json!({"version":1,"templates":{ENTRY:"Broker updated {{ brand }}."}}));
         cli(&f, &["skills", "sync", "--agent", "codex"]).await?;
-        assert_eq!(skill(&client, &f).await?, updated);
+        assert_eq!(skill(&f).await?, updated);
         let restored_cache = fs::read(&cache)?;
         cli_success(&f, &["provider", "add", "fixture-local", "--type", "local"]).await?;
         cli_success(&f, &["login", "--provider", "fixture-local", "--profile", "local-test", "--username", "fixture", "--mcp-key", "local-fixture-only"]).await?;
         let requests_before_local = broker.instruction_requests();
-        assert_eq!(skill(&client, &f).await?, default);
+        assert_eq!(skill(&f).await?, default);
         cli(&f, &["skills", "sync", "--agent", "codex"]).await?;
         assert_eq!(broker.instruction_requests(), requests_before_local);
         assert_eq!(fs::read(&cache)?, restored_cache);
-        assert_eq!(skill(&client, &f).await?, default);
+        assert_eq!(skill(&f).await?, default);
         assert!(!installed(&f)?.contains("Broker updated"));
         // A different provider must not parse or depend on another provider's cache.
         fs::write(&cache, b"not-a-json-broker-cache")?;
-        assert_eq!(skill(&client, &f).await?, default);
+        assert_eq!(skill(&f).await?, default);
         Ok(())
     }.await;
-    client.cancel().await?;
-    let status = tokio::time::timeout(Duration::from_secs(30), child.wait()).await??;
-    assert!(status.success());
     let stopped = daemon.stop("-TERM").await;
     broker.shutdown().await;
     match (result, stopped) {

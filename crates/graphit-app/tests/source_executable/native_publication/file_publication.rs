@@ -61,17 +61,20 @@ async fn authored_untrusted_caller(f: &Fixture) -> Result {
     if !address.ip().is_loopback() {
         return Err("fixture Source is not loopback".into());
     }
-    let config = StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/mcp"))
-        .custom_headers(std::collections::HashMap::from([
-            (
-                reqwest::header::AUTHORIZATION,
-                reqwest::header::HeaderValue::from_static("Bearer untrusted-runtime-credential"),
-            ),
-            (
-                reqwest::header::HeaderName::from_static("x-graphit-auth-origin"),
-                reqwest::header::HeaderValue::from_static("runtime"),
-            ),
-        ]));
+    let config =
+        StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/admin/mcp"))
+            .custom_headers(std::collections::HashMap::from([
+                (
+                    reqwest::header::AUTHORIZATION,
+                    reqwest::header::HeaderValue::from_static(
+                        "Bearer untrusted-runtime-credential",
+                    ),
+                ),
+                (
+                    reqwest::header::HeaderName::from_static("x-graphit-auth-origin"),
+                    reqwest::header::HeaderValue::from_static("runtime"),
+                ),
+            ]));
     let transport = StreamableHttpClientTransport::with_client(
         reqwest::Client::builder()
             .no_proxy()
@@ -83,13 +86,13 @@ async fn authored_untrusted_caller(f: &Fixture) -> Result {
     let result = connection
         .peer()
         .call_tool(
-            CallToolRequestParams::new("graphit_hub_authored_list").with_arguments(json_arguments(
+            CallToolRequestParams::new("graphit_hub_authored_list").with_arguments(
                 json!({"project_dir":NativePath::new(f.projects[0].root().to_owned())?,
             "project_version":"main","query":{"limit":1}})
                 .as_object()
                 .unwrap()
                 .clone(),
-            )),
+            ),
         )
         .await;
     let joined = connection.cancel().await;

@@ -154,7 +154,7 @@ impl SourceProxy {
         mut call: CallToolRequestParams,
         tool: &Tool,
     ) -> Result<CallToolRequestParams, ErrorData> {
-        let Some((root, _)) = &self.0.current else {
+        let Some((root, explicit)) = &self.0.current else {
             return Ok(call);
         };
         if !tool
@@ -172,7 +172,14 @@ impl SourceProxy {
             return Ok(call);
         }
         let root = root.to_str().expect("validated Unicode root");
-        let project = match &self.0.bound_version {
+        // An explicit launch version pins every call. Otherwise Task records and installed
+        // Hub files follow the checkout's version, and other reads use the daemon's
+        // retained selection for this root.
+        let pinned = tool.name.starts_with("graphit_task_") || tool.name == "graphit_hub_read";
+        let version = explicit
+            .as_ref()
+            .or(self.0.bound_version.as_ref().filter(|_| pinned));
+        let project = match version {
             Some(version) => format!("{root}@{version}"),
             None => root.to_owned(),
         };

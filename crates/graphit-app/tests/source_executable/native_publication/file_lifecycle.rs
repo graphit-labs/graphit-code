@@ -1,7 +1,6 @@
 //! Real FILE lifecycle after publication, with the remote provider and source cache absent.
 use super::*;
 use graphit_hub::{InstallationTarget, NativeBinding, SourceRef, registry::HubRegistry};
-use rmcp::{ServiceExt, model::CallToolRequestParams};
 
 const FIRST: &str = "fixture/lifecycle-first";
 const SECOND: &str = "fixture/lifecycle-second";
@@ -71,97 +70,47 @@ async fn mcp_lifecycle(
     first_other: &std::path::Path,
     foreign: &std::path::Path,
 ) -> Result {
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_graphit"));
-    command.arg("--json");
-    command
-        .env_clear()
-        .env("HOME", f._temp.path())
-        .env(
-            f.paths.brand().environment_variable("GLOBAL_DIR")?,
-            f.paths.root(),
-        )
-        .current_dir(project.root())
-        .args(["mcp", "--stdio", "--non-interactive"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let mut child = command.spawn()?;
-    let sdk = match ()
-        .serve((
-            child.stdout.take().ok_or("MCP stdout")?,
-            child.stdin.take().ok_or("MCP stdin")?,
-        ))
-        .await
-    {
-        Ok(sdk) => sdk,
-        Err(cause) => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return Err(cause.into());
-        }
-    };
-    let result: Result = async {
-        let tools = sdk.peer().list_tools(Default::default()).await?;
-        for tool in ["graphit_hub_remove", "graphit_hub_forget"] {
-            assert!(tools.tools.iter().any(|advertised| advertised.name == tool));
-        }
-        let selection = json!({"artifact_type":"skill","scope":"project","id":SECOND,"version":VERSION,"project_dir":project.root(),"project_version":"main","binding":"codex"});
-        assert!(!tools.tools.iter().any(|tool| tool.name == "graphit_hub_recover"));
-        let refused = sdk.peer().call_tool(CallToolRequestParams::new("graphit_hub_remove")
-            .with_arguments(json_arguments(selection.as_object().unwrap().clone()))).await?;
-        assert_eq!(refused.is_error, Some(true));
-        let refused = refused.structured_content.ok_or("missing changed-content refusal")?;
-        assert_eq!(refused["outcome"]["publication"]["effect"], "NotApplied");
-        assert_eq!(fs::read_to_string(foreign)?, "foreign data must remain");
-        let mut other = selection.clone();
-        other["id"] = FIRST.into();
-        other["binding"] = "kiro-v3".into();
-        assert!(first_other.join("SKILL.md").is_file());
-        let removed = sdk.peer().call_tool(CallToolRequestParams::new("graphit_hub_remove")
-            .with_arguments(json_arguments(other.as_object().unwrap().clone()))).await?;
-        assert_ne!(removed.is_error, Some(true));
-        assert!(!first_other.exists(), "a failed different-key removal does not block this target");
-        assert_eq!(fs::read_to_string(foreign)?, "foreign data must remain");
-        let mut invalid = selection.clone();
-        invalid["global"] = true.into();
-        let invalid = sdk.peer().call_tool(CallToolRequestParams::new("graphit_hub_forget")
-            .with_arguments(json_arguments(invalid.as_object().unwrap().clone()))).await?;
-        assert_eq!(invalid.is_error, Some(true));
-        assert_eq!(invalid.structured_content.ok_or("missing strict input failure")?["code"], "invalid_arguments");
-        let forgotten = sdk.peer().call_tool(CallToolRequestParams::new("graphit_hub_forget")
-            .with_arguments(json_arguments(selection.as_object().unwrap().clone()))).await?;
-        assert_ne!(forgotten.is_error, Some(true));
-        let forgotten = forgotten.structured_content.ok_or("missing Forget result")?;
-        assert_eq!(forgotten["publication"]["change"], "Forgotten");
-        assert!(!forgotten["forgotten"].is_null(), "forget reports the actual removed catalog entry");
-        assert_eq!(fs::read_to_string(foreign)?, "foreign data must remain");
-        Ok(())
-    }.await;
-    let cancel = sdk.cancel().await;
-    let reaped = match tokio::time::timeout(Duration::from_secs(30), child.wait()).await {
-        Ok(status) => status,
-        Err(_) => {
-            child.kill().await?;
-            child.wait().await
-        }
-    };
-    let cleanup: Result = async {
-        cancel?;
-        if !reaped?.success() {
-            return Err("MCP lifecycle process did not join successfully".into());
-        }
-        Ok(())
-    }
-    .await;
-    match (result, cleanup) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Err(primary), Ok(())) => Err(primary),
-        (Ok(()), Err(cleanup)) => Err(cleanup),
-        (Err(primary), Err(cleanup)) => {
-            Err(io::Error::other(format!("{primary}; cleanup: {cleanup}")).into())
-        }
-    }
+    let selection = json!({"artifact_type":"skill","scope":"project","id":SECOND,"version":VERSION,"project_dir":project.root(),"project_version":"main","binding":"codex"});
+    let refused = admin_call(&f.paths, "graphit_hub_remove", selection.clone()).await?;
+    assert_eq!(refused.is_error, Some(true));
+    let refused = refused
+        .structured_content
+        .ok_or("missing changed-content refusal")?;
+    assert_eq!(refused["outcome"]["publication"]["effect"], "NotApplied");
+    assert_eq!(fs::read_to_string(foreign)?, "foreign data must remain");
+    let mut other = selection.clone();
+    other["id"] = FIRST.into();
+    other["binding"] = "kiro-v3".into();
+    assert!(first_other.join("SKILL.md").is_file());
+    let removed = admin_call(&f.paths, "graphit_hub_remove", other).await?;
+    assert_ne!(removed.is_error, Some(true));
+    assert!(
+        !first_other.exists(),
+        "a failed different-key removal does not block this target"
+    );
+    assert_eq!(fs::read_to_string(foreign)?, "foreign data must remain");
+    let mut invalid = selection.clone();
+    invalid["global"] = true.into();
+    let invalid = admin_call(&f.paths, "graphit_hub_forget", invalid).await?;
+    assert_eq!(invalid.is_error, Some(true));
+    assert_eq!(
+        invalid
+            .structured_content
+            .ok_or("missing strict input failure")?["code"],
+        "invalid_arguments"
+    );
+    let forgotten = admin_call(&f.paths, "graphit_hub_forget", selection).await?;
+    assert_ne!(forgotten.is_error, Some(true));
+    let forgotten = forgotten
+        .structured_content
+        .ok_or("missing Forget result")?;
+    assert_eq!(forgotten["publication"]["change"], "Forgotten");
+    assert!(
+        !forgotten["forgotten"].is_null(),
+        "forget reports the actual removed catalog entry"
+    );
+    assert_eq!(fs::read_to_string(foreign)?, "foreign data must remain");
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

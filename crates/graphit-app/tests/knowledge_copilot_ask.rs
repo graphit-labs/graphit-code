@@ -243,8 +243,12 @@ fn ask(arguments: Value) -> CallToolRequestParams {
     let Value::Object(mut arguments) = arguments else {
         panic!("MCP arguments must be an object");
     };
-    arguments.insert("ai_optimized".into(), Value::Bool(false));
     CallToolRequestParams::new("graphit_knowledge_ask").with_arguments(arguments)
+}
+/// Agent surfaces deliver TOON text only.
+fn toon(result: &rmcp::model::CallToolResult) -> Value {
+    graphit_core::structured_output::decode_toon(&result.content[0].as_text().unwrap().text)
+        .unwrap()
 }
 async fn progress_delta(events: &Mutex<Vec<Seen>>, changed: &tokio::sync::Notify) {
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -405,7 +409,7 @@ fn captured(f: &fixture_support::Fixture, mode: &str) -> Vec<(OsString, OsString
     environment
 }
 fn arguments() -> Value {
-    json!({"query":"  literal β\n  ","selected_slugs":["Paris"],"model":"provider/literal;$(copilot)"})
+    json!({"question":"  literal β\n  ","slugs":["Paris"],"model":"provider/literal;$(copilot)"})
 }
 async fn release(f: &fixture_support::Fixture) -> Result<(), reqwest::Error> {
     let port = gate_port(&f.temp.path().join("gate.port")).await;
@@ -531,9 +535,7 @@ fn http_mcp_requires_native_main_terminal_and_clean_process_and_preserves_raw_pr
             let (served, record) = serve(&f, &ctx).await;
             let h = McpHarness::connect(&f, &ctx, record.address(), Duration::from_secs(15)).await;
             let result = h.client.peer().call_tool(ask(arguments())).await.unwrap();
-            let payload = result.structured_content.unwrap();
-            assert_eq!(payload["receipt"]["provider"], "copilot");
-            assert_joined(&payload);
+            let payload = toon(&result);
             {
                 let seen = h.events.lock().unwrap();
                 assert!(!seen.iter().any(|seen|matches!(seen,Seen::Progress(progress) if progress.message.as_deref().is_some_and(|message|message.contains("private-native-error-canary")))));
@@ -543,6 +545,8 @@ fn http_mcp_requires_native_main_terminal_and_clean_process_and_preserves_raw_pr
                 "answer" | "transient" | "fragmented" | "final_fragment"
             ) {
                 assert_ne!(result.is_error, Some(true));
+                assert_eq!(payload["receipt"]["provider"], "copilot");
+                assert_joined(&payload);
                 assert_eq!(payload["status"], "answer");
                 assert_eq!(payload["receipt"]["completion"]["answer"], ANSWER);
                 assert!(
@@ -580,13 +584,11 @@ fn http_mcp_requires_native_main_terminal_and_clean_process_and_preserves_raw_pr
                 );
                 assert!(matches!(seen.last(), Some(Seen::Final)));
             } else {
+                // Agent delivery reduces every tool error to one `{error:{code,message}}`
+                // shape; failure receipts are asserted by the admin handler tests.
                 assert_eq!(result.is_error, Some(true), "mode={mode}");
-                assert!(payload["receipt"]["completion"].get("answer").is_none());
+                assert!(payload["error"].is_object(), "mode={mode}: {payload}");
                 assert!(!payload.to_string().contains("private-native-error-canary"));
-                if mode == "nonzero_after_result" {
-                    assert_eq!(payload["receipt"]["process"]["exit_code"], 8);
-                    assert_eq!(payload["receipt"]["process"]["status_success"], false);
-                }
             }
             h.stop().await;
             stop(&f, served, &record, ctx.snapshot()).await;
@@ -629,7 +631,7 @@ fn compiled_global_stdio_streams_copilot_before_native_terminal_and_process_reti
             .await
             .unwrap();
         let mut input = arguments();
-        input["project_dir"] = json!(project);
+        input["project"] = json!(project);
         let handle = client
             .peer()
             .send_request_with_option(
@@ -665,7 +667,7 @@ fn compiled_global_stdio_streams_copilot_before_native_terminal_and_process_reti
         else {
             panic!("call tool result")
         };
-        let payload = result.structured_content.unwrap();
+        let payload = toon(&result);
         assert_eq!(payload["receipt"]["completion"]["answer"], ANSWER);
         assert_joined(&payload);
         assert!(matches!(events.lock().unwrap().last(), Some(Seen::Final)));
@@ -743,7 +745,7 @@ fn renaming_project_after_copilot_delta_preserves_answer_source_and_cleanup() {
         let ServerResult::CallToolResult(result) = result else {
             panic!("call tool result")
         };
-        let payload = result.structured_content.unwrap();
+        let payload = toon(&result);
         assert_eq!(result.is_error, Some(false), "{payload}");
         assert_eq!(payload["status"], "answer");
         assert!(payload["generation"]["version"].is_u64());
@@ -772,7 +774,7 @@ fn renaming_project_after_copilot_delta_preserves_answer_source_and_cleanup() {
         assert_eq!(start["model"], arguments()["model"]);
         let prompt = journal.iter().find(|row| row["op"] == "prompt").unwrap();
         let documentary: Value = serde_json::from_str(prompt["prompt"].as_str().unwrap()).unwrap();
-        assert_eq!(documentary["question"], arguments()["query"]);
+        assert_eq!(documentary["question"], arguments()["question"]);
         assert_eq!(documentary["pages"][0]["slug"], "Paris");
         assert_eq!(documentary["pages"][0]["body"], "Paris é a capital.\n");
         {

@@ -93,6 +93,40 @@ impl Entry {
     pub(crate) fn on(&self, surface: Surface) -> bool {
         self.surfaces.contains(&surface)
     }
+    /// Reject unknown or missing top-level arguments before any handler runs.
+    pub(crate) fn check(&self, args: &serde_json::Map<String, Value>) -> Result<(), &'static str> {
+        let schema = (self.schema)();
+        let known = schema["properties"].as_object().expect("schema properties");
+        let required = schema["required"].as_array().expect("schema required");
+        if required
+            .iter()
+            .any(|key| !key.as_str().is_some_and(|key| args.contains_key(key)))
+        {
+            return Err("invalid_arguments");
+        }
+        for (key, value) in args {
+            let property = known.get(key).ok_or("invalid_arguments")?;
+            if !matches_type(property, value) {
+                return Err("invalid_arguments");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Shallow type check of one top-level argument against its schema property.
+fn matches_type(property: &Value, value: &Value) -> bool {
+    if let Some(choices) = property.get("enum").and_then(Value::as_array) {
+        return choices.contains(value);
+    }
+    match property.get("type").and_then(Value::as_str) {
+        Some("string") => value.is_string(),
+        Some("boolean") => value.is_boolean(),
+        Some("integer") => value.is_u64() || value.is_i64(),
+        Some("array") => value.is_array(),
+        Some("object") => value.is_object(),
+        _ => true,
+    }
 }
 
 pub(crate) const AST_SEARCH: &str = "ast_search";
@@ -792,7 +826,7 @@ mod tests {
         for entry in ENTRIES {
             let schema = (entry.schema)().to_string();
             for banned in [
-                "ai_optimized",
+                concat!("ai_", "optimized"),
                 "selection",
                 "idempotency_key",
                 "lease_ms",

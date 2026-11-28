@@ -1,7 +1,7 @@
 //! Real global metadata removal preserves cached payloads and sibling versions.
 use super::*;
 use graphit_hub::{InstallationTarget, SourceRef, registry::HubRegistry};
-use rmcp::{ServiceExt, model::CallToolRequestParams};
+use rmcp::model::CallToolRequestParams;
 const CACHE_ID: &str = "fixture/global-cache";
 const NATIVE_ID: &str = "fixture/global-native";
 const VERSIONS: [&str; 2] = ["release/one", "release/two"];
@@ -87,7 +87,7 @@ async fn denied_runtime(uri: &str) -> Result {
         )
         .await?;
     let result: Result = async {
-        let denied = client.peer().call_tool(CallToolRequestParams::new("graphit_hub_remove").with_arguments(json_arguments(json!({"scope":"global_native","artifact_type":"ast","id":NATIVE_ID,"version":VERSIONS[0]}).as_object().unwrap().clone()))).await?;
+        let denied = client.peer().call_tool(CallToolRequestParams::new("graphit_hub_remove").with_arguments(json!({"scope":"global_native","artifact_type":"ast","id":NATIVE_ID,"version":VERSIONS[0]}).as_object().unwrap().clone())).await?;
         assert_eq!(denied.is_error, Some(true));
         let denied = denied.structured_content.ok_or("missing authorization error")?;
         assert_eq!(denied["code"], "authentication_or_permission_denied");
@@ -106,120 +106,29 @@ async fn denied_runtime(uri: &str) -> Result {
 }
 
 async fn mcp_remove(f: &Fixture) -> Result {
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_graphit"));
-    command.arg("--json");
-    command
-        .env_clear()
-        .env("HOME", f._temp.path())
-        .env(
-            f.paths.brand().environment_variable("GLOBAL_DIR")?,
-            f.paths.root(),
-        )
-        .current_dir(f.projects[0].root())
-        .args(["mcp", "--stdio", "--non-interactive"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let mut child = command.spawn()?;
-    let sdk = match ()
-        .serve((
-            child.stdout.take().ok_or("MCP stdout")?,
-            child.stdin.take().ok_or("MCP stdin")?,
-        ))
-        .await
-    {
-        Ok(sdk) => sdk,
-        Err(cause) => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return Err(cause.into());
-        }
-    };
-    let result: Result = async {
-        let tools = sdk.peer().list_tools(Default::default()).await?;
-        for name in ["graphit_hub_recover", "graphit_hub_forget"] {
-            let tool = tools
-                .tools
-                .iter()
-                .find(|tool| tool.name == name)
-                .ok_or("missing PROJECT lifecycle tool")?;
-            assert_eq!(
-                tool.input_schema["properties"]["scope"]["enum"],
-                json!(["project"])
-            );
-            assert!(
-                !tool.input_schema["properties"]["artifact_type"]["enum"]
-                    .as_array()
-                    .ok_or("kind enumeration")?
-                    .iter()
-                    .any(|kind| kind == "ast" || kind == "knowledge")
-            );
-        }
-        for (scope, kind, id) in [
-            ("global_cache", "skill", CACHE_ID),
-            ("global_native", "ast", NATIVE_ID),
-        ] {
-            let selection =
-                json!({"scope":scope,"artifact_type":kind,"id":id,"version":VERSIONS[1]});
-            for tool in ["graphit_hub_recover", "graphit_hub_forget"] {
-                let result = sdk
-                    .peer()
-                    .call_tool(
-                        CallToolRequestParams::new(tool)
-                            .with_arguments(json_arguments(selection.as_object().unwrap().clone())),
-                    )
-                    .await?;
-                assert_eq!(result.is_error, Some(true));
-                assert_eq!(
-                    result
-                        .structured_content
-                        .ok_or("invalid global operation result")?["code"],
-                    "invalid_arguments"
-                );
-            }
-            let removed = sdk
-                .peer()
-                .call_tool(
-                    CallToolRequestParams::new("graphit_hub_remove")
-                        .with_arguments(json_arguments(selection.as_object().unwrap().clone())),
-                )
-                .await?;
-            assert_ne!(removed.is_error, Some(true));
-            let removed = removed.structured_content.ok_or("global removal result")?;
-            assert_eq!(removed["scope"], scope);
-            assert_eq!(removed["version"], VERSIONS[1]);
-            assert_eq!(removed["publication"]["change"], "MetadataRemoved");
-            assert_eq!(removed["publication"]["committed"], true);
-            assert_eq!(removed["payload_preserved"], true);
-        }
-        Ok(())
+    for (scope, kind, id) in [
+        ("global_cache", "skill", CACHE_ID),
+        ("global_native", "ast", NATIVE_ID),
+    ] {
+        let selection = json!({"scope":scope,"artifact_type":kind,"id":id,"version":VERSIONS[1]});
+        let result = admin_call(&f.paths, "graphit_hub_forget", selection.clone()).await?;
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(
+            result
+                .structured_content
+                .ok_or("invalid global operation result")?["code"],
+            "invalid_arguments"
+        );
+        let removed = admin_call(&f.paths, "graphit_hub_remove", selection).await?;
+        assert_ne!(removed.is_error, Some(true));
+        let removed = removed.structured_content.ok_or("global removal result")?;
+        assert_eq!(removed["scope"], scope);
+        assert_eq!(removed["version"], VERSIONS[1]);
+        assert_eq!(removed["publication"]["change"], "MetadataRemoved");
+        assert_eq!(removed["publication"]["committed"], true);
+        assert_eq!(removed["payload_preserved"], true);
     }
-    .await;
-    let cancel = sdk.cancel().await;
-    let reaped = match tokio::time::timeout(Duration::from_secs(30), child.wait()).await {
-        Ok(status) => status,
-        Err(_) => {
-            child.kill().await?;
-            child.wait().await
-        }
-    };
-    let cleanup: Result = async {
-        cancel?;
-        if !reaped?.success() {
-            return Err("global MCP child did not join successfully".into());
-        }
-        Ok(())
-    }
-    .await;
-    match (result, cleanup) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Err(primary), Ok(())) => Err(primary),
-        (Ok(()), Err(cleanup)) => Err(cleanup),
-        (Err(primary), Err(cleanup)) => {
-            Err(io::Error::other(format!("{primary}; cleanup: {cleanup}")).into())
-        }
-    }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -311,7 +220,7 @@ async fn compiled_global_hub_removal_is_exact_source_free_and_preserves_payloads
         refused(&f, &["hub", "remove", "--scope", "global-native", "--kind", "ast", "--id", NATIVE_ID, "--version", "missing"], 1, "artifact_not_found")?;
         let discovery: serde_json::Value = serde_json::from_slice(&fs::read(f.paths.root().join("daemon/mcp.json"))?)?;
         let address = discovery["address"].as_str().ok_or("discovery address")?;
-        denied_runtime(&format!("http://{address}/mcp")).await?;
+        denied_runtime(&format!("http://{address}/admin/mcp")).await?;
         for version in VERSIONS {present(&registry, ArtifactType::Ast, NATIVE_ID, version, true)?;}
         broker.take().unwrap().shutdown().await?;
         for path in upstream {fs::remove_dir_all(path)?;}

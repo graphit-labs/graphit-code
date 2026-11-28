@@ -3,7 +3,6 @@ use super::*;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use graphit_core::project_identity::ProjectId;
 use graphit_hub::{SourceRef, remote_storage::registry_key};
-use rmcp::{ServiceExt, model::CallToolRequestParams};
 
 fn finish<T>(result: Result<T>, cleanup: Result) -> Result<T> {
     match (result, cleanup) {
@@ -68,69 +67,32 @@ fn refused(f: &Fixture, arguments: &[&str], code: &str, exit: i32) -> Result {
     Ok(())
 }
 async fn mcp_search(f: &Fixture, producer: ProjectId) -> Result<serde_json::Value> {
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_graphit"));
-    command.arg("--json");
-    command
-        .env_clear()
-        .env("HOME", f._temp.path())
-        .env(
-            f.paths.brand().environment_variable("GLOBAL_DIR")?,
-            f.paths.root(),
-        )
-        .current_dir(f.projects[0].root())
-        .args(["mcp", "--stdio", "--non-interactive"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let mut child = command.spawn()?;
-    let sdk = match ()
-        .serve((
-            child.stdout.take().ok_or("MCP stdout")?,
-            child.stdin.take().ok_or("MCP stdin")?,
-        ))
-        .await
-    {
-        Ok(sdk) => sdk,
-        Err(cause) => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return Err(cause.into());
-        }
-    };
-    let result: Result<_> = async {
-        let tools = sdk.peer().list_tools(Default::default()).await?;
-        assert!(tools.tools.iter().any(|tool| tool.name == "graphit_hub_search"));
-        let response = sdk.peer().call_tool(CallToolRequestParams::new("graphit_hub_search").with_arguments(json_arguments(json!({
+    let response = admin_call(
+        &f.paths,
+        "graphit_hub_search",
+        json!({
             "transport":"broker", "provider":PROVIDER, "producer":producer,
             "artifact_type":"skill", "id":"fixture/search-alpha", "version":"release/one", "limit":2
-        }).as_object().unwrap().clone()))).await?;
-        if response.is_error == Some(true) { return Err("actual MCP search failed".into()) }
-        let page = response.structured_content.ok_or("missing MCP structured search page")?;
-        let denied = sdk.peer().call_tool(CallToolRequestParams::new("graphit_hub_search").with_arguments(json_arguments(json!({
-            "transport":"broker", "provider":PROVIDER, "producer":producer, "limit":2, "q":"invented full text"
-        }).as_object().unwrap().clone()))).await?;
-        assert_eq!(denied.is_error, Some(true));
-        assert_eq!(denied.structured_content.ok_or("missing structured invalid input")?["code"], "invalid_arguments");
-        Ok(page)
-    }.await;
-    let cancelled = sdk.cancel().await;
-    let reaped = match tokio::time::timeout(Duration::from_secs(30), child.wait()).await {
-        Ok(status) => status,
-        Err(_) => {
-            child.kill().await?;
-            child.wait().await
-        }
-    };
-    let cleanup: Result = async {
-        cancelled?;
-        if !reaped?.success() {
-            return Err("MCP process did not join successfully".into());
-        }
-        Ok(())
+        }),
+    )
+    .await?;
+    if response.is_error == Some(true) {
+        return Err("actual MCP search failed".into());
     }
-    .await;
-    finish(result, cleanup)
+    let page = response
+        .structured_content
+        .ok_or("missing MCP structured search page")?;
+    let denied = admin_call(&f.paths, "graphit_hub_search", json!({
+        "transport":"broker", "provider":PROVIDER, "producer":producer, "limit":2, "q":"invented full text"
+    })).await?;
+    assert_eq!(denied.is_error, Some(true));
+    assert_eq!(
+        denied
+            .structured_content
+            .ok_or("missing structured invalid input")?["code"],
+        "invalid_arguments"
+    );
+    Ok(page)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

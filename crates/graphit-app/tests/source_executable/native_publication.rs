@@ -723,23 +723,23 @@ async fn assert_remote_consumers(f: &Fixture) -> Result {
     let result: Result = async {
         for version in ["release/one", "release/two"] {
             let context = format!("{ARTIFACT}@{version}");
-            let response = sdk.peer().call_tool(CallToolRequestParams::new("graphit_ast_source").with_arguments(json_arguments(json!({"path":"same","context":context}).as_object().unwrap().clone()))).await?;
+            let response = sdk.peer().call_tool(CallToolRequestParams::new("graphit_ast_source").with_arguments(json!({"path":"same","project":context}).as_object().unwrap().clone())).await?;
             let actual: String = response.content.iter().filter_map(|c|c.as_text()).map(|t|t.text.as_str()).collect();
             let expected = if version == "release/one" {AST_ONE} else {AST_TWO};
             if response.is_error == Some(true) || actual != expected {
                 return Err(io::Error::other(format!("remote MCP AST source {version}: {response:?}")).into());
             }
-            let schema = sdk.peer().call_tool(CallToolRequestParams::new("graphit_ast_schema").with_arguments(json_arguments(json!({"context":context}).as_object().unwrap().clone()))).await?;
+            let schema = sdk.peer().call_tool(CallToolRequestParams::new("graphit_ast_schema").with_arguments(json!({"project":context}).as_object().unwrap().clone())).await?;
             if schema.is_error == Some(true) { return Err(io::Error::other(format!("remote MCP schema: {schema:?}")).into()); }
-            let queried = sdk.peer().call_tool(CallToolRequestParams::new("graphit_ast_query").with_arguments(json_arguments(json!({"context":context,"query":"MATCH (a:File) RETURN a.path","parameters":{}}).as_object().unwrap().clone()))).await?;
-            if queried.is_error == Some(true) || !queried.structured_content.as_ref().is_some_and(|payload|payload.to_string().contains("same")) {
+            let queried = sdk.peer().call_tool(CallToolRequestParams::new("graphit_ast_query").with_arguments(json!({"project":context,"cypher":"MATCH (a:File) RETURN a.path","params":{}}).as_object().unwrap().clone())).await?;
+            if queried.is_error == Some(true) || !toon(&queried).to_string().contains("same") {
                 return Err(io::Error::other(format!("remote MCP Cypher: {queried:?}")).into());
             }
-            let knowledge_source = json!({"kind":"imported_knowledge","artifact":{"id":KNOWLEDGE,"version":version}});
+            let knowledge = format!("{KNOWLEDGE}@{version}");
             for (mode,state) in [("fts","hits"),("semantic","unavailable")] {
-                let response = sdk.peer().call_tool(CallToolRequestParams::new("graphit_knowledge_search").with_arguments(json_arguments(json!({"source":knowledge_source,"search":{"query":"exportableword","mode":mode,"preview":true}}).as_object().unwrap().clone()))).await?;
+                let response = sdk.peer().call_tool(CallToolRequestParams::new("graphit_knowledge_search").with_arguments(json!({"project":knowledge,"query":"exportableword","mode":mode}).as_object().unwrap().clone())).await?;
                 if response.is_error == Some(true) { return Err(io::Error::other(format!("remote MCP Knowledge: {response:?}")).into()); }
-                let payload = response.structured_content.ok_or("Knowledge result")?;
+                let payload = toon(&response);
                 if payload["native"]["state"] != state || (mode == "semantic" && (payload["native"]["reason"] != "model_unavailable" || !payload["native"]["semantic_generation"].is_null()))
                     || (mode == "fts" && payload["native"]["total"] != 1) {
                     return Err(io::Error::other(format!("remote MCP Knowledge {mode}: {payload}")).into());
@@ -1660,94 +1660,13 @@ async fn compiled_hub_publish_native_nn_and_degraded_consumers() -> Result {
     }
 }
 
+/// CLI-only Hub operations on the daemon's hidden admin mount, for its current PROJECT.
 async fn mcp_call(
     f: &Fixture,
     tool: &str,
     arguments: serde_json::Map<String, serde_json::Value>,
 ) -> Result<rmcp::model::CallToolResult> {
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_graphit"));
-    command.arg("--json");
-    command
-        .env_clear()
-        .env("HOME", f._temp.path())
-        .env(
-            f.paths.brand().environment_variable("GLOBAL_DIR")?,
-            f.paths.root(),
-        )
-        .current_dir(f.projects[0].root())
-        .args([
-            "--project-version",
-            "main",
-            "mcp",
-            "--stdio",
-            "--non-interactive",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let mut child = command.spawn()?;
-    let sdk = match ()
-        .serve((
-            child.stdout.take().ok_or("MCP stdout")?,
-            child.stdin.take().ok_or("MCP stdin")?,
-        ))
-        .await
-    {
-        Ok(sdk) => sdk,
-        Err(cause) => {
-            let cleanup = child.kill().await;
-            let _ = child.wait().await;
-            return Err(io::Error::other(format!(
-                "MCP handshake failed: {cause}; child cleanup: {cleanup:?}"
-            ))
-            .into());
-        }
-    };
-    let result: Result<_> = async {
-        let tools = sdk.peer().list_tools(Default::default()).await?;
-        if !tools.tools.iter().any(|candidate| candidate.name == tool) {
-            return Err(
-                io::Error::other(format!("{tool} missing from actual MCP advertisement")).into(),
-            );
-        }
-        Ok(sdk
-            .peer()
-            .call_tool(
-                CallToolRequestParams::new(tool.to_owned())
-                    .with_arguments(json_arguments(arguments)),
-            )
-            .await?)
-    }
-    .await;
-    let cancelled = sdk.cancel().await;
-    let joined = match tokio::time::timeout(Duration::from_secs(30), child.wait()).await {
-        Ok(joined) => joined,
-        Err(timeout) => {
-            let killed = child.kill().await;
-            let reaped = child.wait().await;
-            Err(io::Error::other(format!(
-                "MCP join deadline: {timeout}; kill: {killed:?}; reap: {reaped:?}"
-            )))
-        }
-    };
-    let cleanup: Result = async {
-        cancelled?;
-        let status = joined?;
-        if !status.success() {
-            return Err("MCP process exited unsuccessfully".into());
-        }
-        Ok(())
-    }
-    .await;
-    match (result, cleanup) {
-        (Err(primary), Err(cleanup)) => {
-            Err(io::Error::other(format!("{primary}; MCP cleanup: {cleanup}")).into())
-        }
-        (Err(primary), _) => Err(primary),
-        (Ok(value), Ok(())) => Ok(value),
-        (Ok(_), Err(cleanup)) => Err(cleanup),
-    }
+    admin_call(&f.paths, tool, serde_json::Value::Object(arguments)).await
 }
 
 #[path = "native_publication/file_installation.rs"]

@@ -26,11 +26,57 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 use crate::native_install_auth as memory_index_auth;
 
-fn json_arguments(
-    mut arguments: serde_json::Map<String, serde_json::Value>,
-) -> serde_json::Map<String, serde_json::Value> {
-    arguments.insert("ai_optimized".into(), serde_json::Value::Bool(false));
-    arguments
+/// The JSON value of an agent-surface result, delivered as TOON text.
+fn toon(result: &rmcp::model::CallToolResult) -> serde_json::Value {
+    result
+        .content
+        .first()
+        .and_then(|content| content.as_text())
+        .and_then(|text| graphit_core::structured_output::decode_toon(&text.text).ok())
+        .unwrap_or(serde_json::Value::Null)
+}
+
+/// One daemon-direct call on the hidden admin mount (CLI-only operations, JSON output).
+/// Without `project_dir` the daemon selects its current PROJECT.
+async fn admin_call(
+    paths: &InstallationPaths,
+    tool: &str,
+    arguments: serde_json::Value,
+) -> Result<rmcp::model::CallToolResult> {
+    use rmcp::transport::{
+        StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
+    };
+    let discovery: serde_json::Value =
+        serde_json::from_slice(&fs::read(paths.root().join("daemon/mcp.json"))?)?;
+    let address: std::net::SocketAddr = discovery["address"]
+        .as_str()
+        .ok_or("missing live Source address")?
+        .parse()?;
+    let cancel = Cancellation::default();
+    let policy = HubResourcePolicy::resolve(&ConfigSnapshot::new(
+        paths.brand(),
+        [HubResourcePolicy::distribution_defaults(paths.brand())?],
+    )?)?;
+    let original = policy.request_context(Instant::now(), &cancel)?;
+    let headers = graphit_app::ast_source::runtime_headers(paths, &original).await?;
+    let transport = StreamableHttpClientTransport::with_client(
+        reqwest::Client::builder().no_proxy().build()?,
+        StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/admin/mcp"))
+            .custom_headers(headers),
+    );
+    let client = ().serve(transport).await?;
+    let arguments = arguments
+        .as_object()
+        .ok_or("admin arguments must be an object")?
+        .clone();
+    let result = client
+        .peer()
+        .call_tool(CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments))
+        .await;
+    let cancelled = client.cancel().await;
+    let result = result?;
+    cancelled?;
+    Ok(result)
 }
 
 struct Fixture {
@@ -853,7 +899,7 @@ async fn compiled_source_inflight_signal_keeps_service_usable() -> Result {
             async move {
                 let (parts, body) = request.into_parts();
                 let body = axum::body::to_bytes(body, 2 * 1024 * 1024).await.unwrap();
-                let tool_call = parts.uri.path() == "/mcp"
+                let tool_call = parts.uri.path() == "/admin/mcp"
                     && serde_json::from_slice::<serde_json::Value>(&body).is_ok_and(|value| {
                         value["method"] == "tools/call"
                             && value["params"]["name"] == "graphit_ast_source"
@@ -1177,13 +1223,11 @@ async fn compiled_requested_read_version_does_not_register_a_maintained_version(
         .kill_on_drop(true)
         .spawn()?;
     let sdk = ().serve((child.stdout.take().unwrap(), child.stdin.take().unwrap())).await?;
+    let main = format!("{}@main", f.projects[0].root().display());
     for (arguments, expected) in [
+        (json!({"path":"selected"}), Err("project_unavailable")),
         (
-            json!({"path":"selected"}),
-            Err("Source project/version unavailable"),
-        ),
-        (
-            json!({"path":"selected","project_version":"main"}),
+            json!({"path":"selected","project":main}),
             Ok("main indexed"),
         ),
     ] {
@@ -1195,10 +1239,10 @@ async fn compiled_requested_read_version_does_not_register_a_maintained_version(
             )
             .await?;
         assert_eq!(result.is_error == Some(true), expected.is_err());
-        assert_eq!(
-            result.content[0].as_text().unwrap().text,
-            expected.unwrap_or_else(|error| error)
-        );
+        match expected {
+            Ok(text) => assert_eq!(result.content[0].as_text().unwrap().text, text),
+            Err(code) => assert_eq!(toon(&result)["error"]["code"], code),
+        }
         assert_eq!(fs::read(&inventory)?, before);
     }
     sdk.cancel().await?;
@@ -1484,58 +1528,14 @@ async fn compiled_mcp_stdio_current_explicit_sibling_and_eof_leave_daemon_alive(
                 .iter()
                 .any(|tool| tool.name == "graphit_ast_source")
         );
-        assert!(
-            tools
-                .tools
-                .iter()
-                .any(|tool| tool.name == "graphit_hub_publish_native")
-        );
-        assert!(
-            tools
-                .tools
-                .iter()
-                .any(|tool| tool.name == "graphit_hub_install_native")
-        );
-        let producer = ProjectIdentityStore::at(&f.projects[0])
-            .load()?
-            .ok_or("missing project identity")?
-            .id();
-        let denied_install =
-            sdk.peer()
-                .call_tool(
-                    CallToolRequestParams::new("graphit_hub_install_native")
-                        .with_arguments(json_arguments(
-                        json!({"installation":{
-                            "provider":"unconfigured-publication-provider","producer":producer,
-                            "artifact_type":"ast","id":"namespace/native","version":"release/one"
-                        }})
-                        .as_object()
-                        .unwrap()
-                        .clone(),
-                    )),
-                )
-                .await?;
-        assert_eq!(denied_install.is_error, Some(true));
-        assert_eq!(
-            denied_install.structured_content.as_ref().unwrap()["code"],
-            "authentication_or_permission_denied"
-        );
-        let denied=sdk.peer().call_tool(CallToolRequestParams::new("graphit_hub_publish_native").with_arguments(json_arguments(json!({
-            "publication":{"provider":"unconfigured-publication-provider","artifact_type":"ast","id":"namespace/native","version":"release/one","name":"Native","description":null,"author":null,"tags":[]}
-        }).as_object().unwrap().clone()))).await?;
-        assert_eq!(denied.is_error, Some(true));
-        assert_eq!(
-            denied.structured_content.as_ref().unwrap()["code"],
-            "authentication_or_permission_denied"
-        );
         for (args, text) in [
             (json!({"path":"selected"}), selected_text),
             (
-                json!({"path":"selected","project_version":"main"}),
+                json!({"path":"selected","project":format!("{}@main", f.projects[0].root().display())}),
                 "main indexed",
             ),
             (
-                json!({"path":"sibling","project_dir":f.projects[1].root()}),
+                json!({"path":"sibling","project":f.projects[1].root()}),
                 "sibling raw text",
             ),
         ] {
@@ -1690,39 +1690,12 @@ async fn compiled_knowledge_watcher_export_import_and_installed_mcp_query_withou
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let mut command = tokio::process::Command::from(f.command());
-    command
-        .current_dir(f.projects[0].root())
-        .args(["mcp", "--stdio", "--non-interactive"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = command.spawn()?;
-    let sdk = match ().serve((child.stdout.take().unwrap(), child.stdin.take().unwrap())).await {
-        Ok(sdk) => sdk,
-        Err(error) => {
-            let output =
-                tokio::time::timeout(Duration::from_secs(20), child.wait_with_output()).await??;
-            return Err(io::Error::other(format!(
-                "{error}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ))
-            .into());
-        }
-    };
     let project_query = json!({
         "search":{"query":"literal","mode":"fts","preview":true},
         "project_dir":NativePath::new(f.projects[0].root().to_owned())?,
         "project_version":"main"
     });
-    let response = sdk
-        .peer()
-        .call_tool(
-            CallToolRequestParams::new("graphit_knowledge_search")
-                .with_arguments(json_arguments(project_query.as_object().unwrap().clone())),
-        )
-        .await?;
+    let response = admin_call(&f.paths, "graphit_knowledge_search", project_query).await?;
     assert_ne!(
         response.is_error,
         Some(true),
@@ -1977,9 +1950,12 @@ async fn compiled_knowledge_watcher_export_import_and_installed_mcp_query_withou
             }],
         })?;
     let imported_source = json!({"kind":"imported_knowledge","artifact":{"id":"vendor/knowledge","version":"release-1"}});
-    let response = sdk.peer().call_tool(CallToolRequestParams::new("graphit_knowledge_search")
-        .with_arguments(json_arguments(json!({"search":{"query":"exportableword","mode":"fts","preview":true},"source":imported_source})
-            .as_object().unwrap().clone()))).await?;
+    let response = admin_call(
+        &f.paths,
+        "graphit_knowledge_search",
+        json!({"search":{"query":"exportableword","mode":"fts","preview":true},"source":imported_source}),
+    )
+    .await?;
     assert_ne!(response.is_error, Some(true), "{response:?}");
     let payload = response
         .structured_content
@@ -2071,9 +2047,12 @@ async fn compiled_knowledge_watcher_export_import_and_installed_mcp_query_withou
             }],
         })?;
     let roundtrip_source = json!({"kind":"imported_knowledge","artifact":{"id":"vendor/knowledge-roundtrip","version":"release-2","context_alias":"roundtrip-wiki"}});
-    let response = sdk.peer().call_tool(CallToolRequestParams::new("graphit_knowledge_search")
-        .with_arguments(json_arguments(json!({"search":{"query":"literal","mode":"fts","preview":true},"source":roundtrip_source})
-            .as_object().unwrap().clone()))).await?;
+    let response = admin_call(
+        &f.paths,
+        "graphit_knowledge_search",
+        json!({"search":{"query":"literal","mode":"fts","preview":true},"source":roundtrip_source}),
+    )
+    .await?;
     assert_ne!(response.is_error, Some(true), "{response:?}");
     let roundtrip_page = response
         .structured_content
@@ -2451,14 +2430,6 @@ async fn compiled_knowledge_watcher_export_import_and_installed_mcp_query_withou
     assert_eq!(invalid_project.status.code(), Some(1));
     assert!(invalid_project.stdout.is_empty());
     assert!(!invalid_project.stderr.is_empty());
-    sdk.cancel().await?;
-    let output = tokio::time::timeout(Duration::from_secs(10), child.wait_with_output()).await??;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(output.stdout.is_empty());
     daemon.stop("-INT").await?;
     Ok(())
 }
@@ -2526,39 +2497,12 @@ async fn compiled_okf_and_obsidian_export_project_and_installed_source() -> Resu
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let mut command = tokio::process::Command::from(f.command());
-    command
-        .current_dir(f.paths.root())
-        .args(["mcp", "--stdio", "--non-interactive"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = command.spawn()?;
-    let sdk = match ().serve((child.stdout.take().unwrap(), child.stdin.take().unwrap())).await {
-        Ok(sdk) => sdk,
-        Err(error) => {
-            let output =
-                tokio::time::timeout(Duration::from_secs(20), child.wait_with_output()).await??;
-            return Err(io::Error::other(format!(
-                "{error}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ))
-            .into());
-        }
-    };
     let project_query = json!({
         "search":{"query":"literal","mode":"fts","preview":true},
         "project_dir":NativePath::new(f.projects[0].root().to_owned())?,
         "project_version":"main"
     });
-    let response = sdk
-        .peer()
-        .call_tool(
-            CallToolRequestParams::new("graphit_knowledge_search")
-                .with_arguments(json_arguments(project_query.as_object().unwrap().clone())),
-        )
-        .await?;
+    let response = admin_call(&f.paths, "graphit_knowledge_search", project_query).await?;
     assert_ne!(
         response.is_error,
         Some(true),
@@ -2871,14 +2815,6 @@ async fn compiled_okf_and_obsidian_export_project_and_installed_source() -> Resu
             assert!(content.ends_with(&expected), "{content}");
         }
     }
-    sdk.cancel().await?;
-    let output = tokio::time::timeout(Duration::from_secs(10), child.wait_with_output()).await??;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(output.stdout.is_empty());
     daemon.stop("-INT").await?;
     Ok(())
 }
@@ -3223,101 +3159,6 @@ async fn compiled_hub_sync_admits_local_native_without_importing_again() -> Resu
         assert!(!rejected.status.success());
         assert!(!directory.exists());
         Ok(())
-    }
-    .await;
-    let stopped = daemon.stop("-TERM").await;
-    match (result, stopped) {
-        (Err(primary), _) => Err(primary),
-        (Ok(()), stopped) => stopped,
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn compiled_general_sync_stdio_uses_launch_project_and_keeps_global_explicit() -> Result {
-    let f = Fixture::new().await?;
-    let init = Fixture::git(f._temp.path(), f.projects[1].root())
-        .args(["init", "-b", "main"])
-        .output()?;
-    assert!(
-        init.status.success(),
-        "{}",
-        String::from_utf8_lossy(&init.stderr)
-    );
-    let daemon = f.daemon(&["--project-version", "main"]).await?;
-    let result: Result = async {
-        let root = f.projects[1].root();
-        let mut command = tokio::process::Command::from(f.command());
-        command
-            .current_dir(root)
-            .args(["mcp", "--stdio", "--project-dir"])
-            .arg(root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        let mut child = command.spawn()?;
-        let client = ()
-            .serve((
-                child.stdout.take().ok_or("MCP stdout")?,
-                child.stdin.take().ok_or("MCP stdin")?,
-            ))
-            .await?;
-        let calls: Result = async {
-            let catalog = client.peer().list_all_tools().await?;
-            assert!(catalog.iter().any(|tool| tool.name == "graphit_sync"));
-            let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../templates/agent-instructions/coordinator")
-                .canonicalize()?;
-            let synced = client
-                .peer()
-                .call_tool(
-                    CallToolRequestParams::new("graphit_sync").with_arguments(json_arguments(
-                        json!({
-                            "coordinator_source":source,"project_dir":null,"project_version":null
-                        })
-                        .as_object()
-                        .unwrap()
-                        .clone(),
-                    )),
-                )
-                .await?;
-            assert_ne!(synced.is_error, Some(true), "{synced:?}");
-            let native = synced
-                .structured_content
-                .as_ref()
-                .ok_or("project sync result")?;
-            assert_eq!(
-                native["steps"]["native"]["git_hooks"]["state"],
-                "reconciled"
-            );
-            let registration = Fixture::git(f._temp.path(), root)
-                .args([
-                    "config",
-                    "--local",
-                    "--get",
-                    "hook.graphit--post-commit.command",
-                ])
-                .output()?;
-            assert_eq!(registration.stdout, b"graphit git hook post-commit --\n");
-            assert!(root.join(".codex/agents").exists());
-            assert!(!f.projects[0].root().join(".codex/agents").exists());
-            let global = client
-                .peer()
-                .call_tool(CallToolRequestParams::new("graphit_sync").with_arguments(
-                    json_arguments(json!({"global":true}).as_object().unwrap().clone()),
-                ))
-                .await?;
-            assert_ne!(global.is_error, Some(true), "{global:?}");
-            let global = global.structured_content.ok_or("global sync result")?;
-            assert!(global["steps"]["native"]["coordinator_hooks_mcp"].is_null());
-            assert!(global["steps"]["native"]["git_hooks"].is_null());
-            Ok(())
-        }
-        .await;
-        client.cancel().await?;
-        let status = tokio::time::timeout(Duration::from_secs(30), child.wait()).await??;
-        assert!(status.success());
-        calls
     }
     .await;
     let stopped = daemon.stop("-TERM").await;

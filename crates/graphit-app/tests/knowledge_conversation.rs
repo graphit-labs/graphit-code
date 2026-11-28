@@ -976,7 +976,7 @@ fn native_test(test: impl std::future::Future<Output = ()> + Send + 'static) {
         .unwrap()
 }
 fn args(operation: &str, id: &str, query: &str) -> Value {
-    json!({"ai_optimized":false,"operation":operation,"provider":"broker","conversation_id":id,"query":query,"selected_slugs":["Paris"],"model":"fixture-model"})
+    json!({"operation":operation,"provider":"broker","conversation_id":id,"query":query,"selected_slugs":["Paris"],"model":"fixture-model"})
 }
 fn expiry() -> u64 {
     SystemTime::now()
@@ -1074,7 +1074,7 @@ fn trusted_factory_optin_defaults_off_and_incoming_create_resume_reopen_is_priva
         let broker = Broker::new().await;
         let f = Fixture::new(&broker).await;
         let owner = f.start(&broker, None).await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -1094,7 +1094,7 @@ fn trusted_factory_optin_defaults_off_and_incoming_create_resume_reopen_is_priva
         cancel.cancel();
         running.await.unwrap().unwrap();
         let owner = f.start(&broker, Some(json!(true))).await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -1111,7 +1111,7 @@ fn trusted_factory_optin_defaults_off_and_incoming_create_resume_reopen_is_priva
         let cold = client
             .call_tool(
                 CallToolRequestParams::new("graphit_knowledge_conversation").with_arguments(
-                    json!({"ai_optimized":false,"operation":"list","provider":"broker"})
+                    json!({"operation":"list","provider":"broker"})
                         .as_object()
                         .unwrap()
                         .clone(),
@@ -1164,7 +1164,7 @@ fn trusted_factory_optin_defaults_off_and_incoming_create_resume_reopen_is_priva
         cancel.cancel();
         running.await.unwrap().unwrap();
         let owner = f.start(&broker, Some(json!(true))).await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -1186,7 +1186,7 @@ fn trusted_factory_optin_defaults_off_and_incoming_create_resume_reopen_is_priva
         let listed = other
             .call_tool(
                 CallToolRequestParams::new("graphit_knowledge_conversation").with_arguments(
-                    json!({"ai_optimized":false,"operation":"list","provider":"broker"})
+                    json!({"operation":"list","provider":"broker"})
                         .as_object()
                         .unwrap()
                         .clone(),
@@ -1229,7 +1229,7 @@ fn trusted_factory_optin_defaults_off_and_incoming_create_resume_reopen_is_priva
         let deleted = client
             .call_tool(
                 CallToolRequestParams::new("graphit_knowledge_conversation").with_arguments(
-                    json!({"ai_optimized":false,"operation":"delete","provider":"broker","conversation_id":"graphit-A"})
+                    json!({"operation":"delete","provider":"broker","conversation_id":"graphit-A"})
                         .as_object()
                         .unwrap()
                         .clone(),
@@ -1253,7 +1253,7 @@ fn incoming_denials_native_failures_and_binding_change_keep_real_receipts() {
         let broker = Broker::new().await;
         let f = Fixture::new(&broker).await;
         let owner = f.start(&broker, Some(json!(true))).await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -1405,7 +1405,7 @@ fn incoming_denials_native_failures_and_binding_change_keep_real_receipts() {
         let listed = client
             .call_tool(
                 CallToolRequestParams::new("graphit_knowledge_conversation").with_arguments(
-                    json!({"ai_optimized":false,"operation":"list","provider":"broker"})
+                    json!({"operation":"list","provider":"broker"})
                         .as_object()
                         .unwrap()
                         .clone(),
@@ -1445,7 +1445,7 @@ fn actual_selected_digest_changes_deny_resume_but_unrelated_publication_keeps_it
                 .await;
             }
             let owner = f.start(&broker, Some(json!(true))).await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let cancel = Cancellation::default();
             let stopped = cancel.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -1707,7 +1707,7 @@ fn incoming_partial_permissions(binding: NativeBinding) {
                 &cancel,
             )
             .unwrap();
-            let uri = format!("http://{}/mcp", listener.address());
+            let uri = format!("http://{}/admin/mcp", listener.address());
             let serving = server.clone();
             let run = tokio::spawn(async move { serving.serve(listener).await });
             let client =
@@ -1715,7 +1715,7 @@ fn incoming_partial_permissions(binding: NativeBinding) {
             let listed = client
                 .call_tool(
                     CallToolRequestParams::new("graphit_knowledge_conversation").with_arguments(
-                        json!({"ai_optimized":false,"operation":"list","provider":"broker"})
+                        json!({"operation":"list","provider":"broker"})
                             .as_object()
                             .unwrap()
                             .clone(),
@@ -1780,7 +1780,7 @@ fn actual_recipe_or_captured_program_changes_deny_continuation_before_child() {
             let f = Fixture::new(&broker).await;
             let raw = broker.state.token("caller-A", RESOURCE, expiry());
             let owner = f.start(&broker, Some(json!(true))).await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let cancel = Cancellation::default();
             let stopped = cancel.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -1812,7 +1812,7 @@ fn actual_recipe_or_captured_program_changes_deny_continuation_before_child() {
             let owner = f
                 .start_with_options(&broker, Some(json!(true)), &directory, None)
                 .await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let cancel = Cancellation::default();
             let stopped = cancel.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -1866,7 +1866,7 @@ fn actual_post_effect_expiry_denies_delivery_and_project_rename_preserves_it() {
             let broker = Broker::new().await;
             let f = Fixture::new(&broker).await;
             let owner = f.start(&broker, Some(json!(true))).await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let cancel = Cancellation::default();
             let stopped = cancel.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -1933,7 +1933,7 @@ fn actual_post_effect_expiry_denies_delivery_and_project_rename_preserves_it() {
             let list = fresh
                 .call_tool(
                     CallToolRequestParams::new("graphit_knowledge_conversation").with_arguments(
-                        json!({"ai_optimized":false,"operation":"list","provider":"broker"})
+                        json!({"operation":"list","provider":"broker"})
                             .as_object()
                             .unwrap()
                             .clone(),
@@ -1969,7 +1969,7 @@ fn actual_original_deadline_during_execution_denies_and_joins_before_unlock() {
                 Some(BLOCKED_TURN_DEADLINE_MS),
             )
             .await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -2076,7 +2076,7 @@ fn actual_progress_is_private_and_post_effect_store_failure_keeps_receipt_and_wr
         let broker = Broker::new().await;
         let f = Fixture::new(&broker).await;
         let owner = f.start(&broker, Some(json!(true))).await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -2221,7 +2221,7 @@ fn expired_grant_or_original_deadline_after_user_writer_wait_denies_before_child
                     deadline.then_some(1500),
                 )
                 .await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let cancel = Cancellation::default();
             let stopped = cancel.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -2371,7 +2371,7 @@ fn actual_http_request_cancel_keeps_worker_and_user_writer_until_process_finishe
         let broker = Broker::new().await;
         let f = Fixture::new(&broker).await;
         let owner = f.start(&broker, Some(json!(true))).await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -2483,7 +2483,7 @@ fn kiro_v3_actual_create_continue_reopen_is_private_and_selected_binding_is_fres
             let f = Fixture::new(&broker).await;
             let raw = broker.state.token("caller-A", RESOURCE, expiry());
             let owner = f.start_kiro(&broker, binding, "answer", None).await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let stop = Cancellation::default();
             let stopped = stop.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -2526,7 +2526,7 @@ fn kiro_v3_actual_create_continue_reopen_is_private_and_selected_binding_is_fres
             running.await.unwrap().unwrap();
             f.republish(DocumentChange::Unrelated).await;
             let owner = f.start_kiro(&broker, binding, "answer", None).await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let stop = Cancellation::default();
             let stopped = stop.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -2566,7 +2566,7 @@ fn kiro_v3_actual_create_continue_reopen_is_private_and_selected_binding_is_fres
             running.await.unwrap().unwrap();
             f.republish(DocumentChange::Selected).await;
             let owner = f.start_kiro(&broker, binding, "answer", None).await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let stop = Cancellation::default();
             let stopped = stop.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -2602,7 +2602,7 @@ fn kiro_partial_retains_real_session_and_load_failure_never_falls_back_to_new() 
             let owner = f
                 .start_kiro(&broker, NativeBinding::KiroV3, mode, None)
                 .await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let stop = Cancellation::default();
             let stopped = stop.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -2667,7 +2667,7 @@ fn kiro_native_frame_stderr_and_deadline_errors_do_not_deliver_partial_answers()
                     deadline.then_some(BLOCKED_TURN_DEADLINE_MS),
                 )
                 .await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let stop = Cancellation::default();
             let stopped = stop.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -2761,7 +2761,7 @@ fn kiro_actual_user_isolation_and_model_mismatch_deny_before_native_load() {
         let owner = f
             .start_kiro(&broker, NativeBinding::KiroV3, "answer", None)
             .await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let stop = Cancellation::default();
         let stopped = stop.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -2795,7 +2795,7 @@ fn kiro_actual_user_isolation_and_model_mismatch_deny_before_native_load() {
         let listed = other
             .call_tool(
                 CallToolRequestParams::new("graphit_knowledge_conversation").with_arguments(
-                    json!({"ai_optimized":false,"operation":"list","provider":"broker"})
+                    json!({"operation":"list","provider":"broker"})
                         .as_object()
                         .unwrap()
                         .clone(),
@@ -2840,7 +2840,7 @@ fn kiro_actual_progress_precedes_terminal_with_store_conflict_or_project_rename(
             let owner = f
                 .start_kiro(&broker, NativeBinding::KiroV3, "stream_gate", None)
                 .await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let stop = Cancellation::default();
             let stopped = stop.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -2941,11 +2941,11 @@ fn kiro_actual_progress_precedes_terminal_with_store_conflict_or_project_rename(
                     .call_tool(
                         CallToolRequestParams::new("graphit_knowledge_conversation")
                             .with_arguments(
-                            json!({"ai_optimized":false,"operation":"list","provider":"broker"})
-                                .as_object()
-                                .unwrap()
-                                .clone(),
-                        ),
+                                json!({"operation":"list","provider":"broker"})
+                                    .as_object()
+                                    .unwrap()
+                                    .clone(),
+                            ),
                     )
                     .await
                     .unwrap();
@@ -2984,7 +2984,7 @@ fn kiro_actual_http_cancel_keeps_user_writer_until_native_child_wait_and_shutdow
         let owner = f
             .start_kiro(&broker, NativeBinding::KiroV3, "cancel_delay_exit", None)
             .await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let stop = Cancellation::default();
         let stopped = stop.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -3053,11 +3053,11 @@ fn kiro_actual_http_cancel_keeps_user_writer_until_native_child_wait_and_shutdow
 }
 
 fn clear_args(id: &str) -> Value {
-    json!({"ai_optimized":false,"operation":"clear","provider":"broker","conversation_id":id,"model":"fixture-model"})
+    json!({"operation":"clear","provider":"broker","conversation_id":id,"model":"fixture-model"})
 }
 async fn kiro_clear_seed(f: &Fixture, broker: &Broker, binding: NativeBinding) {
     let owner = f.start_kiro(broker, binding, "answer", None).await;
-    let uri = format!("http://{}/mcp", owner.address().unwrap());
+    let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
     let stop = Cancellation::default();
     let stopped = stop.clone();
     let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -3125,7 +3125,7 @@ fn kiro_clear_v3_uses_private_user_locator_after_corpus_change_and_metadata_dele
             kiro_clear_seed(&f, &broker, binding).await;
             f.republish(DocumentChange::Selected).await;
             let owner = f.start_kiro(&broker, binding, "answer", None).await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let stop = Cancellation::default();
             let stopped = stop.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -3172,7 +3172,7 @@ fn kiro_clear_v3_uses_private_user_locator_after_corpus_change_and_metadata_dele
                 .unwrap();
             assert_eq!(created.is_error, Some(false));
             let deleted=client.call_tool(CallToolRequestParams::new("graphit_knowledge_conversation")
-                .with_arguments(json!({"ai_optimized":false,"operation":"delete","provider":"broker","conversation_id":"metadata-only"}).as_object().unwrap().clone())).await.unwrap();
+                .with_arguments(json!({"operation":"delete","provider":"broker","conversation_id":"metadata-only"}).as_object().unwrap().clone())).await.unwrap();
             assert_eq!(deleted.is_error, Some(false));
             assert_eq!(
                 f.kiro_events()
@@ -3201,7 +3201,7 @@ fn kiro_clear_missing_capability_sdk_error_and_other_user_preserve_binding_witho
             let owner = f
                 .start_kiro(&broker, NativeBinding::KiroV3, mode, deadline)
                 .await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let stop = Cancellation::default();
             let stopped = stop.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -3320,7 +3320,7 @@ fn kiro_clear_project_rename_after_initialize_preserves_actual_sdk_delete() {
         let owner = f
             .start_kiro(&broker, NativeBinding::KiroV3, "clear_init_gate", None)
             .await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let stop = Cancellation::default();
         let stopped = stop.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -3374,7 +3374,7 @@ fn kiro_clear_native_response_survives_local_failure_or_project_rename() {
             let owner = f
                 .start_kiro(&broker, NativeBinding::KiroV3, "clear_gate", None)
                 .await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let stop = Cancellation::default();
             let stopped = stop.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -3452,7 +3452,7 @@ fn kiro_clear_http_cancel_retains_user_writer_until_delayed_native_child_wait() 
         let owner = f
             .start_kiro(&broker, NativeBinding::KiroV3, "clear_delay_exit", None)
             .await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let stop = Cancellation::default();
         let stopped = stop.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -3509,7 +3509,7 @@ fn missing_completion_program_rejects_incoming_conversation_before_locator_or_ch
                 vec![("PATH".into(), f.temp.path().as_os_str().to_owned())],
             )
             .await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -3539,7 +3539,7 @@ fn missing_completion_program_rejects_incoming_conversation_before_locator_or_ch
         let listed = client
             .call_tool(
                 CallToolRequestParams::new("graphit_knowledge_conversation").with_arguments(
-                    json!({"ai_optimized":false,"operation":"list","provider":"broker"})
+                    json!({"operation":"list","provider":"broker"})
                         .as_object()
                         .unwrap()
                         .clone(),
@@ -3553,7 +3553,7 @@ fn missing_completion_program_rejects_incoming_conversation_before_locator_or_ch
             json!([])
         );
         let deleted = client.call_tool(CallToolRequestParams::new("graphit_knowledge_conversation")
-            .with_arguments(json!({"ai_optimized":false,"operation":"delete","provider":"broker","conversation_id":"missing-cli"}).as_object().unwrap().clone()))
+            .with_arguments(json!({"operation":"delete","provider":"broker","conversation_id":"missing-cli"}).as_object().unwrap().clone()))
             .await.unwrap();
         assert_eq!(deleted.is_error, Some(true));
         assert!(
@@ -3622,7 +3622,7 @@ fn claude_incoming_continuity_cold_reopen_selected_binding_and_user_isolation() 
         let raw = broker.state.token("caller-A", RESOURCE, expiry());
         for restart in 0..4 {
             let owner = f.start_claude(&broker, None).await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let cancel = Cancellation::default();
             let stopped = cancel.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -3725,7 +3725,7 @@ fn claude_incoming_native_failures_never_publish_answer_or_create_binding() {
         let broker = Broker::new().await;
         let f = Fixture::new(&broker).await;
         let owner = f.start_claude(&broker, None).await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -3800,7 +3800,7 @@ fn claude_incoming_native_failures_never_publish_answer_or_create_binding() {
         let listed = client
             .call_tool(
                 CallToolRequestParams::new("graphit_knowledge_conversation").with_arguments(
-                    json!({"ai_optimized":false,"operation":"list","provider":"broker"})
+                    json!({"operation":"list","provider":"broker"})
                         .as_object()
                         .unwrap()
                         .clone(),
@@ -3864,7 +3864,7 @@ fn claude_incoming_progress_precedes_exit_and_actual_cleanup_releases_writer() {
             let owner = f
                 .start_claude(&broker, (mode == "deadline").then_some(2000))
                 .await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let stop = Cancellation::default();
             let stopped = stop.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });

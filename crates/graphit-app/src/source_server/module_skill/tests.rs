@@ -84,7 +84,7 @@ async fn client(uri: &str, raw: &str, origin: &str) -> RunningService<RoleClient
     .await
     .unwrap()
 }
-fn params(mut arguments: Value) -> CallToolRequestParams {
+fn params(arguments: Value) -> CallToolRequestParams {
     CallToolRequestParams::new(TOOL).with_arguments(arguments.as_object().unwrap().clone())
 }
 fn value(result: CallToolResult) -> Value {
@@ -654,7 +654,6 @@ async fn root_local_reads_guidance_with_actual_temporary_profile() {
 
 #[tokio::test]
 async fn root_alternate_brand_catalog_dispatch_and_proxy_keep_global_neutral() {
-    use rmcp::ServiceExt;
     let fixture = fixture_with_brand(
         &[Permission::Read(Module::Knowledge)],
         Brand::new("orbit").unwrap(),
@@ -671,7 +670,7 @@ async fn root_alternate_brand_catalog_dispatch_and_proxy_keep_global_neutral() {
     assert_ne!(name, TOOL);
     assert_eq!(fixture.server.get_tool(&name).unwrap().name, name);
     assert!(fixture.server.get_tool(TOOL).is_none());
-    let named = |mut arguments: Value| {
+    let named = |arguments: Value| {
         CallToolRequestParams::new(name.clone())
             .with_arguments(arguments.as_object().unwrap().clone())
     };

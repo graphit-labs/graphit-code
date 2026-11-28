@@ -184,13 +184,6 @@ use graphit_core::{
     project_paths::InstallationPaths,
 };
 use graphit_daemon::auth_startup::StartupPolicy;
-use rmcp::{
-    RoleClient, ServiceExt,
-    service::RunningService,
-    transport::{
-        StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
-    },
-};
 use std::num::NonZeroU32;
 fn fixture() -> (tempfile::TempDir, TaskServer, String) {
     fixture_with_permissions(&[])

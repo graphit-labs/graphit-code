@@ -106,7 +106,7 @@ async fn connect(f: &Fixture) -> (Client, tokio::task::JoinHandle<io::Result<()>
         .unwrap();
     (client, serving)
 }
-fn params(mut input: Value) -> CallToolRequestParams {
+fn params(input: Value) -> CallToolRequestParams {
     CallToolRequestParams::new(TOOL).with_arguments(input.as_object().unwrap().clone())
 }
 async fn read(client: &Client, input: Value, error: bool) -> Value {

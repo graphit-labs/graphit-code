@@ -47,7 +47,7 @@ fn grok_incoming_continuity_cold_reopen_selected_binding_and_user_isolation() {
         let raw = broker.state.token("caller-A", RESOURCE, expiry());
         for restart in 0..4 {
             let owner = f.start_grok(&broker, None).await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let cancel = Cancellation::default();
             let stopped = cancel.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -152,7 +152,7 @@ fn grok_incoming_native_failures_never_publish_answer_or_create_binding() {
         let broker = Broker::new().await;
         let f = Fixture::new(&broker).await;
         let owner = f.start_grok(&broker, None).await;
-        let uri = format!("http://{}/mcp", owner.address().unwrap());
+        let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
         let cancel = Cancellation::default();
         let stopped = cancel.clone();
         let running = tokio::spawn(async move { owner.run(&stopped).await });
@@ -227,7 +227,7 @@ fn grok_incoming_native_failures_never_publish_answer_or_create_binding() {
         let listed = client
             .call_tool(
                 CallToolRequestParams::new("graphit_knowledge_conversation").with_arguments(
-                    json!({"ai_optimized":false,"operation":"list","provider":"broker"})
+                    json!({"operation":"list","provider":"broker"})
                         .as_object()
                         .unwrap()
                         .clone(),
@@ -289,7 +289,7 @@ fn grok_incoming_progress_precedes_exit_and_actual_cleanup_releases_writer() {
             let owner = f
                 .start_grok(&broker, (mode == "deadline").then_some(2000))
                 .await;
-            let uri = format!("http://{}/mcp", owner.address().unwrap());
+            let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let stop = Cancellation::default();
             let stopped = stop.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });

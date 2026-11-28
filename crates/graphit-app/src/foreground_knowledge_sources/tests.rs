@@ -1232,7 +1232,7 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
                     rerank: Some(false), cursor: None, cursor_file: None, project_dir: Some(project.root().to_owned()),
                     artifact_id: None, artifact_version: None, context_alias: None,
                 };
-                let mut call = crate::knowledge_search_entry::prepare(&input, None, &observe).unwrap();
+                let call = crate::knowledge_search_entry::prepare(&input, None, &observe).unwrap();
                 let reply = connection.peer().call_tool(call).await.unwrap();
                 assert_ne!(reply.is_error, Some(true), "Source/FTS before NN: {reply:?}");
                 let body = reply.structured_content.unwrap();
@@ -1304,7 +1304,7 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
             artifact_id:None, artifact_version:None, context_alias:None,
         };
         let prepare = |input: &crate::knowledge_search_entry::Arguments| {
-            let mut call = crate::knowledge_search_entry::prepare(input, None, &observe).unwrap();
+            let call = crate::knowledge_search_entry::prepare(input, None, &observe).unwrap();
             call
         };
         let baseline = connection.peer().call_tool(prepare(&arguments(Some(false)))).await.expect("Knowledge Source baseline MCP search with rerank=false");

@@ -244,8 +244,12 @@ fn ask(arguments: Value) -> CallToolRequestParams {
     let Value::Object(mut arguments) = arguments else {
         panic!("MCP arguments must be an object");
     };
-    arguments.insert("ai_optimized".into(), Value::Bool(false));
     CallToolRequestParams::new("graphit_knowledge_ask").with_arguments(arguments)
+}
+/// Agent surfaces deliver TOON text only.
+fn toon(result: &rmcp::model::CallToolResult) -> Value {
+    graphit_core::structured_output::decode_toon(&result.content[0].as_text().unwrap().text)
+        .unwrap()
 }
 async fn progress_count(events: &Mutex<Vec<Seen>>, changed: &tokio::sync::Notify, count: usize) {
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -383,7 +387,7 @@ fn captured(f: &fixture_support::Fixture, mode: &str) -> Vec<(OsString, OsString
     ]
 }
 fn arguments() -> Value {
-    json!({"query":"  literal β\n  ","selected_slugs":["Paris"],"model":"provider/literal;$(opencode)"})
+    json!({"question":"  literal β\n  ","slugs":["Paris"],"model":"provider/literal;$(opencode)"})
 }
 async fn journal_event(path: &std::path::Path, event: &str) {
     tokio::time::timeout(Duration::from_secs(15), async {
@@ -470,16 +474,16 @@ fn http_mcp_uses_observed_opencode_receipts_and_suppresses_nonterminal_or_failed
             let (served, record) = serve(&f, &ctx).await;
             let h = SdkHarness::connect(&f, &ctx, record.address(), Duration::from_secs(15)).await;
             let result = h.client.peer().call_tool(ask(arguments())).await.unwrap();
-            let payload = result.structured_content.unwrap();
+            let payload = toon(&result);
             h.stop().await;
             stop(&f, served, &record, ctx.snapshot()).await;
-            assert_eq!(
-                payload["receipt"]["provider"], "opencode",
-                "{mode}: {payload}"
-            );
-            assert_clean(&payload);
             if matches!(mode, "answer" | "child") {
                 assert_ne!(result.is_error, Some(true), "{payload}");
+                assert_eq!(
+                    payload["receipt"]["provider"], "opencode",
+                    "{mode}: {payload}"
+                );
+                assert_clean(&payload);
                 assert_eq!(payload["status"], "answer");
                 assert_eq!(
                     payload["receipt"]["completion"]["answer"],
@@ -497,14 +501,10 @@ fn http_mcp_uses_observed_opencode_receipts_and_suppresses_nonterminal_or_failed
                 assert_eq!(native["prompt_response"]["stopReason"], "end_turn");
                 assert_eq!(payload["receipt"]["process"]["status_success"], true);
             } else {
+                // Agent delivery reduces every tool error to one `{error:{code,message}}`
+                // shape; failure receipts are asserted by the admin handler tests.
                 assert_eq!(result.is_error, Some(true), "{mode}: {payload}");
-                assert!(
-                    payload["receipt"]["completion"].get("answer").is_none(),
-                    "{mode}: {payload}"
-                );
-                if mode == "nonzero" {
-                    assert_eq!(payload["receipt"]["process"]["exit_code"], 9);
-                }
+                assert!(payload["error"].is_object(), "{mode}: {payload}");
             }
         }
     });
@@ -546,7 +546,7 @@ fn compiled_global_stdio_streams_actual_sdk_progress_before_terminal_and_native_
             .await
             .unwrap();
         let mut input = arguments();
-        input["project_dir"] = json!(project);
+        input["project"] = json!(project);
         let handle = client
             .peer()
             .send_request_with_option(
@@ -585,7 +585,7 @@ fn compiled_global_stdio_streams_actual_sdk_progress_before_terminal_and_native_
         let ServerResult::CallToolResult(result) = result else {
             panic!("tool result")
         };
-        let payload = result.structured_content.unwrap();
+        let payload = toon(&result);
         client.cancel().await.unwrap();
         let output = tokio::time::timeout(Duration::from_secs(15), child.wait_with_output())
             .await
@@ -685,7 +685,7 @@ fn renaming_project_after_native_chunk_preserves_opencode_answer_source_and_clea
         let ServerResult::CallToolResult(result) = result else {
             panic!("tool result")
         };
-        let payload = result.structured_content.unwrap();
+        let payload = toon(&result);
         assert_eq!(result.is_error, Some(false), "{payload}");
         assert_eq!(payload["status"], "answer");
         assert!(payload["generation"]["version"].is_u64());
@@ -804,17 +804,7 @@ fn real_source_shutdown_retires_active_opencode_tree_after_abandoned_shutdown_wa
         match response {
             Ok(ServerResult::CallToolResult(result)) => {
                 assert_eq!(result.is_error, Some(true));
-                if let Some(payload) = result.structured_content {
-                    assert!(payload["receipt"]["completion"].get("answer").is_none());
-                    if payload["receipt"]["process"]["joined"] == true {
-                        assert_eq!(payload["receipt"]["process"]["stdout_eof"], true);
-                        assert_eq!(payload["receipt"]["process"]["stderr_eof"], true);
-                        assert!(
-                            payload["receipt"]["process"]["group_absent"] == true
-                                || payload["receipt"]["process"]["group_kill_completed"] == true
-                        );
-                    }
-                }
+                assert!(toon(&result)["error"].is_object());
             }
             Ok(_) => panic!("call tool response required"),
             Err(_) => {} // Source shutdown may close the active request without an answer.

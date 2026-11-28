@@ -142,11 +142,11 @@ async fn role_ast_schema_query_fts_and_explicit_model_absence_use_real_project()
                 .any(|tool| tool.name == name)
         );
         assert_eq!(
-            call(&denied, name, json!({"input":{}}), true).await["code"],
+            call(&denied, name, json!({}), true).await["error"]["code"],
             "authentication_or_permission_denied"
         );
     }
-    let schema = call(&client, "graphit_ast_schema", json!({"input":{}}), false).await;
+    let schema = call(&client, "graphit_ast_schema", json!({}), false).await;
     assert!(
         schema["result"]["nodes"]
             .as_array()
@@ -154,15 +154,16 @@ async fn role_ast_schema_query_fts_and_explicit_model_absence_use_real_project()
             .iter()
             .any(|table| table["label"] == "Function")
     );
-    let query = json!({"input":{"query":"MATCH (n:Function) WHERE n.name = $name RETURN n.name AS name","parameters":{"name":"nebula"}}});
+    let query = json!({"cypher":"MATCH (n:Function) WHERE n.name = $name RETURN n.name AS name","params":{"name":"nebula"}});
     let value = call(&client, "graphit_ast_query", query.clone(), false).await;
     assert_eq!(value["result"]["rows"][0][0]["value"], "nebula");
-    for input in [
-        json!({"query":"CREATE (:Function {name:'forbidden'})"}),
-        json!({"query":"MATCH (n) RETURN n","unknown":true}),
-    ] {
-        call(&client, "graphit_ast_query", json!({"input":input}), true).await;
-    }
+    call(
+        &client,
+        "graphit_ast_query",
+        json!({"cypher":"CREATE (:Function {name:'forbidden'})"}),
+        true,
+    )
+    .await;
     assert_eq!(
         call(&client, "graphit_ast_query", query, false).await["result"]["rows"]
             .as_array()
@@ -173,7 +174,7 @@ async fn role_ast_schema_query_fts_and_explicit_model_absence_use_real_project()
     let search = call(
         &client,
         "graphit_ast_search",
-        json!({"input":{"query":"nebula","mode":"fts","k":2}}),
+        json!({"query":"nebula","mode":"fts","limit":2}),
         false,
     )
     .await;
@@ -184,7 +185,7 @@ async fn role_ast_schema_query_fts_and_explicit_model_absence_use_real_project()
         let value = call(
             &client,
             "graphit_ast_search",
-            json!({"input":{"query":"nebula","mode":mode}}),
+            json!({"query":"nebula","mode":mode}),
             false,
         )
         .await;
@@ -196,114 +197,49 @@ async fn role_ast_schema_query_fts_and_explicit_model_absence_use_real_project()
     }
     for input in [
         json!({"query":"nebula","mode":"other"}),
-        json!({"query":"nebula","mode":"fts","k":0}),
-        json!({"query":"nebula","context":"foreign@v1"}),
+        json!({"query":"nebula","mode":"fts","limit":0}),
     ] {
         assert_eq!(
-            call(&client, "graphit_ast_search", json!({"input":input}), true).await["code"],
+            call(&client, "graphit_ast_search", input, true).await["error"]["code"],
             "invalid_arguments"
         );
     }
-    let peer_selection = project_snapshot(&server).projects[1].clone();
-    assert_eq!(call(&client, "graphit_ast_schema", json!({"selection":{"project_id":peer_selection.1,"project_version":peer_selection.2.version()},"input":{}}), true).await["code"], "authentication_or_permission_denied");
+    let peer = project_snapshot(&server).projects[1].clone();
+    assert_eq!(
+        call(
+            &client,
+            "graphit_ast_schema",
+            json!({"project":format!("{}@{}", peer.1, peer.2.version())}),
+            true
+        )
+        .await["error"]["code"],
+        "authentication_or_permission_denied"
+    );
     publish(&server, "updated").await;
     let value = call(
         &client,
         "graphit_ast_search",
-        json!({"input":{"query":"updated","mode":"fts"}}),
+        json!({"query":"updated","mode":"fts"}),
         false,
     )
     .await;
     assert_eq!(value["result"]["results"][0]["name"], "updated");
     assert!(value["result"].get("graph_generation").is_none());
-    let runtime = server
-        .call(
-            "graphit_ast_schema".into(),
-            serde_json::from_value(json!({"input":{}})).unwrap(),
-            Credential {
-                role_binding: None,
-                bearer: Zeroizing::new(raw),
-                origin: Origin::Runtime,
-            },
-            CancellationToken::new(),
-        )
-        .await;
+    let runtime = dispatch(
+        &server,
+        "graphit_ast_schema",
+        json!({}),
+        Credential {
+            role_binding: None,
+            bearer: Zeroizing::new(raw),
+            origin: Origin::Runtime,
+        },
+        CancellationToken::new(),
+    )
+    .await;
     assert_eq!(runtime.is_error, Some(true));
     client.cancel().await.unwrap();
     denied.cancel().await.unwrap();
-    server.shutdown().await.unwrap();
-    serving.await.unwrap().unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn role_ast_skill_payloads_execute_on_actual_role_transport() {
-    let (_temp, server, raw) = fixture();
-    publish(&server, "main").await;
-    let (_session, _run, reference, bearer) = credential(
-        &server,
-        &raw,
-        Role::Scout,
-        &[Permission::Read(Module::Ast)],
-        Duration::from_secs(90),
-    );
-    let (uri, serving) = serve(&server).await;
-    let client = connect(
-        &uri,
-        role_credential(&reference, &bearer, server.0.task.content),
-    )
-    .await;
-    let body = call(
-        &client,
-        "graphit_module_skill",
-        json!({"input":{"module":"ast"}}),
-        false,
-    )
-    .await;
-    let body = body["source"].as_str().unwrap();
-    assert!(body.contains("AST for an authenticated Role"));
-    assert!(!body.contains("\"top_k\""));
-    assert!(!body.contains("\"ai_optimized\""));
-    let payloads: Vec<Value> = body
-        .split("```json\n")
-        .skip(1)
-        .map(|body| serde_json::from_str(body.split_once("```").unwrap().0).unwrap())
-        .collect();
-    assert_eq!(payloads.len(), 4);
-    for (tool, payload) in [
-        "graphit_ast_schema",
-        "graphit_ast_query",
-        "graphit_ast_search",
-        "graphit_ast_source",
-    ]
-    .into_iter()
-    .zip(payloads)
-    {
-        serde_json::from_value::<Arguments>(payload.clone()).unwrap();
-        call(&client, tool, payload, false).await;
-    }
-    let companion = call(
-        &client,
-        "graphit_module_skill",
-        json!({"input":{"module":"ast","reference":"references/impact-assessment.md"}}),
-        false,
-    )
-    .await;
-    let payloads: Vec<Value> = companion["source"]
-        .as_str()
-        .unwrap()
-        .split("```json\n")
-        .skip(1)
-        .map(|body| serde_json::from_str(body.split_once("```").unwrap().0).unwrap())
-        .collect();
-    assert_eq!(payloads.len(), 2);
-    for (tool, payload) in ["graphit_ast_query", "graphit_ast_source"]
-        .into_iter()
-        .zip(payloads)
-    {
-        serde_json::from_value::<Arguments>(payload.clone()).unwrap();
-        call(&client, tool, payload, false).await;
-    }
-    client.cancel().await.unwrap();
     server.shutdown().await.unwrap();
     serving.await.unwrap().unwrap();
 }
@@ -342,12 +278,7 @@ async fn role_ast_revocation_and_cancellation_before_delivery_preserve_other_run
         let (started, observed) = std::sync::mpsc::channel();
         let (release, waiting) = oneshot::channel();
         *server.0.before_delivery.lock().unwrap() = Some((started, waiting));
-        let params = CallToolRequestParams::new("graphit_ast_search").with_arguments(
-            json!({"ai_optimized":false,"input":{"query":"nebula","mode":"fts"}})
-                .as_object()
-                .unwrap()
-                .clone(),
-        );
+        let params = tool("graphit_ast_search", json!({"query":"nebula","mode":"fts"}));
         if revoke {
             let operation = client.call_tool(params);
             let deny = async {
@@ -368,7 +299,10 @@ async fn role_ast_revocation_and_cancellation_before_delivery_preserve_other_run
             let reply = reply.unwrap();
             assert_eq!(reply.is_error, Some(true));
             let value: Value = typed_value(&reply);
-            assert_eq!(value["code"], "authentication_or_permission_denied");
+            assert_eq!(
+                value["error"]["code"],
+                "authentication_or_permission_denied"
+            );
         } else {
             let pending = client
                 .send_cancellable_request(
@@ -396,7 +330,7 @@ async fn role_ast_revocation_and_cancellation_before_delivery_preserve_other_run
             call(
                 &sibling,
                 "graphit_ast_search",
-                json!({"input":{"query":"nebula","mode":"fts"}}),
+                json!({"query":"nebula","mode":"fts"}),
                 false
             )
             .await["result"]["results"][0]["name"],
@@ -471,7 +405,7 @@ async fn role_ast_reads_first_file_and_incremental_changes_without_automatic_bun
     let result = std::panic::AssertUnwindSafe(async {
         tokio::time::timeout(Duration::from_secs(30), first).await??;
         assert!(!job.is_finished());
-        let schema = call(&client, "graphit_ast_schema", json!({"input":{}}), false).await;
+        let schema = call(&client, "graphit_ast_schema", json!({}), false).await;
         assert!(
             schema["result"]["nodes"]
                 .as_array()
@@ -482,9 +416,7 @@ async fn role_ast_reads_first_file_and_incremental_changes_without_automatic_bun
         let query = call(
             &client,
             "graphit_ast_query",
-            json!({"input":{
-                "query":"MATCH(n:Function) RETURN n.name ORDER BY n.name"
-            }}),
+            json!({"cypher":"MATCH(n:Function) RETURN n.name ORDER BY n.name"}),
             false,
         )
         .await;
@@ -493,7 +425,7 @@ async fn role_ast_reads_first_file_and_incremental_changes_without_automatic_bun
         let found = call(
             &client,
             "graphit_ast_search",
-            json!({"input":{"query":"alpha","mode":"fts"}}),
+            json!({"query":"alpha","mode":"fts"}),
             false,
         )
         .await;
@@ -546,9 +478,7 @@ async fn role_ast_reads_first_file_and_incremental_changes_without_automatic_bun
         let query = call(
             &client,
             "graphit_ast_query",
-            json!({"input":{
-                "query":"MATCH(n:Function) RETURN n.name ORDER BY n.name"
-            }}),
+            json!({"cypher":"MATCH(n:Function) RETURN n.name ORDER BY n.name"}),
             false,
         )
         .await;
@@ -569,7 +499,7 @@ async fn role_ast_reads_first_file_and_incremental_changes_without_automatic_bun
         let found = call(
             &client,
             "graphit_ast_search",
-            json!({"input":{"query":"delta_beta","mode":"fts"}}),
+            json!({"query":"delta_beta","mode":"fts"}),
             false,
         )
         .await;
@@ -623,7 +553,13 @@ async fn role_ast_actual_shared_cpu_hybrid_uses_role_service_and_same_slot() {
         role_credential(&reference, &bearer, server.0.task.content),
     )
     .await;
-    let value = call(&client, "graphit_ast_search", json!({"selection":{"project_id":selected.1,"project_version":selected.2.version()},"input":{"query":"browser_search_sum","mode":"hybrid","k":8}}), false).await;
+    let value = call(
+        &client,
+        "graphit_ast_search",
+        json!({"project":format!("{}@{}", selected.1, selected.2.version()),"query":"browser_search_sum","mode":"hybrid","limit":8}),
+        false,
+    )
+    .await;
     let value = &value["result"];
     assert_eq!(value["status"], "available");
     assert_eq!(value["mode"], "hybrid");

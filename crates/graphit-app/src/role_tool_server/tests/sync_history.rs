@@ -71,7 +71,7 @@ async fn role_knowledge_log_and_root_cli_read_actual_commit_history_without_mode
             .await
             .unwrap()
             .iter()
-            .any(|tool| tool.name == "graphit_wiki_log")
+            .any(|tool| tool.name == "graphit_knowledge_list")
     );
     assert!(
         !denied
@@ -79,15 +79,10 @@ async fn role_knowledge_log_and_root_cli_read_actual_commit_history_without_mode
             .await
             .unwrap()
             .iter()
-            .any(|tool| tool.name == "graphit_wiki_log")
+            .any(|tool| tool.name == "graphit_knowledge_list")
     );
-    let role = call(
-        &client,
-        "graphit_wiki_log",
-        json!({"input":{"limit":1}}),
-        false,
-    )
-    .await;
+    let log = json!({"view":"log","limit":1});
+    let role = call(&client, "graphit_knowledge_list", log.clone(), false).await;
     assert_eq!(role["kind"], "published");
     assert_eq!(role["entries"].as_array().unwrap().len(), 1);
     let changes = &role["entries"][0]["changes"];
@@ -109,20 +104,12 @@ async fn role_knowledge_log_and_root_cli_read_actual_commit_history_without_mode
                 .ends_with("+00:00")
     );
     assert!(role["generation"].get("corpus_uri").is_none());
-    call(
-        &denied,
-        "graphit_wiki_log",
-        json!({"input":{"limit":1}}),
-        true,
-    )
-    .await;
+    call(&denied, "graphit_knowledge_list", log, true).await;
     for input in [
-        json!({"limit":0}),
-        json!({"limit":1,"cursor":null}),
-        json!({"limit":1,"context":"foreign"}),
-        json!({"limit":1,"cursor":"forged"}),
+        json!({"view":"log","limit":0}),
+        json!({"view":"log","limit":1,"cursor":"forged"}),
     ] {
-        call(&client, "graphit_wiki_log", json!({"input":input}), true).await;
+        call(&client, "graphit_knowledge_list", input, true).await;
     }
     let args = LogCli::try_parse_from([
         "history",
@@ -133,7 +120,7 @@ async fn role_knowledge_log_and_root_cli_read_actual_commit_history_without_mode
     ])
     .unwrap();
     assert!(LogCli::try_parse_from(["history", "--limit", "0"]).is_err());
-    let mut prepared = crate::knowledge_log_entry::prepare(
+    let prepared = crate::knowledge_log_entry::prepare(
         &args.input,
         Some(snapshot.projects[0].2.version()),
         &original,

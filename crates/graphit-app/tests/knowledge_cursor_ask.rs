@@ -244,8 +244,12 @@ fn ask(arguments: Value) -> CallToolRequestParams {
     let Value::Object(mut arguments) = arguments else {
         panic!("MCP arguments must be an object");
     };
-    arguments.insert("ai_optimized".into(), Value::Bool(false));
     CallToolRequestParams::new("graphit_knowledge_ask").with_arguments(arguments)
+}
+/// Agent surfaces deliver TOON text only.
+fn toon(result: &rmcp::model::CallToolResult) -> Value {
+    graphit_core::structured_output::decode_toon(&result.content[0].as_text().unwrap().text)
+        .unwrap()
 }
 async fn progress_count(events: &Mutex<Vec<Seen>>, changed: &tokio::sync::Notify, count: usize) {
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -439,7 +443,7 @@ fn compiled_global_stdio_cursor_streams_raw_native_events_before_real_exit() {
             .peer()
             .send_request_with_option(
                 ClientRequest::CallToolRequest(rmcp::model::CallToolRequest::new(ask(
-                    json!({"query":"question","selected_slugs":["Paris"],"model":"model fixture"}),
+                    json!({"question":"question","slugs":["Paris"],"model":"model fixture"}),
                 ))),
                 PeerRequestOptions::with_timeout(Duration::from_secs(30)),
             )
@@ -477,7 +481,7 @@ fn compiled_global_stdio_cursor_streams_raw_native_events_before_real_exit() {
             panic!("wrong native response")
         };
         assert_eq!(result.is_error, Some(false));
-        let payload = result.structured_content.unwrap();
+        let payload = toon(&result);
         assert_eq!(payload["receipt"]["provider"], "cursor");
         assert_eq!(payload["receipt"]["known_events"], 6);
         assert_eq!(payload["receipt"]["frames"], 7);
@@ -628,51 +632,40 @@ fn cursor_http_receipts_use_native_result_and_retain_real_failures() {
                 .client
                 .peer()
                 .call_tool(ask(
-                    serde_json::json!({"query":"q","selected_slugs":["Paris"],"model":"literal"}),
+                    serde_json::json!({"question":"q","slugs":["Paris"],"model":"literal"}),
                 ))
                 .await
                 .unwrap();
-            let payload = result.structured_content.unwrap();
+            let payload = toon(&result);
+            if !matches!(mode, "answer" | "empty" | "unobserved_usage") {
+                // Agent delivery reduces every tool error to one `{error:{code,message}}`
+                // shape; failure receipts are asserted by the admin handler tests.
+                assert_eq!(result.is_error, Some(true), "{mode}: {payload}");
+                assert!(payload["error"].is_object(), "{mode}: {payload}");
+                h.stop().await;
+                stop(&f, served, &record, ctx.snapshot()).await;
+                continue;
+            }
+            assert_ne!(result.is_error, Some(true), "{mode}: {payload}");
             let receipt = &payload["receipt"];
             assert_eq!(receipt["provider"], "cursor");
             assert_eq!(receipt["process"]["cleanup"], "Complete");
-            if matches!(mode, "answer" | "empty" | "unobserved_usage") {
-                assert_ne!(result.is_error, Some(true), "{mode}: {payload}");
-                assert_eq!(
-                    payload["status"],
-                    match mode {
-                        "answer" | "unobserved_usage" => "answer",
-                        "empty" => "empty_answer",
-                        _ => "evidence_unavailable",
-                    }
-                );
-                let native: serde_json::Value =
-                    serde_json::from_str(receipt["native_result_json"].as_str().unwrap()).unwrap();
-                if mode == "unobserved_usage" {
-                    assert!(native.get("usage").is_none());
-                } else {
-                    assert_eq!(native["usage"]["input_tokens"], 2);
+            assert_eq!(
+                payload["status"],
+                match mode {
+                    "answer" | "unobserved_usage" => "answer",
+                    "empty" => "empty_answer",
+                    _ => "evidence_unavailable",
                 }
-                assert!(native.get("modelUsage").is_none());
+            );
+            let native: serde_json::Value =
+                serde_json::from_str(receipt["native_result_json"].as_str().unwrap()).unwrap();
+            if mode == "unobserved_usage" {
+                assert!(native.get("usage").is_none());
             } else {
-                assert_eq!(result.is_error, Some(true), "{mode}: {payload}");
-                assert!(receipt["completion"].get("answer").is_none());
+                assert_eq!(native["usage"]["input_tokens"], 2);
             }
-            if mode == "nonzero" {
-                assert_eq!(receipt["process"]["exit_code"], 9);
-                assert_eq!(payload["execution_error"], "NonzeroExit");
-            }
-            if mode == "missing_text" {
-                assert_eq!(payload["execution_error"], "Wire");
-            }
-            if mode == "late_error" {
-                assert_eq!(receipt["known_events"], 2);
-                assert!(receipt["native_result_json"].is_null());
-                assert_eq!(payload["execution_error"], "Wire");
-            }
-            if mode == "native_error" {
-                assert_eq!(payload["execution_error"], "Provider");
-            }
+            assert!(native.get("modelUsage").is_none());
             h.stop().await;
             stop(&f, served, &record, ctx.snapshot()).await;
         }
@@ -719,18 +712,17 @@ fn cursor_prechild_validation_denial_empty_and_unavailable_never_execute() {
                 .iter()
                 .any(|t| t.name == "graphit_knowledge_ask");
             assert_eq!(listed, mode != "unavailable");
-            let mut cases = vec![json!({"query":"q","selected_slugs":["Paris"],"model":"m"})];
+            let mut cases = vec![json!({"question":"q","slugs":["Paris"],"model":"m"})];
             if mode == "empty_selection" {
-                cases = vec![json!({"query":"q","selected_slugs":[],"model":"m"})];
+                cases = vec![json!({"question":"q","slugs":[],"model":"m"})];
             }
             if mode == "validations" {
                 cases = vec![
-                    json!({"query":"q","selected_slugs":["missing"],"model":"m"}),
-                    json!({"query":"q","selected_slugs":["Paris","Paris"],"model":"m"}),
-                    json!({"query":" ","selected_slugs":["Paris"],"model":"m"}),
-                    json!({"query":"q","selected_slugs":["Paris"],"model":""}),
-                    json!({"query":"q","selected_slugs":["Paris"],"model":"m","extra":true}),
-                    json!({"query":"q","selected_slugs":["Paris"],"model":"m","project_dir":"/foreign"}),
+                    json!({"question":"q","slugs":["missing"],"model":"m"}),
+                    json!({"question":"q","slugs":["Paris","Paris"],"model":"m"}),
+                    json!({"question":" ","slugs":["Paris"],"model":"m"}),
+                    json!({"question":"q","slugs":["Paris"],"model":""}),
+                    json!({"question":"q","slugs":["Paris"],"model":"m","project":"/foreign"}),
                 ];
             }
             for arguments in cases {
@@ -750,16 +742,11 @@ fn cursor_prechild_validation_denial_empty_and_unavailable_never_execute() {
                 };
                 if matches!(mode, "no_corpus" | "published_empty" | "empty_selection") {
                     assert_ne!(result.is_error, Some(true));
-                    assert_eq!(result.structured_content.as_ref().unwrap()["status"], mode);
+                    assert_eq!(toon(&result)["status"], mode);
                 } else {
                     assert_eq!(result.is_error, Some(true), "{mode}");
                 }
-                assert!(
-                    result
-                        .structured_content
-                        .as_ref()
-                        .is_none_or(|v| v.get("receipt").is_none())
-                );
+                assert!(toon(&result).get("receipt").is_none());
             }
             assert!(!marker.exists());
             h.stop().await;
@@ -818,7 +805,7 @@ fn cursor_http_cancel_drop_deadline_and_dropped_shutdown_waiter_join_child() {
                 .peer()
                 .send_request_with_option(
                     ClientRequest::CallToolRequest(rmcp::model::CallToolRequest::new(ask(
-                        json!({"query":"q","selected_slugs":["Paris"],"model":"m"}),
+                        json!({"question":"q","slugs":["Paris"],"model":"m"}),
                     ))),
                     PeerRequestOptions::with_timeout(Duration::from_secs(15)),
                 )
@@ -855,10 +842,9 @@ fn cursor_http_cancel_drop_deadline_and_dropped_shutdown_waiter_join_child() {
                     };
                     assert_eq!(result.is_error, Some(true));
                     assert!(
-                        result
-                            .structured_content
-                            .as_ref()
-                            .is_none_or(|v| v["receipt"]["completion"].get("answer").is_none())
+                        toon(&result)["receipt"]["completion"]
+                            .get("answer")
+                            .is_none()
                     );
                 }
                 "shutdown" => {
@@ -978,7 +964,7 @@ fn cursor_checkout_rename_after_native_effect_preserves_source_answer_and_receip
             .peer()
             .send_request_with_option(
                 ClientRequest::CallToolRequest(rmcp::model::CallToolRequest::new(ask(
-                    json!({"query":"q","selected_slugs":["Paris"],"model":"m"}),
+                    json!({"question":"q","slugs":["Paris"],"model":"m"}),
                 ))),
                 PeerRequestOptions::with_timeout(Duration::from_secs(15)),
             )
@@ -1007,7 +993,7 @@ fn cursor_checkout_rename_after_native_effect_preserves_source_answer_and_receip
             panic!("tool response")
         };
         assert_eq!(result.is_error, Some(false));
-        let payload = result.structured_content.unwrap();
+        let payload = toon(&result);
         assert_eq!(payload["status"], "answer");
         assert_eq!(payload["provided_slugs"], json!(["Paris"]));
         assert!(payload["execution_error"].is_null());
@@ -1080,7 +1066,7 @@ fn compiled_global_stdio_knowledge_lexical_search_uses_real_source_without_model
             .peer()
             .call_tool(
                 CallToolRequestParams::new("graphit_knowledge_search").with_arguments(
-                    json!({"ai_optimized":false,"search":{"query":"Paris","mode":"fts","preview":true}})
+                    json!({"query":"Paris","mode":"fts"})
                         .as_object()
                         .unwrap()
                         .clone(),
@@ -1089,7 +1075,7 @@ fn compiled_global_stdio_knowledge_lexical_search_uses_real_source_without_model
             .await
             .unwrap();
         assert_eq!(response.is_error, Some(false));
-        let payload = response.structured_content.unwrap();
+        let payload = toon(&response);
         assert_eq!(payload["source"], json!({"kind":"project_knowledge"}));
         assert_eq!(payload["native"]["state"], "hits");
         assert_eq!(payload["native"]["total"], 1);

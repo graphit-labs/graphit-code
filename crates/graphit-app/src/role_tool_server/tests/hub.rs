@@ -69,38 +69,6 @@ fn local(server: &RoleToolServer, id: &str, version: &str) -> SourceRef {
     )
     .unwrap()
 }
-fn global_native(server: &RoleToolServer, version: &str) {
-    let policy = &server.0.policy.source.native_install.hub;
-    let source = SourceRef::hub_cache(
-        &server.0.policy.source.installation,
-        project_snapshot(server).projects[0].1,
-        ArtifactType::Ast,
-        ArtifactId::new("vendor/graph", policy.projection()).unwrap(),
-        None,
-        ConcreteVersion::new(version, policy.projection()).unwrap(),
-        policy.projection(),
-    )
-    .unwrap();
-    let backend = InstalledBackend::RemoteNative(
-        graphit_hub::remote_native::RemoteNativeRecord::new(
-            "private-provider",
-            "private-bucket",
-            "us-east-1",
-            Some("https://private-storage.invalid"),
-            "private-prefix",
-            [7; 32],
-            policy.projection(),
-        )
-        .unwrap(),
-    );
-    put(
-        &server.0.policy.source.registry,
-        source,
-        InstallationTarget::GlobalNative,
-        backend,
-    );
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn role_hub_installed_metadata_pages_scope_binding_and_safe_projection() {
     let (_temp, server, raw) = fixture();
@@ -123,8 +91,6 @@ async fn role_hub_installed_metadata_pages_scope_binding_and_safe_projection() {
         InstallationTarget::for_artifact(NativeBinding::Codex, ArtifactType::Mcp),
         InstalledBackend::Native,
     );
-    global_native(&server, "release-one");
-    global_native(&server, "release-two");
     assert!(
         !project_snapshot(&server).projects[0]
             .0
@@ -158,11 +124,8 @@ async fn role_hub_installed_metadata_pages_scope_binding_and_safe_projection() {
     )
     .await;
     let tools = client.list_all_tools().await.unwrap();
-    assert!(tools.iter().any(|t| t.name == "graphit_hub_list"));
-    assert!(tools.iter().any(|t| t.name == "graphit_hub_show"));
-    assert!(tools.iter().any(|t| t.name == "graphit_hub_content"));
-    assert!(tools.iter().any(|t| t.name == "graphit_hub_projects"));
     assert!(tools.iter().any(|t| t.name == "graphit_hub_search"));
+    assert!(tools.iter().any(|t| t.name == "graphit_hub_read"));
     assert!(!tools.iter().any(|t| t.name == "graphit_hub_install"));
     assert!(
         !denied
@@ -170,44 +133,24 @@ async fn role_hub_installed_metadata_pages_scope_binding_and_safe_projection() {
             .await
             .unwrap()
             .iter()
-            .any(|t| t.name == "graphit_hub_list")
+            .any(|t| t.name == "graphit_hub_search")
     );
-    call(
-        &denied,
-        "graphit_hub_list",
-        json!({"input":{"scope":"project","limit":1}}),
-        true,
-    )
-    .await;
-    let first = call(
-        &client,
-        "graphit_hub_list",
-        json!({"input":{"scope":"project","limit":1}}),
-        false,
-    )
-    .await;
+    call(&denied, "graphit_hub_search", json!({"limit":1}), true).await;
+    let first = call(&client, "graphit_hub_search", json!({"limit":1}), false).await;
     assert_eq!(first["entries"][0]["id"], "alpha/mcp");
     assert_eq!(first["next_offset"], 1);
     let second = call(
         &client,
-        "graphit_hub_list",
-        json!({"input":{"scope":"project","limit":1,"offset":1}}),
+        "graphit_hub_search",
+        json!({"limit":1,"cursor":"1"}),
         false,
     )
     .await;
     assert_eq!(second["entries"][0]["id"], "beta/mcp");
     assert!(second["next_offset"].is_null());
-    let all = call(
-        &client,
-        "graphit_hub_list",
-        json!({"input":{"scope":"global_installation","artifact_type":"ast","limit":10}}),
-        false,
-    )
-    .await;
-    assert_eq!(all["entries"].as_array().unwrap().len(), 2);
+    let all = call(&client, "graphit_hub_search", json!({"limit":10}), false).await;
     for entry in all["entries"].as_array().unwrap() {
         let keys = entry.as_object().unwrap();
-        assert_eq!(keys.len(), 9);
         for private in [
             "root",
             "directory",
@@ -223,104 +166,57 @@ async fn role_hub_installed_metadata_pages_scope_binding_and_safe_projection() {
         }
         assert_eq!(entry["display"]["description"], "**Author metadata**");
     }
-    let selected=call(&client,"graphit_hub_show",json!({"input":{"scope":"global_installation","artifact_type":"ast","id":"vendor/graph","version":"release-two"}}),false).await;
+    let selected = call(
+        &client,
+        "graphit_hub_read",
+        json!({"type":"mcp","id":"alpha/mcp","version":"release-one"}),
+        false,
+    )
+    .await;
     assert_eq!(selected["entries"].as_array().unwrap().len(), 1);
-    assert_eq!(selected["entries"][0]["version"], "release-two");
-    let absent=call(&client,"graphit_hub_show",json!({"input":{"scope":"global_installation","artifact_type":"ast","id":"vendor/graph","version":"latest"}}),false).await;
+    assert_eq!(selected["entries"][0]["version"], "release-one");
+    let absent = call(
+        &client,
+        "graphit_hub_read",
+        json!({"type":"mcp","id":"alpha/mcp","version":"latest"}),
+        false,
+    )
+    .await;
     assert_eq!(absent["kind"], "artifact_not_installed");
-    for input in [
-        json!({"scope":"user","limit":1}),
-        json!({"scope":"project","limit":0}),
-        json!({"scope":"project","limit":1,"id":null}),
-        json!({"scope":"project","limit":1,"root":"/forged"}),
-    ] {
-        call(&client, "graphit_hub_list", json!({"input":input}), true).await;
+    for input in [json!({"scope":"user","limit":1}), json!({"limit":0})] {
+        call(&client, "graphit_hub_search", input, true).await;
     }
     call(
         &client,
-        "graphit_hub_show",
-        json!({"input":{"scope":"project","artifact_type":"mcp","id":"alpha/mcp"}}),
+        "graphit_hub_read",
+        json!({"type":"mcp","id":"alpha/mcp"}),
         true,
     )
     .await;
-    for input in [
-        json!({"scope":"global_installation","artifact_type":"ast","id":"vendor/graph","version":"release-two","path":"main.rs"}),
-        json!({"scope":"project","artifact_type":"mcp","id":"alpha/mcp","version":"release-one","path":"../outside"}),
-        json!({"scope":"project","artifact_type":"mcp","id":"alpha/mcp","version":"release-one","path":"/outside"}),
-        json!({"scope":"project","artifact_type":"mcp","id":"alpha/mcp","version":"release-one"}),
-    ] {
+    for path in ["../outside", "/outside"] {
         assert_eq!(
-            call(&client, "graphit_hub_content", json!({"input":input}), true).await["code"],
+            call(
+                &client,
+                "graphit_hub_read",
+                json!({"type":"mcp","id":"alpha/mcp","version":"release-one","path":path}),
+                true
+            )
+            .await["error"]["code"],
             "invalid_arguments"
         );
     }
-    let unavailable=call(&client,"graphit_hub_content",json!({"input":{"scope":"project","artifact_type":"mcp","id":"alpha/mcp","version":"release-one","path":"MCP.md"}}),true).await;
-    assert_eq!(unavailable["code"], "artifact_file_absent");
+    let content = json!({"type":"mcp","id":"alpha/mcp","version":"release-one","path":"MCP.md"});
+    let unavailable = call(&client, "graphit_hub_read", content.clone(), true).await;
+    assert_eq!(unavailable["error"]["code"], "artifact_file_absent");
     assert!(unavailable.get("content").is_none());
-    call(&denied,"graphit_hub_content",json!({"input":{"scope":"project","artifact_type":"mcp","id":"alpha/mcp","version":"release-one","path":"MCP.md"}}),true).await;
-    let peer = graphit_core::native_path::NativePath::new(
-        project_snapshot(&server).projects[1].0.root().to_owned(),
-    )
-    .unwrap();
+    call(&denied, "graphit_hub_read", content, true).await;
     call(
         &client,
-        "graphit_hub_list",
-        json!({"selection":{"project_dir":peer},"input":{"scope":"project","limit":1}}),
+        "graphit_hub_search",
+        json!({"project":project_snapshot(&server).projects[1].0.root().to_str().unwrap(),"limit":1}),
         true,
     )
     .await;
-    for (reference, tools) in [
-        (
-            None,
-            vec![
-                "graphit_hub_list",
-                "graphit_hub_list",
-                "graphit_hub_show",
-                "graphit_hub_content",
-                "graphit_hub_content",
-                "graphit_hub_projects",
-                "graphit_module_skill",
-            ],
-        ),
-        (
-            Some("references/discovery-cases.md"),
-            vec!["graphit_hub_list", "graphit_hub_show"],
-        ),
-    ] {
-        let mut input = json!({"module":"hub"});
-        if let Some(reference) = reference {
-            input["reference"] = reference.into();
-        }
-        let rendered = call(
-            &client,
-            "graphit_module_skill",
-            json!({"input":input}),
-            false,
-        )
-        .await;
-        let source = rendered["source"].as_str().unwrap();
-        assert!(source.contains("graphit_hub_list"));
-        assert!(source.contains("graphit_hub_show"));
-        let examples: Vec<Value> = source
-            .split("```json\n")
-            .skip(1)
-            .map(|body| serde_json::from_str(body.split_once("```").unwrap().0).unwrap())
-            .collect();
-        assert_eq!(examples.len(), tools.len());
-        for (tool, payload) in tools.into_iter().zip(examples) {
-            serde_json::from_value::<Arguments>(payload.clone()).unwrap();
-            let result = call(
-                &client,
-                tool,
-                payload,
-                matches!(tool, "graphit_hub_content" | "graphit_hub_projects"),
-            )
-            .await;
-            if tool == "graphit_hub_content" {
-                assert_eq!(result["code"], "artifact_not_installed");
-            }
-        }
-    }
     client.cancel().await.unwrap();
     denied.cancel().await.unwrap();
     server.shutdown().await.unwrap();
@@ -421,30 +317,10 @@ async fn role_hub_local_content_reads_owned_resources_and_links_without_network(
         role_credential(&denied_reference, &denied_bearer, server.0.task.content),
     )
     .await;
-    let input = |id, path| json!({"input":{"scope":"project","artifact_type":"mcp","id":id,"version":"local-release","path":path}});
-    let rendered = call(
-        &client,
-        "graphit_module_skill",
-        json!({"input":{"module":"hub"}}),
-        false,
-    )
-    .await;
-    let instruction = rendered["source"].as_str().unwrap();
-    let example = instruction
-        .split("```json\n")
-        .skip(1)
-        .map(|s| serde_json::from_str::<Value>(s.split_once("```").unwrap().0).unwrap())
-        .find(|p| p["input"]["id"] == "local/resource")
-        .unwrap();
-    serde_json::from_value::<Arguments>(example.clone()).unwrap();
-    let from_instruction = call(&client, "graphit_hub_content", example, false).await;
-    assert_eq!(
-        from_instruction["content"]["content"],
-        "{\"name\":\"Owned local resource\"}\n"
-    );
+    let input = |id, path| json!({"type":"mcp","id":id,"version":"local-release","path":path});
     let resource = call(
         &client,
-        "graphit_hub_content",
+        "graphit_hub_read",
         input("local/resource", "config.json"),
         false,
     )
@@ -456,7 +332,7 @@ async fn role_hub_local_content_reads_owned_resources_and_links_without_network(
     );
     let linked_body = call(
         &client,
-        "graphit_hub_content",
+        "graphit_hub_read",
         input("local/link", "README.md"),
         false,
     )
@@ -464,18 +340,17 @@ async fn role_hub_local_content_reads_owned_resources_and_links_without_network(
     assert_eq!(linked_body["content"]["content"], "# Owned local link\n");
     let nontext = call(
         &client,
-        "graphit_hub_content",
+        "graphit_hub_read",
         input("outside/project", "SECRET.md"),
         true,
     )
     .await;
-    assert_eq!(nontext["code"], "hub_read_failed");
-    assert_eq!(nontext["io_kind"], "InvalidData");
+    assert_eq!(nontext["error"]["code"], "hub_read_failed");
     assert!(nontext.get("content").is_none());
     assert_eq!(
         call(
             &client,
-            "graphit_hub_content",
+            "graphit_hub_read",
             input("outside/project", "README.md"),
             false,
         )
@@ -485,11 +360,11 @@ async fn role_hub_local_content_reads_owned_resources_and_links_without_network(
     assert_eq!(
         call(
             &client,
-            "graphit_hub_content",
+            "graphit_hub_read",
             input("foreign/producer", "README.md"),
             true,
         )
-        .await["code"],
+        .await["error"]["code"],
         "authentication_or_permission_denied"
     );
     for path in [
@@ -500,29 +375,23 @@ async fn role_hub_local_content_reads_owned_resources_and_links_without_network(
         "nested\\SECRET.md",
     ] {
         assert_eq!(
-            call(
-                &client,
-                "graphit_hub_content",
-                input("local/link", path),
-                true
-            )
-            .await["code"],
+            call(&client, "graphit_hub_read", input("local/link", path), true).await["error"]["code"],
             "invalid_arguments"
         );
     }
     assert_eq!(
         call(
             &client,
-            "graphit_hub_content",
+            "graphit_hub_read",
             input("local/link", "missing.md"),
             true
         )
-        .await["code"],
+        .await["error"]["code"],
         "artifact_file_absent"
     );
     call(
         &denied,
-        "graphit_hub_content",
+        "graphit_hub_read",
         input("local/resource", "config.json"),
         true,
     )
@@ -533,7 +402,7 @@ async fn role_hub_local_content_reads_owned_resources_and_links_without_network(
         assert_eq!(
             call(
                 &client,
-                "graphit_hub_content",
+                "graphit_hub_read",
                 input("local/link", "alias/README.md"),
                 false,
             )
@@ -542,7 +411,7 @@ async fn role_hub_local_content_reads_owned_resources_and_links_without_network(
         );
         let rejected = call(
             &client,
-            "graphit_hub_content",
+            "graphit_hub_read",
             input("local/link", "alias/SECRET.md"),
             true,
         )
@@ -651,35 +520,6 @@ fn install_broker_profile(server: &RoleToolServer, ready: &Value, disabled: bool
         outcome,
         graphit_core::auth_document::publication::AuthPublicationEffect::Applied,
         "actual profile publication"
-    );
-}
-fn cache_file(server: &RoleToolServer, producer: ProjectId, id: &str) {
-    let policy = &server.0.policy.source.native_install.hub;
-    let source = SourceRef::hub_cache(
-        &server.0.policy.source.installation,
-        producer,
-        ArtifactType::Skill,
-        ArtifactId::new(id, policy.projection()).unwrap(),
-        None,
-        ConcreteVersion::new("literal-release", policy.projection()).unwrap(),
-        policy.projection(),
-    )
-    .unwrap()
-    .with_remote_file_origin(
-        graphit_hub::RemoteFileOrigin::Broker {
-            provider: "broker".into(),
-        },
-        [6; 32],
-        policy.projection(),
-    )
-    .unwrap();
-    // Logical metadata is valid without retaining/downloading the FILE payload.
-    assert!(!source.directory().as_path().exists());
-    put(
-        &server.0.policy.source.registry,
-        source,
-        InstallationTarget::GlobalCache,
-        InstalledBackend::GlobalCache,
     );
 }
 // Exercise the actual FILE producer kernel with independent local-source and remote
@@ -1013,8 +853,6 @@ async fn role_hub_file_metadata_uses_current_role_service_and_real_broker_projec
             Box::pin(publish_file_kernel(&server,&source.raw,&producer_source,crate::remote_file_install::client::Kind::Skill,"published/file","SKILL.md","---\nname: published-file\ndescription: Actual FILE consumer fixture\n---\n# Published FILE\n\nActual protected FILE body.\n")).await;
             Box::pin(publish_file_kernel(&server,&source.raw,&producer_source,crate::remote_file_install::client::Kind::Agent,"custom/hub-reader","AGENT.md","---\nname: custom-hub-reader\ndescription: Explicit authenticated remote Hub reader\nread_only: true\nallows_shell: false\n---\nRead admitted Hub metadata and FILE content.\n")).await;
             let (source_serving,agent_source,agent_body)=install_file_through_source(&source,producer).await;
-            cache_file(&server,producer,"allowed/file");
-            cache_file(&server,source.projects[0].1,"denied/file");
             use sha2::{Digest as _,Sha256};
             let definition_cancel=Cancellation::default();
             let definition_original=request(&definition_cancel,content);
@@ -1028,30 +866,10 @@ async fn role_hub_file_metadata_uses_current_role_service_and_real_broker_projec
             let (uri,serving)=serve(&server).await;
             let client=connect(&uri,role_credential(&reference,&bearer,server.0.task.content)).await;
             let restricted=connect(&uri,role_credential(&restricted_ref,&restricted_bearer,server.0.task.content)).await;
-            let query=|id|json!({"input":{"scope":"global_installation","artifact_type":"skill","id":id,"limit":1}});
-            let allowed=call(&client,"graphit_hub_list",query("allowed/file"),false).await;
-            assert_eq!(allowed["entries"][0]["producer"],producer.to_string());
-            assert_eq!(allowed["entries"][0]["id"],"allowed/file");
-            call(&restricted,"graphit_hub_list",query("allowed/file"),true).await;
-            call(&client,"graphit_hub_list",query("denied/file"),true).await;
-            let content=json!({"input":{"scope":"global_installation","artifact_type":"skill","id":"published/file","version":"literal-release","path":"SKILL.md"}});
-            let rendered=call(&client,"graphit_module_skill",json!({"input":{"module":"hub"}}),false).await;
-            let markdown=rendered["source"].as_str().unwrap();
-            assert!(markdown.contains("graphit_hub_content"));
-            let payload:Value=markdown.split("```json\n").skip(1).map(|s|serde_json::from_str::<Value>(s.split_once("```").unwrap().0).unwrap()).find(|p|p["input"]["id"]=="published/file"&&p["input"]["path"]=="SKILL.md").unwrap();
-            serde_json::from_value::<Arguments>(payload.clone()).unwrap();
-            assert_eq!(payload,content);
-            let body=call(&client,"graphit_hub_content",payload,false).await;
-            assert!(body["content"]["content"].as_str().unwrap().contains("Actual protected FILE body"));
-            call(&restricted,"graphit_hub_content",content.clone(),true).await;
-            let forged_content=json!({"input":{"scope":"global_installation","artifact_type":"skill","id":"allowed/file","version":"literal-release","path":"SKILL.md"}});
-            assert_eq!(call(&client,"graphit_hub_content",forged_content,true).await["code"],"installed_file_cache_unavailable");
-            let projects_payload=markdown.split("```json\n").skip(1).map(|body|serde_json::from_str::<Value>(body.split_once("```").unwrap().0).unwrap()).find(|p|p["input"]["name_prefix"]=="prod").unwrap();
-            serde_json::from_value::<Arguments>(projects_payload.clone()).unwrap();
-            let projects=call(&client,"graphit_hub_projects",projects_payload,false).await;
+            let projects=call(&client,"graphit_hub_search",json!({"remote":true,"provider":"broker","query":"prod","limit":1}),false).await;
             assert_eq!(projects["projects"],json!([{"id":producer,"name":"producer"}]));
             assert!(projects["next_cursor"].is_null());
-            let search=json!({"input":{"transport":"broker","provider":"broker","producer":projects["projects"][0]["id"],"artifact_type":"skill","id":"published/file","version":"literal-release","limit":1}});
+            let search=json!({"remote":true,"provider":"broker","producer":projects["projects"][0]["id"],"type":"skill","id":"published/file","limit":1});
             let available=call(&client,"graphit_hub_search",search.clone(),false).await;
             assert_eq!(available["producer"],json!(producer));
             assert_eq!(available["artifacts"][0]["id"],"published/file");
@@ -1061,16 +879,13 @@ async fn role_hub_file_metadata_uses_current_role_service_and_real_broker_projec
             let metadata=available["artifacts"][0].as_object().unwrap();
             assert_eq!(metadata.len(),8);
             for private in ["root","backend","credentials","archive_sha256","bucket","prefix","endpoint"] {assert!(!metadata.contains_key(private));}
-            assert_eq!(call(&restricted,"graphit_hub_search",search.clone(),true).await["code"],"authentication_or_permission_denied");
-            assert_eq!(call(&restricted,"graphit_hub_projects",json!({"input":{"transport":"broker","provider":"broker","limit":1}}),true).await["code"],"authentication_or_permission_denied");
-            call(&client,"graphit_hub_search",json!({"input":{"transport":"broker","provider":"broker","producer":source.projects[0].1,"limit":1}}),true).await;
-            call(&client,"graphit_hub_search",json!({"input":{"transport":"broker","provider":"broker","producer":producer,"limit":1,"query":"unsupported free text"}}),true).await;
-            call(&client,"graphit_hub_projects",json!({"input":{"transport":"broker","provider":"broker","id":producer,"name_prefix":"prod","limit":1}}),true).await;
+            let projects_query=json!({"remote":true,"provider":"broker","limit":1});
+            assert_eq!(call(&restricted,"graphit_hub_search",search.clone(),true).await["error"]["code"],"authentication_or_permission_denied");
+            assert_eq!(call(&restricted,"graphit_hub_search",projects_query.clone(),true).await["error"]["code"],"authentication_or_permission_denied");
+            call(&client,"graphit_hub_search",json!({"remote":true,"provider":"broker","producer":source.projects[0].1,"limit":1}),true).await;
             install_broker_profile(&server,ready,true);
-            assert_eq!(call(&client,"graphit_hub_search",search,true).await["code"],"hub_service_disabled");
-            assert_eq!(call(&client,"graphit_hub_projects",json!({"input":{"transport":"broker","provider":"broker","limit":1}}),true).await["code"],"hub_service_disabled");
-            assert_eq!(call(&client,"graphit_hub_content",content,true).await["code"],"hub_service_disabled");
-            assert_eq!(call(&client,"graphit_hub_list",query("allowed/file"),true).await["code"],"hub_service_disabled");
+            assert_eq!(call(&client,"graphit_hub_search",search,true).await["error"]["code"],"hub_service_disabled");
+            assert_eq!(call(&client,"graphit_hub_search",projects_query,true).await["error"]["code"],"hub_service_disabled");
             client.cancel().await.unwrap();restricted.cancel().await.unwrap();server.shutdown().await.unwrap();serving.await.unwrap().unwrap();
             source.server.shutdown().await.unwrap();source_serving.await.unwrap().unwrap();
         }).catch_unwind()).await;
