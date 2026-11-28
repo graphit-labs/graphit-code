@@ -30,8 +30,6 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
-const AST_SOURCE_TOOL: &str = "graphit_ast_source";
-
 struct State {
     installation: InstallationPaths,
     client: reqwest::Client,
@@ -101,12 +99,6 @@ impl SourceProxy {
             Some((_, Some(version))) => Some(version.clone()),
             None => None,
         };
-        if !tools.iter().any(|tool| tool.name == AST_SOURCE_TOOL) {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Source tool unavailable",
-            ));
-        }
         Ok(Self(Arc::new(State {
             installation,
             client,

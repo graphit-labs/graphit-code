@@ -1,7 +1,6 @@
 //! Public manifest metadata only; current transport authority remains separate.
 use super::{Catalog, client::SearchArguments};
 use crate::remote_file_install::FileTransport;
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use graphit_core::project_identity::ProjectId;
 use graphit_hub::{
     ArtifactId, ArtifactType, policy::HubResourcePolicy, remote_metadata::RemoteArtifactManifest,
@@ -66,11 +65,8 @@ pub(crate) fn cursor(
     if raw.len() > policy.content().max_scalar_bytes {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let bytes = URL_SAFE_NO_PAD
-        .decode(raw)
+    let parsed: Cursor = graphit_core::opaque_cursor::decode(raw)
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let parsed: Cursor =
-        serde_json::from_slice(&bytes).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     ArtifactId::new(&parsed.after.id, policy.projection())
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     if parsed.v != 1 || expected.is_some_and(|binding| binding != parsed.binding) {
@@ -83,13 +79,11 @@ pub(crate) fn next_cursor(
     after: Position,
     policy: &HubResourcePolicy,
 ) -> io::Result<String> {
-    let bytes = serde_json::to_vec(&Cursor {
+    let encoded = graphit_core::opaque_cursor::encode(&Cursor {
         v: 1,
         binding,
         after,
-    })
-    .map_err(io::Error::other)?;
-    let encoded = URL_SAFE_NO_PAD.encode(bytes);
+    });
     if encoded.len() > policy.content().max_scalar_bytes {
         return Err(io::ErrorKind::FileTooLarge.into());
     }

@@ -304,7 +304,7 @@ async fn record_references_cursor_binds_source_direction_path_and_current_genera
     assert_eq!(first_native["outgoing"]["complete"], true);
     assert_eq!(first["outgoing_complete"], false);
     let cursor = first_native["outgoing"]["next_cursor"].clone();
-    assert!(cursor.is_object());
+    assert!(cursor.is_string(), "opaque cursor");
     query["input"]["pages"][0]["cursor"] = cursor.clone();
     query["input"]["page_size"] = json!(100);
     let response = post(&f, &cookie, "/api/records/references", query.clone()).await;

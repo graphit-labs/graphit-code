@@ -73,11 +73,8 @@ fn cursor(
     if raw.len() > policy.content().max_scalar_bytes {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let bytes = URL_SAFE_NO_PAD
-        .decode(raw)
+    let parsed: Cursor = graphit_core::opaque_cursor::decode(raw)
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let parsed: Cursor =
-        serde_json::from_slice(&bytes).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     if parsed.v != 1 || expected.is_some_and(|expected| parsed.binding != expected) {
         return Err(restart());
     }
@@ -89,14 +86,12 @@ fn next_cursor(
     broker: Option<String>,
     policy: &HubResourcePolicy,
 ) -> io::Result<String> {
-    let bytes = serde_json::to_vec(&Cursor {
+    let value = graphit_core::opaque_cursor::encode(&Cursor {
         v: 1,
         binding: binding.into(),
         after,
         broker,
-    })
-    .map_err(io::Error::other)?;
-    let value = URL_SAFE_NO_PAD.encode(bytes);
+    });
     if value.len() > policy.content().max_scalar_bytes {
         return Err(io::ErrorKind::FileTooLarge.into());
     }

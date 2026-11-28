@@ -1,9 +1,8 @@
 use super::*;
-use crate::{mcp_source::SourceProxy, source_server::memory_search::tests as search_fixture};
+use crate::source_server::memory_search::tests as search_fixture;
 use graphit_auth::{Permission, profile::*};
 use graphit_core::{artifact_store::UserIdentity, brand::Brand};
 use graphit_daemon::broker_verifiers::BrokerVerifierCache;
-use rmcp::ServiceExt;
 
 // Reuse the signed Broker used by the Native installation journeys. Its
 // UserInfo and refresh endpoints are absent: authentication must use the JWT.
@@ -25,8 +24,6 @@ fn request(cancel: &Cancellation) -> RequestContext<'_> {
 
 struct Connection {
     client: rmcp::service::RunningService<rmcp::RoleClient, ()>,
-    proxy: SourceProxy,
-    proxy_task: tokio::task::JoinHandle<io::Result<()>>,
     serving: tokio::task::JoinHandle<io::Result<()>>,
 }
 impl Connection {
@@ -50,31 +47,17 @@ impl Connection {
         .unwrap();
         let server = source.server.clone();
         let serving = tokio::spawn(async move { SourceServer::serve(&server, listener).await });
-        let (paths, _, version) = &source.projects[0];
-        let proxy = SourceProxy::new(
-            source.paths.clone(),
+        // Memory indexing is a CLI-only operation on the hidden admin mount.
+        let client = crate::ast_source::connect_admin(
+            &source.paths,
             address,
-            crate::source_server::test_http_client(),
-            (
-                source.server.0.policy.content,
-                source.server.0.policy.timeout,
-            ),
-            Some((paths.root(), Some(version.version()))),
+            &crate::source_server::test_http_client(),
             request,
+            (),
         )
         .await
         .unwrap();
-        let (local, remote) = tokio::io::duplex(65536);
-        let (read, write) = tokio::io::split(remote);
-        let owner = proxy.clone();
-        let proxy_task = tokio::spawn(async move { owner.serve_stream(read, write).await });
-        let client = ().serve(local).await.unwrap();
-        Self {
-            client,
-            proxy,
-            proxy_task,
-            serving,
-        }
+        Self { client, serving }
     }
     async fn tool(&self, name: &str, input: Value) -> CallToolResult {
         self.client
@@ -88,8 +71,6 @@ impl Connection {
     }
     async fn close(self) -> tokio::task::JoinHandle<io::Result<()>> {
         self.client.cancel().await.unwrap();
-        self.proxy_task.await.unwrap().unwrap();
-        self.proxy.shutdown().await.unwrap();
         self.serving
     }
 }
@@ -613,11 +594,10 @@ async fn native_terminal_user_memory_uses_verified_subject_and_rejects_project_s
     .await;
     assert_eq!(status, StatusCode::OK, "{absent}");
     assert_eq!(absent["native"]["state"], "no_corpus");
-    let (status,created)=call(&tasks,&source.raw,"memory_create",json!({"scope":"user","input":{"idempotency_key":"terminal-user","title":"User record","body":"Verified Native user body","attributes":{"classification":"fact","mandatory":false,"important":false},"tags":[]}})).await;
+    let (status,created)=call(&tasks,&source.raw,"memory_create",json!({"scope":"user","input":{"title":"User record","body":"Verified Native user body","classification":"fact","tags":[]}})).await;
     assert_eq!(status, StatusCode::OK, "{created}");
-    let id = created["native"]["id"].clone();
+    let id = created["id"].clone();
     assert!(id.is_string());
-    assert!(created.get("selection").is_none());
     let (status, listed) = call(
         &tasks,
         &source.raw,

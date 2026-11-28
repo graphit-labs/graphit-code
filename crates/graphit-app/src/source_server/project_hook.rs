@@ -1176,7 +1176,7 @@ mod tests {
     #[tokio::test]
     async fn real_source_kiro_pairs_return_complete_plaintext() {
         let fixture = configured(&[graphit_auth::Permission::Read(Module::Memory)], json!({}));
-        assert!(fixture.server.get_tool(TOOL).is_some());
+        assert!(fixture.server.admin().get_tool(TOOL).is_some());
         let (client, serving) = client(&fixture).await;
         let mut outputs = Vec::new();
         for event in ["SessionStart", "UserPromptSubmit"] {

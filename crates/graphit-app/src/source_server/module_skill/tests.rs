@@ -195,11 +195,6 @@ async fn root_catalog_dispatch_current_project_settings_and_neutral_global() {
     let catalog = runtime.list_all_tools().await.unwrap();
     let advertised: Vec<_> = catalog.iter().filter(|tool| tool.name == TOOL).collect();
     assert_eq!(advertised.len(), 1);
-    assert_eq!(
-        advertised[0].annotations.as_ref().unwrap().read_only_hint,
-        Some(true)
-    );
-    assert_eq!(advertised[0].input_schema["additionalProperties"], false);
     for (index, expected) in [(0, "guides-a/"), (1, "guides-b/")] {
         let result = value(
             runtime

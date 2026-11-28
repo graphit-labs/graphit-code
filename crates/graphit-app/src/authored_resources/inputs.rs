@@ -1,4 +1,3 @@
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use graphit_core::project_identity::ProjectId;
 use graphit_hub::{
     ArtifactId, ArtifactType, ConcreteVersion, ResourceIdentity, policy::HubResourcePolicy,
@@ -339,8 +338,8 @@ impl List {
             return Ok(None);
         };
         scalar(encoded, policy.content().max_scalar_bytes)?;
-        let bytes = URL_SAFE_NO_PAD.decode(encoded).map_err(invalid)?;
-        let cursor: Cursor = serde_json::from_slice(&bytes).map_err(invalid)?;
+        let cursor: Cursor = graphit_core::opaque_cursor::decode(encoded)
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
         if cursor.project_id != self.project_id
             || cursor.project_version != self.project_version
             || cursor.artifact_type != self.artifact_type
@@ -387,8 +386,7 @@ impl List {
                 version: after.version.as_str().into(),
             },
         };
-        let encoded =
-            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor).map_err(io::Error::other)?);
+        let encoded = graphit_core::opaque_cursor::encode(&cursor);
         if encoded.len() > policy.content().max_scalar_bytes {
             return Err(io::ErrorKind::FileTooLarge.into());
         }

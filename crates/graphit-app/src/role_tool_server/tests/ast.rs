@@ -127,10 +127,10 @@ async fn role_ast_schema_query_fts_and_explicit_model_absence_use_real_project()
     )
     .await;
     let tools = client.list_all_tools().await.unwrap();
-    for name in [
-        "graphit_ast_schema",
-        "graphit_ast_query",
-        "graphit_ast_search",
+    for (name, args) in [
+        ("graphit_ast_schema", json!({})),
+        ("graphit_ast_query", json!({"cypher":"RETURN 1"})),
+        ("graphit_ast_search", json!({"query":"x"})),
     ] {
         assert_eq!(tools.iter().filter(|tool| tool.name == name).count(), 1);
         assert!(
@@ -142,7 +142,7 @@ async fn role_ast_schema_query_fts_and_explicit_model_absence_use_real_project()
                 .any(|tool| tool.name == name)
         );
         assert_eq!(
-            call(&denied, name, json!({}), true).await["error"]["code"],
+            call(&denied, name, args, true).await["error"]["code"],
             "authentication_or_permission_denied"
         );
     }

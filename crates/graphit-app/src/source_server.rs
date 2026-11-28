@@ -1548,6 +1548,24 @@ impl SourceServer {
         }
     }
 
+    /// Admin calls reach the handler even when it is unavailable; it reports why.
+    fn admin_known(&self, name: &str) -> bool {
+        let brand = self.0.policy.installation.brand();
+        ADMIN_TOOLS.contains(&name)
+            || name == self.0.module_skill
+            || ["now", "instances"].iter().any(|suffix| {
+                brand
+                    .mcp_tool_name(&[suffix])
+                    .is_ok_and(|branded| branded == name)
+            })
+    }
+
+    /// A test handle on the hidden admin mount.
+    #[cfg(test)]
+    pub(crate) fn admin(&self) -> Self {
+        Self(Arc::clone(&self.0), Mount::Admin)
+    }
+
     fn admin_names(&self) -> Vec<String> {
         let brand = self.0.policy.installation.brand();
         ADMIN_TOOLS
@@ -1619,7 +1637,7 @@ impl ServerHandler for SourceServer {
     ) -> Result<CallToolResponse, ErrorData> {
         let max = self.0.policy.content.max_output_bytes;
         if self.1 == Mount::Admin {
-            if !self.admin_available(&call.name) {
+            if !self.admin_known(&call.name) {
                 return Err(ErrorData::new(
                     ErrorCode::METHOD_NOT_FOUND,
                     "unknown tool",

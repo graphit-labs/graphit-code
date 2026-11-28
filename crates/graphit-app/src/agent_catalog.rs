@@ -7,7 +7,7 @@ use graphit_core::{
     version_context::VersionContext,
 };
 use rmcp::model::{Tool, ToolAnnotations};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::path::Path;
 
 /// What a caller must hold to see and call an entry.
@@ -74,6 +74,7 @@ pub(crate) struct Entry {
     pub need: Need,
     pub read_only: bool,
     pub schema: fn() -> Value,
+    pub parse: fn(&serde_json::Map<String, Value>) -> Result<(), serde_json::Error>,
     pub description: &'static str,
     pub surfaces: &'static [Surface],
 }
@@ -93,39 +94,9 @@ impl Entry {
     pub(crate) fn on(&self, surface: Surface) -> bool {
         self.surfaces.contains(&surface)
     }
-    /// Reject unknown or missing top-level arguments before any handler runs.
+    /// Reject unknown, missing or mistyped arguments before any handler runs.
     pub(crate) fn check(&self, args: &serde_json::Map<String, Value>) -> Result<(), &'static str> {
-        let schema = (self.schema)();
-        let known = schema["properties"].as_object().expect("schema properties");
-        let required = schema["required"].as_array().expect("schema required");
-        if required
-            .iter()
-            .any(|key| !key.as_str().is_some_and(|key| args.contains_key(key)))
-        {
-            return Err("invalid_arguments");
-        }
-        for (key, value) in args {
-            let property = known.get(key).ok_or("invalid_arguments")?;
-            if !matches_type(property, value) {
-                return Err("invalid_arguments");
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Shallow type check of one top-level argument against its schema property.
-fn matches_type(property: &Value, value: &Value) -> bool {
-    if let Some(choices) = property.get("enum").and_then(Value::as_array) {
-        return choices.contains(value);
-    }
-    match property.get("type").and_then(Value::as_str) {
-        Some("string") => value.is_string(),
-        Some("boolean") => value.is_boolean(),
-        Some("integer") => value.is_u64() || value.is_i64(),
-        Some("array") => value.is_array(),
-        Some("object") => value.is_object(),
-        _ => true,
+        (self.parse)(args).map_err(|_| "invalid_arguments")
     }
 }
 
@@ -166,7 +137,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: AST_SEARCH,
         need: Need::Read(Module::Ast),
         read_only: true,
-        schema: ast_search,
+        schema: schema::<input::AstSearch>,
+        parse: parse::<input::AstSearch>,
         description: "Search code entities by text or meaning.",
         surfaces: ALL,
     },
@@ -174,7 +146,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: AST_QUERY,
         need: Need::Read(Module::Ast),
         read_only: true,
-        schema: ast_query,
+        schema: schema::<input::AstQuery>,
+        parse: parse::<input::AstQuery>,
         description: "Run readonly Cypher on the code graph.",
         surfaces: ALL,
     },
@@ -182,7 +155,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: AST_SCHEMA,
         need: Need::Read(Module::Ast),
         read_only: true,
-        schema: ast_schema,
+        schema: schema::<input::AstSchema>,
+        parse: parse::<input::AstSchema>,
         description: "Read the code graph labels and relations; sample adds example rows.",
         surfaces: ALL,
     },
@@ -190,7 +164,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: AST_SOURCE,
         need: Need::Read(Module::Ast),
         read_only: true,
-        schema: ast_source,
+        schema: schema::<input::AstSource>,
+        parse: parse::<input::AstSource>,
         description: "Read source text by path or entity name, optionally a line range or pattern.",
         surfaces: ALL,
     },
@@ -198,7 +173,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: AST_NEIGHBORHOOD,
         need: Need::Read(Module::Ast),
         read_only: true,
-        schema: ast_neighborhood,
+        schema: schema::<input::AstNeighborhood>,
+        parse: parse::<input::AstNeighborhood>,
         description: "List graph neighbours of one entity.",
         surfaces: AGENTS,
     },
@@ -206,7 +182,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: KNOWLEDGE_SEARCH,
         need: Need::Read(Module::Knowledge),
         read_only: true,
-        schema: knowledge_search,
+        schema: schema::<input::KnowledgeSearch>,
+        parse: parse::<input::KnowledgeSearch>,
         description: "Search Knowledge pages.",
         surfaces: ALL,
     },
@@ -214,7 +191,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: KNOWLEDGE_GET,
         need: Need::Read(Module::Knowledge),
         read_only: true,
-        schema: knowledge_get,
+        schema: schema::<input::KnowledgeGet>,
+        parse: parse::<input::KnowledgeGet>,
         description: "Read one Knowledge page by slug or by its source path.",
         surfaces: ALL,
     },
@@ -222,7 +200,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: KNOWLEDGE_LIST,
         need: Need::Read(Module::Knowledge),
         read_only: true,
-        schema: knowledge_list,
+        schema: schema::<input::KnowledgeList>,
+        parse: parse::<input::KnowledgeList>,
         description: "List Knowledge pages (heads), lint findings or the sync log.",
         surfaces: ALL,
     },
@@ -230,7 +209,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: KNOWLEDGE_ASK,
         need: Need::Read(Module::Knowledge),
         read_only: true,
-        schema: knowledge_ask,
+        schema: schema::<input::KnowledgeAsk>,
+        parse: parse::<input::KnowledgeAsk>,
         description: "Answer a question from Knowledge pages.",
         surfaces: ROOT,
     },
@@ -238,7 +218,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: MEMORY_SEARCH,
         need: Need::Read(Module::Memory),
         read_only: true,
-        schema: memory_search,
+        schema: schema::<input::MemorySearch>,
+        parse: parse::<input::MemorySearch>,
         description: "Search memories by text, or list them with filters when text is omitted.",
         surfaces: AGENTS,
     },
@@ -246,7 +227,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: MEMORY_GET,
         need: Need::Read(Module::Memory),
         read_only: true,
-        schema: memory_get,
+        schema: schema::<input::MemoryGet>,
+        parse: parse::<input::MemoryGet>,
         description: "Read one memory, optionally with its history.",
         surfaces: AGENTS,
     },
@@ -254,7 +236,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: MEMORY_SAVE,
         need: Need::WriteMemory,
         read_only: false,
-        schema: memory_save,
+        schema: schema::<input::MemorySave>,
+        parse: parse::<input::MemorySave>,
         description: "Create a memory (no id) or update one (id); absent fields are kept.",
         surfaces: AGENTS,
     },
@@ -262,7 +245,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: MEMORY_DELETE,
         need: Need::WriteMemory,
         read_only: false,
-        schema: memory_delete,
+        schema: schema::<input::MemoryDelete>,
+        parse: parse::<input::MemoryDelete>,
         description: "Delete one memory.",
         surfaces: AGENTS,
     },
@@ -270,7 +254,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: TASK_FIND,
         need: Need::Read(Module::Task),
         read_only: true,
-        schema: task_find,
+        schema: schema::<input::TaskFind>,
+        parse: parse::<input::TaskFind>,
         description: "List or search tasks (default) or sessions; text switches to ranked search.",
         surfaces: AGENTS,
     },
@@ -278,7 +263,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: TASK_GET,
         need: Need::Read(Module::Task),
         read_only: true,
-        schema: task_get,
+        schema: schema::<input::TaskGet>,
+        parse: parse::<input::TaskGet>,
         description: "Read one task or session; a session includes its task heads.",
         surfaces: AGENTS,
     },
@@ -286,7 +272,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: TASK_SAVE,
         need: Need::WriteTask,
         read_only: false,
-        schema: task_save,
+        schema: schema::<input::TaskSave>,
+        parse: parse::<input::TaskSave>,
         description: "Create (kind, no id) or update (id) a task or session; absent fields are kept.",
         surfaces: AGENTS,
     },
@@ -294,7 +281,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: TASK_NOTE,
         need: Need::NoteTask,
         read_only: false,
-        schema: task_note,
+        schema: schema::<input::TaskNote>,
+        parse: parse::<input::TaskNote>,
         description: "Record progress (default; overwrites) or add a comment to a task or session.",
         surfaces: AGENTS,
     },
@@ -302,7 +290,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: HUB_SEARCH,
         need: Need::Read(Module::Hub),
         read_only: true,
-        schema: hub_search,
+        schema: schema::<input::HubSearch>,
+        parse: parse::<input::HubSearch>,
         description: "List installed Hub artifacts, or search a remote producer (remote).",
         surfaces: AGENTS,
     },
@@ -310,7 +299,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: HUB_READ,
         need: Need::Read(Module::Hub),
         read_only: true,
-        schema: hub_read,
+        schema: schema::<input::HubRead>,
+        parse: parse::<input::HubRead>,
         description: "Read an installed artifact's manifest, or one of its files (path).",
         surfaces: AGENTS,
     },
@@ -318,7 +308,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: HUB_INSTALL,
         need: Need::WriteHub,
         read_only: false,
-        schema: hub_install,
+        schema: schema::<input::HubInstall>,
+        parse: parse::<input::HubInstall>,
         description: "Install, update or remove a Hub artifact.",
         surfaces: ROOT,
     },
@@ -326,7 +317,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: PROJECTS,
         need: Need::AnyRead,
         read_only: true,
-        schema: projects,
+        schema: schema::<input::Projects>,
+        parse: parse::<input::Projects>,
         description: "List known projects with their versions and checkouts.",
         surfaces: ROOT_LIVE,
     },
@@ -334,7 +326,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: REFERENCES,
         need: Need::AnyRead,
         read_only: true,
-        schema: references,
+        schema: schema::<input::References>,
+        parse: parse::<input::References>,
         description: "List references from and to a task, session or Knowledge page.",
         surfaces: AGENTS,
     },
@@ -342,7 +335,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: MODULE_SKILL,
         need: Need::AnyRead,
         read_only: true,
-        schema: module_skill,
+        schema: schema::<input::ModuleSkill>,
+        parse: parse::<input::ModuleSkill>,
         description: "Read a module skill (task, memory, ast, hub, knowledge) or one of its references.",
         surfaces: AGENTS,
     },
@@ -350,7 +344,8 @@ pub(crate) static ENTRIES: &[Entry] = &[
         name: GIT,
         need: Need::InspectGit,
         read_only: true,
-        schema: git,
+        schema: schema::<input::Git>,
+        parse: parse::<input::Git>,
         description: "Read git status and the worktree (default) or staged diff.",
         surfaces: ROLE,
     },
@@ -369,231 +364,461 @@ pub(crate) fn find(brand: &Brand, surface: Surface, name: &str) -> Option<&'stat
         .find(|entry| entry.name == suffix && entry.on(surface))
 }
 
-fn object(properties: Value, required: &[&str]) -> Value {
-    json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
-}
-fn text() -> Value {
-    json!({"type":"string"})
-}
-fn flag() -> Value {
-    json!({"type":"boolean"})
-}
-fn limit() -> Value {
-    json!({"type":"integer","minimum":1,"maximum":100,"default":20})
-}
-fn cursor() -> Value {
-    json!({"type":"string","description":"Opaque cursor from the previous page."})
-}
-fn project() -> Value {
-    json!({"type":"string","description":"Project id, name, absolute dir or id@version; omitted = current project."})
-}
-fn scope() -> Value {
-    json!({"enum":["project","user"],"default":"project"})
-}
-fn lines() -> Value {
-    object(
-        json!({"start":{"type":"integer","minimum":1},"end":{"type":"integer","minimum":1}}),
-        &[],
-    )
-}
-fn id() -> Value {
-    json!({"type":"string","pattern":"^[0-7][0-9A-HJKMNP-TV-Z]{25}$"})
-}
-fn array(items: Value) -> Value {
-    json!({"type":"array","items":items})
-}
-fn hub_kind() -> Value {
-    json!({"enum":graphit_hub::ArtifactType::ALL.iter().map(|kind| kind.as_str()).collect::<Vec<_>>()})
-}
-fn classification() -> Value {
-    json!({"enum":["fact","skill","tension","decision","convention","correction"]})
-}
-fn references_input() -> Value {
-    array(object(
-        json!({
-            "target":object(json!({
-                "type":text(),"id":text(),"scope":text(),"scope_id":text(),"context":text()
-            }), &["type", "id"]),
-            "relation":text(),"field":text()
-        }),
-        &["target", "relation"],
-    ))
+/// Tool input schemas (schemars) and strict parsing (serde) share these types.
+#[allow(dead_code)] // Fields are read by serde validation and schemars; handlers map the raw arguments.
+pub(crate) mod input {
+    use rmcp::schemars::{self, JsonSchema};
+    use serde::Deserialize;
+    use serde_json::Value;
+
+    /// Project id, name, absolute dir (optionally `dir@version`) or `id@version` of an
+    /// installed or imported context. Omitted: the current project.
+    type Project = Option<String>;
+    /// Opaque cursor from the previous page.
+    type Cursor = Option<String>;
+
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct Lines {
+        pub start: Option<u64>,
+        pub end: Option<u64>,
+    }
+
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum AstMode {
+        Fts,
+        Semantic,
+        Vector,
+        Hybrid,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum TextMode {
+        Fts,
+        Semantic,
+        Hybrid,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum Scope {
+        Project,
+        User,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum Direction {
+        Outgoing,
+        Incoming,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum Classification {
+        Fact,
+        Skill,
+        Tension,
+        Decision,
+        Convention,
+        Correction,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum RecordKind {
+        Task,
+        Session,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum Status {
+        Open,
+        InProgress,
+        Completed,
+        Cancelled,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum NoteKind {
+        Progress,
+        Note,
+        Decision,
+        Problem,
+        Lesson,
+        Knowledge,
+    }
+    /// The closed Hub artifact type list.
+    fn hub_type(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::Schema::try_from(serde_json::json!({"enum":graphit_hub::ArtifactType::ALL
+            .iter()
+            .map(|kind| kind.as_str())
+            .collect::<Vec<_>>()}))
+        .expect("object schema")
+    }
+    fn optional_hub_type(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        hub_type(generator)
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum HubAction {
+        Install,
+        Update,
+        Remove,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum ListView {
+        Heads,
+        Lint,
+        Log,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum ReferenceKind {
+        Task,
+        Session,
+        Knowledge,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum SkillModule {
+        Task,
+        Memory,
+        Ast,
+        Hub,
+        Knowledge,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum Diff {
+        Worktree,
+        Staged,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct Target {
+        #[serde(rename = "type")]
+        pub kind: String,
+        pub id: String,
+        pub scope: Option<String>,
+        pub scope_id: Option<String>,
+        pub context: Option<String>,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct Reference {
+        pub target: Target,
+        pub relation: String,
+        pub field: Option<String>,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct Schedule {
+        pub start_date: Option<String>,
+        pub end_date: Option<String>,
+        pub due_date: Option<String>,
+    }
+
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct AstSearch {
+        pub query: String,
+        pub mode: Option<AstMode>,
+        pub limit: Option<u32>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct AstQuery {
+        pub cypher: String,
+        pub params: Option<serde_json::Map<String, Value>>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct AstSchema {
+        /// Also return example rows.
+        pub sample: Option<bool>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct AstSource {
+        pub path: Option<String>,
+        pub entity: Option<String>,
+        pub lines: Option<Lines>,
+        pub pattern: Option<String>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct AstNeighborhood {
+        pub key: String,
+        pub label: String,
+        pub relationship: Option<String>,
+        pub direction: Option<Direction>,
+        pub limit: Option<u32>,
+        pub cursor: Cursor,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct KnowledgeSearch {
+        pub query: String,
+        pub mode: Option<TextMode>,
+        pub limit: Option<u32>,
+        pub cursor: Cursor,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct KnowledgeGet {
+        pub slug: Option<String>,
+        /// Source path; read instead of a slug.
+        pub path: Option<String>,
+        pub lines: Option<Lines>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct KnowledgeList {
+        pub view: Option<ListView>,
+        pub limit: Option<u32>,
+        pub cursor: Cursor,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct KnowledgeAsk {
+        pub question: String,
+        pub model: String,
+        pub slugs: Option<Vec<String>>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct MemorySearch {
+        /// Omitted: list with the filters.
+        pub text: Option<String>,
+        pub mode: Option<TextMode>,
+        pub classification: Option<Classification>,
+        pub tag: Option<String>,
+        pub mandatory: Option<bool>,
+        pub important: Option<bool>,
+        pub deleted: Option<bool>,
+        pub limit: Option<u32>,
+        pub scope: Option<Scope>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct MemoryGet {
+        pub id: String,
+        pub history: Option<bool>,
+        pub scope: Option<Scope>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct MemorySave {
+        /// Omitted: create.
+        pub id: Option<String>,
+        pub title: Option<String>,
+        pub body: Option<String>,
+        pub classification: Option<Classification>,
+        pub tags: Option<Vec<String>>,
+        pub mandatory: Option<bool>,
+        pub important: Option<bool>,
+        pub references: Option<Vec<Reference>>,
+        pub scope: Option<Scope>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct MemoryDelete {
+        pub id: String,
+        pub scope: Option<Scope>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct TaskFind {
+        pub kind: Option<RecordKind>,
+        /// Ranked search text.
+        pub text: Option<String>,
+        pub mode: Option<TextMode>,
+        pub status: Option<Status>,
+        pub session_id: Option<String>,
+        pub blocked: Option<bool>,
+        pub flagged: Option<bool>,
+        pub limit: Option<u32>,
+        pub cursor: Cursor,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct TaskGet {
+        pub id: String,
+        pub history: Option<bool>,
+        pub comments: Option<bool>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct TaskSave {
+        /// Omitted: create (`kind` required).
+        pub id: Option<String>,
+        pub kind: Option<RecordKind>,
+        pub title: Option<String>,
+        pub description: Option<String>,
+        pub strategy: Option<String>,
+        pub session_id: Option<String>,
+        pub parent_id: Option<String>,
+        pub depends_on: Option<Vec<String>>,
+        pub task_type: Option<String>,
+        pub priority: Option<u8>,
+        pub schedule: Option<Schedule>,
+        pub acceptance: Option<Vec<String>>,
+        pub flagged: Option<bool>,
+        /// Full lowercase Git object id.
+        pub commit: Option<String>,
+        pub status: Option<Status>,
+        pub references: Option<Vec<Reference>>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct TaskNote {
+        pub id: String,
+        pub body: String,
+        pub kind: Option<NoteKind>,
+        pub next_step: Option<String>,
+        pub references: Option<Vec<Reference>>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct HubSearch {
+        pub query: Option<String>,
+        pub producer: Option<String>,
+        pub provider: Option<String>,
+        #[serde(rename = "type")]
+        #[schemars(schema_with = "optional_hub_type")]
+        pub kind: Option<graphit_hub::ArtifactType>,
+        pub id: Option<String>,
+        /// Search a remote producer instead of installed artifacts.
+        pub remote: Option<bool>,
+        pub limit: Option<u32>,
+        pub cursor: Cursor,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct HubRead {
+        #[serde(rename = "type")]
+        #[schemars(schema_with = "hub_type")]
+        pub kind: graphit_hub::ArtifactType,
+        pub id: String,
+        pub version: Option<String>,
+        /// A file of the artifact; omitted: its manifest.
+        pub path: Option<String>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct HubInstall {
+        pub action: HubAction,
+        #[serde(rename = "type")]
+        #[schemars(schema_with = "hub_type")]
+        pub kind: graphit_hub::ArtifactType,
+        pub id: String,
+        pub version: Option<String>,
+        pub producer: Option<String>,
+        pub provider: Option<String>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct Projects {
+        pub query: Option<String>,
+        pub cursor: Cursor,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct References {
+        pub id: String,
+        pub kind: ReferenceKind,
+        pub direction: Option<Direction>,
+        pub cursor: Cursor,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct ModuleSkill {
+        pub module: SkillModule,
+        pub reference: Option<String>,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct Git {
+        /// Omitted: status only.
+        pub diff: Option<Diff>,
+        pub project: Project,
+    }
 }
 
-fn ast_search() -> Value {
-    object(
-        json!({"query":text(),"mode":{"enum":["fts","semantic","vector","hybrid"],"default":"semantic"},"limit":limit(),"project":project()}),
-        &["query"],
+/// The MCP input schema of one input type.
+fn schema<T: rmcp::schemars::JsonSchema + std::any::Any>() -> Value {
+    Value::Object(
+        rmcp::handler::server::common::schema_for_type::<T>()
+            .as_ref()
+            .clone(),
     )
 }
-fn ast_query() -> Value {
-    object(
-        json!({"cypher":text(),"params":{"type":"object"},"project":project()}),
-        &["cypher"],
-    )
-}
-fn ast_schema() -> Value {
-    object(json!({"sample":flag(),"project":project()}), &[])
-}
-fn ast_source() -> Value {
-    object(
-        json!({"path":text(),"entity":text(),"lines":lines(),"pattern":text(),"project":project()}),
-        &[],
-    )
-}
-fn ast_neighborhood() -> Value {
-    object(
-        json!({"key":text(),"label":text(),"relationship":text(),"direction":{"enum":["outgoing","incoming"]},"limit":limit(),"cursor":cursor(),"project":project()}),
-        &["key", "label"],
-    )
-}
-fn knowledge_search() -> Value {
-    object(
-        json!({"query":text(),"mode":{"enum":["fts","semantic","hybrid"],"default":"fts"},"limit":limit(),"cursor":cursor(),"project":project()}),
-        &["query"],
-    )
-}
-fn knowledge_get() -> Value {
-    object(
-        json!({"slug":text(),"path":text(),"lines":lines(),"project":project()}),
-        &[],
-    )
-}
-fn knowledge_list() -> Value {
-    object(
-        json!({"view":{"enum":["heads","lint","log"],"default":"heads"},"limit":limit(),"cursor":cursor(),"project":project()}),
-        &[],
-    )
-}
-fn knowledge_ask() -> Value {
-    object(
-        json!({"question":text(),"model":text(),"slugs":array(text()),"project":project()}),
-        &["question", "model"],
-    )
-}
-fn memory_search() -> Value {
-    object(
-        json!({
-            "text":text(),"mode":{"enum":["fts","semantic","hybrid"],"default":"fts"},
-            "classification":classification(),"tag":text(),"mandatory":flag(),"important":flag(),
-            "deleted":flag(),"limit":limit(),"scope":scope(),"project":project()
-        }),
-        &[],
-    )
-}
-fn memory_get() -> Value {
-    object(
-        json!({"id":text(),"history":flag(),"scope":scope(),"project":project()}),
-        &["id"],
-    )
-}
-fn memory_save() -> Value {
-    object(
-        json!({
-            "id":text(),"title":text(),"body":text(),"classification":classification(),
-            "tags":array(text()),"mandatory":flag(),"important":flag(),
-            "references":references_input(),"scope":scope(),"project":project()
-        }),
-        &[],
-    )
-}
-fn memory_delete() -> Value {
-    object(
-        json!({"id":text(),"scope":scope(),"project":project()}),
-        &["id"],
-    )
-}
-fn status() -> Value {
-    json!({"enum":["open","in_progress","completed","cancelled"]})
-}
-fn task_find() -> Value {
-    object(
-        json!({
-            "kind":{"enum":["task","session"],"default":"task"},"text":text(),
-            "mode":{"enum":["fts","semantic","hybrid"]},"status":status(),"session_id":id(),
-            "blocked":flag(),"flagged":flag(),"limit":limit(),"cursor":cursor(),"project":project()
-        }),
-        &[],
-    )
-}
-fn task_get() -> Value {
-    object(
-        json!({"id":id(),"history":flag(),"comments":flag(),"project":project()}),
-        &["id"],
-    )
-}
-fn task_save() -> Value {
-    let day = json!({"type":"string","pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"});
-    object(
-        json!({
-            "id":id(),"kind":{"enum":["task","session"]},"title":text(),"description":text(),
-            "strategy":text(),"session_id":id(),"parent_id":id(),"depends_on":array(id()),
-            "task_type":text(),"priority":{"type":"integer","minimum":0,"maximum":4},
-            "schedule":object(json!({"start_date":day,"end_date":day,"due_date":day}), &[]),
-            "acceptance":array(text()),"flagged":flag(),
-            "commit":{"type":"string","pattern":"^(?:[0-9a-f]{40}|[0-9a-f]{64})$"},
-            "status":status(),"references":references_input(),"project":project()
-        }),
-        &[],
-    )
-}
-fn task_note() -> Value {
-    object(
-        json!({
-            "id":id(),"body":text(),
-            "kind":{"enum":["progress","note","decision","problem","lesson","knowledge"],"default":"progress"},
-            "next_step":text(),"references":references_input(),"project":project()
-        }),
-        &["id", "body"],
-    )
-}
-fn hub_search() -> Value {
-    object(
-        json!({
-            "query":text(),"producer":text(),"provider":text(),"type":hub_kind(),"id":text(),
-            "remote":flag(),"limit":limit(),"cursor":cursor(),"project":project()
-        }),
-        &[],
-    )
-}
-fn hub_read() -> Value {
-    object(
-        json!({"type":hub_kind(),"id":text(),"version":text(),"path":text(),"project":project()}),
-        &["type", "id"],
-    )
-}
-fn hub_install() -> Value {
-    object(
-        json!({
-            "action":{"enum":["install","update","remove"]},"type":hub_kind(),"id":text(),
-            "version":text(),"producer":text(),"provider":text(),"project":project()
-        }),
-        &["action", "type", "id"],
-    )
-}
-fn projects() -> Value {
-    object(json!({"query":text(),"cursor":cursor()}), &[])
-}
-fn references() -> Value {
-    object(
-        json!({
-            "id":text(),"kind":{"enum":["task","session","knowledge"]},
-            "direction":{"enum":["outgoing","incoming"]},"cursor":cursor(),"project":project()
-        }),
-        &["id", "kind"],
-    )
-}
-fn module_skill() -> Value {
-    object(
-        json!({"module":{"enum":["task","memory","ast","hub","knowledge"]},"reference":text()}),
-        &["module"],
-    )
-}
-fn git() -> Value {
-    object(
-        json!({"diff":{"enum":["worktree","staged"],"default":"worktree"}}),
-        &[],
-    )
+/// Strict parse of one call's arguments into its input type.
+fn parse<T: serde::de::DeserializeOwned>(
+    args: &serde_json::Map<String, Value>,
+) -> Result<(), serde_json::Error> {
+    serde_json::from_value::<T>(Value::Object(args.clone())).map(drop)
 }
 
 /// Agent cursors are opaque strings: replace structured continuation objects in a result.

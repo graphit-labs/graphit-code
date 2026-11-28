@@ -88,8 +88,8 @@ async fn d0_identity_and_native_records_need_no_broker_or_login() {
         json!({"providers":[]})
     );
     let tasks = f.server.task_server().unwrap();
-    let seed=tasks.call(serde_json::from_value(json!({"input":{"idempotency_key":"local-ui-seed","title":"Local session","description":"Real persisted task data","strategy":"Local UI regression"}})).unwrap(),"create_session",true,crate::task_server::request::Credential{role_binding:None,bearer:Zeroizing::new(f.raw.clone()),origin:crate::task_server::request::Origin::Runtime},CancellationToken::new()).await.unwrap_or_else(|_|panic!("native session seed failed"));
-    let session_id = seed["result"]["id"].clone();
+    let seed=tasks.call(serde_json::from_value(json!({"input":{"kind":"session","title":"Local session","description":"Real persisted task data","strategy":"Local UI regression"}})).unwrap(),"save",true,crate::task_server::request::Credential{role_binding:None,bearer:Zeroizing::new(f.raw.clone()),origin:crate::task_server::request::Origin::Runtime},CancellationToken::new()).await.unwrap_or_else(|_|panic!("native session seed failed"));
+    let session_id = seed["id"].clone();
     assert!(session_id.is_string());
     for (path, body) in [
         ("/api/tasks/contexts", json!({"selection":{}})),
@@ -208,8 +208,8 @@ async fn d0_identity_and_native_records_need_no_broker_or_login() {
     .await;
     assert_eq!(dream["enabled"], false);
     assert_eq!(dream["worker_attached"], false);
-    let created=value(router.clone().oneshot(request("/api/memory/create",Some(json!({"selection":selection,"input":{"idempotency_key":"local-ui-memory","title":"Local memory","body":"Native persisted body","attributes":{"classification":"fact","mandatory":false,"important":false},"tags":[],"references":[]}})))).await.unwrap()).await;
-    assert_eq!(created["native"]["state"], "completed", "{created}");
+    let created=value(router.clone().oneshot(request("/api/memory/create",Some(json!({"selection":selection,"input":{"title":"Local memory","body":"Native persisted body","classification":"fact","tags":[],"references":[]}})))).await.unwrap()).await;
+    assert!(created["id"].is_string(), "{created}");
     let memories = value(
         router
             .clone()
@@ -287,7 +287,7 @@ async fn local_ui_rejects_foreign_origins_hosts_and_simple_posts() {
     assert_eq!(
         router
             .clone()
-            .oneshot(request("/api/tasks/native/catalogue", Some(json!({}))))
+            .oneshot(request("/api/tasks/native/find", Some(json!({}))))
             .await
             .unwrap()
             .status(),
