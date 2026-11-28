@@ -300,14 +300,16 @@ fn missing_optional_codex_keeps_source_and_compiled_ask_has_actionable_error() {
             "{text}"
         );
         let mut source = command();
-        source.args(["ast", "source", "raw"]).stdin(Stdio::null());
+        source
+            .args(["ast", "source", "--path", "raw"])
+            .stdin(Stdio::null());
         let output = cli_daemon::output(source).await;
         assert!(
             output.status.success(),
             "Source CLI native error: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert_eq!(output.stdout, b"actual native payload");
+        assert_eq!(output.stdout, b"actual native payload\n");
         daemon.stop().await.unwrap();
     });
 }

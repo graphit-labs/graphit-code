@@ -562,7 +562,8 @@ fn claude_prechild_validation_denial_empty_and_unavailable_never_execute() {
                 .unwrap()
                 .iter()
                 .any(|t| t.name == "graphit_knowledge_ask");
-            assert_eq!(listed, mode != "unavailable");
+            // A configured Ask is offered even when its CLI is missing; the call explains why.
+            assert!(listed);
             let mut cases = vec![json!({"question":"q","slugs":["Paris"],"model":"m"})];
             if mode == "empty_selection" {
                 cases = vec![json!({"question":"q","slugs":[],"model":"m"})];

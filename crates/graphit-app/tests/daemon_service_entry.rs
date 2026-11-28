@@ -515,7 +515,7 @@ async fn compiled_managed_empty_inventory_outside_project_maintains_and_retires_
             "--json",
             "projects",
             "label-set",
-            "--project-version",
+            "--version",
             "missing",
             "--project-id",
             &id,
@@ -528,14 +528,16 @@ async fn compiled_managed_empty_inventory_outside_project_maintains_and_retires_
     assert!(!wrong_version.status.success());
     assert!(wrong_version.stdout.is_empty());
     assert!(
-        String::from_utf8_lossy(&wrong_version.stderr).contains("checkout_not_active_or_denied")
+        String::from_utf8_lossy(&wrong_version.stderr).contains("checkout_not_active_or_denied"),
+        "{}",
+        String::from_utf8_lossy(&wrong_version.stderr)
     );
     let added = command()
         .current_dir(&child)
         .args([
             "projects",
             "label-set",
-            "--project-version",
+            "--version",
             "main",
             "--project-id",
             &id,

@@ -919,7 +919,15 @@ fn dispatch(
                 non_interactive,
             );
         }
-        Command::Projects(arguments) => {
+        // Inventory and labels go through the daemon's MCP calls below.
+        Command::Projects(arguments)
+            if !matches!(
+                arguments.command,
+                graphit_app::foreground_project_control::client::Command::List(_)
+                    | graphit_app::foreground_project_control::client::Command::LabelSet { .. }
+                    | graphit_app::foreground_project_control::client::Command::LabelUnset { .. }
+            ) =>
+        {
             let keys = environment_keys()?;
             let config = ConfigSnapshot::new(
                 metadata.brand(),

@@ -123,7 +123,8 @@ async fn compiled_broker_instructions_sync_specific_general_precedence_errors_an
         fs::create_dir_all(project.parent().ok_or("project parent")?)?;
         fs::write(&project, "Project selected {{ brand }}.")?;
         cli(&f, &["skills", "sync", "--agent", "codex"]).await?;
-        assert_eq!(skill(&f).await?, project_body);
+        // Catalogue guidance is installation-neutral; the project rule reaches the synced files.
+        assert_eq!(skill(&f).await?, global_body);
         assert!(installed(&f)?.contains(&project_body));
         fs::remove_file(project)?;
         assert_eq!(skill(&f).await?, global_body);
