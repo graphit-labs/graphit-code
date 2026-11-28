@@ -9,10 +9,6 @@ import type { Project } from '@/api/projects'
 import { AppShell } from './AppShell'
 import { WorkspaceSelectors } from './WorkspaceSelectors'
 
-vi.mock('@/api/projectVersions', () => ({ projectVersionsApi: { list: vi.fn(async () => ({
-  remote: false, git: true, default: 'main', current: 'main',
-  versions: [{ name: 'main', default: true, current: true, checkouts: ['/platform'], in_git: true, sources: ['checkout'] }],
-})) } }))
 const project = (id: string, name: string, dir: string): Project => ({ id, name, dir, version: 'main', current: false, index_state: 'ready' })
 const originalLoadProjects = useAppStore.getState().loadProjects
 beforeEach(() => {

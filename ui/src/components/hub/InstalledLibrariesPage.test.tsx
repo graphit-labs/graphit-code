@@ -10,7 +10,7 @@ const page = (entries: InstalledLibrary[], next_offset: number | null = null): I
 const reply = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status })
 beforeEach(() => {
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
-  useAppStore.setState({ webIdentity: { state: 'authenticated', provider: 'broker', subject: 'first-user' },activeProjectId: 'a',activeProjectVersion: 'main', activeAgent: 'kiro-v3' })
+  useAppStore.setState({ webIdentity: { state: 'authenticated', provider: 'broker', subject: 'first-user' },activeProjectId: 'a', activeAgent: 'kiro-v3' })
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 it('renders exact versions and author metadata, supports keyboard details, and has no pretend mutations', async () => {
@@ -50,7 +50,7 @@ it('waits for identity, discards previous accounts and retains global inventory 
   await screen.findByRole('button', { name: /Published current/ })
   await act(async () => { first(reply(page([entry('private-old-account')]))); await Promise.resolve() })
   expect(screen.queryByText(/private-old-account/)).toBeNull()
-  act(() => useAppStore.setState({activeProjectId: 'other',activeProjectVersion: 'release', activeAgent: 'codex' }))
+  act(() => useAppStore.setState({activeProjectId: 'other', activeAgent: 'codex' }))
   await act(async () => { await Promise.resolve() })
   expect(fetcher).toHaveBeenCalledTimes(2)
   act(() => useAppStore.setState({ webIdentity: { state: 'anonymous' } }))

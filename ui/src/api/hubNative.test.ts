@@ -11,7 +11,7 @@ const input = (): InstallSelection => ({
 const respond = (body: unknown, status = 200, headers?: HeadersInit) => new Response(JSON.stringify(body), { status, headers })
 
 it('uses the Rust POST DTO and same-origin client without adding ambient PROJECT, Native profile or agent aliases', async () => {
-  useAppStore.setState({ activeProjectDir: '/unrelated', activeProjectVersion: 'wrong', activeAgent: 'kiro-v2' })
+  useAppStore.setState({ activeProjectDir: '/unrelated', activeAgent: 'kiro-v2' })
   const fetcher = vi.fn(async () => respond({ status: 'ok', producer: 'publisher', artifacts: [], next_cursor: null }))
   vi.stubGlobal('fetch', fetcher)
   const signal = new AbortController().signal

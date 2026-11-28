@@ -20,10 +20,6 @@ interface AppState {
   activeContextId: string | null
   projects: Project[]
   activeProjectDir: string
-  /** The selected version of the active project; "" is the checkout's version. */
-  activeProjectVersion: string
-  /** Preferred version by project id. */
-  projectVersions: Record<string, string>
   projectName: string
   projectsLoaded: boolean
   projectsError: string
@@ -36,7 +32,6 @@ interface AppState {
   setProjectName: (v: string) => void
   loadProjects: () => Promise<void>
   switchProject: (dir: string) => void
-  setProjectVersion: (version: string) => void
   isGlobalLoading: boolean
   activeRequests: number
   incrementLoading: () => void
@@ -49,7 +44,7 @@ export const useAppStore = create<AppState>()(
       apiBase: getApiBase(), appMode: getAppMode(), webMode: !!window.__WEB_MODE__, webUser: window.__WEB_USER__ ?? '',
       webIdentity: { state: 'loading' }, setWebIdentity: (webIdentity) => set({ webIdentity }),
       typeFilter: 'all', projectFilter: 'all', search: '', activeAgent: '', activeProjectId: '', activeContextId: null,
-      projects: [], activeProjectDir: '', activeProjectVersion: '', projectVersions: {},
+      projects: [], activeProjectDir: '',
       projectName: window.__PROJECT_NAME__ ?? '', projectsLoaded: false, projectsError: '',
       isGlobalLoading: false, activeRequests: 0,
 
@@ -87,7 +82,7 @@ export const useAppStore = create<AppState>()(
           ?? projects.find(project => project.current)
         set({ projects, projectsLoaded: true })
         if (selected) get().switchProject(selected.dir)
-        else set({ activeProjectDir: '', activeProjectId: '', projectName: '', activeProjectVersion: '' })
+        else set({ activeProjectDir: '', activeProjectId: '', projectName: '' })
       },
 
       switchProject: (dir: string) => {
@@ -95,17 +90,6 @@ export const useAppStore = create<AppState>()(
         set({
           activeProjectDir: dir, activeProjectId: project?.id ?? '', projectName: project?.name ?? (dir.split('/').pop() || ''),
           activeContextId: get().activeProjectDir === dir ? get().activeContextId : null,
-          activeProjectVersion: project ? get().projectVersions[project.id] ?? '' : '',
-        })
-      },
-
-      setProjectVersion: (version: string) => {
-        set((state) => {
-          if (!state.activeProjectId) return { activeProjectVersion: version }
-          const projectVersions = { ...state.projectVersions }
-          if (version) projectVersions[state.activeProjectId] = version
-          else delete projectVersions[state.activeProjectId]
-          return { activeProjectVersion: version, projectVersions }
         })
       },
     }),
@@ -114,7 +98,7 @@ export const useAppStore = create<AppState>()(
       version: 1,
       partialize: (s) => ({
         typeFilter: s.typeFilter, projectFilter: s.projectFilter, activeAgent: s.activeAgent,
-        activeContextId: s.activeContextId, activeProjectId: s.activeProjectId, projectVersions: s.projectVersions,
+        activeContextId: s.activeContextId, activeProjectId: s.activeProjectId,
       }),
     },
   ),

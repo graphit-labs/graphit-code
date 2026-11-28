@@ -12,7 +12,7 @@ export function selectHubProject(id = projectA, version = 'feature/a', dir = '/a
 }
 export function hubContext() {
   selectHubProject()
-  useAppStore.setState({ projectsLoaded: true,activeProjectId: projectA, activeProjectDir: '/a', activeProjectVersion: 'feature/a', activeAgent: 'kiro-v3', webIdentity: { state: 'authenticated', provider: 'corporate', subject: 'first-user' } })
+  useAppStore.setState({ projectsLoaded: true,activeProjectId: projectA, activeProjectDir: '/a', activeAgent: 'kiro-v3', webIdentity: { state: 'authenticated', provider: 'corporate', subject: 'first-user' } })
 }
 export const catalog: ArtifactPage = { status: 'ok', producer: projectB, next_cursor: null, artifacts: [{ artifact_type: 'skill', id: 'vendor/reviewer', name: 'Engineering reviewer', description: '**Reusable context**\n\n- Uses `contracts`\n- [Read guide](https://example.test/guide)', tags: ['rust'], author: 'Fixture author', latest: null, versions: ['release-1','release-2'] }] }
 export const installed: InstalledFile = { artifact_type: 'skill', id: 'vendor/reviewer', version: 'release-1', producer: projectB, target: { kind: 'shared_adapter', adapter: 'kiro' }, source_origin: 'HubCache', origin: { transport: 'broker', provider: 'corporate' }, alias: 'reviewer', entry_name: null, display: { name: 'Installed reviewer', description: '**Installed** guidance.', tags: ['rust'] } }

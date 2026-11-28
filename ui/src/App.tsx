@@ -110,11 +110,10 @@ function RouteWorkspace({ children }: { children: React.ReactNode }) {
 
 function WorkspaceRoutes({ children }: { children: React.ReactNode }) {
   const { pathname, search } = useLocation();
-  const activeProjectVersion = useAppStore((state) => state.activeProjectVersion);
   const provider = useProviderMode();
   const module = projectReadModule(pathname, search, provider === 'local');
   const independent = fileHubRoute(pathname) || installedHubRoute(pathname) || userMemoryRoute(pathname) || importedKnowledgeLocation(pathname, search) || (sharedEcosystemRoute(pathname, search) && !module);
-  return <Routes key={module ? 'native-' + module : independent ? 'native-independent' : `version:${activeProjectVersion}`}>{children}</Routes>;
+  return <Routes key={module ? 'native-' + module : independent ? 'native-independent' : 'workspace'}>{children}</Routes>;
 }
 
 export default function App() {

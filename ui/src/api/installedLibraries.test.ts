@@ -5,7 +5,7 @@ import { useAppStore } from '@/store/appStore'
 
 afterEach(() => vi.unstubAllGlobals())
 it('posts the explicit global scope without borrowing the selected project or Native binding', async () => {
-  useAppStore.setState({ activeProjectDir: '/private/project', activeProjectId: 'project-id', activeProjectVersion: 'feature-branch', activeAgent: 'codex' })
+  useAppStore.setState({ activeProjectDir: '/private/project', activeProjectId: 'project-id', activeAgent: 'codex' })
   const fetcher = vi.fn(async () => new Response(JSON.stringify({ scope: 'global_installation', entries: [], next_offset: null })))
   vi.stubGlobal('fetch', fetcher)
   const controller = new AbortController()

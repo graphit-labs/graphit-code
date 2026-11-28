@@ -11,7 +11,7 @@ describe('appStore', () => {
     vi.resetAllMocks()
     useAppStore.setState({
       typeFilter: 'all', projectFilter: 'all', search: '', activeAgent: '', activeContextId: null,
-      projects: [], activeProjectDir: '', activeProjectId: '', projectName: '', projectVersions: {}, activeProjectVersion: '',
+      projects: [], activeProjectDir: '', activeProjectId: '', projectName: '',
       projectsLoaded: false, projectsError: '',
     })
     while (useAppStore.getState().activeRequests > 0) useAppStore.getState().decrementLoading()
@@ -95,17 +95,5 @@ describe('appStore', () => {
     vi.mocked(projectsApi.list).mockRejectedValue(new Error('HTTP 503'))
     await useAppStore.getState().loadProjects()
     expect(useAppStore.getState()).toMatchObject({ projectsLoaded: true, projectsError: 'HTTP 503' })
-  })
-
-  test('remembers a version per project across switches', () => {
-    useAppStore.setState({ projects: [platform, service] })
-    useAppStore.getState().switchProject(platform.dir)
-    useAppStore.getState().setProjectVersion('feature/x')
-    useAppStore.getState().switchProject(service.dir)
-    expect(useAppStore.getState().activeProjectVersion).toBe('')
-    useAppStore.getState().switchProject(platform.dir)
-    expect(useAppStore.getState().activeProjectVersion).toBe('feature/x')
-    useAppStore.getState().setProjectVersion('')
-    expect(useAppStore.getState().projectVersions[platform.id]).toBeUndefined()
   })
 })

@@ -4,13 +4,11 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { hubNative, HubRequestError, type FileOutcome } from '@/api/hubNative'
-import { projectVersionsApi } from '@/api/projectVersions'
 import { useAppStore } from '@/store/appStore'
 import { useTaskWorkspace } from '@/components/task/taskWorkspaceState'
 import ProjectArtifactsPage from './ProjectArtifactsPage'
 import { completed, hubContext, selectHubProject, installed, installedPage, projectA, projectB } from './hubTestFixtures'
 vi.mock('@/api/hubNative', async importOriginal => ({ ...await importOriginal<typeof import('@/api/hubNative')>(), hubNative: { projects: vi.fn(), search: vi.fn(), installed: vi.fn(), content: vi.fn(), mutate: vi.fn() } }))
-vi.mock('@/api/projectVersions', () => ({ projectVersionsApi: { list: vi.fn() } }))
 vi.mock('@/hooks/useTheme', () => ({ useTheme: () => ({ theme: 'light' }) }))
 beforeEach(() => {
   vi.resetAllMocks(); hubContext()
@@ -197,8 +195,7 @@ it('distinguishes installation-empty from filtered-empty using the actual instal
   await screen.findByText('No installations match these filters')
 })
 
-it('waits for an authorized Hub selection and never resolves a legacy PROJECT version', async () => {
-  useAppStore.setState({ activeProjectVersion: 'untrusted/legacy' })
+it('waits for an authorized Hub selection', async () => {
   useTaskWorkspace.setState({ contexts: [], selection: null })
   render(<ProjectArtifactsPage />)
   expect(hubNative.installed).not.toHaveBeenCalled()
@@ -206,7 +203,6 @@ it('waits for an authorized Hub selection and never resolves a legacy PROJECT ve
   act(() => { selectHubProject(projectB, 'authorized/branch', '/b') })
   await screen.findByRole('button', { name: /Installed reviewer/ })
   expect(hubNative.installed).toHaveBeenLastCalledWith(expect.objectContaining({ scope: { kind: 'project', project_id: projectB, project_version: 'authorized/branch' } }), expect.any(AbortSignal))
-  expect(projectVersionsApi.list).not.toHaveBeenCalled()
 })
 
 it('does not let inspection of an earlier result release a later uncertain mutation', async () => {

@@ -4,12 +4,10 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { hubNative, HubRequestError, type ArtifactPage } from '@/api/hubNative'
-import { projectVersionsApi } from '@/api/projectVersions'
 import { useAppStore } from '@/store/appStore'
 import RegistryPage from './RegistryPage'
 import { catalog, completed, hubContext, selectHubProject, projectB } from './hubTestFixtures'
 vi.mock('@/api/hubNative', async importOriginal => ({ ...await importOriginal<typeof import('@/api/hubNative')>(), hubNative: { projects: vi.fn(), search: vi.fn(), installed: vi.fn(), content: vi.fn(), mutate: vi.fn() } }))
-vi.mock('@/api/projectVersions', () => ({ projectVersionsApi: { list: vi.fn() } }))
 vi.mock('@/hooks/useTheme', () => ({ useTheme: () => ({ theme: 'light' }) }))
 beforeEach(() => {
   vi.resetAllMocks(); hubContext()
@@ -117,12 +115,11 @@ it('keeps a cursor conflict distinct from empty and restarts only after an expli
   expect(hubNative.search).toHaveBeenCalledTimes(2)
 })
 
-it('uses the authorized Hub data version and never a legacy version client', async () => {
-  act(() => { selectHubProject(projectB, 'actual/checkout', '/b'); useAppStore.setState({ activeProjectVersion: 'untrusted/legacy' }) })
+it('uses the authorized Hub data version', async () => {
+  act(() => { selectHubProject(projectB, 'actual/checkout', '/b') })
   const user = userEvent.setup(); render(<RegistryPage />)
   const dialog = await openInstall(user)
   expect(within(dialog).getByText(/actual\/checkout/)).toBeInTheDocument()
-  expect(projectVersionsApi.list).not.toHaveBeenCalled()
   expect(hubNative.mutate).not.toHaveBeenCalled()
 })
 

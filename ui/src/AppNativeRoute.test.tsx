@@ -35,7 +35,7 @@ beforeEach(() => {
   window.history.replaceState(null, '', '/memory/explorer/user/memory1?scope_id=literal-user-scope')
   useAppStore.setState(useAppStore.getInitialState(), true)
   useAppStore.setState({ webIdentity: { state: 'authenticated', provider: 'broker', subject: 'browser-fixture' } })
-  useAppStore.setState({ activeProjectDir: '/project', activeProjectVersion: 'project-version', activeAgent: 'codex', projectsLoaded: true, projectsError: '', projects: [],loadProjects: vi.fn(async () => {}) })
+  useAppStore.setState({ activeProjectDir: '/project', activeAgent: 'codex', projectsLoaded: true, projectsError: '', projects: [],loadProjects: vi.fn(async () => {}) })
 })
 afterEach(() => {
   cleanup()
@@ -110,7 +110,7 @@ describe('USER Memory route and header boundary', () => {
     expect(screen.queryByLabelText('Project')).toBeNull(); expect(screen.queryByLabelText('Version')).toBeNull()
     expect(useAppStore.getState().loadProjects).not.toHaveBeenCalled(); expect(contexts).not.toHaveBeenCalled()
     await user.type(screen.getByLabelText('USER draft'), ' literal')
-    act(() => useAppStore.setState({ activeProjectDir: '/different-project', activeProjectVersion: 'different-version', activeAgent: 'other-agent' }))
+    act(() => useAppStore.setState({ activeProjectDir: '/different-project', activeAgent: 'other-agent' }))
     expect((screen.getByLabelText('USER draft') as HTMLInputElement).value).toBe('Keep my USER draft literal')
     await user.click(screen.getByRole('button', { name: 'Refresh' }))
     await waitFor(() => expect(readers.list).toHaveBeenCalledOnce())
@@ -143,7 +143,7 @@ it('keeps installed Hub global across project changes and refreshes only its own
   expect(screen.getByRole('group', { name: 'Installed library context' })).toBeTruthy()
   expect(screen.queryByLabelText('Project')).toBeNull(); expect(screen.queryByLabelText('Version')).toBeNull(); expect(screen.queryByLabelText('Agent')).toBeNull()
   await user.type(screen.getByLabelText('USER draft'), ' literal')
-  act(() => useAppStore.setState({ activeProjectDir: '/new', activeProjectVersion: 'changed', activeAgent: 'kiro-v3' }))
+  act(() => useAppStore.setState({ activeProjectDir: '/new', activeAgent: 'kiro-v3' }))
   expect((screen.getByLabelText('USER draft') as HTMLInputElement).value).toBe('Keep my USER draft literal')
   await user.click(screen.getByRole('button', { name: 'Refresh' }))
   await waitFor(() => expect(readers.list).toHaveBeenCalledOnce())
@@ -162,7 +162,7 @@ describe('FILE Hub real App routes', () => {
   })
   beforeEach(() => {
     useAppStore.setState({ webMode: true, apiBase: '/api',
-      activeProjectId: projectA, activeProjectDir: '', activeProjectVersion: 'release/a', activeAgent: 'kiro-v3',
+      activeProjectId: projectA, activeProjectDir: '', activeAgent: 'kiro-v3',
       webIdentity: { state: 'authenticated', provider: 'corporate', subject: 'route-user' } })
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (!url.endsWith('/api/hub/contexts') || init?.method !== 'POST' || init.body !== '{}') throw new Error('Unexpected bootstrap request: ' + url)
