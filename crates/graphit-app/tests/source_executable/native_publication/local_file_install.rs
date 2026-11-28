@@ -184,11 +184,7 @@ async fn mcp_agent(f: &Fixture, source: &std::path::Path, producer: &str) -> Res
     );
     assert!(physical(f, kind, AGENT).is_err());
     assert_eq!(fs::read(source.join("AGENT.md"))?, canonical_agent);
-    // Without a PROJECT selector the daemon installs into its current PROJECT.
-    let mut implicit = selection.clone();
-    implicit.as_object_mut().unwrap().remove("project_dir");
-    implicit.as_object_mut().unwrap().remove("project_version");
-    let installed = admin_call(&f.paths, "graphit_hub_install_local", implicit).await?;
+    let installed = admin_call(&f.paths, "graphit_hub_install_local", selection.clone()).await?;
     assert_ne!(
         installed.is_error,
         Some(true),

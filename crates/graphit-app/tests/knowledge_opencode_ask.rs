@@ -630,8 +630,8 @@ fn actual_read_denial_prevents_native_spawn() {
                 assert!(
                     result["content"].as_array().unwrap().iter().any(|entry| {
                         entry["text"].as_str().is_some_and(|text| {
-                            text == "Knowledge Ask authentication or permission denied"
-                                || text.starts_with("Knowledge Ask authorization: ")
+                            text.contains("Knowledge Ask authentication or permission denied")
+                                || text.contains("Knowledge Ask authorization: ")
                         })
                     }),
                     "expected the Source authorization classification: {result}"

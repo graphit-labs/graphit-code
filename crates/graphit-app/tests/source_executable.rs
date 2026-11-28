@@ -1526,7 +1526,13 @@ async fn compiled_mcp_stdio_current_explicit_sibling_and_eof_leave_daemon_alive(
             tools
                 .tools
                 .iter()
-                .any(|tool| tool.name == "graphit_ast_source")
+                .any(|tool| tool.name == "graphit_ast_source"),
+            "{:?}",
+            tools
+                .tools
+                .iter()
+                .map(|tool| &tool.name)
+                .collect::<Vec<_>>()
         );
         for (args, text) in [
             (json!({"path":"selected"}), selected_text),

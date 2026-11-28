@@ -1483,11 +1483,13 @@ impl SourceServer {
             catalog::KNOWLEDGE_ASK => knowledge_ask::available(&self.0),
             _ => true,
         };
+        // Source reads physical files too, so it stays available without AST indexing.
         attached
-            && entry
-                .need
-                .module()
-                .is_none_or(|module| self.module_enabled(module))
+            && (entry.name == catalog::AST_SOURCE
+                || entry
+                    .need
+                    .module()
+                    .is_none_or(|module| self.module_enabled(module)))
     }
 
     /// A module is enabled when any retained project enables it (or none is captured yet).
