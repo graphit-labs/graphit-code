@@ -4,9 +4,9 @@ use crate::agent_catalog::input::{
     AstMode, Classification, Direction, ListView, NoteKind, RecordKind, ReferenceKind, Scope,
     Status, TextMode,
 };
-use crate::remote_file_install::client::Kind as HubType;
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, builder::TypedValueParser};
 use graphit_core::project_paths::InstallationPaths;
+use graphit_hub::ArtifactType;
 use graphit_hub::policy::RequestContext;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use serde::Serialize;
@@ -752,6 +752,17 @@ impl ProjectList {
     }
 }
 
+/// The CLI accepts exactly the catalogue's Hub artifact types.
+pub(crate) fn hub_type() -> impl TypedValueParser<Value = ArtifactType> {
+    clap::builder::PossibleValuesParser::new(ArtifactType::ALL.map(ArtifactType::as_str)).map(
+        |name| {
+            *ArtifactType::ALL
+                .iter()
+                .find(|kind| kind.as_str() == name)
+                .expect("a listed Hub type")
+        },
+    )
+}
 #[derive(Args, Serialize)]
 pub struct HubSearch {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -762,9 +773,9 @@ pub struct HubSearch {
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    #[arg(long = "type", value_enum)]
+    #[arg(long = "type", value_parser = hub_type())]
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
-    kind: Option<HubType>,
+    kind: Option<ArtifactType>,
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -784,9 +795,9 @@ pub struct HubSearch {
 }
 #[derive(Args, Serialize)]
 pub struct HubRead {
-    #[arg(long = "type", value_enum)]
+    #[arg(long = "type", value_parser = hub_type())]
     #[serde(rename = "type")]
-    pub kind: HubType,
+    pub kind: ArtifactType,
     #[arg(long)]
     pub id: String,
     #[arg(long)]
@@ -802,9 +813,9 @@ pub struct HubRead {
 }
 #[derive(Args, Serialize)]
 pub struct HubTarget {
-    #[arg(long = "type", value_enum)]
+    #[arg(long = "type", value_parser = hub_type())]
     #[serde(rename = "type")]
-    pub kind: HubType,
+    pub kind: ArtifactType,
     #[arg(long)]
     pub id: String,
     #[arg(long)]
@@ -1207,5 +1218,19 @@ mod tests {
         assert!(!call(&["memory", "get", "M", "--scope", "user"]).scoped);
         assert!(Cli::try_parse_from(["graphit", "task", "save", "--reference", "bad"]).is_err());
         assert!(Cli::try_parse_from(["graphit", "ast", "source"]).is_err());
+    }
+
+    #[test]
+    fn hub_type_accepts_every_catalogue_type() {
+        #[derive(Parser)]
+        struct Search {
+            #[command(flatten)]
+            search: HubSearch,
+        }
+        for kind in graphit_hub::ArtifactType::ALL {
+            let parsed = Search::try_parse_from(["hub", "--type", kind.as_str()]).unwrap();
+            assert_eq!(parsed.search.kind, Some(kind));
+        }
+        assert!(Search::try_parse_from(["hub", "--type", "other"]).is_err());
     }
 }

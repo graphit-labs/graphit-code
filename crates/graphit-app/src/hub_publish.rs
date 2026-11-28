@@ -148,8 +148,8 @@ pub struct UnpublishArguments {
     pub provider: String,
     #[arg(long)]
     pub producer: String,
-    #[arg(long, value_parser = ["agent", "ast", "command", "knowledge", "language", "mcp", "power", "rule", "skill", "workflow"])]
-    pub kind: String,
+    #[arg(long, value_parser = crate::cli_catalog::hub_type())]
+    pub kind: ArtifactType,
     #[arg(long)]
     pub id: String,
     /// Literal artifact version; latest and release-prefix selection are not accepted.
@@ -187,8 +187,7 @@ fn prepare_unpublish(
             .producer
             .parse()
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?,
-        artifact_type: serde_json::from_value(json!(input.kind))
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?,
+        artifact_type: input.kind,
         id: input.id,
         target,
     };
@@ -507,7 +506,7 @@ mod tests {
         let arguments = || UnpublishArguments {
             provider: "broker".into(),
             producer: "01KSH1CRFFG8Z74B5ZS78WW808".into(),
-            kind: "skill".into(),
+            kind: ArtifactType::Skill,
             id: "team/tool".into(),
             version: Some("latest".into()),
             all_versions: false,
