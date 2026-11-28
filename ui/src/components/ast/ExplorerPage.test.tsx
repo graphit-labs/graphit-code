@@ -17,11 +17,6 @@ import ExplorerPage from "./ExplorerPage";
 import * as nativeJson from '@/api/nativeJson';
 vi.mock("@/api/nativeRecordRead", async original => ({ ...await original<typeof import("@/api/nativeRecordRead")>(), nativeRecordContexts: vi.fn() }));
 vi.mock("@/api/nativeAst", async original => ({ ...await original<typeof import("@/api/nativeAst")>(), nativeAstApi: { schema: vi.fn(), sample: vi.fn(), query: vi.fn(), neighborhood: vi.fn(), source: vi.fn(), search: vi.fn(), imports: vi.fn(), importedSchema: vi.fn(), importedSample: vi.fn(), importedQuery: vi.fn(), importedNeighborhood: vi.fn(), importedSource: vi.fn(), importedSearch: vi.fn() } }));
-vi.mock("@/api/ast", () => ({
-  astApi: {
-    generateCypher: vi.fn(),
-  },
-}));
 
 vi.mock("./CodePanel", () => ({
   CodePanel: ({ content }: { content: string }) => <pre>{content}</pre>,

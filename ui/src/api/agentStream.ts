@@ -1,8 +1,6 @@
-import { openAPIStream } from './client';
 import { parseNativeJson } from './nativeJson';
 import { NativeRecordReadError } from './nativeRecordRead';
 export interface AgentProgress { kind: string; text?: string; tool?: string; tool_call_id?: string; detail?: string; at?: string }
-export interface StreamOptions { signal?: AbortSignal; onProgress?: (event: AgentProgress) => void }
 
 function streamError(value: { error?: unknown }, status?: number): Error {
   if (typeof value.error === 'string' && value.error) return new Error(value.error);
@@ -53,8 +51,4 @@ export async function readAgentStream<T, P = AgentProgress>(response: Response, 
     if (result === undefined) throw new Error('The agent stream ended without a final response');
     return result;
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
-}
-export async function postAgentStream<T>(path: string, body: unknown, options: StreamOptions = {}): Promise<T> {
-  const response = await openAPIStream(path, body, options.signal);
-  return readAgentStream<T>(response, options.onProgress);
 }

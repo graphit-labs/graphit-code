@@ -112,8 +112,6 @@ export default function ExplorerPage() {
   const selection = nativeProject && workspace.module === 'ast' && workspace.phase === 'ready' ? workspace.selection : null;
   const physicalBinding = selection;
   const projectKey = nativeProject ? nativeSelectionKey(selection) : stringifyNativeJson(importedSource && [importedSource.id, importedSource.version]);
-  const projectId = nativeProject ? selection?.project_id : undefined;
-  const projectDir = nativeProject ? selection?.project_dir : undefined;
   const entityScope = nativeProject ? selection && `${selection.project_id} / ${selection.project_version}` : importedSource && `${importedSource.id}@${importedSource.version}`;
   const navigate = useNavigate();
   const [filePath, setFilePath] = useState('');
@@ -470,7 +468,7 @@ export default function ExplorerPage() {
     if (view !== "map" || (nativeProject ? !selection : !importedSource) || initialSample.current === currentScope || !nativeSchema.current) return;
     initialSample.current = currentScope;
     if (!lastGraphQuery.current && !lastSearch.current) void sample();
-  }, [view, currentScope, projectDir, projectId, schema, nativeProject, selection, importedSource, sample]);
+  }, [view, currentScope, schema, nativeProject, selection, importedSource, sample]);
   const refreshReaders = async () => {
     const startedScope = currentScope;
     { setResultVersion(version => version + 1); graphAbort.current?.abort(); relationAbort.current?.abort(); sourceAbort.current?.abort(); graphRequest.current++; relationRequest.current++; sourceRequest.current++; setNodes([]); setLinks([]); setTabular(null); setSelected(null); setSource(null); setRelated([]); setFileRead(null); }
@@ -642,8 +640,6 @@ export default function ExplorerPage() {
                 selection={physicalBinding}
                 nativeProject={nativeProject}
                 importedSource={importedSource}
-                projectDir={projectDir}
-                projectId={projectId}
                 loading={queryLoading && !refreshingGraph}
                 setLoading={setQueryLoading}
                 onQueryStart={(executedQuery) => {

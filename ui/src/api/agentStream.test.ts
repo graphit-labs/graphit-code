@@ -40,11 +40,3 @@ it('cancels and releases the stream after a malformed frame', async () => {
  await expect(readAgentStream(new Response(stream,{headers:{'Content-Type':'text/event-stream'}}))).rejects.toThrow();
  expect(cancel).toHaveBeenCalledOnce(); expect(stream.locked).toBe(false);
 });
-it('sends the selected project and complete question to the AST agent endpoint', async () => {
- const fetchMock = vi.fn().mockImplementation(async () => new Response('event: final\ndata: {"answer":"ok","cypher":"RETURN 1"}\n\n',{headers:{'Content-Type':'text/event-stream'}}));
- vi.stubGlobal('fetch',fetchMock);
- const {astApi} = await import('./ast');
- const controller = new AbortController();
- await astApi.generateCypher('find functions', 'shared/code', '/project/selected', {signal:controller.signal});
- expect(fetchMock).toHaveBeenNthCalledWith(1,'/api/generate-cypher',expect.objectContaining({method:'POST',signal:controller.signal,body:JSON.stringify({query:'find functions',context:'shared/code',project_dir:'/project/selected'})}));
-});

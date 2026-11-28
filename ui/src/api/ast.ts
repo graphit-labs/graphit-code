@@ -1,4 +1,3 @@
-import { postAgentStream, type StreamOptions } from "./agentStream";
 import type { AstKey } from './nativeAst';
 import type { NativeInteger } from './nativeJson';
 
@@ -59,21 +58,3 @@ export interface SchemaResponse {
   edge_types: string[];
   backend: string;
 }
-
-
-
-
-export const astApi = {
-  generateCypher: (prompt: string, context?: string, projectDir?: string, options: StreamOptions = {}, projectId?: string) =>
-    postAgentStream<{
-      cypher: string;
-      explanation?: string;
-      agent_session_id?: string;
-      agent_cli?: string;
-    }>("/api/generate-cypher", {
-      query: prompt,
-      context,
-      project_dir: projectDir,
-      project_id: projectId,
-    }, options),
-};
