@@ -68,7 +68,7 @@ fn raw_precedence_and_defaults_use_effective_aliases_once() {
         assert!(rendered.body().contains("effective_module_skill"));
         assert!(rendered.body().contains("literal_{{x}}"));
         assert!(!rendered.body().contains("graphit_module_skill"));
-        assert!(rendered.body().contains("Do not write records or code"));
+        assert!(rendered.body().contains("Assess impact; change nothing."));
     }
 }
 #[test]

@@ -495,26 +495,34 @@ fn original_request_cancel_and_expiration_are_not_reset() {
 }
 #[test]
 fn roles_match_the_canonical_policy_snapshots_byte_for_byte() {
-    for (role, expected) in [
+    // GRAPHIT_UPDATE_INSTRUCTION_FIXTURES=1 rewrites the snapshots from the current templates.
+    let update = std::env::var_os("GRAPHIT_UPDATE_INSTRUCTION_FIXTURES").is_some();
+    for (role, file, expected) in [
         (
             ManagedRole::Scout,
+            "scout-default.md",
             include_str!("fixtures/agent-instructions/scout-default.md"),
         ),
         (
             ManagedRole::Tracker,
+            "tracker-default.md",
             include_str!("fixtures/agent-instructions/tracker-default.md"),
         ),
         (
             ManagedRole::Scribe,
+            "scribe-default.md",
             include_str!("fixtures/agent-instructions/scribe-default.md"),
         ),
     ] {
-        assert_eq!(
-            compose_role(role, &Brand::default(), &request())
-                .unwrap()
-                .body(),
-            expected
-        );
+        let actual = compose_role(role, &Brand::default(), &request()).unwrap();
+        if update {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/agent-instructions")
+                .join(file);
+            std::fs::write(path, actual.body()).unwrap();
+        } else {
+            assert_eq!(actual.body(), expected);
+        }
     }
 }
 #[test]

@@ -34,13 +34,9 @@ fn default_and_alternate_brands_compose_only_three_deterministic_roles() {
             assert_eq!(first.read_only(), role != ManagedRole::Scribe);
             assert_eq!(first.allows_shell(), role == ManagedRole::Tracker);
             let guidance = match role {
-                ManagedRole::Scout => {
-                    "Follow mandatory-memory loading instructions when Memory is enabled"
-                }
-                ManagedRole::Tracker => "Do not write records or code, and never accept delivery",
-                ManagedRole::Scribe => {
-                    "preserve the supplied structure and complete typed references"
-                }
+                ManagedRole::Scout => "Recall and locate; change nothing.",
+                ManagedRole::Tracker => "Assess impact; change nothing.",
+                ManagedRole::Scribe => "Write only content the coordinator already decided.",
             };
             assert!(first.body().contains(guidance));
             assert!(
@@ -70,29 +66,31 @@ fn default_and_alternate_brands_compose_only_three_deterministic_roles() {
 }
 
 #[test]
-fn all_bodies_reserve_coordination_to_the_coordinator() {
+fn all_bodies_carry_the_lean_delegate_protocol() {
     let req = request();
     for role in ROLES {
         let value = compose_role(role, &Brand::default(), &req).unwrap();
         for required in [
-            "The coordinator owns acceptance, checkpoints, Task/session claims, revisions, completion and lifecycle.",
-            "do not create, claim, revise, checkpoint, complete, cancel or release coordination state or another agent's Task",
-            "return a draft to the coordinator; do not acquire that claim",
-            "end your turn without a waiting loop",
-            "A performer already in that role works directly, not recursively.",
-            "the coordinator performs it directly under its own ordinary Task ownership",
-            "that exception gives delegates no claim or lifecycle powers",
-            "Never substitute the Graphit CLI",
-            "Structured MCP tools accept top-level `ai_optimized`",
-            "`false` selects JSON for machine consumers",
+            "You are a delegate",
+            "Stay in that scope and change only what your role allows.",
+            "End your turn when done",
+            "do not substitute the CLI",
+            "Results are TOON text",
         ] {
             assert!(
                 value.body().contains(required),
                 "missing generic protocol for {role:?}: {required}"
             );
         }
-        assert!(!value.body().contains("claim their Tasks"));
-        assert!(!value.body().contains("claim your task"));
+        for removed in [
+            "claim",
+            "lease",
+            "heartbeat",
+            concat!("ai_", "optimized"),
+            "idempotency",
+        ] {
+            assert!(!value.body().contains(removed), "{role:?}: {removed}");
+        }
     }
 }
 

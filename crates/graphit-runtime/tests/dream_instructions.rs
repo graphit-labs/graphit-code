@@ -51,8 +51,10 @@ fn variables(data: &Map<String, Value>) -> Vec<InstructionVariable<'_>> {
 
 #[test]
 fn full_fixtures_preserve_project_recipe_and_automatic_boundaries() {
-    let expected: Value =
+    let mut expected: Value =
         serde_json::from_str(include_str!("fixtures/dream-instructions/catalog.json")).unwrap();
+    // GRAPHIT_UPDATE_INSTRUCTION_FIXTURES=1 rewrites the fixture from the current template.
+    let update = std::env::var_os("GRAPHIT_UPDATE_INSTRUCTION_FIXTURES").is_some();
     let set = policy_prompt(PolicyPrompt::DreamConsolidation);
     assert_eq!(set.entry(), "policy/prompts/dream-consolidation.md");
     assert_eq!(set.module_tag(), None);
@@ -74,6 +76,9 @@ fn full_fixtures_preserve_project_recipe_and_automatic_boundaries() {
             &request(),
         )
         .unwrap();
+        if update {
+            expected[brand] = output.body().into();
+        }
         assert_eq!(output.body(), expected[brand].as_str().unwrap());
         assert_eq!(output.origin(), InstructionOrigin::CompiledDefault);
         assert!(
@@ -90,11 +95,9 @@ fn full_fixtures_preserve_project_recipe_and_automatic_boundaries() {
             "automatic Records operation",
             "strongest classification, mandatory and important",
             "Automatic deletion protects mandatory or important memories and the last record",
-            "re-read and reassess; never retry blindly",
-            "A noop is valid; tool execution is not required",
+            "The Runtime checks revisions and applies the actions",
             "Do not use shell or filesystem-writing tools",
             "Do not create or edit files, reports, skills, rules, commands, artifacts, source code, configuration",
-            "A proposal does not prove commit",
         ] {
             assert!(output.body().contains(rule), "missing {rule}");
         }
@@ -102,6 +105,15 @@ fn full_fixtures_preserve_project_recipe_and_automatic_boundaries() {
         assert!(!output.body().contains("mcp_tool_memory_"));
         assert!(!output.body().contains("expected_content_hash"));
         assert!(!set.candidates()[0].markdown.contains("{{ mandatory"));
+    }
+    if update {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/dream-instructions/catalog.json");
+        std::fs::write(
+            path,
+            serde_json::to_string_pretty(&expected).unwrap() + "\n",
+        )
+        .unwrap();
     }
     assert!(module_mandate(Module::Dream, MandateAudience::Coordinator).is_err());
     assert!(skill_templates(Module::Dream).is_err());

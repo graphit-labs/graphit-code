@@ -79,8 +79,10 @@ fn links(text: &str) -> BTreeSet<&str> {
 
 #[test]
 fn complete_fixtures_cover_five_bodies_ten_references_and_five_descriptions() {
-    let expected: Vec<Value> =
+    let mut expected: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/skill-instructions/catalog.json")).unwrap();
+    // GRAPHIT_UPDATE_INSTRUCTION_FIXTURES=1 rewrites the fixture from the current templates.
+    let update = std::env::var_os("GRAPHIT_UPDATE_INSTRUCTION_FIXTURES").is_some();
     let names: BTreeSet<_> = expected
         .iter()
         .map(|e| e["entry"].as_str().unwrap())
@@ -97,8 +99,9 @@ fn complete_fixtures_cover_five_bodies_ten_references_and_five_descriptions() {
     for brand in ["graphit", "orbit"] {
         let data = data(brand);
         let original = request();
-        for fixture in &expected {
-            let entry = fixture["entry"].as_str().unwrap();
+        for fixture in &mut expected {
+            let entry = fixture["entry"].as_str().unwrap().to_owned();
+            let entry = entry.as_str();
             let set = MODULES
                 .iter()
                 .map(|m| skill_templates(*m).unwrap())
@@ -110,6 +113,9 @@ fn complete_fixtures_cover_five_bodies_ten_references_and_five_descriptions() {
                     .all(|c| c.origin == InstructionOrigin::CompiledDefault)
             );
             let result = render(entry, set, &data, &original);
+            if update {
+                fixture[brand] = result.body().into();
+            }
             assert_eq!(
                 result.body(),
                 fixture[brand].as_str().unwrap(),
@@ -127,11 +133,20 @@ fn complete_fixtures_cover_five_bodies_ten_references_and_five_descriptions() {
             "`handbook/`"
         }));
         assert!(body.contains(if brand == "graphit" {
-            "catalog_s_g__wiki_source"
+            "catalog_s_g__knowledge_get"
         } else {
-            "catalog_s_o__wiki_source"
+            "catalog_s_o__knowledge_get"
         }));
-        assert!(!body.contains(&format!("{brand}_wiki_source")));
+        assert!(!body.contains(&format!("{brand}_knowledge_get")));
+    }
+    if update {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/skill-instructions/catalog.json");
+        std::fs::write(
+            path,
+            serde_json::to_string_pretty(&expected).unwrap() + "\n",
+        )
+        .unwrap();
     }
 }
 
@@ -184,177 +199,44 @@ fn logical_links_and_metadata_preserve_all_companions_and_current_role_boundarie
                         "unresolved companion {link}"
                     );
                 }
-                assert!(text.contains("The coordinator owns acceptance"));
-                assert!(!text.contains("Workers claim only their Task"));
-                assert!(!text.contains("each worker has its own Task claim"));
-                assert!(!text.contains("claims only U"));
-                assert!(!text.contains("A worker releases only its own Task"));
+                for removed in ["claim", "lease", "heartbeat", "expected_revision"] {
+                    assert!(!text.contains(removed), "{}: {removed}", reference.entry);
+                }
             }
         }
     }
     assert_eq!(count, 10);
     let task = skill_templates(Module::Task).unwrap();
     let body = render(task.body_entry(), task, &data, &original).into_body();
-    assert!(body.contains("the coordinator owns Task claims"));
-    assert!(!body.contains("workers claim their Tasks"));
+    assert!(body.contains("The coordinator plans and closes work"));
+    assert!(!body.contains("claim"));
     let execution = task
         .references()
         .iter()
         .find(|r| r.relative_path == "references/execution.md")
         .unwrap();
     let body = render(execution.entry, task, &data, &original).into_body();
-    assert!(body.contains("catalog_s_o__task_revise"));
-    assert!(body.contains("catalog_s_o__task_progress"));
-    assert!(body.contains("coordinator claims executable Tasks"));
+    assert!(body.contains("catalog_s_o__task_save"));
+    assert!(body.contains("catalog_s_o__task_note"));
+    assert!(body.contains("\"blocked\": false"));
 }
 
 #[test]
-fn hub_templates_use_explicit_reruns_and_preserve_files_without_a_recovery_tool() {
+fn hub_templates_route_lifecycle_through_one_install_tool_and_explicit_reruns() {
     let set = skill_templates(Module::Hub).unwrap();
     for brand in ["graphit", "orbit"] {
-        let root = data(brand);
-        assert!(!root.contains_key("mcp_tool_hub_recover"));
-        let mut omitted = root.clone();
-        omitted.remove("tool_transport");
-        let mut role = root.clone();
-        role.insert("tool_transport".into(), "role".into());
+        let data = data(brand);
         let original = request();
-        for entry in [set.body_entry(), set.references()[0].entry] {
-            let rendered = render(entry, set, &root, &original).into_body();
-            assert_eq!(rendered, render(entry, set, &omitted, &original).body());
-            assert!(rendered.contains(root["mcp_tool_hub_remove"].as_str().unwrap()));
-            assert!(rendered.contains(root["mcp_tool_hub_forget"].as_str().unwrap()));
-            assert!(
-                rendered.contains("preserves files")
-                    || rendered.contains("preserves physical files")
-            );
-            assert!(
-                rendered.contains("explicitly running the normal operation again")
-                    || rendered.contains("explicitly running the ordinary operation again")
-            );
-            assert!(rendered.contains("conflict"));
+        let body = render(set.body_entry(), set, &data, &original).into_body();
+        let cases = render(set.references()[0].entry, set, &data, &original).into_body();
+        for rendered in [&body, &cases] {
+            assert!(rendered.contains(data["mcp_tool_hub_install"].as_str().unwrap()));
+            assert!(rendered.contains(data["mcp_tool_hub_search"].as_str().unwrap()));
             assert!(!rendered.contains("hub_recover"));
-            assert!(!rendered.contains("pending operation"));
-            let scoped = render(entry, set, &role, &original).into_body();
-            assert!(!scoped.contains("hub_recover"));
-            assert!(!scoped.contains("pending operation"));
-            for payload in scoped.split("```json\n").skip(1) {
-                let value: Value =
-                    serde_json::from_str(payload.split_once("```").unwrap().0).unwrap();
-                assert_eq!(value.as_object().unwrap().len(), 1);
-                assert!(value["input"].is_object());
-            }
         }
-    }
-}
-
-#[test]
-fn role_ast_transport_templates_keep_root_default_and_closed_role_payloads() {
-    let set = skill_templates(Module::Ast).unwrap();
-    for brand in ["graphit", "orbit"] {
-        let original = request();
-        let root = data(brand);
-        let mut omitted = root.clone();
-        omitted.remove("tool_transport");
-        let mut role = root.clone();
-        role.insert("tool_transport".into(), Value::String("role".into()));
-        for (entry, count) in [(set.body_entry(), 4), (set.references()[0].entry, 2)] {
-            assert_eq!(
-                render(entry, set, &root, &original).body(),
-                render(entry, set, &omitted, &original).body(),
-                "Root remains the default without a transport input"
-            );
-            let rendered = render(entry, set, &role, &original).into_body();
-            assert!(rendered.contains(role["mcp_tool_ast_query"].as_str().unwrap()));
-            assert!(!rendered.contains("\"ai_optimized\""));
-            assert!(!rendered.contains("\"top_k\""));
-            let payloads: Vec<Value> = rendered
-                .split("```json\n")
-                .skip(1)
-                .map(|body| serde_json::from_str(body.split_once("```").unwrap().0).unwrap())
-                .collect();
-            assert_eq!(payloads.len(), count);
-            for payload in payloads {
-                assert_eq!(payload.as_object().unwrap().len(), 1);
-                assert!(payload["input"].is_object());
-            }
-        }
-    }
-}
-
-#[test]
-fn role_memory_knowledge_templates_keep_root_default_and_closed_payloads() {
-    for brand in ["graphit", "orbit"] {
-        for (module, companions) in [
-            (Module::Memory, &[("references/durable-context.md", 3)][..]),
-            (
-                Module::Knowledge,
-                &[
-                    ("references/documentation-design.md", 3),
-                    ("references/worked-domain.md", 2),
-                ][..],
-            ),
-        ] {
-            let set = skill_templates(module).unwrap();
-            let original = request();
-            let root = data(brand);
-            let mut omitted = root.clone();
-            omitted.remove("tool_transport");
-            let mut role = root.clone();
-            role.insert("tool_transport".into(), Value::String("role".into()));
-            role.insert(
-                "mcp_tool_knowledge_references".into(),
-                Value::String(format!("catalog_role_{brand}__knowledge_references")),
-            );
-            let mut entries = vec![(
-                set.body_entry(),
-                if module == Module::Knowledge { 5 } else { 4 },
-            )];
-            for (path, count) in companions {
-                entries.push((
-                    set.references()
-                        .iter()
-                        .find(|entry| entry.relative_path == *path)
-                        .unwrap()
-                        .entry,
-                    *count,
-                ));
-            }
-            for (entry, expected_count) in entries {
-                assert_eq!(
-                    render(entry, set, &root, &original).body(),
-                    render(entry, set, &omitted, &original).body()
-                );
-                let rendered = render(entry, set, &role, &original).into_body();
-                let payloads: Vec<Value> = rendered
-                    .split("```json\n")
-                    .skip(1)
-                    .map(|body| serde_json::from_str(body.split_once("```").unwrap().0).unwrap())
-                    .collect();
-                assert_eq!(payloads.len(), expected_count);
-                for payload in payloads {
-                    assert_eq!(payload.as_object().unwrap().len(), 1);
-                    let input = payload["input"].as_object().unwrap();
-                    for forbidden in [
-                        "project_dir",
-                        "project_version",
-                        "scope",
-                        "context",
-                        "wikis",
-                        "hub_refs",
-                        "ai_optimized",
-                    ] {
-                        assert!(!input.contains_key(forbidden), "{entry}: {forbidden}");
-                    }
-                    if module == Module::Memory {
-                        assert!(!input.contains_key("query"));
-                        assert!(!input.contains_key("exclude_mandatory"));
-                    } else {
-                        assert!(!input.contains_key("path"));
-                    }
-                }
-            }
-        }
+        assert!(body.contains("CLI operations"));
+        assert!(cases.contains("preserves files the engineer changed"));
+        assert!(cases.contains("explicitly running the operation again"));
     }
 }
 

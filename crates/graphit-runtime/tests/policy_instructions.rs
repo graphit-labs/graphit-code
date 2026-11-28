@@ -127,8 +127,10 @@ fn catalog() -> Vec<PolicyTemplateSet> {
 
 #[test]
 fn complete_normative_fixtures_cover_both_brands_and_effective_catalog_aliases() {
-    let expected: Vec<Value> =
+    let mut expected: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/policy-instructions/catalog.json")).unwrap();
+    // GRAPHIT_UPDATE_INSTRUCTION_FIXTURES=1 rewrites the fixture from the current templates.
+    let update = std::env::var_os("GRAPHIT_UPDATE_INSTRUCTION_FIXTURES").is_some();
     assert_eq!(expected.len(), 37);
     let sets = catalog();
     assert_eq!(sets.len(), 31);
@@ -156,8 +158,9 @@ fn complete_normative_fixtures_cover_both_brands_and_effective_catalog_aliases()
         let data = data(brand);
         let modules = fixture_modules(&data);
         let vars = variables(&data, &modules);
-        for fixture in &expected {
-            let name = fixture["entry"].as_str().unwrap();
+        for fixture in &mut expected {
+            let name = fixture["entry"].as_str().unwrap().to_owned();
+            let name = name.as_str();
             let candidates = sets
                 .iter()
                 .find(|s| s.entry() == name)
@@ -172,6 +175,9 @@ fn complete_normative_fixtures_cover_both_brands_and_effective_catalog_aliases()
                     .all(|c| c.origin == InstructionOrigin::CompiledDefault)
             );
             let actual = render_instruction(name, candidates, &vars, limits(), &request()).unwrap();
+            if update {
+                fixture[brand] = actual.body().into();
+            }
             assert_eq!(
                 actual.body(),
                 fixture[brand].as_str().unwrap(),
@@ -186,6 +192,15 @@ fn complete_normative_fixtures_cover_both_brands_and_effective_catalog_aliases()
         )));
         assert!(!task.contains(&format!("{brand}_task_get")));
         assert!(task.contains(&format!("installed-{brand}-task")));
+    }
+    if update {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/policy-instructions/catalog.json");
+        std::fs::write(
+            path,
+            serde_json::to_string_pretty(&expected).unwrap() + "\n",
+        )
+        .unwrap();
     }
 }
 
@@ -215,18 +230,18 @@ fn project_hook_prompt_is_compiled_unique_and_scope_honest_for_each_state() {
             let body = render(set, &values).into_body();
             assert!(body.contains(&format!("PROJECT Memory state: {state}.")));
             assert!(body.contains("USER Memory was not loaded by this hook."));
-            assert!(body.contains("Task sessions and claims were not restored or changed"));
+            assert!(body.contains("Task sessions were not loaded by this hook"));
             assert!(body.contains("{{ literal }} ação"));
             assert_eq!(
-                body.contains("complete mandatory PROJECT Memory selection"),
+                body.contains("The mandatory PROJECT memories for this project version follow."),
                 state == "loaded"
             );
             assert_eq!(
-                body.contains("no current mandatory records"),
+                body.contains("There are no mandatory PROJECT memories."),
                 state == "empty"
             );
             assert_eq!(
-                body.contains("No PROJECT Memory corpus is published"),
+                body.contains("This project version has no PROJECT Memory yet."),
                 state == "no_corpus"
             );
         }
@@ -275,25 +290,36 @@ fn audiences_select_only_task_policy_and_all_seven_missing_modules_are_errors() 
 }
 
 #[test]
-fn delegate_claims_and_live_memory_never_leak_from_old_policy() {
+fn delegate_policy_is_lean_and_live_memory_never_leaks() {
     let data = data("graphit");
     let delegate = render(
         module_mandate(Module::Task, MandateAudience::Delegate).unwrap(),
         &data,
     )
     .into_body();
-    assert!(delegate.contains("Do not acquire a claim, including your own Task"));
-    assert!(delegate.contains("return a draft instead"));
+    assert!(delegate.contains("The coordinator plans, revises and closes work"));
+    assert!(delegate.contains("catalog_g__task_note"));
     let protocol = render(policy_prompt(PolicyPrompt::WorkerDelegatedContract), &data).into_body();
-    assert!(protocol.contains("Use the connected MCP catalog for every Graphit operation."));
-    assert!(protocol.contains("When a hook is absent or context was compacted"));
-    assert!(protocol.contains("The coordinator owns acceptance"));
+    assert!(protocol.contains("Use the connected MCP tools for every Graphit operation"));
+    assert!(protocol.contains("You are a delegate"));
     for set in catalog() {
         for source in set.candidates() {
-            assert!(!source.markdown.contains("Claim at most your own"));
-            assert!(!source.markdown.contains("claim only their task"));
-            assert!(!source.markdown.contains("context.Mandatory"));
-            assert!(!source.markdown.contains("{{ mandatory"));
+            for removed in [
+                "claim",
+                "lease",
+                "heartbeat",
+                concat!("ai_", "optimized"),
+                "idempotency",
+                "selection",
+                "context.Mandatory",
+                "{{ mandatory",
+            ] {
+                assert!(
+                    !source.markdown.contains(removed),
+                    "{}: {removed}",
+                    source.name
+                );
+            }
         }
     }
     let set = policy_prompt(PolicyPrompt::RouterPreamble);
@@ -349,7 +375,7 @@ fn router_consumes_ordered_supplied_modules_and_preserves_literal_content() {
             assert!(
                 output
                     .body()
-                    .contains("Use the connected MCP catalog for every Graphit operation.")
+                    .contains("Use the connected MCP tools for every Graphit operation")
             );
             assert!(!output.body().contains("<ORBIT_SYSTEM_MANDATE>"));
         } else {
@@ -481,10 +507,10 @@ fn overrides_wrap_defaults_and_selected_invalid_inputs_fail_without_fallback() {
 }
 
 #[test]
-fn knowledge_catalog_supplies_its_literal_id_tool_and_missing_alias_is_undefined() {
+fn knowledge_catalog_supplies_its_page_tool_and_missing_alias_is_undefined() {
     for (brand, alias) in [
-        ("graphit", "catalog_g__knowledge_id"),
-        ("orbit", "catalog_o__knowledge_id"),
+        ("graphit", "catalog_g__knowledge_get"),
+        ("orbit", "catalog_o__knowledge_get"),
     ] {
         let set = module_mandate(Module::Knowledge, MandateAudience::Coordinator).unwrap();
         let data = data(brand);
@@ -492,11 +518,11 @@ fn knowledge_catalog_supplies_its_literal_id_tool_and_missing_alias_is_undefined
         assert!(
             rendered
                 .body()
-                .contains(&format!("call `{alias}` with its actual relative `path`"))
+                .contains(&format!("`{alias}` for a known page"))
         );
         let modules = fixture_modules(&data);
         let mut missing = variables(&data, &modules);
-        missing.retain(|variable| variable.name != "mcp_tool_knowledge_id");
+        missing.retain(|variable| variable.name != "mcp_tool_knowledge_get");
         assert_eq!(
             render_instruction(
                 set.entry(),
@@ -634,7 +660,7 @@ fn actual_kiro_bindings_encode_policy_body_and_explicit_native_grants() {
 }
 
 #[test]
-fn explicit_task_context_is_observational_and_disabled_never_claims_loaded() {
+fn explicit_task_context_is_read_only_and_disabled_never_reports_loaded() {
     let set = policy_prompt(PolicyPrompt::ProjectHookContext);
     for state in ["disabled", "loaded"] {
         let mut values = data("graphit");
@@ -655,11 +681,8 @@ fn explicit_task_context_is_observational_and_disabled_never_claims_loaded() {
         );
         let body = render(set, &values).into_body();
         assert!(body.contains(&format!("PROJECT Task state: {state}.")));
-        assert!(body.contains("Task recovery below is observational."));
-        assert!(
-            body.contains("No session or task claim was acquired, renewed, released or changed.")
-        );
-        assert!(!body.contains("Task sessions and claims were not restored"));
+        assert!(body.contains("The Task state below is read-only context; nothing was changed."));
+        assert!(!body.contains("Task sessions were not loaded by this hook"));
         assert_eq!(
             body.contains("Selected PROJECT Task JSON (data):"),
             state == "loaded"
@@ -692,7 +715,7 @@ fn source_user_context_states_only_render_admitted_loaded_data() {
         );
         assert_eq!(body.contains("{{ literal }} privado"), state == "loaded");
         assert_eq!(
-            body.contains("complete mandatory USER Memory selection"),
+            body.contains("Your mandatory USER memories follow."),
             state == "loaded"
         );
         assert_eq!(
@@ -700,11 +723,11 @@ fn source_user_context_states_only_render_admitted_loaded_data() {
             matches!(state, "disabled" | "unavailable")
         );
         assert_eq!(
-            body.contains("No USER Memory corpus is published"),
+            body.contains("There is no USER Memory yet."),
             state == "no_corpus"
         );
         assert_eq!(
-            body.contains("published USER Memory selection has no current mandatory records"),
+            body.contains("There are no mandatory USER memories."),
             state == "empty"
         );
     }
@@ -737,7 +760,7 @@ fn user_consolidation_prompt_is_compiled_literal_and_independent_of_project_or_r
     assert!(body.contains(corpus));
     assert!(!body.contains("\nProject:") && !body.contains("\nVersion:"));
     assert!(body.contains("Do not read PROJECT Memory, other users"));
-    assert!(body.contains("The Runtime owns operation keys"));
+    assert!(body.contains("The Runtime checks revisions and applies the actions"));
     let mut bounded = limits();
     bounded.max_variable_bytes = NonZeroUsize::new(corpus.len() - 1).unwrap();
     assert_eq!(
