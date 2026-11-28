@@ -12,6 +12,7 @@ auth-test-support = []
 async-cancel = ["dep:tokio"]
 
 [dependencies]
+serde_with = { version = "=3.24.0", default-features = false, features = ["macros", "std"] }
 hex.workspace = true
 tokio = { version = "~1.53.3", default-features = false, features = ["sync"], optional = true }
 graphit-fs = { path = "../graphit-fs" }

@@ -8,7 +8,8 @@ use crate::local_files::{
     invalid_data, invalid_input, read_regular, regular_metadata,
 };
 use crate::project_paths::ProjectPaths;
-use serde::{Deserialize, Deserializer, Serialize, de};
+use serde::{Deserialize, Serialize};
+use serde_with::{MapPreventDuplicates, serde_as};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, Permissions};
@@ -58,17 +59,15 @@ impl fmt::Display for ProjectId {
 }
 
 /// Mutable input data; writers validate and normalize it before persistence.
+#[serde_as]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectMetadata {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
-    #[serde(
-        default,
-        skip_serializing_if = "BTreeMap::is_empty",
-        deserialize_with = "unique_cluster"
-    )]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde_as(deserialize_as = "MapPreventDuplicates<_, _>")]
     pub cluster: BTreeMap<String, Vec<String>>,
     pub ephemeral: bool,
 }
@@ -165,28 +164,6 @@ fn normalized_name(name: &str) -> io::Result<String> {
         ));
     }
     Ok(name.to_ascii_lowercase())
-}
-
-fn unique_cluster<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<BTreeMap<String, Vec<String>>, D::Error> {
-    struct Unique;
-    impl<'de> de::Visitor<'de> for Unique {
-        type Value = BTreeMap<String, Vec<String>>;
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("a cluster map with unique keys")
-        }
-        fn visit_map<M: de::MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-            let mut cluster = BTreeMap::new();
-            while let Some((key, values)) = map.next_entry::<String, Vec<String>>()? {
-                if cluster.insert(key, values).is_some() {
-                    return Err(de::Error::custom("duplicate cluster key"));
-                }
-            }
-            Ok(cluster)
-        }
-    }
-    deserializer.deserialize_map(Unique)
 }
 
 /// Validated identity snapshots cannot mutate their ID or stored metadata.
@@ -413,6 +390,7 @@ pub(crate) fn read_project_document(
     Ok(Some((identity, config, permissions)))
 }
 
+#[serde_as]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProjectDocument {
@@ -420,7 +398,8 @@ struct ProjectDocument {
     name: String,
     #[serde(default)]
     description: String,
-    #[serde(default, deserialize_with = "unique_cluster")]
+    #[serde(default)]
+    #[serde_as(as = "MapPreventDuplicates<_, _>")]
     cluster: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     ephemeral: bool,
@@ -465,4 +444,15 @@ pub(crate) fn decode_project_document(
     crate::config::count_serialized(&identity, DOCUMENT_LIMIT)
         .map_err(|_| invalid_data("identity metadata exceeds its JSON byte budget"))?;
     Ok((identity, config))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn cluster_keys_must_be_unique() {
+        let unique = r#"{"name":"a","cluster":{"k":["x"]},"ephemeral":false}"#;
+        assert!(serde_json::from_str::<super::ProjectMetadata>(unique).is_ok());
+        let repeated = r#"{"name":"a","cluster":{"k":["x"],"k":["y"]},"ephemeral":false}"#;
+        assert!(serde_json::from_str::<super::ProjectMetadata>(repeated).is_err());
+    }
 }
