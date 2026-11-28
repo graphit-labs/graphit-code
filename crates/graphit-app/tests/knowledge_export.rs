@@ -402,7 +402,7 @@ fn published(result: KnowledgeTextExportOutcome) -> KnowledgeTextPublished {
 }
 fn page_name(slug: &str) -> String {
     let digest = Sha256::digest(slug.as_bytes());
-    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let hex: String = hex::encode(digest);
     format!("p-{hex}.md")
 }
 async fn publish_fixture(

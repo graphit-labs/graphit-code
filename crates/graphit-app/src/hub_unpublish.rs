@@ -158,7 +158,7 @@ fn remaining_catalog(
         .ok_or(io::ErrorKind::NotFound)?;
     if expected_sha256
         .as_ref()
-        .is_some_and(|hash| *hash != crate::file_publication::hex(found.hash()))
+        .is_some_and(|hash| *hash != hex::encode(found.hash()))
     {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
@@ -180,10 +180,7 @@ fn remaining_catalog(
             encoded: None,
         });
     }
-    let hashes: Vec<_> = retained
-        .iter()
-        .map(|v| crate::file_publication::hex(v.hash()))
-        .collect();
+    let hashes: Vec<_> = retained.iter().map(|v| hex::encode(v.hash())).collect();
     let versions: Vec<_> = retained
         .iter()
         .zip(&hashes)

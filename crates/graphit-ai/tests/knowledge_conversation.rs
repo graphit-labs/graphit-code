@@ -79,10 +79,7 @@ impl Fixture {
         let digest = Sha256::digest(id.as_bytes());
         self.scope(subject).user_root().unwrap().join(format!(
             "graphit-ai-conversation-{}.json",
-            digest
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
+            hex::encode(digest)
         ))
     }
 }

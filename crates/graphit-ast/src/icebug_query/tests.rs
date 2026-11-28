@@ -837,12 +837,7 @@ fn native_observation_reads_column_chunks_beyond_retained_ranges() {
     let observations = (0..96)
         .map(|index| {
             let text = (0..(32 * 1024 / 64))
-                .map(|part| {
-                    Sha256::digest(format!("{index}:{part}"))
-                        .iter()
-                        .map(|byte| format!("{byte:02x}"))
-                        .collect::<String>()
-                })
+                .map(|part| hex::encode(Sha256::digest(format!("{index}:{part}"))))
                 .collect::<String>();
             format!("[{{\"target\":\"{text}\"}}]")
         })

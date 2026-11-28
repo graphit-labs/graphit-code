@@ -197,10 +197,7 @@ impl Fixture {
         .await?;
         let raw_version = raw.snapshot().version();
         drop(raw);
-        let digest = Sha256::digest(text.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let digest = hex::encode(Sha256::digest(text.as_bytes()));
         let mut columns: Vec<ArrayRef> = [
             "same",
             "same",
@@ -1813,10 +1810,7 @@ async fn compiled_knowledge_watcher_export_import_and_installed_mcp_query_withou
     for hit in page["native"]["hits"].as_array().unwrap() {
         use sha2::{Digest, Sha256};
         let slug = hit["slug"].as_str().unwrap();
-        let digest = Sha256::digest(slug.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let digest = hex::encode(Sha256::digest(slug.as_bytes()));
         let name = format!("pages/p-{digest}.md");
         let text = fs::read_to_string(markdown.join(&name))?;
         let (title, body) = if hit["title"] == "Native export" {

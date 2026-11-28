@@ -262,13 +262,7 @@ fn frozen_maintained_corpus_fits_snapshot_and_actual_descriptor_rendering() {
         let path = file["path"].as_str().unwrap();
         let bytes = fs::read(corpus.join(path)).unwrap();
         assert_eq!(bytes.len() as u64, file["bytes"]);
-        assert_eq!(
-            Sha256::digest(&bytes)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>(),
-            file["sha256"]
-        );
+        assert_eq!(hex::encode(Sha256::digest(&bytes)), file["sha256"]);
         let destination = directory.path().join(path);
         fs::create_dir_all(destination.parent().unwrap()).unwrap();
         fs::write(destination, &bytes).unwrap();

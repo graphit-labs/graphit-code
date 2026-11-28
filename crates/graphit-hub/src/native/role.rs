@@ -161,19 +161,11 @@ impl RoleCredentialReference {
 }
 impl Serialize for RoleCredentialReference {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let mut hash = [0u8; 64];
-        for (i, b) in self.policy_sha256.iter().enumerate() {
-            hash[i * 2] = b"0123456789abcdef"[(b >> 4) as usize];
-            hash[i * 2 + 1] = b"0123456789abcdef"[(b & 15) as usize];
-        }
         let mut object = s.serialize_struct("RoleCredentialReference", 4)?;
         object.serialize_field("format_version", &1u8)?;
         object.serialize_field("role", &self.role)?;
         object.serialize_field("source", &self.source)?;
-        object.serialize_field(
-            "policy_sha256",
-            std::str::from_utf8(&hash).map_err(serde::ser::Error::custom)?,
-        )?;
+        object.serialize_field("policy_sha256", &hex::encode(self.policy_sha256))?;
         object.end()
     }
 }

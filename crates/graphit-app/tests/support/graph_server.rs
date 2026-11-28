@@ -1801,12 +1801,7 @@ pub(crate) async fn web_source_fixture(stored: bool) -> (source_fixture::Fixture
             ("end_line".into(), GraphValue::Int64(end)),
             (
                 "source_sha256".into(),
-                GraphValue::String(
-                    Sha256::digest(text.as_bytes())
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect(),
-                ),
+                GraphValue::String(hex::encode(Sha256::digest(text.as_bytes()))),
             ),
             (
                 "raw_version".into(),

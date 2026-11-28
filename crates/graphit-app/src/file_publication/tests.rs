@@ -154,7 +154,10 @@ async fn final_zip_roundtrips_and_explicit_replacement_preserves_old_releases() 
         .unwrap();
     let first_key = payload_key(&metadata, &first.archive_sha256, &policy);
     let first_bytes = store.get(&first_key).await.unwrap().bytes().await.unwrap();
-    assert_eq!(hex(&Sha256::digest(&first_bytes)), first.archive_sha256);
+    assert_eq!(
+        hex::encode(Sha256::digest(&first_bytes)),
+        first.archive_sha256
+    );
     let current = catalog(&store, &metadata, &policy, &original).await;
     assert!(current.latest().is_none());
     assert_eq!(current.dependencies().len(), 1);
@@ -239,7 +242,7 @@ async fn conflicting_payload_is_rejected_and_finalized_bytes_survive_later_sourc
         .unwrap()
         .read_to_end(&mut bytes)
         .unwrap();
-    let key = payload_key(&metadata, &hex(&prepared.archive.sha256), &policy);
+    let key = payload_key(&metadata, &hex::encode(prepared.archive.sha256), &policy);
     store
         .put(&key, b"foreign payload bytes".to_vec().into())
         .await
@@ -695,7 +698,7 @@ async fn received_zip_publishes_exact_final_bytes_and_cleans_its_private_owner()
         .await
         .unwrap();
     assert_eq!(published.as_ref(), bytes);
-    assert_eq!(result.archive_sha256, hex(&Sha256::digest(&bytes)));
+    assert_eq!(result.archive_sha256, hex::encode(Sha256::digest(&bytes)));
     assert_eq!(result.payload, "published");
     assert_eq!(result.catalog, "published");
     assert!(!path.exists());

@@ -878,10 +878,7 @@ impl Fixture {
     }
     fn turn_gate(&self, query: &str, suffix: &str) -> PathBuf {
         use sha2::{Digest, Sha256};
-        let digest = Sha256::digest(query.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let digest = hex::encode(Sha256::digest(query.as_bytes()));
         self.temp.path().join(format!("{digest}.{suffix}"))
     }
     async fn wait_for_blocked_turn(&self, query: &str) {
@@ -1345,10 +1342,7 @@ fn incoming_denials_native_failures_and_binding_change_keep_real_receipts() {
         )
         .unwrap();
         use sha2::{Digest, Sha256};
-        let digest = Sha256::digest(b"current")
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
+        let digest = hex::encode(Sha256::digest(b"current"));
         let record = f
             .paths
             .root()
@@ -2103,10 +2097,7 @@ fn actual_progress_is_private_and_post_effect_store_failure_is_not_saved_and_wri
         .unwrap();
         let user_root = f.paths.root().join("users").join(identity.namespace_key());
         use sha2::{Digest, Sha256};
-        let digest = Sha256::digest(b"fault")
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
+        let digest = hex::encode(Sha256::digest(b"fault"));
         let target = user_root.join(format!("graphit-ai-conversation-{digest}.json"));
         std::fs::write(&target, b"foreign-owned-destination").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -2683,10 +2674,7 @@ fn kiro_native_frame_stderr_and_deadline_errors_do_not_deliver_partial_answers()
                     "{mode}: {events:?}"
                 );
                 use sha2::{Digest, Sha256};
-                let digest = Sha256::digest(mode.as_bytes())
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>();
+                let digest = hex::encode(Sha256::digest(mode.as_bytes()));
                 let user = kiro_clear_user(&f, &broker);
                 assert!(
                     !user
@@ -2856,10 +2844,7 @@ fn kiro_actual_progress_precedes_terminal_with_store_conflict_or_project_rename(
             let writer_path = conversation_turn_lock_path(&user);
             assert!(graphit_core::file_lock::FileLock::is_locked(&writer_path).unwrap());
             use sha2::{Digest, Sha256};
-            let digest = Sha256::digest(b"kiro-fault")
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>();
+            let digest = hex::encode(Sha256::digest(b"kiro-fault"));
             let target = user_root.join(format!("graphit-ai-conversation-{digest}.json"));
             let moved = f.temp.path().join("moved-project");
             if physical {
@@ -3052,10 +3037,7 @@ fn kiro_clear_user(f: &Fixture, broker: &Broker) -> PublicationScope {
 }
 fn kiro_clear_record(f: &Fixture, broker: &Broker) -> std::path::PathBuf {
     use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(b"clear-selected")
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
+    let digest = hex::encode(Sha256::digest(b"clear-selected"));
     kiro_clear_user(f, broker)
         .user_root()
         .unwrap()
@@ -3787,10 +3769,7 @@ fn claude_incoming_progress_precedes_exit_and_actual_cleanup_releases_writer() {
                 "{mode}: writer released before exit"
             );
             use sha2::{Digest, Sha256};
-            let digest = Sha256::digest(b"claude-gated")
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>();
+            let digest = hex::encode(Sha256::digest(b"claude-gated"));
             let target = user
                 .user_root()
                 .unwrap()

@@ -804,7 +804,7 @@ async fn scenario(mode: Docker) -> TestResult {
             ).await;
             assert_ne!(functions.is_error, Some(true), "{functions:?}");
             let functions = functions.structured_content.unwrap();
-            let expected_source = crate::file_publication::hex(&Sha256::digest(RUST.as_bytes()));
+            let expected_source = hex::encode(Sha256::digest(RUST.as_bytes()));
             let mut promoted_functions = BTreeMap::new();
             for row in functions["rows"].as_array().unwrap() {
                 let name = row[0]["value"].as_str().unwrap();
@@ -2040,9 +2040,8 @@ async fn custom_image_journey(real_docker: bool) -> TestResult {
         ast.index_productive(&selected.0, &context, ChangeBatch { rescan:true, ..Default::default() },
             None, None, false, &cancellation, &cancellation, &cancellation).await?;
         if real_docker {
-            let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-            let image_hash = hex(&Sha256::digest(images[0].as_bytes()));
-            let version_hash = hex(&Sha256::digest(selected.2.version().as_bytes()));
+            let image_hash = hex::encode(Sha256::digest(images[0].as_bytes()));
+            let version_hash = hex::encode(Sha256::digest(selected.2.version().as_bytes()));
             let target = source.policy().installation.global_path(&[
                 "cache",
                 "scip",

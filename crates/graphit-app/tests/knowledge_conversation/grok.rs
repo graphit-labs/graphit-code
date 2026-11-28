@@ -322,10 +322,7 @@ fn grok_incoming_progress_precedes_exit_and_actual_cleanup_releases_writer() {
                 "{mode}: writer released before exit"
             );
             use sha2::{Digest, Sha256};
-            let digest = Sha256::digest(b"grok-gated")
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>();
+            let digest = hex::encode(Sha256::digest(b"grok-gated"));
             let target = user
                 .user_root()
                 .unwrap()

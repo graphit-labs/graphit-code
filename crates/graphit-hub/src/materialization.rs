@@ -58,7 +58,7 @@ impl RenderLineage {
         Ok(Self {
             host_schema: schema.into(),
             selected_name: selected_name.into(),
-            input_fingerprint: hex(input),
+            input_fingerprint: hex::encode(input),
         })
     }
     pub fn host_schema(&self) -> &str {
@@ -107,15 +107,6 @@ fn check_total(lengths: [usize; 3], limits: LineageLimits) -> io::Result<()> {
             .ok_or(io::ErrorKind::FileTooLarge)
     })?;
     Ok(())
-}
-fn hex(bytes: [u8; 32]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut result = String::with_capacity(64);
-    for byte in bytes {
-        result.push(HEX[usize::from(byte >> 4)] as char);
-        result.push(HEX[usize::from(byte & 15)] as char);
-    }
-    result
 }
 
 /// A caller's real origin-backed render plan. No persistent generated copy exists.

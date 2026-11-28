@@ -9,6 +9,7 @@ license.workspace = true
 test-support = []
 
 [dependencies]
+hex.workspace = true
 tempfile.workspace = true
 rusqlite = { version = "=0.40.2", features = ["bundled", "hooks"] }
 unicode-ident = "=1.0.26"

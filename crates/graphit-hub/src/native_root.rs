@@ -363,17 +363,7 @@ mod digest {
         value: &[u8; 32],
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        const HEX: &[u8] = b"0123456789abcdef";
-        let output: String = value
-            .iter()
-            .flat_map(|byte| {
-                [
-                    char::from(HEX[(byte >> 4) as usize]),
-                    char::from(HEX[(byte & 15) as usize]),
-                ]
-            })
-            .collect();
-        serializer.serialize_str(&output)
+        serializer.serialize_str(&hex::encode(value))
     }
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,

@@ -40,6 +40,7 @@ cuda = ["graphit-ai/cuda"]
 postgres-qualification = []
 
 [dependencies]
+hex.workspace = true
 ulid.workspace = true
 uuid = { version = "=1.28.0", features = ["v4"] }
 path-clean.workspace = true

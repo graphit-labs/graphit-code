@@ -134,9 +134,6 @@ pub(crate) fn key(prefix: &str, relative: &str) -> io::Result<ObjectPath> {
     }
     ObjectPath::parse(value).map_err(io::Error::other)
 }
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
 pub(crate) async fn guarded<T>(
     request: &RequestContext<'_>,
     check: &impl Fn() -> io::Result<()>,
@@ -466,11 +463,11 @@ fn encoded_catalog(
     request: &RequestContext<'_>,
 ) -> io::Result<Vec<u8>> {
     let (id, version) = metadata.validate(limits)?;
-    let digest_hex = hex(digest);
+    let digest_hex = hex::encode(digest);
     let mut versions: Vec<VersionInput<'_>> = Vec::new();
     let old_hashes: Vec<String> = current
         .as_ref()
-        .map(|c| c.versions().iter().map(|v| hex(v.hash())).collect())
+        .map(|c| c.versions().iter().map(|v| hex::encode(v.hash())).collect())
         .unwrap_or_default();
     if let Some(current) = &current {
         for (old, hash) in current.versions().iter().zip(&old_hashes) {
@@ -612,7 +609,7 @@ pub(crate) async fn publish(
         artifact_type: metadata.artifact_type,
         id: metadata.id.clone(),
         version: metadata.version.clone(),
-        root_sha256: hex(&digest),
+        root_sha256: hex::encode(digest),
         catalog: "not_attempted",
     };
     let mut stage = "catalog_read";

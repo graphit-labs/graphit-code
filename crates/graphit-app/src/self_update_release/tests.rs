@@ -148,12 +148,7 @@ fn files(target: Target) -> Vec<(String, Vec<u8>)> {
     files
 }
 fn bytes_hash(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut text = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
-        write!(&mut text, "{byte:02x}").expect("formatting a String");
-    }
-    text
+    hex::encode(Sha256::digest(bytes))
 }
 fn archive(target: Target, mode: Mode, executable: Option<&Path>) -> Vec<u8> {
     if mode == Mode::InvalidGzip {
@@ -353,12 +348,7 @@ impl Fixture {
         let hash = if mode == Mode::BadHash {
             "00".repeat(32)
         } else {
-            use std::fmt::Write as _;
-            let mut hex = String::with_capacity(64);
-            for byte in Sha256::digest(&archive).iter() {
-                write!(&mut hex, "{byte:02x}").expect("formatting a String");
-            }
-            hex
+            hex::encode(Sha256::digest(&archive))
         };
         let checksum = format!("{hash}  {name}\n").into_bytes();
         let prefix = "/graphit-labs/graphit-code/releases/download/v1.2.3/".to_owned();

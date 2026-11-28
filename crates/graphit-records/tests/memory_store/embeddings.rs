@@ -58,11 +58,7 @@ fn literal_projection_identity_and_irrelevant_metadata_are_distinct() {
     assert_eq!(document.identity(), &identity);
     assert_eq!(document.memory_id(), memory.id);
     assert_eq!(document.revision(), 1);
-    let hash = document
-        .fingerprint()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let hash = hex::encode(document.fingerprint());
     assert_eq!(
         hash,
         "93629a5895a9190d30f188eea795234d1b91054f0fbbf5b0be139040ec5adb54"

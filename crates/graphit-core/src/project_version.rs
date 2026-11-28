@@ -1,7 +1,5 @@
 //! Version name validation and collision-free native Lance branch names.
 
-use std::fmt::Write;
-
 pub const DEFAULT_NAME: &str = "main";
 
 pub fn validate(version: &str) -> Result<&str, String> {
@@ -21,12 +19,7 @@ pub fn lance_branch_name(version: &str, default_version: &str) -> String {
     if valid_lance_branch(version) {
         return version.to_owned();
     }
-    let mut encoded = String::with_capacity(2 + version.len() * 2);
-    encoded.push_str("h-");
-    for byte in version.bytes() {
-        write!(encoded, "{byte:02x}").expect("writing to a String cannot fail");
-    }
-    encoded
+    format!("h-{}", hex::encode(version))
 }
 
 fn valid_lance_branch(name: &str) -> bool {

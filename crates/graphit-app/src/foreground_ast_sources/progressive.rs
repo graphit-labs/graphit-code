@@ -127,10 +127,7 @@ pub(crate) fn location(
         .map_err(err)?,
     )
     .into();
-    let segment = namespace
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let segment = hex::encode(namespace);
     Ok((
         project
             .scope

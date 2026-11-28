@@ -45,13 +45,3 @@ pub mod entity_search;
 pub mod live_graph;
 
 pub mod tree_sitter_generic_model;
-
-/// Lowercase hexadecimal of `bytes`.
-pub fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(text, "{byte:02x}");
-    }
-    text
-}

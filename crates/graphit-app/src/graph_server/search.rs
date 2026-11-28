@@ -415,7 +415,7 @@ async fn copied_inner<'a>(
         let Some(entity) = entities.remove(&(uid.to_owned(), key.to_owned())) else {
             continue;
         };
-        let encoded: String = sha.iter().map(|byte| format!("{byte:02x}")).collect();
+        let encoded = hex::encode(sha);
         if entity.source_sha256 != encoded {
             continue;
         }

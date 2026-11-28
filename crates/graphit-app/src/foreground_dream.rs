@@ -957,12 +957,7 @@ async fn perform(
 fn operation_id() -> io::Result<String> {
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(io::Error::other)?;
-    let mut output = String::from("dream-");
-    for byte in random {
-        use std::fmt::Write;
-        write!(output, "{byte:02x}").map_err(io::Error::other)?;
-    }
-    Ok(output)
+    Ok(format!("dream-{}", hex::encode(random)))
 }
 #[derive(Serialize)]
 struct CorpusMemory<'a> {

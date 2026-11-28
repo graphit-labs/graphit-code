@@ -86,7 +86,7 @@ fn operation_failure(error: io::Error, format: Format) -> CallToolResult {
         return crate::mcp_output::typed_error(json!({"status":"error","format":format,
             "code":"knowledge_export_published_before_completion_failed",
             "published":{"output":applied.output,"generation":applied.generation,
-                "fingerprint":fingerprint_text(&applied.fingerprint)},
+                "fingerprint":hex::encode(applied.fingerprint)},
             "cause":operation_code(&error),"cleanup":cleanup_status(&applied.cleanup)}));
     }
     if let Some(applied) = error
@@ -114,7 +114,7 @@ fn operation_failure(error: io::Error, format: Format) -> CallToolResult {
             } => {
                 payload["code"] = json!("knowledge_export_published_before_completion_failed");
                 payload["published"] = json!({"output":NativePath::new(output.clone()).expect("publisher preserves validated destination"),
-                    "generation":generation,"fingerprint":fingerprint_text(fingerprint)});
+                    "generation":generation,"fingerprint":hex::encode(fingerprint)});
                 payload["cleanup"] = cleanup_status(cleanup);
                 payload["cause"] = json!(operation_code(&error));
             }
@@ -190,10 +190,6 @@ fn text_format(
             brand: brand.clone(),
         }),
     }
-}
-
-fn fingerprint_text(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn cleanup_status<E: std::fmt::Display>(cleanup: &Result<(), E>) -> Value {
@@ -387,7 +383,7 @@ fn text_result(
                 })
                 .collect();
             Ok(json!({"status":"exported","format":format,"output":output,
-                "generation":published.generation,"fingerprint":fingerprint_text(&published.fingerprint),
+                "generation":published.generation,"fingerprint":hex::encode(&published.fingerprint),
                 "communities":{"groups":groups},"cleanup":{"status":"complete"}}))
         }
     }

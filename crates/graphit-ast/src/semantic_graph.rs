@@ -280,7 +280,7 @@ fn association_properties(
         ),
         (
             "source_sha256".into(),
-            AstGraphValue::String(crate::hex(&association.source_sha256)),
+            AstGraphValue::String(hex::encode(association.source_sha256)),
         ),
         ("source_stored".into(), AstGraphValue::Bool(stored)),
         ("source_empty".into(), AstGraphValue::Bool(empty)),

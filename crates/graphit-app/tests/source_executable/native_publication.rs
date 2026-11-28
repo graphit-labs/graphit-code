@@ -375,12 +375,10 @@ async fn publish_project_payload(f: &Fixture, seed: &str, text: &str) -> Result 
         .id();
     let scope = PublicationScope::project(project, id)?;
     let store = ArtifactStore::new(scope, policy.artifacts());
-    let destination = project.brand_directory().join("ast-graphs").join(
-        Sha256::digest(b"main")
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>(),
-    );
+    let destination = project
+        .brand_directory()
+        .join("ast-graphs")
+        .join(hex::encode(Sha256::digest(b"main")));
     let mut writer = store.writer_with_context(original.snapshot())?;
     writer.publish(
         &ArtifactKey::new("ast", "graph", "main")?,
@@ -1469,7 +1467,7 @@ async fn compiled_hub_publish_native_uses_broker_sts_and_preserves_versions() ->
                 invalid_catalog["id"] = json!(rejected_id);
                 invalid_catalog["latest"] = json!(rejected_version.as_str());
                 invalid_catalog["versions"] = json!([{ "version":rejected_version.as_str(),
-                    "hash":wrong_digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>() }]);
+                    "hash":hex::encode(wrong_digest) }]);
                 store.put_opts(&object_store::path::Path::parse(format!("{}/{}", broker.ready.prefix,
                     graphit_hub::remote_storage::registry_key(producer, ArtifactType::Ast, &rejected_artifact)?))?,
                     serde_json::to_vec(&invalid_catalog)?.into(), object_store::PutOptions { mode: object_store::PutMode::Create, ..Default::default() }).await?;

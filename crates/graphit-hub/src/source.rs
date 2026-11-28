@@ -9,7 +9,7 @@ use graphit_core::{
 pub use resources::{ResourceIdentity, ResourcesPage, ResourcesQuery, list_resources};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use std::{fmt::Write as _, io, path::Path};
+use std::{io, path::Path};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -398,16 +398,14 @@ fn cache_directory(
     if let Some((origin, digest)) = file {
         let origin = serde_json::to_vec(origin).map_err(|_| invalid(ProjectionStage::Validate))?;
         let origin_digest: [u8; 32] = Sha256::digest(origin).into();
-        let hex = |bytes: &[u8; 32]| {
-            let mut encoded = String::with_capacity(64);
-            for byte in bytes {
-                write!(&mut encoded, "{byte:02x}").expect("String formatting is infallible");
-            }
-            encoded
-        };
         base = limits.append(
             base.as_path(),
-            &["origins", &hex(&origin_digest), "sha256", &hex(digest)],
+            &[
+                "origins",
+                &hex::encode(origin_digest),
+                "sha256",
+                &hex::encode(digest),
+            ],
         )?;
     }
     identity_directory(base.as_path(), physical_id, version, limits)
@@ -427,13 +425,7 @@ fn identity_directory(
         ("v-", version.as_str(), "payload"),
     ] {
         for chunk in value.as_bytes().chunks(64) {
-            let mut component = String::with_capacity(2 + chunk.len() * 2);
-            component.push_str(prefix);
-            const HEX: &[u8; 16] = b"0123456789abcdef";
-            for byte in chunk {
-                component.push(HEX[(byte >> 4) as usize] as char);
-                component.push(HEX[(byte & 15) as usize] as char);
-            }
+            let component = format!("{prefix}{}", hex::encode(chunk));
             path = limits.join(path.as_path(), std::ffi::OsStr::new(&component))?;
         }
         path = limits.join(path.as_path(), std::ffi::OsStr::new(marker))?;

@@ -493,10 +493,7 @@ impl Fixture {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
                 Err(error) => return Err(error.into()),
             };
-            let digest = hash
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>();
+            let digest = hex::encode(hash);
             current &=
                 file_is_current(&raw, path, version, &digest, &source, original.snapshot()).await?;
         }
@@ -1055,7 +1052,7 @@ async fn ast_only_publishes_current_graph_without_native_nn() -> TestResult {
                     assert_eq!(row[0]["value"], name);
                     assert_eq!(row[1]["value"], path);
                     assert_current_source(&raw, path, &row[2]["value"], source, original.snapshot()).await?;
-                    assert_eq!(row[3]["value"], Sha256::digest(source.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+                    assert_eq!(row[3]["value"], hex::encode(Sha256::digest(source.as_bytes())));
                     assert_eq!(row[4]["value"], name);
                     assert_eq!(row[5]["value"], "Exact");
                 }
@@ -1089,7 +1086,7 @@ async fn ast_only_publishes_current_graph_without_native_nn() -> TestResult {
                 let diagnostics: Value = serde_json::from_str(available[2]["value"].as_str().ok_or("Diagnostics JSON missing")?)?;
                 assert_eq!(diagnostics, json!([]), "valid Java fallback must not publish unavailable-model or recovery diagnostics");
                 assert_eq!(available[3]["value"], rows[1][2]["value"], "Java entity and FILE must agree on the Raw pin");
-                assert_eq!(available[4]["value"], Sha256::digest(fallback_source.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+                assert_eq!(available[4]["value"], hex::encode(Sha256::digest(fallback_source.as_bytes())));
                 assert_eq!(available[5]["value"], true);
                 assert_eq!(available[6]["value"], false);
                 assert_eq!(available[7]["value"], "java");
@@ -1960,7 +1957,7 @@ async fn foreground_python_publishes_native_graph_real_vectors_and_current_sourc
             assert_eq!(row[0]["value"], true);
             assert_eq!(row[1]["value"], true);
             assert_eq!(row[2]["value"], false);
-            assert_eq!(row[3]["value"], Sha256::digest(source.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>());
+            assert_eq!(row[3]["value"], hex::encode(Sha256::digest(source.as_bytes())));
             Ok(())
         }
     }).await

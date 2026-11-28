@@ -447,10 +447,9 @@ fn read_inventory(
     // Cursor binds the authorized projection and filters. Changes fail explicitly
     // instead of silently skipping/duplicating rows across a mutable inventory.
     let binding = json!({"rows":result,"name":input.name,"id":input.project_id,"version":input.version,"online":input.online,"label_key":input.label_key,"label_value":input.label_value,"paths":input.include_paths,"size":input.page_size});
-    let digest = Sha256::digest(serde_json::to_vec(&binding).map_err(|_| "response_invalid")?)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let digest = hex::encode(Sha256::digest(
+        serde_json::to_vec(&binding).map_err(|_| "response_invalid")?,
+    ));
     let offset = match input.cursor {
         None => 0,
         Some(cursor) => {

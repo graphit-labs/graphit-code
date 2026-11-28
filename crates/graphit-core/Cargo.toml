@@ -12,6 +12,7 @@ auth-test-support = []
 async-cancel = ["dep:tokio"]
 
 [dependencies]
+hex.workspace = true
 tokio = { version = "~1.53.3", default-features = false, features = ["sync"], optional = true }
 graphit-fs = { path = "../graphit-fs" }
 tracing.workspace = true

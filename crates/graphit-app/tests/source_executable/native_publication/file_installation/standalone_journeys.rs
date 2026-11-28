@@ -222,10 +222,7 @@ async fn seed_file(
     let version = ConcreteVersion::new(VERSION, policy.projection())?;
     let bytes = payload("standalone_original_literal")?;
     let hash: [u8; 32] = Sha256::digest(&bytes).into();
-    let digest = hash
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let digest = hex::encode(hash);
     store
         .put(
             &object_key(

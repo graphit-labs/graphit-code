@@ -327,7 +327,6 @@ async fn wait_nn(
 #[ignore = "requires provisioned BF16 GGUF and actual GRAPHIT_TEST_MODEL_SERVER"]
 async fn native_gguf_source_one_file_commits_nn_and_reads_matching_identity() {
     use sha2::{Digest, Sha256};
-    use std::fmt::Write;
 
     let mut fixture = Fixture::new();
     fixture.projects.truncate(1);
@@ -380,10 +379,7 @@ async fn native_gguf_source_one_file_commits_nn_and_reads_matching_identity() {
         let graph_row = &graph["rows"].as_array().unwrap()[0];
         assert_eq!(graph["rows"].as_array().unwrap().len(), 1);
         assert_eq!(graph_row[2]["value"], "calls.js");
-        let mut source_sha256 = String::with_capacity(64);
-        for byte in Sha256::digest(text.as_bytes()) {
-            write!(&mut source_sha256, "{byte:02x}").unwrap();
-        }
+        let source_sha256 = hex::encode(Sha256::digest(text.as_bytes()));
         assert_eq!(graph_row[3]["value"], source_sha256);
         let original_version = graph_row[4]["value"].as_str().expect("Graph raw_version string")
             .parse::<u64>().expect("Graph raw_version unsigned Original");

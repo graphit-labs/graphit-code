@@ -209,7 +209,7 @@ fn syntax_symbol(input: &AstScipSyntaxInput<'_>, node: &AstGraphNode) -> Result<
         ..Default::default()
     })
     .chain(std::iter::once(types::Descriptor {
-        name: crate::hex(&Sha256::digest(node.key().as_bytes())),
+        name: hex::encode(Sha256::digest(node.key().as_bytes())),
         suffix: descriptor::Suffix::Term.into(),
         ..Default::default()
     }))
@@ -377,7 +377,7 @@ pub fn produce_scip_syntax_document(
             return Err(AstScipSyntaxError::SourceMismatch);
         }
         let source = SourceText::new(input.source.as_bytes(), input.source.len().max(1))?;
-        let hash = crate::hex(graph.association.source_sha256());
+        let hash = hex::encode(graph.association.source_sha256());
         let mut document = types::Document {
             relative_path: path.into(),
             language: string(&graph.file_observation, "lang")?.into(),

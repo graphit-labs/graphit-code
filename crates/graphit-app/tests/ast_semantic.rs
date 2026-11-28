@@ -72,10 +72,7 @@ fn actual_resolved_owner_drives_complete_empty_identity_after_config_drop() {
         metadata["graphit.ast.nn.format"],
         graphit_ast::native_nn::NATIVE_NN_FORMAT
     );
-    assert_eq!(
-        metadata["graphit.ast.nn.vector_id"],
-        id.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    );
+    assert_eq!(metadata["graphit.ast.nn.vector_id"], hex::encode(id));
     assert_eq!(metadata["graphit.ast.nn.dimensions"], "768");
     assert_eq!(metadata["graphit.ast.nn.model_id"], "embeddinggemma2");
     assert_eq!(

@@ -105,10 +105,7 @@ async fn metadata(
 }
 fn record(f: &Fixture, broker: &Broker, id: &str) -> PathBuf {
     use sha2::{Digest, Sha256};
-    let key = Sha256::digest(id.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
+    let key = hex::encode(Sha256::digest(id.as_bytes()));
     kiro_clear_user(f, broker)
         .user_root()
         .unwrap()

@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+hex.workspace = true
 graphit-core = { path = "../graphit-core", features = ["async-cancel"] }
 graphit-hub = { path = "../graphit-hub" }
 graphit-http = { path = "../graphit-http" }

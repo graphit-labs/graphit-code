@@ -44,12 +44,7 @@ impl UserIdentity {
             digest.update((part.len() as u64).to_be_bytes());
             digest.update(part.as_bytes());
         }
-        let mut key = String::with_capacity(64);
-        for byte in digest.finalize() {
-            key.push(char::from(b"0123456789abcdef"[(byte >> 4) as usize]));
-            key.push(char::from(b"0123456789abcdef"[(byte & 15) as usize]));
-        }
-        key
+        hex::encode(digest.finalize())
     }
 }
 

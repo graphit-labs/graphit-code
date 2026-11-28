@@ -274,10 +274,7 @@ fn binding(
         query.incoming.map(target_owned),
     );
     let bytes = serde_json::to_vec(&key).map_err(KnowledgeIndexError::ReferenceSerialization)?;
-    Ok(Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(hex::encode(Sha256::digest(bytes)))
 }
 fn check_cursors(query: KnowledgeReferenceQuery<'_>, binding: &str) -> Result<()> {
     for c in [query.outgoing_cursor, query.incoming_cursor]

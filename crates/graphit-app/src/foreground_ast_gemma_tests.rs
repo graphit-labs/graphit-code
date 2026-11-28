@@ -12,7 +12,6 @@ use graphit_daemon::{
 use model_api::{ModelSettings, RuntimeSettings, SelectionSettings, SlotSettings, TaskKind};
 use secrecy::SecretString;
 use sha2::{Digest, Sha256};
-use std::fmt::Write as _;
 use std::{
     collections::BTreeSet,
     num::{NonZeroU32, NonZeroUsize},
@@ -296,11 +295,7 @@ fn observe(
                 for entity in &entities {
                     assert!(!entity.uid.is_empty() && !entity.entity_key.is_empty());
                     let (_, _, body) = corpus.iter().find(|entry| entry.0 == entity.path).unwrap();
-                    let mut expected_sha256 = String::with_capacity(64);
-                    for byte in Sha256::digest(body.as_bytes()).iter() {
-                        write!(&mut expected_sha256, "{byte:02x}")
-                            .expect("writing SHA256 bytes to String");
-                    }
+                    let expected_sha256 = hex::encode(Sha256::digest(body.as_bytes()));
                     assert_eq!(entity.source_sha256, expected_sha256);
                     assert_eq!(
                         entity.raw_version,

@@ -264,10 +264,7 @@ fn copilot_resume_result_mismatch_missing_session_and_save_failure_never_commit_
         );
         let user = kiro_clear_user(&f, &broker);
         use sha2::{Digest, Sha256};
-        let key = Sha256::digest(b"copilot-good")
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
+        let key = hex::encode(Sha256::digest(b"copilot-good"));
         let record = user
             .user_root()
             .unwrap()
@@ -448,10 +445,7 @@ fn copilot_original_deadline_during_native_turn_never_persists_partial_answer() 
         let user = kiro_clear_user(&f, &broker);
         let writer = conversation_turn_lock_path(&user);
         use sha2::{Digest, Sha256};
-        let key = Sha256::digest(b"copilot-deadline")
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let key = hex::encode(Sha256::digest(b"copilot-deadline"));
         let record = user
             .user_root()
             .unwrap()
@@ -501,10 +495,7 @@ fn copilot_actual_user_destination_conflict_suppresses_answer_after_clean_native
         .unwrap();
         let user = kiro_clear_user(&f, &broker);
         use sha2::{Digest, Sha256};
-        let key = Sha256::digest(b"copilot-conflict")
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
+        let key = hex::encode(Sha256::digest(b"copilot-conflict"));
         let record = user
             .user_root()
             .unwrap()

@@ -714,12 +714,7 @@ fn timestamp() -> String {
         .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
 }
 pub(super) fn generation() -> io::Result<String> {
-    use std::fmt::Write;
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random).map_err(io::Error::other)?;
-    let mut value = String::with_capacity(32);
-    for byte in random {
-        write!(&mut value, "{byte:02x}").map_err(io::Error::other)?;
-    }
-    Ok(value)
+    Ok(hex::encode(random))
 }

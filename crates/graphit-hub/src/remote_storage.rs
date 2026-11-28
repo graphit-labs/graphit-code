@@ -3,10 +3,7 @@ use crate::{ArtifactId, ArtifactType, ConcreteVersion};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use graphit_core::{file_io::SnapshotContext, project_identity::ProjectId};
 use sha2::{Digest, Sha256};
-use std::{
-    fmt::Write as _,
-    io::{self, Read},
-};
+use std::io::{self, Read};
 
 const S3_KEY_BYTES: usize = 1024;
 
@@ -47,9 +44,7 @@ pub fn release_prefix(
     key.push('/');
     URL_SAFE_NO_PAD.encode_string(version.as_str().as_bytes(), &mut key);
     key.push('/');
-    for byte in digest {
-        write!(key, "{byte:02x}").expect("writing to a String is infallible");
-    }
+    key.push_str(&hex::encode(digest));
     key.push('/');
     checked_key(key)
 }

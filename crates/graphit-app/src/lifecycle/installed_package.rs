@@ -192,10 +192,6 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 fn digest(path: &Path, request: &RequestContext<'_>) -> io::Result<String> {
     let mut file = fs::File::open(path)?;
     let mut hash = Sha256::new();
@@ -204,7 +200,7 @@ fn digest(path: &Path, request: &RequestContext<'_>) -> io::Result<String> {
         request.check()?;
         let count = file.read(&mut bytes)?;
         if count == 0 {
-            return Ok(hex(&hash.finalize()));
+            return Ok(hex::encode(hash.finalize()));
         }
         hash.update(&bytes[..count]);
     }
@@ -334,7 +330,7 @@ pub(super) fn capture(brand: &Brand, request: &RequestContext<'_>) -> io::Result
                 files.len() - 1,
                 File {
                     path,
-                    sha256: hex(&Sha256::digest(entry.as_bytes())),
+                    sha256: hex::encode(&Sha256::digest(entry.as_bytes())),
                 },
             );
             Some(entry)
@@ -344,7 +340,7 @@ pub(super) fn capture(brand: &Brand, request: &RequestContext<'_>) -> io::Result
     };
     files.push(File {
         path: receipt,
-        sha256: hex(&Sha256::digest(&bytes)),
+        sha256: hex::encode(Sha256::digest(&bytes)),
     });
     Ok(Some(Package {
         root: root.to_owned(),

@@ -178,10 +178,7 @@ async fn seed(
             archive.finish()?.into_inner()
         };
         let hash: [u8; 32] = Sha256::digest(&bytes).into();
-        let digest = hash
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let digest = hex::encode(hash);
         store
             .put(
                 &object_key(
@@ -898,12 +895,9 @@ async fn compiled_files_preserve_updates_retarget_forget_and_reject_generated_li
         let InstalledBackend::Physical { destination, .. } = &installation.backend else {
             return Err("missing effective rendered installation".into());
         };
-        Ok(
-            Sha256::digest(fs::read(destination.as_path().join("SKILL.md"))?)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
-        )
+        Ok(hex::encode(Sha256::digest(fs::read(
+            destination.as_path().join("SKILL.md"),
+        )?)))
     }
     let fixture = Fixture::new().await?;
     let broker = BrokerFixture::start(&fixture).await?;

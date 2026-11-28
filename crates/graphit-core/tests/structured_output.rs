@@ -500,13 +500,7 @@ fn all_pinned_official_encode_fixtures_match_upstream_wire_and_canonical_data() 
         assert!(paths.insert(file.path.clone()), "duplicate fixture path");
         assert!(!file.path.contains('/') && !file.path.contains('\\'));
         let bytes = std::fs::read(root.join(&file.path)).unwrap();
-        assert_eq!(
-            Sha256::digest(&bytes)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>(),
-            file.sha256
-        );
+        assert_eq!(hex::encode(Sha256::digest(&bytes)), file.sha256);
         assert!(file.source.starts_with(&format!(
             "https://raw.githubusercontent.com/toon-format/spec/{}/",
             manifest.revision

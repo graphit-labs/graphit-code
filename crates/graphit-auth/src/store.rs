@@ -81,7 +81,6 @@ impl AuthStore {
         profile: &str,
         context: &RequestContext<'_>,
     ) -> Result<Option<graphit_core::file_lock::FileLock>, AuthStoreError> {
-        use std::fmt::Write as _;
         crate::profile::valid_name(profile)?;
         let mut digest = Sha256::new();
         digest.update(b"graphit-native-auth-profile-refresh-lock\0");
@@ -90,9 +89,7 @@ impl AuthStore {
         name.try_reserve_exact(96)
             .map_err(|_| ProfileError::Limit)?;
         name.push_str(".auth-refresh-");
-        for byte in digest.finalize() {
-            write!(&mut name, "{byte:02x}").map_err(|_| ProfileError::Limit)?;
-        }
+        name.push_str(&hex::encode(digest.finalize()));
         name.push_str(".lock");
         Ok(self
             .physical

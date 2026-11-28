@@ -143,10 +143,7 @@ async fn foreground_rust_scip_calls_and_physical_change_rejection()
         let raw_version: u64 = caller_file[1]["value"].as_str().unwrap().parse()?;
         assert_eq!(
             caller_file[2]["value"],
-            Sha256::digest(CALLER_SOURCE.as_bytes())
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
+            hex::encode(Sha256::digest(CALLER_SOURCE.as_bytes()))
         );
         let target_file = files
             .rows
@@ -156,10 +153,7 @@ async fn foreground_rust_scip_calls_and_physical_change_rejection()
         assert_eq!(target_file[1]["value"], caller_file[1]["value"]);
         assert_eq!(
             target_file[2]["value"],
-            Sha256::digest(SOURCE.as_bytes())
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
+            hex::encode(Sha256::digest(SOURCE.as_bytes()))
         );
         let outcomes: serde_json::Value =
             serde_json::from_str(caller_file[3]["value"].as_str().unwrap())?;

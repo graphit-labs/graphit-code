@@ -30,10 +30,6 @@ fn digest(text: &str) -> [u8; 32] {
     sha2::Sha256::digest(text.as_bytes()).into()
 }
 
-fn hex(bytes: [u8; 32]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 mod native_nn_codec {
     use super::*;
     use arrow_array::{
@@ -1135,7 +1131,7 @@ mod native_nn_physical_source {
                 fixture.projects[index].version.lance_branch()
             );
             assert_eq!(
-                hex(owner.content_sha256()),
+                hex::encode(owner.content_sha256()),
                 "97edb42a4b0a3ced3afc5808991f515f1d054f638b4cfd7442a9dacfb67e046b"
             );
             let document_source = source;
@@ -1203,7 +1199,7 @@ mod native_nn_physical_source {
         let source = empty.source(&context)?;
         assert_eq!(source, "");
         assert_eq!(
-            hex(empty.content_sha256()),
+            hex::encode(empty.content_sha256()),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
         let document_source = source;

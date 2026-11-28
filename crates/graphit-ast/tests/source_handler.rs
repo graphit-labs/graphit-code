@@ -398,10 +398,7 @@ async fn entity_fixture(
     tokio::task::spawn_blocking(
         move || -> Result<_, graphit_ast::imported_graph::EntitySourceError> {
             let hash: [u8; 32] = Sha256::digest(text.as_bytes()).into();
-            let hash_text = hash
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>();
+            let hash_text = hex::encode(hash);
             let graph = LiveGraph::open_path_owned(directory, &original, [31; 32], true)?;
             // The entity carries its exact extent and bytes, not a historical SDK locator.
             let node = GraphNode {

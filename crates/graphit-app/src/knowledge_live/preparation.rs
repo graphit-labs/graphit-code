@@ -203,7 +203,7 @@ impl LiveSessionService {
             }
         }
         contexts.validate(&stored.session)?;
-        let fingerprint = hex(&fingerprint.finalize());
+        let fingerprint = hex::encode(fingerprint.finalize());
         let slot = self.slot(access, id)?;
         let mut state = slot
             .lock()
@@ -457,16 +457,4 @@ fn hash_part(hash: &mut Sha256, bytes: &[u8]) -> io::Result<()> {
     hash.update(length.to_be_bytes());
     hash.update(bytes);
     Ok(())
-}
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    bytes
-        .iter()
-        .flat_map(|byte| {
-            [
-                char::from(DIGITS[usize::from(byte >> 4)]),
-                char::from(DIGITS[usize::from(byte & 15)]),
-            ]
-        })
-        .collect()
 }

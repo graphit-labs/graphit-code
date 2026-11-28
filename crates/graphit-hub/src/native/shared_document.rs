@@ -237,11 +237,7 @@ impl SharedDocumentStore {
         let identity = NativePath::new(destination.clone())?;
         let mut hash = Sha256::new();
         hash.update(serde_json::to_vec(&identity)?);
-        let mut key = String::with_capacity(64);
-        for byte in hash.finalize() {
-            use std::fmt::Write as _;
-            write!(&mut key, "{byte:02x}").expect("String write");
-        }
+        let key = hex::encode(hash.finalize());
         let lock_path = self.root.join(format!("{key}.lock"));
         let snapshot = request.snapshot();
         let lock = FileLock::acquire_in_existing_parent_until(

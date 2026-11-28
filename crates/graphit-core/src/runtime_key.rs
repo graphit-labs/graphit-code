@@ -163,11 +163,7 @@ fn entropy() -> Result<Zeroizing<[u8; KEY]>, RuntimeKeyError> {
     let mut random = Zeroizing::new([0u8; 32]);
     getrandom::fill(&mut *random).map_err(|_| RuntimeKeyError::Io)?;
     let mut secret = Zeroizing::new([0; KEY]);
-    let hex = b"0123456789abcdef";
-    for (index, byte) in random.iter().enumerate() {
-        secret[2 * index] = hex[usize::from(byte >> 4)];
-        secret[2 * index + 1] = hex[usize::from(byte & 15)];
-    }
+    hex::encode_to_slice(*random, &mut *secret).map_err(|_| RuntimeKeyError::Io)?;
     Ok(secret)
 }
 #[cfg(test)]

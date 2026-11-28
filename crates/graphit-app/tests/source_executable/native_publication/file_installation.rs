@@ -128,10 +128,7 @@ async fn compiled_hub_file_install_uses_real_broker_and_verified_cache() -> Resu
         let version = ConcreteVersion::new("release/one", policy.projection())?;
         let bytes = payload("file_payload_one")?;
         let hash = Sha256::digest(&bytes);
-        let digest = hash
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let digest = hex::encode(hash);
         let key = object_key(
             &broker.ready.prefix,
             &format!(

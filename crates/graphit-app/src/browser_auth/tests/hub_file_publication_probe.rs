@@ -238,7 +238,7 @@ async fn real_web_project_file_publication_browser_probe() {
         assert_eq!(html.status(), StatusCode::OK);
         let html=checked(html.bytes().await,"actual browser assets bytes");
         assert!(std::str::from_utf8(&html).expect("actual UTF8 browser assets").contains("<html"));
-        let assets_sha256:String=Sha256::digest(&html).iter().map(|byte|format!("{byte:02x}")).collect();
+        let assets_sha256:String=hex::encode(Sha256::digest(&html));
         let private = checked(
             graphit_fs::create_private_file(&probe.with_extension("credentials.json")),
             "private publication browser credentials file",

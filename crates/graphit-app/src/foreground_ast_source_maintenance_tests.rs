@@ -273,11 +273,8 @@ async fn raw_and_graph_are_readable_before_source_index_batch_and_after_reopen()
         assert_eq!(row[2]["value"], observation.raw_version.to_string());
         assert_eq!(
             row[3]["value"],
-            observation
-                .source_sha256
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
+            hex::encode(observation
+                .source_sha256)
         );
         let start = row[4]["value"]
             .as_str()

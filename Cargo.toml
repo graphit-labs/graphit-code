@@ -35,6 +35,7 @@ anstyle = { version = "=1.0.14", default-features = false }
 unicode-width = { version = "=0.2.2", default-features = false }
 unicode-segmentation = "=1.13.3"
 base64 = "0.22"
+hex = "=0.4.3"
 getrandom = "=0.4.3"
 ignore = "=0.4.33"
 walkdir = "=2.5.0"

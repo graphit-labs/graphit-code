@@ -146,13 +146,7 @@ fn request(
     }
     for (out, bytes) in writes {
         args.push(if *out { "out".into() } else { "err".into() });
-        args.push(
-            bytes
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-                .into(),
-        );
+        args.push(hex::encode(bytes).into());
     }
     Request {
         program: PathBuf::from(env!("CARGO_BIN_EXE_ai-cli-plain-fixture")),

@@ -65,12 +65,11 @@ pub fn compose_service<'host>(
 
 fn service_name(installation: &InstallationPaths) -> String {
     let digest = Sha256::digest(installation.root().as_os_str().as_encoded_bytes());
-    let mut name = format!("{}-daemon-", installation.brand().key());
-    for byte in digest {
-        use std::fmt::Write;
-        write!(&mut name, "{byte:02x}").expect("writing a String cannot fail");
-    }
-    name
+    format!(
+        "{}-daemon-{}",
+        installation.brand().key(),
+        hex::encode(digest)
+    )
 }
 
 fn captured_path(environment: &[(OsString, OsString)], name: &str) -> io::Result<Option<PathBuf>> {

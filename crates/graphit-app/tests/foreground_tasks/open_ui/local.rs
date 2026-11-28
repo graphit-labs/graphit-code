@@ -349,15 +349,7 @@ async fn compiled_fresh_init_opens_anonymous_local_ui_without_browser_configurat
             }
             hash.update(&buffer[..count]);
         }
-        files.insert(
-            relative.into(),
-            json!(
-                hash.finalize()
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>()
-            ),
-        );
+        files.insert(relative.into(), json!(hex::encode(hash.finalize())));
     }
     fs::write(
         package.join("graphit-runtime/installed-files.json"),

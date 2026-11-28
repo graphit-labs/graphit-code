@@ -14,10 +14,7 @@ async fn wait(path: &Path) {
     }
 }
 fn turn_gate(home: &Path, query: &str) -> PathBuf {
-    let key = Sha256::digest(query.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
+    let key = hex::encode(Sha256::digest(query.as_bytes()));
     home.join(key)
 }
 #[cfg(unix)]

@@ -282,15 +282,7 @@ fn owner_fields() -> Fields {
 /// Build the complete model identity even when no rows are present.
 pub fn native_nn_schema(model: &NativeNnModel<'_>) -> Result<Arc<Schema>, NativeNnError> {
     let dimensions = width(model)?;
-    let mut vector = String::new();
-    vector
-        .try_reserve_exact(64)
-        .map_err(NativeNnError::Allocation)?;
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    for byte in model.vector_id {
-        vector.push(char::from(HEX[usize::from(byte >> 4)]));
-        vector.push(char::from(HEX[usize::from(byte & 15)]));
-    }
+    let vector = hex::encode(model.vector_id);
     let metadata: HashMap<String, String> = [
         ("graphit.module", "ast".to_owned()),
         ("graphit.ast.nn.format", NATIVE_NN_FORMAT.to_owned()),

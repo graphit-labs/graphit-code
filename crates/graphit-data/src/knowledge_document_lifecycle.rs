@@ -2,7 +2,7 @@
 use sha2::{Digest, Sha256};
 use std::{
     error::Error,
-    fmt::{self, Write},
+    fmt,
     num::NonZeroUsize,
     path::{Component, Path},
 };
@@ -73,9 +73,7 @@ fn legacy_origin<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
     let mut origin = String::from("knowledge-source/t");
     for part in parts {
         origin.push('/');
-        for byte in part.bytes() {
-            write!(origin, "{byte:02x}").expect("formatting into String cannot fail");
-        }
+        origin.push_str(&hex::encode(part));
     }
     origin
 }
@@ -154,16 +152,7 @@ fn unhex(value: &str) -> Result<Vec<u8>> {
     {
         return Err(KnowledgeSourceIdentityError::InvalidManagedSourcePath);
     }
-    let mut output = Vec::with_capacity(value.len() / 2);
-    for pair in value.as_bytes().as_chunks::<2>().0.iter() {
-        let text = std::str::from_utf8(pair)
-            .map_err(|_| KnowledgeSourceIdentityError::InvalidManagedSourcePath)?;
-        output.push(
-            u8::from_str_radix(text, 16)
-                .map_err(|_| KnowledgeSourceIdentityError::InvalidManagedSourcePath)?,
-        );
-    }
-    Ok(output)
+    hex::decode(value).map_err(|_| KnowledgeSourceIdentityError::InvalidManagedSourcePath)
 }
 /// Decode the exact reserved data class, without restoring a native capture.
 /// Unrelated origins return None; malformed reserved values are errors.

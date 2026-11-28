@@ -89,7 +89,7 @@ impl ScipCompiler {
             }
             Self::CustomImage(_) => {
                 let hash: [u8; 32] = Sha256::digest(image.as_bytes()).into();
-                let key = hash.iter().map(|b| format!("{b:02x}")).collect::<String>();
+                let key = hex::encode(hash);
                 installation.global_path(&["cache", "scip", "images", &key])
             }
         }
@@ -761,12 +761,7 @@ fn valid_tag(tag: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
 fn target_cache(directory: &Path, project: &ProjectContext) -> PathBuf {
-    use std::fmt::Write as _;
-    let digest = Sha256::digest(project.version.version().as_bytes());
-    let mut version_root = String::with_capacity(64);
-    for byte in digest {
-        write!(version_root, "{byte:02x}").expect("writing to a String cannot fail");
-    }
+    let version_root = hex::encode(Sha256::digest(project.version.version().as_bytes()));
     directory
         .join("targets")
         .join(project.id.to_string())

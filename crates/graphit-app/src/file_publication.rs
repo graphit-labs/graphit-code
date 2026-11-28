@@ -189,9 +189,6 @@ pub(crate) struct Input<'a> {
     pub(crate) prepared: Prepared<'a>,
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
 fn encoded_catalog(
     metadata: &Metadata,
     producer: ProjectId,
@@ -200,9 +197,9 @@ fn encoded_catalog(
     limits: MetadataLimits,
     original: &RequestContext<'_>,
 ) -> io::Result<Vec<u8>> {
-    let digest = hex(digest);
+    let digest = hex::encode(digest);
     let old_hashes: Vec<_> = current
-        .map(|c| c.versions().iter().map(|v| hex(v.hash())).collect())
+        .map(|c| c.versions().iter().map(|v| hex::encode(v.hash())).collect())
         .unwrap_or_default();
     let mut versions = Vec::new();
     if let Some(current) = current {
@@ -315,7 +312,7 @@ pub(crate) async fn publish(
         artifact_type: metadata.artifact_type.artifact_type(),
         id: metadata.id.clone(),
         version: metadata.version.clone(),
-        archive_sha256: hex(&digest),
+        archive_sha256: hex::encode(digest),
         payload: "not_attempted",
         catalog: "not_attempted",
     };

@@ -3,7 +3,6 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fmt::Write;
 
 pub const DEFAULT_PAGE_SIZE: i64 = 20;
 pub const MAX_PAGE_SIZE: i64 = 100;
@@ -79,10 +78,7 @@ pub fn open<T: Serialize>(spec: &Spec<T>) -> Result<Window, String> {
     .map_err(|error| format!("encoding pagination binding: {error}"))?;
     binding.sort_all_objects();
     let bytes = serde_json::to_vec(&binding).map_err(|error| error.to_string())?;
-    let mut fingerprint = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
-        write!(fingerprint, "{byte:02x}").expect("writing to a String cannot fail");
-    }
+    let fingerprint = hex::encode(Sha256::digest(bytes));
     let offset = if spec.cursor.is_empty() {
         0
     } else {

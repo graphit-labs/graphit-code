@@ -747,10 +747,7 @@ async fn ast_only_real_foreground_initial_raw_and_source_http()
         ).await;
         let expected_hash = {
             use sha2::{Digest, Sha256};
-            Sha256::digest(b"fn new_b() {}")
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
+            hex::encode(Sha256::digest(b"fn new_b() {}"))
         };
         if graph.is_error != Some(true)
             && graph

@@ -370,7 +370,7 @@ fn new_definition(
     );
     properties.insert(
         "source_sha256".into(),
-        AstGraphValue::String(crate::hex(parts.association.source_sha256())),
+        AstGraphValue::String(hex::encode(parts.association.source_sha256())),
     );
     properties.insert(
         "raw_version".into(),
@@ -1151,7 +1151,7 @@ pub fn apply_scip_document_resolutions(
                 }
                 continue;
             };
-            let digest = crate::hex(reference.association.source_sha256());
+            let digest = hex::encode(reference.association.source_sha256());
             if reference.path != reference.association.path()
                 || text(file, "path") != Some(reference.path.as_str())
                 || text(file, "raw_version")

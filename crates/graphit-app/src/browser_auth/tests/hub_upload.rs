@@ -209,7 +209,7 @@ async fn real_received_packages_preserve_bytes_authority_and_owned_lifecycle() {
         expect(web,Some(&cookie),wrong_order,StatusCode::BAD_REQUEST).await;
         // No Resources artifact exists: these exact received bytes select the publication.
         let published=expect(web,Some(&cookie),form(&input,&bytes),StatusCode::OK).await;
-        let expected:String=Sha256::digest(&bytes).iter().map(|byte|format!("{byte:02x}")).collect();
+        let expected:String=hex::encode(Sha256::digest(&bytes));
         assert_eq!(published["publication"]["archive_sha256"],expected);assert_eq!(published["publication"]["producer"],producer.to_string());
         assert_eq!(published["publication"]["payload"],"published");assert_eq!(published["publication"]["catalog"],"published");
         let selection=json!({"transport":"broker","provider":"broker","producer":producer,"artifact_type":"skill","id":ID,"version":"release/one","exact":true});

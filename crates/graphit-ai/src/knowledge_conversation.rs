@@ -178,12 +178,10 @@ fn original(expected: &SnapshotContext, current: &Arc<SnapshotContext>) -> Resul
     current.check().map_err(request)
 }
 fn path(scope: &PublicationScope, id: &str) -> Result<PathBuf> {
-    let mut name = String::from("graphit-ai-conversation-");
-    for byte in Sha256::digest(id.as_bytes()) {
-        name.push(char::from(b"0123456789abcdef"[(byte >> 4) as usize]));
-        name.push(char::from(b"0123456789abcdef"[(byte & 15) as usize]));
-    }
-    name.push_str(".json");
+    let name = format!(
+        "graphit-ai-conversation-{}.json",
+        hex::encode(Sha256::digest(id.as_bytes()))
+    );
     Ok(scope.user_root().map_err(request)?.join(name))
 }
 fn find<'a>(

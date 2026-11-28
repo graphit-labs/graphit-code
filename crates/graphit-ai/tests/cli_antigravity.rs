@@ -81,9 +81,6 @@ fn socket() -> TcpListener {
     l.set_nonblocking(true).unwrap();
     l
 }
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|b| format!("{b:02x}")).collect()
-}
 fn native(dir: &Path, args: Vec<OsString>) -> Request {
     Request {
         program: PathBuf::from(env!("CARGO_BIN_EXE_ai-cli-plain-fixture")),
@@ -109,7 +106,7 @@ fn raw(dir: &Path, l: &TcpListener, out: bool, b: &[u8]) -> Request {
             "raw".into(),
             l.local_addr().unwrap().to_string().into(),
             if out { "out".into() } else { "err".into() },
-            hex(b).into(),
+            hex::encode(b).into(),
         ],
     )
 }
@@ -121,7 +118,7 @@ fn sequence(dir: &Path, l: &TcpListener, exit: i32, writes: &[(bool, &[u8])]) ->
     ];
     for (out, b) in writes {
         a.push(if *out { "out".into() } else { "err".into() });
-        a.push(hex(b).into());
+        a.push(hex::encode(b).into());
     }
     native(dir, a)
 }

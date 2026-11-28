@@ -309,7 +309,7 @@ async fn compiled_remote_skill_bundle_requires_current_standalone_project_grant_
         let id = ArtifactId::new(BUNDLE, policy.projection())?;
         let version = ConcreteVersion::new(RELEASE, policy.projection())?;
         let hash: [u8; 32] = Sha256::digest(&payload).into();
-        let digest = hash.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let digest = hex::encode(hash);
         store
             .put(
                 &object_key(
