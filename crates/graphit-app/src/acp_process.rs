@@ -267,12 +267,8 @@ impl Drop for Group {
 }
 struct Observation {
     status: ExitStatus,
-    #[cfg(unix)]
-    group_absent: bool,
-    group_kill_completed: bool,
     wait_error: Option<io::ErrorKind>,
     signal_error: Option<io::ErrorKind>,
-    stderr_bytes: usize,
     stderr_eof: bool,
     stderr_error: Option<io::ErrorKind>,
 }
@@ -286,7 +282,7 @@ enum OwnerState {
     Joined(Observation),
     #[cfg(windows)]
     Retained(windows::Retained),
-    Failed(tokio::task::JoinError),
+    Failed,
 }
 pub(crate) struct AcpProcessOwner {
     state: Mutex<OwnerState>,
@@ -311,7 +307,7 @@ impl AcpProcessOwner {
                 Ok(Retirement::Joined(observation)) => OwnerState::Joined(observation),
                 #[cfg(windows)]
                 Ok(Retirement::Retained(retained)) => OwnerState::Retained(retained),
-                Err(error) => OwnerState::Failed(error),
+                Err(_) => OwnerState::Failed,
             };
         }
         let joined = matches!(*state, OwnerState::Joined(_));
@@ -327,30 +323,6 @@ impl AcpProcessOwner {
         let state = self.state.lock().await;
         let input = self.input.lock().unwrap_or_else(|error| error.into_inner());
         matches!(&*state,OwnerState::Joined(observation) if observation.status.success()&&observation.wait_error.is_none()&&observation.signal_error.is_none()&&observation.stderr_eof&&observation.stderr_error.is_none()&&input.eof&&input.error.is_none()&&input.closed())
-    }
-    pub(crate) async fn public_observation(&self) -> serde_json::Value {
-        let Ok(state) = self.state.try_lock() else {
-            return serde_json::json!({"joined":false,"observation_pending":true});
-        };
-        let input = self.input.lock().unwrap_or_else(|error| error.into_inner());
-        match &*state {
-            OwnerState::Joined(o) => {
-                #[cfg(unix)]
-                {
-                    serde_json::json!({"joined":true,"group_absent":o.group_absent,"group_kill_completed":o.group_kill_completed,"exit_code":o.status.code(),"status_success":o.status.success(),"wait_error":o.wait_error.map(|e|format!("{e:?}")),"signal_error":o.signal_error.map(|e|format!("{e:?}")),"stdout_bytes":input.observed,"stdout_eof":input.eof,"stdout_error":input.error.map(|e|format!("{e:?}")),"stderr_bytes":o.stderr_bytes,"stderr_eof":o.stderr_eof,"stderr_error":o.stderr_error.map(|e|format!("{e:?}"))})
-                }
-                #[cfg(windows)]
-                {
-                    serde_json::json!({"joined":true,"job_wait_completed":true,"job_termination_requested":o.group_kill_completed,"exit_code":o.status.code(),"status_success":o.status.success(),"wait_error":o.wait_error.map(|e|format!("{e:?}")),"signal_error":o.signal_error.map(|e|format!("{e:?}")),"stdout_bytes":input.observed,"stdout_eof":input.eof,"stdout_error":input.error.map(|e|format!("{e:?}")),"stderr_bytes":o.stderr_bytes,"stderr_eof":o.stderr_eof,"stderr_error":o.stderr_error.map(|e|format!("{e:?}"))})
-                }
-            }
-            #[cfg(windows)]
-            OwnerState::Retained(retained) => retained.observation(),
-            OwnerState::Failed(error) => {
-                serde_json::json!({"joined":false,"task_failed":true,"panic":error.is_panic(),"cancelled":error.is_cancelled()})
-            }
-            OwnerState::Joining(_) => serde_json::json!({"joined":false}),
-        }
     }
 }
 pub(crate) struct AcpProcess {
@@ -559,11 +531,8 @@ pub(crate) fn spawn(
                 group.0 = None;
                 return Retirement::Joined(Observation {
                     status,
-                    group_absent: absent,
-                    group_kill_completed,
                     wait_error,
                     signal_error,
-                    stderr_bytes,
                     stderr_eof,
                     stderr_error,
                 });
@@ -654,6 +623,16 @@ pub(crate) fn spawn(
 mod tests {
     use super::*;
 
+    /// The joined exit code with stdout and stderr EOF.
+    async fn exit(owner: &AcpProcessOwner) -> (Option<i32>, bool, bool) {
+        let state = owner.state.lock().await;
+        let OwnerState::Joined(observation) = &*state else {
+            panic!("ACP owner not joined");
+        };
+        let eof = owner.input.lock().unwrap().eof;
+        (observation.status.code(), eof, observation.stderr_eof)
+    }
+
     fn wire_limits() -> CodexWireLimits {
         CodexWireLimits {
             frame_bytes: 4096,
@@ -734,11 +713,8 @@ mod tests {
             .unwrap();
         assert_eq!(slots.available_permits(), 0);
         assert!(owner.observe(Instant::now() + Duration::from_secs(2)).await);
-        let observed = owner.public_observation().await;
-        assert!(owner.clean().await, "{observed}");
-        assert_eq!(observed["exit_code"], 0);
-        assert_eq!(observed["stdout_eof"], true);
-        assert_eq!(observed["stderr_eof"], true);
+        assert!(owner.clean().await);
+        assert_eq!(exit(&owner).await, (Some(0), true, true));
         assert_eq!(
             std::fs::read(temp.path().join("stdin.eof")).unwrap(),
             b"EOF"
@@ -827,14 +803,9 @@ mod tests {
                 foreground.cancel();
                 let cleanup_deadline = Instant::now() + Duration::from_secs(3);
                 assert!(owner.observe(cleanup_deadline).await, "{mode}");
-                let observed = owner.public_observation().await;
-                assert_eq!(observed["joined"], true);
-                assert_eq!(observed["group_kill_completed"], true);
-                assert_eq!(observed["stdout_eof"], true);
-                assert_eq!(observed["stderr_eof"], true);
                 assert_eq!(
-                    observed["exit_code"],
-                    if mode == "leader_exit" { 7 } else { 31 }
+                    exit(&owner).await,
+                    (Some(if mode == "leader_exit" { 7 } else { 31 }), true, true)
                 );
                 assert_eq!(slots.available_permits(), 1);
                 let descendant = std::fs::read_to_string(temp.path().join("descendant.pid"))
@@ -1028,12 +999,7 @@ mod tests {
                 "{mode}"
             );
             assert_eq!(slots.available_permits(), 1);
-            let observed = owner.public_observation().await;
-            assert_eq!(observed["group_absent"], true);
-            assert_eq!(observed["stdout_eof"], true);
-            assert_eq!(observed["stderr_eof"], true);
-            assert_eq!(observed["status_success"], false);
-            assert_eq!(observed["exit_code"], 31);
+            assert_eq!(exit(&owner).await, (Some(31), true, true));
         }
     }
     #[tokio::test]

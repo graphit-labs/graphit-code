@@ -512,9 +512,10 @@ async fn compiled_managed_empty_inventory_outside_project_maintains_and_retires_
     let wrong_version = command()
         .current_dir(&child)
         .args([
+            "--json",
             "projects",
             "label-set",
-            "--project-version",
+            "--version",
             "missing",
             "--project-id",
             &id,
@@ -527,14 +528,16 @@ async fn compiled_managed_empty_inventory_outside_project_maintains_and_retires_
     assert!(!wrong_version.status.success());
     assert!(wrong_version.stdout.is_empty());
     assert!(
-        String::from_utf8_lossy(&wrong_version.stderr).contains("checkout_not_active_or_denied")
+        String::from_utf8_lossy(&wrong_version.stderr).contains("checkout_not_active_or_denied"),
+        "{}",
+        String::from_utf8_lossy(&wrong_version.stderr)
     );
     let added = command()
         .current_dir(&child)
         .args([
             "projects",
             "label-set",
-            "--project-version",
+            "--version",
             "main",
             "--project-id",
             &id,
@@ -552,18 +555,7 @@ async fn compiled_managed_empty_inventory_outside_project_maintains_and_retires_
     assert!(String::from_utf8_lossy(&added.stdout).contains("Project label value added."));
     let listed = command()
         .current_dir(temp.path())
-        .args([
-            "projects",
-            "list",
-            "--project-version",
-            "main",
-            "--label-key",
-            "Team_API",
-            "--label-value",
-            "api",
-            "--no-paths",
-            "--json",
-        ])
+        .args(["projects", "list", "--json"])
         .output()?;
     assert!(
         listed.status.success(),
@@ -571,25 +563,21 @@ async fn compiled_managed_empty_inventory_outside_project_maintains_and_retires_
         String::from_utf8_lossy(&listed.stderr)
     );
     let listed: serde_json::Value = serde_json::from_slice(&listed.stdout)?;
-    assert_eq!(listed["projects"][0]["project_id"], id);
-    assert_eq!(
-        listed["projects"][0]["cluster"]["Team_API"],
-        serde_json::json!(["api"])
+    assert!(
+        listed["items"]
+            .as_array()
+            .ok_or("project items absent")?
+            .iter()
+            .any(|item| item["id"] == id.as_str() && item["version"] == "main"),
+        "{listed}"
     );
-    assert!(listed["projects"][0]["checkouts"][0].get("dir").is_none());
-    let shown = command()
-        .current_dir(temp.path())
-        .args([
-            "projects",
-            "show",
-            "--project-id",
-            &id,
-            "--project-version",
-            "main",
-        ])
-        .output()?;
-    assert!(shown.status.success());
-    assert!(String::from_utf8_lossy(&shown.stdout).contains("Team_API:"));
+    let labelled = ProjectIdentityStore::at(&project)
+        .load()?
+        .ok_or("project identity absent")?;
+    assert_eq!(
+        labelled.metadata().cluster.get("Team_API"),
+        Some(&vec!["api".to_owned()])
+    );
     let removed = command()
         .current_dir(temp.path())
         .args([
@@ -627,6 +615,7 @@ async fn compiled_managed_empty_inventory_outside_project_maintains_and_retires_
     let denied = command()
         .current_dir(&child)
         .args([
+            "--json",
             "projects",
             "label-set",
             "--project-id",

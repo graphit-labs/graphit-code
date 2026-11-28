@@ -441,7 +441,8 @@ fn actual_active_installer_registry_wait_observes_owner_stop_after_publication()
         shutdown.unwrap();
         let outcome = outcome.unwrap();
         assert_eq!(outcome.payload, PayloadEffect::Published);
-        assert_eq!(outcome.registry, RegistryEffect::NotAttempted);
+        // The registry snapshot opens without the lock; the commit waits for it.
+        assert_eq!(outcome.registry, RegistryEffect::Unknown);
         assert_eq!(
             outcome.failure.unwrap().category,
             FailureCategory::Cancelled

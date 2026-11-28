@@ -12,7 +12,7 @@ vi.mock('@/api/nativeKnowledge', async original => ({ ...await original<typeof i
 vi.mock('./WikiMarkdown', () => ({ MarkdownContent: ({ content }: { content: string }) => <div>{content}</div> }))
 const selection = { project_dir: "/ÿ", project_id: 'literal', project_version: 'branch' }
 const heads = [{ slug: 'literal /page.md', title: 'Evidence page', updated_at: null }]
-const answer: NativeKnowledgeAskResult = { status: 'answer', provided_slugs: [heads[0].slug], receipt: { completion: { answer: 'Observed answer', requested_model: ' literal model ', ordinal: 18446744073709551615n } } }
+const answer: NativeKnowledgeAskResult = { answer: 'Observed answer', sources: [heads[0].slug] }
 function draft() {
   fireEvent.change(screen.getByRole('textbox', { name: 'Knowledge question' }), { target: { value: ' literal question ' } })
   fireEvent.change(screen.getByRole('textbox', { name: 'Knowledge requested model' }), { target: { value: ' literal model ' } })
@@ -35,7 +35,7 @@ it('defaults to FTS question retrieval without starting work until Ask', async (
   expect(vi.mocked(nativeKnowledgeApi.ask).mock.calls[0][1]).toEqual({query:' literal question ',model:' literal model ',retrieval:{mode:'fts',top_k:5}})
 })
 
-it('keeps explicit manual opt-in, empty selection, literal model and observed answer/receipt', async () => {
+it('keeps explicit manual opt-in, empty selection, literal model and the answer', async () => {
   render(<NativeKnowledgeAsk selection={selection} heads={heads} />)
   await choose('Knowledge question evidence','Choose pages manually')
   draft(); submit()
@@ -44,7 +44,6 @@ it('keeps explicit manual opt-in, empty selection, literal model and observed an
   expect(screen.getByText('No pages selected.')).toBeTruthy()
   await screen.findByText('Observed answer')
   expect(vi.mocked(nativeKnowledgeApi.ask).mock.calls[0][1]).toEqual({ query: ' literal question ', model: ' literal model ', selected_slugs: [] })
-  expect(screen.getByText(/"ordinal": 18446744073709551615/)).toBeTruthy()
   fireEvent.click(screen.getByRole('checkbox', { name: /Evidence page/ })); submit()
   expect(screen.getByText('1 page selected.')).toBeTruthy()
   await waitFor(() => expect(nativeKnowledgeApi.ask).toHaveBeenCalledTimes(2))
@@ -63,18 +62,16 @@ it('uses exclusive retrieval and omits metric for fts, preserves large positive 
   expect(vi.mocked(nativeKnowledgeApi.ask).mock.calls[1][1]).toMatchObject({ retrieval: { mode: 'hybrid', top_k: 9007199254740993n, metric: 'dot' } })
 })
 
-it('preserves native progress, retries captured input and suppresses failed completion text', async () => {
-  vi.mocked(nativeKnowledgeApi.ask).mockImplementationOnce(async (_selection, _input, options) => { options?.onProgress?.({ type: 'turn.started', ordinal: 18446744073709551615n }); throw new Error('response_limit') })
-    .mockResolvedValueOnce({ ...answer, status: 'failed', error: 'execution_denied' })
+it('preserves native progress, shows the failure and retries captured input', async () => {
+  vi.mocked(nativeKnowledgeApi.ask).mockImplementationOnce(async (_selection, _input, options) => { options?.onProgress?.({ type: 'turn.started', ordinal: 18446744073709551615n }); throw new Error('ask_failed') })
   render(<NativeKnowledgeAsk selection={selection} heads={heads} />); draft(); submit()
-  await screen.findByText('response_limit')
+  await screen.findByText('ask_failed')
+  expect(screen.queryByRole('article', { name: 'Knowledge answer' })).toBeNull()
   expect(screen.getByText(/"type":"turn.started","ordinal":18446744073709551615/)).toBeTruthy()
   const captured = vi.mocked(nativeKnowledgeApi.ask).mock.calls[0][1]
   fireEvent.click(screen.getByRole('button', { name: 'Retry question' }))
-  await screen.findByText('Question result: failed')
+  await screen.findByText('Observed answer')
   expect(vi.mocked(nativeKnowledgeApi.ask).mock.calls[1][1]).toEqual(captured)
-  expect(screen.queryByRole('article', { name: 'Knowledge answer' })).toBeNull()
-  expect(screen.getByText('execution_denied')).toBeTruthy()
 })
 
 it('aborts on cancel and scope change, hiding late progress, answer and denial', async () => {

@@ -883,10 +883,7 @@ impl TaskServer {
                 let result = if allowed() {
                     result
                 } else {
-                    crate::source_server::knowledge_ask::delivery_denied(
-                        result,
-                        "ProjectDeliveryDenied",
-                    )
+                    crate::source_server::knowledge_ask::denied()
                 };
                 return Ok(BrowserReadOutput::KnowledgeAsk(result));
             }

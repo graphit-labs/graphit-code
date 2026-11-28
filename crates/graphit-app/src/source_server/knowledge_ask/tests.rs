@@ -1,9 +1,5 @@
 //! Real Auth/FULL16/Process/HTTP fixtures. No commercial Codex qualification.
 use super::*;
-use crate::knowledge_ask::{
-    AuthenticatedKnowledgeQuestion, CodexQuestionExecution, KnowledgeCodexQuestion,
-    ask_knowledge_codex_authenticated,
-};
 use futures_util::FutureExt;
 use graphit_auth::{Permission, ProjectWriteOperation};
 use graphit_core::module_settings::Module;
@@ -178,10 +174,33 @@ impl ClientHandler for Progress {
         let _ = self.0.send(params);
     }
 }
+/// A catalogue client (`/mcp`, JSON delivery).
 async fn client<H: ClientHandler>(
     server: &SourceServer,
     raw: &str,
     handler: H,
+) -> (
+    rmcp::service::RunningService<RoleClient, H>,
+    tokio::task::JoinHandle<io::Result<()>>,
+) {
+    connect(server, raw, handler, "mcp").await
+}
+/// A client of the handlers behind the catalogue (legacy Knowledge search inputs).
+async fn handlers<H: ClientHandler>(
+    server: &SourceServer,
+    raw: &str,
+    handler: H,
+) -> (
+    rmcp::service::RunningService<RoleClient, H>,
+    tokio::task::JoinHandle<io::Result<()>>,
+) {
+    connect(server, raw, handler, "handlers").await
+}
+async fn connect<H: ClientHandler>(
+    server: &SourceServer,
+    raw: &str,
+    handler: H,
+    path: &str,
 ) -> (
     rmcp::service::RunningService<RoleClient, H>,
     tokio::task::JoinHandle<io::Result<()>>,
@@ -195,9 +214,12 @@ async fn client<H: ClientHandler>(
         &Cancellation::default(),
     )
     .unwrap();
-    let uri = format!("http://{}/admin/mcp", listener.address());
+    let uri = format!("http://{}/{path}", listener.address());
     let serving = server.clone();
-    let served = tokio::spawn(async move { serving.serve(listener).await });
+    let served = tokio::spawn(async move {
+        let handlers = crate::source_server::Handlers::router(&serving);
+        serving.serve_composed(listener, handlers, None).await
+    });
     let mut headers = std::collections::HashMap::new();
     let mut bearer = axum::http::HeaderValue::from_str(&format!("Bearer {raw}")).unwrap();
     bearer.set_sensitive(true);
@@ -205,6 +227,10 @@ async fn client<H: ClientHandler>(
     headers.insert(
         axum::http::HeaderName::from_static("x-graphit-auth-origin"),
         axum::http::HeaderValue::from_static("runtime"),
+    );
+    headers.insert(
+        axum::http::HeaderName::from_static(crate::mcp_output::JSON_HEADER),
+        axum::http::HeaderValue::from_static("json"),
     );
     let client = handler
         .serve_with_lifecycle(
@@ -221,7 +247,7 @@ async fn client<H: ClientHandler>(
     (client, served)
 }
 fn arguments(query: &str) -> serde_json::Map<String, Value> {
-    json!({"query":query,"selected_slugs":["Paris"],"model":"literal model;$(native)"})
+    json!({"question":query,"slugs":["Paris"],"model":"literal model;$(native)"})
         .as_object()
         .unwrap()
         .clone()
@@ -344,8 +370,7 @@ print('{{"type":"turn.completed","usage":{{"input_tokens":8,"cached_input_tokens
                     event = rx.recv() => event.expect("native progress before child EOF"),
                     result = &mut request => panic!(
                         "final before all four native progress events: {:?}",
-                        result.as_ref().ok().and_then(|value| value.structured_content.as_ref())
-                            .map(|value| (&value["execution_error"], &value["category"])),
+                        result.as_ref().ok().and_then(|value| value.structured_content.as_ref()),
                     ),
                 });
             }
@@ -381,16 +406,10 @@ print('{{"type":"turn.completed","usage":{{"input_tokens":8,"cached_input_tokens
             let result = request.await.unwrap();
             assert_eq!(result.is_error, Some(false));
             let final_result = result.structured_content.unwrap();
-            assert_eq!(final_result["status"], "answer");
             assert_eq!(
-                final_result["receipt"]["completion"]["usage"]["provenance"],
-                "observed"
+                final_result,
+                json!({"answer":"actual β [[Paris]]","sources":["Paris"]})
             );
-            assert_eq!(
-                final_result["receipt"]["completion"]["usage"]["input_tokens"],
-                8
-            );
-            assert_eq!(final_result["receipt"]["process"]["cleanup"], "Complete");
         })
         .catch_unwind()
         .await;
@@ -423,7 +442,6 @@ fn missing_captured_path_and_other_binding_keep_source_active_and_ask_unavailabl
                 )
                 .await
                 .unwrap();
-            assert!(!available(&server.0));
             assert!(server.0.ask.as_ref().unwrap().service().is_none());
             // Installation after capture does not change optional availability.
             let late = temp.path().join("codex");
@@ -445,21 +463,13 @@ fn missing_captured_path_and_other_binding_keep_source_active_and_ask_unavailabl
                 .await
                 .unwrap();
             assert_eq!(source.is_error, Some(false));
+            // A configured Ask whose CLI is missing reports the actionable cause.
             let result = client.call_tool(params("question")).await.unwrap();
             assert_eq!(result.is_error, Some(true));
-            let denied = delivery_denied(result.clone(), "Cancelled")
-                .structured_content
-                .unwrap();
-            assert_eq!(
-                denied["error_content"][0]["text"],
-                result.content[0].as_text().unwrap().text
-            );
-            assert_eq!(denied["delivery_error"], "Cancelled");
             assert!(
-                result.content[0]
-                    .as_text()
+                result.structured_content.unwrap()["error"]["message"]
+                    .as_str()
                     .unwrap()
-                    .text
                     .contains("restart")
             );
             stop(&server, served, client).await;
@@ -488,23 +498,22 @@ fn invalid_unauthorized_empty_and_oversize_http_calls_spawn_no_child() {
             .await;
             let (client, served) = client(&server, &raw, ()).await;
             if !knowledge {
-                assert_eq!(
-                    client.call_tool(params("question")).await.unwrap().is_error,
-                    Some(true)
-                );
+                assert!(!matches!(
+                    client.call_tool(params("question")).await,
+                    Ok(result) if result.is_error != Some(true)
+                ));
             } else {
                 for input in [
-                    json!({"query":"","selected_slugs":["Paris"],"model":"m"}),
-                    json!({"query":"  \n ","selected_slugs":["Paris"],"model":"m"}),
-                    json!({"query":"q","selected_slugs":["Paris","Paris"],"model":"m"}),
-                    json!({"query":"q","selected_slugs":["missing"],"model":"m"}),
-                    json!({"query":"q","selected_slugs":["Paris"],"model":""}),
-                    json!({"query":"q","selected_slugs":["Paris"],"model":"m","program":"forbidden"}),
-                    json!({"query":"q","selected_slugs":["Paris"],"model":"m","project_version":null}),
-                    json!({"query":"q","selected_slugs":["Paris"],"model":"m","project_dir":"/unretained"}),
-                    json!({"query":"q","selected_slugs":["Paris"],"model":"m","project_version":"unretained"}),
-                    json!({"query":"x".repeat(64*1024+1),"selected_slugs":["Paris"],"model":"m"}),
-                    json!({"query":"q","selected_slugs":["Paris"],"model":"x".repeat(4097)}),
+                    json!({"question":"","slugs":["Paris"],"model":"m"}),
+                    json!({"question":"  \n ","slugs":["Paris"],"model":"m"}),
+                    json!({"question":"q","slugs":["Paris","Paris"],"model":"m"}),
+                    json!({"question":"q","slugs":["missing"],"model":"m"}),
+                    json!({"question":"q","slugs":["Paris"],"model":""}),
+                    json!({"question":"q","slugs":["Paris"],"model":"m","program":"forbidden"}),
+                    json!({"question":"q","slugs":["Paris"],"model":"m","project":"/unretained"}),
+                    json!({"question":"q","slugs":["Paris"],"model":"m","project":"@unretained"}),
+                    json!({"question":"x".repeat(64*1024+1),"slugs":["Paris"],"model":"m"}),
+                    json!({"question":"q","slugs":["Paris"],"model":"x".repeat(4097)}),
                 ] {
                     let result = client
                         .call_tool(
@@ -513,13 +522,13 @@ fn invalid_unauthorized_empty_and_oversize_http_calls_spawn_no_child() {
                         )
                         .await
                         .unwrap();
-                    assert_eq!(result.is_error, Some(true));
+                    assert_eq!(result.is_error, Some(true), "{input}");
                     assert!(!marker.exists());
                 }
                 let result = client
                     .call_tool(
                         CallToolRequestParams::new(TOOL).with_arguments(
-                            json!({"query":"q","selected_slugs":[],"model":"m"})
+                            json!({"question":"q","slugs":[],"model":"m"})
                                 .as_object()
                                 .unwrap()
                                 .clone(),
@@ -528,8 +537,8 @@ fn invalid_unauthorized_empty_and_oversize_http_calls_spawn_no_child() {
                     .await
                     .unwrap();
                 assert_eq!(
-                    result.structured_content.unwrap()["status"],
-                    "empty_selection"
+                    result.structured_content.unwrap()["error"]["code"],
+                    "no_sources"
                 );
             }
             assert!(!marker.exists());
@@ -553,14 +562,10 @@ fn invalid_unauthorized_empty_and_oversize_http_calls_spawn_no_child() {
             .await;
             let (client, served) = client(&server, &raw, ()).await;
             let result = client.call_tool(params("question")).await.unwrap();
-            assert_eq!(result.is_error, Some(false));
+            assert_eq!(result.is_error, Some(true));
             assert_eq!(
-                result.structured_content.unwrap()["status"],
-                if empty {
-                    "published_empty"
-                } else {
-                    "no_corpus"
-                }
+                result.structured_content.unwrap()["error"]["code"],
+                "no_corpus"
             );
             assert!(!marker.exists());
             stop(&server, served, client).await;
@@ -569,7 +574,7 @@ fn invalid_unauthorized_empty_and_oversize_http_calls_spawn_no_child() {
 }
 
 #[test]
-fn actual_native_failures_keep_first_cause_and_per_attempt_usage() {
+fn actual_native_failures_report_their_native_cause() {
     run(async {
         let (temp, mut server, raw) = fixture(true);
         publish(&server, &raw, false).await;
@@ -595,126 +600,18 @@ else:
         ] {
             let result = client.call_tool(params(query)).await.unwrap();
             assert_eq!(result.is_error, Some(true));
-            let denied = delivery_denied(result.clone(), "Cancelled");
             let payload = result.structured_content.unwrap();
-            let denied = denied.structured_content.unwrap();
-            assert_eq!(denied["category"], payload["category"]);
-            assert_eq!(denied["execution_error"], payload["execution_error"]);
-            assert_eq!(denied["receipt"], payload["receipt"]);
-            assert_eq!(denied["delivery_error"], "Cancelled");
+            assert_eq!(payload["error"]["code"], "ask_failed");
             assert!(
                 payload.to_string().contains(expected),
-                "expected native category {expected}; observed execution={:?} completion={:?} category={:?}",
-                payload["execution_error"],
-                payload["receipt"]["completion"],
-                payload["category"]
+                "expected native cause {expected}: {payload}"
             );
-            assert_eq!(payload["receipt"]["process"]["cleanup"], "Complete");
         }
         let result = client.call_tool(params("empty-answer")).await.unwrap();
         assert_eq!(result.is_error, Some(false));
         let payload = result.structured_content.unwrap();
-        assert_eq!(payload["status"], "empty_answer");
-        assert_eq!(payload["receipt"]["completion"]["answer"], "  ");
+        assert_eq!(payload, json!({"answer":"  ","sources":["Paris"]}));
         stop(&server, served, client).await;
-    });
-}
-
-#[test]
-fn denied_delivery_omits_native_answer_and_preserves_actual_observations() {
-    struct Ignore;
-    impl CodexSink for Ignore {
-        async fn push<'a>(
-            &'a mut self,
-            _: CodexEventView<'a>,
-            _: &'a SnapshotContext,
-        ) -> Result<(), SinkFailure> {
-            Ok(())
-        }
-    }
-    run(async {
-        let (temp, mut server, raw) = fixture(true);
-        publish(&server, &raw, false).await;
-        launch(temp.path(), &mut server, r#"print('{"type":"turn.started"}',flush=True)
-print('{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"observed answer"}}',flush=True)
-print('{"type":"turn.completed","usage":{"input_tokens":8,"cached_input_tokens":0,"output_tokens":3,"reasoning_output_tokens":0,"cache_write_input_tokens":0}}',flush=True)
-"#, Vec::new()).await;
-        let cancel = Cancellation::default();
-        let original = original(&cancel);
-        let state = &server.0;
-        let snapshot = state.live_projects.snapshot().unwrap();
-        let (paths, id, version) = &snapshot.projects[0];
-        let live = PublicationScope::project(paths, *id).unwrap();
-
-        let scope = ScopeInput {
-            installation: state.auth.installation(),
-            project: Some(ProjectSelection {
-                scope: &live,
-                version,
-            }),
-            providers: &[],
-            binding: state.policy.binding,
-            global_version: "",
-        };
-        let caller = state
-            .auth
-            .issuer()
-            .authenticate_runtime(&raw, &original)
-            .unwrap();
-        let authority = ProjectRecordAuthority::new(state.auth.issuer());
-        let service = state.ask.as_ref().unwrap().service().unwrap();
-        let host = service.host().unwrap();
-        let result = ask_knowledge_codex_authenticated(
-            AuthenticatedKnowledgeQuestion {
-                authority: &authority,
-                caller: &caller,
-                scope,
-                original: &original,
-            },
-            KnowledgeCodexQuestion {
-                query: "q",
-                selected_slugs: &["Paris"],
-                model: KnowledgeQuestionModel {
-                    requested_model: "m",
-                    wire_limits: &service.policy.wire,
-                    completion_limits: service.policy.completion,
-                },
-                limits: service.policy.question,
-            },
-            CodexQuestionExecution {
-                host: &host,
-                request: service.request(paths.root(), "m"),
-                stream_limits: CodexStreamLimits {
-                    stdout_bytes: service.policy.process.stdout_bytes,
-                    stderr_bytes: service.policy.process.stderr_bytes,
-                },
-                sink: &mut Ignore,
-            },
-        )
-        .await
-        .unwrap();
-        let KnowledgeQuestionResult::Executed { receipt, .. } = &result else {
-            panic!("native receipt")
-        };
-        let internal = receipt_value(receipt.as_ref(), true);
-        assert_eq!(internal["completion"]["answer"], "observed answer");
-        let denied = receipt_value(receipt.as_ref(), false);
-        assert!(denied["completion"].get("answer").is_none());
-        assert_eq!(
-            denied["completion"]["usage"],
-            internal["completion"]["usage"]
-        );
-        assert_eq!(denied["process"], internal["process"]);
-        cancel.cancel();
-        assert!(original.snapshot().check().is_err());
-        let denied = delivery_denied(terminal(result), "Cancelled")
-            .structured_content
-            .unwrap();
-        assert!(denied["receipt"]["completion"].get("answer").is_none());
-        assert_eq!(denied["receipt"]["completion"]["usage"]["input_tokens"], 8);
-        assert_eq!(denied["receipt"]["process"]["cleanup"], "Complete");
-        drop(host);
-        server.shutdown().await.unwrap();
     });
 }
 
@@ -769,52 +666,6 @@ fn actual_http_cancel_and_deadline_join_native_child_and_cancelled_shutdown_wait
             assert_eq!(eof, 0);
             stop(&server, served, client).await;
         }
-    });
-}
-
-#[test]
-fn native_receipt_exposes_usage_independently_of_completion() {
-    run(async {
-        let (temp, mut server, raw) = fixture(true);
-        publish(&server, &raw, false).await;
-        launch(temp.path(),&mut server,r#"import json,sys
-query=json.load(sys.stdin)['question']
-print('{"type":"turn.started"}',flush=True)
-print('{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"actual answer"}}',flush=True)
-print('{"type":"turn.completed","usage":{"input_tokens":8,"cached_input_tokens":2,"output_tokens":3,"reasoning_output_tokens":1,"cache_write_input_tokens":9}}',flush=True)
-if query == 'nonzero': sys.exit(7)
-"#,Vec::new()).await;
-        let (client, served) = client(&server, &raw, ()).await;
-        for query in ["nonzero", "answer"] {
-            let result = client.call_tool(params(query)).await.unwrap();
-            let payload = result.structured_content.unwrap();
-            assert_eq!(payload["receipt"]["usage"]["provenance"], "observed");
-            for (name, value) in [
-                ("input_tokens", 8),
-                ("cached_input_tokens", 2),
-                ("output_tokens", 3),
-                ("reasoning_output_tokens", 1),
-                ("cache_write_input_tokens", 9),
-            ] {
-                assert_eq!(payload["receipt"]["usage"][name], value);
-            }
-            assert_eq!(payload["receipt"]["known_events"], 3);
-            assert_eq!(payload["receipt"]["process"]["cleanup"], "Complete");
-            if query == "nonzero" {
-                assert_eq!(result.is_error, Some(true));
-                assert_eq!(payload["execution_error"], "NonzeroExit");
-                assert!(payload["receipt"].get("completion").is_none());
-                assert_eq!(payload["receipt"]["process"]["exit_code"], 7);
-            } else {
-                assert_ne!(result.is_error, Some(true));
-                assert_eq!(payload["receipt"]["completion"]["answer"], "actual answer");
-                assert_eq!(
-                    payload["receipt"]["completion"]["usage"],
-                    payload["receipt"]["usage"]
-                );
-            }
-        }
-        stop(&server, served, client).await;
     });
 }
 
@@ -909,11 +760,9 @@ fn kiro_stateless_v3_stream_is_private_and_precedes_real_terminal() {
                 assert_eq!(result.is_error, Some(false));
                 let payload = result.structured_content.unwrap();
                 assert_eq!(
-                    payload["receipt"]["completion"]["answer"],
-                    "fresh fixture answer"
+                    payload,
+                    json!({"answer":"fresh fixture answer","sources":["Paris"]})
                 );
-                assert_eq!(payload["receipt"]["process"]["joined"], true);
-                assert!(!payload.to_string().contains("private-kiro-fixture-session"));
             }
             stop(&server, served, client).await;
         }
@@ -932,7 +781,7 @@ fn kiro_stateless_denied_empty_invalid_and_actual_offer_mismatch_never_prompt() 
             let (client, served) = client(&server, &raw, ()).await;
             let mut input = arguments("question");
             if scenario == "empty" {
-                input.insert("selected_slugs".into(), json!([]));
+                input.insert("slugs".into(), json!([]));
             }
             if scenario == "invalid" {
                 input.insert("model".into(), json!("x".repeat(4097)));
@@ -941,11 +790,11 @@ fn kiro_stateless_denied_empty_invalid_and_actual_offer_mismatch_never_prompt() 
                 .call_tool(CallToolRequestParams::new(TOOL).with_arguments(input))
                 .await
                 .unwrap();
-            assert_eq!(result.is_error, Some(scenario != "empty"));
+            assert_eq!(result.is_error, Some(true));
             if scenario == "empty" {
                 assert_eq!(
-                    result.structured_content.as_ref().unwrap()["status"],
-                    "empty_selection"
+                    result.structured_content.as_ref().unwrap()["error"]["code"],
+                    "no_sources"
                 );
             }
             let events =
@@ -972,7 +821,7 @@ fn knowledge_lexical_search_mcp_uses_published_reader_and_read_grant_without_mod
             if permitted {
                 publish(&server, &raw, false).await;
             }
-            let (client, served) = client(&server, &raw, ()).await;
+            let (client, served) = handlers(&server, &raw, ()).await;
             let result = client.call_tool(
                 CallToolRequestParams::new(super::super::knowledge_search::TOOL)
                     .with_arguments(json!({"search":{"query":"Paris","mode":"fts","preview":true,"page_size":1}})
@@ -993,7 +842,10 @@ fn knowledge_lexical_search_mcp_uses_published_reader_and_read_grant_without_mod
                 assert!(hits[0].get("document").is_none());
                 assert!(hits[0].get("body").is_none());
             } else {
-                assert_eq!(payload["code"], "authentication_or_permission_denied");
+                assert_eq!(
+                    payload["error"]["code"],
+                    "authentication_or_permission_denied"
+                );
                 assert!(payload.get("native").is_none());
             }
             stop(&server, served, client).await;
@@ -1071,7 +923,7 @@ fn knowledge_imported_lexical_search_mcp_reads_registered_copy_with_native_admis
                 .unwrap();
         }
         let selector = json!({"kind":"imported_knowledge", "artifact":{"id":id.as_str(), "version":version.as_str()}});
-        let (client, served) = client(&server, &raw, ()).await;
+        let (client, served) = handlers(&server, &raw, ()).await;
         let params = |source: Value| {
             CallToolRequestParams::new(super::super::knowledge_search::TOOL).with_arguments(
                 json!({"source":source,"search":{"query":"Paris","mode":"fts","preview":true}})
@@ -1106,7 +958,7 @@ fn knowledge_lexical_search_retains_previous_worker_panic_in_service_shutdown() 
     run(async {
         let (_temp, server, raw) = fixture(true);
         publish(&server, &raw, false).await;
-        let (client, served) = client(&server, &raw, ()).await;
+        let (client, served) = handlers(&server, &raw, ()).await;
         let worker = server.0.jobs.lock().await.tasks.spawn(async {
             panic!("fixture native worker failure");
         });
@@ -1151,7 +1003,7 @@ fn knowledge_lexical_search_retains_previous_worker_panic_in_service_shutdown() 
 fn knowledge_vector_search_native_mcp_uses_existing_cpu_query_and_selected_module_gate() {
     run(async {
         let (mut storage,mut foreground,tasks,server,raw,selected) = crate::foreground_source::foreground_memory_jobs_tests::browser_knowledge_search_fixture().await;
-        let (client, served) = client(&server, &raw, ()).await;
+        let (client, served) = handlers(&server, &raw, ()).await;
         for mode in ["semantic", "hybrid"] {
             let result = client.call_tool(CallToolRequestParams::new(super::super::knowledge_search::TOOL).with_arguments(json!({"search":{"query":"Knowledge CPU search","mode":mode,"preview":true}}).as_object().unwrap().clone())).await.unwrap();
             assert_eq!(result.is_error, Some(false));
@@ -1203,7 +1055,7 @@ fn imported_knowledge_cpu_native_mcp_preserves_corpus_cursor_and_cancels_query()
                     .clone(),
             )
         };
-        let (client, served) = client(&server, &raw, ()).await;
+        let (client, served) = handlers(&server, &raw, ()).await;
         let mut ready_cursor = None;
         for mode in ["semantic", "hybrid"] {
             let mut cursor = None;
@@ -1324,7 +1176,7 @@ fn imported_knowledge_cpu_native_mcp_preserves_corpus_cursor_and_cancels_query()
 fn automatic_knowledge_question_mcp_retrieves_same_pin_without_model_or_provider_on_no_hits() {
     run(async {
         let (temp, mut server, raw) = fixture(true);
-        let published = publish(&server, &raw, false).await;
+        publish(&server, &raw, false).await;
         let prompt_path = temp.path().join("automatic-prompt.json");
         let script = format!(
             r#"import sys,json,pathlib
@@ -1339,40 +1191,36 @@ print('{{"type":"turn.completed","usage":{{"input_tokens":8,"cached_input_tokens
         );
         launch(temp.path(), &mut server, &script, vec![]).await;
         let (client, served) = client(&server, &raw, ()).await;
-        for (mode, expected) in [("fts", "hits"), ("hybrid", "partial")] {
-            let mut call = params("Paris");
-            call.arguments = Some(
-                json!({"query":"Paris","model":"m","retrieval":{"mode":mode,"top_k":1}})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            );
-            let result = client.call_tool(call).await.unwrap();
-            assert_eq!(result.is_error, Some(false));
-            let value = result.structured_content.unwrap();
-            assert_eq!(value["status"], "answer");
-            assert_eq!(value["provided_slugs"], json!(["Paris"]));
-            assert_eq!(value["generation"]["version"], published.default.version);
-            assert_eq!(
-                value["retrieval"]["generation"]["version"],
-                published.default.version
-            );
-            assert_eq!(value["retrieval"]["state"], expected);
-            let prompt: Value =
-                serde_json::from_slice(&std::fs::read(&prompt_path).unwrap()).unwrap();
-            assert_eq!(prompt["pages"].as_array().unwrap().len(), 1);
-            std::fs::remove_file(&prompt_path).unwrap();
-        }
-        let mut call = params("zzzzabsentterm");
+        // Without slugs the catalogue retrieves pages by full-text search.
+        let mut call = params("Paris");
         call.arguments = Some(
-            json!({"query":"zzzzabsentterm","model":"m","retrieval":{"mode":"fts","top_k":1}})
+            json!({"question":"Paris","model":"m"})
                 .as_object()
                 .unwrap()
                 .clone(),
         );
         let result = client.call_tool(call).await.unwrap();
         assert_eq!(result.is_error, Some(false));
-        assert_eq!(result.structured_content.unwrap()["status"], "no_hits");
+        assert_eq!(
+            result.structured_content.unwrap(),
+            json!({"answer":"native retrieved answer","sources":["Paris"]})
+        );
+        let prompt: Value = serde_json::from_slice(&std::fs::read(&prompt_path).unwrap()).unwrap();
+        assert_eq!(prompt["pages"].as_array().unwrap().len(), 1);
+        std::fs::remove_file(&prompt_path).unwrap();
+        let mut call = params("zzzzabsentterm");
+        call.arguments = Some(
+            json!({"question":"zzzzabsentterm","model":"m"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        let result = client.call_tool(call).await.unwrap();
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(
+            result.structured_content.unwrap()["error"]["code"],
+            "no_sources"
+        );
         assert!(!prompt_path.exists());
         stop(&server, served, client).await;
     });

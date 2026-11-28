@@ -59,7 +59,7 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
         {
             response
         } else {
-            deny_delivery(response, "UserOrProjectDeliveryDenied")
+            knowledge_ask::denied()
         };
     };
     let metadata = ConversationBinding {
@@ -87,12 +87,7 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
         Ok(content) => content,
         Err(error) => return failure(&error.to_string()),
     };
-    let DocumentaryQuestionContent::Ready {
-        generation,
-        documents,
-        prompt,
-    } = content
-    else {
+    let DocumentaryQuestionContent::Ready { documents, prompt } = content else {
         unreachable!()
     };
     let mut sink = Sink {
@@ -102,7 +97,6 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
         user_write: input.user_write,
         stop: input.stop,
         progress: input.progress,
-        accepted: 0,
     };
     if sink.check().is_err() {
         return failure("Knowledge conversation authorization changed before execution");
@@ -159,27 +153,8 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
                 custody.observed_kimi(&observed);
                 let persistence = custody.finish(input.original.snapshot(), false);
                 decision.decided();
-                let state = match persistence {
-                    ConversationPersistence::Pending => "pending_process",
-                    ConversationPersistence::NotStarted => "not_started",
-                    ConversationPersistence::Failed(_) => "failed",
-                    ConversationPersistence::Denied => "denied",
-                    ConversationPersistence::Persisted(_) => {
-                        unreachable!("denied startup cannot commit")
-                    }
-                };
-                return crate::mcp_output::typed_error(json!({
-                    "status":"failed","execution_error":error.to_string(),
-                    "persistence":{"status":state},
-                    "receipt":{"provider":"kimi","accepted_notifications":sink.accepted,
-                        "completion":{"status":"failed","requested_model":input.model},
-                        "process":{"joined":observed.joined,
-                            "clean":observed.clean,"status_code":observed.status_code,
-                            "cleanup":observed.cleanup.map(|value|format!("{value:?}")),
-                            "reason":observed.process_reason.map(|value|format!("{value:?}")),
-                            "stdout_eof":observed.stdout_eof,"stderr_eof":observed.stderr_eof,
-                            "driver_cancelled":observed.driver_cancelled}}
-                }));
+                drop(persistence);
+                return failure(&error.to_string());
             }
             custody.release_unsubmitted();
             decision.decided();
@@ -231,72 +206,20 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
         .and_then(|result| result.as_ref().err())
         .map(|error| format!("{:?}", error.reason()))
         .or(startup_error);
-    let allowed = execution.as_ref().is_some_and(Result::is_ok)
-        && observed.joined
-        && observed.clean
-        && bound
-        && receipt.and_then(KimiReceipt::eligible_text).is_some()
-        && sink.check().is_ok();
+    let answer = match error {
+        Some(error) => Err(error),
+        None if !observed.joined || !observed.clean => Err("process cleanup incomplete".to_owned()),
+        None => Ok(receipt.and_then(KimiReceipt::eligible_text)),
+    };
+    let allowed = bound && matches!(answer, Ok(Some(_))) && sink.check().is_ok();
     let persistence = custody.finish(input.original.snapshot(), allowed);
     decision.decided();
-    let persisted = matches!(&persistence, ConversationPersistence::Persisted(_));
-    let answer = (persisted && allowed)
-        .then(|| receipt.and_then(KimiReceipt::eligible_text))
-        .flatten();
-    let status = if !persisted || !allowed {
-        "failed"
-    } else {
-        match answer {
-            Some(text) if text.trim().is_empty() => "empty_answer",
-            Some(_) => "answer",
-            None => "evidence_unavailable",
-        }
-    };
-    let mut completion = json!({"status":status,"requested_model":input.model});
-    if let Some(answer) = answer {
-        completion["answer"] = json!(answer);
-    }
-    // Native selectors stay private; the response and correlated turn confirm the session.
-    let mut native = json!({"provider":"kimi","accepted_notifications":sink.accepted,
-        "session_start":if input.creating {"create"} else {"resume"},
-        "server_version":receipt.and_then(KimiReceipt::version),"completion":completion,
-        "process":{"joined":observed.joined,
-        "clean":observed.clean,"status_code":observed.status_code,
-        "cleanup":observed.cleanup.map(|v|format!("{v:?}")),
-        "reason":observed.process_reason.map(|v|format!("{v:?}")),
-        "stdout_eof":observed.stdout_eof,"stderr_eof":observed.stderr_eof,
-        "driver_cancelled":observed.driver_cancelled}});
-    if persisted
-        && allowed
-        && let Some(terminal) = receipt.and_then(KimiReceipt::terminal)
-    {
-        native["native_result_json"] = json!(terminal.get());
-    }
-    let mut payload = json!({"status":status,"generation":knowledge_ask::generation_value(&generation),
-        "provided_slugs":documents.iter().map(|d|d.slug.as_str()).collect::<Vec<_>>(),
-        "execution_error":error,"receipt":native});
-    payload["persistence"] = match persistence {
-        ConversationPersistence::Persisted(record) => {
-            json!({"status":"persisted","conversation":record})
-        }
-        ConversationPersistence::Failed(error) => {
-            json!({"status":"failed","error":error.to_string()})
-        }
-        ConversationPersistence::Pending => json!({"status":"pending_process"}),
-        ConversationPersistence::NotStarted => json!({"status":"not_started"}),
-        ConversationPersistence::Denied => json!({"status":"denied"}),
-    };
-    let response = if persisted && allowed {
-        crate::mcp_output::typed(payload)
-    } else {
-        crate::mcp_output::typed_error(payload)
-    };
     input.service.reap().await;
-    if !persisted || sink.check().is_err() {
-        deny_delivery(response, "ContinuationOrDeliveryDenied")
-    } else {
-        response
-    }
+    deliver_turn(
+        knowledge_ask::answered(answer, &documents),
+        persistence,
+        sink.check().is_ok(),
+    )
 }
 struct Sink<'a, 'user, 'project> {
     original: &'a Arc<graphit_core::file_io::SnapshotContext>,
@@ -305,7 +228,6 @@ struct Sink<'a, 'user, 'project> {
     user_write: &'a UserKnowledgeWriteAdmission<'user>,
     stop: &'a CancellationToken,
     progress: knowledge_ask::ProgressSink<'static>,
-    accepted: u64,
 }
 impl Sink<'_, '_, '_> {
     fn check(&self) -> io::Result<()> {
@@ -335,10 +257,6 @@ impl KimiSink for Sink<'_, '_, '_> {
             .emit(&knowledge_ask::kimi::ProgressEvent(event), original)
             .await
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
-        self.accepted = self
-            .accepted
-            .checked_add(1)
-            .ok_or(io::ErrorKind::FileTooLarge)?;
         self.check()
     }
 }

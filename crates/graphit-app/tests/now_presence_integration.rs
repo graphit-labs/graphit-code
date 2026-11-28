@@ -199,13 +199,20 @@ impl Installation {
         Ok(runtime)
     }
     async fn call(&self, name: &str, mut arguments: Value) -> Result<Value> {
-        if name.starts_with("graphit_task_") {
-            arguments = json!({"selection":{"project_id":self.project_id,"project_version":self.version},"input":arguments});
+        // Task writes are catalogue tools on `/mcp` (JSON delivery for this client); Now is a
+        // CLI operation on the admin mount (JSON).
+        let catalog = name.starts_with("graphit_task_");
+        if catalog {
+            let root = self
+                .project
+                .root()
+                .to_str()
+                .ok_or("project root is not UTF-8")?;
+            arguments["project"] = json!(format!("{root}@{}", self.version));
         }
         let Value::Object(arguments) = arguments else {
             return Err("MCP arguments must be an object".into());
         };
-        // Now, instances and enveloped Task writes are CLI operations on the admin mount (JSON).
         use rmcp::transport::{
             StreamableHttpClientTransport,
             streamable_http_client::StreamableHttpClientTransportConfig,
@@ -219,14 +226,21 @@ impl Installation {
         let policy = HubResourcePolicy::resolve(&ConfigSnapshot::new(self.paths.brand(), [])?)?;
         let cancel = Cancellation::default();
         let original = policy.request_context(Instant::now(), &cancel)?;
-        let headers = graphit_app::ast_source::runtime_headers(&self.paths, &original).await?;
+        let mut headers = graphit_app::ast_source::runtime_headers(&self.paths, &original).await?;
+        let mount = if catalog {
+            headers.insert(
+                reqwest::header::HeaderName::from_static("x-graphit-output"),
+                reqwest::header::HeaderValue::from_static("json"),
+            );
+            "mcp"
+        } else {
+            "admin/mcp"
+        };
         let sdk = ()
             .serve(StreamableHttpClientTransport::with_client(
                 reqwest::Client::builder().no_proxy().build()?,
-                StreamableHttpClientTransportConfig::with_uri(format!(
-                    "http://{address}/admin/mcp"
-                ))
-                .custom_headers(headers),
+                StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/{mount}"))
+                    .custom_headers(headers),
             ))
             .await
             .map_err(|e| format!("MCP {name} initialize: {e}"))?;

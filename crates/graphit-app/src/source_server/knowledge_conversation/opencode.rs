@@ -62,7 +62,7 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
         {
             response
         } else {
-            deny_delivery(response, "UserOrProjectDeliveryDenied")
+            knowledge_ask::denied()
         };
     };
     let metadata = ConversationBinding {
@@ -90,12 +90,7 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
         Ok(content) => content,
         Err(error) => return failure(&error.to_string()),
     };
-    let DocumentaryQuestionContent::Ready {
-        generation,
-        documents,
-        prompt,
-    } = content
-    else {
+    let DocumentaryQuestionContent::Ready { documents, prompt } = content else {
         unreachable!()
     };
     let mut sink = Sink {
@@ -106,7 +101,6 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
         stop: input.stop,
         custody: None,
         progress: input.progress,
-        accepted: 0,
     };
     if sink.check().is_err() {
         return failure("Knowledge conversation authorization changed before execution");
@@ -182,77 +176,20 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
         .unwrap_or_else(Instant::now);
     let joined = custody.observe_opencode(cleanup_deadline).await;
     let clean = joined && owner.clean().await;
-    let process = owner.public_observation().await;
-    let receipt = match &execution {
-        Ok(receipt) => receipt,
-        Err(error) => error.receipt(),
+    let answer = match &execution {
+        Ok(_) if !joined || !clean => Err("process cleanup incomplete".to_owned()),
+        Ok(receipt) => Ok(receipt.eligible_text()),
+        Err(error) => Err(format!("{:?}", error.reason())),
     };
-    let error = execution
-        .as_ref()
-        .err()
-        .map(|error| format!("{:?}", error.reason()));
-    let allowed = execution.is_ok()
-        && joined
-        && clean
-        && receipt.eligible_text().is_some()
-        && sink.check().is_ok();
+    let allowed = matches!(answer, Ok(Some(_))) && sink.check().is_ok();
     let persistence = custody.finish(input.original.snapshot(), allowed);
     decision.decided();
-    let persisted = matches!(&persistence, ConversationPersistence::Persisted(_));
-    let answer = (persisted && allowed)
-        .then(|| receipt.eligible_text())
-        .flatten();
-    let status = if !persisted || !allowed {
-        "failed"
-    } else {
-        match answer {
-            Some(text) if text.trim().is_empty() => "empty_answer",
-            Some(_) => "answer",
-            None => "evidence_unavailable",
-        }
-    };
-    let mut completion = json!({"status":status,"requested_model":input.model});
-    if let Some(answer) = answer {
-        completion["answer"] = json!(answer);
-    }
-    // Create/Load IDs, history and configuration remain private. Only the current
-    // prompt's native terminal can be projected after successful persistence.
-    let mut native = json!({"provider":"opencode",
-        "session_start":if input.creating {"create"} else {"load"},
-        "observed_notifications":receipt.observed(),"replayed_notifications":receipt.replayed(),
-        "accepted_notifications":sink.accepted,"denied_permissions":receipt.denied_permissions(),
-        "sdk_driver_completed":receipt.driver().map(Result::is_ok),
-        "cancel_enqueued":receipt.cancel_enqueue().map(Result::is_ok),
-        "completion":completion,"process":process});
-    if persisted && allowed {
-        native["native_result_json"] =
-            json!(json!({"prompt_response":receipt.response()}).to_string());
-    }
-    let mut payload = json!({"status":status,"generation":knowledge_ask::generation_value(&generation),
-        "provided_slugs":documents.iter().map(|document|document.slug.as_str()).collect::<Vec<_>>(),
-        "execution_error":error,"receipt":native});
-    payload["persistence"] = match persistence {
-        ConversationPersistence::Persisted(record) => {
-            json!({"status":"persisted","conversation":record})
-        }
-        ConversationPersistence::Failed(error) => {
-            json!({"status":"failed","error":error.to_string()})
-        }
-        ConversationPersistence::Pending => json!({"status":"pending_process"}),
-        ConversationPersistence::NotStarted => json!({"status":"not_started"}),
-        ConversationPersistence::Denied => json!({"status":"denied"}),
-    };
-    let response = if persisted && allowed {
-        crate::mcp_output::typed(payload)
-    } else {
-        crate::mcp_output::typed_error(payload)
-    };
     input.service.reap().await;
-    if !persisted || sink.check().is_err() {
-        deny_delivery(response, "ContinuationOrDeliveryDenied")
-    } else {
-        response
-    }
+    deliver_turn(
+        knowledge_ask::answered(answer, &documents),
+        persistence,
+        sink.check().is_ok(),
+    )
 }
 struct Sink<'a, 'user, 'project> {
     original: &'a Arc<graphit_core::file_io::SnapshotContext>,
@@ -262,7 +199,6 @@ struct Sink<'a, 'user, 'project> {
     stop: &'a CancellationToken,
     custody: Option<Arc<ConversationCustodyEntry>>,
     progress: knowledge_ask::ProgressSink<'static>,
-    accepted: u64,
 }
 impl Sink<'_, '_, '_> {
     fn check(&self) -> io::Result<()> {
@@ -319,10 +255,6 @@ impl OpencodeSink for Sink<'_, '_, '_> {
             .emit(&ProgressEvent(phase, event), original)
             .await
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
-        self.accepted = self
-            .accepted
-            .checked_add(1)
-            .ok_or(io::ErrorKind::FileTooLarge)?;
         self.check()
     }
 }

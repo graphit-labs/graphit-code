@@ -166,9 +166,10 @@ async fn compiled_knowledge_source_reads_full_markdown_slices_and_missing_identi
                     .unwrap(),
                 installation.root(),
             )
-            .args(["knowledge", "source", slug]);
+            .args(["knowledge", "get", slug]);
         if tail {
-            command.args(["--tail", "2", "--line-numbers"]);
+            // The last two of the page's 102 lines.
+            command.args(["--start", "101"]);
         }
         let output = cli_daemon::output(command).await;
         assert!(

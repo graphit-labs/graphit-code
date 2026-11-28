@@ -952,9 +952,10 @@ impl<'a> Client<'a> {
     }
 }
 
-/// One `/admin/mcp` call by handler name (`ast_query` reaches `graphit_ast_query`).
+/// One handler call by name (`ast_query` reaches `graphit_ast_query`) on the route unit
+/// tests compose with `source_server::Handlers::serve`.
 #[cfg(test)]
-pub(crate) async fn admin_call(
+pub(crate) async fn handler_call(
     installation: &InstallationPaths,
     tool: &str,
     args: Value,
@@ -963,7 +964,21 @@ pub(crate) async fn admin_call(
     let Value::Object(args) = args else {
         return Err(io::ErrorKind::InvalidInput.into());
     };
-    let client = Client::connect(installation, Mount::Admin, original).await?;
+    let address = crate::source_entry::address(installation, original).await?;
+    let connection = crate::ast_source::connect_handlers(
+        installation,
+        address,
+        &crate::source_server::test_http_client(),
+        original,
+        (),
+    )
+    .await?;
+    let client = Client {
+        installation,
+        original,
+        mount: Mount::Admin,
+        connection,
+    };
     let result = client.call(tool, args).await;
     client.close().await;
     result

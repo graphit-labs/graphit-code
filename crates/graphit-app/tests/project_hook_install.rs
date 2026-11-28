@@ -812,7 +812,8 @@ async fn project_hook_compiled_cli_real_writer_mandatory_and_role_factory_v3()
                 .windows(key.len())
                 .any(|window| window == key)
         );
-        assert_eq!(diagnostic.trim(), "error: graphit: file too large");
+        let diagnostic: Value = serde_json::from_str(diagnostic.trim())?;
+        assert_eq!(diagnostic["error"]["message"], "file too large");
         // Hold the SDK writer so an uncancelled removal would be observable later.
         // Recipient EOF must remain request-local; service stop still joins before key withdrawal.
         let hub =

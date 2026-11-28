@@ -46,9 +46,11 @@ impl Connection {
         )
         .unwrap();
         let server = source.server.clone();
-        let serving = tokio::spawn(async move { SourceServer::serve(&server, listener).await });
-        // Memory indexing is a CLI-only operation on the hidden admin mount.
-        let client = crate::ast_source::connect_admin(
+        let serving =
+            tokio::spawn(
+                async move { crate::source_server::Handlers::serve(&server, listener).await },
+            );
+        let client = crate::ast_source::connect_handlers(
             &source.paths,
             address,
             &crate::source_server::test_http_client(),
@@ -146,7 +148,7 @@ async fn project_index_ensure_refresh_search_and_disabled_selection_use_real_pro
     let disabled = connection.tool(TOOL, json!({"refresh":true})).await;
     assert_eq!(disabled.is_error, Some(true));
     assert_eq!(
-        disabled.structured_content.as_ref().unwrap()["code"],
+        disabled.structured_content.as_ref().unwrap()["error"]["code"],
         "module_disabled"
     );
     project
@@ -183,7 +185,7 @@ async fn fenced_memory_permission_does_not_authorize_explicit_ordinary_index() {
     let denied = connection.tool(TOOL, json!({})).await;
     assert_eq!(denied.is_error, Some(true));
     assert_eq!(
-        denied.structured_content.as_ref().unwrap()["code"],
+        denied.structured_content.as_ref().unwrap()["error"]["code"],
         "access_denied"
     );
     let no_corpus = connection
@@ -453,14 +455,14 @@ async fn verified_user_index_through_project_selected_proxy_preserves_subject_an
         .await;
     assert_eq!(mixed.is_error, Some(true));
     assert_eq!(
-        mixed.structured_content.as_ref().unwrap()["code"],
+        mixed.structured_content.as_ref().unwrap()["error"]["code"],
         "invalid_arguments"
     );
     native_profile(&store, &broker, "other-service", &request);
     let wrong_audience = connection.tool(TOOL, json!({"scope":"user"})).await;
     assert_eq!(wrong_audience.is_error, Some(true));
     assert_eq!(
-        wrong_audience.structured_content.as_ref().unwrap()["code"],
+        wrong_audience.structured_content.as_ref().unwrap()["error"]["code"],
         "service_denied"
     );
     assert_eq!(broker.requests(), warm);
@@ -498,10 +500,7 @@ async fn configured_index_uses_existing_model_and_preserves_lexical_publication_
     let failed = connection.tool(TOOL, json!({"refresh":true})).await;
     assert_eq!(failed.is_error, Some(true));
     let failed = failed.structured_content.as_ref().unwrap();
-    assert_eq!(failed["code"], "model_failed");
-    assert_eq!(failed["result"]["lexical"]["state"], "published");
-    assert_eq!(failed["result"]["semantic"]["state"], "failed");
-    assert!(failed["result"]["lexical"]["recovery_key"].is_object());
+    assert_eq!(failed["error"]["code"], "model_failed");
     let serving = connection.close().await;
     fixture.close().await;
     serving.await.unwrap().unwrap();

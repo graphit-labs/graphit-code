@@ -298,7 +298,14 @@ fn closed_output_preserves_applied_publication_and_removes_owned_key() {
     drop(child.stdout.take());
     let out = child.wait_with_output().unwrap();
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("authentication"));
+    // `--json` reports the delivery failure as `{error:{code,message}}` on stderr.
+    let diagnostic: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert!(
+        diagnostic["error"]["message"]
+            .as_str()
+            .is_some_and(|message| !message.is_empty()),
+        "{diagnostic}"
+    );
     assert!(!f.paths.root().join("daemon/mcp.key").exists());
     assert!(f.read(&["provider", "show", "applied"])["config"].is_object());
 }

@@ -457,7 +457,9 @@ async fn wait_productive_ast(f: &Fixture) -> Result {
     }
 }
 
-async fn wait_productive_sources(f: &Fixture, expected_knowledge: &str) -> Result {
+/// The AST graph is queryable and Knowledge FTS finds `word`, which only the
+/// current version of the published document contains (`first` or `second`).
+async fn wait_productive_sources(f: &Fixture, word: &str) -> Result {
     let until = Instant::now() + Duration::from_secs(20);
     loop {
         let graph = f
@@ -471,10 +473,9 @@ async fn wait_productive_sources(f: &Fixture, expected_knowledge: &str) -> Resul
             .args([
                 "knowledge",
                 "search",
-                "exportableword",
+                word,
                 "--mode",
                 "fts",
-                "--preview",
                 "--project-version",
                 "main",
             ])
@@ -485,11 +486,7 @@ async fn wait_productive_sources(f: &Fixture, expected_knowledge: &str) -> Resul
             && payload.as_ref().is_some_and(|p| {
                 p["native"]["state"] == "hits"
                     && p["native"]["hits"].as_array().is_some_and(|hits| {
-                        hits.iter().any(|hit| {
-                            hit["preview"]["text"]
-                                .as_str()
-                                .is_some_and(|text| text.contains(expected_knowledge))
-                        })
+                        hits.iter().any(|hit| hit["title"] == "Published Knowledge")
                     })
             })
         {
@@ -497,7 +494,7 @@ async fn wait_productive_sources(f: &Fixture, expected_knowledge: &str) -> Resul
         }
         if Instant::now() >= until {
             return Err(io::Error::other(format!(
-                "productive source publication did not reach expected Knowledge preview {expected_knowledge:?}: graph status: {}; stderr: {}; payload: {}; knowledge status: {}; stderr: {}; payload: {}; daemon: {}",
+                "productive source publication did not reach Knowledge FTS for {word:?}: graph status: {}; stderr: {}; payload: {}; knowledge status: {}; stderr: {}; payload: {}; daemon: {}",
                 graph.status,
                 String::from_utf8_lossy(&graph.stderr),
                 String::from_utf8_lossy(&graph.stdout),
@@ -1358,7 +1355,7 @@ async fn compiled_hub_publish_native_uses_broker_sts_and_preserves_versions() ->
         }
     };
     let result: Result = async {
-        wait_productive_sources(&f,KNOWLEDGE_ONE).await?;
+        wait_productive_sources(&f, "first").await?;
 
         let denied = f.command().env("GRAPHIT_MODULES__AST", "true")
             .args(["hub", "publish-native", "--kind", "ast", "--provider", PROVIDER,
@@ -1386,7 +1383,7 @@ async fn compiled_hub_publish_native_uses_broker_sts_and_preserves_versions() ->
         eprintln!("native publication: both AST releases published and installed; publishing Knowledge versions");
         let knowledge_first = publish_command(&f, "knowledge", KNOWLEDGE, "release/one")?;
         fs::write(f.projects[0].root().join("docs/published.md"),format!("---\nid: published-note\ntitle: Published Knowledge\n---\n# Published Knowledge\n{KNOWLEDGE_TWO}\n"))?;
-        wait_productive_sources(&f,KNOWLEDGE_TWO).await?;
+        wait_productive_sources(&f, "second").await?;
         let knowledge_second = publish_command(&f, "knowledge", KNOWLEDGE, "release/two")?;
         if knowledge_first["status"] != "published" || knowledge_second["status"] != "published" { return Err("Knowledge retained publications did not complete".into()); }
         install_remote_versions(&f, &[&knowledge_first, &knowledge_second])?;
@@ -1613,9 +1610,9 @@ async fn compiled_native_knowledge_file_update_reaches_current_fts() -> Result {
     )?;
     let daemon = f.daemon_command(ast_daemon_without_compiler(&f)?).await?;
     let result: Result = async {
-        wait_productive_sources(&f, KNOWLEDGE_ONE).await?;
+        wait_productive_sources(&f, "first").await?;
         fs::write(&document, body(KNOWLEDGE_TWO))?;
-        wait_productive_sources(&f, KNOWLEDGE_TWO).await
+        wait_productive_sources(&f, "second").await
     }
     .await;
     let stopped = daemon.stop("-TERM").await;

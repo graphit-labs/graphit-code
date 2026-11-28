@@ -18,7 +18,6 @@ use std::{
     num::NonZeroUsize,
     os::unix::fs::PermissionsExt,
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -187,59 +186,12 @@ async fn stop(
 use graphit_app::mcp_source::SourceProxy;
 use rmcp::{
     RoleClient, ServiceExt,
-    model::{
-        CallToolRequestParams, ClientRequest, JsonRpcMessage, ProgressNotificationParam,
-        ServerNotification, ServerResult,
-    },
-    service::{PeerRequestOptions, RxJsonRpcMessage, TxJsonRpcMessage},
-    transport::{Transport, async_rw::AsyncRwTransport},
+    model::{CallToolRequestParams, ClientRequest, ServerResult},
+    service::PeerRequestOptions,
+    transport::async_rw::AsyncRwTransport,
 };
 use serde_json::{Value, json};
 
-#[derive(Clone)]
-enum Seen {
-    Progress(ProgressNotificationParam),
-    Final,
-}
-struct Observe<T> {
-    inner: T,
-    events: Arc<Mutex<Vec<Seen>>>,
-    changed: Arc<tokio::sync::Notify>,
-}
-impl<T: Transport<RoleClient>> Transport<RoleClient> for Observe<T> {
-    type Error = T::Error;
-    fn send(
-        &mut self,
-        item: TxJsonRpcMessage<RoleClient>,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
-        self.inner.send(item)
-    }
-    async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleClient>> {
-        let item = self.inner.receive().await;
-        let seen = match &item {
-            Some(JsonRpcMessage::Notification(notification)) => match &notification.notification {
-                ServerNotification::ProgressNotification(event) => {
-                    Some(Seen::Progress(event.params.clone()))
-                }
-                _ => None,
-            },
-            Some(JsonRpcMessage::Response(response))
-                if matches!(response.result, ServerResult::CallToolResult(_)) =>
-            {
-                Some(Seen::Final)
-            }
-            _ => None,
-        };
-        if let Some(seen) = seen {
-            self.events.lock().unwrap().push(seen);
-            self.changed.notify_waiters();
-        }
-        item
-    }
-    async fn close(&mut self) -> Result<(), Self::Error> {
-        self.inner.close().await
-    }
-}
 fn ask(arguments: Value) -> CallToolRequestParams {
     let Value::Object(arguments) = arguments else {
         panic!("MCP arguments must be an object");
@@ -250,28 +202,6 @@ fn ask(arguments: Value) -> CallToolRequestParams {
 fn toon(result: &rmcp::model::CallToolResult) -> Value {
     graphit_core::structured_output::decode_toon(&result.content[0].as_text().unwrap().text)
         .unwrap()
-}
-async fn progress_count(events: &Mutex<Vec<Seen>>, changed: &tokio::sync::Notify, count: usize) {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let waiting = changed.notified();
-            tokio::pin!(waiting);
-            waiting.as_mut().enable();
-            if events
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|e| matches!(e, Seen::Progress(_)))
-                .count()
-                >= count
-            {
-                return;
-            }
-            waiting.await;
-        }
-    })
-    .await
-    .unwrap();
 }
 
 async fn attach(
@@ -305,8 +235,6 @@ struct SdkHarness {
     proxy: SourceProxy,
     joined: tokio::task::JoinHandle<io::Result<()>>,
     client: rmcp::service::RunningService<RoleClient, ()>,
-    events: Arc<Mutex<Vec<Seen>>>,
-    changed: Arc<tokio::sync::Notify>,
 }
 impl SdkHarness {
     async fn connect(
@@ -340,22 +268,11 @@ impl SdkHarness {
         let owner = proxy.clone();
         let joined = tokio::spawn(async move { owner.serve_stream(read, write).await });
         let (read, write) = tokio::io::split(local);
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let changed = Arc::new(tokio::sync::Notify::new());
-        let client = ()
-            .serve(Observe {
-                inner: AsyncRwTransport::new_client(read, write),
-                events: Arc::clone(&events),
-                changed: Arc::clone(&changed),
-            })
-            .await
-            .unwrap();
+        let client = ().serve(AsyncRwTransport::new_client(read, write)).await.unwrap();
         Self {
             proxy,
             joined,
             client,
-            events,
-            changed,
         }
     }
     async fn stop(self) {
@@ -389,6 +306,9 @@ fn captured(f: &fixture_support::Fixture, mode: &str) -> Vec<(OsString, OsString
 fn arguments() -> Value {
     json!({"question":"  literal β\n  ","slugs":["Paris"],"model":"provider/literal;$(opencode)"})
 }
+fn answered() -> Value {
+    json!({"answer": "  actual β [[Paris]]\n\t", "sources": ["Paris"]})
+}
 async fn journal_event(path: &std::path::Path, event: &str) {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
@@ -404,13 +324,6 @@ async fn journal_event(path: &std::path::Path, event: &str) {
     })
     .await
     .unwrap();
-}
-fn assert_clean(payload: &Value) {
-    let process = &payload["receipt"]["process"];
-    assert_eq!(process["joined"], true, "{payload}");
-    assert_eq!(process["group_absent"], true, "{payload}");
-    assert_eq!(process["stdout_eof"], true, "{payload}");
-    assert_eq!(process["stderr_eof"], true, "{payload}");
 }
 #[test]
 fn compiled_cli_uses_captured_opencode_program_environment_model_and_documentary_prompt() {
@@ -429,9 +342,9 @@ fn compiled_cli_uses_captured_opencode_program_environment_model_and_documentary
         cmd.env("PATH", "/unavailable-client-path")
             .env("OPENCODE_CAPTURED", "different caller")
             .args([
+                "--json",
                 "knowledge",
                 "ask",
-                "--query",
                 "  literal β\n  ",
                 "--slug",
                 "Paris",
@@ -449,12 +362,13 @@ fn compiled_cli_uses_captured_opencode_program_environment_model_and_documentary
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert_eq!(output.stdout, "  actual β [[Paris]]\n\t\n".as_bytes());
+        let payload: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(payload, answered());
         assert!(output.stderr.is_empty());
     });
 }
 #[test]
-fn http_mcp_uses_observed_opencode_receipts_and_suppresses_nonterminal_or_failed_answers() {
+fn mcp_answers_only_from_opencode_main_terminal_and_suppresses_failed_answers() {
     run(async {
         for mode in [
             "answer",
@@ -478,39 +392,17 @@ fn http_mcp_uses_observed_opencode_receipts_and_suppresses_nonterminal_or_failed
             h.stop().await;
             stop(&f, served, &record, ctx.snapshot()).await;
             if matches!(mode, "answer" | "child") {
-                assert_ne!(result.is_error, Some(true), "{payload}");
-                assert_eq!(
-                    payload["receipt"]["provider"], "opencode",
-                    "{mode}: {payload}"
-                );
-                assert_clean(&payload);
-                assert_eq!(payload["status"], "answer");
-                assert_eq!(
-                    payload["receipt"]["completion"]["answer"],
-                    "  actual β [[Paris]]\n\t"
-                );
-                assert_eq!(
-                    payload["receipt"]["accepted_notifications"],
-                    if mode == "child" { 2 } else { 1 }
-                );
-                let native: Value = serde_json::from_str(
-                    payload["receipt"]["native_result_json"].as_str().unwrap(),
-                )
-                .unwrap();
-                assert_eq!(native["initialize"]["agentInfo"]["version"], "2.0.0");
-                assert_eq!(native["prompt_response"]["stopReason"], "end_turn");
-                assert_eq!(payload["receipt"]["process"]["status_success"], true);
+                assert_ne!(result.is_error, Some(true), "{mode}: {payload}");
+                assert_eq!(payload, answered(), "{mode}");
             } else {
-                // Agent delivery reduces every tool error to one `{error:{code,message}}`
-                // shape; failure receipts are asserted by the admin handler tests.
                 assert_eq!(result.is_error, Some(true), "{mode}: {payload}");
-                assert!(payload["error"].is_object(), "{mode}: {payload}");
+                assert!(payload["error"]["code"].is_string(), "{mode}: {payload}");
             }
         }
     });
 }
 #[test]
-fn compiled_global_stdio_streams_actual_sdk_progress_before_terminal_and_native_exit() {
+fn compiled_global_stdio_waits_for_opencode_terminal_and_native_exit() {
     run(async {
         let f = fixture();
         let cancel = Cancellation::default();
@@ -532,17 +424,11 @@ fn compiled_global_stdio_streams_actual_sdk_progress_before_terminal_and_native_
                 .await
                 .unwrap();
         let mut child = cmd.spawn().unwrap();
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let changed = Arc::new(tokio::sync::Notify::new());
         let client = ()
-            .serve(Observe {
-                inner: AsyncRwTransport::new_client(
-                    child.stdout.take().unwrap(),
-                    child.stdin.take().unwrap(),
-                ),
-                events: Arc::clone(&events),
-                changed: Arc::clone(&changed),
-            })
+            .serve(AsyncRwTransport::new_client(
+                child.stdout.take().unwrap(),
+                child.stdin.take().unwrap(),
+            ))
             .await
             .unwrap();
         let mut input = arguments();
@@ -557,25 +443,10 @@ fn compiled_global_stdio_streams_actual_sdk_progress_before_terminal_and_native_
             .unwrap();
         let completion = tokio::spawn(handle.await_response());
         journal_event(&journal, "chunk").await;
-        progress_count(&events, &changed, 1).await;
         assert!(
             !completion.is_finished(),
             "terminal must wait for fixture gate"
         );
-        {
-            let seen = events.lock().unwrap();
-            let Seen::Progress(progress) = seen
-                .iter()
-                .find(|event| matches!(event, Seen::Progress(_)))
-                .unwrap()
-            else {
-                unreachable!()
-            };
-            let text = progress.message.as_deref().unwrap();
-            let value: Value = serde_json::from_str(text).unwrap();
-            assert_eq!(value["provider"], "opencode");
-            assert!(!seen.iter().any(|event| matches!(event, Seen::Final)));
-        }
         std::fs::write(journal.with_extension("finish"), b"finish").unwrap();
         let result = tokio::time::timeout(Duration::from_secs(15), completion)
             .await
@@ -594,14 +465,7 @@ fn compiled_global_stdio_streams_actual_sdk_progress_before_terminal_and_native_
         daemon.stop().await.unwrap();
         assert!(output.status.success());
         assert!(output.stderr.is_empty());
-        assert_eq!(payload["receipt"]["provider"], "opencode");
-        assert_eq!(payload["receipt"]["accepted_notifications"], 1);
-        assert_clean(&payload);
-        assert_eq!(
-            payload["receipt"]["completion"]["answer"],
-            "  actual β [[Paris]]\n\t"
-        );
-        assert!(matches!(events.lock().unwrap().last(), Some(Seen::Final)));
+        assert_eq!(payload, answered());
     });
 }
 #[test]
@@ -646,7 +510,7 @@ fn actual_read_denial_prevents_native_spawn() {
     });
 }
 #[test]
-fn renaming_project_after_native_chunk_preserves_opencode_answer_source_and_cleanup() {
+fn renaming_project_after_native_chunk_preserves_opencode_answer_and_source() {
     run(async {
         let mut f = fixture();
         let cancel = Cancellation::default();
@@ -669,7 +533,6 @@ fn renaming_project_after_native_chunk_preserves_opencode_answer_source_and_clea
             .unwrap();
         let completion = tokio::spawn(handle.await_response());
         journal_event(&journal, "chunk").await;
-        progress_count(&h.events, &h.changed, 1).await;
         assert!(!completion.is_finished());
         let displaced = f.temp.path().join("displaced-project");
         std::fs::rename(f.projects[0].0.root(), &displaced).unwrap();
@@ -686,50 +549,12 @@ fn renaming_project_after_native_chunk_preserves_opencode_answer_source_and_clea
             panic!("tool result")
         };
         let payload = toon(&result);
-        assert_eq!(result.is_error, Some(false), "{payload}");
-        assert_eq!(payload["status"], "answer");
-        assert!(payload["generation"]["version"].is_u64());
-        assert!(payload["generation"].get("corpus_uri").is_none());
-        assert_eq!(payload["provided_slugs"], json!(["Paris"]));
-        assert!(payload["execution_error"].is_null(), "{payload}");
-        assert!(payload["delivery_error"].is_null(), "{payload}");
-        assert_eq!(payload["receipt"]["provider"], "opencode");
-        assert_eq!(
-            payload["receipt"]["completion"]["answer"],
-            "  actual β [[Paris]]\n\t"
-        );
-        assert_eq!(
-            payload["receipt"]["completion"]["requested_model"],
-            arguments()["model"]
-        );
-        assert_eq!(payload["receipt"]["accepted_notifications"], 1);
-        assert_eq!(payload["receipt"]["observed_notifications"], 1);
-        assert_eq!(payload["receipt"]["denied_permissions"], 0);
-        assert_eq!(payload["receipt"]["sdk_driver_completed"], true);
-        let native: Value =
-            serde_json::from_str(payload["receipt"]["native_result_json"].as_str().unwrap())
-                .unwrap();
-        assert_eq!(native["session"]["sessionId"], "opencode-fixture-main");
-        assert_eq!(native["prompt_response"]["stopReason"], "end_turn");
-        // The native peer checks the literal question, Paris slug and published body.
-        assert!(
-            std::fs::read_to_string(&journal)
-                .unwrap()
-                .lines()
-                .any(|line| line == "prompt_literal")
-        );
-        assert_eq!(payload["receipt"]["process"]["exit_code"], 0);
-        assert_eq!(payload["receipt"]["process"]["status_success"], true);
-        assert_clean(&payload);
-        {
-            let seen = h.events.lock().unwrap();
-            assert_eq!(
-                seen.iter()
-                    .filter(|seen| matches!(seen, Seen::Progress(_)))
-                    .count(),
-                1
-            );
-            assert!(matches!(seen.last(), Some(Seen::Final)));
+        assert_ne!(result.is_error, Some(true), "{payload}");
+        assert_eq!(payload, answered());
+        // The native peer checks the literal model selection, question, Paris slug and body.
+        let events = std::fs::read_to_string(&journal).unwrap();
+        for event in ["select", "prompt_literal"] {
+            assert!(events.lines().any(|line| line == event), "{event}");
         }
         h.stop().await;
         stop(&f, served, &record, ctx.snapshot()).await;
@@ -761,7 +586,6 @@ fn real_source_shutdown_retires_active_opencode_tree_after_abandoned_shutdown_wa
         let completion = tokio::spawn(request.await_response());
         journal_event(&journal, "descendant_ready").await;
         journal_event(&journal, "chunk").await;
-        progress_count(&h.events, &h.changed, 1).await;
         let pid = std::fs::read_to_string(journal.with_extension("descendant.pid"))
             .unwrap()
             .parse::<u32>()
@@ -804,7 +628,6 @@ fn real_source_shutdown_retires_active_opencode_tree_after_abandoned_shutdown_wa
         match response {
             Ok(ServerResult::CallToolResult(result)) => {
                 assert_eq!(result.is_error, Some(true));
-                assert!(toon(&result)["error"].is_object());
             }
             Ok(_) => panic!("call tool response required"),
             Err(_) => {} // Source shutdown may close the active request without an answer.

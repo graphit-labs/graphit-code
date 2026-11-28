@@ -464,9 +464,11 @@ async fn final_mcp(
         },
         &cancel,
     )?;
-    let uri = format!("http://{}/admin/mcp", listener.address());
+    let uri = format!("http://{}/handlers", listener.address());
     let serving_source = source.clone();
-    let serving = tokio::spawn(async move { serving_source.serve(listener).await });
+    let serving = tokio::spawn(async move {
+        crate::source_server::Handlers::serve(&serving_source, listener).await
+    });
     let mut bearer = axum::http::HeaderValue::from_str(&format!("Bearer {credential}"))?;
     bearer.set_sensitive(true);
     let headers = HashMap::from([

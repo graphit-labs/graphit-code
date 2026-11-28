@@ -297,8 +297,9 @@ fn compiled_active_install_then_exact_cli_mcp_and_independent_versions() {
             command.args([
                 "ast",
                 "source",
+                "--path",
                 "file.any",
-                "--context",
+                "--project",
                 &format!("vendor/context@{version}"),
             ]);
             let output = output(command).await;
@@ -309,7 +310,7 @@ fn compiled_active_install_then_exact_cli_mcp_and_independent_versions() {
             );
             assert_eq!(
                 String::from_utf8(output.stdout).unwrap(),
-                format!("{name} compiled installed source\nsecond line")
+                format!("{name} compiled installed source\nsecond line\n")
             );
         }
         let duplicate = outcome(

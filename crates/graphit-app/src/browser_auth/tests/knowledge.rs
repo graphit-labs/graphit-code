@@ -738,21 +738,27 @@ async fn attach_ask_fixture(
     available
 }
 fn final_ask(text: &str) -> Value {
+    ask_event(text, "event: final")
+}
+/// The `{error:{code,message}}` of a failed Ask stream.
+fn error_ask(text: &str) -> Value {
+    ask_event(text, "event: error")
+}
+fn ask_event(text: &str, event: &str) -> Value {
     let frame = text
         .split("\n\n")
-        .find(|frame| frame.contains("event: final"))
-        .expect("native final event");
+        .find(|frame| frame.contains(event))
+        .unwrap_or_else(|| panic!("{event} in {text}"));
     let data = frame
         .lines()
         .find_map(|line| line.strip_prefix("data: "))
-        .expect("final JSON");
+        .expect("event JSON");
     serde_json::from_str(data).unwrap()
 }
 #[tokio::test]
 async fn browser_ask_streams_native_events_and_selected_pages_without_userinfo() {
     let (temp, tasks, raw) = knowledge_workspace_fixture(None, Duration::from_secs(30));
-    let published =
-        knowledge_fixture::seed(&tasks, &raw, 0, &[page("Paris", "Literal selected body")]).await;
+    knowledge_fixture::seed(&tasks, &raw, 0, &[page("Paris", "Literal selected body")]).await;
     let available = attach_ask_fixture(
         temp.path(),
         &tasks,
@@ -781,20 +787,10 @@ async fn browser_ask_streams_native_events_and_selected_pages_without_userinfo()
     let terminal = text.find("event: final").expect("native terminal");
     assert!(progress < terminal);
     assert!(text.contains("turn.started"));
-    let result = final_ask(&text);
-    assert_eq!(result["status"], "answer");
-    assert_eq!(result["generation"]["version"], published.default.version);
-    assert_eq!(result["provided_slugs"], json!(["Paris"]));
     assert_eq!(
-        result["receipt"]["completion"]["answer"],
-        "observed browser answer"
+        final_ask(&text),
+        json!({"answer":"observed browser answer","sources":["Paris"]})
     );
-    assert_eq!(
-        result["receipt"]["completion"]["requested_model"],
-        "literal model;$(native)"
-    );
-    assert_eq!(result["receipt"]["process"]["cleanup"], "Complete");
-    assert!(result.get("citations").is_none());
     let prompt: Value =
         serde_json::from_slice(&std::fs::read(temp.path().join("ask-prompt.json")).unwrap())
             .unwrap();
@@ -818,8 +814,8 @@ async fn browser_ask_streams_native_events_and_selected_pages_without_userinfo()
     .await;
     assert_eq!(empty.status(), StatusCode::OK);
     assert_eq!(
-        final_ask(&empty.text().await.unwrap())["status"],
-        "empty_selection"
+        error_ask(&empty.text().await.unwrap())["error"]["code"],
+        "no_sources"
     );
     assert!(!temp.path().join("ask-prompt.json").exists());
     tasks.shutdown().await.unwrap();
@@ -1159,7 +1155,7 @@ async fn knowledge_vector_search_uses_shared_cpu_and_preserves_same_pin_lexical_
 #[tokio::test]
 async fn browser_ask_retrieves_only_same_pin_pages_and_skips_provider_without_hits_or_model() {
     let (temp, tasks, raw) = knowledge_workspace_fixture(None, Duration::from_secs(30));
-    let published = knowledge_fixture::seed(
+    knowledge_fixture::seed(
         &tasks,
         &raw,
         0,
@@ -1196,17 +1192,8 @@ async fn browser_ask_retrieves_only_same_pin_pages_and_skips_provider_without_hi
         let stream = response.text().await.unwrap();
         assert!(stream.find("event: progress").unwrap() < stream.find("event: final").unwrap());
         let result = final_ask(&stream);
-        assert_eq!(result["status"], "answer");
-        assert_eq!(result["provided_slugs"], json!(["Paris"]));
-        assert_eq!(result["generation"]["version"], published.default.version);
-        assert_eq!(
-            result["retrieval"]["generation"]["version"],
-            published.default.version
-        );
-        assert_eq!(result["retrieval"]["state"], state);
-        assert_eq!(result["retrieval"]["selected_slugs"], json!(["Paris"]));
-        assert!(result.get("citations").is_none());
-        assert!(result["retrieval"].get("hits").is_none());
+        assert!(result["answer"].is_string(), "{state}: {result}");
+        assert_eq!(result["sources"], json!(["Paris"]));
         let prompt: Value = serde_json::from_slice(&std::fs::read(&prompt_file).unwrap()).unwrap();
         assert_eq!(prompt["pages"].as_array().unwrap().len(), 1);
         assert_eq!(prompt["pages"][0]["slug"], "Paris");
@@ -1216,10 +1203,7 @@ async fn browser_ask_retrieves_only_same_pin_pages_and_skips_provider_without_hi
         );
         std::fs::remove_file(&prompt_file).unwrap();
     }
-    for (mode, query, expected) in [
-        ("fts", "zzzzabsentterm", "no_hits"),
-        ("semantic", "travelneedle", "unavailable"),
-    ] {
+    for (mode, query) in [("fts", "zzzzabsentterm"), ("semantic", "travelneedle")] {
         let response = read(
             &f,
             &cookie,
@@ -1232,8 +1216,8 @@ async fn browser_ask_retrieves_only_same_pin_pages_and_skips_provider_without_hi
         .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
-            final_ask(&response.text().await.unwrap())["status"],
-            expected
+            error_ask(&response.text().await.unwrap())["error"]["code"],
+            "no_sources"
         );
         assert!(!prompt_file.exists());
     }
@@ -1265,15 +1249,10 @@ async fn browser_ask_retrieval_uses_existing_cpu_web_lease_and_real_selected_doc
         let response = read(&f, &cookie, "ask", body(&selection, json!({"query":"Knowledge CPU search","model":"m","retrieval":{"mode":mode,"top_k":1}}))).await;
         assert_eq!(response.status(), StatusCode::OK);
         let result = final_ask(&response.text().await.unwrap());
-        assert_eq!(result["status"], "answer");
-        assert_eq!(result["provided_slugs"], json!(["knowledge-cpu"]));
-        assert_eq!(result["retrieval"]["state"], "hits");
-        assert!(
-            result["retrieval"]["semantic_generation"]["version"]
-                .as_u64()
-                .is_some()
+        assert_eq!(
+            result,
+            json!({"answer":"CPU retrieved answer","sources":["knowledge-cpu"]})
         );
-        assert_eq!(result["generation"], result["retrieval"]["generation"]);
         let prompt: Value = serde_json::from_slice(&std::fs::read(&prompt_file).unwrap()).unwrap();
         assert_eq!(prompt["pages"].as_array().unwrap().len(), 1);
         assert_eq!(prompt["pages"][0]["slug"], "knowledge-cpu");

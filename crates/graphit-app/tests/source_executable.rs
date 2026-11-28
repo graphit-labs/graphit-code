@@ -43,6 +43,26 @@ async fn admin_call(
     tool: &str,
     arguments: serde_json::Value,
 ) -> Result<rmcp::model::CallToolResult> {
+    mount_call(paths, "admin/mcp", tool, arguments).await
+}
+
+/// One daemon-direct call on the agent catalogue `/mcp`, delivered as JSON like the CLI.
+/// Without `project` the daemon selects its current PROJECT.
+async fn catalog_call(
+    paths: &InstallationPaths,
+    tool: &str,
+    arguments: serde_json::Value,
+) -> Result<rmcp::model::CallToolResult> {
+    mount_call(paths, "mcp", tool, arguments).await
+}
+
+async fn mount_call(
+    paths: &InstallationPaths,
+    mount: &str,
+    tool: &str,
+    arguments: serde_json::Value,
+) -> Result<rmcp::model::CallToolResult> {
+    use reqwest::header::{HeaderName, HeaderValue};
     use rmcp::transport::{
         StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
     };
@@ -58,16 +78,20 @@ async fn admin_call(
         [HubResourcePolicy::distribution_defaults(paths.brand())?],
     )?)?;
     let original = policy.request_context(Instant::now(), &cancel)?;
-    let headers = graphit_app::ast_source::runtime_headers(paths, &original).await?;
+    let mut headers = graphit_app::ast_source::runtime_headers(paths, &original).await?;
+    headers.insert(
+        HeaderName::from_static("x-graphit-output"),
+        HeaderValue::from_static("json"),
+    );
     let transport = StreamableHttpClientTransport::with_client(
         reqwest::Client::builder().no_proxy().build()?,
-        StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/admin/mcp"))
+        StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/{mount}"))
             .custom_headers(headers),
     );
     let client = ().serve(transport).await?;
     let arguments = arguments
         .as_object()
-        .ok_or("admin arguments must be an object")?
+        .ok_or("tool arguments must be an object")?
         .clone();
     let result = client
         .peer()
@@ -394,9 +418,10 @@ impl Fixture {
         );
         command
     }
+    /// `ast source --path <args[0]> <args[1..]>`.
     fn source(&self, args: &[&str]) -> Output {
         self.command()
-            .args(["ast", "source"])
+            .args(["ast", "source", "--path"])
             .args(args)
             .output()
             .unwrap()
@@ -470,8 +495,46 @@ impl Fixture {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(output.stderr.is_empty());
-        assert_eq!(output.stdout, text);
+        assert_eq!(output.stdout, printed(text));
     }
+}
+/// The CLI prints a text result with one terminating newline.
+fn printed(text: &[u8]) -> Vec<u8> {
+    let mut printed = text.to_vec();
+    if !printed.ends_with(b"\n") {
+        printed.push(b'\n');
+    }
+    printed
+}
+/// `knowledge search <query> --mode fts --project <project> [extra]` through the CLI; its JSON page.
+fn knowledge_search(
+    f: &Fixture,
+    query: &str,
+    project: &str,
+    extra: &[&str],
+) -> Result<serde_json::Value> {
+    let output = f
+        .command()
+        .current_dir(f.paths.root())
+        .args([
+            "knowledge",
+            "search",
+            query,
+            "--mode",
+            "fts",
+            "--project",
+            project,
+        ])
+        .args(extra)
+        .output()?;
+    if output.status.code() != Some(0) || !output.stderr.is_empty() {
+        return Err(io::Error::other(format!(
+            "knowledge search {project}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ))
+        .into());
+    }
+    Ok(serde_json::from_slice(&output.stdout)?)
 }
 struct Daemon {
     child: Child,
@@ -565,7 +628,7 @@ async fn compiled_source_closed_stdout_keeps_service_usable() -> Result {
     let key = fs::read(f.paths.root().join("daemon/mcp.key"))?;
     let mut command = tokio::process::Command::from(f.command());
     command
-        .args(["ast", "source", "selected"])
+        .args(["ast", "source", "--path", "selected"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -588,7 +651,7 @@ async fn compiled_source_imported_context_preserves_namespace_without_checkout_f
     let source = |args: &[&str]| {
         f.command()
             .current_dir(f.paths.root())
-            .args(["ast", "source"])
+            .args(["ast", "source", "--path"])
             .args(args)
             .output()
             .unwrap()
@@ -602,37 +665,26 @@ async fn compiled_source_imported_context_preserves_namespace_without_checkout_f
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(output.stderr.is_empty());
-        assert_eq!(output.stdout, text);
+        assert_eq!(output.stdout, printed(text));
     };
     f.imported("vendorA/context", "A raw").await?;
     f.imported("vendorB/context", "B raw").await?;
-    let daemon = f.daemon(&["--project-version", "main"]).await?;
-    let imports = f
-        .command()
-        .current_dir(f.paths.root())
-        .args(["ast", "imports"])
-        .output()?;
-    assert_eq!(
-        imports.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&imports.stderr)
-    );
-    assert!(imports.stderr.is_empty());
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&imports.stdout)?,
-        json!({"imports":[
-            {"id":"vendorA/context","version":"release-1","context":"vendorA/context@release-1","backend":"native"},
-            {"id":"vendorB/context","version":"release-1","context":"vendorB/context@release-1","backend":"native"}
-        ]})
-    );
+    // The catalogue serves AST search only while the AST module is enabled.
+    let mut command = f.command();
+    command.env("GRAPHIT_MODULES__AST", "true").args([
+        "daemon",
+        "foreground",
+        "--project-version",
+        "main",
+    ]);
+    let daemon = f.daemon_command(command).await?;
     for (id, text) in [
         ("vendorA/context", b"A raw".as_slice()),
         ("vendorB/context", b"B raw".as_slice()),
     ] {
         let context = format!("{id}@release-1");
-        assert_source(&["same", "--context", &context], text);
-        assert_source(&["empty", "--context", &context], b"");
+        assert_source(&["same", "--project", &context], text);
+        assert_source(&["empty", "--project", &context], b"");
         let search = f
             .command()
             .current_dir(f.paths.root())
@@ -640,11 +692,11 @@ async fn compiled_source_imported_context_preserves_namespace_without_checkout_f
                 "ast",
                 "search",
                 "raw",
-                "--context",
+                "--project",
                 &context,
                 "--mode",
                 "fts",
-                "--k",
+                "--limit",
                 "8",
             ])
             .output()?;
@@ -774,10 +826,10 @@ async fn compiled_source_imported_context_preserves_namespace_without_checkout_f
             })?;
     }
     assert_source(
-        &["same", "--context", "vendor/roundtrip@release-1"],
+        &["same", "--project", "vendor/roundtrip@release-1"],
         b"A raw",
     );
-    assert_source(&["empty", "--context", "vendor/roundtrip@release-1"], b"");
+    assert_source(&["empty", "--project", "vendor/roundtrip@release-1"], b"");
     let search = f
         .command()
         .current_dir(f.paths.root())
@@ -785,11 +837,11 @@ async fn compiled_source_imported_context_preserves_namespace_without_checkout_f
             "ast",
             "search",
             "raw",
-            "--context",
+            "--project",
             "vendor/roundtrip@release-1",
             "--mode",
             "fts",
-            "--k",
+            "--limit",
             "8",
         ])
         .output()?;
@@ -822,46 +874,20 @@ async fn compiled_source_imported_context_preserves_namespace_without_checkout_f
     assert_eq!(hits[0]["uid"], "same");
     assert_eq!(hits[0]["data_key"], "raw");
     assert!(hits[0]["score"].as_f64().unwrap().is_finite());
-    let root = f.projects[0].root().to_str().unwrap();
-    fs::write(
-        f.projects[0].root().join("null"),
-        "explicit producer physical",
-    )?;
-    assert_source(
-        &[
-            "null",
-            "--context",
-            "vendorA/context@release-1",
-            "--project-dir",
-            root,
-            "--project-version",
-            "feature",
-        ],
-        b"explicit producer physical",
-    );
-    let unavailable = source(&["null", "--context", "vendorA/context@release-1"]);
+    // A null imported text never falls back to the current checkout's physical file.
+    fs::write(f.projects[0].root().join("null"), "checkout physical")?;
+    let unavailable = source(&["null", "--project", "vendorA/context@release-1"]);
     assert_eq!(unavailable.status.code(), Some(1));
     assert!(unavailable.stdout.is_empty());
-    let explicit = source(&[
-        "same",
-        "--context",
-        "vendorA/context@release-1",
-        "--project-dir",
-        root,
-        "--project-version",
-        "missing",
-    ]);
-    assert_eq!(explicit.status.code(), Some(1));
-    assert!(explicit.stdout.is_empty());
     // The Main CLI runs from the installation, without PROJECT discovery.
     // Imported Source also survives invalidation of the retained current PROJECT.
     fs::remove_dir_all(f.projects[0].brand_directory())?;
     assert_source(
-        &["same", "--context", "vendorA/context@release-1"],
+        &["same", "--project", "vendorA/context@release-1"],
         b"A raw",
     );
     for context in ["vendorA/context@", "vendorA/context@wrong"] {
-        let output = source(&["same", "--context", context]);
+        let output = source(&["same", "--project", context]);
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stdout.is_empty());
     }
@@ -899,7 +925,7 @@ async fn compiled_source_inflight_signal_keeps_service_usable() -> Result {
             async move {
                 let (parts, body) = request.into_parts();
                 let body = axum::body::to_bytes(body, 2 * 1024 * 1024).await.unwrap();
-                let tool_call = parts.uri.path() == "/admin/mcp"
+                let tool_call = parts.uri.path() == "/mcp"
                     && serde_json::from_slice::<serde_json::Value>(&body).is_ok_and(|value| {
                         value["method"] == "tools/call"
                             && value["params"]["name"] == "graphit_ast_source"
@@ -936,7 +962,7 @@ async fn compiled_source_inflight_signal_keeps_service_usable() -> Result {
     fs::write(&discovery_path, serde_json::to_vec(&record)?)?;
     let mut command = tokio::process::Command::from(f.command());
     command
-        .args(["ast", "source", "selected"])
+        .args(["ast", "source", "--path", "selected"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -1197,7 +1223,7 @@ async fn compiled_requested_read_version_does_not_register_a_maintained_version(
     let source = f.source(&["selected", "--project-version", missing]);
     assert_eq!(source.status.code(), Some(1));
     assert!(source.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&source.stderr).contains("Source project/version unavailable"));
+    assert!(String::from_utf8_lossy(&source.stderr).contains("project_unavailable"));
     assert_eq!(fs::read(&inventory)?, before);
     let schema = f
         .command()
@@ -1271,21 +1297,13 @@ async fn compiled_source_versions_raw_selectors_and_owned_signal_cleanup() -> Re
     f.assert_source(&["indexed_null"], b"physical null fallback");
     f.assert_source(&["empty"], b"");
     f.assert_source(&["raw.unknown"], b"\xef\xbb\xbfalpha\r\nbeta\0\nlast");
-    f.assert_source(&["raw.unknown", "--head", "1"], b"\xef\xbb\xbfalpha\r");
-    f.assert_source(&["raw.unknown", "--tail", "1"], b"last");
+    f.assert_source(&["raw.unknown", "--end", "1"], b"\xef\xbb\xbfalpha\r");
+    f.assert_source(&["raw.unknown", "--start", "3"], b"last");
     f.assert_source(&["raw.unknown", "--start", "2", "--end", "2"], b"beta\0");
-    f.assert_source(
-        &[
-            "raw.unknown",
-            "--pattern",
-            "^beta",
-            "--regex",
-            "--line-numbers",
-        ],
-        b">    2: beta\0",
-    );
+    // A pattern is a case-insensitive literal; matches carry their line numbers.
+    f.assert_source(&["raw.unknown", "--pattern", "BETA"], b">    2: beta\0");
     let sibling = f.projects[1].root().to_str().unwrap();
-    f.assert_source(&["sibling", "--project-dir", sibling], b"sibling raw text");
+    f.assert_source(&["sibling", "--project", sibling], b"sibling raw text");
     let mut second_command = f.command();
     second_command.args(["daemon", "foreground", "--project-version", "main"]);
     let second = startup_output(second_command).await?;
@@ -1379,6 +1397,7 @@ async fn compiled_config_globals_and_discovery_failures_remain_causal() -> Resul
             f.paths.root().to_str().unwrap(),
             "ast",
             "source",
+            "--path",
             "selected",
         ])
         .output()?;
@@ -1388,13 +1407,13 @@ async fn compiled_config_globals_and_discovery_failures_remain_causal() -> Resul
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.stdout, b"main indexed");
+    assert_eq!(output.stdout, b"main indexed\n");
     let subdir = f.projects[0].root().join("subdir");
     fs::create_dir(&subdir)?;
     let output = f
         .command()
         .current_dir(&subdir)
-        .args(["ast", "source", "selected"])
+        .args(["ast", "source", "--path", "selected"])
         .output()?;
     assert_eq!(
         output.status.code(),
@@ -1402,14 +1421,14 @@ async fn compiled_config_globals_and_discovery_failures_remain_causal() -> Resul
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.stdout, b"main indexed");
+    assert_eq!(output.stdout, b"main indexed\n");
     let output = f
         .command()
         .env(
             f.paths.brand().environment_variable("PROJECT_VERSION")?,
             "feature",
         )
-        .args(["ast", "source", "selected"])
+        .args(["ast", "source", "--path", "selected"])
         .output()?;
     assert_eq!(
         output.status.code(),
@@ -1417,14 +1436,21 @@ async fn compiled_config_globals_and_discovery_failures_remain_causal() -> Resul
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.stdout, b"feature indexed");
+    assert_eq!(output.stdout, b"feature indexed\n");
     let output = f
         .command()
         .env(
             f.paths.brand().environment_variable("PROJECT_VERSION")?,
             "feature",
         )
-        .args(["--project-version", "main", "ast", "source", "selected"])
+        .args([
+            "--project-version",
+            "main",
+            "ast",
+            "source",
+            "--path",
+            "selected",
+        ])
         .output()?;
     assert_eq!(
         output.status.code(),
@@ -1432,11 +1458,11 @@ async fn compiled_config_globals_and_discovery_failures_remain_causal() -> Resul
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.stdout, b"main indexed");
+    assert_eq!(output.stdout, b"main indexed\n");
     for args in [
-        vec!["-c", "missing", "ast", "source", "selected"],
-        vec!["ast", "source", "selected", "-c", "agent=null"],
-        vec!["--version", "ast", "source", "selected"],
+        vec!["-c", "missing", "ast", "source", "--path", "selected"],
+        vec!["ast", "source", "--path", "selected", "-c", "agent=null"],
+        vec!["--version", "ast", "source", "--path", "selected"],
     ] {
         let output = f.command().args(args).output()?;
         assert_eq!(output.status.code(), Some(2));
@@ -1583,7 +1609,7 @@ async fn compiled_private_credentials_and_late_startup_failure_cleanup() -> Resu
     fs::write(&other_record, &record)?;
     let denied = other.source(&[
         "selected",
-        "--project-dir",
+        "--project",
         primary.projects[0].root().to_str().unwrap(),
     ]);
     assert_eq!(denied.status.code(), Some(1));
@@ -1596,7 +1622,7 @@ async fn compiled_private_credentials_and_late_startup_failure_cleanup() -> Resu
     fs::write(&other_record, &record)?;
     let denied = other.source(&[
         "selected",
-        "--project-dir",
+        "--project",
         primary.projects[0].root().to_str().unwrap(),
     ]);
     assert_eq!(denied.status.code(), Some(1));
@@ -1696,21 +1722,8 @@ async fn compiled_knowledge_watcher_export_import_and_installed_mcp_query_withou
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let project_query = json!({
-        "search":{"query":"literal","mode":"fts","preview":true},
-        "project_dir":NativePath::new(f.projects[0].root().to_owned())?,
-        "project_version":"main"
-    });
-    let response = admin_call(&f.paths, "graphit_knowledge_search", project_query).await?;
-    assert_ne!(
-        response.is_error,
-        Some(true),
-        "{response:?}: {}",
-        fs::read_to_string(&daemon.log)?
-    );
-    let page = response
-        .structured_content
-        .ok_or("missing Knowledge search result")?;
+    let project = format!("{}@main", f.projects[0].root().display());
+    let page = knowledge_search(&f, "literal", &project, &[])?;
     assert_eq!(page["native"]["state"], "hits", "{page}");
     assert_eq!(page["source"], json!({"kind":"project_knowledge"}));
     assert_eq!(page["native"]["total"], 2);
@@ -1718,19 +1731,8 @@ async fn compiled_knowledge_watcher_export_import_and_installed_mcp_query_withou
         .as_array()
         .unwrap()
         .iter()
-        .find(|hit| {
-            hit["preview"]["text"]
-                .as_str()
-                .unwrap()
-                .contains("exportableword")
-        })
+        .find(|hit| hit["title"] == "Native export")
         .ok_or("missing original exported document")?;
-    assert!(
-        project_hit["preview"]["text"]
-            .as_str()
-            .unwrap()
-            .contains("exportableword")
-    );
     let archive = f._temp.path().join("knowledge.zip");
     let exported = f
         .command()
@@ -1817,11 +1819,7 @@ async fn compiled_knowledge_watcher_export_import_and_installed_mcp_query_withou
             .collect::<String>();
         let name = format!("pages/p-{digest}.md");
         let text = fs::read_to_string(markdown.join(&name))?;
-        let (title, body) = if hit["preview"]["text"]
-            .as_str()
-            .unwrap()
-            .contains("exportableword")
-        {
+        let (title, body) = if hit["title"] == "Native export" {
             (
                 "Native export",
                 "# Native export\nexportableword literal body.\n",
@@ -1956,25 +1954,13 @@ async fn compiled_knowledge_watcher_export_import_and_installed_mcp_query_withou
             }],
         })?;
     let imported_source = json!({"kind":"imported_knowledge","artifact":{"id":"vendor/knowledge","version":"release-1"}});
-    let response = admin_call(
-        &f.paths,
-        "graphit_knowledge_search",
-        json!({"search":{"query":"exportableword","mode":"fts","preview":true},"source":imported_source}),
-    )
-    .await?;
-    assert_ne!(response.is_error, Some(true), "{response:?}");
-    let payload = response
-        .structured_content
-        .ok_or("missing installed Knowledge result")?;
+    let payload = knowledge_search(&f, "exportableword", "vendor/knowledge@release-1", &[])?;
     assert_eq!(payload["source"], imported_source);
     assert_eq!(payload["native"]["state"], "hits");
     assert_eq!(payload["native"]["total"], 1);
     let imported_hit = &payload["native"]["hits"][0];
     assert_eq!(imported_hit["slug"], project_hit["slug"]);
-    assert_eq!(
-        imported_hit["preview"]["text"],
-        project_hit["preview"]["text"]
-    );
+    assert_eq!(imported_hit["title"], project_hit["title"]);
     // Reexport the installed documentary/vector corpus, then query a fresh physical installation.
     let reexport_archive = f._temp.path().join("knowledge-reexport.zip");
     let output = f
@@ -2052,17 +2038,9 @@ async fn compiled_knowledge_watcher_export_import_and_installed_mcp_query_withou
                 payload: InstalledPayload::Original,
             }],
         })?;
-    let roundtrip_source = json!({"kind":"imported_knowledge","artifact":{"id":"vendor/knowledge-roundtrip","version":"release-2","context_alias":"roundtrip-wiki"}});
-    let response = admin_call(
-        &f.paths,
-        "graphit_knowledge_search",
-        json!({"search":{"query":"literal","mode":"fts","preview":true},"source":roundtrip_source}),
-    )
-    .await?;
-    assert_ne!(response.is_error, Some(true), "{response:?}");
-    let roundtrip_page = response
-        .structured_content
-        .ok_or("missing reexported Knowledge result")?;
+    let roundtrip_source = json!({"kind":"imported_knowledge","artifact":{"id":"vendor/knowledge-roundtrip","version":"release-2"}});
+    let roundtrip_page =
+        knowledge_search(&f, "literal", "vendor/knowledge-roundtrip@release-2", &[])?;
     assert_eq!(roundtrip_page["source"], roundtrip_source);
     assert_eq!(roundtrip_page["native"]["state"], "hits");
     assert_eq!(roundtrip_page["native"]["total"], 2);
@@ -2073,7 +2051,7 @@ async fn compiled_knowledge_watcher_export_import_and_installed_mcp_query_withou
             .iter()
             .find(|original| original["slug"] == hit["slug"])
             .ok_or("unexpected document after installed native reexport")?;
-        assert_eq!(hit["preview"]["text"], original["preview"]["text"]);
+        assert_eq!(hit["title"], original["title"]);
     }
     let imported_markdown = f._temp.path().join("installed-knowledge-markdown");
     let output = f
@@ -2178,24 +2156,12 @@ async fn compiled_knowledge_watcher_export_import_and_installed_mcp_query_withou
         .output()?;
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
+    // The lean error shape carries the failure code.
     let stderr = String::from_utf8(output.stderr)?;
-    let error: serde_json::Value = serde_json::from_str(
-        stderr
-            .lines()
-            .find_map(|line| line.strip_prefix("error: graphit: "))
-            .ok_or("missing publication error")?,
-    )?;
-    assert_eq!(
-        error["code"], "knowledge_export_publication_failed",
-        "{error}"
+    assert!(
+        stderr.contains("knowledge_export_publication_failed"),
+        "{stderr}"
     );
-    assert_eq!(error["publication"], "unconfirmed");
-    assert_eq!(error["io_error_kind"], "AlreadyExists");
-    assert_eq!(
-        error["output"],
-        json!(NativePath::new(imported_markdown.clone())?)
-    );
-    assert_eq!(error["cleanup"]["status"], "complete");
     assert_eq!(
         fs::read(imported_markdown.join("index.md"))?,
         fs::read(markdown.join("index.md"))?
@@ -2231,13 +2197,7 @@ async fn compiled_knowledge_watcher_export_import_and_installed_mcp_query_withou
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8(output.stderr)?;
-    let error: serde_json::Value = serde_json::from_str(
-        stderr
-            .lines()
-            .find_map(|line| line.strip_prefix("error: graphit: "))
-            .ok_or("missing destination error")?,
-    )?;
-    assert_eq!(error["code"], "invalid_arguments", "{error}");
+    assert!(stderr.contains("invalid_arguments"), "{stderr}");
     assert!(!inside_payload.exists());
     let root = f.projects[0].root().to_str().unwrap();
     for (selectors, exit_code, cause) in [
@@ -2290,36 +2250,13 @@ async fn compiled_knowledge_watcher_export_import_and_installed_mcp_query_withou
         assert!(stderr.contains(cause), "export selector error: {stderr}");
         assert!(!rejected.exists());
     }
-    let cli_search =
-        |selectors: &[&str], cursor: Option<&serde_json::Value>| -> Result<serde_json::Value> {
-            let mut command = f.command();
-            command
-                .current_dir(f.paths.root())
-                .args([
-                    "knowledge",
-                    "search",
-                    "literal",
-                    "--mode",
-                    "fts",
-                    "--page-size",
-                    "1",
-                    "--preview",
-                ])
-                .args(selectors);
-            if let Some(cursor) = cursor {
-                command.arg("--cursor").arg(serde_json::to_string(cursor)?);
-            }
-            let output = command.output()?;
-            assert_eq!(
-                output.status.code(),
-                Some(0),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(output.stderr.is_empty());
-            Ok(serde_json::from_slice(&output.stdout)?)
-        };
-    let root = f.projects[0].root().to_str().unwrap();
+    let cli_search = |project: &str, cursor: Option<&str>| -> Result<serde_json::Value> {
+        let mut extra = vec!["--limit", "1"];
+        if let Some(cursor) = cursor {
+            extra.extend(["--cursor", cursor]);
+        }
+        knowledge_search(&f, "literal", project, &extra)
+    };
     let mut expected_slugs: Vec<_> = page["native"]["hits"]
         .as_array()
         .unwrap()
@@ -2327,92 +2264,44 @@ async fn compiled_knowledge_watcher_export_import_and_installed_mcp_query_withou
         .map(|hit| hit["slug"].as_str().unwrap().to_owned())
         .collect();
     expected_slugs.sort();
-    for (selectors, expected_source, _version) in [
-        (
-            vec!["--project-dir", root],
-            json!({"kind":"project_knowledge"}),
-            generation,
-        ),
-        (
-            vec![
-                "--artifact-id",
-                "vendor/knowledge",
-                "--artifact-version",
-                "release-1",
-            ],
-            imported_source.clone(),
-            cloned_version,
-        ),
+    for (project, expected_source) in [
+        (root, json!({"kind":"project_knowledge"})),
+        ("vendor/knowledge@release-1", imported_source.clone()),
     ] {
-        let first = cli_search(&selectors, None)?;
-        let cursor = &first["native"]["next_cursor"];
-        assert!(cursor.is_object(), "{first}");
-        let second = cli_search(&selectors, Some(cursor))?;
+        let first = cli_search(project, None)?;
+        let cursor = first["native"]["next_cursor"]
+            .as_str()
+            .ok_or_else(|| format!("opaque cursor: {first}"))?;
+        let second = cli_search(project, Some(cursor))?;
         let mut slugs = Vec::new();
         for result in [&first, &second] {
             assert_eq!(result["source"], expected_source);
             assert_eq!(result["native"]["state"], "hits");
             let hits = result["native"]["hits"].as_array().unwrap();
             assert_eq!(hits.len(), 1);
-            let hit = &hits[0];
-            assert!(hit["preview"]["text"].as_str().unwrap().contains("literal"));
-            slugs.push(hit["slug"].as_str().unwrap().to_owned());
+            slugs.push(hits[0]["slug"].as_str().unwrap().to_owned());
         }
         assert!(second["native"]["next_cursor"].is_null());
         slugs.sort();
         assert_eq!(slugs, expected_slugs);
     }
-    for args in [
-        vec![
-            "knowledge",
-            "search",
-            "literal",
-            "--artifact-id",
-            "vendor/knowledge",
-        ],
-        vec!["knowledge", "search", "literal", "--cursor", "null"],
-        vec![
-            "knowledge",
-            "search",
-            "literal",
-            "--artifact-id",
-            "vendor/knowledge",
-            "--artifact-version",
-            "release-1",
-            "--project-dir",
-            root,
-        ],
-    ] {
-        let output = f
-            .command()
-            .current_dir(f.paths.root())
-            .args(args)
-            .output()?;
-        assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty());
-        assert!(!output.stderr.is_empty());
-    }
-    let missing = f
+    let invalid_cursor = f
         .command()
         .current_dir(f.paths.root())
         .args([
             "knowledge",
             "search",
             "literal",
-            "--artifact-id",
-            "vendor/knowledge",
-            "--artifact-version",
-            "missing",
+            "--project",
+            root,
+            "--cursor",
+            "not-a-cursor",
         ])
         .output()?;
-    assert_eq!(
-        missing.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&missing.stderr)
-    );
-    assert!(missing.stderr.is_empty());
-    let absent: serde_json::Value = serde_json::from_slice(&missing.stdout)?;
+    assert_eq!(invalid_cursor.status.code(), Some(1));
+    assert!(invalid_cursor.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&invalid_cursor.stderr).contains("invalid_cursor"));
+    let absent = knowledge_search(&f, "literal", "vendor/knowledge@missing", &[])?;
     assert_eq!(
         absent["source"],
         json!({"kind":"imported_knowledge","artifact":{"id":"vendor/knowledge","version":"missing"}})
@@ -2429,7 +2318,7 @@ async fn compiled_knowledge_watcher_export_import_and_installed_mcp_query_withou
             "knowledge",
             "search",
             "literal",
-            "--project-dir",
+            "--project",
             root,
         ])
         .output()?;
@@ -2503,41 +2392,11 @@ async fn compiled_okf_and_obsidian_export_project_and_installed_source() -> Resu
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let project_query = json!({
-        "search":{"query":"literal","mode":"fts","preview":true},
-        "project_dir":NativePath::new(f.projects[0].root().to_owned())?,
-        "project_version":"main"
-    });
-    let response = admin_call(&f.paths, "graphit_knowledge_search", project_query).await?;
-    assert_ne!(
-        response.is_error,
-        Some(true),
-        "{response:?}: {}",
-        fs::read_to_string(&daemon.log)?
-    );
-    let page = response
-        .structured_content
-        .ok_or("missing Knowledge search result")?;
+    let project = format!("{}@main", f.projects[0].root().display());
+    let page = knowledge_search(&f, "literal", &project, &[])?;
     assert_eq!(page["native"]["state"], "hits", "{page}");
     assert_eq!(page["source"], json!({"kind":"project_knowledge"}));
     assert_eq!(page["native"]["total"], 2);
-    let project_hit = page["native"]["hits"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|hit| {
-            hit["preview"]["text"]
-                .as_str()
-                .unwrap()
-                .contains("exportableword")
-        })
-        .ok_or("missing original exported document")?;
-    assert!(
-        project_hit["preview"]["text"]
-            .as_str()
-            .unwrap()
-            .contains("exportableword")
-    );
     let archive = f._temp.path().join("knowledge.zip");
     let exported = f
         .command()
@@ -2728,11 +2587,7 @@ async fn compiled_okf_and_obsidian_export_project_and_installed_source() -> Resu
         assert_eq!(fs::read_dir(installed_output.join("pages"))?.count(), 2);
         for hit in page["native"]["hits"].as_array().unwrap() {
             let slug = hit["slug"].as_str().unwrap();
-            let (title, kind, description, body) = if hit["preview"]["text"]
-                .as_str()
-                .unwrap()
-                .contains("exportableword")
-            {
+            let (title, kind, description, body) = if hit["title"] == "Native export" {
                 (
                     "Native export",
                     "guide",

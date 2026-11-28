@@ -1,18 +1,5 @@
 use super::*;
 const ANSWER: &str = "Native Copilot documentary answer 🦀\n";
-fn assert_joined(value: &Value) {
-    assert_eq!(
-        value["receipt"]["process"]["cleanup"], "Complete",
-        "{value}"
-    );
-}
-fn assert_success_process(value: &Value) {
-    assert_joined(value);
-    assert_eq!(value["receipt"]["process"]["status_success"], true);
-    assert_eq!(value["receipt"]["process"]["exit_code"], 0);
-    assert_eq!(value["receipt"]["process"]["stdout_end"], "Eof");
-    assert_eq!(value["receipt"]["process"]["stderr_end"], "Eof");
-}
 async fn release(f: &Fixture) -> Result<reqwest::Response, reqwest::Error> {
     let path = f.temp.path().join("copilot-gate-port");
     let port = tokio::time::timeout(Duration::from_secs(5), async {
@@ -155,25 +142,12 @@ fn assert_private_success(result: rmcp::model::CallToolResult, native_id: &str) 
         result.structured_content
     );
     let value = result.structured_content.unwrap();
-    assert_eq!(value["persistence"]["status"], "persisted");
-    assert_eq!(value["persistence"]["conversation"]["engine"], "copilot");
-    assert_eq!(value["receipt"]["completion"]["answer"], ANSWER);
-    assert_success_process(&value);
-    assert_eq!(value["receipt"]["native_result"]["type"], "result");
-    assert!(value["receipt"]["native_result"].get("sessionId").is_none());
+    assert_eq!(value["answer"], ANSWER);
+    assert_eq!(value["sources"], json!(["Paris"]));
+    assert_eq!(value["conversation"]["engine"], "copilot");
     assert!(!value.to_string().contains(native_id));
     assert!(!value.to_string().contains("tool-canary"));
-    assert!(value["receipt"].get("session_id").is_none());
-    assert!(
-        !value["persistence"]["conversation"]
-            .to_string()
-            .contains(native_id)
-    );
-    assert!(
-        !value["persistence"]["conversation"]
-            .to_string()
-            .contains("native_id")
-    );
+    assert!(!value["conversation"].to_string().contains("native_id"));
 }
 #[test]
 fn copilot_incoming_create_continue_cold_reopen_and_fresh_binding_are_private() {
@@ -321,8 +295,8 @@ fn copilot_resume_result_mismatch_missing_session_and_save_failure_never_commit_
             let result = call(&client, "continue", "copilot-good", "failed continuation").await;
             assert_eq!(result.is_error, Some(true));
             let payload = result.structured_content.unwrap();
-            assert!(payload["receipt"]["completion"].get("answer").is_none());
-            assert!(payload["receipt"].get("native_result").is_none());
+            assert!(payload.get("answer").is_none(), "{mode}: {payload}");
+            assert!(payload["error"]["code"].is_string(), "{mode}: {payload}");
             assert_eq!(
                 f.copilot_events()
                     .iter()
@@ -424,20 +398,9 @@ fn copilot_post_effect_project_rename_preserves_prefix_commit_and_delivery() {
         std::fs::rename(&moved, f.project.root()).unwrap();
         assert_eq!(result.is_error, Some(false));
         let payload = result.structured_content.unwrap();
-        assert!(
-            payload["receipt"]["accepted_notifications"]
-                .as_u64()
-                .unwrap()
-                > 0
-        );
-        assert_eq!(payload["receipt"]["completion"]["answer"], ANSWER);
-        assert!(
-            payload["receipt"]["native_result"]
-                .get("sessionId")
-                .is_none()
-        );
-        assert_eq!(payload["persistence"]["status"], "persisted");
-        assert_joined(&payload);
+        assert_eq!(payload["answer"], ANSWER);
+        assert!(payload["conversation"].is_object());
+        assert!(!payload.to_string().contains("sessionId"));
         assert!(!graphit_core::file_lock::FileLock::is_locked(&writer).unwrap());
         assert_eq!(
             gate_release.unwrap().status(),
@@ -481,9 +444,7 @@ fn copilot_original_deadline_during_native_turn_never_persists_partial_answer() 
                 .iter()
                 .any(|event| event["op"] == "prompt")
         );
-        assert_eq!(result.is_error, Some(true));
-        assert!(result.structured_content.is_none());
-        assert!(serde_json::to_string(&result).unwrap().contains("deadline"));
+        assert_blocked_turn_expired(&result);
         let user = kiro_clear_user(&f, &broker);
         let writer = conversation_turn_lock_path(&user);
         use sha2::{Digest, Sha256};
@@ -555,12 +516,8 @@ fn copilot_actual_user_destination_conflict_suppresses_answer_after_clean_native
             response.error_for_status().unwrap();
         }
         let result = pending.await.unwrap();
-        assert_eq!(result.is_error, Some(true));
-        let payload = result.structured_content.unwrap();
-        assert_eq!(payload["persistence"]["status"], "failed");
-        assert!(payload["receipt"]["completion"].get("answer").is_none());
-        assert!(payload["receipt"].get("native_result").is_none());
-        assert_success_process(&payload);
+        let (code, message) = tool_error(&result);
+        assert_eq!(code, "conversation_not_saved", "{message}");
         assert_eq!(
             std::fs::read(&record).unwrap(),
             b"foreign-owned-destination"
@@ -622,9 +579,8 @@ fn copilot_project_renamed_after_cli_launch_preserves_commit_and_delivery() {
         std::fs::rename(&moved, f.project.root()).unwrap();
         assert_eq!(result.is_error, Some(false));
         let payload = result.structured_content.unwrap();
-        assert_eq!(payload["receipt"]["completion"]["answer"], ANSWER);
-        assert_eq!(payload["persistence"]["status"], "persisted");
-        assert_joined(&payload);
+        assert_eq!(payload["answer"], ANSWER);
+        assert!(payload["conversation"].is_object());
         assert!(
             !graphit_core::file_lock::FileLock::is_locked(conversation_turn_lock_path(
                 &kiro_clear_user(&f, &broker)

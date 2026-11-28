@@ -43,7 +43,7 @@ fn normalize_error(result: &mut CallToolResult) {
                 .and_then(Value::as_str)
                 .unwrap_or("failed")
                 .to_owned();
-            // Keep a failure's own details (for example an Ask receipt) when it has no message.
+            // Keep a failure's own details when it has no message.
             let message = inner
                 .get("message")
                 .and_then(Value::as_str)

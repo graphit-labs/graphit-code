@@ -18,7 +18,6 @@ use std::{
     io,
     num::NonZeroUsize,
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -187,59 +186,12 @@ async fn stop(
 use graphit_app::mcp_source::SourceProxy;
 use rmcp::{
     RoleClient, ServiceExt,
-    model::{
-        CallToolRequestParams, ClientRequest, JsonRpcMessage, ProgressNotificationParam,
-        ServerNotification, ServerResult,
-    },
-    service::{PeerRequestOptions, RxJsonRpcMessage, TxJsonRpcMessage},
-    transport::{Transport, async_rw::AsyncRwTransport},
+    model::{CallToolRequestParams, ClientRequest, ServerResult},
+    service::PeerRequestOptions,
+    transport::async_rw::AsyncRwTransport,
 };
 use serde_json::{Value, json};
 
-#[derive(Clone)]
-enum Seen {
-    Progress(ProgressNotificationParam),
-    Final,
-}
-struct Observe<T> {
-    inner: T,
-    events: Arc<Mutex<Vec<Seen>>>,
-    changed: Arc<tokio::sync::Notify>,
-}
-impl<T: Transport<RoleClient>> Transport<RoleClient> for Observe<T> {
-    type Error = T::Error;
-    fn send(
-        &mut self,
-        item: TxJsonRpcMessage<RoleClient>,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
-        self.inner.send(item)
-    }
-    async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleClient>> {
-        let item = self.inner.receive().await;
-        let seen = match &item {
-            Some(JsonRpcMessage::Notification(notification)) => match &notification.notification {
-                ServerNotification::ProgressNotification(event) => {
-                    Some(Seen::Progress(event.params.clone()))
-                }
-                _ => None,
-            },
-            Some(JsonRpcMessage::Response(response))
-                if matches!(response.result, ServerResult::CallToolResult(_)) =>
-            {
-                Some(Seen::Final)
-            }
-            _ => None,
-        };
-        if let Some(seen) = seen {
-            self.events.lock().unwrap().push(seen);
-            self.changed.notify_waiters();
-        }
-        item
-    }
-    async fn close(&mut self) -> Result<(), Self::Error> {
-        self.inner.close().await
-    }
-}
 fn ask(arguments: Value) -> CallToolRequestParams {
     let Value::Object(arguments) = arguments else {
         panic!("MCP arguments must be an object");
@@ -251,23 +203,19 @@ fn toon(result: &rmcp::model::CallToolResult) -> Value {
     graphit_core::structured_output::decode_toon(&result.content[0].as_text().unwrap().text)
         .unwrap()
 }
-async fn progress_count(events: &Mutex<Vec<Seen>>, changed: &tokio::sync::Notify, count: usize) {
+/// The peer journals `chunk` after sending the main answer delta and before its gate.
+async fn journal_stage(path: &std::path::Path, stage: &str) {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let waiting = changed.notified();
-            tokio::pin!(waiting);
-            waiting.as_mut().enable();
-            if events
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|e| matches!(e, Seen::Progress(_)))
-                .count()
-                >= count
+            if std::fs::read_to_string(path)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .any(|row| row["stage"] == stage)
             {
                 return;
             }
-            waiting.await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
@@ -305,8 +253,6 @@ struct SdkHarness {
     proxy: SourceProxy,
     joined: tokio::task::JoinHandle<io::Result<()>>,
     client: rmcp::service::RunningService<RoleClient, ()>,
-    events: Arc<Mutex<Vec<Seen>>>,
-    changed: Arc<tokio::sync::Notify>,
 }
 impl SdkHarness {
     async fn connect(
@@ -340,22 +286,11 @@ impl SdkHarness {
         let owner = proxy.clone();
         let joined = tokio::spawn(async move { owner.serve_stream(read, write).await });
         let (read, write) = tokio::io::split(local);
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let changed = Arc::new(tokio::sync::Notify::new());
-        let client = ()
-            .serve(Observe {
-                inner: AsyncRwTransport::new_client(read, write),
-                events: Arc::clone(&events),
-                changed: Arc::clone(&changed),
-            })
-            .await
-            .unwrap();
+        let client = ().serve(AsyncRwTransport::new_client(read, write)).await.unwrap();
         Self {
             proxy,
             joined,
             client,
-            events,
-            changed,
         }
     }
     async fn stop(self) {
@@ -410,8 +345,11 @@ fn captured(f: &fixture_support::Fixture, mode: &str) -> Vec<(OsString, OsString
 fn arguments() -> Value {
     json!({"question":"  literal β\n  ","slugs":["Paris"],"model":"provider/literal;$(kimi)"})
 }
+fn answered() -> Value {
+    json!({"answer": peer::ANSWER, "sources": ["Paris"]})
+}
 async fn release(f: &fixture_support::Fixture) -> Result<(), reqwest::Error> {
-    // The observed MCP delta proves startup completed; this is one private read.
+    // The journaled chunk proves startup completed; this is one private read.
     let port = std::fs::read_to_string(f.temp.path().join("port")).unwrap();
     reqwest::Client::new()
         .post(format!("http://127.0.0.1:{port}/fixture/release"))
@@ -422,13 +360,6 @@ async fn release(f: &fixture_support::Fixture) -> Result<(), reqwest::Error> {
     Ok(())
 }
 
-fn assert_joined(payload: &Value) {
-    let process = &payload["receipt"]["process"];
-    assert_eq!(process["joined"], true);
-    assert_eq!(process["cleanup"], "Complete");
-    assert_eq!(process["stdout_eof"], true);
-    assert_eq!(process["stderr_eof"], true);
-}
 #[test]
 fn compiled_cli_uses_captured_kimi_environment_literal_model_and_documentary_prompt() {
     run(async {
@@ -447,9 +378,9 @@ fn compiled_cli_uses_captured_kimi_environment_literal_model_and_documentary_pro
         cmd.env("PATH", "/unavailable-client-path")
             .env("KIMI_CAPTURED", "different caller")
             .args([
+                "--json",
                 "knowledge",
                 "ask",
-                "--query",
                 "  literal β\n  ",
                 "--slug",
                 "Paris",
@@ -466,7 +397,8 @@ fn compiled_cli_uses_captured_kimi_environment_literal_model_and_documentary_pro
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert_eq!(output.stdout, format!("{}\n", peer::ANSWER).as_bytes());
+        let payload: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(payload, answered());
         assert!(output.stderr.is_empty());
         let rows: Vec<Value> = std::fs::read_to_string(journal)
             .unwrap()
@@ -488,7 +420,7 @@ fn compiled_cli_uses_captured_kimi_environment_literal_model_and_documentary_pro
     });
 }
 #[test]
-fn http_mcp_requires_native_main_terminal_and_clean_process_and_preserves_raw_progress() {
+fn mcp_answers_only_from_native_main_terminal_and_clean_process() {
     run(async {
         for mode in [
             "answer",
@@ -520,48 +452,15 @@ fn http_mcp_requires_native_main_terminal_and_clean_process_and_preserves_raw_pr
             let h = SdkHarness::connect(&f, &ctx, record.address(), Duration::from_secs(15)).await;
             let result = h.client.peer().call_tool(ask(arguments())).await.unwrap();
             let payload = toon(&result);
-            {
-                let seen = h.events.lock().unwrap();
-                assert!(!seen.iter().any(|seen|matches!(seen,Seen::Progress(progress) if progress.message.as_deref().is_some_and(|message|message.contains("private provider detail")))));
-            }
             if mode == "answer" {
-                assert_ne!(result.is_error, Some(true));
-                assert_eq!(payload["receipt"]["provider"], "kimi");
-                assert_joined(&payload);
-                assert_eq!(payload["status"], "answer");
-                assert_eq!(payload["receipt"]["completion"]["answer"], peer::ANSWER);
-                assert_eq!(payload["receipt"]["session_id"], peer::SESSION);
-                assert_eq!(payload["receipt"]["prompt_id"], peer::PROMPT);
-                assert_eq!(payload["receipt"]["turn_id"], 7);
-                assert_eq!(payload["receipt"]["server_version"], "2.2.0");
-                assert_eq!(payload["receipt"]["process"]["clean"], true);
-                assert_eq!(payload["receipt"]["process"]["status_code"], 0);
-                let native: Value = serde_json::from_str(
-                    payload["receipt"]["native_result_json"].as_str().unwrap(),
-                )
-                .unwrap();
-                assert_eq!(native["type"], "turn.ended");
-                assert_eq!(native["reason"], "completed");
-                let seen = h.events.lock().unwrap();
-                let messages: Vec<_> = seen
-                    .iter()
-                    .filter_map(|seen| match seen {
-                        Seen::Progress(value) => value.message.as_deref(),
-                        _ => None,
-                    })
-                    .collect();
-                assert_eq!(payload["receipt"]["accepted_notifications"], messages.len());
-                assert!(
-                    messages
-                        .iter()
-                        .any(|message| message.contains("1.2300e+02"))
-                );
-                assert!(matches!(seen.last(), Some(Seen::Final)));
+                assert_ne!(result.is_error, Some(true), "{payload}");
+                assert_eq!(payload, answered());
             } else {
-                // Agent delivery reduces every tool error to one `{error:{code,message}}`
-                // shape; failure receipts are asserted by the admin handler tests.
                 assert_eq!(result.is_error, Some(true), "mode={mode}");
-                assert!(payload["error"].is_object(), "mode={mode}: {payload}");
+                assert!(
+                    payload["error"]["code"].is_string(),
+                    "mode={mode}: {payload}"
+                );
                 assert!(!payload.to_string().contains("private provider detail"));
             }
             h.stop().await;
@@ -570,7 +469,7 @@ fn http_mcp_requires_native_main_terminal_and_clean_process_and_preserves_raw_pr
     });
 }
 #[test]
-fn compiled_global_stdio_streams_kimi_before_native_terminal_and_process_retirement() {
+fn compiled_global_stdio_waits_for_kimi_native_terminal_and_process_retirement() {
     run(async {
         let f = fixture();
         let cancel = Cancellation::default();
@@ -580,6 +479,7 @@ fn compiled_global_stdio_streams_kimi_before_native_terminal_and_process_retirem
         let environment = captured(&f, "gate");
         let project = f.projects[0].0.root().to_str().unwrap().to_owned();
         let port_path = f.temp.path().join("port");
+        let journal = f.temp.path().join("native.journal");
         let mut cmd = tokio::process::Command::from(command(&f));
         cmd.current_dir(f.paths.root())
             .args(["mcp", "--stdio"])
@@ -591,17 +491,11 @@ fn compiled_global_stdio_streams_kimi_before_native_terminal_and_process_retirem
             .await
             .unwrap();
         let mut child = cmd.spawn().unwrap();
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let changed = Arc::new(tokio::sync::Notify::new());
         let client = ()
-            .serve(Observe {
-                inner: AsyncRwTransport::new_client(
-                    child.stdout.take().unwrap(),
-                    child.stdin.take().unwrap(),
-                ),
-                events: Arc::clone(&events),
-                changed: Arc::clone(&changed),
-            })
+            .serve(AsyncRwTransport::new_client(
+                child.stdout.take().unwrap(),
+                child.stdin.take().unwrap(),
+            ))
             .await
             .unwrap();
         let mut input = arguments();
@@ -615,15 +509,8 @@ fn compiled_global_stdio_streams_kimi_before_native_terminal_and_process_retirem
             .await
             .unwrap();
         let completion = tokio::spawn(handle.await_response());
-        progress_count(&events, &changed, 9).await;
+        journal_stage(&journal, "chunk").await;
         assert!(!completion.is_finished());
-        assert!(
-            !events
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|value| matches!(value, Seen::Final))
-        );
         let port = std::fs::read_to_string(port_path).unwrap();
         reqwest::Client::new()
             .post(format!("http://127.0.0.1:{port}/fixture/release"))
@@ -642,10 +529,7 @@ fn compiled_global_stdio_streams_kimi_before_native_terminal_and_process_retirem
         else {
             panic!("call tool result")
         };
-        let payload = toon(&result);
-        assert_eq!(payload["receipt"]["completion"]["answer"], peer::ANSWER);
-        assert_joined(&payload);
-        assert!(matches!(events.lock().unwrap().last(), Some(Seen::Final)));
+        assert_eq!(toon(&result), answered());
         client.cancel().await.unwrap();
         let output = tokio::time::timeout(Duration::from_secs(15), child.wait_with_output())
             .await
@@ -683,7 +567,7 @@ fn actual_read_denial_prevents_kimi_spawn() {
     });
 }
 #[test]
-fn renaming_project_after_kimi_delta_preserves_answer_source_and_cleanup() {
+fn renaming_project_after_kimi_delta_preserves_answer_and_source() {
     run(async {
         let mut f = fixture();
         let cancel = Cancellation::default();
@@ -704,7 +588,7 @@ fn renaming_project_after_kimi_delta_preserves_answer_source_and_cleanup() {
             .await
             .unwrap();
         let completion = tokio::spawn(handle.await_response());
-        progress_count(&h.events, &h.changed, 9).await;
+        journal_stage(&f.temp.path().join("native.journal"), "chunk").await;
         assert!(!completion.is_finished());
         let displaced = f.temp.path().join("displaced-project");
         std::fs::rename(f.projects[0].0.root(), &displaced).unwrap();
@@ -721,26 +605,8 @@ fn renaming_project_after_kimi_delta_preserves_answer_source_and_cleanup() {
             panic!("call tool result")
         };
         let payload = toon(&result);
-        assert_eq!(result.is_error, Some(false), "{payload}");
-        assert_eq!(payload["status"], "answer");
-        assert!(payload["generation"]["version"].is_u64());
-        assert!(payload["generation"].get("corpus_uri").is_none());
-        assert_eq!(payload["provided_slugs"], json!(["Paris"]));
-        assert!(payload["execution_error"].is_null(), "{payload}");
-        assert!(payload["delivery_error"].is_null(), "{payload}");
-        assert_eq!(payload["receipt"]["provider"], "kimi");
-        assert_eq!(payload["receipt"]["completion"]["answer"], peer::ANSWER);
-        assert_eq!(payload["receipt"]["session_id"], peer::SESSION);
-        assert_eq!(payload["receipt"]["prompt_id"], peer::PROMPT);
-        assert_eq!(payload["receipt"]["turn_id"], 7);
-        assert_joined(&payload);
-        assert_eq!(payload["receipt"]["process"]["clean"], true);
-        assert_eq!(payload["receipt"]["process"]["status_code"], 0);
-        let native: Value =
-            serde_json::from_str(payload["receipt"]["native_result_json"].as_str().unwrap())
-                .unwrap();
-        assert_eq!(native["type"], "turn.ended");
-        assert_eq!(native["reason"], "completed");
+        assert_ne!(result.is_error, Some(true), "{payload}");
+        assert_eq!(payload, answered());
         let journal: Vec<Value> = std::fs::read_to_string(f.temp.path().join("native.journal"))
             .unwrap()
             .lines()
@@ -753,18 +619,6 @@ fn renaming_project_after_kimi_delta_preserves_answer_source_and_cleanup() {
         assert_eq!(documentary["question"], arguments()["question"]);
         assert_eq!(documentary["pages"][0]["slug"], "Paris");
         assert_eq!(documentary["pages"][0]["body"], "Paris é a capital.\n");
-        {
-            let seen = h.events.lock().unwrap();
-            let messages: Vec<_> = seen
-                .iter()
-                .filter_map(|seen| match seen {
-                    Seen::Progress(value) => value.message.as_deref(),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(payload["receipt"]["accepted_notifications"], messages.len());
-            assert!(matches!(seen.last(), Some(Seen::Final)));
-        }
         h.stop().await;
         stop(&f, served, &record, ctx.snapshot()).await;
     });
@@ -791,7 +645,7 @@ fn actual_source_shutdown_joins_active_kimi_after_abandoned_request_waiter() {
             .await
             .unwrap();
         let completion = tokio::spawn(request.await_response());
-        progress_count(&h.events, &h.changed, 9).await;
+        journal_stage(&f.temp.path().join("native.journal"), "chunk").await;
         assert!(!completion.is_finished());
         completion.abort();
         let _ = completion.await;

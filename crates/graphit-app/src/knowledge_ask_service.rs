@@ -7,7 +7,6 @@ use graphit_ai::{
     cli_antigravity_wire::AntigravityEventData,
     cli_claude::Claude,
     cli_claude_wire::ClaudeEventData,
-    cli_codex::CodexReceipt,
     cli_codex_wire::CodexWireLimits,
     cli_cursor::Cursor,
     cli_cursor_wire::CursorEventData,
@@ -16,7 +15,7 @@ use graphit_ai::{
     cli_provider::CliCompletionProvider,
     cli_qwen::Qwen,
     cli_qwen_wire::QwenEventData,
-    cli_stream::{ObservedInit, StreamLimits, StreamProtocol, StreamReceipt},
+    cli_stream::{StreamLimits, StreamProtocol},
     codex_completion::CompletionLimits,
     knowledge_conversation::{ConversationEngine, ConversationError},
 };
@@ -26,7 +25,7 @@ use graphit_data::knowledge_index::{KnowledgeIndexContentLimits, KnowledgeIndexR
 use graphit_hub::{NativeBinding, policy::RequestContext};
 use graphit_process::{
     Cleanup, HostLimits, HostReadiness, HostReport, HostShutdown, HostShutdownObservation, Limits,
-    PendingHost, ProcessHost, RemainingProcess, RepairObservation, Request,
+    PendingHost, ProcessHost, RepairObservation, Request,
 };
 #[cfg(all(test, unix))]
 use std::time::Duration;
@@ -78,11 +77,6 @@ enum HostOwner {
     // Empty terminal payloads retain the drained phase after reporting its outcome.
     Joined(Option<HostReport>),
     JoinFailed(Option<tokio::task::JoinError>),
-}
-
-struct RetainedProcess {
-    process: Arc<tokio::sync::Mutex<RemainingProcess>>,
-    _prompt_file: Option<tempfile::TempPath>,
 }
 
 /// Capture one provider/program selection without filesystem or environment discovery.
@@ -175,7 +169,6 @@ impl AskAvailability {
             kiro_processes: Mutex::new(Vec::new()),
             opencode,
             shutdown: tokio::sync::Mutex::new(None),
-            remaining: Mutex::new(Vec::new()),
             kimi: Mutex::new(Vec::new()),
             conversations: Mutex::new(Vec::new()),
             cleanup_failure: Mutex::new(None),
@@ -221,7 +214,6 @@ pub(crate) struct AskService {
     kiro_processes: Mutex<Vec<Arc<crate::knowledge_kiro_process::KiroProcessOwner>>>,
     opencode: Option<OpenCodeProcesses>,
     shutdown: tokio::sync::Mutex<Option<HostOwner>>,
-    remaining: Mutex<Vec<RetainedProcess>>,
     kimi: Mutex<Vec<Arc<graphit_ai::cli_kimi::KimiServer>>>,
     conversations: Mutex<Vec<Arc<crate::knowledge_conversation::ConversationCustodyEntry>>>,
     cleanup_failure: Mutex<Option<Cleanup>>,
@@ -252,9 +244,6 @@ impl AskService {
             stdin: None,
             limits: self.policy.process,
         }
-    }
-    pub(crate) fn retain_copilot(&self, receipt: &mut graphit_ai::cli_copilot::CopilotReceipt) {
-        self.retain_process(receipt.process_mut());
     }
     pub(crate) fn is_kimi(&self) -> bool {
         self.provider == CliCompletionProvider::Kimi
@@ -739,14 +728,6 @@ impl AskService {
             response_bytes: self.policy.completion.max_response_bytes,
         }
     }
-    /// Transfer immediately; a prompt file lives as long as its process.
-    pub(crate) fn retain_stream<P: StreamProtocol>(
-        &self,
-        receipt: &mut StreamReceipt<P>,
-        prompt_file: Option<tempfile::TempPath>,
-    ) {
-        self.retain_owned(receipt.process_mut(), prompt_file);
-    }
     pub async fn ready(&self, original: &RequestContext<'_>) -> io::Result<()> {
         let deadline = original.snapshot().required_deadline()?;
         if self.kiro_engine().is_some() || self.is_opencode() {
@@ -785,50 +766,8 @@ impl AskService {
             limits: self.policy.process,
         }
     }
-    /// Transfer immediately, before any await can drop the borrowed receipt.
-    pub fn retain(&self, receipt: &mut CodexReceipt<'_>) {
-        self.retain_process(receipt.process_mut());
-    }
-    fn retain_process(
-        &self,
-        process: Option<&mut Result<graphit_process::Outcome, graphit_process::Failure>>,
-    ) {
-        self.retain_owned(process, None);
-    }
-    fn retain_owned(
-        &self,
-        process: Option<&mut Result<graphit_process::Outcome, graphit_process::Failure>>,
-        prompt_file: Option<tempfile::TempPath>,
-    ) {
-        let remaining = match process {
-            Some(Ok(process)) => process.remaining.take(),
-            Some(Err(process)) => process.remaining.take(),
-            None => None,
-        };
-        if let Some(remaining) = remaining {
-            self.remaining
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .push(RetainedProcess {
-                    process: Arc::new(tokio::sync::Mutex::new(remaining)),
-                    _prompt_file: prompt_file,
-                });
-        }
-    }
     pub fn stop(&self) {
         self.stop.cancel();
-    }
-    fn observed(&self, record: &Arc<tokio::sync::Mutex<RemainingProcess>>, cleanup: Cleanup) {
-        if !matches!(cleanup, Cleanup::Complete | Cleanup::NotSpawned) {
-            self.cleanup_failure
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .get_or_insert(cleanup);
-        }
-        self.remaining
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .retain(|retained| !Arc::ptr_eq(&retained.process, record));
     }
     /// One observation pass over existing owners, without a wait queue or polling.
     /// An immediate repair bound observes completed records and preserves pending ones.
@@ -837,21 +776,6 @@ impl AskService {
         self.reap_kimi(Instant::now()).await;
         self.reap_kiro(Instant::now()).await;
         self.reap_conversations(Instant::now(), false).await;
-        let records = self
-            .remaining
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .iter()
-            .map(|record| Arc::clone(&record.process))
-            .collect::<Vec<_>>();
-        for record in records {
-            if let Ok(mut process) = record.try_lock()
-                && let RepairObservation::Observed { cleanup, .. } =
-                    process.repair(Instant::now()).await
-            {
-                self.observed(&record, cleanup);
-            }
-        }
     }
     /// Waiters borrow durable owners. Cancelling a waiter never aborts the Host join.
     pub async fn shutdown(&self) -> io::Result<()> {
@@ -927,23 +851,7 @@ impl AskService {
         {
             *owner = Some(HostOwner::Joined(Some(report)));
         }
-        let records = self
-            .remaining
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .iter()
-            .map(|record| Arc::clone(&record.process))
-            .collect::<Vec<_>>();
         let mut pending = false;
-        for record in records {
-            let mut process = record.lock().await;
-            match process.repair(deadline).await {
-                RepairObservation::Pending { .. } => pending = true,
-                RepairObservation::Observed { cleanup, .. } => {
-                    self.observed(&record, cleanup);
-                }
-            }
-        }
         let joined = matches!(owner.as_ref(), Some(HostOwner::Joined(_)));
         pending |= self.reap_conversations(deadline, joined).await;
         pending |= self.reap_kimi(deadline).await;
@@ -1265,7 +1173,6 @@ pub(crate) mod tests {
             stop,
             host: Mutex::new(Some(Arc::new(host))),
             shutdown: tokio::sync::Mutex::new(None),
-            remaining: Mutex::new(Vec::new()),
             kimi: Mutex::new(Vec::new()),
             conversations: Mutex::new(Vec::new()),
             cleanup_failure: Mutex::new(None),
@@ -1368,7 +1275,6 @@ pub(crate) mod tests {
             stop,
             host: Mutex::new(Some(Arc::new(host))),
             shutdown: tokio::sync::Mutex::new(None),
-            remaining: Mutex::new(Vec::new()),
             kimi: Mutex::new(Vec::new()),
             conversations: Mutex::new(Vec::new()),
             cleanup_failure: Mutex::new(None),
@@ -1792,114 +1698,6 @@ pub(crate) mod tests {
 
     #[tokio::test]
     #[cfg(unix)]
-    async fn normal_reap_receipt_preserves_cancelled_terminal_cleanup() {
-        use std::os::unix::process::ExitStatusExt;
-
-        // A real startup observation precedes cancellation. Normal cleanup may
-        // finish completely; no scheduling-dependent residual is required.
-        struct Started {
-            entered: Option<tokio::sync::oneshot::Sender<()>>,
-            stdout: usize,
-        }
-        impl graphit_process::IncrementalSink for Started {
-            async fn push<'a>(
-                &'a mut self,
-                chunk: graphit_process::Chunk<'a>,
-                _: &'a SnapshotContext,
-            ) -> Result<(), graphit_process::SinkFailure> {
-                if chunk.stream() == graphit_process::Stream::Stdout {
-                    self.stdout += chunk.bytes().len();
-                    assert!(self.stdout <= b"started\n".len());
-                    if self.stdout == b"started\n".len() {
-                        self.entered.take().unwrap().send(()).unwrap();
-                    }
-                }
-                Ok(())
-            }
-        }
-        let temp = tempfile::tempdir().unwrap();
-        let program = temp.path().join("native-process");
-        crate::test_agent_fixture::install(
-            &program,
-            serde_json::json!({
-                "kind":"raw", "process":{"stdout":"started\n","hold":true}
-            }),
-        );
-
-        let stop = Cancellation::default();
-        let host = ProcessHost::install(&stop, HostLimits::new(2, 2).unwrap()).unwrap();
-        assert!(matches!(
-            host.ready(Instant::now() + Duration::from_secs(5)).await,
-            HostReadiness::Ready
-        ));
-        let service = AskService {
-            program,
-            provider: CliCompletionProvider::Codex,
-            kiro_slots: Arc::new(tokio::sync::Semaphore::new(2)),
-            kiro_processes: Mutex::new(Vec::new()),
-            opencode: None,
-            environment: Vec::new(),
-            policy: AskLaunchPolicy::capture(),
-            stop,
-            host: Mutex::new(Some(Arc::new(host))),
-            shutdown: tokio::sync::Mutex::new(None),
-            remaining: Mutex::new(Vec::new()),
-            kimi: Mutex::new(Vec::new()),
-            conversations: Mutex::new(Vec::new()),
-            cleanup_failure: Mutex::new(None),
-        };
-        let original = Arc::new(SnapshotContext::new(
-            Instant::now() + Duration::from_secs(10),
-            Cancellation::default(),
-        ));
-        let mut request = service.request(temp.path(), "unused-model");
-        request.args.clear();
-        let host = service.host().unwrap();
-        let (_stop, receiver) = graphit_process::operation(&original, &host).unwrap();
-        let (entered, started) = tokio::sync::oneshot::channel();
-        let mut sink = Started {
-            entered: Some(entered),
-            stdout: 0,
-        };
-        let mut execution = Box::pin(graphit_process::run(
-            request,
-            graphit_process::Retention::None,
-            &mut sink,
-            receiver,
-        ));
-        tokio::select! {
-            ready = started => ready.expect("the real child must deliver its startup bytes"),
-            result = &mut execution => panic!("held child returned before cancellation: {result:?}"),
-        }
-        service.reap().await;
-        assert!(service.remaining.lock().unwrap().is_empty());
-        assert!(!original.cancellation().is_cancelled());
-        original.cancellation().cancel();
-        let mut result = execution.await;
-        let failure = result
-            .as_ref()
-            .expect_err("the original was actually cancelled");
-        assert_eq!(failure.reason, graphit_process::Reason::Cancelled);
-        assert_eq!(failure.cleanup, Cleanup::Complete);
-        assert_eq!(failure.status.unwrap().signal(), Some(nix::libc::SIGTERM));
-        assert_eq!(failure.pipes.stdout, graphit_process::PipeEnd::Eof);
-        assert_eq!(failure.pipes.stderr, graphit_process::PipeEnd::Eof);
-        assert_eq!(failure.observed.stdout, b"started\n".len() as u64);
-        assert_eq!(failure.delivered.stdout, b"started\n".len() as u64);
-        assert_eq!(failure.observed.stderr, 0);
-        assert_eq!(failure.delivered.stderr, 0);
-        assert!(failure.remaining.is_none());
-        service.retain_process(Some(&mut result));
-        assert!(service.remaining.lock().unwrap().is_empty());
-        drop(host);
-        service.shutdown().await.unwrap();
-        service.reap().await;
-        assert!(service.remaining.lock().unwrap().is_empty());
-        assert!(service.cleanup_failure.lock().unwrap().is_none());
-        service.shutdown().await.unwrap();
-    }
-    #[tokio::test]
-    #[cfg(unix)]
     async fn kiro_internal_future_drop_keeps_user_writer_until_owned_child_join() {
         kiro_drop_stage(false).await;
     }
@@ -1986,11 +1784,7 @@ pub(crate) mod tests {
         if after_receipt {
             let receipt = future.as_mut().await.unwrap();
             assert!(receipt.response().is_some());
-            assert!(
-                !owner.public_observation().await["joined"]
-                    .as_bool()
-                    .unwrap()
-            );
+            assert!(!owner.clean_joined().await);
         } else {
             tokio::select! {
                 ()=notified.notified()=>{},
@@ -2024,11 +1818,6 @@ pub(crate) mod tests {
                 scope.runtime_root().join("artifact-store.lock")
             )
             .unwrap()
-        );
-        assert!(
-            owner.public_observation().await["joined"]
-                .as_bool()
-                .unwrap()
         );
         service.shutdown().await.unwrap();
     }
@@ -2168,13 +1957,11 @@ pub(crate) mod tests {
     }
 }
 
-/// Launch, conversation binding and receipt projection of one stream-JSON CLI.
+/// Launch and conversation binding of one stream-JSON CLI.
 pub(crate) trait StreamCli: StreamProtocol + 'static {
-    /// Public provider name in receipts, progress events and conversation bindings.
+    /// Public provider name in progress events and conversation bindings.
     const PROVIDER: &'static str;
     const ENGINE: ConversationEngine;
-    /// Whether receipts report frame classification.
-    const CLASSIFIED: bool = true;
     /// Whether events before the native init frame are rejected by conversations.
     const INIT_FIRST: bool = false;
     /// Diagnostic prefix when preparing native input fails.
@@ -2201,19 +1988,9 @@ pub(crate) trait StreamCli: StreamProtocol + 'static {
         id: &str,
         original: &Arc<SnapshotContext>,
     ) -> bool;
-    /// Provider observations added to every receipt projection.
-    fn project(_receipt: &StreamReceipt<Self>, _value: &mut serde_json::Value) {}
-    /// Observations added only to one-shot Ask receipts.
-    fn project_ask(_receipt: &StreamReceipt<Self>, _value: &mut serde_json::Value) {}
 }
 fn stream_args(items: &[&str]) -> Vec<OsString> {
     items.iter().map(OsString::from).collect()
-}
-fn project_init(init: Option<&ObservedInit>, value: &mut serde_json::Value) {
-    if let Some(init) = init {
-        value["observed_init"] =
-            serde_json::json!({"session_id":init.session_id,"model":init.model});
-    }
 }
 fn private_prompt(prompt: &str) -> io::Result<tempfile::TempPath> {
     use std::io::Write;
@@ -2267,9 +2044,6 @@ impl StreamCli for Claude {
             _ => None,
         }
     }
-    fn project(receipt: &StreamReceipt<Self>, value: &mut serde_json::Value) {
-        project_init(receipt.observed_init(), value);
-    }
 }
 impl StreamCli for Qwen {
     const PROVIDER: &'static str = "qwen";
@@ -2315,9 +2089,6 @@ impl StreamCli for Qwen {
             _ => None,
         }
     }
-    fn project(receipt: &StreamReceipt<Self>, value: &mut serde_json::Value) {
-        project_init(receipt.observed_init(), value);
-    }
 }
 impl StreamCli for Cursor {
     const PROVIDER: &'static str = "cursor";
@@ -2361,20 +2132,10 @@ impl StreamCli for Cursor {
             _ => None,
         }
     }
-    fn project(receipt: &StreamReceipt<Self>, value: &mut serde_json::Value) {
-        project_init(receipt.observed_init(), value);
-    }
-    fn project_ask(receipt: &StreamReceipt<Self>, value: &mut serde_json::Value) {
-        if let Some(result) = receipt.observed_result() {
-            value["observed_result"] = serde_json::json!({"duration_ms":result.duration_ms,
-                "duration_api_ms":result.duration_api_ms, "request_id":result.request_id});
-        }
-    }
 }
 impl StreamCli for Grok {
     const PROVIDER: &'static str = "grok";
     const ENGINE: ConversationEngine = ConversationEngine::Grok;
-    const CLASSIFIED: bool = false;
     const INPUT_ERROR: &'static str = "Grok prompt input";
     fn request(
         service: &AskService,
@@ -2411,7 +2172,6 @@ impl StreamCli for Grok {
 impl StreamCli for Antigravity {
     const PROVIDER: &'static str = "antigravity";
     const ENGINE: ConversationEngine = ConversationEngine::Antigravity;
-    const CLASSIFIED: bool = false;
     const INIT_FIRST: bool = true;
     const INPUT_ERROR: &'static str = "Antigravity input";
     fn request(
@@ -2451,12 +2211,6 @@ impl StreamCli for Antigravity {
         match data {
             AntigravityEventData::Init(init) => Some(&init.conversation_id),
             _ => None,
-        }
-    }
-    fn project(receipt: &StreamReceipt<Self>, value: &mut serde_json::Value) {
-        if let Some(init) = receipt.observed_init() {
-            value["observed_init"] =
-                serde_json::json!({"session_id":init.session_id,"model":init.model});
         }
     }
 }

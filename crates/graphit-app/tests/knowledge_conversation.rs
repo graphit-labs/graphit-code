@@ -1048,24 +1048,25 @@ impl rmcp::ClientHandler for ProgressWitness {
         }
     }
 }
+/// The `{error:{code,message}}` of a failed `/admin/mcp` result.
+fn tool_error(result: &rmcp::model::CallToolResult) -> (&str, &str) {
+    assert_eq!(result.is_error, Some(true), "{result:?}");
+    let error = &result.structured_content.as_ref().expect("error body")["error"];
+    (
+        error["code"].as_str().expect("error code"),
+        error["message"].as_str().expect("error message"),
+    )
+}
 fn assert_blocked_turn_expired(result: &rmcp::model::CallToolResult) {
-    assert_eq!(result.is_error, Some(true));
-    if let Some(payload) = &result.structured_content {
-        // The native worker can return at the same instant as the wire timer.
-        assert_eq!(payload["delivery_error"], "CancelledOrExpired");
-        assert!(payload["receipt"]["completion"].get("answer").is_none());
-        assert!(payload["receipt"].get("native_result").is_none());
-        assert!(payload["receipt"].get("native_result_json").is_none());
-        assert!(payload["persistence"].get("conversation").is_none());
-    } else {
-        assert_eq!(
-            result
-                .content
-                .first()
-                .and_then(|block| block.as_text())
-                .map(|text| text.text.as_str()),
-            Some("Knowledge conversation deadline")
-        );
+    // The native worker can return at the same instant as the wire timer.
+    match tool_error(result) {
+        ("cancelled", _) => {}
+        (code, message) => {
+            assert_eq!(
+                (code, message),
+                ("failed", "Knowledge conversation deadline")
+            )
+        }
     }
 }
 #[test]
@@ -1142,11 +1143,9 @@ fn trusted_factory_optin_defaults_off_and_incoming_create_resume_reopen_is_priva
                 result.structured_content
             );
             let payload = result.structured_content.unwrap();
-            assert_eq!(payload["persistence"]["status"], "persisted");
-            assert_eq!(
-                payload["persistence"]["conversation"]["conversation_id"],
-                "graphit-A"
-            );
+            assert!(payload["answer"].is_string());
+            assert_eq!(payload["sources"], json!(["Paris"]));
+            assert_eq!(payload["conversation"]["conversation_id"], "graphit-A");
             assert!(!payload.to_string().contains("private-fixture-native"));
             assert!(!payload.to_string().contains("thread_id"));
         }
@@ -1390,17 +1389,12 @@ fn incoming_denials_native_failures_and_binding_change_keep_real_receipts() {
                 )
                 .await
                 .unwrap();
-            assert_eq!(result.is_error, Some(true));
+            let (code, message) = tool_error(&result);
+            assert!(!code.is_empty(), "{query}: {message}");
             let payload = result.structured_content.unwrap();
-            assert!(payload.get("receipt").is_some());
-            assert!(payload["receipt"].get("process").is_some());
-            assert!(payload["receipt"].get("usage").is_some());
+            assert!(payload.get("answer").is_none(), "{query}: {payload}");
             assert!(!payload.to_string().contains("different-private-native"));
             assert!(!payload.to_string().contains("private-fixture-native"));
-            assert!(payload["receipt"]["completion"].get("answer").is_none());
-            if query == "mismatch" || query == "missing" {
-                assert_eq!(payload["persistence"]["status"], "failed");
-            }
         }
         let listed = client
             .call_tool(
@@ -1470,10 +1464,7 @@ fn actual_selected_digest_changes_deny_resume_but_unrelated_publication_keeps_it
                         .contains("BindingChanged")
                 );
             } else {
-                assert_eq!(
-                    result.structured_content.as_ref().unwrap()["persistence"]["status"],
-                    "persisted",
-                );
+                assert!(result.structured_content.as_ref().unwrap()["conversation"].is_object());
             }
             if phase > 0 {
                 assert_eq!(f.launches().len(), 2);
@@ -1913,19 +1904,13 @@ fn actual_post_effect_expiry_denies_delivery_and_project_rename_preserves_it() {
             let result = call.await.unwrap();
             if physical {
                 std::fs::rename(&moved, f.project.root()).unwrap();
-            }
-            assert_eq!(result.is_error, Some(!physical));
-            let payload = result.structured_content.unwrap();
-            assert!(payload.get("receipt").is_some());
-            assert!(payload["receipt"].get("process").is_some());
-            if physical {
-                assert!(payload["receipt"]["completion"]["answer"].is_string());
-                assert_eq!(payload["persistence"]["status"], "persisted");
-                assert!(payload["persistence"]["conversation"].is_object());
+                assert_eq!(result.is_error, Some(false), "{result:?}");
+                let payload = result.structured_content.unwrap();
+                assert!(payload["answer"].is_string());
+                assert!(payload["conversation"].is_object());
             } else {
-                assert!(payload["receipt"]["completion"].get("answer").is_none());
-                assert!(payload["persistence"].get("conversation").is_none());
-                assert_eq!(payload["persistence"]["status"], "denied");
+                let (code, message) = tool_error(&result);
+                assert_eq!(code, "permission_denied", "{message}");
             }
             assert_eq!(f.launches().len(), 1);
             client.cancel().await.unwrap();
@@ -2070,8 +2055,7 @@ async fn wait_for_launches(f: &Fixture, count: usize) {
     .unwrap();
 }
 #[test]
-fn actual_progress_is_private_and_post_effect_store_failure_keeps_receipt_and_writer_serialization()
-{
+fn actual_progress_is_private_and_post_effect_store_failure_is_not_saved_and_writer_serialized() {
     native_test(async {
         let broker = Broker::new().await;
         let f = Fixture::new(&broker).await;
@@ -2128,12 +2112,8 @@ fn actual_progress_is_private_and_post_effect_store_failure_keeps_receipt_and_wr
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
         f.release_turn("wait for store fault");
         let result = fault.await.unwrap();
-        assert_eq!(result.is_error, Some(true));
-        let payload = result.structured_content.unwrap();
-        assert_eq!(payload["persistence"]["status"], "failed");
-        assert!(payload["receipt"].get("process").is_some());
-        assert_eq!(payload["receipt"]["usage"]["provenance"], "observed");
-        assert!(payload["receipt"]["completion"].get("answer").is_none());
+        let (code, message) = tool_error(&result);
+        assert_eq!(code, "conversation_not_saved", "{message}");
         assert_eq!(
             std::fs::read(&target).unwrap(),
             b"foreign-owned-destination"
@@ -2329,30 +2309,12 @@ fn expired_grant_or_original_deadline_after_user_writer_wait_denies_before_child
                     .unwrap()
             };
             assert!(f.launches().is_empty());
-            assert_eq!(result.is_error, Some(true));
-            let error_text = result
-                .content
-                .first()
-                .and_then(|block| block.as_text())
-                .map(|text| text.text.as_str());
             if deadline {
-                if let Some(payload) = &result.structured_content {
-                    assert_eq!(payload["status"], "failed");
-                    assert_eq!(payload["delivery_error"], "CancelledOrExpired");
-                    assert_eq!(
-                        payload["error_content"][0]["text"],
-                        "Knowledge conversation: Request"
-                    );
-                    assert!(payload.get("receipt").is_none());
-                } else {
-                    assert_eq!(error_text, Some("Knowledge conversation deadline"));
-                }
+                assert_blocked_turn_expired(&result);
             } else {
                 assert_eq!(
-                    error_text,
-                    Some(
-                        "Knowledge conversation authorization changed while waiting for USER writer"
-                    )
+                    tool_error(&result).1,
+                    "Knowledge conversation authorization changed while waiting for USER writer"
                 );
             }
             client.cancel().await.unwrap();
@@ -2461,8 +2423,8 @@ fn actual_http_request_cancel_keeps_worker_and_user_writer_until_process_finishe
         let resumed = second.await.unwrap();
         assert_eq!(resumed.is_error, Some(false));
         let payload = resumed.structured_content.unwrap();
-        assert_eq!(payload["persistence"]["status"], "persisted");
-        assert!(payload["receipt"].get("process").is_some());
+        assert!(payload["answer"].is_string());
+        assert!(payload["conversation"].is_object());
         assert!(!payload.to_string().contains("private-fixture-native"));
         assert_eq!(f.launches().len(), before + 2);
         assert!(!graphit_core::file_lock::FileLock::is_locked(&writer_path).unwrap());
@@ -2508,16 +2470,9 @@ fn kiro_v3_actual_create_continue_reopen_is_private_and_selected_binding_is_fres
                     result.structured_content
                 );
                 let payload = result.structured_content.unwrap();
-                assert_eq!(
-                    payload["receipt"]["completion"]["answer"],
-                    "fresh fixture answer"
-                );
-                assert_eq!(payload["receipt"]["process"]["joined"], true);
-                assert_eq!(payload["persistence"]["status"], "persisted");
-                assert_eq!(
-                    payload["persistence"]["conversation"]["conversation_id"],
-                    "kiro-A"
-                );
+                assert_eq!(payload["answer"], "fresh fixture answer");
+                assert_eq!(payload["sources"], json!(["Paris"]));
+                assert_eq!(payload["conversation"]["conversation_id"], "kiro-A");
                 assert!(!payload.to_string().contains("private-kiro-fixture-session"));
                 assert!(!payload.to_string().contains("old history"));
             }
@@ -2623,23 +2578,21 @@ fn kiro_partial_retains_real_session_and_load_failure_never_falls_back_to_new() 
                 )
                 .await
                 .unwrap();
-            let payload = result.structured_content.unwrap();
             if mode == "answer" {
-                assert_eq!(result.is_error, Some(false));
+                assert_eq!(result.is_error, Some(false), "{result:?}");
+                // The later continuation proves the partial turn kept its real session.
                 assert_eq!(
-                    payload["receipt"]["completion"]["answer"],
+                    result.structured_content.as_ref().unwrap()["answer"],
                     "fresh fixture answer"
                 );
             } else {
-                assert_eq!(result.is_error, Some(true));
-                assert!(payload["receipt"]["completion"].get("answer").is_none());
-                if mode == "partial" {
-                    assert_eq!(payload["persistence"]["status"], "persisted");
-                } else {
-                    assert_eq!(payload["receipt"]["load_response_observed"], false);
-                }
+                tool_error(&result);
             }
-            assert!(!payload.to_string().contains("private-kiro-fixture-session"));
+            assert!(
+                !serde_json::to_string(&result)
+                    .unwrap()
+                    .contains("private-kiro-fixture-session")
+            );
             client.cancel().await.unwrap();
             stop.cancel();
             running.await.unwrap().unwrap();
@@ -2715,9 +2668,10 @@ fn kiro_native_frame_stderr_and_deadline_errors_do_not_deliver_partial_answers()
                     .unwrap()
                     .contains("private-kiro-fixture-session")
             );
-            if let Some(payload) = &result.structured_content {
-                assert!(payload["receipt"]["completion"].get("answer").is_none());
-            }
+            assert!(
+                result.structured_content.as_ref().unwrap()["error"]["code"].is_string(),
+                "{mode}: {result:?}"
+            );
             client.cancel().await.unwrap();
             stop.cancel();
             running.await.unwrap().unwrap();
@@ -2922,20 +2876,10 @@ fn kiro_actual_progress_precedes_terminal_with_store_conflict_or_project_rename(
             let result = execution.await.unwrap();
             if physical {
                 std::fs::rename(&moved, f.project.root()).unwrap();
-            }
-            assert_eq!(result.is_error, Some(!physical));
-            let payload = result.structured_content.unwrap();
-            assert_eq!(
-                payload["persistence"]["status"],
-                if physical { "persisted" } else { "failed" }
-            );
-            assert_eq!(payload["receipt"]["new_response_observed"], true);
-            if !physical {
-                assert_eq!(payload["receipt"]["stop_reason"], "EndTurn");
-            }
-            assert_eq!(payload["receipt"]["process"]["joined"], true);
-            if physical {
-                assert!(payload["receipt"]["completion"]["answer"].is_string());
+                assert_eq!(result.is_error, Some(false), "{result:?}");
+                let payload = result.structured_content.unwrap();
+                assert!(payload["answer"].is_string());
+                assert!(payload["conversation"].is_object());
                 assert!(target.is_file());
                 let listed = client
                     .call_tool(
@@ -2957,7 +2901,8 @@ fn kiro_actual_progress_precedes_terminal_with_store_conflict_or_project_rename(
                     1
                 );
             } else {
-                assert!(payload["receipt"]["completion"].get("answer").is_none());
+                let (code, message) = tool_error(&result);
+                assert_eq!(code, "conversation_not_saved", "{message}");
                 assert_eq!(
                     std::fs::read(&target).unwrap(),
                     b"foreign-owned-destination"
@@ -3144,15 +3089,10 @@ fn kiro_clear_v3_uses_private_user_locator_after_corpus_change_and_metadata_dele
                 "native clear result {:?}",
                 result.structured_content
             );
-            let payload = result.structured_content.unwrap();
-            assert_eq!(payload["status"], "cleared");
-            assert_eq!(payload["receipt"]["delete_capability"], true);
-            assert_eq!(payload["receipt"]["delete_response_observed"], true);
-            assert_eq!(payload["receipt"]["driver_success"], true);
-            assert_eq!(payload["receipt"]["process"]["joined"], true);
-            assert_eq!(payload["local_deletion"]["status"], "deleted");
-            assert!(payload["receipt"].get("completion").is_none());
-            assert!(!payload.to_string().contains("private-kiro-fixture-session"));
+            assert_eq!(
+                result.structured_content.unwrap(),
+                json!({"conversation_id":"clear-selected"})
+            );
             assert!(!kiro_clear_record(&f, &broker).exists());
             let events = f.kiro_events();
             assert_eq!(events.iter().filter(|e| e.as_str() == "delete").count(), 1);
@@ -3253,47 +3193,12 @@ fn kiro_clear_missing_capability_sdk_error_and_other_user_preserve_binding_witho
                 )
                 .await
                 .unwrap();
-            assert_eq!(result.is_error, Some(true));
             if mode == "clear_pending" {
-                assert!(result.structured_content.is_none());
-                assert!(
-                    result.content[0]
-                        .as_text()
-                        .unwrap()
-                        .text
-                        .contains("deadline")
-                );
+                assert_blocked_turn_expired(&result);
             } else {
-                let public_text = result
-                    .content
-                    .first()
-                    .and_then(|content| content.as_text())
-                    .map(|content| content.text.to_ascii_lowercase())
-                    .unwrap_or_default();
-                let markers: Vec<_> = [
-                    "deadline",
-                    "cancelled",
-                    "unsupported",
-                    "invalid",
-                    "denied",
-                    "unavailable",
-                    "expired",
-                    "timed out",
-                ]
-                .into_iter()
-                .filter(|marker| public_text.contains(marker))
-                .collect();
-                assert!(
-                    result.structured_content.is_some(),
-                    "clear mode {mode} lacks receipt; public failure markers={markers:?}"
-                );
-                let payload = result.structured_content.unwrap();
-                assert_eq!(payload["receipt"]["delete_response_observed"], false);
-                assert_eq!(payload["local_deletion"]["status"], "retained");
-                if mode == "clear_error" {
-                    assert_eq!(payload["sdk_error_code"], -32603);
-                }
-                assert!(!payload.to_string().contains("private-kiro-fixture-session"));
+                let (code, message) = tool_error(&result);
+                assert_eq!(code, "clear_failed", "{mode}: {message}");
+                assert!(!message.contains("private-kiro-fixture-session"));
             }
             assert_eq!(
                 f.kiro_events()
@@ -3343,11 +3248,11 @@ fn kiro_clear_project_rename_after_initialize_preserves_actual_sdk_delete() {
         )
         .unwrap();
         let result = call.await.unwrap();
-        assert_eq!(result.is_error, Some(false));
-        let payload = result.structured_content.unwrap();
-        assert_eq!(payload["receipt"]["initialize_response_observed"], true);
-        assert_eq!(payload["receipt"]["delete_capability"], true);
-        assert_eq!(payload["receipt"]["delete_response_observed"], true);
+        assert_eq!(result.is_error, Some(false), "{result:?}");
+        assert_eq!(
+            result.structured_content.unwrap(),
+            json!({"conversation_id":"clear-selected"})
+        );
         assert_eq!(
             f.kiro_events()
                 .iter()
@@ -3355,7 +3260,6 @@ fn kiro_clear_project_rename_after_initialize_preserves_actual_sdk_delete() {
                 .count(),
             1
         );
-        assert_eq!(payload["local_deletion"]["status"], "deleted");
         assert!(!kiro_clear_record(&f, &broker).exists());
         std::fs::rename(moved, f.project.root()).unwrap();
         client.cancel().await.unwrap();
@@ -3408,23 +3312,26 @@ fn kiro_clear_native_response_survives_local_failure_or_project_rename() {
             )
             .unwrap();
             let result = call.await.unwrap();
-            assert_eq!(result.is_error, Some(!physical));
-            let payload = result.structured_content.unwrap();
-            assert_eq!(payload["receipt"]["delete_response_observed"], true);
-            assert_eq!(payload["receipt"]["process"]["joined"], true);
             if physical {
-                assert_eq!(payload["status"], "cleared");
-                assert_eq!(payload["local_deletion"]["status"], "deleted");
+                assert_eq!(result.is_error, Some(false), "{result:?}");
+                assert_eq!(
+                    result.structured_content.as_ref().unwrap(),
+                    &json!({"conversation_id":"clear-selected"})
+                );
                 std::fs::rename(moved, f.project.root()).unwrap();
             } else {
-                assert_ne!(payload["status"], "cleared");
-                assert_eq!(payload["local_deletion"]["status"], "failed");
-                assert!(payload["local_deletion"]["error"].is_string());
+                // The native session is gone; only the local record deletion failed.
+                let (code, message) = tool_error(&result);
+                assert_eq!(code, "clear_failed", "{message}");
                 std::fs::remove_dir(&record).unwrap();
                 std::fs::rename(saved, &record).unwrap();
             }
             assert_eq!(record.is_file(), !physical);
-            assert!(!payload.to_string().contains("private-kiro-fixture-session"));
+            assert!(
+                !serde_json::to_string(&result)
+                    .unwrap()
+                    .contains("private-kiro-fixture-session")
+            );
             assert!(!graphit_core::file_lock::FileLock::is_locked(&writer).unwrap());
             client.cancel().await.unwrap();
             stop.cancel();
@@ -3527,13 +3434,10 @@ fn missing_completion_program_rejects_incoming_conversation_before_locator_or_ch
                 )
                 .await
                 .unwrap();
-            assert_eq!(result.is_error, Some(true));
             assert!(
-                result
-                    .content
-                    .iter()
-                    .filter_map(|c| c.as_text())
-                    .any(|t| t.text.contains("configured captured completion provider"))
+                tool_error(&result)
+                    .1
+                    .contains("configured captured completion provider")
             );
         }
         let listed = client
@@ -3555,14 +3459,7 @@ fn missing_completion_program_rejects_incoming_conversation_before_locator_or_ch
         let deleted = client.call_tool(CallToolRequestParams::new("graphit_knowledge_conversation")
             .with_arguments(json!({"operation":"delete","provider":"broker","conversation_id":"missing-cli"}).as_object().unwrap().clone()))
             .await.unwrap();
-        assert_eq!(deleted.is_error, Some(true));
-        assert!(
-            deleted
-                .content
-                .iter()
-                .filter_map(|c| c.as_text())
-                .any(|t| t.text == "Knowledge conversation: Missing")
-        );
+        assert_eq!(tool_error(&deleted).1, "Knowledge conversation: Missing");
         assert!(f.launches().is_empty());
         assert_eq!(broker.state.calls.load(Ordering::SeqCst), 0);
         client.cancel().await.unwrap();
@@ -3652,18 +3549,10 @@ fn claude_incoming_continuity_cold_reopen_selected_binding_and_user_isolation() 
                     result.structured_content
                 );
                 let payload = result.structured_content.unwrap();
-                assert_eq!(payload["persistence"]["status"], "persisted");
-                assert_eq!(payload["persistence"]["conversation"]["engine"], "claude");
-                assert!(
-                    payload["persistence"]["conversation"]
-                        .get("native_id")
-                        .is_none()
-                );
-                assert_eq!(payload["receipt"]["completion"]["answer"], "Paris answer");
-                assert_eq!(
-                    payload["receipt"]["observed_init"]["model"],
-                    "observed-native"
-                );
+                assert_eq!(payload["answer"], "Paris answer");
+                assert_eq!(payload["sources"], json!(["Paris"]));
+                assert_eq!(payload["conversation"]["engine"], "claude");
+                assert!(payload["conversation"].get("native_id").is_none());
             }
             if restart == 1 {
                 let other =
@@ -3755,7 +3644,6 @@ fn claude_incoming_native_failures_never_publish_answer_or_create_binding() {
                 "{query}: {:?}",
                 result.structured_content
             );
-            let payload = result.structured_content.unwrap();
             let cause = match query {
                 "mismatch" => "Sink(ConsumerFailed)",
                 "native error" => "Provider",
@@ -3764,38 +3652,9 @@ fn claude_incoming_native_failures_never_publish_answer_or_create_binding() {
                 "nonzero" => "NonzeroExit",
                 _ => unreachable!(),
             };
-            assert_eq!(payload["execution_error"], cause, "{query}: {payload}");
-            assert_eq!(payload["receipt"]["classification"], "Structured");
-            let known = payload["receipt"]["known_events"].as_u64().unwrap();
-            if query == "mismatch" {
-                assert_eq!(known, 0, "refused Init is not an accepted known event");
-            } else {
-                assert!(known >= 1, "{query}: native Init prefix lost");
-            }
-            assert!(payload["receipt"]["frames"].as_u64().unwrap() >= 1);
-            assert!(payload["receipt"]["frames"].as_u64().unwrap() >= known);
-            assert!(
-                payload["receipt"]["process"]["observed"]["stdout"]
-                    .as_u64()
-                    .unwrap()
-                    > 0
-            );
-            if query != "mismatch" {
-                assert!(payload["receipt"]["accepted"]["stdout"].as_u64().unwrap() > 0);
-            }
-            if query == "nonzero" {
-                assert_eq!(payload["receipt"]["process"]["exit_code"], 7);
-            }
-
-            assert!(
-                payload["receipt"]["completion"].get("answer").is_none(),
-                "{query}: {payload}"
-            );
-            assert!(
-                payload["receipt"].get("native_result_json").is_none()
-                    || payload["receipt"]["native_result_json"].is_null()
-            );
-            assert!(payload["persistence"].get("conversation").is_none());
+            let (code, message) = tool_error(&result);
+            assert_eq!(code, "ask_failed", "{query}: {message}");
+            assert!(message.contains(cause), "{query}: {message}");
         }
         let listed = client
             .call_tool(
@@ -3973,22 +3832,20 @@ fn claude_incoming_progress_precedes_exit_and_actual_cleanup_releases_writer() {
                     else {
                         panic!("call result")
                     };
-                    let payload = result.structured_content.unwrap();
-                    assert_eq!(result.is_error, Some(mode == "store-fault"), "{payload}");
                     if mode == "store-fault" {
-                        assert_eq!(payload["persistence"]["status"], "failed");
-                        assert!(payload["receipt"]["completion"].get("answer").is_none());
-                        assert!(payload["receipt"]["native_result_json"].is_null());
+                        let (code, message) = tool_error(&result);
+                        assert_eq!(code, "conversation_not_saved", "{message}");
                         assert_eq!(
                             std::fs::read(&target).unwrap(),
                             b"foreign-owned-destination"
                         );
                     } else {
-                        assert_eq!(payload["persistence"]["status"], "persisted");
-                        assert!(payload["receipt"]["completion"]["answer"].is_string());
+                        assert_eq!(result.is_error, Some(false), "{result:?}");
+                        let payload = result.structured_content.unwrap();
+                        assert!(payload["answer"].is_string());
+                        assert!(payload["conversation"].is_object());
                         assert!(target.is_file());
                     }
-                    assert_eq!(payload["receipt"]["process"]["cleanup"], "Complete");
                 }
             }
             if mode == "cancel" {

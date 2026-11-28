@@ -324,9 +324,7 @@ async fn native_source_http_reranks_lexical_unknown_extents_and_reports_endpoint
         .unwrap();
     assert_eq!(error.is_error, Some(true), "{error:?}");
     let error = error.structured_content.unwrap();
-    assert_eq!(error["status"], "error");
-    assert_eq!(error["http_status"], 409);
-    assert_eq!(error["message"], "search reranking failed");
+    assert_eq!(error["error"]["message"], "search reranking failed");
     assert!(error["results"].is_null());
     let requests = wire.server.await.unwrap();
     assert_eq!(

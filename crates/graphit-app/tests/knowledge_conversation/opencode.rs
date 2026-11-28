@@ -117,15 +117,11 @@ fn record(f: &Fixture, broker: &Broker, id: &str) -> PathBuf {
 fn writer(f: &Fixture, broker: &Broker) -> PathBuf {
     conversation_turn_lock_path(&kiro_clear_user(f, broker))
 }
+/// A failed turn delivers only `{error:{code,message}}`, never an answer.
 fn assert_failed(result: &rmcp::model::CallToolResult) {
-    assert_eq!(result.is_error, Some(true));
-    if let Some(value) = &result.structured_content {
-        assert!(value["receipt"]["completion"].get("answer").is_none());
-        assert!(value["receipt"].get("native_result_json").is_none());
-        assert!(value["persistence"].get("conversation").is_none());
-    }
+    tool_error(result);
 }
-fn assert_success(result: rmcp::model::CallToolResult, native_id: &str, loaded: bool) {
+fn assert_success(result: rmcp::model::CallToolResult, native_id: &str) {
     assert_eq!(
         result.is_error,
         Some(false),
@@ -133,16 +129,9 @@ fn assert_success(result: rmcp::model::CallToolResult, native_id: &str, loaded: 
         result.structured_content
     );
     let value = result.structured_content.unwrap();
-    assert_eq!(value["persistence"]["status"], "persisted");
-    assert_eq!(value["persistence"]["conversation"]["engine"], "opencode");
-    assert_eq!(value["receipt"]["completion"]["answer"], ANSWER);
-    assert_eq!(
-        value["receipt"]["replayed_notifications"],
-        if loaded { 3 } else { 0 }
-    );
-    assert_eq!(value["receipt"]["accepted_notifications"], 1);
-    assert_eq!(value["receipt"]["sdk_driver_completed"], true);
-    assert_eq!(value["receipt"]["process"]["joined"], true);
+    assert_eq!(value["answer"], ANSWER);
+    assert_eq!(value["sources"], json!(["Paris"]));
+    assert_eq!(value["conversation"]["engine"], "opencode");
     assert!(!value.to_string().contains(native_id));
     assert!(!value.to_string().contains("private historical"));
 }
@@ -200,14 +189,13 @@ fn opencode_incoming_create_continue_cold_load_and_metadata_keep_native_identity
                     .await
                     .unwrap();
                 native_id = std::fs::read_to_string(f.opencode_path("session")).unwrap();
-                assert_success(created, &native_id, false);
+                assert_success(created, &native_id);
                 assert_success(
                     client
                         .call_tool(request("continue", "opencode-A"))
                         .await
                         .unwrap(),
                     &native_id,
-                    true,
                 );
                 let before = f.opencode_events().len();
                 let other =
@@ -229,7 +217,6 @@ fn opencode_incoming_create_continue_cold_load_and_metadata_keep_native_identity
                         .await
                         .unwrap(),
                     &native_id,
-                    true,
                 );
             } else {
                 let before = f.opencode_events().len();
@@ -380,7 +367,7 @@ fn opencode_user_alias_during_initialize_preserves_create_and_load() {
             std::fs::remove_file(&user_root).unwrap();
             std::fs::rename(&moved, &user_root).unwrap();
             let native_id = std::fs::read_to_string(f.opencode_path("session")).unwrap();
-            assert_success(result, &native_id, operation == "continue");
+            assert_success(result, &native_id);
             assert!(record(&f, &broker, "opencode-user-guard").is_file());
             assert!(
                 f.opencode_events()[from..]
@@ -391,7 +378,6 @@ fn opencode_user_alias_during_initialize_preserves_create_and_load() {
             assert_success(
                 call(&client, "continue", "opencode-user-guard").await,
                 &native_id,
-                true,
             );
         }
         client.cancel().await.unwrap();
@@ -437,7 +423,7 @@ fn opencode_project_renamed_after_replay_load_preserves_select_and_prompt() {
         let result = pending.await.unwrap();
         std::fs::rename(&moved, f.project.root()).unwrap();
         let native_id = std::fs::read_to_string(f.opencode_path("session")).unwrap();
-        assert_success(result, &native_id, true);
+        assert_success(result, &native_id);
         let events = f.opencode_events();
         assert!(events[from..].iter().any(|e| e == "select"));
         assert!(events[from..].iter().any(|e| e == "prompt_literal"));
@@ -496,11 +482,9 @@ fn opencode_post_effect_project_rename_preserves_current_prefix_and_delivery() {
         std::fs::rename(&moved, f.project.root()).unwrap();
         assert_eq!(result.is_error, Some(false));
         let value = result.structured_content.unwrap();
-        assert_eq!(value["receipt"]["accepted_notifications"], 1);
-        assert_eq!(value["receipt"]["process"]["joined"], true);
         assert!(record(&f, &broker, "opencode-prefix-denied").is_file());
-        assert_eq!(value["persistence"]["status"], "persisted");
-        assert_eq!(value["receipt"]["completion"]["answer"], ANSWER);
+        assert_eq!(value["answer"], ANSWER);
+        assert!(value["conversation"].is_object());
         let native_id = std::fs::read_to_string(f.opencode_path("session")).unwrap();
         assert!(!value.to_string().contains(&native_id));
         assert!(!graphit_core::file_lock::FileLock::is_locked(lock).unwrap());
@@ -535,10 +519,8 @@ fn opencode_actual_user_destination_conflict_suppresses_clean_native_answer() {
         std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o600)).unwrap();
         f.opencode_release("finish");
         let result = pending.await.unwrap();
-        assert_failed(&result);
-        let value = result.structured_content.unwrap();
-        assert_eq!(value["persistence"]["status"], "failed");
-        assert_eq!(value["receipt"]["process"]["joined"], true);
+        let (code, message) = tool_error(&result);
+        assert_eq!(code, "conversation_not_saved", "{message}");
         assert_eq!(
             std::fs::read(private).unwrap(),
             b"foreign-owned-destination"
@@ -565,8 +547,7 @@ fn opencode_original_deadline_after_native_prompt_never_commits_partial_answer()
         let client = rpc_client(&uri, &broker.state.token("caller-A", RESOURCE, expiry())).await;
         let result = call(&client, "create", "opencode-deadline").await;
         assert!(f.opencode_events().iter().any(|e| e == "prompt_literal"));
-        assert_failed(&result);
-        assert!(serde_json::to_string(&result).unwrap().contains("deadline"));
+        assert_blocked_turn_expired(&result);
         let private = record(&f, &broker, "opencode-deadline");
         let lock = writer(&f, &broker);
         assert!(!private.exists());

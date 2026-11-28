@@ -1,13 +1,13 @@
 //! Authenticated Ask dispatch and the public native-event projection.
 use super::*;
 use crate::knowledge_question::{
-    KnowledgeQuestionDisposition, KnowledgeQuestionError, KnowledgeQuestionModel,
-    KnowledgeQuestionResult, prepare_documentary_question,
+    KnowledgeQuestionDisposition, KnowledgeQuestionModel, KnowledgeQuestionResult,
+    prepare_documentary_question,
 };
 use graphit_ai::{
-    cli_codex::{CodexReceipt, CodexSink, CodexStreamLimits, run_codex},
+    cli_codex::{CodexSink, CodexStreamLimits, run_codex},
     cli_codex_wire::*,
-    codex_completion::{AttemptPurpose, CompletionOutcome, UsageEvidence},
+    codex_completion::{AttemptPurpose, CompletionOutcome},
 };
 use graphit_auth::ProjectRecordAuthority;
 use graphit_core::file_io::SnapshotContext;
@@ -28,9 +28,6 @@ mod opencode;
 pub(in crate::source_server) mod stream;
 
 pub(super) const TOOL: &str = "graphit_knowledge_ask";
-pub(super) fn available(state: &State) -> bool {
-    state.ask.as_ref().and_then(|ask| ask.service()).is_some()
-}
 #[derive(Deserialize)]
 #[serde(try_from = "AskWire")]
 pub(crate) struct AskArguments {
@@ -155,17 +152,17 @@ pub(super) async fn call(
     {
         let mut jobs = tokio::select! {
             jobs = state.jobs.lock() => jobs,
-            () = context.ct.cancelled() => return failure("Knowledge Ask request cancelled"),
-            () = state.stop.cancelled() => return failure("Knowledge Ask service stopped"),
-            () = tokio::time::sleep_until(deadline.into()) => return failure("Knowledge Ask request deadline expired"),
+            () = context.ct.cancelled() => return cancelled("Knowledge Ask request cancelled"),
+            () = state.stop.cancelled() => return cancelled("Knowledge Ask service stopped"),
+            () = tokio::time::sleep_until(deadline.into()) => return cancelled("Knowledge Ask request deadline expired"),
         };
         jobs.reap();
         if state.stop.is_cancelled() {
-            return failure("Knowledge Ask service stopped");
+            return cancelled("Knowledge Ask service stopped");
         }
         let owner = Arc::clone(&state);
-        // Native captures/Data reads run on the already-owned blocking executor.
-        // Cancellation of the HTTP waiter cannot drop this execution or its receipt.
+        // Native captures and Data reads run on the blocking executor; dropping the
+        // HTTP waiter cancels the work through the guard above.
         jobs.tasks.spawn_blocking(move || {
             let result = handle.block_on(execute(
                 &owner,
@@ -181,22 +178,10 @@ pub(super) async fn call(
         });
     }
     tokio::select! {
-        result = receive => match result {
-            Ok(result) => {
-                let denial = if context.ct.is_cancelled() || cancel.is_cancelled() {
-                    Some("Cancelled")
-                } else if state.stop.is_cancelled() {
-                    Some("ServiceStopped")
-                } else if Instant::now() >= deadline {
-                    Some("Deadline")
-                } else { None };
-                match denial { Some(reason) => delivery_denied(result, reason), None => result }
-            }
-            Err(_) => failure("Knowledge Ask native operation failed"),
-        },
-        () = context.ct.cancelled() => failure("Knowledge Ask request cancelled"),
-        () = state.stop.cancelled() => failure("Knowledge Ask service stopped"),
-        () = tokio::time::sleep_until(deadline.into()) => failure("Knowledge Ask request deadline expired"),
+        result = receive => result.unwrap_or_else(|_| failure("Knowledge Ask native operation failed")),
+        () = context.ct.cancelled() => cancelled("Knowledge Ask request cancelled"),
+        () = state.stop.cancelled() => cancelled("Knowledge Ask service stopped"),
+        () = tokio::time::sleep_until(deadline.into()) => cancelled("Knowledge Ask request deadline expired"),
     }
 }
 
@@ -363,7 +348,7 @@ pub(crate) async fn execute_admitted(
     if input.model.len() > service.policy.completion.max_model_id_bytes {
         return failure("Knowledge Ask model id limit");
     }
-    let (prepared, observation) = if let Some(selection) = &input.retrieval {
+    let prepared = if let Some(selection) = &input.retrieval {
         if selection.top_k.get() > service.policy.question.max_selected_pages.get() {
             return failure("Knowledge Ask selected pages limit");
         }
@@ -395,16 +380,17 @@ pub(crate) async fn execute_admitted(
             Err(error) => return failure(&format!("Knowledge Ask retrieval: {error}")),
         };
         let Some(documents) = result.selected else {
-            let status = result
+            let state = result
                 .observation
                 .get("state")
                 .and_then(Value::as_str)
                 .unwrap_or("unavailable");
-            return crate::mcp_output::typed(
-                json!({"status":status,"retrieval":result.observation}),
+            return crate::mcp_output::error(
+                "no_sources",
+                format!("Knowledge retrieval found no pages ({state})"),
             );
         };
-        let prepared = match crate::knowledge_question::prepare_selected_documentary_question(
+        match crate::knowledge_question::prepare_selected_documentary_question(
             original.snapshot(),
             admission,
             &input.query,
@@ -414,8 +400,7 @@ pub(crate) async fn execute_admitted(
         ) {
             Ok(prepared) => prepared,
             Err(error) => return failure(&error.to_string()),
-        };
-        (prepared, Some(result.observation))
+        }
     } else {
         let slugs: Vec<_> = input
             .selected_slugs
@@ -424,7 +409,7 @@ pub(crate) async fn execute_admitted(
             .iter()
             .map(String::as_str)
             .collect();
-        let prepared = match prepare_documentary_question(
+        match prepare_documentary_question(
             original.snapshot(),
             admission,
             &input.query,
@@ -438,23 +423,9 @@ pub(crate) async fn execute_admitted(
         {
             Ok(prepared) => prepared,
             Err(error) => return failure(&error.to_string()),
-        };
-        (prepared, None)
-    };
-    let result = execute_prepared(service, original, admission, cwd, input, prepared, sink).await;
-    if let Some(observation) = observation {
-        let mut payload = result
-            .structured_content
-            .unwrap_or_else(|| json!({"error_content":result.content}));
-        payload["retrieval"] = observation;
-        if result.is_error == Some(true) {
-            crate::mcp_output::typed_error(payload)
-        } else {
-            crate::mcp_output::typed(payload)
         }
-    } else {
-        result
-    }
+    };
+    execute_prepared(service, original, admission, cwd, input, prepared, sink).await
 }
 
 async fn execute_prepared(
@@ -510,11 +481,8 @@ async fn execute_prepared(
             Ok(v) => v,
             Err(e) => return failure(&e.to_string()),
         };
-        let crate::knowledge_question::DocumentaryQuestionContent::Ready {
-            generation,
-            documents,
-            prompt,
-        } = content
+        let crate::knowledge_question::DocumentaryQuestionContent::Ready { documents, prompt } =
+            content
         else {
             let crate::knowledge_question::DocumentaryQuestionContent::Empty(empty) = content
             else {
@@ -547,20 +515,11 @@ async fn execute_prepared(
         .await;
         let joined = service.join_kiro(&owner).await.unwrap_or(false);
         let clean = owner.clean_joined().await;
-        let response = kiro_terminal(
-            &generation,
-            &documents,
-            &execution,
-            &owner,
-            &input.model,
-            joined && clean && allowed(),
-        )
-        .await;
         service.reap().await;
         return if allowed() {
-            response
+            kiro_terminal(&documents, &execution, joined && clean)
         } else {
-            delivery_denied(response, "ProjectDeliveryDenied")
+            denied()
         };
     }
     let host = match service.host() {
@@ -572,7 +531,7 @@ async fn execute_prepared(
         wire_limits: &service.policy.wire,
         completion_limits: service.policy.completion,
     });
-    let mut result = match prepared {
+    let result = match prepared {
         Ok(prepared) => {
             prepared
                 .execute(|mut run, prompt| async move {
@@ -596,181 +555,88 @@ async fn execute_prepared(
         }
         Err(error) => Err(error),
     };
-    // Synchronous transfer precedes serialization and every subsequent cancellable await.
-    match &mut result {
-        Ok(KnowledgeQuestionResult::Executed { receipt, .. }) => service.retain(receipt),
-        Err(error) => {
-            if let Some(execution) = error.execution_mut() {
-                service.retain(match execution {
-                    Ok(receipt) => receipt,
-                    Err(failure) => failure.receipt_mut(),
-                });
-            }
-        }
-        _ => (),
-    }
     service.reap().await;
     let response = match result {
         Ok(result) => terminal(result),
         Err(error) => {
-            let mut payload = json!({"status":"failed","error":error.to_string()});
-            {
-                payload["category"] = json!(error.error().to_string());
-                if let Some(execution) = error.execution() {
-                    let receipt = match execution {
-                        Ok(receipt) => receipt,
-                        Err(error) => {
-                            payload["execution_error"] = json!(format!("{:?}", error.reason()));
-                            error.receipt()
-                        }
-                    };
-                    payload["receipt"] = receipt_value(
-                        receipt,
-                        matches!(error.error(), KnowledgeQuestionError::Codex),
-                    );
-                }
+            // The native cause: the completion failure, else the process or wire reason.
+            let cause = match error.execution() {
+                Some(Ok(receipt)) => completion_failure(receipt),
+                Some(Err(native)) => completion_failure(native.receipt())
+                    .or_else(|| Some(format!("{:?}", native.reason()))),
+                None => None,
+            };
+            match cause {
+                Some(cause) => failure(&format!("{error}: {cause}")),
+                None => failure(&error.to_string()),
             }
-            crate::mcp_output::typed_error(payload)
         }
     };
-    // Projection can consume time too. Preserve the already-owned receipt while
-    // denying delivery after cancellation/deadline of the same Original.
     match original.snapshot().check() {
         Ok(()) => response,
-        Err(error) => delivery_denied(response, &format!("{:?}", error.kind())),
+        Err(_) => cancelled("Knowledge Ask request cancelled or expired"),
     }
 }
-fn usage_value(usage: UsageEvidence) -> Value {
-    match usage {
-        UsageEvidence::Observed(value) => {
-            json!({"provenance":"observed","input_tokens":value.input_tokens,"cached_input_tokens":value.cached_input_tokens,"output_tokens":value.output_tokens,"reasoning_output_tokens":value.reasoning_output_tokens,"cache_write_input_tokens":value.cache_write_input_tokens})
-        }
-        UsageEvidence::Estimated(value) => {
-            json!({"provenance":"estimated","input_text_bytes":value.input_text_bytes,"output_text_bytes":value.output_text_bytes,"input_tokens":value.input_tokens(),"output_tokens":value.output_tokens(),"estimator":format!("{:?}",value.estimator()),"coverage":format!("{:?}",value.coverage())})
-        }
-        UsageEvidence::Unavailable(reason) => {
-            json!({"provenance":"unavailable","reason":format!("{reason:?}")})
-        }
+fn completion_failure(receipt: &graphit_ai::cli_codex::CodexReceipt<'_>) -> Option<String> {
+    match receipt.completion() {
+        Some(CompletionOutcome::Failed(error)) => Some(format!("{:?}", error.kind())),
+        _ => None,
     }
 }
-pub(crate) fn delivery_denied(response: CallToolResult, reason: &str) -> CallToolResult {
-    let mut payload = response
-        .structured_content
-        .unwrap_or_else(|| json!({"status":"failed", "error_content":response.content}));
-    payload["status"] = json!("failed");
-    payload["delivery_error"] = json!(reason);
-    suppress_answer(&mut payload);
-    crate::mcp_output::typed_error(payload)
+/// Ask failures share one error shape.
+fn failure(message: &str) -> CallToolResult {
+    crate::mcp_output::error("ask_failed", message)
 }
-fn suppress_answer(payload: &mut Value) {
-    if let Some(receipt) = payload.get_mut("receipt").and_then(Value::as_object_mut) {
-        // Native terminal projections can include answer text.
-        receipt.remove("native_result_json");
-        receipt.remove("native_result");
-    }
-
-    if let Some(completion) = payload
-        .get_mut("receipt")
-        .and_then(|receipt| receipt.get_mut("completion"))
-        .and_then(Value::as_object_mut)
-    {
-        completion.remove("answer");
-    }
+pub(crate) fn cancelled(message: &str) -> CallToolResult {
+    crate::mcp_output::error("cancelled", message)
 }
-pub(super) fn receipt_value(receipt: &CodexReceipt<'_>, allow_answer: bool) -> Value {
-    let counts = receipt.accepted();
-    let mut value = json!({"usage":usage_value(receipt.usage()),"frames":receipt.frames(),"known_events":receipt.known_events(),"classification":format!("{:?}",receipt.classification()),"accepted":{"stdout":counts.stdout,"stderr":counts.stderr}});
-    if let Some(completion) = receipt.completion() {
-        let mut completion = match completion {
-            CompletionOutcome::Answer(answer) => {
-                let end = answer.end();
-                json!({"status":"answer","answer":answer.text(),"requested_model":end.requested_model(),"ordinal":end.ordinal(),"purpose":format!("{:?}",end.purpose()),"usage":usage_value(end.usage()),"native_rpc_calls":"unobserved"})
-            }
-            CompletionOutcome::EvidenceUnavailable(end) => {
-                json!({"status":"evidence_unavailable","requested_model":end.requested_model(),"ordinal":end.ordinal(),"purpose":format!("{:?}",end.purpose()),"reason":format!("{:?}",end.reason()),"usage":usage_value(end.usage()),"native_rpc_calls":"unobserved"})
-            }
-            CompletionOutcome::Failed(error) => {
-                json!({"status":"failed","kind":format!("{:?}",error.kind()),"io_kind":error.io_kind().map(|kind|format!("{kind:?}")),"ordinal":error.ordinal(),"purpose":error.purpose().map(|purpose|format!("{purpose:?}")),"usage":usage_value(error.usage()),"native_rpc_calls":"unobserved"})
-            }
-        };
-        if !allow_answer && let Some(completion) = completion.as_object_mut() {
-            completion.remove("answer");
-        }
-        value["completion"] = completion;
-    }
-    if let Some(process) = receipt.process() {
-        value["process"] = process_value(process);
-    }
-    value
+/// The caller lost Knowledge read access while the provider ran.
+pub(crate) fn denied() -> CallToolResult {
+    crate::mcp_output::error(
+        "permission_denied",
+        "Knowledge read access changed during Ask",
+    )
 }
-pub(super) fn process_value(
-    process: &Result<graphit_process::Outcome, graphit_process::Failure>,
-) -> Value {
-    let (status, cleanup, pipes, observed, delivered, reason) = match process {
-        Ok(process) => (
-            Some(process.status),
-            process.cleanup,
-            process.pipes,
-            process.observed,
-            process.delivered,
-            None,
-        ),
-        Err(error) => (
-            error.status,
-            error.cleanup,
-            error.pipes,
-            error.observed,
-            error.delivered,
-            Some(format!("{:?}", error.reason)),
-        ),
-    };
-    json!({"exit_code":status.and_then(|status|status.code()),"status_success":status.map(|status|status.success()),"cleanup":format!("{cleanup:?}"),"stdout_end":format!("{:?}",pipes.stdout),"stderr_end":format!("{:?}",pipes.stderr),"observed":{"stdout":observed.stdout,"stderr":observed.stderr},"delivered":{"stdout":delivered.stdout,"stderr":delivered.stderr},"reason":reason})
-}
-pub(super) fn generation_value(
-    generation: &graphit_data::knowledge_index::KnowledgeGeneration,
-) -> Value {
-    json!(generation)
+/// The Ask result: `{answer, sources}` with the slugs given to the provider.
+pub(super) fn answered(
+    answer: Result<Option<&str>, String>,
+    sources: &[graphit_data::knowledge_index::KnowledgeHead],
+) -> CallToolResult {
+    match answer {
+        Ok(Some(answer)) => crate::mcp_output::typed(json!({
+            "answer": answer,
+            "sources": sources.iter().map(|page| page.slug.as_str()).collect::<Vec<_>>(),
+        })),
+        Ok(None) => crate::mcp_output::error("no_answer", "the provider returned no answer"),
+        Err(reason) => failure(&format!("the provider failed: {reason}")),
+    }
 }
 pub(super) fn terminal(result: KnowledgeQuestionResult<'_>) -> CallToolResult {
-    let (payload, error) = match result {
-        KnowledgeQuestionResult::NoCorpus => (json!({"status":"no_corpus"}), false),
-        KnowledgeQuestionResult::PublishedEmpty { generation } => (
-            json!({"status":"published_empty","generation":generation_value(&generation)}),
-            false,
-        ),
-        KnowledgeQuestionResult::EmptySelection { generation } => (
-            json!({"status":"empty_selection","generation":generation_value(&generation)}),
-            false,
-        ),
+    match result {
+        KnowledgeQuestionResult::NoCorpus | KnowledgeQuestionResult::PublishedEmpty { .. } => {
+            crate::mcp_output::error("no_corpus", "no published Knowledge")
+        }
+        KnowledgeQuestionResult::EmptySelection { .. } => {
+            crate::mcp_output::error("no_sources", "no Knowledge pages selected")
+        }
         KnowledgeQuestionResult::Executed {
-            generation,
             provided_pages,
             receipt,
             disposition,
+            ..
         } => {
-            let status = match disposition {
-                KnowledgeQuestionDisposition::Answer => "answer",
-                KnowledgeQuestionDisposition::EmptyAnswer => "empty_answer",
-                KnowledgeQuestionDisposition::EvidenceUnavailable => "evidence_unavailable",
-                KnowledgeQuestionDisposition::Failed => "failed",
-                KnowledgeQuestionDisposition::NoCompletionObservation => {
-                    "no_completion_observation"
-                }
+            let answer = match (disposition, receipt.completion()) {
+                (
+                    KnowledgeQuestionDisposition::Answer
+                    | KnowledgeQuestionDisposition::EmptyAnswer,
+                    Some(CompletionOutcome::Answer(answer)),
+                ) => Ok(Some(answer.text())),
+                (_, Some(CompletionOutcome::Failed(error))) => Err(format!("{:?}", error.kind())),
+                (KnowledgeQuestionDisposition::EvidenceUnavailable, _) => Ok(None),
+                (disposition, _) => Err(format!("{disposition:?}")),
             };
-            (
-                json!({"status":status,"generation":generation_value(&generation),"provided_slugs":provided_pages.iter().map(|page|page.slug.as_str()).collect::<Vec<_>>(),"receipt":receipt_value(&receipt, true)}),
-                matches!(
-                    disposition,
-                    KnowledgeQuestionDisposition::Failed
-                        | KnowledgeQuestionDisposition::NoCompletionObservation
-                ),
-            )
+            answered(answer, &provided_pages)
         }
-    };
-    if error {
-        crate::mcp_output::typed_error(payload)
-    } else {
-        crate::mcp_output::typed(payload)
     }
 }
 
@@ -1134,28 +1000,15 @@ impl graphit_ai::cli_kiro::KiroSink for KiroAuthoritySink<'_, '_> {
         Ok(())
     }
 }
-pub(super) async fn kiro_terminal(
-    generation: &graphit_data::knowledge_index::KnowledgeGeneration,
+pub(super) fn kiro_terminal(
     documents: &[graphit_data::knowledge_index::KnowledgeHead],
     execution: &Result<graphit_ai::cli_kiro::KiroReceipt, graphit_ai::cli_kiro::KiroFailure>,
-    owner: &crate::knowledge_kiro_process::KiroProcessOwner,
-    model: &str,
-    allow_answer: bool,
+    clean: bool,
 ) -> CallToolResult {
-    let (receipt, error) = match execution {
-        Ok(r) => (r, None),
-        Err(e) => (e.receipt(), Some(format!("{:?}", e.reason()))),
+    let answer = match execution {
+        Ok(receipt) if clean => Ok(receipt.answer()),
+        Ok(_) => Err("process cleanup incomplete".to_owned()),
+        Err(error) => Err(format!("{:?}", error.reason())),
     };
-    let answer = if allow_answer { receipt.answer() } else { None };
-    let status = if answer.is_some() { "answer" } else { "failed" };
-    let mut completion = json!({"status":status,"requested_model":model});
-    if let Some(answer) = answer {
-        completion["answer"] = json!(answer);
-    }
-    let payload = json!({"status":status,"generation":generation_value(generation),"provided_slugs":documents.iter().map(|d|d.slug.as_str()).collect::<Vec<_>>(),"execution_error":error,"receipt":{"provider":"kiro","engine":format!("{:?}",receipt.engine()),"completion":completion,"observed_notifications":receipt.observed(),"accepted_notifications":receipt.accepted(),"new_response_observed":receipt.new_response().is_some(),"load_response_observed":receipt.load_response().is_some(),"configuration_response_observed":receipt.config_response().is_some(),"stop_reason":receipt.response().map(|r|format!("{:?}",r.stop_reason)),"driver_success":receipt.driver().map(Result::is_ok),"cancel_enqueued":receipt.cancel_enqueue().map(Result::is_ok),"process":owner.public_observation().await}});
-    if answer.is_some() {
-        crate::mcp_output::typed(payload)
-    } else {
-        crate::mcp_output::typed_error(payload)
-    }
+    answered(answer, documents)
 }

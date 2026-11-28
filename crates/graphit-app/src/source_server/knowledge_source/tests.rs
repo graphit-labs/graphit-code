@@ -80,9 +80,10 @@ async fn connect(f: &Fixture) -> (Client, tokio::task::JoinHandle<io::Result<()>
         &Cancellation::default(),
     )
     .unwrap();
-    let uri = format!("http://{}/admin/mcp", listener.address());
+    let uri = format!("http://{}/handlers", listener.address());
     let owner = f.server.clone();
-    let serving = tokio::spawn(async move { owner.serve(listener).await });
+    let serving =
+        tokio::spawn(async move { crate::source_server::Handlers::serve(&owner, listener).await });
     let mut bearer = axum::http::HeaderValue::from_str(&format!("Bearer {}", f.raw)).unwrap();
     bearer.set_sensitive(true);
     let headers = HashMap::from([
@@ -134,8 +135,6 @@ async fn actual_native_project_and_imported_source_full_markdown_slices_and_name
     .unwrap();
     let registry = native::registry_bytes(&tasks);
     let (client, serving) = connect(&f).await;
-    let announced = client.list_tools(Default::default()).await.unwrap();
-    assert_eq!(announced.tools.iter().filter(|t| t.name == TOOL).count(), 1);
     let guide = client.call_tool(CallToolRequestParams::new("graphit_module_skill").with_arguments(
         json!({"module":"knowledge","project_dir":NativePath::new(f.projects[0].0.root().to_owned()).unwrap()}).as_object().unwrap().clone(),
     )).await.unwrap();
@@ -174,7 +173,7 @@ async fn actual_native_project_and_imported_source_full_markdown_slices_and_name
             true,
         )
         .await;
-        assert_eq!(invalid["code"], "invalid_source_selection");
+        assert_eq!(invalid["error"]["code"], "invalid_source_selection");
         let sliced = read(
             &client,
             json!({"slug":"alpha","source":source,"selectors":{"tail":2,"line_numbers":true}}),
@@ -249,7 +248,11 @@ async fn actual_native_source_no_corpus_empty_denial_and_output_limits() {
         json!({"slug":"alpha","selectors":{"unknown":1}}),
         json!({"slug":"alpha","context":"old@v1"}),
     ] {
-        assert!(read(&client, input, true).await.get("code").is_some());
+        assert!(
+            read(&client, input, true).await["error"]
+                .get("code")
+                .is_some()
+        );
     }
     close(&f, client, serving).await;
     tasks.shutdown().await.unwrap();
@@ -263,11 +266,11 @@ async fn actual_native_source_no_corpus_empty_denial_and_output_limits() {
     .unwrap();
     let (client, serving) = connect(&f).await;
     assert_eq!(
-        read(&client, json!({"slug":"alpha"}), true).await["code"],
+        read(&client, json!({"slug":"alpha"}), true).await["error"]["code"],
         "authentication_or_permission_denied"
     );
     assert_eq!(
-        read(&client, json!({"slug":"alpha","source":imported}), true).await["code"],
+        read(&client, json!({"slug":"alpha","source":imported}), true).await["error"]["code"],
         "authentication_or_permission_denied"
     );
     close(&f, client, serving).await;
@@ -283,7 +286,7 @@ async fn actual_native_source_no_corpus_empty_denial_and_output_limits() {
         .max_output_bytes = 2048;
     let (client, serving) = connect(&f).await;
     assert_eq!(
-        read(&client, json!({"slug":"alpha"}), true).await["code"],
+        read(&client, json!({"slug":"alpha"}), true).await["error"]["code"],
         "response_limit"
     );
     assert_eq!(
@@ -315,7 +318,7 @@ async fn actual_native_source_selected_integrity_is_independent_of_other_pages()
         "found"
     );
     let failed = read(&client, json!({"slug":"z-tail"}), true).await;
-    assert_eq!(failed["code"], "knowledge_index_failure");
+    assert_eq!(failed["error"]["code"], "knowledge_index_failure");
     assert!(failed.get("native").is_none());
     close(&f, client, serving).await;
     tasks.shutdown().await.unwrap();

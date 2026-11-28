@@ -1442,7 +1442,7 @@ impl SourceServer {
             | catalog::MEMORY_DELETE
             | catalog::REFERENCES
             | catalog::KNOWLEDGE_LIST => self.0.tasks.is_some(),
-            catalog::KNOWLEDGE_ASK => knowledge_ask::available(&self.0),
+            catalog::KNOWLEDGE_ASK => self.0.ask.is_some(),
             _ => true,
         };
         // Source reads physical files too, so it stays available without AST indexing.
@@ -1497,9 +1497,7 @@ impl SourceServer {
     /// Admin calls reach the handler even when it is unavailable; it reports why.
     fn admin_known(&self, name: &str) -> bool {
         let brand = self.0.policy.installation.brand();
-        // Unit tests exercise the handlers behind the catalogue directly.
-        (cfg!(test) && name.starts_with("graphit_"))
-            || ADMIN_TOOLS.contains(&name)
+        ADMIN_TOOLS.contains(&name)
             || ["now", "instances"].iter().any(|suffix| {
                 brand
                     .mcp_tool_name(&[suffix])
@@ -1825,6 +1823,67 @@ pub(crate) fn test_http_client() -> reqwest::Client {
         .expect("loopback fixture HTTP client")
 }
 
+/// Unit tests reach the handlers behind the catalogue by name, as `call_entry` does,
+/// through a route they compose themselves (`/handlers`); production serves no such route.
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct Handlers(SourceServer);
+#[cfg(test)]
+impl Handlers {
+    /// Serve the production routes plus `/handlers`.
+    pub(crate) async fn serve(server: &SourceServer, listener: BoundListener) -> io::Result<()> {
+        server
+            .serve_composed(
+                listener,
+                crate::foreground_ui::router().merge(Self::router(server)),
+                None,
+            )
+            .await
+    }
+    pub(crate) fn router(server: &SourceServer) -> Router {
+        let handlers = Self(server.clone());
+        let mut config = StreamableHttpServerConfig::default();
+        config.cancellation_token = server.0.stop.clone();
+        config.max_request_body_bytes = server.0.policy.content.max_input_bytes;
+        Router::new().nest_service(
+            "/handlers",
+            StreamableHttpService::new(
+                move || Ok(handlers.clone()),
+                Arc::new(LocalSessionManager::default()),
+                config,
+            ),
+        )
+    }
+}
+#[cfg(test)]
+impl ServerHandler for Handlers {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+    }
+    /// The catalogue and the admin operations.
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: McpRequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        let brand = self.0.0.policy.installation.brand();
+        let tools = crate::agent_catalog::surface(crate::agent_catalog::Surface::Root)
+            .filter(|entry| self.0.entry_available(entry))
+            .map(|entry| entry.tool(brand))
+            .chain(self.0.admin_names().into_iter().map(admin_tool))
+            .collect();
+        Ok(ListToolsResult::with_all_items(tools))
+    }
+    async fn call_tool(
+        &self,
+        call: CallToolRequestParams,
+        context: McpRequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let response = self.0.call_legacy(call, context).await?;
+        crate::mcp_output::json_response(response, self.0.0.policy.content.max_output_bytes)
+    }
+}
+
 #[cfg(test)]
 #[path = "../tests/support/knowledge_ask_server.rs"]
 pub(crate) mod test_fixture;
@@ -1920,11 +1979,7 @@ mod tests {
                 .contains("controlled join failure after actual Host shutdown")
         );
         // This only reads the actual join receipt; it does not observe/join the child.
-        assert!(
-            owner.clean_joined().await,
-            "{}",
-            owner.public_observation().await
-        );
+        assert!(owner.clean_joined().await);
         fixture.server.shutdown().await.unwrap();
         native.service().unwrap().shutdown().await.unwrap();
     }

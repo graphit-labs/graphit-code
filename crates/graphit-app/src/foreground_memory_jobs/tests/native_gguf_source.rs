@@ -281,7 +281,7 @@ async fn source_call(
         .request_context(Instant::now(), cancellation)
         .map_err(io::Error::other)?;
     let tool = name.strip_prefix("graphit_").unwrap_or(name);
-    crate::cli_catalog::admin_call(&fixture.installation, tool, arguments, &original).await
+    crate::cli_catalog::handler_call(&fixture.installation, tool, arguments, &original).await
 }
 
 async fn wait_nn(
@@ -424,7 +424,7 @@ async fn native_gguf_source_one_file_commits_nn_and_reads_matching_identity() {
         let cancelled = Cancellation::default();
         let original = fixture.policy.request_context(Instant::now(), &cancelled).unwrap();
         cancelled.cancel();
-        let error = crate::cli_catalog::admin_call(
+        let error = crate::cli_catalog::handler_call(
             &fixture.installation,
             "ast_search",
             json!({"project_dir":path,"project_version":version.version(),
@@ -814,7 +814,7 @@ async fn native_gguf_source_two_projects_and_long_document() {
             "project_version":projects[0].2.version(),"query":"capital","mode":"semantic"
         });
         cancel.cancel();
-        let error = crate::cli_catalog::admin_call(&fixture.installation, "ast_search", arguments, &original)
+        let error = crate::cli_catalog::handler_call(&fixture.installation, "ast_search", arguments, &original)
             .await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     }).catch_unwind().await;

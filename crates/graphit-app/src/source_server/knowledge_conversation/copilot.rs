@@ -60,7 +60,7 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
         {
             response
         } else {
-            deny_delivery(response, "UserOrProjectDeliveryDenied")
+            knowledge_ask::denied()
         };
     };
     let metadata = ConversationBinding {
@@ -88,12 +88,7 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
         Ok(content) => content,
         Err(error) => return failure(&error.to_string()),
     };
-    let DocumentaryQuestionContent::Ready {
-        generation,
-        documents,
-        prompt,
-    } = content
-    else {
+    let DocumentaryQuestionContent::Ready { documents, prompt } = content else {
         unreachable!()
     };
     let mut sink = Sink {
@@ -104,7 +99,6 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
         stop: input.stop,
         custody: None,
         progress: input.progress,
-        accepted: 0,
     };
     if sink.check().is_err() {
         return failure("Knowledge conversation authorization changed before execution");
@@ -169,79 +163,19 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
         Ok(receipt) => custody.retain_copilot(receipt),
         Err(error) => custody.retain_copilot(error.receipt_mut()),
     }
-    let receipt = match &execution {
-        Ok(receipt) => receipt,
-        Err(error) => error.receipt(),
+    let answer = match &execution {
+        Ok(receipt) => Ok(receipt.eligible_text()),
+        Err(error) => Err(format!("{:?}", error.reason())),
     };
-    let public_terminal = receipt.terminal().map(public_event).transpose();
-    let error = execution
-        .as_ref()
-        .err()
-        .map(|error| format!("{:?}", error.reason()))
-        .or_else(|| {
-            public_terminal
-                .as_ref()
-                .err()
-                .map(|_| "InvalidNativeProjection".to_owned())
-        });
-    let allowed = error.is_none() && receipt.eligible_text().is_some() && sink.check().is_ok();
+    let allowed = matches!(answer, Ok(Some(_))) && sink.check().is_ok();
     let persistence = custody.finish(input.original.snapshot(), allowed);
     decision.decided();
-    let persisted = matches!(&persistence, ConversationPersistence::Persisted(_));
-    let answer = (persisted && allowed)
-        .then(|| receipt.eligible_text())
-        .flatten();
-    let status = if !persisted || !allowed {
-        "failed"
-    } else {
-        match answer {
-            Some(text) if text.trim().is_empty() => "empty_answer",
-            Some(_) => "answer",
-            None => "evidence_unavailable",
-        }
-    };
-    let mut completion = json!({"status":status,"requested_model":input.model});
-    if let Some(answer) = answer {
-        completion["answer"] = json!(answer);
-    }
-    // Native selectors and binding paths stay private. Session binding is not a
-    // fabricated native event. Resume validates the observed native session identity.
-    let mut native = json!({"provider":"copilot","accepted_notifications":sink.accepted,
-        "session_start":if input.creating {"create"} else {"resume"},"completion":completion});
-    if let Some(process) = receipt.process() {
-        native["process"] = knowledge_ask::process_value(process);
-    }
-    if persisted
-        && allowed
-        && let Ok(Some(terminal)) = public_terminal
-    {
-        native["native_result"] = terminal;
-    }
-    let mut payload = json!({"status":status,"generation":knowledge_ask::generation_value(&generation),
-        "provided_slugs":documents.iter().map(|d|d.slug.as_str()).collect::<Vec<_>>(),
-        "execution_error":error,"receipt":native});
-    payload["persistence"] = match persistence {
-        ConversationPersistence::Persisted(record) => {
-            json!({"status":"persisted","conversation":record})
-        }
-        ConversationPersistence::Failed(error) => {
-            json!({"status":"failed","error":error.to_string()})
-        }
-        ConversationPersistence::Pending => json!({"status":"pending_process"}),
-        ConversationPersistence::NotStarted => json!({"status":"not_started"}),
-        ConversationPersistence::Denied => json!({"status":"denied"}),
-    };
-    let response = if persisted && allowed {
-        crate::mcp_output::typed(payload)
-    } else {
-        crate::mcp_output::typed_error(payload)
-    };
     input.service.reap().await;
-    if !persisted || sink.check().is_err() {
-        deny_delivery(response, "ContinuationOrDeliveryDenied")
-    } else {
-        response
-    }
+    deliver_turn(
+        knowledge_ask::answered(answer, &documents),
+        persistence,
+        sink.check().is_ok(),
+    )
 }
 struct Sink<'a, 'user, 'project> {
     original: &'a Arc<graphit_core::file_io::SnapshotContext>,
@@ -251,7 +185,6 @@ struct Sink<'a, 'user, 'project> {
     stop: &'a CancellationToken,
     custody: Option<Arc<ConversationCustodyEntry>>,
     progress: knowledge_ask::ProgressSink<'static>,
-    accepted: u64,
 }
 impl Sink<'_, '_, '_> {
     fn check(&self) -> io::Result<()> {
@@ -310,10 +243,6 @@ impl CopilotSink for Sink<'_, '_, '_> {
             )
             .await
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
-        self.accepted = self
-            .accepted
-            .checked_add(1)
-            .ok_or(io::ErrorKind::FileTooLarge)?;
         self.check()
     }
 }
