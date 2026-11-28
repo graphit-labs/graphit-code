@@ -87,7 +87,7 @@ it('uses concrete PROJECT/version/binding and supports keyboard detail focus and
   expect(row).toHaveFocus()
 })
 
-it('retains an owned mutation and its original receipt across PROJECT/version/binding changes', async () => {
+it('retains an owned mutation and its original confirmation across PROJECT/version/binding changes', async () => {
   let resolve!: (value: FileOutcome) => void
   vi.mocked(hubNative.mutate).mockImplementationOnce(() => new Promise(result => { resolve = result }))
   vi.mocked(hubNative.installed).mockImplementation(async query => ({ ...installedPage(), scope: query.scope, entries: [{ ...installed, display: { ...installed.display!, name: query.scope.kind === 'project' && query.scope.project_id === projectB ? 'Current installation' : 'Installed reviewer' } }] }))

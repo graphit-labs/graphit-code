@@ -221,7 +221,7 @@ describe('FILE Hub real App routes', () => {
     await waitFor(()=>expect(hubNative.installed).toHaveBeenCalledWith(expect.objectContaining({scope:{kind:'global_cache'}}),expect.any(AbortSignal)))
     expect(useAppStore.getState().loadProjects).not.toHaveBeenCalled()
   })
-  it('keeps a pending publication owner and original receipt across a real header version selection',async()=>{
+  it('keeps a pending publication owner and original confirmation across a real header version selection',async()=>{
     window.history.replaceState(null,'','/hub/local')
     let finish!: (value: Awaited<ReturnType<typeof hubNative.publish>>)=>void
     vi.spyOn(hubNative,'publish').mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))

@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import type { GraphNode, GraphEdge, SchemaResponse } from '@/api/ast'
 import type { AstCell, AstNodeId, AstEdgeId, AstSample, AstSchema, AstQuery, AstNeighborhood, AstKey, AstNeighborhoodPosition } from '@/api/nativeAst'
 import { stringifyNativeJson } from '@/api/nativeJson'
@@ -77,23 +78,24 @@ export function nativeQueryView(query: AstQuery, schema?: AstSchema): NativeGrap
   const identities = responseIdentities([...nodes.values()])
   return { nodes: [...nodes.values()], links: [...edges.values()].map(edge => ({ ...edge, source: identities.get(edge.source) ?? edge.source, target: identities.get(edge.target) ?? edge.target })), tabular: query }
 }
-function decimal(value: unknown, minimum: bigint, maximum: bigint): value is string {
-  if (typeof value !== 'string' || value.length > 20 || !/^(?:0|-?[1-9][0-9]*)$/.test(value)) return false
-  const exact = BigInt(value)
-  return exact >= minimum && exact <= maximum
-}
-function publicKey(value: unknown): value is AstKey {
-  if (!value || typeof value !== 'object') return false
-  const key = value as AstKey
-  return key.type === 'string' && typeof key.value === 'string' || key.type === 'int64' && decimal(key.value, -9223372036854775808n, 9223372036854775807n)
-}
-function positionId(position: AstNeighborhoodPosition): string {
-  if (!position || typeof position !== 'object' || typeof position.uid !== 'string' || typeof position.relationship !== 'string' || typeof position.from_label !== 'string' || typeof position.to_label !== 'string' || !publicKey(position.from_key) || !publicKey(position.to_key) || !decimal(position.occurrence, 0n, 18446744073709551615n)) throw new Error('The relationship position is invalid.')
-  return stringifyNativeJson(['relationship', position.uid, position.relationship, position.from_label, position.from_key.type, position.from_key.value, position.to_label, position.to_key.type, position.to_key.value, position.occurrence])
+const decimal = (minimum: bigint, maximum: bigint) => z.string().max(20).regex(/^(?:0|-?[1-9][0-9]*)$/, { abort: true })
+  .refine(value => { const exact = BigInt(value); return exact >= minimum && exact <= maximum })
+const publicKey = z.union([
+  z.object({ type: z.literal('string'), value: z.string() }),
+  z.object({ type: z.literal('int64'), value: decimal(-9223372036854775808n, 9223372036854775807n) }),
+])
+const primaryKey = z.object({ name: z.string(), value: publicKey })
+const position = z.object({
+  uid: z.string(), relationship: z.string(), from_label: z.string(), to_label: z.string(),
+  from_key: publicKey, to_key: publicKey, occurrence: decimal(0n, 18446744073709551615n),
+})
+function positionId(value: AstNeighborhoodPosition): string {
+  if (!position.safeParse(value).success) throw new Error('The relationship position is invalid.')
+  return stringifyNativeJson(['relationship', value.uid, value.relationship, value.from_label, value.from_key.type, value.from_key.value, value.to_label, value.to_key.type, value.to_key.value, value.occurrence])
 }
 export function nativeNeighborhoodView(page: AstNeighborhood) {
   const nodes = page.nodes.map(n => {
-    if (!n.primary_key || typeof n.primary_key.name !== 'string' || !publicKey(n.primary_key.value)) throw new Error('A neighborhood node has an invalid public primary key.')
+    if (!primaryKey.safeParse(n.primary_key).success) throw new Error('A neighborhood node has an invalid public primary key.')
     const properties = Object.fromEntries(n.properties.map(p => [p.name, p.value.type === 'null' ? null : p.value.value]))
     return nodeView(n.id, n.label, properties, n.primary_key.value)
   })

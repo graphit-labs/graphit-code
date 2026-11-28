@@ -27,10 +27,10 @@ it('keeps server validation errors returned before the stream starts', async () 
 
 it('preserves native progress and completion integers and coded HTTP/SSE failures', async () => {
  const progress = vi.fn();
- const frames = 'event: progress\ndata: {"type":"turn.completed","usage":{"input_tokens":18446744073709551615}}\n\nevent: final\ndata: {"status":"answer","receipt":{"completion":{"answer":"literal","ordinal":9007199254740993}}}\n\n';
+ const frames = 'event: progress\ndata: {"type":"turn.completed","usage":{"input_tokens":18446744073709551615}}\n\nevent: final\ndata: {"status":"answer","result":{"completion":{"answer":"literal","ordinal":9007199254740993}}}\n\n';
  const result = await readAgentStream(new Response(frames, {headers:{'Content-Type':'text/event-stream'}}), progress);
  expect(progress).toHaveBeenCalledWith({type:'turn.completed',usage:{input_tokens:18446744073709551615n}});
- expect(result).toEqual({status:'answer',receipt:{completion:{answer:'literal',ordinal:9007199254740993n}}});
+ expect(result).toEqual({status:'answer',result:{completion:{answer:'literal',ordinal:9007199254740993n}}});
  await expect(readAgentStream(new Response('{"error":{"code":"denied"}}',{status:403}))).rejects.toMatchObject({status:403,code:'denied'});
  await expect(readAgentStream(new Response('event: error\ndata: {"error":{"code":"response_limit"}}\n\n',{headers:{'Content-Type':'text/event-stream'}}))).rejects.toThrow('response_limit');
 });

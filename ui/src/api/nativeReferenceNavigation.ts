@@ -1,24 +1,26 @@
+import { z } from 'zod'
 import type { ReferenceBinding, ReferenceFocus, ReferenceReader, ReferenceSource } from './nativeRecordReferences'
 import { parseNativeJson, stringifyNativeJson } from './nativeJson'
-import { importedKnowledgeHref, importedSourceKey, projectRecordHref, requestedImportedKnowledgeSource, userMemoryHref } from './nativeRecordNavigation'
+import { importedKnowledgeHref, importedKnowledgeSource, importedSourceKey, projectRecordHref, userMemoryHref } from './nativeRecordNavigation'
 
 export const referenceSourceKey = (source: ReferenceSource) => source.kind === 'imported_knowledge' ? importedSourceKey(source) : source.kind
 export const referenceFocusKey = (focus: ReferenceFocus) => stringifyNativeJson([focus.kind, focus.scope, focus.id, focus.context ?? null])
 
+const referenceFocus = z.strictObject({
+  kind: z.enum(['task', 'session', 'memory', 'knowledge']),
+  scope: z.union([z.strictObject({ project: z.string() }), z.strictObject({ user: z.string() })]),
+  id: z.string(),
+  context: z.string().optional(),
+}).refine(focus => !('context' in focus) || focus.kind === 'knowledge')
+const referenceSource = z.union([z.strictObject({ kind: z.enum(['project_task', 'project_memory', 'project_knowledge', 'user_memory']) }), importedKnowledgeSource])
+
 function checkedFocus(value: unknown): ReferenceFocus {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('The reference focus is invalid')
-  const focus = value as Record<string, unknown>, scope = focus.scope as Record<string, unknown> | undefined
-  if (Object.keys(focus).some(k => !['kind', 'scope', 'id', 'context'].includes(k)) || typeof focus.kind !== 'string' || !['task', 'session', 'memory', 'knowledge'].includes(focus.kind) || typeof focus.id !== 'string' ||
-    (Object.prototype.hasOwnProperty.call(focus, 'context') && (focus.kind !== 'knowledge' || typeof focus.context !== 'string')) ||
-    !scope || typeof scope !== 'object' || Array.isArray(scope) || Object.keys(scope).length !== 1 || !Object.keys(scope).every(k => (k === 'project' || k === 'user') && typeof scope[k] === 'string')) throw new Error('The reference focus is invalid')
+  if (!referenceFocus.safeParse(value).success) throw new Error('The reference focus is invalid')
   return value as ReferenceFocus
 }
 
 function checkedSource(value: unknown): ReferenceSource {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('The reference source is invalid')
-  const source = value as Record<string, unknown>
-  if (source.kind === 'imported_knowledge') return requestedImportedKnowledgeSource(new URLSearchParams({ library: 'imported', source: stringifyNativeJson(value) }).toString())!
-  if (Object.keys(source).length !== 1 || typeof source.kind !== 'string' || !['project_task', 'project_memory', 'project_knowledge', 'user_memory'].includes(source.kind)) throw new Error('The reference source is invalid')
+  if (!referenceSource.safeParse(value).success) throw new Error('The reference source is invalid')
   return value as ReferenceSource
 }
 

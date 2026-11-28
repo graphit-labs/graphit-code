@@ -34,7 +34,7 @@ export function useHubMutation() {
       if (captured.operation === 'update_all') {
         const known = error instanceof HubUpdateAllError, outcome = known ? error.outcome : null, effects = known ? error.effects : null
         const knownNotAttempted = known && error.notAttempted && effects?.cache === 'not_attempted' && effects.publication === 'not_attempted' && !effectsNeedInspection(effects)
-        const uncertain = !known || !error.receiptCorrelated || error.inspectionRequired || (effects !== null && effectsNeedInspection(effects))
+        const uncertain = !known || !error.correlated || error.inspectionRequired || (effects !== null && effectsNeedInspection(effects))
           || (outcome !== null && updateAllNeedsInspection(outcome)) || (!outcome && !knownNotAttempted && ![400, 403, 404, 409, 501].includes(error.status))
         setResult({ ...state, ...captured, outcome, effects, error, inspectionRequired: uncertain })
       } else {

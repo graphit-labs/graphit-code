@@ -88,7 +88,7 @@ export function NativeKnowledgeAsk({ selection, heads }: { selection: TaskContex
       {answer !== null ? <article aria-label="Knowledge answer"><MarkdownContent content={answer} /></article> : <WorkEmpty title={'Question result: ' + result.status} />}
       {(result.error || result.execution_error || result.delivery_error || result.category) && <WorkNotice title="Question execution details" tone="error">{[result.error, result.execution_error, result.delivery_error, result.category].filter(Boolean).join(' · ')}</WorkNotice>}
       {result.provided_slugs && <div><p>Pages provided to the model</p><ul>{result.provided_slugs.map((slug, index) => <li key={index}><Link className="work-button" to={projectRecordHref('knowledge', slug, selection)}>{heads?.find(head => head.slug === slug)?.title || slug}</Link></li>)}</ul></div>}
-      <details className="work-disclosure"><summary>Question receipt</summary><pre className="work-code">{stringifyNativeJson(result, 2)}</pre></details>
+      <details className="work-disclosure"><summary>Question result</summary><pre className="work-code">{stringifyNativeJson(result, 2)}</pre></details>
     </>}
   </WorkSection>
 }
