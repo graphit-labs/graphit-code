@@ -1304,8 +1304,7 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
             artifact_id:None, artifact_version:None, context_alias:None,
         };
         let prepare = |input: &crate::knowledge_search_entry::Arguments| {
-            let call = crate::knowledge_search_entry::prepare(input, None, &observe).unwrap();
-            call
+            crate::knowledge_search_entry::prepare(input, None, &observe).unwrap()
         };
         let baseline = connection.peer().call_tool(prepare(&arguments(Some(false)))).await.expect("Knowledge Source baseline MCP search with rerank=false");
         assert_ne!(baseline.is_error, Some(true), "{baseline:?}");

@@ -17,7 +17,7 @@ enum Selected {
 }
 impl Selected {
     /// Flat legacy selectors (`project_dir`/`project_version` or `context`).
-    fn flat(&self, args: &mut Args, contexts: bool) -> Result<(), CallToolResult> {
+    fn flat(&self, args: &mut Args, contexts: bool) -> Result<(), &'static str> {
         match self {
             Self::Default => {}
             Self::Local { dir, version } => {
@@ -27,18 +27,18 @@ impl Selected {
             Self::Context(context) if contexts => {
                 args.insert("context".into(), context.clone().into());
             }
-            Self::Context(_) => return Err(invalid("project_context_unsupported")),
+            Self::Context(_) => return Err("project_context_unsupported"),
         }
         Ok(())
     }
     /// Envelope selection for native record handlers.
-    fn selection(&self) -> Result<Value, CallToolResult> {
+    fn selection(&self) -> Result<Value, &'static str> {
         match self {
             Self::Default => Ok(json!({})),
             Self::Local { dir, version } => {
                 Ok(json!({"project_dir":dir,"project_version":version}))
             }
-            Self::Context(_) => Err(invalid("project_context_unsupported")),
+            Self::Context(_) => Err("project_context_unsupported"),
         }
     }
 }
@@ -63,8 +63,8 @@ fn lines_selectors(args: &mut Args) -> Value {
     Value::Object(selectors)
 }
 
-fn decode_cursor(args: &mut Args) -> Result<Option<Value>, CallToolResult> {
-    catalog::decode_cursor(args.remove("cursor")).map_err(invalid)
+fn decode_cursor(args: &mut Args) -> Result<Option<Value>, &'static str> {
+    catalog::decode_cursor(args.remove("cursor"))
 }
 
 fn opaque(mut result: CallToolResult) -> CallToolResult {
@@ -75,7 +75,7 @@ fn opaque(mut result: CallToolResult) -> CallToolResult {
 }
 
 impl SourceServer {
-    fn select(&self, project: Option<&str>) -> Result<Selected, CallToolResult> {
+    fn select(&self, project: Option<&str>) -> Result<Selected, &'static str> {
         let Some(project) = project else {
             return Ok(Selected::Default);
         };
@@ -83,16 +83,14 @@ impl SourceServer {
             .0
             .live_projects
             .snapshot()
-            .map_err(|_| invalid("project_unavailable"))?;
-        match catalog::resolve_project(project, &snapshot.projects, snapshot.current)
-            .map_err(invalid)?
-        {
+            .map_err(|_| "project_unavailable")?;
+        match catalog::resolve_project(project, &snapshot.projects, snapshot.current)? {
             Target::Local(index) => {
                 let (paths, _, version) = &snapshot.projects[index];
                 let dir = graphit_core::native_path::NativePath::new(paths.root().to_owned())
                     .ok()
                     .and_then(|dir| serde_json::to_value(dir).ok())
-                    .ok_or_else(|| invalid("project_unavailable"))?;
+                    .ok_or("project_unavailable")?;
                 Ok(Selected::Local {
                     dir,
                     version: version.version().to_owned(),
@@ -127,11 +125,11 @@ impl SourceServer {
         let project = take_str(&mut args, "project");
         let selected = match self.select(project.as_deref()) {
             Ok(selected) => selected,
-            Err(error) => return Ok(error.into()),
+            Err(code) => return Ok(invalid(code).into()),
         };
         match self.call_mapped(entry, args, &selected, context).await {
             Ok(response) => Ok(response),
-            Err(Ok(error)) => Ok(error.into()),
+            Err(Ok(code)) => Ok(invalid(code).into()),
             Err(Err(error)) => Err(error),
         }
     }
@@ -142,7 +140,7 @@ impl SourceServer {
         mut args: Args,
         selected: &Selected,
         context: McpRequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, Result<CallToolResult, ErrorData>> {
+    ) -> Result<CallToolResponse, Result<&'static str, ErrorData>> {
         let legacy = |result: Result<CallToolResponse, ErrorData>| result.map_err(Err);
         let mut out = Args::new();
         match entry.name {
@@ -222,8 +220,8 @@ impl SourceServer {
                     )
                     .ok()
                     .and_then(|value| value["id"].as_str().map(str::to_owned))
-                    .ok_or(Ok(invalid("invalid_path")))?,
-                    _ => return Err(Ok(invalid("slug_or_path_required"))),
+                    .ok_or(Ok("invalid_path"))?,
+                    _ => return Err(Ok("slug_or_path_required")),
                 };
                 out.insert("slug".into(), slug.into());
                 out.insert("selectors".into(), lines_selectors(&mut args));
@@ -260,7 +258,7 @@ impl SourceServer {
                         selected.flat(&mut out, false).map_err(Ok)?;
                         legacy(self.legacy(knowledge_log::TOOL, out, context).await)
                     }
-                    Some(_) => Err(Ok(invalid("invalid_view"))),
+                    Some(_) => Err(Ok("invalid_view")),
                 }
             }
             catalog::KNOWLEDGE_ASK => {
@@ -286,7 +284,7 @@ impl SourceServer {
                 let mut body = json!({"input":input});
                 if user {
                     if !matches!(selected, Selected::Default) {
-                        return Err(Ok(invalid("user_scope_has_no_project")));
+                        return Err(Ok("user_scope_has_no_project"));
                     }
                     body["scope"] = json!("user");
                 } else {
@@ -325,8 +323,7 @@ impl SourceServer {
                     move_key(&mut args, &mut out, "id", "id");
                     out.insert("limit".into(), limit);
                     if let Some(Value::String(cursor)) = args.remove("cursor") {
-                        let offset: u64 =
-                            cursor.parse().map_err(|_| Ok(invalid("invalid_cursor")))?;
+                        let offset: u64 = cursor.parse().map_err(|_| Ok("invalid_cursor"))?;
                         out.insert("offset".into(), offset.into());
                     }
                     selected.flat(&mut out, false).map_err(Ok)?;
@@ -364,7 +361,7 @@ impl SourceServer {
                 let name = match action.as_deref() {
                     Some("install") => "graphit_hub_install",
                     Some("update") => "graphit_hub_update",
-                    _ => return Err(Ok(invalid("invalid_action"))),
+                    _ => return Err(Ok("invalid_action")),
                 };
                 let mut remote = Args::new();
                 remote.insert("transport".into(), json!("broker"));
@@ -411,7 +408,7 @@ impl SourceServer {
                         }
                         "knowledge_references"
                     }
-                    _ => return Err(Ok(invalid("invalid_kind"))),
+                    _ => return Err(Ok("invalid_kind")),
                 };
                 let body = json!({"selection":selected.selection().map_err(Ok)?,"input":input});
                 Ok(opaque(self.forward(operation, body, context).await).into())
@@ -455,7 +452,7 @@ impl SourceServer {
     }
 }
 
-fn knowledge_source(selected: &Selected, out: &mut Args) -> Result<(), CallToolResult> {
+fn knowledge_source(selected: &Selected, out: &mut Args) -> Result<(), &'static str> {
     if let Selected::Context(context) = selected {
         let (id, version) = context.rsplit_once('@').expect("resolved context");
         out.insert(

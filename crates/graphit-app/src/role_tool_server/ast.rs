@@ -14,7 +14,7 @@ struct Empty {}
 enum Read {
     Schema,
     Query(graph_server::QueryData),
-    Neighborhood(graph_server::NeighborhoodData),
+    Neighborhood(Box<graph_server::NeighborhoodData>),
     Search(graph_server::search::Input),
 }
 pub(super) async fn execute<'a>(
@@ -141,7 +141,7 @@ pub(super) async fn execute<'a>(
                     Read::Schema => (graph_server::Operation::Schema, None, None),
                     Read::Query(input) => (graph_server::Operation::Query, Some(input), None),
                     Read::Neighborhood(input) => {
-                        (graph_server::Operation::Neighborhood, None, Some(input))
+                        (graph_server::Operation::Neighborhood, None, Some(*input))
                     }
                     Read::Search(_) => unreachable!(),
                 };

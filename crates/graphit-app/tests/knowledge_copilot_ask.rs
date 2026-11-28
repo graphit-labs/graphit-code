@@ -240,7 +240,7 @@ impl<T: Transport<RoleClient>> Transport<RoleClient> for Observe<T> {
     }
 }
 fn ask(arguments: Value) -> CallToolRequestParams {
-    let Value::Object(mut arguments) = arguments else {
+    let Value::Object(arguments) = arguments else {
         panic!("MCP arguments must be an object");
     };
     CallToolRequestParams::new("graphit_knowledge_ask").with_arguments(arguments)
