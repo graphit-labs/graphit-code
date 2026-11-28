@@ -78,7 +78,7 @@ dependencies.
   is reported (`PackageState::Partial`); there is no rollback. Development builds (`dev`) do not
   self-update.
 - Model weights are not in the archive; `graphit models install` downloads them (see
-  [AI](../architecture/ai.md#local-models)).
+  [AI models](../guides/ai-models.md)).
 
 ## Container image
 

@@ -1,112 +1,95 @@
 ---
-title: "Code investigation"
-description: "Search code, query the AST graph with Cypher, follow relationships and read source from the CLI, agents and the web UI."
+title: "Code investigation (AST)"
+description: "Search code, query the code graph with Cypher, follow relationships and read source."
 ---
 
-# Code investigation
+# Code investigation (AST)
 
 The AST module indexes your code into a graph of entities (files, classes, functions, methods,
-tables, …) and relationships (`CALLS`, `CONTAINS`, `INHERITS`, `IMPLEMENTS`, `REFERENCES`, …). Agents
-use it through MCP; you can use the same operations from the CLI and the web UI.
+tables, …) and relationships (`CALLS`, `CONTAINS`, `INHERITS`, `IMPLEMENTS`, `REFERENCES`, …).
+Agents use it through MCP; the same operations work from the CLI and the web UI.
 
-The typical flow is **search → query → read**: find a candidate by name or meaning, confirm how it
-connects with a graph query, then read just the relevant source.
+The usual flow is **search → query → read**: find a candidate, confirm how it connects with a
+graph query, then read only the lines you need.
 
 ## Search
 
 ```bash
 graphit ast search "payment retry" --mode fts
-graphit ast search "where do we validate tokens" --mode hybrid --top-k 10
+graphit ast search "where do we validate tokens" --mode hybrid --limit 10
 ```
 
-Modes: `fts` (lexical, no model), `semantic` and `hybrid` (need an [embedding model](ai-models.md)).
-`ast search` defaults to `semantic`. Results include each entity's type, name, file and line.
+Modes: `fts` (lexical, no model), `semantic` (default), `hybrid` and `vector`; all but `fts` need
+an [embedding model](ai-models.md). Results give each entity's key, label, name, file and line.
 
 ## Query the graph
 
-Inspect the schema first, then write read-only Cypher:
+Look at the schema first, then write read-only Cypher:
 
 ```bash
-graphit ast schema
-graphit ast sample
-```
+graphit ast schema              # labels and relationships
+graphit ast schema --sample     # plus example rows
 
-Who calls a function:
-
-```bash
+# who calls Checkout
 graphit ast query "MATCH (a:Function)-[:CALLS]->(b:Function) WHERE b.name = 'Checkout' RETURN DISTINCT a.name"
-```
 
-What a function calls, using a parameter:
-
-```bash
+# what Checkout calls, with a parameter
 graphit ast query "MATCH (a:Function)-[:CALLS]->(b) WHERE a.name = \$name RETURN DISTINCT b.name" \
   --param-string name=Checkout
 ```
 
-Labels and properties differ by language; `ast schema` shows what your index contains. Anchor a
-query on a specific entity and return the reached nodes with `DISTINCT`. A query the engine cannot
-run returns an error — that is not the same as "no callers".
+Labels and properties differ by language. A query the engine cannot run returns an error, which
+is not the same as "no callers".
 
-Page through all relationships of one node:
+Page through every neighbour of one entity:
 
 ```bash
-graphit ast neighborhood --anchor-label Function --anchor-key <key-from-search> --direction incoming
+graphit ast neighborhood <key-from-search> --label Function --direction incoming
 ```
 
 ## Read source
 
 ```bash
-graphit ast source src/payments/retry.rs --start 40 --end 90 --line-numbers
-graphit ast source src/payments/retry.rs --pattern "fn backoff" --after 15
-graphit ast source Cargo.toml --head 20
+graphit ast source --path src/payments/retry.rs --start 40 --end 90
+graphit ast source --path src/payments/retry.rs --pattern "fn backoff"
+graphit ast source --entity Checkout
 ```
 
-Options: `--head`, `--tail`, `--start/--end`, `--pattern` (with `--regex`, `--before`, `--after`),
-`--entity` to read one indexed entity. Any file in the project can be read, even in languages
-Graphit does not parse.
-
-## In the web UI
-
-Open `graphit ui` and go to **Code intelligence**:
-
-- **Relationship map** groups the loaded result by directory, file, language or configured cluster
-  and shows incoming and outgoing relationships for a boundary or an entity. Click a neighbor to
-  keep exploring; **Back** returns.
-- **Inspect source & impact** opens the entity's source and the code that may be affected by
-  changing it (incoming calls up to two hops).
-- **Find & inspect** runs ranked search; **Query lab** runs Cypher (and can draft a query with AI
-  for you to edit and run).
-
-![Relationship map around Checkout](../site/assets/code-investigation.jpg)
-
-Counts in the map describe the loaded result, not the whole repository.
-
-## Indexing
-
-The daemon indexes the project after `graphit init` and re-indexes changed files as you work.
-Each file is searchable as soon as it is processed. Check progress or force a rescan:
-
-```bash
-graphit index status
-graphit index run
-```
-
-Where available, Graphit uses compiler-grade indexers (SCIP, run in Docker) for more precise
-cross-file relationships, and falls back to its built-in Tree-sitter/ANTLR parsers otherwise.
-Docker is optional. See [Languages and parsers](languages-and-parsers.md).
-
-Each Git branch or worktree has its own project version; versions share unchanged data instead of
-copying it.
+Any file in the project can be read, including languages Graphit does not parse.
 
 ## Other projects and installed contexts
 
-`--project-dir <path>` targets another local project. Indexed code published to the
-[Hub](hub.md) can be installed and queried without cloning the repository:
+Every command takes `--project`: a project ID, name, directory, or an installed context
+`id@version`. Indexed code installed from the [Hub](hub.md) (listed in the web UI under **Code
+contexts**) can be queried without cloning it:
 
 ```bash
-graphit ast imports
-graphit ast search "invoice" --context <id>@<version>
+graphit ast search "invoice" --project payments-code@2026.11.1
+graphit ast export --output code.pkg                # package this project's graph
 ```
 
-`graphit ast export --output code.pkg` packages the current project's graph.
+## In the web UI
+
+`graphit ui` → **Code intelligence**:
+
+- **Relationship map** groups the result by directory, file, language or cluster and shows incoming
+  and outgoing relationships; click a neighbour to keep exploring.
+- **Inspect source & impact** shows an entity's source and the code that may be affected by
+  changing it.
+- **Find & inspect** runs ranked search; **Query lab** runs Cypher (and can draft a query with AI).
+
+![Relationship map around Checkout](../site/assets/code-investigation.jpg)
+
+## Indexing
+
+The daemon indexes the project after `graphit init` and re-indexes changed files as you work:
+
+```bash
+graphit index status
+graphit index run --module ast --wait-ms 60000
+```
+
+Where a compiler-grade indexer exists (SCIP, run in Docker), Graphit uses it for precise
+cross-file references; otherwise it uses its built-in Tree-sitter and ANTLR parsers. Docker is
+optional. Each Git branch or worktree has its own project version; versions share unchanged data.
+Supported languages, grammar choice and custom indexers: [Languages and parsers](languages-and-parsers.md).

@@ -22,14 +22,14 @@ Credentials and model-service endpoints are not keys; they belong to providers a
 | `search.rerank` | `false` | Rerank AST and Knowledge search results |
 | `models.idle_timeout_seconds` | `300` | Unload idle local models after this many seconds (global) |
 | `daemon.models` | — | Selected local models; managed by `graphit models install/select` |
-| `githooks` | — | Git event → list of commands ([Git hooks](../guides/git-hooks.md)); top-level field, not under `settings` |
+| `githooks` | — | Git event → list of commands ([Git hooks](../guides/configuration.md#git-hooks)); top-level field, not under `settings` |
 | `unit.id`, `client.secret` | generated | Installation identity and event salt (global only) |
 
 ## Modules
 
 All booleans. `modules.ast`, `modules.knowledge`, `modules.memory`, `modules.task`,
 `modules.hub`, `modules.embedding`, `modules.hooks` default to `true`; `modules.dream` defaults to
-`false`. See [Configuration](../guides/configuration.md#turn-modules-on-or-off).
+`false`. See [Configuration](../guides/configuration.md#modules).
 
 ## Knowledge
 

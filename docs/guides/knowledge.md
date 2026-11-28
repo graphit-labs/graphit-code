@@ -1,13 +1,13 @@
 ---
 title: "Knowledge"
-description: "Compile project documentation into a searchable wiki, read and lint pages, ask questions and export."
+description: "Turn project documentation into a searchable wiki: search, read, lint, ask and export."
 ---
 
 # Knowledge
 
 Knowledge turns the documentation you already maintain into a searchable wiki for agents and
-people. It reads the `docs/` folder and the root README, keeps the original text with its source
-path and links, and updates pages as you edit files. Your files are never rewritten.
+people. It reads the `docs/` folder and the root README, keeps each page's source path and links,
+and updates pages as you edit files. Your files are never rewritten.
 
 ## What gets indexed
 
@@ -17,9 +17,8 @@ path and links, and updates pages as you edit files. Your files are never rewrit
 | `knowledge.include_readme` | `true` |
 | `knowledge.extensions` | `md,markdown,mdx,txt,adoc,rst,puml,plantuml,yaml,yml,json,proto,graphql,gql,wsdl,xml` |
 
-Exclude files with `.wikiignore` (same syntax as `.gitignore`). See [Configuration](configuration.md).
-
-Optional front matter gives a page a title and summary:
+Exclude files with `.wikiignore` (`.gitignore` syntax). Optional front matter sets a page's title,
+summary and a stable slug (`id`):
 
 ```markdown
 ---
@@ -32,42 +31,40 @@ description: "When and how failed charges are retried."
 
 ```bash
 graphit knowledge search "retry policy"
-graphit knowledge search "how are refunds handled" --mode hybrid --top-k 5
-graphit knowledge source <slug> --head 60
-graphit knowledge source <slug> --pattern "backoff" --before 3 --after 10
+graphit knowledge search "how are refunds handled" --mode hybrid --limit 5
+graphit knowledge get <slug>
+graphit knowledge get --path docs/payments/retries.md --start 1 --end 60
 ```
 
-Search returns page slugs; `source` reads the page by slug (not a file path), whole or in slices.
-Search modes: `fts` (default, no model), `semantic`, `hybrid` — see [AI models](ai-models.md).
+Search returns slugs; `get` reads a page by slug or by source path, whole or a line range. Modes:
+`fts` (default, no model), `semantic`, `hybrid` (see [AI models](ai-models.md)).
 
 ## Keep documentation healthy
 
 ```bash
-graphit knowledge list --stale          # pages flagged as stale
-graphit knowledge list --metadata-errors
-graphit knowledge lint                  # whole corpus; exit 1 if issues are found
-graphit knowledge lint --max-age-days 180
-graphit knowledge log                   # history of page updates
-graphit references knowledge --help     # links between pages, tasks and memory
+graphit knowledge list                    # pages (heads)
+graphit knowledge list --view lint        # missing titles, broken links, orphans, stale pages
+graphit knowledge list --view log         # recent page updates
+graphit references <slug> --kind knowledge --direction incoming   # who links here
 ```
 
 ## Ask
 
-`knowledge ask` sends relevant pages to your agent CLI and returns its answer:
+`knowledge ask` sends relevant pages to your agent CLI and returns `{answer, sources}`:
 
 ```bash
-graphit knowledge ask --query "How do retries interact with idempotency keys?" \
-  --retrieval hybrid --top-k 5 --model <model>
-graphit knowledge ask --query "Summarize this page" --slug <slug> --model <model>
+graphit knowledge ask "How are failed charges retried?" --model <model>
+graphit knowledge ask "Summarize this page" --slug <slug> --model <model>
 ```
 
-It uses the agent CLI configured in `ai.cli` (or your selected agent) and its account. See
-[AI models](ai-models.md#completion-knowledge-ask-and-conversations).
+Without `--slug`, the five best lexical matches are used. The CLI is your selected agent's, or the
+one set in `ai.cli`; it runs with its own account (see
+[AI models](ai-models.md#completion-knowledge-ask)).
 
 ## Export
 
 ```bash
-graphit knowledge export --output docs.pkg                       # installable package
+graphit knowledge export --output docs.pkg                   # installable package (default)
 graphit knowledge export --format markdown --output ./wiki-md
 graphit knowledge export --format obsidian --output ./vault
 graphit knowledge export --format okf --output ./okf
@@ -78,9 +75,8 @@ cloning the repository.
 
 ## In the web UI
 
-**Knowledge** shows the wiki: search, read a page next to its source and references, and start a
-question. **Knowledge contexts** lists documentation installed from the Hub. **Live search** (when
-agent features are available) runs an agent across several installed code and docs contexts for
-questions that span projects.
+**Knowledge** shows the wiki: search, read a page next to its source and references, and ask a
+question. **Knowledge contexts** lists documentation installed from the Hub. **Live search** runs an
+agent across several installed code and docs contexts for questions that span projects.
 
 ![Knowledge reader with source and references](../site/assets/code-knowledge.jpg)

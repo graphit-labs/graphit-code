@@ -1,106 +1,88 @@
 # Records: Task and Memory
 
-`crates/graphit-records` stores the two record families that agents write:
+`crates/graphit-records` stores the two record families agents write:
 
-- **Task** — sessions (a durable user request and its strategy) and tasks (units of work with
-  status, dependencies, schedule, checks and comments).
-- **Memory** — durable facts, decisions, conventions and corrections, per project or per user.
+- **Task** — sessions (one user request and its strategy) and tasks (units of work with status,
+  dependencies, schedule, acceptance criteria, progress and comments).
+- **Memory** — facts, decisions, conventions and corrections, per project or per user.
 
-Both are Lance datasets with one table each, a `kind` discriminator column and full history kept
-as rows. HTTP/MCP entry points are in `graphit-app` (`task_server/`, `task_entry/`,
-`memory_entry.rs`, `source_server/record_tools.rs`, `foreground_memory/`).
+The HTTP and MCP entry points live in `graphit-app` (`task_server/`, `foreground_memory/`,
+`foreground_user_memory.rs`, `source_server/agent_calls.rs`).
 
 ## Datasets
 
 | Store | Path | Scope |
 |---|---|---|
-| Task | `<global>/projects/<id>/task/index.lance` | PROJECT |
-| Memory | `<global>/projects/<id>/memory/index.lance` | PROJECT |
-| User memory | `<global>/users/<namespace>/runtime/memory/index.lance` | USER (namespace derived from verified issuer/subject, or the local installation identity) |
+| Task | `<global>/projects/<id>/task/index.lance` | project |
+| Memory | `<global>/projects/<id>/memory/index.lance` | project |
+| User memory | `<global>/users/<namespace>/runtime/memory/index.lance` | user (verified identity, or the local installation) |
 
-With S3 enabled the same datasets live at the remote `corpora/{task,memory}` roots (see
-[Storage](storage_layout.md#remote-storage-s3)). Local writes are serialized by a sibling
-`writer.lock`; every write is a `MergeInsert` on `row_key` on the version's branch.
+Each is one Lance table with a `kind` discriminator, one branch per project version, and history
+kept as rows. With S3 the same datasets live under the remote `corpora/{task,memory}` roots (see
+[Storage layout](storage_layout.md#remote-storage-s3)). Local writes are serialized by a
+`writer.lock`; each write is a merge on `row_key`.
 
-## Task table
+## Task
 
-`task_store/rows.rs`. Row kinds (`row_key` patterns):
+Rows (`task_store/rows.rs`): the current head of each task and session, a creation snapshot,
+one event per create, edit, status change or comment, comments, and embeddings. Head rows expose
+query columns (`session_id`, `title`, `status`, `priority`, `parent_id`, `dependencies`, dates,
+`owner`, `progress`, `flagged`, `revision`, timestamps) and a derived `public_search` column for
+full-text search. IDs are ULIDs.
 
-| Row | Content |
-|---|---|
-| `task/<id>`, `session/<id>` | current head; `payload` = full record |
-| `task_creation/<id>`, `session_creation/<id>` | immutable creation snapshot |
-| `task_event/<id>/<rev>`, `session_event/<id>/<rev>` | one lifecycle event per revision (actor, kind, time, record snapshot) |
-| `task_comment/<task>/<seq>` | comments: Note, Decision, Problem, Lesson, Knowledge |
-| `embedding/<source_key>` | vector for a record |
-| `reference_projection` | outbound typed references |
+How writes behave:
 
-Head rows also expose query columns: `record_id`, `session_id`, `title`, `task_type`,
-`priority`, `status` (`open | in_progress | completed | cancelled`), `parent_id`,
-`dependencies`, `start_date`/`end_date`/`due_date` (calendar days, used by the Gantt view via
-`task_schedule.rs`), `owner`, `progress`, `flagged`, `revision`, timestamps, `checks`, and
-`public_search` (derived JSON indexed for FTS). IDs are ULIDs.
+- `save` creates a task or session (`kind`, no `id`) or patches the given fields. Status is
+  `open | in_progress | completed | cancelled`; `in_progress` records the actor as owner. Nothing is
+  exclusive: the last write wins.
+- `note` with kind `progress` overwrites the record's progress and next step in place (no event
+  row); other kinds append a comment.
+- `gates.rs` derives only readiness: a task is ready when all its dependencies are completed.
+- `get` returns a lean view; with `history` it adds the last 50 events
+  `{at, actor, kind, fields_changed}`; a session includes its task heads.
 
-`gates.rs` derives readiness (open and all dependencies complete), completion conditions and
-whether a session can close. `task_spec.rs` plans revisions of a task specification.
+The wire protocol (`task_protocol/`) has three reads (`Find`, `Get`, `SessionHeads`) and two
+writes (`Save`, `Note`), served at `/api/tasks/native/{find|get|session_heads|save|note}`. Writes return `{id, status}` (save) or
+`{id}` (note).
 
-## Memory table
+## Memory
 
-`memory_store/rows.rs`. Row kinds: `head/<id>`, `creation/<id>`, `revision/<id>/<rev>`
-(`{actor, operation, before, after}`), `references/<id>/<rev>`, `embedding`.
+Rows (`memory_store/rows.rs`): `head/<id>`, `creation/<id>`, `revision/<id>/<rev>`,
+`references/<id>/<rev>`, embeddings. A record is `{id, revision, title, body, classification,
+mandatory, important, tags, references, created_by, updated_by, created_at, updated_at}`;
+classification is `fact | skill | tension | decision | convention | correction`.
 
-A memory record is `{id, revision, title, body, attributes, tags, references, created_by,
-updated_by, created_at, updated_at}`. `memory_attributes.rs`: class `Fact | Skill | Tension |
-Decision | Convention | Correction`, plus independent `mandatory` (injected at session start)
-and `important` flags. Mutations: Update, Delete, Promote/Demote (project ↔ user), and automatic
-fold/delete used by Dream. Embedding columns are nullable and stored on the same table.
-
-Search for both stores: JSON full-text index + vectors, fused with RRF (k = 60).
+Create, update and delete return `{id, revision}`; update patches only the given fields and bumps
+the revision; deletion keeps the history. HTTP: `/api/memory/*` (project) and `/api/user-memory/*`
+(user). Search over both stores is JSON full-text plus vectors, fused with RRF (k = 60).
 
 ## References
 
-`reference_projection.rs` normalizes authored references between records and documents:
-`{target_kind: task|session|memory|knowledge, scope: Project(id)|User(id), id, context?,
-relation, field?}`. Readers show outbound references and inbound backlinks
-(`graphit references ...`, `/api/records/references`).
+`reference_projection.rs` normalizes references between records and documents:
+`{target: {type: task|session|memory|knowledge, id, scope?, scope_id?, context?}, relation,
+field?}`. `graphit references` and `graphit_references` show outgoing references and incoming
+backlinks.
 
-## Git records
+## Git snapshots
 
-`git_records.rs` (+ `graphit-data/src/lance_branch_store/git_refs.rs`,
-`graphit-app/src/git_records.rs`). Task and PROJECT Memory follow the Git history of the
-checkout:
+Task and project Memory follow the Git history of the checkout (`git_records.rs`,
+`graphit-data/src/lance_branch_store/git_refs.rs`, `graphit-app/src/git_records.rs`):
 
-| Git event | Effect on the datasets |
+| Git event | Effect |
 |---|---|
-| commit / applypatch | tag the current head as `git-<oid>` (immutable Lance tag) |
-| checkout | restore the snapshot tagged for the new commit (or branch shallowly from it) |
-| merge | three-way merge per record family between base, ours and theirs; conflicts are reported (`concurrent_record_edit`, `dirty_records`, ...) |
-| post-rewrite (amend, rebase) / reference-transaction (committed) | delivered as old→new commit pairs and ref updates so record snapshots follow rewritten history and new branches |
+| commit, applypatch | tag the current head as `git-<oid>` |
+| checkout | restore the snapshot of the new commit |
+| merge | three-way merge per record between base, ours and theirs; conflicting edits are reported |
+| rewrite, reference-transaction | follow amended, rebased and new branches |
 
-Hooks are registered with `graphit git install` through Git's config-based hook registry (see
-[Core](core-and-filesystem.md#git-integration)) when the Task or Memory module is enabled.
-`graphit git snapshot|restore` expose the same operations manually. USER memory is not
-Git-versioned.
+Hooks are registered with `graphit git install` when Task or Memory is enabled; `graphit git
+snapshot|restore` run the same steps by hand. User memory is not versioned.
 
 ## Dream
 
 Dream (`graphit-daemon/src/dream*`, scheduled by `graphit-app/src/foreground_dream.rs`) is
-opt-in, idle-triggered Memory consolidation:
-
-- Enabled with `dream.enabled = true`; requires `dream.model` and `dream.program`. Defaults:
-  idle 7200 s, max duration 600 s, 2 retries, 30 s backoff.
-- Runs the Codex CLI non-interactively in a temporary directory with tools, shell and MCP
-  servers disabled. The prompt (`templates/agent-instructions/policy/prompts/dream-consolidation.md`,
-  user variant for USER memory) lists memories; the model returns only a JSON proposal:
-  `fold` (merge or conflict members into a survivor) or `delete`, each with the expected revision.
-- `dream/recipe.rs` validates the proposal and applies it step by step through the automatic
-  Memory operations; a changed revision aborts that step.
-
-## Agent contract
-
-> **Being simplified.** Today the agent-facing Task/Memory contract includes claim tokens,
-> leases and heartbeats on tasks and sessions, revision compare-and-swap, idempotency keys on
-> creation, mandatory reasons on several transitions and mandatory test checks, exposed through
-> ~30 Task tools and separate Memory tools (`task_protocol/`, `task_server/catalog.rs`). A
-> planned change removes these mechanisms from the agent contract and folds the tools into a
-> single permission-filtered catalogue. The storage model above is not affected.
+opt-in, idle-time Memory consolidation. It runs `dream.program` (currently Codex) in a temporary directory
+with tools disabled, gives it the memories (prompt in
+`templates/agent-instructions/policy/prompts/`) and applies its JSON proposal: fold related
+memories into one, or delete. Dream keeps its own revision checks so a memory edited meanwhile is
+left alone.

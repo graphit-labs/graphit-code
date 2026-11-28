@@ -84,8 +84,8 @@ CSS structures: `.work-button` (+ `primary` / `danger`), `.work-toolbar`, `.work
 
 ```tsx
 <WorkPage>
-  <WorkHeader title="Review delivery" description="Inspect the contract and its evidence." />
-  <WorkSection title="Acceptance evidence" id="evidence">
+  <WorkHeader title="Review delivery" description="Inspect the task and its acceptance criteria." />
+  <WorkSection title="Acceptance" id="acceptance">
     <FactList items={[["Revision", task.revision], ["Owner", task.owner]]} />
   </WorkSection>
 </WorkPage>
@@ -134,9 +134,8 @@ use a disabled look to hide an authorization failure. Mobile hit areas are ≥ 4
 1. Name purpose and scope before fields; labels are persistent (placeholders are examples).
 2. Group fields by decision; keep help text next to its group.
 3. Keep entered values on validation or network failure; attach errors to fields.
-4. Confirm success only after the authoritative response; on conflict, explain that state
-   changed and ask to review before retrying.
-5. Preserve server validation, CSRF/revision protections and confirmations.
+4. Confirm success only after the authoritative response.
+5. Preserve server validation, CSRF protections and confirmations.
 
 Broker authentication field names, form actions and template branches are protocol surfaces and
 must survive visual changes.

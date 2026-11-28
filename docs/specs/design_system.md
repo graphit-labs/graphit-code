@@ -6,7 +6,7 @@ when designing a screen, changing a component or reviewing UI work.
 
 - [Foundations and tokens](design_system/foundations.md) — color, typography, spacing, layout, motion, icons.
 - [Components and patterns](design_system/patterns.md) — navigation, page compositions, shared primitives, forms, dialogs, states, accessibility.
-- Code routes and app structure: [UI architecture](../architecture/ui.md).
+- Code routes and app structure: [Servers and CLI → Web UI](../architecture/servers-and-cli.md#web-ui).
 
 There is no shared component package: each surface implements the rules locally, using the same
 semantic roles.
@@ -14,13 +14,13 @@ semantic roles.
 ## Product frame
 
 Graphit surrounds a probabilistic model with an engineering layer: source-backed context,
-durable decisions, explicit ownership and resumable work. The UI follows that sequence:
+durable decisions and resumable work. The UI follows that sequence:
 
-| Stage | Question for the user | Evidence shown |
+| Stage | Question for the user | Shown |
 |---|---|---|
 | Context | What code, knowledge and prior decisions apply here? | AST/source, Knowledge pages, project/personal Memory |
-| Execution | What are we delivering, who owns it, what's next? | Sessions, tasks, ownership, next actions |
-| Evidence | Why is this work considered complete? | Checks, lifecycle history, linked records |
+| Execution | What are we delivering and what's next? | Sessions, tasks, progress, next steps |
+| Review | What was delivered and why? | Acceptance criteria, history, linked records |
 
 | Surface | Job | Composition |
 |---|---|---|
@@ -37,7 +37,7 @@ durable decisions, explicit ownership and resumable work. The UI follows that se
    an operation. Display names never replace exact identifiers in exact operations.
 3. **Show evidence, not implied confidence.** Statuses, counts and completion come from domain
    data; illustrative content is labelled.
-4. **Make continuity inspectable.** Intent, owner, next step, decisions and checks are readable
+4. **Make continuity inspectable.** Intent, progress, next step and decisions are readable
    across sessions; a chat transcript is not the information architecture.
 5. **Manage density with hierarchy.** Navigation → page purpose → context → primary work →
    supporting detail. Prefer spacing, alignment and type over extra colors or cards.

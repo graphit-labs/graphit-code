@@ -78,6 +78,6 @@ not part of `cargo xtask tests`.
 ## Updating generated files
 
 - MCP schemas: `GRAPHIT_UPDATE_MCP_SCHEMAS=1` with the
-  `root_and_stdio_announce_and_execute_actual_record_operations` test rewrites
+  `root_serves_the_catalogue_and_admin_the_cli_operations` test (graphit-app) rewrites
   `docs/reference/mcp-input-schemas.json`.
 - UI assets: `make ui` (CI fails on a diff).

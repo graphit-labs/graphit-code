@@ -1,6 +1,6 @@
 ---
 title: "Tasks"
-description: "Sessions and tasks that let agents plan, track, hand off and finish work across conversations."
+description: "Sessions and tasks that keep agent work across conversations, agents and days."
 ---
 
 # Tasks
@@ -8,49 +8,66 @@ description: "Sessions and tasks that let agents plan, track, hand off and finis
 Task keeps agent work outside the chat window, so it survives a closed conversation, a context
 compaction or a switch to another agent.
 
-## Sessions and tasks
+- A **session** is one request from you: what to deliver, constraints and a strategy.
+- A **task** is one piece of that request: title, description, priority, optional parent and
+  dependencies, dates, acceptance criteria, a progress line, notes and an optional Git commit.
 
-- A **session** captures one request from you: what to deliver, constraints and the plan. When the
-  request changes, the session is revised rather than replaced. Checkpoints record progress and the
-  next step.
-- A **task** is one verifiable piece of that request. Tasks have a priority, optional parent and
-  dependencies, start/end/due dates, acceptance criteria, progress notes and comments. A task can be
-  linked to the Git commit that delivered it.
+Status is `open`, `in_progress`, `completed` or `cancelled`, for both. Setting a task to
+`in_progress` records who is working on it. Nothing is locked: the last write wins, and any agent
+can pick up any task. A task is **ready** when all its dependencies are completed, and **blocked**
+otherwise.
 
-Typical flow, driven by the agent:
+## How agents use it
 
-1. You ask for something. The agent looks for a related open session and resumes it, or creates a
-   new one.
-2. It breaks the work into tasks, works on them and records progress.
-3. Another agent (or a sub-agent) can pick up a task with the session and task IDs.
-4. When the tasks are done, the agent completes the session. Unfinished work stays open and can be
-   resumed later.
+1. You ask for something. The agent finds a related open session and resumes it, or creates one.
+2. It breaks the work into tasks, sets one `in_progress` and records progress as it goes.
+3. Another agent, or a new conversation, reads the session and continues from the last progress
+   and next step.
+4. Finished tasks are completed; the session is completed when the request is delivered.
 
-Ask the agent "what were we working on?" in a new conversation and it reads the open sessions.
+Ask "what were we working on?" in a new conversation and the agent reads the open sessions.
+
+## Progress and notes
+
+A note is either:
+
+- **progress** (default) — replaces the record's progress line and next step in place;
+- a comment of kind `note`, `decision`, `problem`, `lesson` or `knowledge` — appended.
+
+`get` with history returns the last 50 events (create, edit, status change, comment).
 
 ## From the CLI
 
 ```bash
-graphit task session-heads                       # open and recent sessions
-graphit task get-session --id <session-id>
-graphit task get-task --id <task-id>
-graphit task search --text "parser" --page-size 10 --top-k 10
-graphit task export --id <task-id> --output task.json
-graphit task export-session --id <session-id> --output session.json
+graphit task find --kind session --status open        # open sessions
+graphit task find "parser" --status in_progress        # ranked search over tasks
+graphit task get <id> --history --comments
+
+# create a session, then a task in it
+graphit task save --kind session --title "Speed up indexing" --description "..."
+graphit task save --kind task --session-id <session-id> --title "Profile the parser" \
+  --acceptance "flamegraph attached" --depends-on <task-id>
+
+graphit task save --id <task-id> --status in_progress
+graphit task note <task-id> "Parser is 70% of wall time" --next-step "try incremental parse"
+graphit task note <task-id> "Keep tree-sitter; switch to incremental" --kind decision
+graphit task save --id <task-id> --status completed --commit <full-sha>
+
+graphit task export --output tasks.json                # every session and task as JSON
 ```
 
-Tasks can also be created and updated from the CLI; run `graphit task --help` for the full list.
+Writes print `{id, status}`. Fields you do not pass are kept.
 
 ## In the web UI
 
-- **Sessions** — each request with its description, checkpoints and linked tasks.
-- **Tasks & evidence** — task details, acceptance criteria, comments and history.
-- **Gantt** (`/task/gantt`) — tasks with dates on a timeline.
+**Sessions** shows each request with its progress and tasks; **Tasks** shows task details,
+acceptance criteria, notes and history; **Gantt** (`/task/gantt`) places dated tasks on a timeline.
 
-![Task detail with acceptance checks and linked records](../site/assets/code-evidence.jpg)
+![Task detail with acceptance criteria and linked records](../site/assets/code-evidence.jpg)
 
 ## Branches and teams
 
-Tasks follow the project version like [Memory](memory.md): with [Git hooks](git-hooks.md), task
-state is snapshotted with commits and restored on checkout. With [remote storage](remote-sharing.md),
-several machines share the same tasks.
+Tasks follow the project version: each branch has its own view, and with Git hooks installed the
+task state is snapshotted with each commit and restored on checkout (see
+[Configuration](configuration.md#git-hooks)). With [remote storage](remote-sharing.md), several
+machines share the same tasks.

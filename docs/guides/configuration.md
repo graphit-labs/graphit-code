@@ -1,18 +1,17 @@
 ---
 title: "Configuration"
-description: "Where Graphit settings live, how to change them, module switches and file selection."
+description: "Where Graphit settings live, how to change them, module switches, file selection and Git hooks."
 ---
 
 # Configuration
 
-Graphit has one key/value configuration system. Keys are dotted names such as
-`knowledge.docs_dir` or `modules.ast`. The full list is in the
-[configuration key reference](../reference/configuration-keys.md).
+Settings are dotted keys such as `knowledge.docs_dir` or `modules.ast`. All keys and defaults are
+in the [configuration key reference](../reference/configuration-keys.md).
 
 ## Read and change settings
 
 ```bash
-graphit config list                               # effective values and where each comes from
+graphit config list                                   # effective values and their source
 graphit config get knowledge.docs_dir
 graphit config set knowledge.docs_dir documentation   # this project (.graphit/project.json)
 graphit config --global set search.rerank true        # this machine (~/.graphit/config.json)
@@ -20,40 +19,24 @@ graphit config unset knowledge.docs_dir
 graphit -c knowledge.docs_dir=documentation knowledge list   # one command only
 ```
 
-Values are parsed as JSON when possible (`true`, `3`, `{"a":1}`), otherwise as text. List-like
-settings such as `knowledge.extensions` or `ast.grammars_whitelist` are comma-separated strings:
-
-```bash
-graphit config set knowledge.extensions 'md,txt,adoc'
-```
-
-Secrets are redacted in `get`/`list` output and cannot be stored in the project file. Credentials
-(API keys, S3 keys, Broker login) belong to providers and accounts, not to `config` — see
-[Remote sharing](remote-sharing.md) and [AI models](ai-models.md).
-
-## Where values come from
+Values are parsed as JSON when possible (`true`, `3`, `{"a":1}`), otherwise as text. List settings
+such as `knowledge.extensions` are comma-separated strings. Secrets are redacted in output and
+cannot be stored in the project file; credentials belong to providers and accounts (see
+[Remote sharing](remote-sharing.md) and [AI models](ai-models.md)).
 
 The first layer that has a value wins:
 
 1. `-c key=value` on the command line;
-2. environment variable;
-3. project: `.graphit/project.json` (commit this file);
+2. environment: `GRAPHIT_` + upper-case key with `.` → `__` (`GRAPHIT_KNOWLEDGE__DOCS_DIR`);
+3. project: `.graphit/project.json` (commit it);
 4. global: `~/.graphit/config.json`;
 5. built-in default.
 
-Environment names are `GRAPHIT_` + the key in upper case with dots replaced by **two**
-underscores: `knowledge.docs_dir` → `GRAPHIT_KNOWLEDGE__DOCS_DIR`, `modules.task` →
-`GRAPHIT_MODULES__TASK`.
-
-`--global-dir <dir>` or `GRAPHIT_GLOBAL_DIR` moves the whole installation (default `~/.graphit`).
-If you use a custom location, the agent host must see the same variable.
-
-Some services read settings only at startup. After changing listener, browser or `ai.cli` settings,
-run `graphit daemon restart`.
+`--global-dir <dir>` or `GRAPHIT_GLOBAL_DIR` moves the whole installation (default `~/.graphit`);
+agent hosts must then see the same variable. Listener, browser and `ai.cli` settings are read at
+startup: run `graphit daemon restart` after changing them.
 
 ## The project file
-
-`.graphit/project.json` holds the project identity, Git hook commands and project settings:
 
 ```json
 {
@@ -65,77 +48,73 @@ run `graphit daemon restart`.
 }
 ```
 
-- `id` is created by `graphit init`. Keep it: it ties all clones and worktrees to the same data.
-  Do not copy it into a different project.
-- `name` can be changed freely.
-- `githooks` maps Git events to commands — see [Git hooks](git-hooks.md).
-- `settings` holds ordinary keys. `graphit config set` edits it for you.
+`id` is created by `graphit init` and ties all clones and worktrees to the same data; keep it and
+never copy it into another project. `name` can change freely. `settings` holds ordinary keys.
 
-## Turn modules on or off
+## Modules
 
 | Key | Default | Turns off… |
 |---|---|---|
 | `modules.ast` | `true` | code indexing and the code graph |
-| `modules.knowledge` | `true` | documentation wiki |
+| `modules.knowledge` | `true` | the documentation wiki |
 | `modules.memory` | `true` | Memory |
 | `modules.task` | `true` | Tasks and sessions |
 | `modules.hub` | `true` | Hub artifacts |
 | `modules.embedding` | `true` | background vector computation (lexical search keeps working) |
 | `modules.hooks` | `true` | context delivered by agent hooks |
-| `modules.dream` | `false` | Dream, background memory consolidation (opt-in, also needs `dream.enabled`) |
+| `modules.dream` | `false` | Dream memory consolidation (opt-in, also needs `dream.enabled`) |
 
-Disabled modules are also left out of the instructions given to agents.
+Disabled modules are also left out of agent instructions and the MCP tool list.
 
-```bash
-graphit config --global set modules.embedding false
-graphit config set modules.task false
-```
-
-## Choose which files are indexed
-
-Code indexing reads the project tree; Knowledge reads the documentation folder.
+## Which files are indexed
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `knowledge.docs_dir` | `docs` | Documentation folder |
-| `knowledge.include_readme` | `true` | Also index the root README |
-| `knowledge.extensions` | `md,markdown,mdx,txt,adoc,rst,puml,plantuml,yaml,yml,json,proto,graphql,gql,wsdl,xml` | File types compiled into the wiki |
-| `ast.grammars_whitelist` / `ast.grammars_blacklist` | empty | Restrict or exclude languages |
+| `knowledge.docs_dir` | `docs` | documentation folder |
+| `knowledge.include_readme` | `true` | also index the root README |
+| `knowledge.extensions` | `md,markdown,mdx,txt,adoc,rst,puml,plantuml,yaml,yml,json,proto,graphql,gql,wsdl,xml` | file types compiled into the wiki |
+| `ast.grammars_whitelist` / `ast.grammars_blacklist` | empty | restrict or exclude languages |
 
-Exclude paths with ignore files, using `.gitignore` syntax:
+Exclude paths with ignore files in `.gitignore` syntax: `.gitignore` (everything), `.astignore`
+(code) and `.wikiignore` (Knowledge). They can be nested. As in Git, a negation cannot re-include a
+file whose parent folder is excluded; exclude the folder's contents instead (`generated/*` then
+`!generated/driver.rs`).
 
-| File | Applies to |
-|---|---|
-| `.gitignore` | everything |
-| `.astignore` | code indexing |
-| `.wikiignore` | Knowledge |
+## Git hooks
 
-Ignore files can be nested; each applies to its own folder and below. As in Git, a negation cannot
-re-include a file whose parent folder is excluded — exclude the folder's contents instead:
+Graphit registers Git hooks through Git's config-based hook registry (Git 2.54 or newer) for two
+jobs: running your project checks, and keeping Task and project Memory in step with commits.
 
-```gitignore
-generated/*
-!generated/driver.rs
+**Project checks.** List commands per Git event under `githooks`:
+
+```bash
+graphit config set githooks '{"pre-commit":["cargo fmt --check"],"pre-push":["cargo test"]}'
+graphit config --global set githooks '{"pre-commit":["git diff --cached --check"]}'  # all projects
+graphit git sync          # after adding or removing events
+```
+
+Each command runs with `sh -c` from the repository root, in order; the first failure fails the
+hook. Git's hook arguments are `$1`, `$2`, … and standard input is passed through. The project
+value replaces the global one as a whole.
+
+**Tasks and memory.** A commit records the current task and project memory state; checking out a
+commit or branch restores the matching state; a merge combines independent changes. User memory is
+never versioned. If a hook step fails, the commit still exists; retry with:
+
+```bash
+graphit git snapshot              # bind the current state to HEAD
+graphit git restore [<commit>]    # restore the state of the checked-out commit
+graphit git install | sync | remove
 ```
 
 ## What lives where
 
-In the repository (commit these):
+In the repository (commit these): `.graphit/project.json`, `.graphit/rules/` (instruction
+overrides), `.graphit/ast/queries/` ([AST profile](../reference/ast-profiles.md) overrides),
+`.astignore`, `.wikiignore`, and the agent files written by `init`/`sync` (`.codex/`, `.claude/`,
+`.cursor/`, `.agents/`, …) according to your team's policy.
 
-| Path | Purpose |
-|---|---|
-| `.graphit/project.json` | identity, settings, Git hook commands |
-| `.graphit/rules/` | project overrides for agent instructions |
-| `.graphit/ast/queries/` | project language profile overrides ([AST profiles](../reference/ast-profiles.md)) |
-| `.astignore`, `.wikiignore` | indexing exclusions |
-| agent files (`.codex/`, `.claude/`, `.cursor/`, `.agents/`, …) | written by `graphit init`/`sync`; follow your team's policy |
+In the installation (`~/.graphit`, private): global config, accounts, models, the indexes and
+records of every project, installed Hub artifacts, daemon state. Do not commit or edit it by hand.
 
-In the installation (`~/.graphit`, private to you): global config, accounts, installed models,
-the indexes and records of every project (`projects/<id>/…`), installed Hub artifacts, daemon state
-and logs. Do not commit or edit these by hand.
-
-## Agent selection
-
-`agent` is the default agent integration used by `init` and `sync` (for example `claude`). `init
---agent` sets it on first use. To publish for another agent too, run `graphit init --agent <name>`
-again or `graphit sync --agent <name>`.
+`agent` is the default agent for `init` and `sync`; `init --agent` sets it on first use.

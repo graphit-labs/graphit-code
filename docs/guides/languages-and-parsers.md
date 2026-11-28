@@ -15,58 +15,50 @@ description: "Supported languages, grammar selection, compiler indexers in Docke
 | Legacy | COBOL 85 |
 | SQL dialects (opt-in) | Oracle PL/SQL, PostgreSQL (with PL/pgSQL bodies), DB2, T-SQL |
 
-The depth of extraction differs by language. HTML, Vue and Svelte also index embedded scripts and
-styles. Markdown is handled by [Knowledge](knowledge.md), not by the code graph.
+Extraction depth differs by language. HTML, Vue and Svelte also index embedded scripts and styles.
+Markdown is handled by [Knowledge](knowledge.md), not the code graph.
 
 ## How files are indexed
 
-1. **Compiler indexers (SCIP).** For languages with a maintained Graphit indexer image, the
-   daemon runs it in Docker and imports its precise cross-file symbols. Images come from
-   `ghcr.io/graphit-labs/graphit-scip-<family>`.
-2. **Built-in parsers.** Otherwise, and whenever Docker or the image is unavailable, Graphit uses
-   its built-in Tree-sitter and ANTLR parsers.
+1. **Compiler indexers (SCIP).** Where a maintained Graphit indexer image exists
+   (`ghcr.io/graphit-labs/graphit-scip-<family>`), the daemon runs it in Docker and imports its
+   precise cross-file symbols.
+2. **Built-in parsers.** Otherwise, or when Docker or the image is unavailable, Graphit uses its
+   Tree-sitter and ANTLR parsers.
 
-Docker is optional. `GRAPHIT_AST_SCIP_PULL_POLICY` controls image pulls: `always` (default),
-`missing` or `never`.
+`GRAPHIT_AST_SCIP_PULL_POLICY` controls image pulls: `always` (default), `missing` or `never`.
 
 ## Choose grammars
 
 ```bash
-# Use the PostgreSQL dialect for .sql and PL/SQL for .pks
-graphit config set ast.grammar '.sql=antlr-postgresql,.pks=antlr-plsql'
-
-# Only index these languages
-graphit config set ast.grammars_whitelist 'rust,typescript'
-
-# Never use this grammar
-graphit config set ast.grammars_blacklist 'tree-sitter-sql'
+graphit config set ast.grammar '.sql=antlr-postgresql,.pks=antlr-plsql'   # per extension
+graphit config set ast.grammars_whitelist 'rust,typescript'               # only these
+graphit config set ast.grammars_blacklist 'tree-sitter-sql'               # never this
 ```
 
-Names can be the language (`python`), the full grammar name (`tree-sitter-python`,
-`antlr-plsql`) or its suffix (`plsql`). The blacklist wins over the whitelist. The ANTLR grammars
-are `antlr-plsql`, `antlr-postgresql`, `antlr-tsql`, `antlr-db2` and `antlr-cobol85`.
+Names can be the language (`python`), the full grammar name (`tree-sitter-python`, `antlr-plsql`)
+or its suffix (`plsql`). The blacklist wins. ANTLR grammars: `antlr-plsql`, `antlr-postgresql`,
+`antlr-tsql`, `antlr-db2`, `antlr-cobol85`.
 
-## Add a compiler indexer for an extension
+## Add a compiler indexer
 
-Map file extensions to any Docker image that writes a SCIP index:
+Map extensions to any Docker image that writes a SCIP index:
 
 ```bash
 graphit config set ast.scip.parsers '.zig=registry.example.com/team/scip-zig:1'
 graphit config set ast.scip.parsers ''     # clear
 ```
 
-The image runs with these mounts and variables:
-
 | Path / variable | Meaning |
 |---|---|
 | `/source` | the project, read-only |
 | `/workspace` | a writable overlay of the project; run the indexer here |
-| `/cache`, `/cache/target` | persistent caches (per image; per project and version) |
-| `/output/index.scip` | where the image must write the SCIP protobuf index |
-| `GRAPHIT_SCIP_TIMEOUT_MS` | time budget for the run |
-| `GRAPHIT_SCIP_UID`, `GRAPHIT_SCIP_GID` | host user to run as after mounting |
+| `/cache`, `/cache/target` | persistent caches |
+| `/output/index.scip` | where the image writes the SCIP index |
+| `GRAPHIT_SCIP_TIMEOUT_MS` | time budget |
+| `GRAPHIT_SCIP_UID`, `GRAPHIT_SCIP_GID` | host user to run as |
 
-The easiest base is the `scip-entrypoint` binary from the graphit-scip project, which sets up the
+The easiest base is the `scip-entrypoint` binary from the graphit-scip project, which prepares the
 overlay and user and then runs `/usr/local/bin/graphit-scip-run`:
 
 ```dockerfile
@@ -78,20 +70,13 @@ COPY --chmod=0755 my-scip-indexer /usr/local/bin/graphit-scip-run
 ENTRYPOINT ["/usr/local/bin/scip-entrypoint"]
 ```
 
-Paths in the index must be relative to the project root with forward slashes. Exit non-zero on
-failure. Use an image digest when you need a fixed version; private registries use your normal
-`docker login`.
+Index paths must be relative to the project root with forward slashes; exit non-zero on failure.
 
 ## Customize extraction with profiles
 
-Each built-in language has a YAML profile that says which syntax nodes become entities and
-relationships. Override or extend one by placing a YAML file in:
-
-1. `<project>/.graphit/ast/queries/` (project, wins), or
-2. `~/.graphit/ast/queries/` (your machine).
-
-With `merge: true`, the file is applied on top of the built-in profile, so you only write what
-changes:
+Each built-in language has a YAML profile saying which syntax nodes become entities and
+relationships. Override or extend one with a YAML file in `<project>/.graphit/ast/queries/` (wins)
+or `~/.graphit/ast/queries/`. With `merge: true` you only write what changes:
 
 ```yaml
 language: go
@@ -102,20 +87,8 @@ queries:
     pattern: '((comment) @name (#match? @name "go:build"))'
 ```
 
-Profiles can add entity labels and relationship types, choose which labels get semantic vectors,
-define export rules and complexity, and parse languages embedded in other files. Profiles work
-with the grammars built into Graphit; adding a brand-new grammar requires a Graphit build (or a
-compiler image, above). All fields are in the [AST profile reference](../reference/ast-profiles.md).
-
-To check a profile, index a small sample and inspect the result with `graphit ast query` and
-`graphit ast source`. Invalid profile files are reported and skipped.
-
-## Troubleshooting
-
-| Symptom | Check |
-|---|---|
-| Files are not indexed | extension spelling, ignore files, whitelist/blacklist, `ast.grammar` for exclusive grammars |
-| `unknown … grammar` | the grammar name exists, and the profile loaded |
-| Custom image does not run | `graphit config get ast.scip.parsers`, image name, `docker login`, daemon logs |
-| A profile edit has no effect | file ends in `.yaml`/`.yml`, `language` matches, no unknown fields |
-| Merged profile lost behavior | lists replace as a whole under `merge: true`; replace the full profile to clear values |
+Profiles can add labels and relationship types, choose which labels get vectors, and parse embedded
+languages. They work with the grammars built into Graphit; a brand-new grammar needs a Graphit
+build or a compiler image. All fields: [AST profile reference](../reference/ast-profiles.md). Check
+a profile by indexing a small sample and inspecting it with `graphit ast query`. Invalid profiles
+are reported and skipped; under `merge: true` lists replace as a whole.

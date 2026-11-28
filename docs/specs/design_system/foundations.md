@@ -44,8 +44,8 @@ Use foreground/background pairs together. `muted` is a surface in Code; `muted-f
 
 ```tsx
 <section className="rounded-lg border border-border bg-card p-6 text-card-foreground">
-  <h2 className="text-lg font-semibold">Task evidence</h2>
-  <p className="mt-2 text-sm text-muted-foreground">Inspect checks before completion.</p>
+  <h2 className="text-lg font-semibold">Task detail</h2>
+  <p className="mt-2 text-sm text-muted-foreground">Review acceptance criteria before completion.</p>
   <a className="mt-4 inline-flex text-primary" href="/task/explorer">Open tasks</a>
 </section>
 ```

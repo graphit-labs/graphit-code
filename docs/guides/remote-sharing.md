@@ -10,17 +10,16 @@ Out of the box everything is local. To work as a team you can add:
 - **S3 storage** — tasks, project memory and Hub artifacts live in a bucket that several machines
   use directly;
 - **Graphit Broker** — a separate server ([graphit-broker](https://github.com/graphit-labs/graphit-broker))
-  that provides sign-in (its own accounts or your company's identity provider), per-project
-  access control, short-lived S3 credentials, and shared embedding/rerank services.
+  for sign-in (its own accounts or your company's identity provider), per-project access,
+  short-lived S3 credentials and shared embedding/rerank services.
 
 ## Providers and accounts
 
-A **provider** describes where you connect (local, S3, Broker). An **account profile** is your
-login on a provider. A fresh installation has a `local` provider and needs no login.
+A **provider** says where you connect (local, S3, Broker); an **account profile** is your login on
+it. A fresh installation has a `local` provider and needs no login.
 
 ```bash
-graphit provider list
-graphit provider show <name>
+graphit provider list | show <name>
 graphit account list
 graphit account use <profile>      # switch the active profile
 graphit refresh                    # renew a Broker session
@@ -41,36 +40,29 @@ graphit login --provider team-s3 --profile me --username me \
 ```
 
 `--s3-endpoint` points to MinIO or another S3-compatible store. Instead of keys, use
-`--s3-credential-source aws-chain --allow-aws-credential-chain` to use your AWS environment, or
-`graphit login … --aws-profile <name>`.
-
-With S3 configured, Task and project Memory read and write the bucket directly, so every machine
-with access sees the same records. Code and docs indexes stay local; share them through the
-[Hub](hub.md) if needed. User memory is stored under your own user path.
+`--s3-credential-source aws-chain --allow-aws-credential-chain`, or `graphit login … --aws-profile
+<name>`. Task and project Memory then read and write the bucket directly; code and docs indexes
+stay local (share them through the [Hub](hub.md)). S3 errors are reported, never replaced by local
+storage.
 
 ## Option 2: Graphit Broker
 
 ```bash
 graphit provider add company --type broker --broker-endpoint https://broker.example.com
-graphit login --provider company --profile work        # opens the browser
+graphit login --provider company --profile work            # opens the browser
 graphit login --provider company --profile work --device   # code-based login without a browser
 ```
 
-With a Broker account:
-
-- you sign in once with the Broker (which may use Entra ID, Okta, Keycloak, Auth0, … behind it);
-- the Broker decides which projects and Hub catalogs you can read or write;
-- when the Broker offers storage, Graphit receives short-lived S3 credentials per project, kept in
-  memory only; otherwise data stays local;
-- embedding and rerank can be served by the Broker (`--embedding-mode broker --rerank-mode broker`).
-
-Identity provider setup, roles and storage routes are configured on the Broker, not in Graphit
-Code.
+You sign in once with the Broker (which may use Entra ID, Okta, Keycloak, Auth0, … behind it). The
+Broker decides which projects and Hub catalogs you can read or write, hands out short-lived S3
+credentials per project when it offers storage, and can serve embedding and rerank
+(`--embedding-mode broker --rerank-mode broker`). Identity providers, roles and storage are
+configured on the Broker.
 
 ## Web UI with Broker sign-in
 
-When the active account is a Broker account, `graphit ui` uses Broker sign-in automatically.
-For a server reachable by others, configure the browser explicitly with its public HTTPS address:
+With a Broker account active, `graphit ui` signs you in through the Broker. For a server others
+reach, set the public HTTPS address:
 
 ```bash
 graphit config --global set task.browser \
@@ -78,13 +70,12 @@ graphit config --global set task.browser \
 graphit daemon restart
 ```
 
-Browser sessions are held in daemon memory; after a restart, sign in again. Fields are listed in
-the [key reference](../reference/configuration-keys.md#browser).
+Browser sessions live in daemon memory; sign in again after a restart. Fields are in the
+[key reference](../reference/configuration-keys.md#browser).
 
 ## HTTP MCP for remote agents
 
-The daemon serves MCP at `/mcp`. To let remote agents connect, register the public MCP URL with
-the Broker and the provider:
+The daemon serves MCP at `/mcp`. Register the public MCP URL on the Broker provider:
 
 ```bash
 graphit provider add company --type broker \
@@ -104,8 +95,8 @@ docker run -d --name graphit -p 127.0.0.1:8081:8081 \
   ghcr.io/graphit-labs/graphit-code:latest
 ```
 
-The container runs the daemon in the foreground with MCP and the web UI on port 8081, as user
-UID/GID 10001 (volumes must be writable by that user).
+The container runs the daemon in the foreground with MCP and the web UI on port 8081, as UID/GID
+10001 (volumes must be writable by that user).
 
 | Variable | Default in the image |
 |---|---|
@@ -114,9 +105,8 @@ UID/GID 10001 (volumes must be writable by that user).
 | `GRAPHIT_MCP__HOST` / `GRAPHIT_MCP__PORT` | `0.0.0.0` / `8081` |
 | `GRAPHIT_MODULES__AGENT` | `false` (no agent CLI in the image) |
 | `GRAPHIT_MODULES__DREAM` | `false` |
-| `GRAPHIT_ENTRYPOINT_HOOKS_DIR` | `/docker-entrypoint.d` |
 
-Configure the Broker provider in the volume before starting, then pass the browser settings:
+Configure the Broker provider in the volume first, then pass the browser settings:
 
 ```bash
 docker run --rm -v graphit-global:/home/graphit/.graphit ghcr.io/graphit-labs/graphit-code:latest \
@@ -130,17 +120,14 @@ docker run -d --name graphit -p 127.0.0.1:8081:8081 \
   ghcr.io/graphit-labs/graphit-code:latest
 ```
 
-Other details:
-
-- **Repositories**: mount them at stable paths and register them with `graphit init` or
-  `graphit projects` inside the container.
-- **Startup scripts**: executable files in `/docker-entrypoint.d` run in name order before the
-  daemon starts; a failing script stops startup.
+- **Repositories**: mount them at stable paths and run `graphit init` inside the container.
+- **Startup scripts**: executables in `/docker-entrypoint.d` run in name order before the daemon;
+  a failing script stops startup.
 - **Health and shutdown**: `docker exec graphit graphit daemon status`;
-  `docker stop --time 15 graphit` shuts down cleanly. Data stays in the volume.
-- **GPU**: use a CUDA-enabled release image, `--gpus all`, and select `cuda` on the provider
+  `docker stop --time 15 graphit`. Data stays in the volume.
+- **GPU**: a CUDA-enabled release image, `--gpus all`, and `cuda` on the provider
   ([AI models](ai-models.md)).
-- **Agents inside the container**: build a derived image that installs the agent CLI and set
+- **Agents inside the container**: a derived image with the agent CLI and
   `GRAPHIT_MODULES__AGENT=true`.
 - **Build locally**: `make release`, extract `.build/dist/graphit-linux-amd64.tar.gz` into
   `.build/release`, then `docker build -t graphit-code:dev .`.

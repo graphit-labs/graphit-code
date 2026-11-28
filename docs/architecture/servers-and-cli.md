@@ -1,125 +1,104 @@
 # Servers and CLI
 
-`crates/graphit-app` composes everything into the `graphit` binary. This page covers the CLI, the
-daemon's HTTP listener, the MCP servers and how to add to them.
+`crates/graphit-app` composes everything into the `graphit` binary: the CLI, the daemon's HTTP
+listener, the MCP servers, agent integration and the embedded web UI.
 
 ## CLI
 
-`src/main.rs` → `src/cli.rs` (clap derive). Global flags: `--json`, `-c/--config KEY=VALUE`,
-`--non-interactive`, `--project-version`, `--global-dir`.
+`src/main.rs` → `src/cli.rs` (clap derive). Record and code commands are declared in
+`cli_catalog.rs`: each one serializes its flags into the arguments of one catalogue tool
+(`task find` → `task_find`) and calls the daemon, so the CLI and agents share one implementation.
 
-| Group | Commands | Module |
-|---|---|---|
-| Setup | `init`, `remove`, `uninstall`, `sync`, `skills sync`, `self-update`, `config` | `setup.rs`, `lifecycle.rs`, `sync_entry.rs`, `self_update.rs`, `config_entry.rs` |
-| Auth | `provider`, `account`, `login`, `logout`, `refresh` | `auth_cli/` |
-| Daemon / UI | `daemon {foreground,start,stop,restart,status,install,login,uninstall}`, `ui`, `tray`, `projects`, `index {status,run}` | `service_entry.rs`, `ui_entry.rs`, `foreground_project_control.rs`, `index_entry.rs` |
-| AST | `ast {source, search, query, schema, sample, neighborhood, imports, export}` | `ast_source.rs`, `graph_entry.rs`, `ast_export_entry.rs` |
-| Knowledge | `knowledge {list, lint, ask, search, source, log, export}` | `knowledge_*_entry.rs` |
-| Records | `task ...`, `memory ...`, `references ...`, `git {install,sync,remove,snapshot,restore,hook}` | `task_entry/`, `memory_entry.rs`, `references_entry.rs`, `git_records.rs` |
-| Hub | `hub ...`, `package {install,export,inspect}`, `models {install,select}` | `hub_publish.rs`, `package.rs`, `models.rs` |
-| Agents | `mcp [--role \| --live-user]`, `roles {install,sync,run}`, `hooks {install,remove}`, `coordinator {install,remove}`, `now` | `mcp_source.rs`, `managed_roles/`, `project_hook_install/`, `project_coordinator_install.rs`, `now_entry.rs` |
-| Hidden | `_session-hook`, `_git-hook-input` | `session_hook_entry/`, `git_hook_commands.rs` |
+- **In-process** commands need no daemon: `config`, auth (`provider`, `account`, `login`, …),
+  `init`, `remove`, `uninstall`, `self-update`, `models`, `ui`, `tray`, daemon control.
+- **Daemon clients** resolve the project, start the daemon if needed (`ensure_source()`), then
+  call `/mcp` (catalogue tools), `/admin/mcp` (CLI-only tools) or an admin route.
 
-`dispatch()` routes commands in two groups:
-
-- **In-process** (no daemon): `config`, auth, `init`/`remove`/`uninstall`, `self-update`,
-  `models`, `ui`, `tray`, daemon control and most `package` operations.
-- **Daemon clients**: everything else resolves the project, calls `ensure_source()` to start the
-  daemon if needed, and then talks to it — usually as an MCP client of `/mcp`
-  (`ast_source::connect_source`, headers from `ast_source::runtime_headers`), sometimes via HTTP
-  (`/api/records/native/{op}` for Memory, `/admin/*` for roles, hooks, projects, packages).
-
-The exact option tree is generated in the [CLI reference](../reference/cli.md).
+The command list is in the [CLI reference](../reference/cli.md).
 
 ## HTTP listener
 
-One HTTP/1 listener per daemon (`source_server.rs::serve_composed`), loopback by default.
+One listener per daemon (`source_server.rs::serve_composed`), on loopback by default.
 
-| Route | Owner | Auth |
+| Route | Serves | Caller |
 |---|---|---|
-| `/mcp` | `SourceServer` (Root MCP, rmcp Streamable HTTP) | runtime or local bearer |
-| `/roles/mcp` | `RoleToolServer` | role bearer |
-| `/admin/daemon`, `/admin/auth`, `/admin/projects`, `/admin/packages/install`, `/admin/roles[/run]`, `/admin/hooks`, `/admin/coordinator` | `daemon_control`, `admin_auth`, `foreground_project_control`, `native_install_http`, `managed_roles::http` | runtime bearer |
-| `/api/tasks/native/{op}`, `/api/records/native/{op}`, `/api/git/records` | `TaskServer::native_router` | runtime/local/role |
-| `/api/graphs/*` | `graph_server` | runtime/local |
-| `/api/now/subscribe` | Now service (NDJSON) | runtime/local |
-| `/auth/*`, `/api/{tasks,memory,user-memory,knowledge,ast,hub,live,now/web,daemon}/*` | `browser_auth/` | browser session |
-| SPA routes (`/task/...`, `/ast/...`, `/hub/...`, ...) | `foreground_ui.rs` | — |
+| `/mcp` | the agent tool catalogue (Root MCP) | `graphit mcp`, the CLI, HTTP MCP clients |
+| `/admin/mcp` | CLI-only tools: index, hub publish/install-local/install-native/sync/forget, exports, labels, session hook | the CLI |
+| `/roles/mcp` | the Role catalogue, filtered per grant | helper agent runs |
+| `/admin/{daemon,auth,projects,roles,hooks,coordinator,packages/install}` | daemon control and installation | the CLI |
+| `/api/tasks/native/{op}`, `/api/records/native/{op}`, `/api/git/records` | Task, Memory and Git record operations | CLI, hooks, UI |
+| `/api/{tasks,memory,user-memory,knowledge,ast,hub,live,projects,…}` | browser APIs | the web UI |
+| `/auth/*` | Broker sign-in for the browser | the web UI |
 
-Programmatic requests carry `Authorization: Bearer <token>` and exactly one
-`x-graphit-auth-origin: runtime | local | role` header. See [Auth](auth-and-broker.md) for what each
-origin means, and [UI](ui.md#browser-modes) for the two browser modes.
+Programmatic requests carry `Authorization: Bearer <token>` and `x-graphit-auth-origin:
+runtime | local | role` (see [Auth and Broker](auth-and-broker.md)). HTTP errors use the same
+`{error:{code,message}}` body as MCP.
 
-## MCP servers
+## MCP catalogue
 
-There is one MCP implementation per audience, all built on `rmcp` 3.5.1:
+`agent_catalog.rs` is the one tool catalogue. Each entry has a name, what the caller needs
+(`Read(module)`, `WriteMemory`, `WriteTask`, `NoteTask`, `WriteHub`, `InspectGit`), an input type
+(the schema is derived from it with schemars and arguments are parsed strictly), a description
+and the surfaces that serve it:
 
-| Server | Endpoint | Client | Catalogue |
-|---|---|---|---|
-| Root | `/mcp` | `graphit mcp` stdio proxy used by agent hosts; CLI | `source_server/*` + `task_server/catalog.rs` + `graph_server.rs` |
-| Role | `/roles/mcp` | `graphit mcp --role` inside a managed role run | `role_tool_server/catalog.rs`, filtered per grant |
-| Live | `/api/live/sessions/{id}/turns/{turn}/mcp` | `graphit mcp --live-user` inside a Live investigation | `live_agent_tools.rs` (knowledge + optional AST tools) |
+| Surface | Endpoint | Tools |
+|---|---|---|
+| Root | `/mcp` | 23 tools, those of enabled modules ([MCP tools](../guides/mcp_tools_reference.md)) |
+| Role | `/roles/mcp` | per role: Scout 16, Tracker 13 (with `graphit_git`), Scribe 9 |
+| Live | `/api/live/sessions/{id}/turns/{turn}/mcp` | AST search/query/schema/source, Knowledge search/get/list, projects |
 
-### stdio proxy
+Every tool takes one `project?` selector (`agent_catalog::resolve_project`): project ID, name,
+absolute directory or installed context `id@version`. Results are encoded as TOON
+(`mcp_output.rs`); errors are `{error:{code,message}}`; list cursors are opaque strings
+(`graphit_core::opaque_cursor`). The generated input schemas are checked into
+`docs/reference/mcp-input-schemas.json` (regenerate with `GRAPHIT_UPDATE_MCP_SCHEMAS=1` on the
+Root catalogue test).
 
-`graphit mcp` (`mcp_source.rs`, `SourceProxy`) is what agent hosts register:
+**stdio proxy.** `graphit mcp` (`mcp_source.rs`) is what agent hosts launch. It ensures the
+daemon runs, connects to `/mcp` with the runtime key, and forwards calls, filling `project` with
+the checkout it was started in. With `GRAPHIT_ROLE_*` variables set it acts as the role proxy
+instead (`role_proxy.rs`).
 
-1. Ensure the daemon is running and the checkout is maintained.
-2. Connect to `/mcp` with the runtime key; fetch `tools/list` once.
-3. Serve MCP on stdin/stdout, forwarding each call and injecting the captured `project_dir` and
-   project version (except for user/global-scoped calls).
+## Agent integration
 
-Closing stdin ends that client only. With any `GRAPHIT_ROLE_*` variable set, the binary refuses
-Root mode and acts as the role proxy (`role_proxy.rs`, `GRAPHIT_ROLE_BEARER`,
-`GRAPHIT_ROLE_REFERENCE`, ...); it never falls back to the runtime key.
+Instruction text lives in `templates/agent-instructions/` and is compiled in by
+`crates/graphit-runtime`, which renders it with MiniJinja (tool names are `{{ mcp_tool_* }}`
+variables, so a renamed brand or tool changes every text at once).
+Overrides are looked up in `.graphit/rules/`, then `<global>/rules/`, then Hub bundles, then the
+built-in text.
 
-### Tool catalogue
+`graphit sync` writes, per agent host, the module skills, the Coordinator instructions, the MCP
+registration and the context hooks; host file locations come from `graphit-hub` adapters
+(`adapter.rs`, `native/binding.rs`). Files written into a checkout are recorded with their hash
+(artifact store), so later syncs detect user edits instead of overwriting them.
 
-> **Being simplified.** The current Root catalogue has ~75 tools (Task alone ~30, plus per-
-> module Hub, Knowledge, Memory, AST and project tools), and Role/Live have separate catalogues.
-> The planned contract reduces this to ~22 tools in one catalogue filtered by the caller's
-> permissions. The generated schemas in
-> [mcp-input-schemas.json](../reference/mcp-input-schemas.json) are the source of truth for the
-> current wire format.
+Hosts call the hidden `graphit _session-hook --engine <host> --event <event>`, which asks the
+daemon (`source_server/project_hook.rs`) for mandatory memory, the open task session and project
+notices, encoded in the host's hook format (`graphit-runtime/src/output.rs`). Stop events only
+request a rescan.
 
-Tools are defined per domain module: each `source_server/<name>.rs` exports a `TOOL` name, a
-`definition()` (JSON schema) and a `call()`. Names are brand-derived (`graphit_<module>_<op>`).
+**Helper agents.** Scout, Tracker and Scribe (`graphit-runtime/src/roles.rs`,
+`graphit-app/src/managed_roles*`) are installed with `graphit roles sync` and run through
+`graphit roles run`. A run gets a short-lived role credential and talks to `/roles/mcp`.
 
-### Output format
+**Live search.** The UI's `/live` page runs an agent CLI with `graphit mcp --live-user` and the
+Live catalogue, scoped to the selected installed contexts, and streams its activity to the browser.
 
-`mcp_output.rs` adds an `ai_optimized` boolean (default `true`) to every tool schema. `true` →
-the structured result is encoded as TOON text (`toon-format` crate) without a
-duplicate `structuredContent`; `false` → JSON. Source-reading tools return raw text. CLI calls
-always request JSON. Encoding failures become an `isError` result.
+## Web UI
 
-## HTTP client and CORS
-
-`graphit-http` provides the only outbound HTTP stack:
-
-- `BoundedClient` (reqwest + rustls) — pinned to one origin, plain HTTP only for loopback, no
-  ambient proxy, no redirects, body/header/URL/in-flight limits; reports whether a request was
-  actually sent (`NetworkEffect`) so callers can tell "not sent" from "may have applied".
-- `WebSocketClient` — same rules, used by the Now publisher/subscriber.
-- `cors.rs` — `Disabled | LoopbackHttp | Any | Exact` origins, never credentialed.
+`ui/` is a React app (Vite, Tailwind, Radix, react-router, zustand) built into one `index.html`
+and committed under `crates/graphit-app/assets/ui/`; `foreground_ui.rs` embeds it. In local mode
+(`source_server/local_ui.rs`) the UI's same-origin loopback requests run with the daemon's own
+credential; with a Broker account, requests go through the cookie-authenticated routers in
+`browser_auth/`. Routes: `/workspace`, `/task/*`, `/ast/*`, `/knowledge/*`, `/memory/*`, `/hub/*`,
+`/live`, `/system/*`. Visual rules: [design system](../specs/design_system.md).
 
 ## Adding things
 
-**CLI command**
-1. Add a variant in `cli.rs` (`Command` or a nested enum) pointing at `<x>_entry::Arguments`.
-2. Route it in `dispatch()`: in-process early return, or project resolution + `ensure_source`
-   + the entry's `run`.
-
-**Root MCP tool**
-1. Create `source_server/<name>.rs` with `TOOL`, `definition()`, `call()`.
-2. Register it in `source_server.rs` in `get_tool`, `list_tools` and `call_unformatted`.
-   (Task operations go in `task_server/catalog.rs::OPERATIONS`; graph tools in
-   `graph_server.rs::tool_definitions`.)
-3. To expose it to roles, add an `Operation` and permission in `role_tool_server/catalog.rs`.
-4. Regenerate `docs/reference/mcp-input-schemas.json` by running the schema test with
-   `GRAPHIT_UPDATE_MCP_SCHEMAS=1` (`root_and_stdio_announce_and_execute_actual_record_operations`).
-
-**HTTP route**
-- Admin: add to the component's `router()`; it is merged in `serve_composed`.
-- Browser: add a router under `browser_auth/` (Broker mode) **and** the path mapping in
-  `source_server/local_ui.rs` (local mode); new SPA pages also need a route in
-  `foreground_ui.rs`.
+- **CLI command** — a variant in `cli.rs` (or a struct in `cli_catalog.rs` if it maps to a catalogue
+  tool), routed in `dispatch()`.
+- **Agent tool** — an `Entry` and input type in `agent_catalog.rs`, its handler in
+  `source_server/agent_calls.rs` (and `role_tool_server/catalog.rs` for roles), then regenerate the
+  schema file. CLI-only tools go in `ADMIN_TOOLS` in `source_server.rs`.
+- **Browser route** — a router under `browser_auth/` (Broker mode), the mapping in
+  `source_server/local_ui.rs` (local mode), and new SPA paths in `foreground_ui.rs`.
