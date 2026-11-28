@@ -8,7 +8,7 @@ import { useTaskWorkspace, taskContextKey } from '@/components/task/taskWorkspac
 import { usePageRefresh } from '../layout/WorkspaceRefresh';
 import { SessionTaskProgress, WorkEmpty, WorkNotice, WorkSection } from '../shared/EngineeringUI';
 
-const sections = [['sessions', 'Active sessions', 'No session is currently claimed.', 'session'], ['tasks', 'Active tasks', 'No task is currently claimed.', 'task'], ['memories', 'Recent memory', 'No project memories yet.', 'memory'], ['knowledge', 'Recently maintained knowledge', 'No indexed project documents yet.', 'knowledge']] as const;
+const sections = [['sessions', 'Active sessions', 'No session is in progress.', 'session'], ['tasks', 'Active tasks', 'No task is in progress.', 'task'], ['memories', 'Recent memory', 'No project memories yet.', 'memory'], ['knowledge', 'Recently maintained knowledge', 'No indexed project documents yet.', 'knowledge']] as const;
 function dateLabel(value: string) {
  if (/^-?\d+$/.test(value)) { const milliseconds = Number(BigInt(value) / 1000000n); return Math.abs(milliseconds) <= 8640000000000000 ? new Date(milliseconds).toLocaleString() : value; }
  return new Date(value).toLocaleString();

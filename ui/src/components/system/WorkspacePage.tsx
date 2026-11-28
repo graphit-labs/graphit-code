@@ -29,7 +29,7 @@ export default function WorkspacePage() {
       ],
       [
         "Review a delivery",
-        "Inspect requirements, ownership, checks and evidence.",
+        "Inspect requirements, progress and history.",
         "/task/explorer",
       ],
     ],
@@ -102,7 +102,7 @@ export default function WorkspacePage() {
     <WorkPage>
       <WorkHeader
         title="Engineering workspace"
-        description="Choose the work you need to do. Project context, ownership and evidence carry across the tools."
+        description="Choose the work you need to do. Project context, progress and history carry across the tools."
       />
       <WorkTabs value={activeIntent} onChange={setIntent} items={[
         ["now", "Now"], ["continue", "Continue work"], ["understand", "Understand"], ["share", "Reuse & share"], ["operate", "Operate"],

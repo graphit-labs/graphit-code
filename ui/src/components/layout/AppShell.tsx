@@ -35,7 +35,7 @@ function ShellLayout({ children }: { children: React.ReactNode }) {
   const importedAst = !module && pathname.startsWith('/ast/') && sharedEcosystemRoute(pathname, search);
   const explorer = /\/explorer|\/task\/sessions/.test(pathname);
   const domain = pathname.startsWith("/task")
-    ? "Work & evidence"
+    ? "Work"
     : pathname.startsWith("/ast")
       ? "Code intelligence"
       : pathname.startsWith("/knowledge") || pathname.startsWith("/wiki")
