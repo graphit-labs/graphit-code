@@ -506,15 +506,15 @@ async fn references_closed_cursors_bind_pin_focus_direction_limits_and_allow_pag
         NativeTaskStore::references(ctx.snapshot(), &read, wrong, limits()).await,
         Err(TaskStoreError::InvalidCursor)
     ));
-    let mut encoded = serde_json::to_value(&cursor).unwrap();
+    let mut encoded = fields(&cursor);
     encoded["unknown"] = serde_json::json!(true);
-    assert!(serde_json::from_value::<TaskReferencesCursor>(encoded).is_err());
-    let mut encoded = serde_json::to_value(&cursor).unwrap();
+    assert!(serde_json::from_value::<TaskReferencesCursor>(opaque(&encoded)).is_err());
+    let mut encoded = fields(&cursor);
     encoded["binding"]["pin"]["unknown"] = serde_json::json!(true);
-    assert!(serde_json::from_value::<TaskReferencesCursor>(encoded).is_err());
-    let mut encoded = serde_json::to_value(&cursor).unwrap();
+    assert!(serde_json::from_value::<TaskReferencesCursor>(opaque(&encoded)).is_err());
+    let mut encoded = fields(&cursor);
     encoded["offset"] = serde_json::json!(25);
-    let equal = serde_json::from_value(encoded.clone()).unwrap();
+    let equal = serde_json::from_value(opaque(&encoded)).unwrap();
     let mut equalq = query(focus, 20);
     equalq.outgoing_cursor = Some(equal);
     let (_, equal, _, _) = pages(
@@ -524,7 +524,7 @@ async fn references_closed_cursors_bind_pin_focus_direction_limits_and_allow_pag
     );
     assert!(equal.results.is_empty() && equal.complete);
     encoded["offset"] = serde_json::json!(26);
-    next.outgoing_cursor = Some(serde_json::from_value(encoded).unwrap());
+    next.outgoing_cursor = Some(serde_json::from_value(opaque(&encoded)).unwrap());
     assert!(matches!(
         NativeTaskStore::references(ctx.snapshot(), &read, next.clone(), limits()).await,
         Err(TaskStoreError::InvalidCursor)
@@ -764,7 +764,7 @@ async fn references_actual_expired_original_denies_before_read_and_cursor_root_a
     );
     let cursor = page.next_cursor.unwrap();
     for kind in 0..4 {
-        let mut encoded = serde_json::to_value(&cursor).unwrap();
+        let mut encoded = fields(&cursor);
         match kind {
             0 => {
                 encoded["binding"]["root"] = serde_json::to_value(
@@ -781,7 +781,7 @@ async fn references_actual_expired_original_denies_before_read_and_cursor_root_a
             }
             _ => encoded["binding"]["pin"]["physical_branch"] = serde_json::json!("other"),
         };
-        let altered = serde_json::from_value(encoded).unwrap();
+        let altered = serde_json::from_value(opaque(&encoded)).unwrap();
         let mut q = query(focus, 20);
         q.outgoing_cursor = Some(altered);
         assert!(matches!(

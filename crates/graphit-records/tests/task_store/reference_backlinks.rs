@@ -464,7 +464,7 @@ async fn reference_backlinks_closed_cursors_batch_independent_and_zero_targets()
     assert_eq!(g, generation);
     assert_eq!(second.results[0].ordinal, 1);
     assert!(second.next_cursor.is_none());
-    let raw = serde_json::to_value(&cursor).unwrap();
+    let raw = fields(&cursor);
     for (path, value) in [
         (vec!["direction"], serde_json::json!("outgoing")),
         (vec!["offset"], serde_json::json!(3)),
@@ -493,7 +493,7 @@ async fn reference_backlinks_closed_cursors_batch_independent_and_zero_targets()
         }
         *slot = value;
         let mut bad = q.clone();
-        bad.cursor = Some(serde_json::from_value(changed).unwrap());
+        bad.cursor = Some(serde_json::from_value(opaque(&changed)).unwrap());
         assert!(matches!(
             NativeTaskStore::reference_backlinks(ctx.snapshot(), &read, bad, limits()).await,
             Err(TaskStoreError::InvalidCursor)
@@ -501,13 +501,13 @@ async fn reference_backlinks_closed_cursors_batch_independent_and_zero_targets()
     }
     let mut extra = raw.clone();
     extra["binding"]["unexpected"] = serde_json::json!(true);
-    assert!(serde_json::from_value::<TaskReferenceBacklinksCursor>(extra).is_err());
+    assert!(serde_json::from_value::<TaskReferenceBacklinksCursor>(opaque(&extra)).is_err());
     let mut wrong_family = raw.clone();
     wrong_family["binding"]["family"] = serde_json::json!("other_query");
-    assert!(serde_json::from_value::<TaskReferenceBacklinksCursor>(wrong_family).is_err());
+    assert!(serde_json::from_value::<TaskReferenceBacklinksCursor>(opaque(&wrong_family)).is_err());
     let mut exact_end = raw.clone();
     exact_end["offset"] = serde_json::json!(2);
-    next.cursor = Some(serde_json::from_value(exact_end).unwrap());
+    next.cursor = Some(serde_json::from_value(opaque(&exact_end)).unwrap());
     let (_, empty, _, _) = pages(
         NativeTaskStore::reference_backlinks(ctx.snapshot(), &read, next, limits())
             .await
