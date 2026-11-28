@@ -31,8 +31,8 @@ export function civilDateLabel(date: Date): string {
   return date.toISOString().slice(0, 10)
 }
 
-export function parseSchedule(schedule: TaskSchedule | null): ParsedSchedule | null {
-  if (schedule === null) return null
+export function parseSchedule(schedule: TaskSchedule | null | undefined): ParsedSchedule | null {
+  if (schedule == null) return null
   if (typeof schedule !== 'object' || !schedule ||
       Object.keys(schedule).some(key => !['start_date', 'end_date', 'due_date'].includes(key))) {
     throw new Error('Expected a task schedule.')
@@ -73,7 +73,7 @@ export function calendarAxis(rows: readonly TimelineRow[]) {
   return { scale, ticks, min, max, rangeEnd: (date: Date) => scale(utcDay.offset(date, 1)) }
 }
 
-export function scheduleLabel(schedule: TaskSchedule | null): string {
+export function scheduleLabel(schedule: TaskSchedule | null | undefined): string {
  const dates = parseSchedule(schedule)
  if (!dates) return 'No scheduled dates'
  return [schedule?.start_date && 'Start ' + schedule.start_date, schedule?.end_date && 'End ' + schedule.end_date, schedule?.due_date && 'Due ' + schedule.due_date, dates.durationDays !== undefined && dates.durationDays + (dates.durationDays === 1 ? ' calendar day' : ' calendar days')].filter(Boolean).join(' · ')

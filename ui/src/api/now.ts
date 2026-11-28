@@ -5,7 +5,7 @@ import { nativeRecordRead } from './nativeRecordRead'
 
 export interface NowItem {
  id?: string; slug?: string; title: string; owner?: string; updated_by?: string;
- updated_at?: string | null; lease_expires_at?: string;
+ updated_at?: string | null;
  completed_tasks?: NativeInteger; total_tasks?: NativeInteger
 }
 export interface NowSection {

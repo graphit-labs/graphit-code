@@ -24,3 +24,13 @@ export function nativeTimestamp(milliseconds: NativeInteger | null): string {
   if (!Number.isSafeInteger(value) || Math.abs(value) > 8640000000000000) return String(milliseconds)
   return new Date(value).toLocaleString()
 }
+
+/** Saves a record as a pretty JSON download, keeping u64 values exact. */
+export function downloadNativeJson(value: unknown, filename: string) {
+  const url = URL.createObjectURL(new Blob([stringifyNativeJson(value, 2)], { type: 'application/json' }))
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  anchor.click()
+  URL.revokeObjectURL(url)
+}
