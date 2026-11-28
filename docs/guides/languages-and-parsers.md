@@ -22,7 +22,11 @@ Markdown is handled by [Knowledge](knowledge.md), not the code graph.
 
 1. **Compiler indexers (SCIP).** Where a maintained Graphit indexer image exists
    (`ghcr.io/graphit-labs/graphit-scip-<family>`), the daemon runs it in Docker and imports its
-   precise cross-file symbols.
+   precise cross-file symbols. Graphit passes the project and gets back a `.scip` index: the
+   project is mounted read-only, everything the indexer writes lands in an overlay discarded after
+   the run, and the image's caches (`cache/scip/`) are kept so reindexing is faster. C and C++ also
+   receive the project's host path (`GRAPHIT_SCIP_HOST_ROOT`), so host paths in
+   `compile_commands.json` resolve inside the container.
 2. **Built-in parsers.** Otherwise, or when Docker or the image is unavailable, Graphit uses its
    Tree-sitter and ANTLR parsers.
 
@@ -53,7 +57,7 @@ graphit config set ast.scip.parsers ''     # clear
 |---|---|
 | `/source` | the project, read-only |
 | `/workspace` | a writable overlay of the project; run the indexer here |
-| `/cache`, `/cache/target` | persistent caches |
+| `/cache`, `/cache/target` | persistent caches (`/cache` per image, `/cache/target` per project version) |
 | `/output/index.scip` | where the image writes the SCIP index |
 | `GRAPHIT_SCIP_TIMEOUT_MS` | time budget |
 | `GRAPHIT_SCIP_UID`, `GRAPHIT_SCIP_GID` | host user to run as |

@@ -438,6 +438,12 @@ impl ScipService {
             .into(),
         ];
         args.extend(compiler_ownership(output.path())?);
+        if compiler.family() == Some(ScipFamily::Clang) {
+            // scip-clang translates host paths in compile_commands.json from this root.
+            let mut root = OsString::from("GRAPHIT_SCIP_HOST_ROOT=");
+            root.push(project.root());
+            args.extend(["--env".into(), root]);
+        }
         args.push(image.clone().into());
         guard()?;
         eprintln!(
@@ -1535,6 +1541,15 @@ esac
             assert!(!argv.contains("target=/workspace"));
             assert!(!argv.contains("GRAPHIT_SCIP_FAMILY"));
             assert!(!argv.contains("GRAPHIT_SCIP_OWNER="));
+            // Only clang gets the host root, as the native path mounted at /source.
+            let host_root = format!("GRAPHIT_SCIP_HOST_ROOT={}", project.root().display());
+            let clang = family == ScipFamily::Clang;
+            assert_eq!(args.contains(&host_root.as_str()), clang, "{family:?}");
+            assert_eq!(
+                argv.contains("GRAPHIT_SCIP_HOST_ROOT="),
+                clang,
+                "{family:?}"
+            );
             assert!(
                 args.iter()
                     .find_map(|arg| arg.strip_prefix("GRAPHIT_SCIP_TIMEOUT_MS="))
