@@ -302,8 +302,9 @@ async fn native_cancel_deadline_and_frame_limit_retain_observed_outcome_until_fr
         let fixture = new_fixture();
         let native = NativeHarness::new(if mode == "deadline" { "cancel" } else { mode });
         let cancel = Cancellation::default();
+        // The deadline must leave room to spawn, prepare and stream the first text under load.
         let duration = if mode == "deadline" {
-            Duration::from_secs(3)
+            Duration::from_secs(6)
         } else {
             Duration::from_secs(30)
         };

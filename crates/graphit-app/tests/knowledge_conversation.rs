@@ -1978,6 +1978,21 @@ fn actual_progress_is_private_and_post_effect_store_failure_is_not_saved_and_wri
             std::fs::read(&target).unwrap(),
             b"foreign-owned-destination"
         );
+        // The client handles progress notifications apart from the response, so the last one
+        // may land just after the result.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !progress
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|m| m.contains("turn.completed"))
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn.completed progress");
         let messages = progress.0.lock().unwrap().clone();
         assert!(!messages.is_empty());
         for message in &messages {
@@ -1985,7 +2000,6 @@ fn actual_progress_is_private_and_post_effect_store_failure_is_not_saved_and_wri
             assert!(!message.contains("private-fixture-native"));
             assert!(!message.contains("thread_id"));
         }
-        assert!(messages.iter().any(|m| m.contains("turn.completed")));
         std::fs::remove_file(target).unwrap();
         let base = client
             .call_tool(
