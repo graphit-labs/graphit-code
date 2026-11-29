@@ -226,8 +226,9 @@ async fn exit_and_missing_result_do_not_finalize_observed_candidates() {
 async fn pending_callback_observes_same_original_cancel_and_deadline_and_is_dropped() {
     for cancel in [true, false] {
         let dir = TempDir::new().unwrap();
+        // The deadline variant leaves the child ample time to reach the pending callback.
         let c = Arc::new(SnapshotContext::new(
-            Instant::now() + Duration::from_millis(400),
+            Instant::now() + Duration::from_secs(if cancel { 10 } else { 2 }),
             Cancellation::default(),
         ));
         let l = socket();
@@ -237,7 +238,7 @@ async fn pending_callback_observes_same_original_cancel_and_deadline_and_is_drop
         sink.started = Some(started.clone());
         let request = raw(dir.path(), &l, true, &line(INIT));
         let control = async {
-            started.notified().await;
+            started_or_deadline(&started, &c).await;
             if cancel {
                 c.cancellation().cancel();
             }

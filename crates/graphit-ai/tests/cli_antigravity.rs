@@ -278,9 +278,9 @@ async fn pending_native_progress_cancel_and_real_deadline_keep_cleanup_and_origi
         let c = Arc::new(SnapshotContext::new(
             Instant::now()
                 + if deadline {
-                    Duration::from_millis(500)
+                    Duration::from_secs(2)
                 } else {
-                    Duration::from_secs(3)
+                    Duration::from_secs(10)
                 },
             Cancellation::default(),
         ));
@@ -291,7 +291,7 @@ async fn pending_native_progress_cancel_and_real_deadline_keep_cleanup_and_origi
         sink.started = Some(Arc::clone(&started));
         let req = raw(dir.path(), &l, true, &line(INIT));
         let cancel = async {
-            started.notified().await;
+            started_or_deadline(&started, &c).await;
             if !deadline {
                 c.cancellation().cancel();
             }

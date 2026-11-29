@@ -776,7 +776,7 @@ async fn original_stops_pending_eof_callback(cancel: bool) {
         original()
     } else {
         Arc::new(SnapshotContext::new(
-            Instant::now() + Duration::from_millis(200),
+            Instant::now() + Duration::from_secs(2),
             Cancellation::default(),
         ))
     };

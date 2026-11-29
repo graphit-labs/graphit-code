@@ -1,5 +1,5 @@
 use crate::cli_control as control;
-use crate::cli_harness::{ack, original, peer};
+use crate::cli_harness::{ack, original, peer, started_or_deadline};
 use graphit_ai::cli_kimi_print::{
     KimiPrintEvent, KimiPrintEventData, KimiPrintLimits, KimiPrintReason, KimiPrintSink,
     run_kimi_print,
@@ -350,7 +350,7 @@ async fn original_cancel_and_deadline_stop_pending_callbacks() {
         let dir = TempDir::new().unwrap();
         let c = if stop == 1 {
             Arc::new(SnapshotContext::new(
-                Instant::now() + Duration::from_secs(1),
+                Instant::now() + Duration::from_secs(2),
                 Cancellation::default(),
             ))
         } else {
@@ -364,7 +364,7 @@ async fn original_cancel_and_deadline_stop_pending_callbacks() {
         let bytes = &b"{\"role\":\"assistant\",\"content\":\"pending\"}"[..];
         let native = request(dir.path(), &listener, "raw", &[(true, bytes)], 0);
         let control = async {
-            started.notified().await;
+            started_or_deadline(&started, &c).await;
             if stop == 0 {
                 c.cancellation().cancel();
             }

@@ -609,8 +609,8 @@ async fn config_pending_request_and_sink_preserve_original_cancel_deadline_and_n
     for load in [false, true] {
         for pending_sink in [false, true] {
             for cancel in [false, true] {
-                let deadline =
-                    Instant::now() + Duration::from_millis(if cancel { 1000 } else { 100 });
+                // The deadline variant leaves the peer ample time to reach the pending request.
+                let deadline = Instant::now() + Duration::from_secs(if cancel { 10 } else { 1 });
                 let context = Arc::new(SnapshotContext::new(deadline, Cancellation::default()));
                 let metrics = Arc::new(Metrics::default());
                 let entered = Arc::new(Notify::new());

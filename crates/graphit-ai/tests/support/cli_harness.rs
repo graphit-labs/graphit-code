@@ -74,6 +74,15 @@ pub(crate) fn sequence(
     native(dir, a)
 }
 
+/// Waits until the sink callback started, but never past the run's own deadline: a run that
+/// ends before its callback starts must not leave the test waiting forever.
+pub(crate) async fn started_or_deadline(started: &tokio::sync::Notify, c: &SnapshotContext) {
+    tokio::select! {
+        () = started.notified() => {}
+        () = tokio::time::sleep_until(c.required_deadline().unwrap().into()) => {}
+    }
+}
+
 pub(crate) async fn peer(l: &TcpListener, c: &SnapshotContext) -> TcpStream {
     control::peer(l, c).await.unwrap()
 }
