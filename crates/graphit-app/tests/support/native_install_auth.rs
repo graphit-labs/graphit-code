@@ -345,7 +345,8 @@ impl Fixture {
                         access_token: Secret::new(broker.token(expiry, audience).into()),
                         refresh_token: None,
                         id_token: Secret::new("fixture-historical-id-token".into()),
-                        expires_at: expiry.try_into().unwrap(),
+                        // Interactive Broker logins store microseconds.
+                        expires_at: (expiry * 1_000_000).try_into().unwrap(),
                     },
                 }
             },

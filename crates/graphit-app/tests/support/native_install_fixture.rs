@@ -143,7 +143,8 @@ impl Fixture {
                         access_token: Secret::new(broker.token(auth::now() + 600, audience).into()),
                         refresh_token: None,
                         id_token: Secret::new("historical-fixture-id-token".into()),
-                        expires_at: (auth::now() + 600).try_into().unwrap(),
+                        // Interactive Broker logins store microseconds.
+                        expires_at: ((auth::now() + 600) * 1_000_000).try_into().unwrap(),
                     },
                 }
             },
@@ -229,7 +230,8 @@ impl Fixture {
     }
     pub fn command(&self, cwd: &Path) -> std::process::Command {
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_graphit"));
-        command.arg("--json");
+        // The fixture Broker is plain HTTP on loopback.
+        command.args(["--json", "-c", "broker.allow_loopback_http=true"]);
         command
             .current_dir(cwd)
             .env_clear()

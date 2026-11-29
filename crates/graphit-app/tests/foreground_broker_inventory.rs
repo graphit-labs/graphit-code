@@ -19,9 +19,8 @@ use graphit_core::{
     project_paths::{InstallationPaths, ProjectPaths},
 };
 use graphit_daemon::{
-    broker_inventory::{InventoryPublicationRemoteCode, OwnInventoryPublicationFailure},
-    maintained_inventory::MaintainedProjectVersions,
-    project_bootstrap::ProjectBootstrapInput,
+    broker_inventory::OwnInventoryPublicationFailure,
+    maintained_inventory::MaintainedProjectVersions, project_bootstrap::ProjectBootstrapInput,
 };
 use graphit_http::client::{NetworkEffect, NetworkError};
 use graphit_hub::{
@@ -473,10 +472,9 @@ async fn rejected_native_publication_retains_cleanup_owner() {
     assert!(matches!(
         publication(&failure),
         OwnInventoryPublicationFailure::Remote {
-            status: 401,
-            code: InventoryPublicationRemoteCode::Unauthenticated,
+            code,
             effect: NetworkEffect::MayHaveApplied,
-        }
+        } if code == "unauthenticated"
     ));
     assert!(!f.core(&original).is_empty());
     failure.owner.take().unwrap().shutdown().await.unwrap();
@@ -484,7 +482,7 @@ async fn rejected_native_publication_retains_cleanup_owner() {
     let mut again = f.start("", &original).await.err().unwrap();
     assert!(matches!(
         publication(&again),
-        OwnInventoryPublicationFailure::Remote { status: 401, .. }
+        OwnInventoryPublicationFailure::Remote { code, .. } if code == "unauthenticated"
     ));
     again.owner.take().unwrap().shutdown().await.unwrap();
     f.cleaned();
