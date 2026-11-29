@@ -44,7 +44,9 @@ impl AcpRun {
                 (joined, !owner.spawned() || owner.clean_joined().await)
             }
             Owner::Opencode(owner) => {
-                owner.stop();
+                // The run dropped its transport, so retirement already gives the child its
+                // grace to exit after stdin EOF before TERM; stopping here would TERM a child
+                // that is exiting normally and turn a clean run into a failure.
                 let joined = owner.observe(deadline).await;
                 (joined, joined && owner.clean().await)
             }
@@ -186,6 +188,8 @@ pub(super) async fn run(
                     let Some(owner) = failure.owner else {
                         return Err(failure.error);
                     };
+                    // No SDK transport was handed out, so nothing else ends the child.
+                    owner.stop();
                     return Ok(AcpResult {
                         answer: None,
                         failure: Some(Box::new(failure.error) as NativeFailure),
