@@ -282,10 +282,16 @@ async fn embed_direct(
     if Instant::now() >= operation.deadline {
         return Err(io::ErrorKind::TimedOut.into());
     }
+    // Background callers pass a deadline-free service context: the request is
+    // bounded by the operation's own deadline under the caller's cancellation.
+    let deadline = original
+        .deadline()
+        .map_or(operation.deadline, |outer| outer.min(operation.deadline));
+    let bounded = SnapshotContext::new(deadline, original.cancellation().clone());
     let texts: Vec<_> = operation.texts.iter().map(String::as_str).collect();
     let vectors = direct_embedding::embed(
         service,
-        original,
+        &bounded,
         &texts,
         embedding_input(operation.input),
         resources.http.ok_or(EmbeddingServiceError::MissingHttp)?,
