@@ -1,4 +1,6 @@
 #include "native/icebug_query.hpp"
+#include <algorithm>
+#include <bit>
 #include "graphit-ast/src/icebug_query.rs.h"
 #include "catalog/catalog.h"
 #include "catalog/catalog_entry/rel_group_catalog_entry.h"
@@ -643,6 +645,10 @@ struct NativeCatalog::Impl {
             lbug::json_extension::stringToJson(std::string(schema)))),mount(std::move(mount)) {
         lbug::main::SystemConfig config(options.buffer_pool_bytes,options.query_threads);
         config.enableDefaultHashIndex=false;
+        // An in-memory catalog never outgrows its buffer pool, yet Ladybug's default region
+        // reserves 8 TiB of address space per database, so a few concurrent catalogs exhaust the
+        // process. Reserve 256 GiB (Ladybug's default off x86-64), or the pool's power of two.
+        config.maxDBSize=std::max<uint64_t>(uint64_t{1}<<38,std::bit_ceil(config.bufferPoolSize));
         database=std::make_unique<Database>(":memory:",config);
     }
 };
