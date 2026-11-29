@@ -16,6 +16,15 @@ pub fn install(destination: &Path) -> io::Result<()> {
             "GRAPHIT_TEST_APP_DREAM_FIXTURE must name the emitted workspace fixture executable",
         ));
     }
-    std::fs::copy(executable, destination)?;
+    // `cp` writes the copy in its own process: a writable descriptor held here would pass to
+    // children that sibling test threads fork, and executing the copy would fail with ETXTBSY.
+    let status = std::process::Command::new("cp")
+        .arg("--")
+        .arg(&executable)
+        .arg(destination)
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!("cp exited with {status}")));
+    }
     Ok(())
 }
