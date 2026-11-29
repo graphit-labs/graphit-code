@@ -33,7 +33,6 @@ use zeroize::Zeroizing;
 pub const ROUTE: &str = "/admin/roles";
 pub const RUN_ROUTE: &str = "/admin/roles/run";
 struct RetainedRun {
-    credential: Zeroizing<String>,
     execution: crate::managed_role_run::RunExecution,
 }
 struct HubTransport {
@@ -445,14 +444,7 @@ impl ManagedRolesHttp {
                 retained.swap_remove(index);
                 continue;
             };
-            let (closed, cause) = residual
-                .close(
-                    &self.0.auth,
-                    &owned.credential,
-                    self.0.policy.content,
-                    self.0.policy.timeout,
-                )
-                .await;
+            let (closed, cause) = residual.close(&self.0.auth, self.0.policy.timeout).await;
             if let Some(cause) = cause {
                 self.0.record_failure(cause);
             }
@@ -608,10 +600,8 @@ async fn publish(
             if refresh {
                 let refreshed = runtime.block_on(async {
                     let issuer = worker.auth.issuer();
-                    let caller = issuer.authenticate_runtime(&credential, &original).map_err(io::Error::other)?;
-                    let session = issuer.bootstrap_admin(&caller).map_err(io::Error::other)?;
-                    issuer.admin_parent(&caller, &session).map_err(io::Error::other)?
-                        .authorize(graphit_auth::Permission::Configure).map_err(io::Error::other)?;
+                    let caller = issuer.authenticate_runtime(&credential).map_err(io::Error::other)?;
+                    graphit_auth::authorize(&caller, graphit_auth::Permission::Configure).map_err(io::Error::other)?;
                     crate::instruction_overrides::sync(
                         issuer,
                         &caller,
@@ -849,10 +839,10 @@ async fn run(State(server): State<ManagedRolesHttp>, headers: HeaderMap, body: B
                     ));
                     let encoded = serde_json::to_vec(&execution.outcome).map_err(io::Error::other);
                     if execution.residual.is_some() {
-                        worker.retained_runs.blocking_lock().push(RetainedRun {
-                            credential,
-                            execution,
-                        });
+                        worker
+                            .retained_runs
+                            .blocking_lock()
+                            .push(RetainedRun { execution });
                     }
                     encoded
                 })()

@@ -234,7 +234,7 @@ impl AskService {
     pub(crate) async fn start_kimi(
         &self,
         original: &Arc<graphit_core::file_io::SnapshotContext>,
-        admission: &graphit_auth::ProjectReadAdmission<'_>,
+        admission: &graphit_auth::Principal,
         cwd: &Path,
         custody: Option<&crate::knowledge_conversation::ConversationCustodyEntry>,
     ) -> Result<
@@ -325,7 +325,7 @@ impl AskService {
     pub(crate) async fn start_opencode(
         &self,
         original: &Arc<graphit_core::file_io::SnapshotContext>,
-        admission: &graphit_auth::ProjectReadAdmission<'_>,
+        admission: &graphit_auth::Principal,
         cwd: &Path,
         conversation: Option<&crate::knowledge_conversation::ConversationCustodyEntry>,
     ) -> Result<

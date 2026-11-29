@@ -1,9 +1,6 @@
 //! Read original Knowledge Markdown through the admitted PROJECT or artifact.
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
-use graphit_auth::{
-    AuthError, AuthenticatedCaller, ProjectReadAdmission, ProjectReadModule,
-    ProjectRecordAuthority, ScopeInput,
-};
+use graphit_auth::{AuthError, Permission, Principal, authorize};
 use graphit_core::text_slice;
 use graphit_data::knowledge_index::{
     KnowledgeIndexError, KnowledgeIndexPageRead, KnowledgeIndexReadLimits,
@@ -105,36 +102,28 @@ impl Error for KnowledgeSourceError {
     }
 }
 
-fn recheck(
-    original: &RequestContext<'_>,
-    admission: &ProjectReadAdmission<'_>,
-) -> Result<(), KnowledgeSourceError> {
-    original
-        .snapshot()
-        .check()
-        .map_err(KnowledgeSourceError::Request)?;
-    admission.recheck().map_err(KnowledgeSourceError::Auth)?;
-    Ok(())
-}
-
 /// One authorized selected EOF scan and one Core selection inside the native renderer.
 /// A successful empty pattern selection remains `Found`, with its real line count.
-pub async fn read_knowledge_source_authenticated<'a>(
-    authority: &'a ProjectRecordAuthority<'_>,
-    caller: &'a AuthenticatedCaller<'a>,
-    scope: ScopeInput<'a>,
+pub async fn read_knowledge_source_authenticated(
+    principal: &Principal,
     request: KnowledgeSourceRequest<'_>,
     limits: KnowledgeIndexReadLimits,
-    original: &'a RequestContext<'a>,
+    original: &RequestContext<'_>,
 ) -> Result<KnowledgeSourceRead, KnowledgeSourceError> {
     original
         .snapshot()
         .check()
         .map_err(KnowledgeSourceError::Request)?;
-    let admission = authority
-        .admit_authenticated_read(caller, original, scope, ProjectReadModule::Knowledge)
+    principal
+        .project()
+        .and_then(|_| {
+            authorize(
+                principal,
+                Permission::Read(graphit_core::module_settings::Module::Knowledge),
+            )
+        })
         .map_err(KnowledgeSourceError::Auth)?;
-    let read = read_native_knowledge_page(&admission, request.slug, limits)
+    let read = read_native_knowledge_page(original.snapshot(), principal, request.slug, limits)
         .await
         .map_err(|e| KnowledgeSourceError::Data(Box::new(e)))?;
     let result = match read {
@@ -143,6 +132,9 @@ pub async fn read_knowledge_source_authenticated<'a>(
             KnowledgeSourceRead::from_page(page, request.selection)?
         }
     };
-    recheck(original, &admission)?;
+    original
+        .snapshot()
+        .check()
+        .map_err(KnowledgeSourceError::Request)?;
     Ok(result)
 }

@@ -9,9 +9,6 @@ use crate::model_service::{
     ResolvedConfig, RuntimeSecret,
 };
 use graphit_ai::{model_manifest::ModelTask, native_embedding::NativeSdkRoot};
-use graphit_auth::{
-    ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation, ServicePurpose,
-};
 use graphit_core::{
     artifact_store::SourceReadLimits, file_io::SnapshotContext, file_lock::Cancellation,
 };
@@ -174,59 +171,22 @@ async fn project_profile_change_keeps_borrowed_generation_and_sibling_independen
     let a = project::Fixture::new_for(&setup, "main", "01D39ZY06FGSCTVN4T2V9PKHFZ");
     let b = project::Fixture::new_for(&setup, "main", "01D39ZY06FGSCTVN4T2V9PKHG0");
     assert_ne!(a.project.runtime_root(), b.project.runtime_root());
-    let (issuer_a, _auth_a) = a.issuer(&setup);
-    let (issuer_b, _auth_b) = b.issuer(&setup);
+    let (issuer_a, _auth_a) = a.issuer();
+    let (issuer_b, _auth_b) = b.issuer();
     let sdk = NativeSdkRoot::new().unwrap();
 
     let old_cancel = Cancellation::default();
     let old_ctx = project::request_until(&old_cancel, end);
-    let key_a = a.runtime().check(old_ctx.snapshot()).unwrap();
-    let caller_a = issuer_a
-        .authenticate_runtime(
-            std::str::from_utf8(key_a.secret(old_ctx.snapshot()).unwrap()).unwrap(),
-            &old_ctx,
-        )
-        .unwrap();
-    let authority_a = ProjectRecordAuthority::new(&issuer_a);
-    let read_a = authority_a
-        .admit_authenticated_read(&caller_a, &old_ctx, a.scope(), ProjectReadModule::Memory)
-        .unwrap();
-    let write_a = authority_a
-        .admit_authenticated_write(
-            &caller_a,
-            &old_ctx,
-            a.scope(),
-            ProjectWriteOperation::Memory,
-        )
-        .unwrap();
-    let mut selection_a = issuer_a
-        .capture_service(&caller_a, ServicePurpose::Embedding)
-        .unwrap();
-    let lease_a = selection_a.local().unwrap();
+    let principal_a = a.principal(&issuer_a);
+    let lease_a = a.embedding(&issuer_a);
 
     let b_cancel = Cancellation::default();
     let b_ctx = project::request_until(&b_cancel, end);
-    let key_b = b.runtime().check(b_ctx.snapshot()).unwrap();
-    let caller_b = issuer_b
-        .authenticate_runtime(
-            std::str::from_utf8(key_b.secret(b_ctx.snapshot()).unwrap()).unwrap(),
-            &b_ctx,
-        )
-        .unwrap();
-    let authority_b = ProjectRecordAuthority::new(&issuer_b);
-    let read_b = authority_b
-        .admit_authenticated_read(&caller_b, &b_ctx, b.scope(), ProjectReadModule::Memory)
-        .unwrap();
-    let write_b = authority_b
-        .admit_authenticated_write(&caller_b, &b_ctx, b.scope(), ProjectWriteOperation::Memory)
-        .unwrap();
-    let mut selection_b = issuer_b
-        .capture_service(&caller_b, ServicePurpose::Embedding)
-        .unwrap();
-    let lease_b = selection_b.local().unwrap();
+    let principal_b = b.principal(&issuer_b);
+    let lease_b = b.embedding(&issuer_b);
     let row_a = NativeMemoryStore::create(
         old_ctx.snapshot(),
-        &write_a,
+        &principal_a,
         memory("project-a"),
         project::write_limits(),
     )
@@ -234,7 +194,7 @@ async fn project_profile_change_keeps_borrowed_generation_and_sibling_independen
     .unwrap();
     let row_b = NativeMemoryStore::create(
         b_ctx.snapshot(),
-        &write_b,
+        &principal_b,
         memory("project-b"),
         project::write_limits(),
     )
@@ -269,7 +229,8 @@ async fn project_profile_change_keeps_borrowed_generation_and_sibling_independen
     let client = ModelServiceClient::new(limits).unwrap();
     let old_consumer_inference = project::LocalInference {
         client: &client,
-        lease: &lease_a,
+        service: &lease_a,
+        original: old_ctx.snapshot(),
         runtime: a.runtime(),
         expected: &expected_old_a,
     };
@@ -281,7 +242,8 @@ async fn project_profile_change_keeps_borrowed_generation_and_sibling_independen
     .unwrap();
     let b_consumer_inference = project::LocalInference {
         client: &client,
-        lease: &lease_b,
+        service: &lease_b,
+        original: b_ctx.snapshot(),
         runtime: b.runtime(),
         expected: &expected_b,
     };
@@ -294,8 +256,7 @@ async fn project_profile_change_keeps_borrowed_generation_and_sibling_independen
     let (old_address, old_connection, old_server) =
         rpc::server(service.clone(), secret(&a, old_ctx.snapshot()), limits);
     let old_request = old_consumer.index(
-        &read_a,
-        &write_a,
+        &principal_a,
         project::read_limits(),
         project::write_limits(),
         old_consumer_inference.limits(),
@@ -306,8 +267,7 @@ async fn project_profile_change_keeps_borrowed_generation_and_sibling_independen
     let (b_address, b_connection, b_server) =
         rpc::server(service.clone(), secret(&b, b_ctx.snapshot()), limits);
     let b_request = b_consumer.index(
-        &read_b,
-        &write_b,
+        &principal_b,
         project::read_limits(),
         project::write_limits(),
         b_consumer_inference.limits(),
@@ -321,6 +281,7 @@ async fn project_profile_change_keeps_borrowed_generation_and_sibling_independen
         rpc::server(service.clone(), secret(&b, b_ctx.snapshot()), limits);
     let pinned_b = client.embed(
         &lease_b,
+        b_ctx.snapshot(),
         b.runtime(),
         &expected_b,
         crate::model_service::EmbedOperation {
@@ -414,26 +375,10 @@ async fn project_profile_change_keeps_borrowed_generation_and_sibling_independen
 
     let fresh_cancel = Cancellation::default();
     let fresh = project::request_until(&fresh_cancel, end);
-    let key_a = a.runtime().check(fresh.snapshot()).unwrap();
-    let caller_a = issuer_a
-        .authenticate_runtime(
-            std::str::from_utf8(key_a.secret(fresh.snapshot()).unwrap()).unwrap(),
-            &fresh,
-        )
-        .unwrap();
-    let read_a = authority_a
-        .admit_authenticated_read(&caller_a, &fresh, a.scope(), ProjectReadModule::Memory)
-        .unwrap();
-    let write_a = authority_a
-        .admit_authenticated_write(&caller_a, &fresh, a.scope(), ProjectWriteOperation::Memory)
-        .unwrap();
-    let mut selection_a = issuer_a
-        .capture_service(&caller_a, ServicePurpose::Embedding)
-        .unwrap();
-    let lease_a = selection_a.local().unwrap();
     let new_consumer_inference = project::LocalInference {
         client: &client,
-        lease: &lease_a,
+        service: &lease_a,
+        original: fresh.snapshot(),
         runtime: a.runtime(),
         expected: &expected_new_a,
     };
@@ -447,8 +392,7 @@ async fn project_profile_change_keeps_borrowed_generation_and_sibling_independen
         rpc::server(service.clone(), secret(&a, fresh.snapshot()), limits);
     let result = new_consumer
         .index(
-            &read_a,
-            &write_a,
+            &principal_a,
             project::read_limits(),
             project::write_limits(),
             new_consumer_inference.limits(),
@@ -474,6 +418,7 @@ async fn project_profile_change_keeps_borrowed_generation_and_sibling_independen
     let stale = client
         .embed(
             &lease_a,
+            fresh.snapshot(),
             a.runtime(),
             &expected_old_a,
             crate::model_service::EmbedOperation {
@@ -516,7 +461,7 @@ async fn project_profile_change_keeps_borrowed_generation_and_sibling_independen
         total_hits, hits, ..
     } = new_consumer
         .query_hybrid(
-            &read_a,
+            &principal_a,
             "Paris".into(),
             options(),
             project::read_limits(),
@@ -537,7 +482,7 @@ async fn project_profile_change_keeps_borrowed_generation_and_sibling_independen
         total_hits, hits, ..
     } = b_consumer
         .query_hybrid(
-            &read_b,
+            &principal_b,
             "Paris".into(),
             options(),
             project::read_limits(),

@@ -1,6 +1,8 @@
 //! Native instruction synchronization uses only the active Broker's fixed route.
-use super::{AuthenticatedCaller, Origin, RoleIssuer};
-use crate::profile::{ProfileError, ProviderKind};
+use crate::{
+    Principal, PrincipalKind, RoleIssuer,
+    profile::{ProfileError, ProviderKind},
+};
 use graphit_http::client::{
     BoundedClient, ClientPolicy, Limits, NetworkRequest, NetworkRequestContext,
 };
@@ -11,15 +13,9 @@ const PATH: &str = "/v1/agent-instructions";
 
 impl RoleIssuer {
     /// Public configuration only. Reading the active origin grants no permissions.
-    pub fn instruction_broker_origin(
-        &self,
-        original: &RequestContext<'_>,
-    ) -> io::Result<Option<String>> {
-        let snapshot = self
-            .profile_store()
-            .load(original)
-            .map_err(io::Error::other)?;
-        match snapshot.document().active(original) {
+    pub fn instruction_broker_origin(&self) -> io::Result<Option<String>> {
+        let snapshot = self.store().load().map_err(io::Error::other)?;
+        match snapshot.document().active() {
             Ok((provider, _)) => match &provider.config().kind {
                 ProviderKind::Broker(service) => Ok(Some(service.endpoint.clone())),
                 ProviderKind::Local { .. } => Ok(None),
@@ -30,30 +26,27 @@ impl RoleIssuer {
     }
 }
 
-impl AuthenticatedCaller<'_> {
+impl RoleIssuer {
     /// Fetch the active deployment's published templates without exposing its bearer.
     /// The caller supplies the origin captured before the sync, never an alternate URL.
     pub async fn fetch_broker_instructions(
         &self,
+        owner: &Principal,
+        original: &RequestContext<'_>,
         origin: &str,
         max_bytes: usize,
         allow_loopback_http: bool,
     ) -> io::Result<Option<secrecy::zeroize::Zeroizing<Vec<u8>>>> {
         use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 
-        self.check().map_err(io::Error::other)?;
-        if self.source.origin() != Origin::Runtime {
+        if !matches!(
+            owner.kind(),
+            PrincipalKind::Runtime | PrincipalKind::Native { .. }
+        ) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let snapshot = self
-            .issuer
-            .profile_store()
-            .load(self.request)
-            .map_err(io::Error::other)?;
-        let (provider, profile) = snapshot
-            .document()
-            .active(self.request)
-            .map_err(io::Error::other)?;
+        let snapshot = self.store().load().map_err(io::Error::other)?;
+        let (provider, profile) = snapshot.document().active().map_err(io::Error::other)?;
         let ProviderKind::Broker(service) = &provider.config().kind else {
             return Err(io::ErrorKind::PermissionDenied.into());
         };
@@ -103,30 +96,12 @@ impl AuthenticatedCaller<'_> {
                     body: &[],
                 },
                 NetworkRequestContext::new(
-                    self.request.snapshot().required_deadline()?,
-                    self.request.cancellation(),
+                    original.snapshot().required_deadline()?,
+                    original.cancellation(),
                 ),
             )
             .await
             .map_err(io::Error::other)?;
-        let current = self
-            .issuer
-            .profile_store()
-            .load(self.request)
-            .map_err(io::Error::other)?;
-        let (current_provider, current_profile) = current
-            .document()
-            .active(self.request)
-            .map_err(io::Error::other)?;
-        if current_provider != provider
-            || current_profile.name() != profile.name()
-            || current_profile.revision() != profile.revision()
-            || current_profile.token_revision() != profile.token_revision()
-            || current_profile.provider_revision() != profile.provider_revision()
-        {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        self.check().map_err(io::Error::other)?;
         match response.status() {
             StatusCode::OK => Ok(Some(response.into_body())),
             StatusCode::NOT_FOUND => Ok(None),

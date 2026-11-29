@@ -1,8 +1,8 @@
 use super::memory_api::{MemoryHeadReadLimits, MemoryStoreReadLimits, MemoryStoreWriteLimits};
 use graphit_auth::*;
+use graphit_auth::{profile::ProfileLimits, store::AuthStore};
 use graphit_core::{
     artifact_store::PublicationScope,
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
     brand::Brand,
     file_lock::Cancellation,
     installation_identity::InstallationId,
@@ -15,7 +15,7 @@ use graphit_core::{
 };
 use graphit_hub::{
     ArtifactType, NativeBinding, ProjectionLimits, SourceOrigin, SourceRecord, SourceRef,
-    native::{ContentLimits, Role, RoleCredentialReference},
+    native::{ContentLimits, Role},
     policy::RequestContext,
 };
 use std::{
@@ -41,13 +41,6 @@ pub fn request_until(cancel: &Cancellation, deadline: Instant) -> RequestContext
         deadline,
     )
     .unwrap()
-}
-pub fn limits() -> IssuerLimits {
-    IssuerLimits {
-        max_permissions: 16,
-        max_scope_bytes: 65536,
-        max_parent_bearer_bytes: 4096,
-    }
 }
 pub fn read_limits() -> MemoryStoreReadLimits {
     MemoryStoreReadLimits {
@@ -120,192 +113,41 @@ impl Fixture {
             _temp: temp,
         }
     }
-    pub fn scope(&self) -> ScopeInput<'_> {
-        ScopeInput {
-            installation: &self.installation,
-            project: Some(ProjectSelection {
-                scope: &self.project,
-                version: &self.version,
-            }),
-            providers: &[],
-            binding: NativeBinding::KiroV3,
-            global_version: "",
+    pub fn selection(&self) -> ProjectSelection<'_> {
+        ProjectSelection {
+            scope: &self.project,
+            version: &self.version,
         }
     }
-    pub fn issuer(&self, ctx: &RequestContext<'_>) -> RoleIssuer {
-        let paths = InstallationPaths::resolve(
-            self.installation.brand().clone(),
-            &self.root,
-            None,
-            Some(self.installation.owner_root()),
-        )
-        .unwrap();
-        let scope = PublicationScope::installation(
-            &paths,
-            InstallationId::new("native-memory-test").unwrap(),
-            [self.installation.owner_root().to_owned()],
-        )
-        .unwrap();
-        let physical = AuthDocumentStore::new(
-            scope.owner_root().to_owned(),
-            AuthDocumentLimits::new(4096).unwrap(),
-            ctx.snapshot(),
-        )
-        .unwrap();
-        let store = Arc::new(
-            store::AuthStore::new(
-                physical,
-                profile::ProfileLimits {
-                    bytes: 4096,
-                    nodes: 4096,
-                    scalar_bytes: 256,
-                    collection_entries: 64,
-                    providers: 16,
-                    profiles: 16,
-                },
-                ctx,
-            )
-            .unwrap(),
-        );
-        let permissions = [
-            Permission::Read(Module::Memory),
-            Permission::WriteMemory,
-            Permission::WriteFencedMemory,
-            Permission::Read(Module::Task),
-            Permission::WriteTask,
-            Permission::ManageAccessGrants,
-            Permission::Delegate,
-            Permission::Configure,
-        ];
-        let sessions = AdminSessionPolicy {
-            lifetime: Duration::from_secs(3600),
-            maximum: Duration::from_secs(3600),
+    pub fn issuer(&self) -> RoleIssuer {
+        let store =
+            AuthStore::new(self.installation.owner_root(), ProfileLimits::default()).unwrap();
+        let policy = AuthPolicy {
+            runtime: PERMISSIONS.to_vec(),
+            ..AuthPolicy::default()
         };
-        let authority = IssuerAuthorityPolicy::new(
-            SourceAuthorityPolicy {
-                ordinary: &permissions,
-                administrative: &permissions,
-                sessions,
-            },
-            SourceAuthorityPolicy {
-                ordinary: &permissions,
-                administrative: &permissions,
-                sessions,
-            },
-            limits(),
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 65536,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap();
         RoleIssuer::new(
-            self.scope().installation,
+            &self.installation,
             Arc::clone(&self.runtime),
-            store,
-            authority,
-            TtlPolicy {
-                ttl: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-                refresh_margin: Duration::from_secs(120),
-            },
-            ctx,
+            Arc::new(store),
+            policy,
         )
         .unwrap()
     }
+    /// The installation owner acting in this fixture's project.
+    #[allow(dead_code, reason = "shared fixture")]
+    pub fn principal(&self, issuer: &RoleIssuer) -> Principal {
+        issuer
+            .installation_principal()
+            .with_project(self.selection())
+            .unwrap()
+    }
+    /// A helper-agent role principal holding exactly `permissions` in this project.
     #[allow(
         dead_code,
-        reason = "shared fixture; authenticated record issuance is exercised by integration suites"
+        reason = "shared fixture; roles are exercised by some suites"
     )]
-    pub fn issue(
-        &self,
-        issuer: &RoleIssuer,
-        ctx: &RequestContext<'_>,
-    ) -> (
-        RoleBearer,
-        RoleCredentialReference,
-        RunHandle,
-        AdminSessionHandle,
-    ) {
-        self.issue_for(issuer, ctx, self.scope())
-    }
-    #[allow(
-        dead_code,
-        reason = "shared fixture; authenticated record issuance is exercised by integration suites"
-    )]
-    pub fn issue_registered_for(
-        &self,
-        issuer: &RoleIssuer,
-        ctx: &RequestContext<'_>,
-        scope: ScopeInput<'_>,
-        reference: &RoleCredentialReference,
-    ) -> (RoleBearer, RunHandle) {
-        let secret =
-            std::fs::read_to_string(self.installation.owner_root().join("daemon/mcp.key")).unwrap();
-        let caller = issuer.authenticate_runtime(&secret, ctx).unwrap();
-        let admin = issuer.bootstrap_admin(&caller).unwrap();
-        let parent = issuer.admin_parent(&caller, &admin).unwrap();
-        let run = issuer
-            .start_run(&parent, &scope, Duration::from_secs(3600))
-            .unwrap();
-        let permissions = [
-            Permission::Read(Module::Memory),
-            Permission::WriteMemory,
-            Permission::WriteFencedMemory,
-            Permission::Read(Module::Task),
-            Permission::WriteTask,
-        ];
-        let bearer = issuer
-            .issue(&parent, &run, reference, &permissions, &scope)
-            .unwrap();
-        (bearer, run)
-    }
-    #[allow(
-        dead_code,
-        reason = "shared fixture; authenticated record issuance is exercised by integration suites"
-    )]
-    pub fn issue_for(
-        &self,
-        issuer: &RoleIssuer,
-        ctx: &RequestContext<'_>,
-        scope: ScopeInput<'_>,
-    ) -> (
-        RoleBearer,
-        RoleCredentialReference,
-        RunHandle,
-        AdminSessionHandle,
-    ) {
-        let permissions = [
-            Permission::Read(Module::Memory),
-            Permission::WriteMemory,
-            Permission::WriteFencedMemory,
-            Permission::Read(Module::Task),
-            Permission::WriteTask,
-        ];
-        self.issue_role_for(issuer, ctx, scope, Role::Coordinator, &permissions)
-    }
-    pub fn issue_role_for(
-        &self,
-        issuer: &RoleIssuer,
-        ctx: &RequestContext<'_>,
-        scope: ScopeInput<'_>,
-        role: Role,
-        permissions: &[Permission],
-    ) -> (
-        RoleBearer,
-        RoleCredentialReference,
-        RunHandle,
-        AdminSessionHandle,
-    ) {
-        let secret =
-            std::fs::read_to_string(self.installation.owner_root().join("daemon/mcp.key")).unwrap();
-        let caller = issuer.authenticate_runtime(&secret, ctx).unwrap();
-        let admin = issuer.bootstrap_admin(&caller).unwrap();
-        let parent = issuer.admin_parent(&caller, &admin).unwrap();
+    pub fn role(&self, issuer: &RoleIssuer, role: Role, permissions: &[Permission]) -> Principal {
         let source = SourceRef::restore(
             SourceRecord {
                 remote_file_origin: None,
@@ -321,30 +163,33 @@ impl Fixture {
             ProjectionLimits::new(128, 32, 128, 32).unwrap(),
         )
         .unwrap();
-        let definition = RoleDefinition::new(
-            role,
-            &source,
-            NativeBinding::KiroV3,
-            permissions,
-            [if scope.project.unwrap().version.version() == "main" {
-                2
-            } else {
-                1
-            }; 32],
-            limits(),
-        )
-        .unwrap();
-        let reference = definition.reference().clone();
-        issuer.register_definition(&parent, definition).unwrap();
-        let run = issuer
-            .start_run(&parent, &scope, Duration::from_secs(3600))
+        let definition =
+            RoleDefinition::new(role, &source, NativeBinding::KiroV3, permissions, [1; 32])
+                .unwrap();
+        let issued = issuer
+            .issue_role(
+                &issuer.installation_principal(),
+                &definition,
+                self.selection(),
+                permissions,
+                Duration::from_secs(3600),
+            )
             .unwrap();
-        let bearer = issuer
-            .issue(&parent, &run, &reference, permissions, &scope)
-            .unwrap();
-        (bearer, reference, run, admin)
+        issuer
+            .verify_role(issued.bearer.expose_for_transport())
+            .unwrap()
     }
 }
+
+pub const PERMISSIONS: [Permission; 7] = [
+    Permission::Read(Module::Memory),
+    Permission::WriteMemory,
+    Permission::WriteFencedMemory,
+    Permission::Read(Module::Task),
+    Permission::WriteTask,
+    Permission::ManageAccessGrants,
+    Permission::Delegate,
+];
 
 #[allow(
     dead_code,

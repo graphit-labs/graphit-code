@@ -3,13 +3,13 @@ use super::*;
 use crate::git_records::{
     self, Capture, GitModuleReport, GitRecordModule, GitRecordsError, Prepared,
 };
-use graphit_auth::ProjectWriteAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use std::sync::Arc;
 
 pub(crate) async fn capture(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     limits: TaskStoreWriteLimits,
 ) -> Result<Option<Capture>, GitRecordsError> {
     let writer = match write::acquire_unmaterialized(original, admission, limits).await {
@@ -27,7 +27,7 @@ pub(crate) async fn capture(
 
 pub(crate) async fn execute(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     limits: TaskStoreWriteLimits,
     mut prepared: Prepared,
 ) -> Result<GitModuleReport, GitRecordsError> {
@@ -49,7 +49,7 @@ pub(crate) async fn execute(
         prepared.expected.is_none(),
         false,
         native::selection(
-            admission.record_storage().await?,
+            crate::task_store::native::storage(admission).await?,
             admission.project().map_err(TaskStoreError::Auth)?.scope,
         )?,
     )

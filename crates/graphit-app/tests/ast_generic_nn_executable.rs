@@ -193,27 +193,13 @@ exports: {strategy: none}
         use graphit_auth::{
             profile::{
                 AiService, LocalCredentials, LocalDevice, LocalExecution, ProfileCredentials,
-                ProfileData, ProfileExpectation, ProfileLimits, ProviderConfig, ProviderKind,
-                S3Location, S3Source,
+                ProfileData, ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source,
             },
             store::AuthStore,
         };
         use graphit_core::{
-            artifact_store::PublicationScope,
-            auth_document::{
-                AuthDocumentLimits, AuthDocumentStore, publication::AuthPublicationEffect,
-            },
-            installation_identity::InstallationIdentityStore,
+            artifact_store::PublicationScope, installation_identity::InstallationIdentityStore,
         };
-        let config = ConfigSnapshot::new(
-            self.paths.brand(),
-            [HubResourcePolicy::distribution_defaults(
-                self.paths.brand(),
-            )?],
-        )?;
-        let policy = HubResourcePolicy::resolve(&config)?;
-        let cancel = Cancellation::default();
-        let request = policy.request_context(Instant::now(), &cancel)?;
         let identity = InstallationIdentityStore::new(&self.paths)?.load()?;
         let scope = PublicationScope::installation(
             &self.paths,
@@ -221,11 +207,7 @@ exports: {strategy: none}
             [self.paths.root().to_owned()],
         )?;
         let store = AuthStore::new(
-            AuthDocumentStore::new(
-                scope.owner_root().to_path_buf(),
-                AuthDocumentLimits::new(65536)?,
-                request.snapshot(),
-            )?,
+            scope.owner_root().to_path_buf(),
             ProfileLimits {
                 bytes: 65536,
                 nodes: 4096,
@@ -234,9 +216,8 @@ exports: {strategy: none}
                 providers: 16,
                 profiles: 16,
             },
-            &request,
         )?;
-        let publication = store.mutate(store.load(&request)?, &request, |doc, ctx| {
+        let publication = store.mutate(|doc| {
             let config = ProviderConfig {
                 kind: ProviderKind::Local {
                     allow_aws_credential_chain: false,
@@ -256,19 +237,11 @@ exports: {strategy: none}
                 },
             };
             if let Some(provider) = doc.provider("native-cpu") {
-                let (revision, updated) = (provider.revision(), provider.updated_at() + 1);
-                doc.update_provider("native-cpu", config, doc.revision(), revision, updated, ctx)?;
+                let updated = provider.updated_at() + 1;
+                doc.update_provider("native-cpu", config, updated)?;
             } else {
-                doc.add_provider("native-cpu".into(), config, doc.revision(), 1, ctx)?;
+                doc.add_provider("native-cpu".into(), config, 1)?;
             }
-            let expected = ProfileExpectation {
-                document_revision: doc.revision(),
-                provider_revision: doc
-                    .provider("native-cpu")
-                    .expect("provider just published")
-                    .revision(),
-                profile_revision: doc.profile("native-cpu").map(|profile| profile.revision()),
-            };
             let updated = doc
                 .profile("native-cpu")
                 .map_or(1, |profile| profile.updated_at() + 1);
@@ -288,14 +261,12 @@ exports: {strategy: none}
                         s3: None,
                     }),
                 },
-                expected,
                 updated,
-                ctx,
             )?;
-            doc.activate("native-cpu", doc.revision(), ctx)
+            doc.activate("native-cpu")
         })?;
         require(
-            publication == AuthPublicationEffect::Applied,
+            publication == graphit_auth::store::AuthPublicationEffect::Applied,
             "native CPU active profile publication failed",
         )?;
         Ok(())

@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 use super::*;
-use graphit_auth::{Permission, ProjectWriteOperation};
+use graphit_auth::Permission;
 use graphit_records::{
     gates::TaskStatus,
     reference_projection::AuthoredReferencesField,
@@ -18,7 +18,7 @@ struct Seed {
 }
 async fn view(
     original: &RequestContext<'_>,
-    read: &graphit_auth::ProjectReadAdmission<'_>,
+    read: &graphit_auth::Principal,
     id: impl Into<graphit_records::task_store::RecordId>,
     limits: graphit_records::task_store::TaskStoreReadLimits,
 ) -> Value {
@@ -60,34 +60,17 @@ async fn seed(
     let policy = &fixture.server.0.policy;
     let (paths, id, version) = &fixture.projects[selected];
     let live = PublicationScope::project(paths, *id).unwrap();
-
-    let caller = fixture
+    let write = fixture
         .auth
         .issuer()
-        .authenticate_runtime(&fixture.raw, original)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(fixture.auth.issuer());
-    let scope = || ScopeInput {
-        installation: fixture.auth.installation(),
-        project: Some(ProjectSelection {
+        .authenticate_runtime(&fixture.raw)
+        .unwrap()
+        .with_project(ProjectSelection {
             scope: &live,
             version,
-        }),
-        providers: &[],
-        binding: policy.binding,
-        global_version: "",
-    };
-    let write = authority
-        .admit_authenticated_write(&caller, original, scope(), ProjectWriteOperation::Task)
+        })
         .unwrap();
-    let coordinate = authority
-        .admit_authenticated_write(
-            &caller,
-            original,
-            scope(),
-            ProjectWriteOperation::CoordinateTask,
-        )
-        .unwrap();
+    let coordinate = &write;
     let limits =
         crate::foreground_tasks::task_policy(&policy.native_install.hub, policy.binding).unwrap();
     let session = NativeTaskStore::create_session(
@@ -105,7 +88,7 @@ async fn seed(
     .unwrap();
     NativeTaskStore::add_note(
         original.snapshot(),
-        &coordinate,
+        coordinate,
         session.id.into(),
         Note {
             kind: NoteKind::Progress,
@@ -205,33 +188,22 @@ async fn explicit_task_context_uses_current_records_over_root_mcp_and_cli() {
     let (paths, id, version) = &fixture.projects[0];
     let live = PublicationScope::project(paths, *id).unwrap();
 
-    let caller = fixture
+    let read = fixture
         .auth
         .issuer()
-        .authenticate_runtime(&fixture.raw, &original)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(fixture.auth.issuer());
-    let scope = || ScopeInput {
-        installation: fixture.auth.installation(),
-        project: Some(ProjectSelection {
+        .authenticate_runtime(&fixture.raw)
+        .unwrap()
+        .with_project(ProjectSelection {
             scope: &live,
             version,
-        }),
-        providers: &[],
-        binding: policy.binding,
-        global_version: "",
-    };
-    let read = authority
-        .admit_authenticated_read(&caller, &original, scope(), ProjectReadModule::Task)
+        })
         .unwrap();
-    let write = authority
-        .admit_authenticated_write(&caller, &original, scope(), ProjectWriteOperation::Task)
-        .unwrap();
+    let write = &read;
     let task_policy =
         crate::foreground_tasks::task_policy(&policy.native_install.hub, policy.binding).unwrap();
     let extra = NativeTaskStore::create_task(
         original.snapshot(),
-        &write,
+        write,
         new_task(
             seed.session,
             "Second selected task",
@@ -284,7 +256,7 @@ async fn explicit_task_context_uses_current_records_over_root_mcp_and_cli() {
     }
     NativeTaskStore::add_note(
         original.snapshot(),
-        &write,
+        write,
         seed.task.specification.id.into(),
         Note {
             kind: NoteKind::Progress,

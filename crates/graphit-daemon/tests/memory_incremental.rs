@@ -6,10 +6,6 @@ mod project;
 #[path = "../../graphit-records/tests/user_memory_store/fixture.rs"]
 mod user;
 
-use graphit_auth::{
-    ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation, UserMemoryWriteOperation,
-    broker::BrokerRequestContext,
-};
 use graphit_core::file_lock::Cancellation;
 use graphit_daemon::model_service::{EmbedInput, MemoryEmbeddingModel, RpcLimits};
 use graphit_records::{memory_store as memory_api, memory_store::*, user_memory_store::*};
@@ -47,18 +43,9 @@ async fn project_batches_are_searchable_before_completion_and_resume_without_rei
     let cancel = Cancellation::default();
     let ctx = project::request(&cancel);
     let f = project::Fixture::new(&ctx, "main");
-    let issuer = f.issuer(&ctx);
-    let (bearer, reference, _run, _admin) = f.issue(&issuer, &ctx);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Memory)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Memory)
-        .unwrap();
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = &read;
     let model =
         MemoryEmbeddingModel::new(ctx.snapshot(), identity(), Duration::from_secs(30)).unwrap();
     assert_eq!(
@@ -87,10 +74,10 @@ async fn project_batches_are_searchable_before_completion_and_resume_without_rei
         tags: vec![],
         references: None,
     };
-    let a = NativeMemoryStore::create(ctx.snapshot(), &write, input("a"), project::write_limits())
+    let a = NativeMemoryStore::create(ctx.snapshot(), write, input("a"), project::write_limits())
         .await
         .unwrap();
-    NativeMemoryStore::create(ctx.snapshot(), &write, input("b"), project::write_limits())
+    NativeMemoryStore::create(ctx.snapshot(), write, input("b"), project::write_limits())
         .await
         .unwrap();
     let batch = RpcLimits::new(131072, 1, 65536, 2).unwrap();
@@ -98,7 +85,6 @@ async fn project_batches_are_searchable_before_completion_and_resume_without_rei
     let failed = model
         .index(
             &read,
-            &write,
             project::read_limits(),
             project::write_limits(),
             batch,
@@ -163,7 +149,6 @@ async fn project_batches_are_searchable_before_completion_and_resume_without_rei
     model
         .index(
             &read,
-            &write,
             project::read_limits(),
             project::write_limits(),
             batch,
@@ -186,7 +171,7 @@ async fn project_batches_are_searchable_before_completion_and_resume_without_rei
     };
     let a2 = NativeMemoryStore::update(
         ctx.snapshot(),
-        &write,
+        write,
         a.id,
         flags.clone(),
         project::write_limits(),
@@ -196,7 +181,6 @@ async fn project_batches_are_searchable_before_completion_and_resume_without_rei
     model
         .index(
             &read,
-            &write,
             project::read_limits(),
             project::write_limits(),
             batch,
@@ -234,14 +218,13 @@ async fn project_batches_are_searchable_before_completion_and_resume_without_rei
         a2.revision
     );
     flags.body = Some("actually changed input".into());
-    NativeMemoryStore::update(ctx.snapshot(), &write, a.id, flags, project::write_limits())
+    NativeMemoryStore::update(ctx.snapshot(), write, a.id, flags, project::write_limits())
         .await
         .unwrap();
     let mut changed = 0;
     model
         .index(
             &read,
-            &write,
             project::read_limits(),
             project::write_limits(),
             batch,
@@ -260,29 +243,8 @@ async fn user_incremental_skips_covered_revisions_and_reuses_metadata_only_updat
     let cancel = Cancellation::default();
     let ctx = user::request(&cancel);
     let f = user::Fixture::new(&ctx).await;
-    let verifier = f.server.verifier(true, f.provider_revision(&ctx));
-    let raw = f
-        .server
-        .token(user::SUBJECT, user::RESOURCE, user::now_seconds() + 600);
-    let proof = verifier
-        .verify(&raw, BrokerRequestContext::new(ctx.snapshot()))
-        .await
-        .unwrap();
-    let read = f
-        .issuer
-        .admit_incoming_user_memory_read(&proof, &verifier, &ctx, "service", f.scope())
-        .unwrap();
-    let write = f
-        .issuer
-        .admit_incoming_user_memory_write(
-            &proof,
-            &verifier,
-            &ctx,
-            "service",
-            f.scope(),
-            UserMemoryWriteOperation::Memory,
-        )
-        .unwrap();
+    let read = f.incoming(&ctx).await;
+    let write = &read;
     let model =
         MemoryEmbeddingModel::new(ctx.snapshot(), identity(), Duration::from_secs(30)).unwrap();
     assert_eq!(
@@ -302,7 +264,7 @@ async fn user_incremental_skips_covered_revisions_and_reuses_metadata_only_updat
     );
     let a = NativeUserMemoryStore::create(
         ctx.snapshot(),
-        &write,
+        write,
         user::input("a"),
         user::write_limits(),
     )
@@ -313,7 +275,6 @@ async fn user_incremental_skips_covered_revisions_and_reuses_metadata_only_updat
     model
         .index_user(
             &read,
-            &write,
             user::read_limits(),
             user::write_limits(),
             batch,
@@ -329,7 +290,7 @@ async fn user_incremental_skips_covered_revisions_and_reuses_metadata_only_updat
     edit.body = None;
     edit.important = Some(true);
     let updated =
-        NativeUserMemoryStore::update(ctx.snapshot(), &write, a.id, edit, user::write_limits())
+        NativeUserMemoryStore::update(ctx.snapshot(), write, a.id, edit, user::write_limits())
             .await
             .unwrap();
     let reuse_only = RpcLimits::new(131072, 1, 1, 1).unwrap();
@@ -337,7 +298,6 @@ async fn user_incremental_skips_covered_revisions_and_reuses_metadata_only_updat
         model
             .index_user(
                 &read,
-                &write,
                 user::read_limits(),
                 user::write_limits(),
                 reuse_only,
@@ -398,21 +358,12 @@ async fn project_query_keeps_its_snapshot_when_source_changes_during_inference()
     let cancel = Cancellation::default();
     let ctx = project::request(&cancel);
     let f = project::Fixture::new(&ctx, "main");
-    let issuer = f.issuer(&ctx);
-    let (bearer, reference, _run, _admin) = f.issue(&issuer, &ctx);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Memory)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Memory)
-        .unwrap();
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = &read;
     let memory = NativeMemoryStore::create(
         ctx.snapshot(),
-        &write,
+        write,
         CreateMemory {
             title: "captured".into(),
             body: "original".into(),
@@ -433,7 +384,6 @@ async fn project_query_keeps_its_snapshot_when_source_changes_during_inference()
     model
         .index(
             &read,
-            &write,
             project::read_limits(),
             project::write_limits(),
             RpcLimits::new(131072, 1, 65536, 2).unwrap(),
@@ -448,7 +398,6 @@ async fn project_query_keeps_its_snapshot_when_source_changes_during_inference()
             options(),
             project::read_limits(),
             |_| {
-                let write = &write;
                 let ctx = &ctx;
                 async move {
                     NativeMemoryStore::update(
@@ -508,32 +457,11 @@ async fn user_query_keeps_its_snapshot_when_source_changes_during_inference() {
     let cancel = Cancellation::default();
     let ctx = user::request(&cancel);
     let f = user::Fixture::new(&ctx).await;
-    let verifier = f.server.verifier(true, f.provider_revision(&ctx));
-    let raw = f
-        .server
-        .token(user::SUBJECT, user::RESOURCE, user::now_seconds() + 600);
-    let proof = verifier
-        .verify(&raw, BrokerRequestContext::new(ctx.snapshot()))
-        .await
-        .unwrap();
-    let read = f
-        .issuer
-        .admit_incoming_user_memory_read(&proof, &verifier, &ctx, "service", f.scope())
-        .unwrap();
-    let write = f
-        .issuer
-        .admit_incoming_user_memory_write(
-            &proof,
-            &verifier,
-            &ctx,
-            "service",
-            f.scope(),
-            UserMemoryWriteOperation::Memory,
-        )
-        .unwrap();
+    let read = f.incoming(&ctx).await;
+    let write = &read;
     let memory = NativeUserMemoryStore::create(
         ctx.snapshot(),
-        &write,
+        write,
         user::input("captured"),
         user::write_limits(),
     )
@@ -545,7 +473,6 @@ async fn user_query_keeps_its_snapshot_when_source_changes_during_inference() {
     model
         .index_user(
             &read,
-            &write,
             user::read_limits(),
             user::write_limits(),
             RpcLimits::new(131072, 1, 65536, 2).unwrap(),
@@ -560,7 +487,6 @@ async fn user_query_keeps_its_snapshot_when_source_changes_during_inference() {
             options(),
             user::read_limits(),
             |_| {
-                let write = &write;
                 let ctx = &ctx;
                 async move {
                     NativeUserMemoryStore::update(

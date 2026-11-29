@@ -1,7 +1,7 @@
 //! Remote catalog retraction through the Native management ingress.
 use super::*;
 use crate::hub_unpublish::{self as kernel, Arguments};
-use graphit_auth::ServiceMode;
+use graphit_auth::{ServiceMode, ServicePurpose};
 
 pub(super) const TOOL: &str = "graphit_hub_unpublish";
 
@@ -58,39 +58,26 @@ async fn execute(
 ) -> io::Result<Value> {
     let policy = &state.policy.native_install.hub;
     input.validate(policy)?;
-    let issuer = state.auth.issuer();
-    let caller = if local {
-        issuer.authenticate_local(credential, original)
-    } else {
-        issuer.authenticate_runtime(credential, original)
-    }
-    .map_err(denied)?;
-    let mut selection = issuer
-        .capture_hub_write_service(&caller, &input.provider)
+    let caller = state.authenticate(credential, local).map_err(denied)?;
+    let service = state
+        .auth
+        .issuer()
+        .provider_service(&caller, ServicePurpose::HubWrite, &input.provider)
         .map_err(denied)?;
-    if selection.mode().map_err(denied)? != ServiceMode::BrokerNative {
+    if service.mode() != ServiceMode::BrokerNative {
         return Err(io::ErrorKind::Unsupported.into());
     }
-    let verifier = state
-        .native_verifiers
-        .as_ref()
-        .ok_or(io::ErrorKind::NotConnected)?
-        .get(&mut selection)
-        .map_err(io::Error::other)?;
-    let lease = selection
-        .native_credential(&verifier)
-        .await
-        .map_err(denied)?;
     let before = || -> io::Result<()> {
         original.check()?;
         if state.stop.is_cancelled() {
             return Err(io::ErrorKind::NotConnected.into());
         }
-        lease.check().map_err(denied)
+        service.check().map_err(denied)
     };
     before()?;
     let storage = crate::native_storage_credentials::broker_credentials(
-        &lease,
+        &service,
+        original,
         input.producer,
         &state.native_http,
         state.native_allow_loopback_http,

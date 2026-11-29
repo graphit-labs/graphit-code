@@ -1,7 +1,6 @@
 //! Installed metadata selects a bound FILE origin; it never grants remote access.
 use super::*;
 use crate::remote_file_install::client::InstalledContentArguments;
-use graphit_auth::{Obligation, ProjectReadModule, ProjectRecordAuthority};
 use graphit_core::module_settings::Module;
 use graphit_fs::NodeKind;
 use graphit_hub::registry::HubScope;
@@ -38,21 +37,11 @@ pub(super) fn installed(
     let caller = state
         .auth
         .issuer()
-        .authenticate_runtime(credential, request)
+        .authenticate_runtime(credential)
         .map_err(denied)?;
+    authorize(&caller, Permission::Read(Module::Hub)).map_err(denied)?;
     let live = state.auth.installation();
-    let before = || -> io::Result<()> {
-        request.check()?;
-        if caller
-            .authorize(Permission::Read(Module::Hub))
-            .map_err(denied)?
-            != Obligation::Unconditional
-        {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-
-        request.check()
-    };
+    let before = || request.check();
     before()?;
     let StoreOwner::Installation { installation_id } = live.owner() else {
         return Err(io::ErrorKind::PermissionDenied.into());
@@ -86,25 +75,10 @@ pub(super) fn installed(
     let scope = project
         .map(|(paths, id, _)| PublicationScope::project(paths, *id))
         .transpose()?;
-    let authority = ProjectRecordAuthority::new(state.auth.issuer());
-    let admission = project
-        .zip(scope.as_ref())
-        .map(|((_, _, version), scope)| {
-            authority.admit_authenticated_read(
-                &caller,
-                request,
-                ScopeInput {
-                    installation: live,
-                    project: Some(ProjectSelection { scope, version }),
-                    providers: &[],
-                    binding: state.policy.binding,
-                    global_version: "",
-                },
-                ProjectReadModule::Hub,
-            )
-        })
-        .transpose()
-        .map_err(denied)?;
+    if let (Some((_, _, version)), Some(scope)) = (project, scope.as_ref()) {
+        super::super::project_principal(&caller, scope, version, Permission::Read(Module::Hub))
+            .map_err(denied)?;
+    }
     let (registry, target, project_dir, project_version, binding) = if let Some((
         paths,
         project_id,
@@ -256,9 +230,6 @@ pub(super) fn installed(
         && !state.live_projects.is_active(paths, *id, version)?
     {
         return Err(io::ErrorKind::NotFound.into());
-    }
-    if let Some(admission) = &admission {
-        admission.recheck().map_err(denied)?;
     }
     before()?;
     Ok((

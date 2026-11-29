@@ -1,7 +1,8 @@
 //! Installed GlobalNative metadata. No payload or remote storage is opened.
 use super::SourceServer;
-use graphit_auth::broker::{BrokerVerifier, oauth::web::AuthenticatedWebCaller};
+use graphit_auth::Principal;
 use graphit_core::artifact_store::StoreOwner;
+use graphit_core::module_settings::Module;
 use graphit_hub::{
     ArtifactId, ArtifactType, ConcreteVersion, InstallationTarget, SourceOrigin,
     policy::RequestContext,
@@ -70,12 +71,10 @@ fn denied(_: graphit_auth::AuthError) -> io::Error {
 }
 
 impl SourceServer {
-    pub(crate) fn installed_native_catalog<'a>(
-        &'a self,
-        caller: &'a AuthenticatedWebCaller<'a>,
-        verifier: &'a BrokerVerifier,
-        provider: &'a str,
-        original: &'a RequestContext<'a>,
+    pub(crate) fn installed_native_catalog(
+        &self,
+        caller: &Principal,
+        original: &RequestContext<'_>,
         query: Query,
     ) -> io::Result<Vec<u8>> {
         let policy = &self.0.policy.native_install.hub;
@@ -94,21 +93,14 @@ impl SourceServer {
             ConcreteVersion::new(version, policy.projection())
                 .map_err(|_| io::ErrorKind::InvalidInput)?;
         }
-        let installation = self.0.auth.installation();
-        let read = self
-            .0
-            .auth
-            .issuer()
-            .admit_web_installed_hub_read(caller, verifier, original, provider, installation)
-            .map_err(denied)?;
+        caller.authorize_imported(Module::Hub).map_err(denied)?;
         let registry = &self.0.policy.registry;
         let before = || -> io::Result<()> {
             original.check()?;
             if self.0.stop.is_cancelled() {
                 return Err(io::ErrorKind::NotConnected.into());
             }
-            read.recheck().map_err(denied)?;
-            let scope = read.installation();
+            let scope = caller.installation();
             let StoreOwner::Installation { installation_id } = scope.owner() else {
                 return Err(io::ErrorKind::PermissionDenied.into());
             };

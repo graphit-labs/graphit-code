@@ -10,53 +10,25 @@ pub(super) async fn remove(
     request: &RequestContext<'_>,
     outcome: &mut Value,
 ) -> io::Result<()> {
-    let issuer = state.auth.issuer();
-    let caller = issuer.authenticate_runtime(credential, request);
-    request.check()?;
-    let caller = caller.map_err(denied)?;
-    if input.scope == Scope::GlobalNative {
-        let (binding, revision) = caller.native_provider().map_err(denied)?;
-        let verifier = state
-            .native_verifiers
-            .as_ref()
-            .ok_or(io::ErrorKind::NotConnected)?
-            .get_native(&binding, revision)
-            .map_err(denied)?;
-        let native = caller.authenticate_native(&verifier).await;
-        request.check()?;
-        let native = native.map_err(denied)?;
-        let before = || {
-            request.check()?;
-            for permission in [
-                Permission::Configure,
-                Permission::ManageCache,
-                Permission::External(ExternalEffect::PublishedFilesystem),
-            ] {
-                let admitted = native.authorize_native_installation(permission);
-                request.check()?;
-                admitted.map_err(denied)?;
-            }
-            request.check()
-        };
-        apply(state, input, request, outcome, &before)
+    let caller = state
+        .auth
+        .issuer()
+        .authenticate_runtime(credential)
+        .map_err(denied)?;
+    // Global Native installations need the Native installation permissions.
+    let caller = if input.scope == Scope::GlobalNative {
+        state.native_principal(&caller, request).await?
     } else {
-        let session = issuer.bootstrap_admin(&caller).map_err(denied)?;
-        let parent = issuer.admin_parent(&caller, &session).map_err(denied)?;
-        let before = || {
-            request.check()?;
-            for permission in [
-                Permission::Configure,
-                Permission::ManageCache,
-                Permission::External(ExternalEffect::PublishedFilesystem),
-            ] {
-                let admitted = parent.authorize(permission);
-                request.check()?;
-                admitted.map_err(denied)?;
-            }
-            request.check()
-        };
-        apply(state, input, request, outcome, &before)
+        caller
+    };
+    for permission in [
+        Permission::Configure,
+        Permission::ManageCache,
+        Permission::External(ExternalEffect::PublishedFilesystem),
+    ] {
+        authorize(&caller, permission).map_err(denied)?;
     }
+    apply(state, input, request, outcome, &|| request.check())
 }
 pub(in crate::source_server) fn apply(
     state: &State,

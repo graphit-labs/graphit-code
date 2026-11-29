@@ -1,4 +1,4 @@
-//! Direct native reranking using the caller's real Auth lease and HTTP pool.
+//! Direct native reranking using the caller's selected Auth service and HTTP pool.
 use crate::{
     context::InferenceContext,
     http_rerank::{HttpReranker, RerankApi},
@@ -6,9 +6,9 @@ use crate::{
     rerank_wire::credential_headers,
 };
 use graphit_auth::{
-    ServiceBindingView, ServiceCredentialLease, ServicePurpose, ServiceUseError,
-    profile::DirectProtocol,
+    Service, ServiceBinding, ServicePurpose, ServiceUseError, profile::DirectProtocol,
 };
+use graphit_core::file_io::SnapshotContext;
 use graphit_http::client::{BoundedClient, NetworkEffect};
 use std::{fmt, io};
 
@@ -82,22 +82,23 @@ fn not_sent_rerank(source: NativeRerankError) -> DirectNativeRerankError {
 }
 
 /// Use only literal native-rerank bindings; selection and authentication stay with Auth.
-/// Credentials, cancellation and deadline are borrowed from the lease for this future.
+/// Cancellation and deadline come from `original`.
 pub async fn score(
-    lease: &ServiceCredentialLease<'_>,
+    service: &Service,
+    original: &SnapshotContext,
     query: &str,
     documents: &[&str],
     client: &BoundedClient,
     limits: NativeRerankLimits,
 ) -> Result<Vec<f64>, DirectNativeRerankError> {
-    let ServiceBindingView::Direct {
+    let ServiceBinding::Direct {
         purpose: ServicePurpose::Rerank,
         protocol,
         endpoint,
         model,
         dimensions: 0,
         ..
-    } = lease.binding().map_err(not_sent_service)?
+    } = service.binding()
     else {
         return Err(DirectNativeRerankError::UnsupportedBinding);
     };
@@ -107,9 +108,7 @@ pub async fn score(
         DirectProtocol::Jina | DirectProtocol::JinaV1 => RerankApi::Jina,
         _ => return Err(DirectNativeRerankError::UnsupportedBinding),
     };
-    let original = lease.original().map_err(not_sent_service)?;
     let deadline = original
-        .snapshot()
         .required_deadline()
         .map_err(DirectNativeRerankError::Context)?;
     let context = InferenceContext::new(original.cancellation(), deadline);
@@ -117,19 +116,17 @@ pub async fn score(
         limits
             .validate_input(query, documents, context)
             .map_err(not_sent_rerank)?;
-        let admitted = lease.check().map_err(not_sent_service);
         context
             .check()
             .map_err(|error| not_sent_rerank(error.into()))?;
-        admitted?;
+        service.check().map_err(not_sent_service)?;
         return Ok(Vec::new());
     }
-    let key = lease
+    let key = service
         .credential()
-        .map_err(not_sent_service)?
-        .ok_or_else(|| not_sent_service(ServiceUseError::MissingCredential))?;
+        .ok_or_else(|| not_sent_service(ServiceUseError::LoginRequired))?;
     let headers = credential_headers(key, limits, context).map_err(not_sent_rerank)?;
-    let mut gate = || lease.check();
+    let mut gate = || service.check();
     let result = HttpReranker::new(api, client, endpoint, model, limits)
         .map_err(not_sent_rerank)?
         .score_guarded(query, documents, &headers, context, &mut gate)
@@ -144,20 +141,5 @@ pub async fn score(
             source: error.into(),
             effect,
         })?;
-    let admitted = lease
-        .check()
-        .map_err(|source| DirectNativeRerankError::Service { source, effect });
-    context
-        .check()
-        .map_err(|error| DirectNativeRerankError::Rerank {
-            source: error.into(),
-            effect,
-        })?;
-    match result {
-        Ok(scores) => {
-            admitted?;
-            Ok(scores)
-        }
-        Err(error) => Err(error.into()),
-    }
+    result.map_err(Into::into)
 }

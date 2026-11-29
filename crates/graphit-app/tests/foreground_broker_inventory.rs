@@ -8,13 +8,11 @@ use graphit_auth::{
     broker::BrokerError,
     profile::{
         AiService, BrokerService, LocalCredentials, OidcTokens, ProfileCredentials, ProfileData,
-        ProfileExpectation, ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source,
-        Secret,
+        ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
     },
     store::AuthStore,
 };
 use graphit_core::{
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
     brand::Brand,
     config::{ConfigDocument, ConfigKey, ConfigSnapshot, ConfigSource},
     file_lock::Cancellation,
@@ -180,13 +178,9 @@ impl Fixture {
         let bytes = self.number(ResourceSetting::ContentInputBytes);
         let scalar = self.number(ResourceSetting::ContentScalarBytes);
         let entries = self.number(ResourceSetting::ContentCollectionEntries);
+        let _ = original;
         AuthStore::new(
-            AuthDocumentStore::new(
-                self.paths.root().to_owned(),
-                AuthDocumentLimits::new(bytes).unwrap(),
-                original.snapshot(),
-            )
-            .unwrap(),
+            self.paths.root().to_owned(),
             ProfileLimits {
                 bytes,
                 nodes: self.number(ResourceSetting::ContentNodes),
@@ -195,7 +189,6 @@ impl Fixture {
                 providers: entries,
                 profiles: entries,
             },
-            original,
         )
         .unwrap()
     }
@@ -212,9 +205,8 @@ impl Fixture {
             S3Source::LocalCredentials
         };
         let store = self.store(original);
-        let before = store.load(original).unwrap();
         store
-            .mutate(before, original, |doc, ctx| {
+            .mutate(|doc| {
                 doc.add_provider(
                     "inventory".into(),
                     ProviderConfig {
@@ -229,15 +221,8 @@ impl Fixture {
                             source: s3_source,
                         },
                     },
-                    doc.revision(),
                     1,
-                    ctx,
                 )?;
-                let expected = ProfileExpectation {
-                    document_revision: doc.revision(),
-                    provider_revision: doc.provider("inventory").unwrap().revision(),
-                    profile_revision: None,
-                };
                 doc.replace_profile_data(
                     ProfileData {
                         name: "fixture".into(),
@@ -247,11 +232,9 @@ impl Fixture {
                         teams: vec![],
                         credentials,
                     },
-                    expected,
                     1,
-                    ctx,
                 )?;
-                doc.activate("fixture", doc.revision(), ctx)?;
+                doc.activate("fixture")?;
                 Ok(())
             })
             .unwrap();
@@ -376,8 +359,7 @@ async fn exact_absence_no_active_and_local_without_broker_use_real_local_startup
         let original = f.request(&cancel);
         if mode == 1 {
             let store = f.store(&original);
-            let snapshot = store.load(&original).unwrap();
-            store.publish(snapshot, &original).unwrap();
+            store.mutate(|_| Ok(())).unwrap();
         } else if mode == 2 {
             f.profile(
                 ProviderKind::Local {
@@ -459,86 +441,58 @@ async fn malformed_auth_and_untrusted_http_fail_before_remote_publication() {
 }
 
 #[tokio::test]
-async fn missing_key_and_unverified_native_retain_cleanup_owner() {
-    for native in [false, true] {
-        let f = Fixture::new();
-        let cancel = Cancellation::default();
-        let original = f.request(&cancel);
-        let broker = TcpListener::bind("127.0.0.1:0").unwrap();
-        broker.set_nonblocking(true).unwrap();
-        let endpoint = format!("http://{}", broker.local_addr().unwrap());
-        let (kind, credentials) = if native {
-            (
-                ProviderKind::Broker(BrokerService {
-                    endpoint: endpoint.clone(),
-                    mcp_resource: None,
-                    allow_anonymous: false,
-                }),
-                ProfileCredentials::Broker {
-                    issuer: endpoint,
-                    subject: "stored-untrusted-assertion".into(),
-                    tokens: OidcTokens {
-                        access_token: Secret::new(SecretString::from("unverified-stored-access")),
-                        refresh_token: None,
-                        id_token: Secret::new(SecretString::from("unverified-stored-id")),
-                        expires_at: i64::try_from(
-                            (SystemTime::now() + Duration::from_secs(600))
-                                .duration_since(UNIX_EPOCH)
-                                .unwrap()
-                                .as_micros(),
-                        )
-                        .unwrap(),
-                    },
-                    s3_disabled: true,
-                },
+async fn unverified_native_retains_cleanup_owner() {
+    let f = Fixture::new();
+    let cancel = Cancellation::default();
+    let original = f.request(&cancel);
+    let broker = TcpListener::bind("127.0.0.1:0").unwrap();
+    broker.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}", broker.local_addr().unwrap());
+    let kind = ProviderKind::Broker(BrokerService {
+        endpoint: endpoint.clone(),
+        mcp_resource: None,
+        allow_anonymous: false,
+    });
+    let credentials = ProfileCredentials::Broker {
+        issuer: endpoint,
+        subject: "stored-untrusted-assertion".into(),
+        tokens: OidcTokens {
+            access_token: Secret::new(SecretString::from("unverified-stored-access")),
+            refresh_token: None,
+            id_token: Secret::new(SecretString::from("unverified-stored-id")),
+            expires_at: i64::try_from(
+                (SystemTime::now() + Duration::from_secs(600))
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_micros(),
             )
-        } else {
-            (
-                ProviderKind::Local {
-                    allow_aws_credential_chain: false,
-                    broker: Some(BrokerService {
-                        endpoint,
-                        mcp_resource: None,
-                        allow_anonymous: true,
-                    }),
-                },
-                local(None),
-            )
-        };
-        // Anonymous permission never supplies this non-anonymous profile's missing key.
-        // The unexpired stored Native token must still pass JWT preflight.
-        f.profile(kind, credentials, "fixture-user", &original);
-        let mut failure = f.start("", &original).await.err().unwrap();
-        assert!(matches!(
-            (native, publication(&failure)),
-            (
-                false,
-                OwnInventoryPublicationFailure::Admission {
-                    source: InventoryAdmissionFailure::Auth(ServiceUseError::MissingCredential),
-                    ..
-                }
-            ) | (
-                true,
-                OwnInventoryPublicationFailure::Admission {
-                    source: InventoryAdmissionFailure::Auth(ServiceUseError::Broker(
-                        BrokerError::InvalidToken
-                    )),
-                    ..
-                }
-            )
-        ));
-        assert_eq!(publication(&failure).effect(), NetworkEffect::NotSent);
-        assert!(!f.core(&original).is_empty());
-        failure.owner.take().unwrap().shutdown().await.unwrap();
-        f.cleaned();
-        let mut again = f.start("", &original).await.err().unwrap();
-        again.owner.take().unwrap().shutdown().await.unwrap();
-        f.cleaned();
-        assert_eq!(
-            broker.accept().unwrap_err().kind(),
-            io::ErrorKind::WouldBlock
-        );
-    }
+            .unwrap(),
+        },
+        s3_disabled: true,
+    };
+    // The unexpired stored Native token must still pass JWT preflight.
+    f.profile(kind, credentials, "fixture-user", &original);
+    let mut failure = f.start("", &original).await.err().unwrap();
+    assert!(matches!(
+        publication(&failure),
+        OwnInventoryPublicationFailure::Admission {
+            source: InventoryAdmissionFailure::Auth(ServiceUseError::Broker(
+                BrokerError::InvalidToken
+            )),
+            ..
+        }
+    ));
+    assert_eq!(publication(&failure).effect(), NetworkEffect::NotSent);
+    assert!(!f.core(&original).is_empty());
+    failure.owner.take().unwrap().shutdown().await.unwrap();
+    f.cleaned();
+    let mut again = f.start("", &original).await.err().unwrap();
+    again.owner.take().unwrap().shutdown().await.unwrap();
+    f.cleaned();
+    assert_eq!(
+        broker.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
 }
 
 #[tokio::test]

@@ -5,19 +5,16 @@ async fn publish_first(server: &RoleToolServer, raw: &str, rows: &[(&str, &str, 
     let cancel = Cancellation::default();
     let original = request(&cancel, server.0.task.content);
     let issuer = server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(raw, &original).unwrap();
+    let caller = issuer.authenticate_runtime(raw).unwrap();
     let selected = project_snapshot(server);
     let (paths, id, version) = &selected.projects[0];
     let project = PublicationScope::project(paths, *id).unwrap();
 
-    let authority = ProjectRecordAuthority::new(issuer);
-    let admission = authority
-        .admit_authenticated_write(
-            &caller,
-            &original,
-            scope(server, &project, version),
-            graphit_auth::ProjectWriteOperation::Knowledge,
-        )
+    let admission = caller
+        .with_project(ProjectSelection {
+            scope: &project,
+            version,
+        })
         .unwrap();
     let pages: Vec<_> = rows
         .iter()
@@ -85,27 +82,22 @@ async fn update_alpha(server: &RoleToolServer, raw: &str) {
     let cancel = Cancellation::default();
     let original = request(&cancel, server.0.task.content);
     let issuer = server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(raw, &original).unwrap();
+    let caller = issuer.authenticate_runtime(raw).unwrap();
     let selected = project_snapshot(server);
     let (paths, id, version) = &selected.projects[0];
     let project = PublicationScope::project(paths, *id).unwrap();
 
-    let authority = ProjectRecordAuthority::new(issuer);
-    let read = authority
-        .admit_authenticated_read(
-            &caller,
-            &original,
-            scope(server, &project, version),
-            graphit_auth::ProjectReadModule::Knowledge,
-        )
+    let read = caller
+        .with_project(ProjectSelection {
+            scope: &project,
+            version,
+        })
         .unwrap();
-    let write = authority
-        .admit_authenticated_write(
-            &caller,
-            &original,
-            scope(server, &project, version),
-            graphit_auth::ProjectWriteOperation::Knowledge,
-        )
+    let write = caller
+        .with_project(ProjectSelection {
+            scope: &project,
+            version,
+        })
         .unwrap();
     let KnowledgeSearchRead::Published(capture) =
         capture_native_knowledge_search(original.snapshot(), &read, server.0.policy.knowledge)
@@ -157,7 +149,6 @@ async fn update_alpha(server: &RoleToolServer, raw: &str) {
     }];
     let result = update_existing_native_knowledge_documents(
         original.snapshot(),
-        &read,
         &write,
         capture.generation(),
         &rows,
@@ -219,7 +210,7 @@ async fn rerank_real_role_consumer_preserves_disabled_search_and_applies_configu
             )
             .unwrap();
         publish_first(&server, &raw, &rows()).await;
-        let (_session, _run, reference, bearer) = credential(
+        let (_run, reference, bearer) = credential(
             &server,
             &raw,
             Role::Scout,
@@ -266,7 +257,7 @@ async fn rerank_real_role_consumer_preserves_disabled_search_and_applies_configu
 #[tokio::test]
 async fn knowledge_search_native_states_pages_previews_and_schema() {
     let (_temp, server, raw) = fixture();
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Scout,
@@ -323,7 +314,7 @@ async fn knowledge_search_native_states_pages_previews_and_schema() {
     server.shutdown().await.unwrap();
     serving.await.unwrap().unwrap();
     let (_hits_temp, server, raw) = fixture();
-    let (_hits_session, _hits_run, reference, bearer) = credential(
+    let (_hits_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Scout,
@@ -393,17 +384,12 @@ async fn knowledge_search_native_states_pages_previews_and_schema() {
             server.0.task.binding,
             &[Permission::Read(Module::Knowledge)],
             [37; 32],
-            IssuerLimits {
-                max_permissions: 64,
-                max_scope_bytes: 65536,
-                max_parent_bearer_bytes: 4096,
-            },
         ),
         Err(graphit_auth::AuthError::Denied)
     ));
     {
         let role = Role::Tracker;
-        let (_session, _run, reference, bearer) = credential(
+        let (_run, reference, bearer) = credential(
             &server,
             &raw,
             role,
@@ -443,21 +429,21 @@ async fn knowledge_search_role_scope_cursor_generation_and_revocation() {
     let (_temp, server, raw) = fixture();
     publish_first(&server, &raw, &rows()).await;
     let permissions = [Permission::Read(Module::Knowledge)];
-    let (session, run, reference, bearer) = credential(
+    let (run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Scout,
         &permissions,
         Duration::from_secs(180),
     );
-    let (_other_session, _other_run, other_ref, other_bearer) = credential(
+    let (_other_run, other_ref, other_bearer) = credential(
         &server,
         &raw,
         Role::Scout,
         &permissions,
         Duration::from_secs(180),
     );
-    let (_denied_session, _denied_run, denied_ref, denied_bearer) = credential(
+    let (_denied_run, denied_ref, denied_bearer) = credential(
         &server,
         &raw,
         Role::Scribe,
@@ -465,7 +451,7 @@ async fn knowledge_search_role_scope_cursor_generation_and_revocation() {
         Duration::from_secs(180),
     );
     let projects = Arc::clone(&project_snapshot(&server).projects);
-    let (_peer_session, _peer_run, peer_ref, peer_bearer) = credential_at(
+    let (_peer_run, peer_ref, peer_bearer) = credential_at(
         &server,
         &raw,
         1,
@@ -593,28 +579,15 @@ async fn knowledge_search_role_scope_cursor_generation_and_revocation() {
         .await["error"]["code"],
         "generation_changed"
     );
-    let cancel = Cancellation::default();
-    let original = request(&cancel, server.0.task.content);
-    let issuer = server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(&raw, &original).unwrap();
-    let parent = issuer.admin_parent(&caller, &session).unwrap();
-    let (started, observed) = std::sync::mpsc::channel();
-    let (release, waiting) = oneshot::channel();
-    *server.0.before_delivery.lock().unwrap() = Some((started, waiting));
-    let operation = client.call_tool(tool("graphit_knowledge_search", json!({"query":"orbital"})));
-    let revoke = async {
-        tokio::task::spawn_blocking(move || {
-            observed.recv_timeout(Duration::from_secs(10)).unwrap()
-        })
-        .await
-        .unwrap();
-        issuer.close_run(&parent, &run).unwrap();
-        release.send(()).unwrap();
-    };
-    let (reply, ()) = tokio::join!(operation, revoke);
-    let reply = reply.unwrap();
-    assert_eq!(reply.is_error, Some(true));
-    let revoked: Value = typed_value(&reply);
+    // Closing the run revokes its credential for every later call.
+    server.0.auth.issuer().close_run(run).unwrap();
+    let revoked = call(
+        &client,
+        "graphit_knowledge_search",
+        json!({"query":"orbital"}),
+        true,
+    )
+    .await;
     assert_eq!(
         revoked["error"]["code"],
         "authentication_or_permission_denied"
@@ -679,7 +652,7 @@ async fn knowledge_search_large_page_oversized_query_and_runtime_is_not_role() {
         &[("large", "Orbital large", &body, &summary)],
     )
     .await;
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Tracker,
@@ -742,7 +715,7 @@ async fn knowledge_search_cancel_deadline_and_owned_shutdown() {
         if deadline {
             Arc::get_mut(&mut server.0).unwrap().task.timeout = Duration::from_secs(5);
         }
-        let (_session, _run, reference, bearer) = credential(
+        let (_run, reference, bearer) = credential(
             &server,
             &raw,
             Role::Scout,

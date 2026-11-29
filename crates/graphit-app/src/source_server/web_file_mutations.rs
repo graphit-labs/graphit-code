@@ -1,13 +1,10 @@
 //! Local FILE effects retain their actual Web administrator and physical capture.
 use super::{SourceServer, State};
 use graphit_auth::{
-    ProjectSelection, WebHubMutationAdmission, WebHubProjectMutationInput,
-    broker::{
-        BrokerVerifier,
-        oauth::web::AuthenticatedWebCaller,
-        project_access::{BrokerProjectAccess, BrokerProjectScope},
-    },
+    Permission, Principal, ProjectSelection, broker::project_access::BrokerProjectAccess,
+    profile::WebHubScope,
 };
+use graphit_core::module_settings::Module;
 use graphit_core::{
     artifact_store::{PublicationScope, StoreOwner},
     project_identity::ProjectId,
@@ -33,22 +30,20 @@ fn denied(error: impl std::error::Error + Send + Sync + 'static) -> io::Error {
 }
 struct EffectContext<'a> {
     state: &'a State,
-    caller: &'a AuthenticatedWebCaller<'a>,
-    verifier: &'a BrokerVerifier,
-    provider: &'a str,
+    /// The signed-in Web user.
+    caller: &'a Principal,
+    /// The same user as a Hub administrator of the selected scope.
+    admission: &'a Principal,
     backend: &'a BrokerProjectAccess,
     original: &'a RequestContext<'a>,
-    admission: &'a WebHubMutationAdmission<'a>,
     current: &'a dyn Fn() -> io::Result<()>,
 }
 impl SourceServer {
-    pub(crate) async fn web_file_mutation<'a>(
-        &'a self,
-        caller: &'a AuthenticatedWebCaller<'a>,
-        verifier: &'a BrokerVerifier,
-        provider: &'a str,
-        backend: &'a BrokerProjectAccess,
-        original: &'a RequestContext<'a>,
+    pub(crate) async fn web_file_mutation(
+        &self,
+        caller: &Principal,
+        backend: &BrokerProjectAccess,
+        original: &RequestContext<'_>,
         query: Query,
     ) -> io::Result<Value> {
         let state = &self.0;
@@ -88,29 +83,23 @@ impl SourceServer {
             .transpose()?;
         let issuer = state.auth.issuer();
         let admission = match (selected, scope.as_ref()) {
-            (Some((_, _, version)), Some(scope)) => issuer
-                .admit_web_hub_project_mutation(WebHubProjectMutationInput {
-                    caller,
-                    verifier,
-                    original,
-                    provider,
-                    backend,
-                    scope: BrokerProjectScope {
-                        installation: state.auth.installation(),
-                        project: ProjectSelection { scope, version },
-                        providers: &[],
-                    },
-                })
-                .await
-                .map_err(denied)?,
+            (Some((_, _, version)), Some(scope)) => {
+                let project = issuer
+                    .broker_project(
+                        caller,
+                        backend,
+                        ProjectSelection { scope, version },
+                        Permission::Read(Module::Hub),
+                        original,
+                    )
+                    .await
+                    .map_err(denied)?;
+                issuer
+                    .web_hub_admin(&project, WebHubScope::Project)
+                    .map_err(denied)?
+            }
             (None, None) => issuer
-                .admit_web_hub_global_mutation(
-                    caller,
-                    verifier,
-                    original,
-                    provider,
-                    state.auth.installation(),
-                )
+                .web_hub_admin(caller, WebHubScope::Global)
                 .map_err(denied)?,
             _ => return Err(io::ErrorKind::InvalidData.into()),
         };
@@ -120,7 +109,6 @@ impl SourceServer {
             if state.stop.is_cancelled() {
                 return Err(io::ErrorKind::NotConnected.into());
             }
-            admission.recheck().map_err(denied)?;
             let live = admission.installation();
             let StoreOwner::Installation { installation_id } = live.owner() else {
                 return Err(io::ErrorKind::PermissionDenied.into());
@@ -142,11 +130,9 @@ impl SourceServer {
         let context = EffectContext {
             state,
             caller,
-            verifier,
-            provider,
+            admission: &admission,
             backend,
             original,
-            admission: &admission,
             current: &current,
         };
         let result = async {

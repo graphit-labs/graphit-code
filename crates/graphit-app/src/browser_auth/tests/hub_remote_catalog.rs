@@ -497,10 +497,10 @@ pub(super) async fn configure_standalone_named(
 ) {
     use graphit_auth::{
         profile::{
-            AiService, LocalCredentials, LocalS3, ProfileExpectation, ProviderConfig, ProviderKind,
-            S3Location, S3Source, Secret,
+            AiService, LocalCredentials, LocalS3, ProviderConfig, ProviderKind, S3Location,
+            S3Source, Secret,
         },
-        profile_manager::{LocalProfileInput, NativeProfileManager, ProfileManagerAuthority},
+        profile_manager::{LocalProfileInput, NativeProfileManager},
     };
     let keys = &ready["standalone_storage"];
     assert!(
@@ -517,18 +517,11 @@ pub(super) async fn configure_standalone_named(
         "manager Original",
     );
     let issuer = fixture.auth.issuer();
-    let caller = checked(
-        issuer.authenticate_runtime(&fixture.raw, &original),
-        "manager caller",
+    let parent = checked(issuer.authenticate_runtime(&fixture.raw), "manager caller");
+    let manager = checked(
+        NativeProfileManager::new(issuer, &parent, &original),
+        "profile manager",
     );
-    let session = checked(issuer.bootstrap_admin(&caller), "manager admin");
-    let parent = checked(issuer.admin_parent(&caller, &session), "manager authority");
-    let manager = NativeProfileManager::new(issuer);
-    let snapshot = checked(
-        manager.begin(ProfileManagerAuthority::Admin(&parent)),
-        "provider snapshot",
-    );
-    let revision = snapshot.revision();
     let config = ProviderConfig {
         kind: ProviderKind::Local {
             allow_aws_credential_chain: false,
@@ -545,26 +538,13 @@ pub(super) async fn configure_standalone_named(
         },
     };
     let publication = checked(
-        manager.add_provider(snapshot, provider.into(), config, revision, 1),
+        manager.add_provider(provider.into(), config, 1),
         "add actual Local provider",
     );
     assert_eq!(
         publication,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
+        graphit_auth::store::AuthPublicationEffect::Applied
     );
-    let snapshot = checked(
-        manager.begin(ProfileManagerAuthority::Admin(&parent)),
-        "profile snapshot",
-    );
-    let expected = ProfileExpectation {
-        document_revision: snapshot.revision(),
-        provider_revision: snapshot
-            .providers()
-            .find(|v| v.name() == provider)
-            .expect("current storage provider")
-            .revision(),
-        profile_revision: None,
-    };
     let input = LocalProfileInput {
         name: profile_name.into(),
         provider: provider.into(),
@@ -591,12 +571,12 @@ pub(super) async fn configure_standalone_named(
         },
     };
     let publication = checked(
-        manager.install_local(snapshot, input, expected, 1),
+        manager.install_local(input, 1),
         "install actual transport profile",
     );
     assert_eq!(
         publication,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
+        graphit_auth::store::AuthPublicationEffect::Applied
     );
 }
 
@@ -604,7 +584,6 @@ pub(super) async fn configure_standalone_named(
 #[ignore = "requires genuine Broker Web/STSv3/MinIO fixture and coordinated App emission"]
 async fn real_web_hub_catalog_broker_and_standalone_keep_subject_paging_and_denials() {
     use futures_util::FutureExt;
-    use graphit_auth::{ServiceOrigin, ServiceRuleInput};
     let binary = std::env::var_os("GRAPHIT_BROKER_HUB_STORAGE_FIXTURE_BIN")
         .expect("explicit real Broker fixture executable");
     let producer = checked(
@@ -628,8 +607,7 @@ async fn real_web_hub_catalog_broker_and_standalone_keep_subject_paging_and_deni
     let mut relay_owner = None;
     let mut readers = Vec::new();
     let observed = std::panic::AssertUnwindSafe(async {
-        let extra = [ServiceRuleInput::StandaloneS3 { purpose: graphit_auth::ServicePurpose::HubRead, origin: ServiceOrigin::Web, provider: STORAGE, profile: Some(KEYS) }];
-        fixture_owner = Some(fixture_with_web_admissions(&broker.ready, (None, Some("broker")), &extra).await);
+        fixture_owner = Some(fixture_with_web_admissions(&["broker"]).await);
         let fixture = fixture_owner.as_ref().expect("owned admitted Source");
         assert!(fixture.projects.iter().all(|(_,id,_)|*id!=producer), "producer has no consumer PROJECT authority");
         relay_owner=Some(StorageRelay::start(wire(&broker.ready,"storage_endpoint")).await);

@@ -2,7 +2,6 @@
 use crate::knowledge_reference_fixture as support;
 use arrow_array::{Array, RecordBatch, StringArray, UInt8Array};
 use futures::{StreamExt, TryStreamExt, stream};
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};
 use graphit_core::{
     artifact_store::{
         CapturedSourceReader, ProjectIgnoreCriteria, ProjectSelectionCriteria,
@@ -91,7 +90,7 @@ fn frames(items: Vec<Result<RecordBatch, DataFusionError>>) -> SendableRecordBat
 }
 fn batch(
     original: &Arc<SnapshotContext>,
-    write: &graphit_auth::ProjectWriteAdmission<'_>,
+    write: &graphit_auth::Principal,
     slug: &str,
     source_name: &str,
     authored: Option<&[KnowledgeAuthoredReference<'_>]>,
@@ -135,21 +134,7 @@ async fn three_owned_batches_and_explicit_empty_publish_default_named_and_real_k
             let cancel = Cancellation::default();
             let ctx = request(&cancel);
             let f = Fixture::with_version(&ctx, version);
-            let issuer = f.issuer(&ctx);
-            let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-            let auth = ProjectRecordAuthority::new(&issuer);
-            let read = auth.admit_authenticated_read(
-                &caller,
-                &ctx,
-                f.scope(),
-                ProjectReadModule::Knowledge,
-            )?;
-            let write = auth.admit_authenticated_write(
-                &caller,
-                &ctx,
-                f.scope(),
-                ProjectWriteOperation::Knowledge,
-            )?;
+            let write = f.principal();
             let source = capture(&f, ctx.snapshot()).await?;
             assert_eq!(source.retained_bytes(), 0);
             let refs = [KnowledgeAuthoredReference {
@@ -171,7 +156,6 @@ async fn three_owned_batches_and_explicit_empty_publish_default_named_and_real_k
             };
             let (publication, key) = publish_native_knowledge_source_stream(
                 ctx.snapshot(),
-                &read,
                 &write,
                 &source,
                 frames(batches),
@@ -241,17 +225,7 @@ async fn late_full18_integrity_failures_and_global_duplicates_never_publish_pref
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let read =
-            auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-        let write = auth.admit_authenticated_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            ProjectWriteOperation::Knowledge,
-        )?;
+        let write = f.principal();
         let source = capture(&f, ctx.snapshot()).await?;
         let first = batch(ctx.snapshot(), &write, "a", "a", Some(&[]))?;
         let tail = match case {
@@ -289,7 +263,6 @@ async fn late_full18_integrity_failures_and_global_duplicates_never_publish_pref
         };
         let failed = publish_native_knowledge_source_stream(
             ctx.snapshot(),
-            &read,
             &write,
             &source,
             frames(vec![Ok(first), Ok(tail)]),
@@ -324,13 +297,7 @@ async fn actual_tail_file_error_keeps_concrete_io_cause_across_sdk_abort()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let write = f.principal();
     let source = capture(&f, ctx.snapshot()).await?;
     let first = batch(ctx.snapshot(), &write, "a", "a", None)?;
     let path = f.project.owner_root().join("docs/c.md");
@@ -344,7 +311,6 @@ async fn actual_tail_file_error_keeps_concrete_io_cause_across_sdk_abort()
     ));
     let failed = publish_native_knowledge_source_stream(
         ctx.snapshot(),
-        &read,
         &write,
         &source,
         input,
@@ -373,29 +339,19 @@ async fn actual_tail_file_error_keeps_concrete_io_cause_across_sdk_abort()
 }
 
 #[tokio::test]
-async fn pending_input_observes_original_cancellation_real_revocation_and_deadline()
--> Result<(), Box<dyn Error>> {
-    for case in 0..3 {
-        let revoke = case == 1;
+async fn pending_input_observes_original_cancellation_and_deadline() -> Result<(), Box<dyn Error>> {
+    for case in [0, 2] {
         // Set up the real role before starting the short operation deadline.
         let setup_cancel = Cancellation::default();
         let setup = request(&setup_cancel);
         let f = Fixture::new(&setup);
-        let issuer = f.issuer(&setup);
-        let caller = issuer.authenticate_runtime(&f.secret(), &setup)?;
-        let admin = issuer.bootstrap_admin(&caller)?;
-        let parent = issuer.admin_parent(&caller, &admin)?;
-        let (bearer, credential) = f.issue(&issuer, &parent);
         let cancel = Cancellation::default();
         let ctx = if case == 2 {
             request_deadline(&cancel, std::time::Instant::now() + Duration::from_secs(1))
         } else {
             request(&cancel)
         };
-        let grant = issuer.verify(bearer.expose_for_transport(), &credential, f.scope(), &ctx)?;
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let read = auth.admit_read(&grant, &ctx, ProjectReadModule::Knowledge)?;
-        let write = auth.admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)?;
+        let write = f.principal();
         let source = capture(&f, ctx.snapshot()).await?;
         let (entered, waiting) = tokio::sync::oneshot::channel();
         let mut entered = Some(entered);
@@ -410,7 +366,6 @@ async fn pending_input_observes_original_cancellation_real_revocation_and_deadli
         ));
         let publish = publish_native_knowledge_source_stream(
             ctx.snapshot(),
-            &read,
             &write,
             &source,
             input,
@@ -423,11 +378,7 @@ async fn pending_input_observes_original_cancellation_real_revocation_and_deadli
             if case == 2 {
                 return;
             }
-            if revoke {
-                issuer.revoke(&parent, &bearer).unwrap()
-            } else {
-                cancel.cancel()
-            }
+            cancel.cancel()
         };
         let (result, ()) = tokio::join!(publish, change);
         let failed = result.unwrap_err();
@@ -435,28 +386,21 @@ async fn pending_input_observes_original_cancellation_real_revocation_and_deadli
             failed.effect(),
             KnowledgeSourcePublicationEffect::BeforeCommit
         );
-        if revoke {
-            assert!(matches!(
-                failed.cause(),
-                KnowledgeIndexError::Auth(graphit_auth::AuthError::Denied)
-            ));
+        let expected = if case == 2 {
+            io::ErrorKind::TimedOut
         } else {
-            let expected = if case == 2 {
-                io::ErrorKind::TimedOut
-            } else {
-                io::ErrorKind::Interrupted
-            };
-            let mut cause: Option<&(dyn Error + 'static)> = Some(&failed);
-            let mut found = None;
-            while let Some(error) = cause {
-                if let Some(io) = error.downcast_ref::<io::Error>() {
-                    found = Some(io.kind());
-                    break;
-                }
-                cause = error.source();
+            io::ErrorKind::Interrupted
+        };
+        let mut cause: Option<&(dyn Error + 'static)> = Some(&failed);
+        let mut found = None;
+        while let Some(error) = cause {
+            if let Some(io) = error.downcast_ref::<io::Error>() {
+                found = Some(io.kind());
+                break;
             }
-            assert_eq!(found, Some(expected), "case {case}: {failed:?}");
+            cause = error.source();
         }
+        assert_eq!(found, Some(expected), "case {case}: {failed:?}");
         assert!(failed.source().is_some());
         no_publication(&f).await;
     }
@@ -469,13 +413,7 @@ async fn sdk_consumer_path_failure_keeps_real_store_cause_without_broken_pipe_su
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let write = f.principal();
     let source = capture(&f, ctx.snapshot()).await?;
     let first = batch(ctx.snapshot(), &write, "a", "a", None)?;
     let path = f.project.runtime_root().join("knowledge/index.lance");
@@ -491,7 +429,6 @@ async fn sdk_consumer_path_failure_keeps_real_store_cause_without_broken_pipe_su
     ));
     let failed = publish_native_knowledge_source_stream(
         ctx.snapshot(),
-        &read,
         &write,
         &source,
         input,
@@ -514,41 +451,19 @@ async fn sdk_consumer_path_failure_keeps_real_store_cause_without_broken_pipe_su
 }
 
 #[tokio::test]
-async fn schema_and_foreign_original_are_rejected_before_publication() -> Result<(), Box<dyn Error>>
-{
+async fn schema_is_rejected_before_publication() -> Result<(), Box<dyn Error>> {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let read = f.principal();
+    let write = f.principal();
     let source = capture(&f, ctx.snapshot()).await?;
-    let foreign = request(&cancel);
-    let failed = publish_native_knowledge_source_stream(
-        foreign.snapshot(),
-        &read,
-        &write,
-        &source,
-        frames(vec![]),
-        write_limits(),
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(
-        failed.cause(),
-        KnowledgeIndexError::DifferentRequest
-    ));
     let input = Box::pin(RecordBatchStreamAdapter::new(
         Arc::new(arrow_schema::Schema::empty()),
         stream::empty(),
     ));
     let failed = publish_native_knowledge_source_stream(
         ctx.snapshot(),
-        &read,
         &write,
         &source,
         input,
@@ -566,7 +481,6 @@ async fn schema_and_foreign_original_are_rejected_before_publication() -> Result
     ));
     let failed = publish_native_knowledge_source_stream(
         ctx.snapshot(),
-        &read,
         &write,
         &source,
         frames(vec![]),

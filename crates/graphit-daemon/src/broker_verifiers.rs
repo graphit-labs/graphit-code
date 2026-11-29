@@ -1,7 +1,7 @@
 //! Shared discovery and JWKS owners for the daemon's admitted Broker services.
 
 use graphit_auth::{
-    ServiceBindingView, ServiceMode, ServiceSelection, ServiceUseError,
+    Service, ServiceBinding, ServiceUseError,
     broker::{BrokerError, BrokerPolicy, BrokerVerifier, VerifierLimits},
     profile::{BrokerService, ProviderKind},
 };
@@ -67,10 +67,8 @@ impl Entry {
 
 /// Retain one owner alongside the daemon's configured issuer and service consumers.
 ///
-/// Selections must come from that issuer. Each provider retains only its current
-/// verifier; replacement leaves an old `Arc` alive only while a caller uses it.
-/// Callers still obtain and check `selection.native_credential(&verifier)` before
-/// sending a request. This owner does not refresh tokens or grant PROJECT access.
+/// Each provider retains only its current verifier; replacement leaves an old `Arc` alive
+/// only while a caller uses it. This owner does not refresh tokens or grant PROJECT access.
 pub struct BrokerVerifierCache {
     network: NetworkLimits,
     limits: VerifierLimits,
@@ -98,132 +96,31 @@ impl BrokerVerifierCache {
         }
     }
 
-    /// Obtain a warm verifier only after checking the current admitted selection.
-    ///
-    /// ```no_run
-    /// use graphit_auth::ServiceSelection;
-    /// use graphit_daemon::broker_verifiers::{BrokerVerifierCache, BrokerVerifierCacheError};
-    ///
-    /// async fn check_native(
-    ///     cache: &BrokerVerifierCache,
-    ///     selection: &mut ServiceSelection<'_>,
-    /// ) -> Result<(), BrokerVerifierCacheError> {
-    ///     let verifier = cache.get(selection)?;
-    ///     let credential = selection.native_credential(&verifier).await?;
-    ///     credential.check()?;
-    ///     Ok(())
-    /// }
-    /// ```
-    pub fn get(
-        &self,
-        selection: &mut ServiceSelection<'_>,
-    ) -> Result<Arc<BrokerVerifier>, BrokerVerifierCacheError> {
-        if selection.mode()? != ServiceMode::BrokerNative {
-            return Err(ServiceUseError::WrongMode.into());
-        }
-        if let Some(verifier) = self.cached(selection)? {
-            selection.mode()?;
-            return Ok(verifier);
-        }
-        // Strings are copied only on a miss, not on each warm request.
-        let (provider, revision, mut endpoint, mut resource, inventory) =
-            match selection.binding()? {
-                ServiceBindingView::Broker {
-                    provider,
-                    endpoint,
-                    resource,
-                    provider_revision,
-                    ..
-                } => (
-                    provider.to_owned(),
-                    provider_revision,
-                    endpoint.to_owned(),
-                    resource.map(str::to_owned),
-                    false,
-                ),
-                ServiceBindingView::BrokerInventory {
-                    provider,
-                    provider_revision,
-                    ..
-                } => (
-                    provider.to_owned(),
-                    provider_revision,
-                    String::new(),
-                    None,
-                    true,
-                ),
-                _ => return Err(ServiceUseError::WrongMode.into()),
-            };
-        let ProviderKind::Broker(service) = &selection.provider_config()?.kind else {
-            return Err(ServiceUseError::WrongMode.into());
-        };
-        if inventory {
-            // Match the native_credential SDK's actual Inventory verifier policy.
-            endpoint = service.endpoint.clone();
-            resource = service.mcp_resource.clone();
-        }
-        selection.mode()?;
-        let result = self.resolve(
-            CacheKey::Provider(provider),
-            revision,
-            &endpoint,
-            resource.as_deref(),
-        )?;
-        selection.mode()?;
-        Ok(result)
-    }
-
-    /// Reuse discovery for an admitted Broker AI service in any credential mode.
-    /// Public metadata grants no authority; the selection's real credential lease
-    /// still authenticates and authorizes every service use.
-    pub fn get_for_service(
-        &self,
-        selection: &mut ServiceSelection<'_>,
-    ) -> Result<Arc<BrokerVerifier>, BrokerVerifierCacheError> {
-        if selection.mode()? == ServiceMode::BrokerNative {
-            return self.get(selection);
-        }
-        if !matches!(
-            selection.mode()?,
-            ServiceMode::BrokerKey | ServiceMode::BrokerIncoming | ServiceMode::BrokerAnonymous
-        ) {
-            return Err(ServiceUseError::WrongMode.into());
-        }
-        let (provider, revision, endpoint, resource) = match selection.binding()? {
-            ServiceBindingView::Broker {
-                provider,
-                provider_revision,
-                endpoint,
-                resource,
-                ..
-            } => (
-                provider.to_owned(),
-                provider_revision,
-                endpoint.to_owned(),
-                resource.map(str::to_owned),
-            ),
-            _ => return Err(ServiceUseError::WrongMode.into()),
-        };
-        let configured = match &selection.provider_config()?.kind {
-            ProviderKind::Broker(service)
+    /// The verifier (discovery and JWKS) of a Broker service's provider, in any Broker mode.
+    /// Public metadata grants no authority.
+    pub fn get(&self, service: &Service) -> Result<Arc<BrokerVerifier>, BrokerVerifierCacheError> {
+        let configured = match &service.provider_config().kind {
+            ProviderKind::Broker(configured)
             | ProviderKind::Local {
-                broker: Some(service),
+                broker: Some(configured),
                 ..
-            } => service,
+            } => configured,
             _ => return Err(ServiceUseError::WrongMode.into()),
         };
-        if configured.endpoint != endpoint || configured.mcp_resource != resource {
-            return Err(ServiceUseError::WrongMode.into());
+        // Inventory bindings use the provider's Broker endpoint and MCP resource.
+        match service.binding() {
+            ServiceBinding::Broker {
+                endpoint, resource, ..
+            } if endpoint == &configured.endpoint && resource == &configured.mcp_resource => {}
+            ServiceBinding::BrokerInventory { .. } => {}
+            _ => return Err(ServiceUseError::WrongMode.into()),
         }
-        selection.mode()?;
-        let result = self.resolve(
-            CacheKey::Provider(provider),
-            revision,
-            &endpoint,
-            resource.as_deref(),
-        )?;
-        selection.mode()?;
-        Ok(result)
+        self.resolve(
+            CacheKey::Provider(service.provider().to_owned()),
+            service.provider_revision(),
+            &configured.endpoint,
+            configured.mcp_resource.as_deref(),
+        )
     }
 
     /// Resolve cached verifier data for a Runtime caller's current Native binding.
@@ -296,66 +193,5 @@ impl BrokerVerifierCache {
         // entry, sharing the same verifier and warm discovery/JWKS data.
         entries.insert(key, entry);
         Ok(verifier)
-    }
-
-    fn cached(
-        &self,
-        selection: &mut ServiceSelection<'_>,
-    ) -> Result<Option<Arc<BrokerVerifier>>, BrokerVerifierCacheError> {
-        let (entry, inventory) = {
-            let binding = selection.binding()?;
-            let entries = self
-                .entries
-                .lock()
-                .map_err(|_| BrokerVerifierCacheError::Poisoned)?;
-            match binding {
-                ServiceBindingView::Broker {
-                    provider,
-                    endpoint,
-                    resource,
-                    provider_revision,
-                    ..
-                } => (
-                    entries
-                        .iter()
-                        .find_map(|(key, entry)| match key {
-                            CacheKey::Provider(name) if name == provider => Some(entry),
-                            _ => None,
-                        })
-                        .filter(|entry| entry.matches(provider_revision, endpoint, resource))
-                        .cloned(),
-                    false,
-                ),
-                ServiceBindingView::BrokerInventory {
-                    provider,
-                    provider_revision,
-                    ..
-                } => (
-                    entries
-                        .iter()
-                        .find_map(|(key, entry)| match key {
-                            CacheKey::Provider(name) if name == provider => Some(entry),
-                            _ => None,
-                        })
-                        .filter(|entry| entry.revision == provider_revision)
-                        .cloned(),
-                    true,
-                ),
-                _ => return Err(ServiceUseError::WrongMode.into()),
-            }
-        };
-        let ProviderKind::Broker(service) = &selection.provider_config()?.kind else {
-            return Err(ServiceUseError::WrongMode.into());
-        };
-        Ok(entry
-            .filter(|entry| {
-                !inventory
-                    || entry.matches(
-                        entry.revision,
-                        &service.endpoint,
-                        service.mcp_resource.as_deref(),
-                    )
-            })
-            .map(|entry| Arc::clone(&entry.verifier)))
     }
 }

@@ -54,27 +54,13 @@ async fn seed_live(f: &Fixture) {
     )
     .unwrap();
     let shared = &f.service.0;
-    let credentials = shared
-        .credentials(&entry, original.snapshot())
+    let principal = shared
+        .principal(&entry, server.issuer(), original.snapshot())
         .await
-        .unwrap_or_else(|_| panic!("real session credentials unavailable"));
-    let token = zeroize::Zeroizing::new(credentials.access_token().to_owned());
-    drop(credentials);
-    let flow = shared
-        .flow(entry.provider)
-        .unwrap_or_else(|_| panic!("real OAuth flow unavailable"));
-    let (provider, verifier) = &shared.providers[entry.provider];
-    let caller = flow
-        .verify_access(
-            &entry.registered,
-            &token,
-            BrokerRequestContext::new(original.snapshot()),
-        )
-        .await
-        .unwrap();
+        .unwrap_or_else(|_| panic!("signed-in Web user"));
     let output = server
         .live_broker(
-            (&caller, verifier, provider),
+            &principal,
             &original,
             Input::Seed(Box::new(live_request())),
             &|| true,
@@ -365,30 +351,13 @@ async fn record_live_turn(f: &Fixture, turn: &str) {
     )
     .unwrap();
     let shared = &f.service.0;
-    let credentials = shared
-        .credentials(&entry, original.snapshot())
+    let principal = shared
+        .principal(&entry, server.issuer(), original.snapshot())
         .await
-        .unwrap_or_else(|_| panic!("real session credentials unavailable"));
-    let token = zeroize::Zeroizing::new(credentials.access_token().to_owned());
-    drop(credentials);
-    let flow = shared
-        .flow(entry.provider)
-        .unwrap_or_else(|_| panic!("real OAuth flow unavailable"));
-    let (provider, verifier) = &shared.providers[entry.provider];
-    let caller = flow
-        .verify_access(
-            &entry.registered,
-            &token,
-            BrokerRequestContext::new(original.snapshot()),
-        )
-        .await
-        .unwrap();
-    if let Err(error) = server.record_live_browser_test_turn(
-        (&caller, verifier, provider),
-        &original,
-        "web-history",
-        turn,
-    ) {
+        .unwrap_or_else(|_| panic!("signed-in Web user"));
+    if let Err(error) =
+        server.record_live_browser_test_turn(&principal, &original, "web-history", turn)
+    {
         panic!(
             "real USER history write failed with status {}",
             error.into_response().status()

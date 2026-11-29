@@ -1,5 +1,5 @@
 use super::*;
-use graphit_auth::{ProjectSelection, ProjectWriteOperation, ScopeInput};
+use graphit_auth::ProjectSelection;
 use graphit_records::memory_store::{
     CreateMemory, MemoryStoreReadLimits, MemoryStoreWriteLimits, NativeMemoryStore,
 };
@@ -63,21 +63,16 @@ async fn memory(
     let (paths, id, version) = &live.projects[0];
     let scope = PublicationScope::project(paths, *id).unwrap();
 
-    let input = ScopeInput {
-        installation: server.0.auth.installation(),
-        project: Some(ProjectSelection {
+    let write = server
+        .0
+        .auth
+        .issuer()
+        .authenticate_runtime(raw)
+        .unwrap()
+        .with_project(ProjectSelection {
             scope: &scope,
             version,
-        }),
-        providers: &[],
-        binding: server.0.policy.binding,
-        global_version: "",
-    };
-    let issuer = server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(raw, &original).unwrap();
-    let authority = ProjectRecordAuthority::new(issuer);
-    let write = authority
-        .admit_authenticated_write(&caller, &original, input, ProjectWriteOperation::Memory)
+        })
         .unwrap();
     let n = |value| NonZeroUsize::new(value).unwrap();
     NativeMemoryStore::create(
@@ -721,24 +716,12 @@ async fn assert_rewrite_records(
     let scope = PublicationScope::project(paths, *id).unwrap();
 
     let issuer = server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(raw, &original).unwrap();
-    let authority = ProjectRecordAuthority::new(issuer);
-    let admission = authority
-        .admit_authenticated_read(
-            &caller,
-            &original,
-            ScopeInput {
-                installation: server.0.auth.installation(),
-                project: Some(ProjectSelection {
-                    scope: &scope,
-                    version,
-                }),
-                providers: &[],
-                binding: server.0.policy.binding,
-                global_version: "",
-            },
-            graphit_auth::ProjectReadModule::Memory,
-        )
+    let caller = issuer.authenticate_runtime(raw).unwrap();
+    let admission = caller
+        .with_project(ProjectSelection {
+            scope: &scope,
+            version,
+        })
         .unwrap();
     for (index, (memory, session)) in records.iter().enumerate() {
         let read = NativeMemoryStore::get(

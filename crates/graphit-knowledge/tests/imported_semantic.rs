@@ -11,7 +11,6 @@ use arrow_array::{
     builder::{FixedSizeBinaryBuilder, FixedSizeListBuilder, Float32Builder},
 };
 use fixture::*;
-use graphit_auth::broker::BrokerRequestContext;
 use graphit_core::artifact_store::{
     CopyLimits, CopyPolicy, RetainedBytesLimits, RetainedFileSet, SnapshotPolicy, SourceReadLimits,
 };
@@ -234,9 +233,9 @@ async fn create_nn(
     LanceModuleStore::open(&uri, schema).await.unwrap()
 }
 macro_rules! reopen {
-    ($f:ident,$read:ident,$reader:ident) => {
+    ($f:ident,$ctx:ident,$read:ident,$reader:ident) => {
         let ImportedKnowledgeOpen::Published($reader) =
-            open_imported_knowledge(&$read, input(&$f, None), limits())
+            open_imported_knowledge($ctx.snapshot(), &$read, input(&$f, None), limits())
                 .await
                 .unwrap()
         else {
@@ -245,25 +244,9 @@ macro_rules! reopen {
     };
 }
 macro_rules! web_read {
-    ($f:ident,$ctx:ident,$issuer:ident,$server:ident,$revision:ident,$verifier:ident,$flow:ident,$registered:ident,$raw:ident,$proof:ident,$read:ident) => {
-        let $verifier = $server.verifier($revision);
-        let $flow = web(&$verifier);
-        let $registered = $flow
-            .register(BrokerRequestContext::new($ctx.snapshot()))
-            .await
-            .unwrap();
-        let $raw = $server.access($registered.resource());
-        let $proof = $flow
-            .verify_access(
-                &$registered,
-                &$raw,
-                BrokerRequestContext::new($ctx.snapshot()),
-            )
-            .await
-            .unwrap();
-        let $read = $issuer
-            .admit_web_imported_knowledge_read(&$proof, &$verifier, &$ctx, "service", $f.realm())
-            .unwrap();
+    ($f:ident,$ctx:ident,$server:ident,$revision:ident,$read:ident) => {
+        let verifier = $server.verifier($revision);
+        let $read = $f.web_principal(&$server, &verifier, &$ctx).await;
     };
 }
 
@@ -274,14 +257,13 @@ fn imported_single_corpus_recipe_rank_cursor_namespace_and_retained_pin() {
         let cancel = Cancellation::default();
         let ctx = context_deadline(&cancel, Instant::now() + Duration::from_secs(600));
         let f = Fixture::new(&ctx);
-        let revision = f.provider(&server, &ctx);
-        let issuer = f.issuer(&ctx);
+        let revision = f.provider(&server);
         let pages = [page("a", &[]), page("b", &[])];
         let entries = [
             fields("a", KnowledgeDocumentState::Active, &[]),
             fields("b", KnowledgeDocumentState::Active, &[]),
         ];
-        f.seed(&issuer, &ctx, &pages, Some(&entries)).await;
+        f.seed(&ctx, &pages, Some(&entries)).await;
         let payload_project = "01KSH1CRFFG8Z74B5ZS78WW809".parse().unwrap();
         let rows = sdk::rows(&f).await;
         sdk::replace(
@@ -297,11 +279,9 @@ fn imported_single_corpus_recipe_rank_cursor_namespace_and_retained_pin() {
                 .collect(),
         )
         .await;
-        web_read!(
-            f, ctx, issuer, server, revision, verifier, flow, registered, raw, proof, read
-        );
+        web_read!(f, ctx, server, revision, read);
         let ImportedKnowledgeOpen::Published(reader) =
-            open_imported_knowledge(&read, input(&f, Some("mount A")), limits())
+            open_imported_knowledge(ctx.snapshot(), &read, input(&f, Some("mount A")), limits())
                 .await
                 .unwrap()
         else {
@@ -332,7 +312,7 @@ fn imported_single_corpus_recipe_rank_cursor_namespace_and_retained_pin() {
             )],
         )
         .await;
-        reopen!(f, read, reader);
+        reopen!(f, ctx, read, reader);
         let capture = reader.capture_semantic(page_limits()).await.unwrap();
         let current = collect_inputs(&capture, &id).await;
         let borrowed: Vec<_> = current.iter().map(|i| i.as_input()).collect();
@@ -408,11 +388,14 @@ fn imported_single_corpus_recipe_rank_cursor_namespace_and_retained_pin() {
         assert_eq!(server.count("/keys"), keys);
         assert_eq!(server.count("/userinfo"), 0);
         assert_eq!(server.count("/token"), 0);
-        let ImportedKnowledgeOpen::Published(alias_reader) =
-            open_imported_knowledge(&read, input(&f, Some("different alias")), limits())
-                .await
-                .unwrap()
-        else {
+        let ImportedKnowledgeOpen::Published(alias_reader) = open_imported_knowledge(
+            ctx.snapshot(),
+            &read,
+            input(&f, Some("different alias")),
+            limits(),
+        )
+        .await
+        .unwrap() else {
             panic!()
         };
         let alias = alias_reader.capture_semantic(page_limits()).await.unwrap();
@@ -488,24 +471,20 @@ fn imported_empty_removed_and_missing_nn_keep_real_eof_without_identity_claims()
             let cancel = Cancellation::default();
             let ctx = context(&cancel);
             let f = Fixture::new(&ctx);
-            let revision = f.provider(&server, &ctx);
-            let issuer = f.issuer(&ctx);
+            let revision = f.provider(&server);
             if removed {
                 f.seed(
-                    &issuer,
                     &ctx,
                     &[page("removed", &[])],
                     Some(&[fields("removed", KnowledgeDocumentState::Removed, &[])]),
                 )
                 .await;
             } else {
-                f.seed(&issuer, &ctx, &[], None).await;
+                f.seed(&ctx, &[], None).await;
             }
-            web_read!(
-                f, ctx, issuer, server, revision, verifier, flow, registered, raw, proof, read
-            );
+            web_read!(f, ctx, server, revision, read);
             let ImportedKnowledgeOpen::Published(_reader) =
-                open_imported_knowledge(&read, input(&f, None), limits())
+                open_imported_knowledge(ctx.snapshot(), &read, input(&f, None), limits())
                     .await
                     .unwrap()
             else {
@@ -520,7 +499,7 @@ fn imported_empty_removed_and_missing_nn_keep_real_eof_without_identity_claims()
                 ))],
             )
             .await;
-            reopen!(f, read, reader);
+            reopen!(f, ctx, read, reader);
             let capture = reader.capture_semantic(page_limits()).await.unwrap();
             assert!(capture.search_readiness(&id, &[]).is_err());
             if removed {
@@ -572,15 +551,11 @@ fn imported_stale_fp_is_excluded_and_late_invalid_nn_never_returns_a_healthy_pre
         let cancel = Cancellation::default();
         let ctx = context_deadline(&cancel, Instant::now() + Duration::from_secs(600));
         let f = Fixture::new(&ctx);
-        let revision = f.provider(&server, &ctx);
-        let issuer = f.issuer(&ctx);
-        f.seed(&issuer, &ctx, &[page("a", &[]), page("b", &[])], None)
-            .await;
-        web_read!(
-            f, ctx, issuer, server, revision, verifier, flow, registered, raw, proof, read
-        );
+        let revision = f.provider(&server);
+        f.seed(&ctx, &[page("a", &[]), page("b", &[])], None).await;
+        web_read!(f, ctx, server, revision, read);
         let ImportedKnowledgeOpen::Published(reader) =
-            open_imported_knowledge(&read, input(&f, None), limits())
+            open_imported_knowledge(ctx.snapshot(), &read, input(&f, None), limits())
                 .await
                 .unwrap()
         else {
@@ -607,7 +582,7 @@ fn imported_stale_fp_is_excluded_and_late_invalid_nn_never_returns_a_healthy_pre
             )],
         )
         .await;
-        reopen!(f, read, reader);
+        reopen!(f, ctx, read, reader);
         let stale_capture = reader.capture_semantic(page_limits()).await.unwrap();
         let actual = collect_inputs(&stale_capture, &id).await;
         let borrowed: Vec<_> = actual.iter().map(|i| i.as_input()).collect();
@@ -642,7 +617,7 @@ fn imported_stale_fp_is_excluded_and_late_invalid_nn_never_returns_a_healthy_pre
             ],
         )
         .await;
-        reopen!(f, read, bad_reader);
+        reopen!(f, ctx, read, bad_reader);
         assert!(
             bad_reader.capture_semantic(page_limits()).await.is_err(),
             "a late invalid vector rejects the full semantic capture"
@@ -658,7 +633,7 @@ fn imported_stale_fp_is_excluded_and_late_invalid_nn_never_returns_a_healthy_pre
             ],
         )
         .await;
-        reopen!(f, read, duplicate_reader);
+        reopen!(f, ctx, read, duplicate_reader);
         assert!(
             duplicate_reader
                 .capture_semantic(page_limits())
@@ -676,14 +651,11 @@ fn imported_dropped_input_read_and_registry_change_preserve_terminal_causes() {
         let cancel = Cancellation::default();
         let ctx = context(&cancel);
         let f = Fixture::new(&ctx);
-        let revision = f.provider(&server, &ctx);
-        let issuer = f.issuer(&ctx);
-        f.seed(&issuer, &ctx, &[page("a", &[])], None).await;
-        web_read!(
-            f, ctx, issuer, server, revision, verifier, flow, registered, raw, proof, read
-        );
+        let revision = f.provider(&server);
+        f.seed(&ctx, &[page("a", &[])], None).await;
+        web_read!(f, ctx, server, revision, read);
         let ImportedKnowledgeOpen::Published(reader) =
-            open_imported_knowledge(&read, input(&f, None), limits())
+            open_imported_knowledge(ctx.snapshot(), &read, input(&f, None), limits())
                 .await
                 .unwrap()
         else {
@@ -723,10 +695,8 @@ fn imported_source_export_ignores_invalid_vector_values_and_keeps_terminal_guard
         let cancel = Cancellation::default();
         let ctx = context(&cancel);
         let f = Fixture::new(&ctx);
-        let revision = f.provider(&server, &ctx);
-        let issuer = f.issuer(&ctx);
+        let revision = f.provider(&server);
         f.seed(
-            &issuer,
             &ctx,
             &[page("active", &[]), page("removed", &[])],
             Some(&[
@@ -735,11 +705,9 @@ fn imported_source_export_ignores_invalid_vector_values_and_keeps_terminal_guard
             ]),
         )
         .await;
-        web_read!(
-            f, ctx, issuer, server, revision, verifier, flow, registered, raw, proof, read
-        );
+        web_read!(f, ctx, server, revision, read);
         let ImportedKnowledgeOpen::Published(reader) =
-            open_imported_knowledge(&read, input(&f, None), limits())
+            open_imported_knowledge(ctx.snapshot(), &read, input(&f, None), limits())
                 .await
                 .unwrap()
         else {
@@ -749,7 +717,7 @@ fn imported_source_export_ignores_invalid_vector_values_and_keeps_terminal_guard
         let initial = reader.capture_semantic(page_limits()).await.unwrap();
         let inputs = collect_inputs(&initial, &id).await;
         create_nn(&f, &id, vec![batch(&id, &[&inputs[0]], &[[f32::NAN, 0.]])]).await;
-        reopen!(f, read, reader);
+        reopen!(f, ctx, read, reader);
         assert!(reader.capture_semantic(page_limits()).await.is_err());
         let mut read_limits = page_limits();
         read_limits.batch_rows = NonZeroU32::new(1).unwrap();
@@ -826,7 +794,7 @@ fn imported_source_export_ignores_invalid_vector_values_and_keeps_terminal_guard
         );
         sdk::replace(&f, vec![sdk::row(&rows, "removed").clone()]).await;
         let ImportedKnowledgeOpen::Published(removed_reader) =
-            open_imported_knowledge(&read, input(&f, None), limits())
+            open_imported_knowledge(ctx.snapshot(), &read, input(&f, None), limits())
                 .await
                 .unwrap()
         else {
@@ -901,13 +869,10 @@ fn imported_export_distinguishes_new_files_retained_pins_and_changed_content() {
             let cancel = Cancellation::default();
             let ctx = context(&cancel);
             let f = Fixture::new(&ctx);
-            let revision = f.provider(&server, &ctx);
-            let issuer = f.issuer(&ctx);
-            f.seed(&issuer, &ctx, &[page("a", &[])], None).await;
-            web_read!(
-                f, ctx, issuer, server, revision, verifier, flow, registered, raw, proof, read
-            );
-            reopen!(f, read, reader);
+            let revision = f.provider(&server);
+            f.seed(&ctx, &[page("a", &[])], None).await;
+            web_read!(f, ctx, server, revision, read);
+            reopen!(f, ctx, read, reader);
             let semantic = reader.capture_semantic(page_limits()).await.unwrap();
             let (policy, limits) = physical_policy();
             let physical = semantic

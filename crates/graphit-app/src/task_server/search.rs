@@ -1,6 +1,6 @@
 //! Task query inference uses the configured provider; corpus authority stays with the caller.
 use super::*;
-use graphit_auth::{ProjectReadAdmission, ServiceSelection};
+use graphit_auth::{Principal, Service};
 use graphit_daemon::model_service::{EmbedInput, EmbedOperation};
 use graphit_records::task_store::{
     NativeTaskStore, TASK_DOCUMENT_RECIPE, TaskEmbeddingIdentity, TaskLexicalQuery,
@@ -10,12 +10,12 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 pub(crate) async fn run(
     original: &RequestContext<'_>,
-    admission: &ProjectReadAdmission<'_>,
+    admission: &Principal,
     input: TaskLexicalQuery,
     policy: &TaskPolicy,
     max_query_bytes: NonZeroUsize,
     resources: Option<&crate::foreground_memory_jobs::MemoryJobResources>,
-    service: Option<&mut ServiceSelection<'_>>,
+    service: Option<&Service>,
 ) -> Result<TaskLexicalSearchRead, Failure> {
     if input.mode == TaskSearchMode::Fts {
         return NativeTaskStore::search_lexical(
@@ -31,7 +31,6 @@ pub(crate) async fn run(
     if input.text.trim().is_empty() || input.text.len() > max_query_bytes.get() {
         return Err(Failure::new("invalid_arguments"));
     }
-    admission.recheck().map_err(Failure::auth)?;
     let resources = resources.ok_or_else(|| Failure::new("model_unavailable"))?;
     let service = service.ok_or_else(|| Failure::new("embedding_service_unavailable"))?;
     let metadata = crate::embedding_service::metadata(service, &resources.execution())
@@ -85,10 +84,6 @@ pub(crate) async fn run(
     )
     .await
     .map_err(Failure::store)?;
-    service
-        .mode()
-        .map_err(|_| Failure::new("authentication_or_permission_denied"))?;
-    admission.recheck().map_err(Failure::auth)?;
     Ok(result)
 }
 

@@ -3,7 +3,6 @@ mod codec;
 #[cfg(test)]
 mod tests;
 
-use graphit_hub::policy::RequestContext;
 use secrecy::{ExposeSecret, SecretString, zeroize::Zeroizing};
 use std::{error::Error, fmt, net::IpAddr};
 use url::Url;
@@ -30,7 +29,7 @@ impl fmt::Display for ProfileError {
             Self::Limit => "auth profile limit exceeded",
             Self::Cancelled => "auth profile request cancelled",
             Self::Deadline => "auth profile request deadline exceeded",
-            Self::Conflict => "auth profile revision conflict",
+            Self::Conflict => "auth profile already exists or is in use",
             Self::Missing => "auth profile record missing",
             Self::Stale => "auth profile provider changed",
             Self::NoActive => "no active auth profile",
@@ -47,6 +46,19 @@ pub struct ProfileLimits {
     pub collection_entries: usize,
     pub providers: usize,
     pub profiles: usize,
+}
+impl Default for ProfileLimits {
+    /// Generous limits for a single-user auth.json.
+    fn default() -> Self {
+        Self {
+            bytes: 1 << 20,
+            nodes: 1 << 16,
+            scalar_bytes: 64 << 10,
+            collection_entries: 1024,
+            providers: 64,
+            profiles: 64,
+        }
+    }
 }
 impl ProfileLimits {
     fn validate(self) -> Result<(), ProfileError> {
@@ -339,6 +351,20 @@ pub(crate) struct BrokerCredentialsRef<'a> {
     pub(crate) s3_disabled: bool,
     pub(crate) device: bool,
 }
+impl BrokerCredentialsRef<'_> {
+    /// Device grants store seconds; interactive logins store microseconds.
+    pub(crate) fn expiry(&self) -> std::time::SystemTime {
+        let value = u64::try_from(self.expires_at).unwrap_or(0);
+        let elapsed = if self.device {
+            std::time::Duration::from_secs(value)
+        } else {
+            std::time::Duration::from_micros(value)
+        };
+        std::time::UNIX_EPOCH
+            .checked_add(elapsed)
+            .unwrap_or(std::time::UNIX_EPOCH)
+    }
+}
 pub struct ProfileRecord {
     revision: u64,
     token_revision: u64,
@@ -414,19 +440,6 @@ impl ProfileRecord {
         self.updated_at
     }
 }
-#[derive(Clone, Copy, Debug)]
-pub struct ProfileExpectation {
-    pub document_revision: u64,
-    pub provider_revision: u64,
-    pub profile_revision: Option<u64>,
-}
-#[derive(Clone, Copy, Debug)]
-pub struct TokenExpectation {
-    pub document_revision: u64,
-    pub provider_revision: u64,
-    pub profile_revision: u64,
-    pub token_revision: u64,
-}
 /// Profile assertions supplied by the authentication consumer, never a proof.
 pub struct ProfileClaimsUpdate {
     pub username: String,
@@ -448,8 +461,8 @@ pub struct TokenUpdate {
     pub identity: ProfileIdentityUpdate,
     pub expires_at: i64,
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(crate) enum WebHubScope {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WebHubScope {
     Project,
     Global,
 }
@@ -469,8 +482,8 @@ pub struct AuthDocument {
     web_hub_administrators: Vec<WebHubAdministrator>,
 }
 impl AuthDocument {
-    pub fn new(limits: ProfileLimits, context: &RequestContext<'_>) -> Result<Self, ProfileError> {
-        codec::check(limits, context)?;
+    pub fn new(limits: ProfileLimits) -> Result<Self, ProfileError> {
+        codec::check(limits)?;
         Ok(Self {
             limits,
             revision: 1,
@@ -480,15 +493,11 @@ impl AuthDocument {
             web_hub_administrators: Vec::new(),
         })
     }
-    pub fn decode(
-        bytes: &[u8],
-        limits: ProfileLimits,
-        context: &RequestContext<'_>,
-    ) -> Result<Self, ProfileError> {
-        codec::decode(bytes, limits, context)
+    pub fn decode(bytes: &[u8], limits: ProfileLimits) -> Result<Self, ProfileError> {
+        codec::decode(bytes, limits)
     }
-    pub fn encode(&self, context: &RequestContext<'_>) -> Result<Zeroizing<Vec<u8>>, ProfileError> {
-        codec::encode(self, context)
+    pub fn encode(&self) -> Result<Zeroizing<Vec<u8>>, ProfileError> {
+        codec::encode(self)
     }
     pub(crate) fn web_hub_administrators(&self) -> &[WebHubAdministrator] {
         &self.web_hub_administrators
@@ -518,24 +527,19 @@ impl AuthDocument {
     fn profile_index(&self, name: &str) -> Result<usize, usize> {
         self.profiles.binary_search_by(|p| p.name().cmp(name))
     }
-    fn prepare(&self, expected: u64, context: &RequestContext<'_>) -> Result<u64, ProfileError> {
-        codec::check(self.limits, context)?;
-        if expected != self.revision {
-            return Err(ProfileError::Conflict);
-        }
+    fn next_revision(&self) -> Result<u64, ProfileError> {
+        codec::check(self.limits)?;
         self.revision.checked_add(1).ok_or(ProfileError::Limit)
     }
     pub fn add_provider(
         &mut self,
         name: String,
         config: ProviderConfig,
-        expected: u64,
         now: i64,
-        context: &RequestContext<'_>,
     ) -> Result<(), ProfileError> {
-        let revision = self.prepare(expected, context)?;
+        let revision = self.next_revision()?;
         valid_time(now)?;
-        codec::validate_provider_input(&name, &config, self.limits, context)?;
+        codec::validate_provider_input(&name, &config, self.limits)?;
         let i = self
             .provider_index(&name)
             .err()
@@ -547,12 +551,11 @@ impl AuthDocument {
             updated_at: now,
             config,
         };
-        codec::validate_change(self, codec::Change::Provider(&record), context)?;
+        codec::validate_change(self, codec::Change::Provider(&record))?;
         reserve(
             &mut self.providers,
             self.limits.providers.min(self.limits.collection_entries),
         )?;
-        codec::check(self.limits, context)?;
         self.providers.insert(i, record);
         self.revision = revision;
         Ok(())
@@ -561,51 +564,37 @@ impl AuthDocument {
         &mut self,
         name: &str,
         config: ProviderConfig,
-        expected_document: u64,
-        expected_provider: u64,
         now: i64,
-        context: &RequestContext<'_>,
     ) -> Result<(), ProfileError> {
-        let revision = self.prepare(expected_document, context)?;
+        let revision = self.next_revision()?;
         let i = self
             .provider_index(name)
             .map_err(|_| ProfileError::Missing)?;
         let old = &self.providers[i];
-        if old.revision != expected_provider {
-            return Err(ProfileError::Conflict);
-        }
         let provider_revision = old.revision.checked_add(1).ok_or(ProfileError::Limit)?;
-        next_time(now, old.updated_at)?;
-        codec::validate_provider_input(name, &config, self.limits, context)?;
+        valid_time(now)?;
+        codec::validate_provider_input(name, &config, self.limits)?;
         let record = ProviderRecord {
             name: old.name.clone(),
             revision: provider_revision,
             created_at: old.created_at,
-            updated_at: now,
+            updated_at: now.max(old.updated_at),
             config,
         };
-        codec::validate_change(self, codec::Change::Provider(&record), context)?;
-        codec::check(self.limits, context)?;
+        codec::validate_change(self, codec::Change::Provider(&record))?;
         self.providers[i] = record;
         self.revision = revision;
         Ok(())
     }
-    pub fn remove_provider(
-        &mut self,
-        name: &str,
-        cascade: bool,
-        expected: u64,
-        context: &RequestContext<'_>,
-    ) -> Result<(), ProfileError> {
-        let revision = self.prepare(expected, context)?;
+    pub fn remove_provider(&mut self, name: &str, cascade: bool) -> Result<(), ProfileError> {
+        let revision = self.next_revision()?;
         let i = self
             .provider_index(name)
             .map_err(|_| ProfileError::Missing)?;
         if !cascade && self.profiles.iter().any(|p| p.provider() == name) {
             return Err(ProfileError::Conflict);
         }
-        codec::validate_change(self, codec::Change::RemoveProvider(name, cascade), context)?;
-        codec::check(self.limits, context)?;
+        codec::validate_change(self, codec::Change::RemoveProvider(name, cascade))?;
         if cascade {
             if self
                 .active_profile
@@ -622,16 +611,8 @@ impl AuthDocument {
         Ok(())
     }
     /// Materializes only a provider. Never creates a profile, key, session or login.
-    pub fn ensure_default_local(
-        &mut self,
-        expected: u64,
-        now: i64,
-        context: &RequestContext<'_>,
-    ) -> Result<bool, ProfileError> {
-        codec::check(self.limits, context)?;
-        if expected != self.revision {
-            return Err(ProfileError::Conflict);
-        }
+    pub fn ensure_default_local(&mut self, now: i64) -> Result<bool, ProfileError> {
+        codec::check(self.limits)?;
         if let Some(p) = self.provider("local") {
             return match p.config.kind {
                 ProviderKind::Local { .. } => Ok(false),
@@ -659,52 +640,37 @@ impl AuthDocument {
                     source: S3Source::LocalCredentials,
                 },
             },
-            expected,
             now,
-            context,
         )?;
         Ok(true)
     }
-    /// Replace validated data by CAS. Authentication must occur in a separate producer.
+    /// Insert or replace a profile; the last write wins.
     pub fn replace_profile_data(
         &mut self,
         data: ProfileData,
-        expected: ProfileExpectation,
         now: i64,
-        context: &RequestContext<'_>,
     ) -> Result<(), ProfileError> {
-        self.replace_profile_body(ProfileBody::Named(data), expected, now, context)
+        self.replace_profile_body(ProfileBody::Named(data), now)
     }
-    /// Publish only caller-supplied Device data; this method does not authenticate it.
     pub fn replace_broker_device_profile(
         &mut self,
         data: BrokerDeviceProfileData,
-        expected: ProfileExpectation,
         now: i64,
-        context: &RequestContext<'_>,
     ) -> Result<(), ProfileError> {
-        self.replace_profile_body(ProfileBody::BrokerDevice(data), expected, now, context)
+        self.replace_profile_body(ProfileBody::BrokerDevice(data), now)
     }
-    fn replace_profile_body(
-        &mut self,
-        data: ProfileBody,
-        expected: ProfileExpectation,
-        now: i64,
-        context: &RequestContext<'_>,
-    ) -> Result<(), ProfileError> {
-        let document_revision = self.prepare(expected.document_revision, context)?;
+    fn replace_profile_body(&mut self, data: ProfileBody, now: i64) -> Result<(), ProfileError> {
+        let document_revision = self.next_revision()?;
+        valid_time(now)?;
         let provider = self
             .provider(data.provider())
             .ok_or(ProfileError::Missing)?;
-        if provider.revision != expected.provider_revision {
-            return Err(ProfileError::Stale);
-        }
-        codec::validate_profile_body_input(&data, &provider.config, self.limits, context)?;
-        let (index, revision, token_revision, created_at) =
-            match (self.profile_index(data.name()), expected.profile_revision) {
-                (Ok(i), Some(r)) if self.profiles[i].revision == r => {
+        let provider_revision = provider.revision;
+        codec::validate_profile_body_input(&data, &provider.config, self.limits)?;
+        let (index, revision, token_revision, created_at, replace) =
+            match self.profile_index(data.name()) {
+                Ok(i) => {
                     let old = &self.profiles[i];
-                    next_time(now, old.updated_at)?;
                     (
                         i,
                         old.revision.checked_add(1).ok_or(ProfileError::Limit)?,
@@ -712,46 +678,35 @@ impl AuthDocument {
                             .checked_add(1)
                             .ok_or(ProfileError::Limit)?,
                         old.created_at,
+                        true,
                     )
                 }
-                (Err(i), None) => {
-                    valid_time(now)?;
-                    (i, document_revision, document_revision, now)
-                }
-                _ => return Err(ProfileError::Conflict),
+                Err(i) => (i, document_revision, document_revision, now, false),
             };
-        let replace = expected.profile_revision.is_some();
         let record = ProfileRecord {
             revision,
             token_revision,
             refresh_uncertain: false,
-            provider_revision: expected.provider_revision,
+            provider_revision,
             created_at,
-            updated_at: now,
+            updated_at: now.max(created_at),
             data,
         };
-        codec::validate_change(self, codec::Change::Profile(&record), context)?;
-        if !replace {
+        codec::validate_change(self, codec::Change::Profile(&record))?;
+        if replace {
+            self.profiles[index] = record;
+        } else {
             reserve(
                 &mut self.profiles,
                 self.limits.profiles.min(self.limits.collection_entries),
             )?;
-        }
-        codec::check(self.limits, context)?;
-        if replace {
-            self.profiles[index] = record;
-        } else {
             self.profiles.insert(index, record);
         }
         self.revision = document_revision;
         Ok(())
     }
-    /// Select current stored data. The result is never an authenticated caller or role.
-    pub fn active(
-        &self,
-        context: &RequestContext<'_>,
-    ) -> Result<(&ProviderRecord, &ProfileRecord), ProfileError> {
-        codec::check(self.limits, context)?;
+    /// The active provider and profile.
+    pub fn active(&self) -> Result<(&ProviderRecord, &ProfileRecord), ProfileError> {
         let name = self
             .active_profile
             .as_deref()
@@ -763,16 +718,10 @@ impl AuthDocument {
         if provider.revision != profile.provider_revision {
             return Err(ProfileError::Stale);
         }
-        codec::check(self.limits, context)?;
         Ok((provider, profile))
     }
-    pub fn activate(
-        &mut self,
-        name: &str,
-        expected: u64,
-        context: &RequestContext<'_>,
-    ) -> Result<(), ProfileError> {
-        let revision = self.prepare(expected, context)?;
+    pub fn activate(&mut self, name: &str) -> Result<(), ProfileError> {
+        let revision = self.next_revision()?;
         let profile = self.profile(name).ok_or(ProfileError::Missing)?;
         let provider = self
             .provider(profile.provider())
@@ -784,9 +733,8 @@ impl AuthDocument {
             .revision
             .checked_add(u64::from(self.active_profile.as_deref() != Some(name)))
             .ok_or(ProfileError::Limit)?;
-        codec::validate_change(self, codec::Change::Active(name), context)?;
+        codec::validate_change(self, codec::Change::Active(name))?;
         let name = name.to_owned();
-        codec::check(self.limits, context)?;
         let index = self
             .profile_index(&name)
             .map_err(|_| ProfileError::Missing)?;
@@ -795,13 +743,8 @@ impl AuthDocument {
         self.revision = revision;
         Ok(())
     }
-    pub fn logout(
-        &mut self,
-        name: Option<&str>,
-        expected: u64,
-        context: &RequestContext<'_>,
-    ) -> Result<(), ProfileError> {
-        let revision = self.prepare(expected, context)?;
+    pub fn logout(&mut self, name: Option<&str>) -> Result<(), ProfileError> {
+        let revision = self.next_revision()?;
         let name = name
             .or(self.active_profile.as_deref())
             .ok_or(ProfileError::NoActive)?;
@@ -809,8 +752,7 @@ impl AuthDocument {
             .profile_index(name)
             .map_err(|_| ProfileError::Missing)?;
         let active = self.active_profile.as_deref() == Some(name);
-        codec::validate_change(self, codec::Change::Logout(name), context)?;
-        codec::check(self.limits, context)?;
+        codec::validate_change(self, codec::Change::Logout(name))?;
         self.profiles.remove(i);
         if active {
             self.active_profile = None;
@@ -822,23 +764,16 @@ impl AuthDocument {
         &mut self,
         name: &str,
         update: TokenUpdate,
-        expected: TokenExpectation,
         now: i64,
-        context: &RequestContext<'_>,
     ) -> Result<(), ProfileError> {
-        let revision = self.prepare(expected.document_revision, context)?;
+        let revision = self.next_revision()?;
         let i = self
             .profile_index(name)
             .map_err(|_| ProfileError::Missing)?;
         let p = &self.profiles[i];
         let provider = self.provider(p.provider()).ok_or(ProfileError::Missing)?;
-        if provider.revision != expected.provider_revision
-            || p.provider_revision != expected.provider_revision
-        {
+        if provider.revision != p.provider_revision {
             return Err(ProfileError::Stale);
-        }
-        if p.revision != expected.profile_revision || p.token_revision != expected.token_revision {
-            return Err(ProfileError::Conflict);
         }
         if !p
             .data()
@@ -848,10 +783,10 @@ impl AuthDocument {
         }
         let profile_revision = p.revision.checked_add(1).ok_or(ProfileError::Limit)?;
         let token_revision = p.token_revision.checked_add(1).ok_or(ProfileError::Limit)?;
-        next_time(now, p.updated_at)?;
-        codec::validate_token_update(&update, self.limits, context)?;
-        codec::validate_change(self, codec::Change::Tokens(name, &update, now), context)?;
-        codec::check(self.limits, context)?;
+        let now = now.max(p.updated_at);
+        valid_time(now)?;
+        codec::validate_token_update(&update, self.limits)?;
+        codec::validate_change(self, codec::Change::Tokens(name, &update, now))?;
         let profile = &mut self.profiles[i];
         let ProfileBody::Named(data) = &mut profile.data else {
             return Err(ProfileError::InvalidDocument);
@@ -875,14 +810,11 @@ impl AuthDocument {
         Ok(())
     }
 
-    /// Persist only the remote-consumption state of the current Broker credential.
-    /// The caller holds the per-profile rotation guard and the latest-document
-    /// publisher guard; the token revision is never advanced by this marker.
+    /// Persist that a refresh request reached the Broker but its result is unknown.
     pub(crate) fn set_refresh_uncertain(
         &mut self,
         name: &str,
         uncertain: bool,
-        context: &RequestContext<'_>,
     ) -> Result<(), ProfileError> {
         let i = self
             .profile_index(name)
@@ -897,14 +829,9 @@ impl AuthDocument {
         if p.refresh_uncertain == uncertain {
             return Ok(());
         }
-        let revision = self.prepare(self.revision, context)?;
+        let revision = self.next_revision()?;
         let profile_revision = p.revision.checked_add(1).ok_or(ProfileError::Limit)?;
-        codec::validate_change(
-            self,
-            codec::Change::RefreshUncertain(name, uncertain),
-            context,
-        )?;
-        codec::check(self.limits, context)?;
+        codec::validate_change(self, codec::Change::RefreshUncertain(name, uncertain))?;
         self.profiles[i].refresh_uncertain = uncertain;
         self.profiles[i].revision = profile_revision;
         self.revision = revision;
@@ -932,7 +859,7 @@ fn valid_time(value: i64) -> Result<(), ProfileError> {
 fn next_time(value: i64, previous: i64) -> Result<(), ProfileError> {
     valid_time(value)?;
     if value < previous {
-        Err(ProfileError::Conflict)
+        Err(ProfileError::InvalidDocument)
     } else {
         Ok(())
     }

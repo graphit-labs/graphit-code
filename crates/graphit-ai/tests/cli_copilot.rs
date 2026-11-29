@@ -1,21 +1,13 @@
 use graphit_ai::{cli_codex_wire::CodexWireLimits, cli_copilot::*};
 use graphit_auth::{
-    AdminSessionPolicy, IssuerAuthorityPolicy, IssuerLimits, Permission, ProjectReadModule,
-    ProjectRecordAuthority, ProjectSelection, RoleIssuer, ScopeInput, ServiceAdmissionLimits,
-    ServiceAuthorityInput, SourceAuthorityPolicy, TtlPolicy, profile::ProfileLimits,
-    store::AuthStore,
+    AuthPolicy, Permission, Principal, RoleIssuer, profile::ProfileLimits, store::AuthStore,
 };
 use graphit_core::{
-    artifact_store::PublicationScope,
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
-    brand::Brand,
-    file_lock::Cancellation,
-    installation_identity::InstallationId,
-    project_paths::{InstallationPaths, ProjectPaths},
-    runtime_key::RuntimeKeyOwner,
-    version_context::{Checkout, VersionContext},
+    artifact_store::PublicationScope, brand::Brand, file_lock::Cancellation,
+    installation_identity::InstallationId, module_settings::Module,
+    project_paths::InstallationPaths, runtime_key::RuntimeKeyOwner,
 };
-use graphit_hub::{NativeBinding, native::ContentLimits, policy::RequestContext};
+use graphit_hub::{native::ContentLimits, policy::RequestContext};
 use graphit_process::{Limits, Request};
 use serde_json::value::RawValue;
 use std::{
@@ -25,11 +17,9 @@ use std::{
     time::{Duration, Instant},
 };
 struct Fixture {
-    issuer: RoleIssuer,
     runtime: Arc<RuntimeKeyOwner>,
+    store: Arc<AuthStore>,
     realm: PublicationScope,
-    project: PublicationScope,
-    version: VersionContext,
     root: PathBuf,
     _dir: tempfile::TempDir,
 }
@@ -47,110 +37,34 @@ impl Fixture {
             RuntimeKeyOwner::start(paths.root().to_owned(), request.snapshot())
                 .expect("start the private Copilot fixture runtime key"),
         );
-        let project_paths = ProjectPaths::at(&root, &paths).unwrap();
-
         let realm = PublicationScope::installation(
             &paths,
             InstallationId::new("fixture-installation").unwrap(),
             [paths.root().to_path_buf(), root.clone()],
         )
         .unwrap();
-
-        let project = PublicationScope::project(
-            &project_paths,
-            "01KSH1CRFFG8Z74B5ZS78WW808".parse().unwrap(),
-        )
-        .unwrap();
-
-        let version =
-            VersionContext::select(&project_paths, Checkout::NonGit, "development", None, "")
-                .unwrap();
-        let store = Arc::new(
-            AuthStore::new(
-                AuthDocumentStore::new(
-                    realm.clone().owner_root().to_owned(),
-                    AuthDocumentLimits::new(65536).unwrap(),
-                    request.snapshot(),
-                )
-                .unwrap(),
-                ProfileLimits {
-                    bytes: 65536,
-                    nodes: 4096,
-                    scalar_bytes: 4096,
-                    collection_entries: 128,
-                    providers: 16,
-                    profiles: 16,
-                },
-                request,
-            )
-            .unwrap(),
-        );
-        let ordinary = [
-            Permission::Read(graphit_core::module_settings::Module::Knowledge),
-            Permission::Read(graphit_core::module_settings::Module::Ast),
-        ];
-        let source = || SourceAuthorityPolicy {
-            ordinary: &ordinary,
-            administrative: &[],
-            sessions: AdminSessionPolicy {
-                lifetime: Duration::from_secs(60),
-                maximum: Duration::from_secs(60),
-            },
-        };
-        let policy = IssuerAuthorityPolicy::new(
-            source(),
-            source(),
-            IssuerLimits {
-                max_permissions: 64,
-                max_scope_bytes: 65536,
-                max_parent_bearer_bytes: 1024,
-            },
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 8192,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap();
-        let issuer = RoleIssuer::new(
-            &realm,
-            runtime.clone(),
-            store,
-            policy,
-            TtlPolicy {
-                ttl: Duration::from_secs(60),
-                maximum: Duration::from_secs(60),
-                refresh_margin: Duration::from_secs(1),
-            },
-            request,
-        )
-        .unwrap();
+        let store = Arc::new(AuthStore::new(realm.owner_root(), ProfileLimits::default()).unwrap());
         Self {
-            issuer,
             runtime,
+            store,
             realm,
-
-            project,
-
-            version,
             root,
             _dir: dir,
         }
     }
-    fn scope(&self) -> ScopeInput<'_> {
-        ScopeInput {
-            installation: &self.realm,
-            project: Some(ProjectSelection {
-                scope: &self.project,
-                version: &self.version,
-            }),
-            providers: &[],
-            binding: NativeBinding::Codex,
-            global_version: "",
-        }
+    /// The installation owner holding exactly `permissions`.
+    fn principal(&self, permissions: &[Permission]) -> Principal {
+        RoleIssuer::new(
+            &self.realm,
+            Arc::clone(&self.runtime),
+            Arc::clone(&self.store),
+            AuthPolicy {
+                runtime: permissions.to_vec(),
+                ..AuthPolicy::default()
+            },
+        )
+        .unwrap()
+        .installation_principal()
     }
     fn command(&self, mode: &str) -> Request {
         let mut environment = vec![
@@ -284,16 +198,10 @@ async fn run(
     policy: CopilotLimits,
     sink: &mut Sink,
 ) -> Result<CopilotReceipt, CopilotFailure> {
-    let key = f.runtime.check(ctx.snapshot()).unwrap();
-    let raw = std::str::from_utf8(key.secret(ctx.snapshot()).unwrap()).unwrap();
-    let caller = f.issuer.authenticate_runtime(raw, ctx).unwrap();
-    let authority = ProjectRecordAuthority::new(&f.issuer);
-    let admission = authority
-        .admit_authenticated_read(&caller, ctx, f.scope(), ProjectReadModule::Knowledge)
-        .unwrap();
+    let principal = f.principal(&[Permission::Read(Module::Knowledge)]);
     run_copilot(
         ctx.snapshot(),
-        &admission,
+        &principal,
         CopilotRequest {
             command: f.command(mode),
             session,
@@ -597,37 +505,23 @@ async fn original_deadline_stops_native_start_and_output_waits_and_joins() {
     }
 }
 #[tokio::test]
-async fn foreign_original_wrong_module_and_cancelled_original_reject_before_spawn() {
-    for variant in 0..3 {
+async fn missing_knowledge_read_and_cancelled_original_reject_before_spawn() {
+    for cancelled in [false, true] {
         let signal = Cancellation::default();
         let ctx = request(&signal);
         let f = Fixture::new(&ctx);
-        let key = f.runtime.check(ctx.snapshot()).unwrap();
-        let raw = std::str::from_utf8(key.secret(ctx.snapshot()).unwrap()).unwrap();
-        let caller = f.issuer.authenticate_runtime(raw, &ctx).unwrap();
-        let authority = ProjectRecordAuthority::new(&f.issuer);
-        let module = if variant == 1 {
-            ProjectReadModule::Ast
+        let principal = if cancelled {
+            f.principal(&[Permission::Read(Module::Knowledge)])
         } else {
-            ProjectReadModule::Knowledge
+            f.principal(&[Permission::Read(Module::Ast)])
         };
-        let admission = authority
-            .admit_authenticated_read(&caller, &ctx, f.scope(), module)
-            .unwrap();
-        let other_signal = Cancellation::default();
-        let other = request(&other_signal);
-        let original = if variant == 0 {
-            other.snapshot()
-        } else {
-            ctx.snapshot()
-        };
-        if variant == 2 {
+        if cancelled {
             signal.cancel();
         }
         let mut sink = Sink::default();
         let result = run_copilot(
-            original,
-            &admission,
+            ctx.snapshot(),
+            &principal,
             CopilotRequest {
                 command: f.command("answer"),
                 session: CopilotSessionStart::Create,
@@ -641,7 +535,7 @@ async fn foreign_original_wrong_module_and_cancelled_original_reject_before_spaw
         let error = result.as_ref().unwrap_err();
         assert_eq!(
             error.reason(),
-            if variant == 2 {
+            if cancelled {
                 CopilotReason::Context(io::ErrorKind::Interrupted)
             } else {
                 CopilotReason::Admission

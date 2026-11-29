@@ -40,7 +40,6 @@ async fn foreground_oracle_target_rules_cross_file_and_ambiguous()
             base: ConfigSnapshot::new(source.policy().installation.brand(), [])?,
             policy: owner.policy.clone(),
 
-            binding: NativeBinding::KiroV3,
             environment: Vec::new(),
         },
         original.snapshot(),

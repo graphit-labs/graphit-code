@@ -17,14 +17,12 @@ use graphit_auth::ProjectSelection;
 use graphit_auth::{
     profile::{
         AiService, LocalCredentials, LocalDevice, LocalExecution, ProfileCredentials, ProfileData,
-        ProfileExpectation, ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source,
-        Secret,
+        ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
     },
     store::AuthStore,
 };
 use graphit_core::{
     artifact_store::PublicationScope,
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
     brand::Brand,
     config::{ConfigKey, ConfigSnapshot, ConfigStore},
     file_lock::Cancellation,
@@ -123,9 +121,6 @@ impl Fixture {
             Some(&directory.path().join("installation")),
         )?;
         let cancellation = Cancellation::default();
-        let empty = ConfigSnapshot::new(installation.brand(), [])?;
-        let policy = HubResourcePolicy::resolve(&empty)?;
-        let request = policy.request_context(Instant::now(), &cancellation)?;
         drop(graphit_fs::create_private_directory(installation.root())?);
         let identity = InstallationIdentityStore::new(&installation)?
             .ensure(Duration::from_secs(5), &cancellation)?;
@@ -135,11 +130,7 @@ impl Fixture {
             [installation.root().to_owned()],
         )?;
         let auth = AuthStore::new(
-            AuthDocumentStore::new(
-                capture.owner_root().to_path_buf(),
-                AuthDocumentLimits::new(1048576)?,
-                request.snapshot(),
-            )?,
+            capture.owner_root().to_path_buf(),
             ProfileLimits {
                 bytes: 1048576,
                 nodes: 65536,
@@ -148,10 +139,8 @@ impl Fixture {
                 providers: 16,
                 profiles: 16,
             },
-            &request,
         )?;
-        let observed = auth.load(&request)?;
-        let outcome = auth.mutate(observed, &request, |document, request| {
+        let outcome = auth.mutate(|document| {
             document.add_provider(
                 "cpu".into(),
                 ProviderConfig {
@@ -172,15 +161,8 @@ impl Fixture {
                         source: S3Source::LocalCredentials,
                     },
                 },
-                document.revision(),
                 1,
-                request,
             )?;
-            let expected = ProfileExpectation {
-                document_revision: document.revision(),
-                provider_revision: document.provider("cpu").unwrap().revision(),
-                profile_revision: None,
-            };
             document.replace_profile_data(
                 ProfileData {
                     name: "local".into(),
@@ -199,17 +181,12 @@ impl Fixture {
                         s3: None,
                     }),
                 },
-                expected,
                 1,
-                request,
             )?;
-            document.activate("local", document.revision(), request)?;
+            document.activate("local")?;
             Ok(())
         })?;
-        assert_eq!(
-            outcome,
-            graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-        );
+        assert_eq!(outcome, graphit_auth::store::AuthPublicationEffect::Applied);
 
         let model = if embedding {
             model_fixture::Fixture::actual(model_api::TaskKind::Embedding)

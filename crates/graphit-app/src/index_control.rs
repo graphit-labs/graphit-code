@@ -205,19 +205,18 @@ pub(crate) struct Query {
     pub wait_ms: u64,
     pub module: Option<IndexModule>,
 }
-#[allow(clippy::too_many_arguments)] // Original caller, scope and producer policy remain explicit.
-pub(crate) async fn query<'a>(
+/// `caller` is already in the PROJECT of `key`.
+pub(crate) async fn query(
     control: &Arc<IndexControl>,
     key: &SupervisionKey,
     run: bool,
     input: Query,
-    issuer: &'a graphit_auth::RoleIssuer,
-    caller: &'a graphit_auth::AuthenticatedCaller<'a>,
-    original: &'a graphit_hub::policy::RequestContext<'a>,
-    scope: graphit_auth::ScopeInput<'a>,
+    caller: &graphit_auth::Principal,
+    original: &graphit_hub::policy::RequestContext<'_>,
     policy: &crate::task_server::TaskPolicy,
 ) -> Result<serde_json::Value, serde_json::Value> {
-    use graphit_auth::{Obligation, Permission, ProjectReadModule, ProjectRecordAuthority};
+    use graphit_auth::Permission;
+    use graphit_core::module_settings::Module;
     use serde_json::json;
     let error = |code| json!({"code":code});
     if input.wait_ms > policy.timeout.as_millis().min(u128::from(u64::MAX)) as u64
@@ -225,25 +224,16 @@ pub(crate) async fn query<'a>(
     {
         return Err(error("invalid_arguments"));
     }
-    if run
-        && !matches!(
-            caller.authorize(Permission::Configure),
-            Ok(Obligation::Unconditional)
-        )
-    {
+    if (run && !caller.has(Permission::Configure)) || caller.project().is_err() {
         return Err(error("authentication_or_permission_denied"));
     }
-    let authority = ProjectRecordAuthority::new(issuer);
     let mut admitted = Vec::new();
-    for (name, module) in [
-        ("ast", ProjectReadModule::Ast),
-        ("knowledge", ProjectReadModule::Knowledge),
-    ] {
+    for (name, module) in [("ast", Module::Ast), ("knowledge", Module::Knowledge)] {
         if input.module.is_some_and(|selected| selected.name() != name) {
             continue;
         }
-        if let Ok(admission) = authority.admit_authenticated_read(caller, original, scope, module) {
-            admitted.push((name, admission));
+        if caller.has(Permission::Read(module)) {
+            admitted.push(name);
         }
     }
     if admitted.is_empty() {
@@ -282,14 +272,14 @@ pub(crate) async fn query<'a>(
     observed.phases.retain(|phase, _| {
         admitted
             .iter()
-            .any(|(module, _)| phase.starts_with(&format!("{module}.")))
+            .any(|module| phase.starts_with(&format!("{module}.")))
     });
     let mut corpora = serde_json::Map::new();
-    for (name, admission) in &admitted {
+    for name in &admitted {
         let absent = if *name == "knowledge" {
             let read = graphit_data::knowledge_index::read_native_knowledge_heads(
                 original.snapshot(),
-                admission,
+                caller,
                 graphit_data::knowledge_index::KnowledgeHeadReadLimits {
                     max_slug_bytes: std::num::NonZeroUsize::new(policy.content.max_scalar_bytes)
                         .ok_or_else(|| error("invalid_policy"))?,
@@ -328,9 +318,6 @@ pub(crate) async fn query<'a>(
                     ..Phase::default()
                 });
         }
-        admission
-            .recheck()
-            .map_err(|_| error("authentication_or_permission_denied"))?;
     }
     original
         .check()

@@ -220,21 +220,10 @@ fn install_active_profile(f: &Fixture, ready: &Ready, local_model: bool) -> Resu
     use graphit_auth::{
         profile::{
             AiService, BrokerService, LocalDevice, LocalExecution, OidcTokens, ProfileCredentials,
-            ProfileData, ProfileExpectation, ProfileLimits, ProviderConfig, ProviderKind,
-            S3Location, S3Source, Secret,
+            ProfileData, ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
         },
-        store::AuthStore,
+        store::{AuthPublicationEffect, AuthStore},
     };
-    use graphit_core::auth_document::{
-        AuthDocumentLimits, AuthDocumentStore, publication::AuthPublicationEffect,
-    };
-    let config = ConfigSnapshot::new(
-        f.paths.brand(),
-        [HubResourcePolicy::distribution_defaults(f.paths.brand())?],
-    )?;
-    let policy = HubResourcePolicy::resolve(&config)?;
-    let cancel = Cancellation::default();
-    let original = policy.request_context(Instant::now(), &cancel)?;
     let identity = InstallationIdentityStore::new(&f.paths)?.load()?;
     let scope = PublicationScope::installation(
         &f.paths,
@@ -242,11 +231,7 @@ fn install_active_profile(f: &Fixture, ready: &Ready, local_model: bool) -> Resu
         [f.paths.root().to_owned()],
     )?;
     let store = AuthStore::new(
-        AuthDocumentStore::new(
-            scope.owner_root().to_owned(),
-            AuthDocumentLimits::new(65536)?,
-            original.snapshot(),
-        )?,
+        scope.owner_root().to_owned(),
         ProfileLimits {
             bytes: 65536,
             nodes: 4096,
@@ -255,10 +240,9 @@ fn install_active_profile(f: &Fixture, ready: &Ready, local_model: bool) -> Resu
             providers: 16,
             profiles: 16,
         },
-        &original,
     )?;
     let expires_at = ready.oauth_expires_at_micros()?;
-    let publication = store.mutate(store.load(&original)?, &original, |doc, ctx| {
+    let publication = store.mutate(|doc| {
         let config = ProviderConfig {
             kind: ProviderKind::Broker(BrokerService {
                 endpoint: ready.endpoint.clone(),
@@ -283,16 +267,11 @@ fn install_active_profile(f: &Fixture, ready: &Ready, local_model: bool) -> Resu
             },
         };
         if let Some(provider) = doc.provider(PROVIDER) {
-            let (revision, updated) = (provider.revision(), provider.updated_at() + 1);
-            doc.update_provider(PROVIDER, config, doc.revision(), revision, updated, ctx)?;
+            let updated = provider.updated_at() + 1;
+            doc.update_provider(PROVIDER, config, updated)?;
         } else {
-            doc.add_provider(PROVIDER.into(), config, doc.revision(), 1, ctx)?;
+            doc.add_provider(PROVIDER.into(), config, 1)?;
         }
-        let expected = ProfileExpectation {
-            document_revision: doc.revision(),
-            provider_revision: doc.provider(PROVIDER).unwrap().revision(),
-            profile_revision: doc.profile("publication").map(|profile| profile.revision()),
-        };
         let updated = doc
             .profile("publication")
             .map_or(1, |profile| profile.updated_at() + 1);
@@ -316,11 +295,9 @@ fn install_active_profile(f: &Fixture, ready: &Ready, local_model: bool) -> Resu
                     },
                 },
             },
-            expected,
             updated,
-            ctx,
         )?;
-        doc.activate("publication", doc.revision(), ctx)?;
+        doc.activate("publication")?;
         Ok(())
     })?;
     if publication != AuthPublicationEffect::Applied {
@@ -328,8 +305,8 @@ fn install_active_profile(f: &Fixture, ready: &Ready, local_model: bool) -> Resu
     }
     // Validate the actual installed document with the same Auth SDK before
     // launching the separate executable. Publishing bytes alone is insufficient.
-    let installed = store.load(&original)?;
-    let (provider, profile) = installed.document().active(&original)?;
+    let installed = store.load()?;
+    let (provider, profile) = installed.document().active()?;
     if profile.name() != "publication" || provider.name() != PROVIDER {
         return Err("fixture active profile does not match its Broker provider".into());
     }
@@ -345,7 +322,7 @@ fn install_active_profile(f: &Fixture, ready: &Ready, local_model: bool) -> Resu
             ConfigKey::new(key)?,
             value,
             Duration::from_secs(5),
-            &cancel,
+            &Cancellation::default(),
         )?;
     }
     Ok(())
@@ -1193,9 +1170,9 @@ async fn compiled_native_update_all_replaces_selected_latest_and_preserves_other
             identity.unit_id().ok_or("installation identity")?,
             policy.hub(),
         )?;
+        let before = registry.load()?;
         let one = ConcreteVersion::new("release/one", policy.projection())?;
         let two = ConcreteVersion::new("release/two", policy.projection())?;
-        let before = registry.load()?;
         let baseline_count = before.entries().count();
         let unselected: Vec<_> = before
             .entries()

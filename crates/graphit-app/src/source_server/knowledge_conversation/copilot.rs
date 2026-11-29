@@ -6,17 +6,15 @@ use crate::{
     knowledge_question::{DocumentaryQuestionContent, check_read, prepare_documentary_question},
 };
 use graphit_ai::cli_copilot::{CopilotRequest, CopilotSink, run_copilot};
-use graphit_auth::{ProjectReadAdmission, UserKnowledgeReadAdmission, UserKnowledgeWriteAdmission};
+use graphit_auth::Principal;
 use serde::{Serialize, Serializer, ser::SerializeMap};
 use serde_json::value::RawValue;
 use std::{io, path::Path};
 
-pub(super) struct Invocation<'a, 'user, 'project> {
+pub(super) struct Invocation<'a, 'user> {
     pub service: &'a AskService,
     pub original: &'a RequestContext<'user>,
-    pub project: &'a ProjectReadAdmission<'project>,
-    pub user_read: &'a UserKnowledgeReadAdmission<'user>,
-    pub user_write: &'a UserKnowledgeWriteAdmission<'user>,
+    pub project: &'a Principal,
     pub stop: &'a CancellationToken,
     pub store: &'a KnowledgeConversationStore,
     pub creating: bool,
@@ -30,7 +28,7 @@ pub(super) struct Invocation<'a, 'user, 'project> {
     pub project_version: &'a str,
     pub progress: knowledge_ask::ProgressSink<'static>,
 }
-pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
+pub(super) async fn execute(input: Invocation<'_, '_>) -> CallToolResult {
     let slugs: Vec<_> = input.selected_slugs.iter().map(String::as_str).collect();
     let prepared = match prepare_documentary_question(
         input.original.snapshot(),
@@ -53,9 +51,7 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
             Ok(_) => unreachable!(),
             Err(error) => failure(&error.to_string()),
         };
-        return if input.user_read.recheck().is_ok()
-            && input.user_write.recheck().is_ok()
-            && check_read(input.original.snapshot(), input.project).is_ok()
+        return if check_read(input.original.snapshot(), input.project).is_ok()
             && !input.stop.is_cancelled()
         {
             response
@@ -94,8 +90,6 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
     let mut sink = Sink {
         original: input.original.snapshot(),
         project: input.project,
-        user_read: input.user_read,
-        user_write: input.user_write,
         stop: input.stop,
         custody: None,
         progress: input.progress,
@@ -178,30 +172,22 @@ pub(super) async fn execute(input: Invocation<'_, '_, '_>) -> CallToolResult {
         sink.check().is_ok(),
     )
 }
-struct Sink<'a, 'user, 'project> {
+struct Sink<'a> {
     original: &'a Arc<graphit_core::file_io::SnapshotContext>,
-    project: &'a ProjectReadAdmission<'project>,
-    user_read: &'a UserKnowledgeReadAdmission<'user>,
-    user_write: &'a UserKnowledgeWriteAdmission<'user>,
+    project: &'a Principal,
     stop: &'a CancellationToken,
     custody: Option<Arc<ConversationCustodyEntry>>,
     progress: knowledge_ask::ProgressSink<'static>,
 }
-impl Sink<'_, '_, '_> {
+impl Sink<'_> {
     fn check(&self) -> io::Result<()> {
         if self.stop.is_cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        self.user_read
-            .recheck()
-            .map_err(|_| io::ErrorKind::PermissionDenied)?;
-        self.user_write
-            .recheck()
-            .map_err(|_| io::ErrorKind::PermissionDenied)?;
         check_read(self.original, self.project).map_err(|_| io::ErrorKind::PermissionDenied.into())
     }
 }
-impl CopilotSink for Sink<'_, '_, '_> {
+impl CopilotSink for Sink<'_> {
     fn recheck(&self, original: &graphit_core::file_io::SnapshotContext) -> io::Result<()> {
         if !std::ptr::eq(self.original.as_ref(), original) {
             return Err(io::ErrorKind::PermissionDenied.into());

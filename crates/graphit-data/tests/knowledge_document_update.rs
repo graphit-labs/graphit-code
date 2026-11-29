@@ -2,7 +2,6 @@
 use crate::knowledge_reference_fixture as support;
 use arrow_array::{Array, RecordBatch, StringArray};
 use futures::TryStreamExt;
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};
 use graphit_core::{
     file_lock::Cancellation,
     project_paths::{InstallationPaths, ProjectPaths},
@@ -84,13 +83,8 @@ async fn subset_preserves_removed_rows_old_pin_and_authored_references()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let read = f.principal();
+    let write = f.principal();
     let entries = [reference(), reference()];
     let docs = [
         page("a", &["a", "ghost", "", "a"]),
@@ -148,7 +142,6 @@ async fn subset_preserves_removed_rows_old_pin_and_authored_references()
     let next = updated(
         update_existing_native_knowledge_documents(
             ctx.snapshot(),
-            &read,
             &write,
             &first,
             &update,
@@ -200,7 +193,6 @@ async fn subset_preserves_removed_rows_old_pin_and_authored_references()
     let next2 = updated(
         update_existing_native_knowledge_documents(
             ctx.snapshot(),
-            &read,
             &write,
             &next,
             &row_a,
@@ -246,13 +238,7 @@ async fn none_preserve_explicit_clear_literal_replace_and_true_noop() -> Result<
         std::time::Instant::now() + std::time::Duration::from_secs(600),
     );
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let write = f.principal();
     let initial = h::prepare(
         ctx.snapshot(),
         &[page("a", &[]), page("b", &[])],
@@ -270,7 +256,6 @@ async fn none_preserve_explicit_clear_literal_replace_and_true_noop() -> Result<
     current = updated(
         update_existing_native_knowledge_documents(
             ctx.snapshot(),
-            &read,
             &write,
             &current,
             &rows,
@@ -290,7 +275,6 @@ async fn none_preserve_explicit_clear_literal_replace_and_true_noop() -> Result<
     current = updated(
         update_existing_native_knowledge_documents(
             ctx.snapshot(),
-            &read,
             &write,
             &current,
             &rows,
@@ -305,7 +289,7 @@ async fn none_preserve_explicit_clear_literal_replace_and_true_noop() -> Result<
     assert!(!image(&snapshot).await?["a"].column(17).is_null(0));
     // Exact same values including empty Some are genuinely unchanged.
     assert!(
-        matches!(update_existing_native_knowledge_documents(ctx.snapshot(),&read,&write,&current,&rows,&clear,limits(), |_, old, new| Ok(old == new)).await?,
+        matches!(update_existing_native_knowledge_documents(ctx.snapshot(),&write,&current,&rows,&clear,limits(), |_, old, new| Ok(old == new)).await?,
         KnowledgeDocumentUpdateResult::Unchanged{generation:g} if g==current)
     );
     assert_eq!(
@@ -321,7 +305,6 @@ async fn none_preserve_explicit_clear_literal_replace_and_true_noop() -> Result<
     current = updated(
         update_existing_native_knowledge_documents(
             ctx.snapshot(),
-            &read,
             &write,
             &current,
             &mixed,
@@ -343,7 +326,6 @@ async fn none_preserve_explicit_clear_literal_replace_and_true_noop() -> Result<
     current = updated(
         update_existing_native_knowledge_documents(
             ctx.snapshot(),
-            &read,
             &write,
             &current,
             &rows,
@@ -358,7 +340,6 @@ async fn none_preserve_explicit_clear_literal_replace_and_true_noop() -> Result<
     assert!(matches!(
         update_existing_native_knowledge_documents(
             ctx.snapshot(),
-            &read,
             &write,
             &current,
             &rows,
@@ -373,7 +354,6 @@ async fn none_preserve_explicit_clear_literal_replace_and_true_noop() -> Result<
     assert!(matches!(
         update_existing_native_knowledge_documents(
             ctx.snapshot(),
-            &read,
             &write,
             &current,
             &empty,
@@ -400,7 +380,7 @@ async fn none_preserve_explicit_clear_literal_replace_and_true_noop() -> Result<
         },
     ] {
         assert!(
-            matches!(update_existing_native_knowledge_documents(ctx.snapshot(),&read,&write,&stale,&empty,&[],limits(), |_, old, new| Ok(old == new)).await,
+            matches!(update_existing_native_knowledge_documents(ctx.snapshot(),&write,&stale,&empty,&[],limits(), |_, old, new| Ok(old == new)).await,
             Err(KnowledgeDocumentUpdateError::GenerationChanged{observed}) if observed==current)
         );
     }
@@ -412,13 +392,8 @@ async fn no_corpus_unknown_removed_and_reference_map_errors() -> Result<(), Box<
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let read = f.principal();
+    let write = f.principal();
     let rows = h::prepare(ctx.snapshot(), &[page("a", &[])], &[], hlimits())?;
     let expected = KnowledgeGeneration {
         corpus_uri: "expected".into(),
@@ -429,7 +404,6 @@ async fn no_corpus_unknown_removed_and_reference_map_errors() -> Result<(), Box<
     assert!(matches!(
         update_existing_native_knowledge_documents(
             ctx.snapshot(),
-            &read,
             &write,
             &expected,
             &rows,
@@ -476,7 +450,6 @@ async fn no_corpus_unknown_removed_and_reference_map_errors() -> Result<(), Box<
         assert!(matches!(
             update_existing_native_knowledge_documents(
                 ctx.snapshot(),
-                &read,
                 &write,
                 &current,
                 &rows,
@@ -496,7 +469,6 @@ async fn no_corpus_unknown_removed_and_reference_map_errors() -> Result<(), Box<
         assert!(matches!(
             update_existing_native_knowledge_documents(
                 ctx.snapshot(),
-                &read,
                 &write,
                 &current,
                 &rows,
@@ -521,7 +493,6 @@ async fn no_corpus_unknown_removed_and_reference_map_errors() -> Result<(), Box<
         assert!(
             update_existing_native_knowledge_documents(
                 ctx.snapshot(),
-                &read,
                 &write,
                 &current,
                 &duplicate,
@@ -542,13 +513,8 @@ async fn named_physical_updates_and_inherited_noop_without_materialization()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let issuer = f.issuer();
+    let write = f.principal();
     let rows = h::prepare(ctx.snapshot(), &[page("a", &[])], &[], hlimits())?;
     let first = publish_native_authored(ctx.snapshot(), &write, &rows, write_limits())
         .await?
@@ -563,17 +529,13 @@ async fn named_physical_updates_and_inherited_noop_without_materialization()
     let branch = VersionContext::select(&paths, Checkout::NonGit, "feature β", None, "")?;
     let missing = branch.lance_branch();
     let scope = f.scope_for(&branch);
-    let named_read =
-        auth.admit_authenticated_read(&caller, &ctx, scope, ProjectReadModule::Knowledge)?;
-    let named_write =
-        auth.admit_authenticated_write(&caller, &ctx, scope, ProjectWriteOperation::Knowledge)?;
+    let named_write = issuer.installation_principal().with_project(scope)?;
     let pin = BranchSnapshot::capture_observed(&first.corpus_uri, Some(&missing), None).await?;
     assert!(pin.inherited_target().is_some());
     let inherited = generation(&first.corpus_uri, &pin);
     assert!(matches!(
         update_existing_native_knowledge_documents(
             ctx.snapshot(),
-            &named_read,
             &named_write,
             &inherited,
             &rows,
@@ -590,7 +552,6 @@ async fn named_physical_updates_and_inherited_noop_without_materialization()
     assert!(matches!(
         update_existing_native_knowledge_documents(
             ctx.snapshot(),
-            &named_read,
             &named_write,
             &inherited,
             &change,
@@ -619,7 +580,6 @@ async fn named_physical_updates_and_inherited_noop_without_materialization()
     let new = updated(
         update_existing_native_knowledge_documents(
             ctx.snapshot(),
-            &named_read,
             &named_write,
             &expected,
             &change,
@@ -641,7 +601,6 @@ async fn named_physical_updates_and_inherited_noop_without_materialization()
         materialized
             .resolve(&match update_existing_native_knowledge_documents(
                 ctx.snapshot(),
-                &named_read,
                 &named_write,
                 &new,
                 &rows,
@@ -657,20 +616,6 @@ async fn named_physical_updates_and_inherited_noop_without_materialization()
             .await?,
         DeltaResolution::Applied { .. }
     ));
-    assert!(matches!(
-        update_existing_native_knowledge_documents(
-            ctx.snapshot(),
-            &read,
-            &named_write,
-            &first,
-            &rows,
-            &[preserve("a")],
-            limits(),
-            |_, old, new| Ok(old == new)
-        )
-        .await,
-        Err(KnowledgeDocumentUpdateError::ScopeMismatch)
-    ));
     Ok(())
 }
 
@@ -681,17 +626,7 @@ async fn requested_rows_reject_corruption() -> Result<(), Box<dyn Error>> {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let read =
-            auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-        let write = auth.admit_authenticated_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            ProjectWriteOperation::Knowledge,
-        )?;
+        let write = f.principal();
         let docs = [page("a", &[]), page("z", &["a"])];
         let rows = h::prepare(ctx.snapshot(), &docs, &[], hlimits())?;
         let fields = [
@@ -746,7 +681,6 @@ async fn requested_rows_reject_corruption() -> Result<(), Box<dyn Error>> {
         let requested = h::prepare(ctx.snapshot(), &[page(slug, &[])], &[], hlimits())?;
         let error = update_existing_native_knowledge_documents(
             ctx.snapshot(),
-            &read,
             &write,
             &expected,
             &requested,
@@ -771,190 +705,42 @@ async fn requested_rows_reject_corruption() -> Result<(), Box<dyn Error>> {
 }
 
 #[tokio::test]
-async fn real_bearer_revocation_wrong_module_original_and_scope_are_denied()
--> Result<(), Box<dyn Error>> {
+async fn missing_read_or_mutate_permission_is_denied() -> Result<(), Box<dyn Error>> {
     use graphit_auth::{AuthError, Permission};
     use graphit_core::module_settings::Module;
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer_permissions(
-        &ctx,
-        &[
-            Permission::Read(Module::Knowledge),
-            Permission::MutateModule(Module::Knowledge),
-            Permission::Read(Module::Task),
-            Permission::WriteMemory,
-            Permission::ManageAuthProfiles,
-            Permission::ManageAccessGrants,
-            Permission::Delegate,
-        ],
-    );
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let admin = issuer.bootstrap_admin(&caller)?;
-    let parent = issuer.admin_parent(&caller, &admin)?;
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer.verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read = auth.admit_read(&grant, &ctx, ProjectReadModule::Knowledge)?;
-    let write = auth.admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)?;
+    let write = f.principal();
     let rows = h::prepare(ctx.snapshot(), &[page("a", &[])], &[], hlimits())?;
     let first = publish_native_authored(ctx.snapshot(), &write, &rows, write_limits())
         .await?
         .default;
-    let other_cancel = Cancellation::default();
-    let other = request(&other_cancel);
-    assert!(matches!(
-        update_existing_native_knowledge_documents(
-            other.snapshot(),
-            &read,
-            &write,
-            &first,
-            &rows,
-            &[preserve("a")],
-            limits(),
-            |_, old, new| Ok(old == new)
-        )
-        .await,
-        Err(KnowledgeDocumentUpdateError::Data(
-            KnowledgeIndexError::DifferentRequest
-        ))
-    ));
-    let wrong_read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Task)?;
-    assert!(matches!(
-        update_existing_native_knowledge_documents(
-            ctx.snapshot(),
-            &wrong_read,
-            &write,
-            &first,
-            &rows,
-            &[preserve("a")],
-            limits(),
-            |_, old, new| Ok(old == new)
-        )
-        .await,
-        Err(KnowledgeDocumentUpdateError::Data(
-            KnowledgeIndexError::WrongAdmission
-        ))
-    ));
-    let run = issuer.start_run(&parent, &f.scope(), std::time::Duration::from_secs(900))?;
-    let wrong_write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Memory)?;
-    assert!(matches!(
-        update_existing_native_knowledge_documents(
-            ctx.snapshot(),
-            &read,
-            &wrong_write,
-            &first,
-            &rows,
-            &[preserve("a")],
-            limits(),
-            |_, old, new| Ok(old == new)
-        )
-        .await,
-        Err(KnowledgeDocumentUpdateError::Data(
-            KnowledgeIndexError::WrongAdmission
-        ))
-    ));
-    let install = InstallationPaths::resolve(
-        f.project.brand().clone(),
-        f.project.owner_root(),
-        None,
-        Some(f.realm().owner_root()),
-    )?;
-    let paths = ProjectPaths::at(f.project.owner_root(), &install)?;
-    let other_project = graphit_core::artifact_store::PublicationScope::project(
-        &paths,
-        "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse()?,
-    )?;
-
-    let mut other_scope = f.scope();
-    other_scope.project = Some(graphit_auth::ProjectSelection {
-        scope: &other_project,
-        version: f.scope().project.unwrap().version,
-    });
-    let different_id_read =
-        auth.admit_authenticated_read(&caller, &ctx, other_scope, ProjectReadModule::Knowledge)?;
-    assert!(matches!(
-        update_existing_native_knowledge_documents(
-            ctx.snapshot(),
-            &different_id_read,
-            &write,
-            &first,
-            &rows,
-            &[preserve("a")],
-            limits(),
-            |_, old, new| Ok(old == new)
-        )
-        .await,
-        Err(KnowledgeDocumentUpdateError::ScopeMismatch)
-    ));
     for permissions in [
         vec![Permission::Read(Module::Knowledge)],
         vec![Permission::MutateModule(Module::Knowledge)],
     ] {
-        let restricted = issuer.issue(&parent, &run, &reference, &permissions, &f.scope())?;
-        let grant = issuer.verify(
-            restricted.expose_for_transport(),
-            &reference,
-            f.scope(),
-            &ctx,
-        )?;
-        if permissions[0] == Permission::Read(Module::Knowledge) {
-            assert!(matches!(
-                auth.admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge),
-                Err(AuthError::Denied)
-            ));
-        } else {
-            assert!(matches!(
-                auth.admit_read(&grant, &ctx, ProjectReadModule::Knowledge),
-                Err(AuthError::Denied)
-            ));
-        }
-    }
-    let foreign = Fixture::new(&ctx);
-    let foreign_issuer = foreign.issuer(&ctx);
-    let foreign_caller = foreign_issuer.authenticate_runtime(&foreign.secret(), &ctx)?;
-    let foreign_auth = ProjectRecordAuthority::new(&foreign_issuer);
-    let foreign_read = foreign_auth.admit_authenticated_read(
-        &foreign_caller,
-        &ctx,
-        foreign.scope(),
-        ProjectReadModule::Knowledge,
-    )?;
-    assert!(matches!(
-        update_existing_native_knowledge_documents(
+        let partial = f
+            .issuer_permissions(&permissions)
+            .installation_principal()
+            .with_project(f.scope())?;
+        let error = update_existing_native_knowledge_documents(
             ctx.snapshot(),
-            &foreign_read,
-            &write,
+            &partial,
             &first,
             &rows,
             &[preserve("a")],
             limits(),
-            |_, old, new| Ok(old == new)
+            |_, old, new| Ok(old == new),
         )
-        .await,
-        Err(KnowledgeDocumentUpdateError::ScopeMismatch)
-    ));
-    issuer.revoke(&parent, &bearer)?;
-    let error = update_existing_native_knowledge_documents(
-        ctx.snapshot(),
-        &read,
-        &write,
-        &first,
-        &rows,
-        &[preserve("a")],
-        limits(),
-        |_, old, new| Ok(old == new),
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(
-        error,
-        KnowledgeDocumentUpdateError::Data(KnowledgeIndexError::Auth(AuthError::Denied))
-    ));
-    assert!(error.source().unwrap().source().is_some());
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            KnowledgeDocumentUpdateError::Data(KnowledgeIndexError::Auth(AuthError::Denied))
+        ));
+        assert!(error.source().unwrap().source().is_some());
+    }
     Ok(())
 }
 
@@ -964,13 +750,7 @@ async fn whole_image_read_write_and_utf8_identifier_limits_are_exact() -> Result
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let write = f.principal();
     let raw = "é".repeat(32);
     let targets = [raw.as_str(), "", "a"];
     let docs = [page("a", &targets), page("b", &[])];
@@ -988,7 +768,7 @@ async fn whole_image_read_write_and_utf8_identifier_limits_are_exact() -> Result
         };
         content.max_identifier_bytes = n(64);
         assert!(matches!(update_existing_native_knowledge_documents(
-            ctx.snapshot(), &read, &write, &first, &a, &[preserve("a")], policy
+            ctx.snapshot(), &write, &first, &a, &[preserve("a")], policy
         , |_, old, new| Ok(old == new)).await?, KnowledgeDocumentUpdateResult::Unchanged { ref generation } if generation == &first));
         let content = if side == 0 {
             &mut policy.read.content
@@ -999,7 +779,6 @@ async fn whole_image_read_write_and_utf8_identifier_limits_are_exact() -> Result
         assert!(matches!(
             update_existing_native_knowledge_documents(
                 ctx.snapshot(),
-                &read,
                 &write,
                 &first,
                 &a,
@@ -1022,13 +801,7 @@ async fn cooperative_writer_serializes_loser_and_cancel_while_waiting() -> Resul
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let write = f.principal();
     let initial = h::prepare(ctx.snapshot(), &[page("a", &[])], &[], hlimits())?;
     let first = publish_native_authored(ctx.snapshot(), &write, &initial, write_limits())
         .await?
@@ -1043,7 +816,6 @@ async fn cooperative_writer_serializes_loser_and_cancel_while_waiting() -> Resul
     let (a, b) = tokio::join!(
         update_existing_native_knowledge_documents(
             ctx.snapshot(),
-            &read,
             &write,
             &first,
             &xr,
@@ -1053,7 +825,6 @@ async fn cooperative_writer_serializes_loser_and_cancel_while_waiting() -> Resul
         ),
         update_existing_native_knowledge_documents(
             ctx.snapshot(),
-            &read,
             &write,
             &first,
             &yr,
@@ -1091,7 +862,6 @@ async fn cooperative_writer_serializes_loser_and_cancel_while_waiting() -> Resul
     let (result, _) = tokio::join!(
         update_existing_native_knowledge_documents(
             ctx.snapshot(),
-            &read,
             &write,
             &expected,
             &xr,

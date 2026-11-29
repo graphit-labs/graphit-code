@@ -1,7 +1,7 @@
 //! Web Memory writes: lean inputs, `{id, revision}` results. Last write wins.
 use super::{Class, Query, limits};
 use crate::task_server::{TaskPolicy, browser::codec, request::Arguments};
-use graphit_auth::{ProjectWriteAdmission, UserWriteAdmission};
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_hub::native::ContentLimits;
 use graphit_records::{
@@ -152,7 +152,7 @@ impl From<Memory> for Output {
 }
 pub(crate) async fn project(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     policy: &TaskPolicy,
     input: Input,
 ) -> Result<Output, MemoryStoreError> {
@@ -173,7 +173,7 @@ pub(crate) async fn project(
 }
 pub(crate) async fn user(
     original: &Arc<SnapshotContext>,
-    admission: &UserWriteAdmission<'_>,
+    admission: &Principal,
     policy: &TaskPolicy,
     input: Input,
 ) -> Result<Output, MemoryStoreError> {

@@ -24,7 +24,7 @@ fn query(text: &str) -> TaskLexicalQuery {
 }
 async fn search(
     original: &Arc<SnapshotContext>,
-    read: &graphit_auth::ProjectReadAdmission<'_>,
+    read: &graphit_auth::Principal,
     query: TaskLexicalQuery,
 ) -> TaskLexicalSearchRead {
     NativeTaskStore::search_lexical(original, read, query, read_limits(), query_max_bytes())
@@ -134,11 +134,7 @@ async fn scores(pin: &BranchSnapshot, term: &str) -> (Vec<(String, String, f32)>
     }
     (rows, sizes)
 }
-async fn release(
-    ctx: &RequestContext<'_>,
-    write: &graphit_auth::ProjectWriteAdmission<'_>,
-    task: &Task,
-) {
+async fn release(ctx: &RequestContext<'_>, write: &graphit_auth::Principal, task: &Task) {
     NativeTaskStore::add_note(
         ctx.snapshot(),
         write,
@@ -157,7 +153,7 @@ async fn release(
 }
 async fn add_comment(
     ctx: &RequestContext<'_>,
-    write: &graphit_auth::ProjectWriteAdmission<'_>,
+    write: &graphit_auth::Principal,
     task: &Task,
     body: &str,
 ) -> (Task, TaskComment) {
@@ -174,7 +170,7 @@ async fn task_lexical_search_public_paths_max_sdk_score_collapse_and_filters() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let mut si = session_input("privatecreationword");
     si.description = "privatesessionword".into();
     let session = NativeTaskStore::create_session(
@@ -385,7 +381,7 @@ async fn task_lexical_search_cursor_pages_fresh_original_and_closed_binding() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -427,26 +423,7 @@ async fn task_lexical_search_cursor_pages_fresh_original_and_closed_binding() {
     continued.cursor = Some(cursor.clone());
     let fresh_cancel = Cancellation::default();
     let fresh = request(&fresh_cancel);
-    admissions!(
-        f,
-        fresh,
-        new_issuer,
-        new_authority,
-        new_grant,
-        new_read,
-        _new_write
-    );
-    assert!(matches!(
-        NativeTaskStore::search_lexical(
-            fresh.snapshot(),
-            &read,
-            continued.clone(),
-            read_limits(),
-            query_max_bytes()
-        )
-        .await,
-        Err(TaskStoreError::DifferentRequest)
-    ));
+    admissions!(f, _new_issuer, new_read, _new_write);
     let (_, total, second, next) =
         published(search(fresh.snapshot(), &new_read, continued.clone()).await);
     assert_eq!(total, 8);
@@ -587,7 +564,7 @@ async fn task_lexical_search_absence_empty_missing_incompatible_and_limits() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     assert_eq!(
         search(ctx.snapshot(), &read, query("needle")).await,
         TaskLexicalSearchRead::NoCorpus
@@ -733,7 +710,7 @@ async fn task_lexical_search_inherited_read_isolation_and_branch_cursor() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -767,15 +744,11 @@ async fn task_lexical_search_inherited_read_isolation_and_branch_cursor() {
     let paths = ProjectPaths::at(&f.root, &install).unwrap();
     let version =
         VersionContext::select(&paths, Checkout::NonGit, "lexical-feature", None, "").unwrap();
-    let mut scope = f.scope();
-    scope.project.as_mut().unwrap().version = &version;
-    let (bearer, reference, _run) = f.issue_for(&issuer, &ctx, scope);
-    let feature_grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, scope, &ctx)
-        .unwrap();
-    let feature_read = authority
-        .admit_read(&feature_grant, &ctx, ProjectReadModule::Task)
-        .unwrap();
+    let scope = ProjectSelection {
+        scope: &f.project,
+        version: &version,
+    };
+    let feature_read = issuer.installation_principal().with_project(scope).unwrap();
     let mut q = query("branchword");
     q.page_size = NonZeroUsize::MIN;
     let (generation, total, feature_results, next) =
@@ -829,7 +802,7 @@ async fn task_lexical_search_inherited_read_isolation_and_branch_cursor() {
     );
     assert_eq!(pin(&f).await.version(), main.version());
     let other = Fixture::new(&ctx, "main");
-    admissions!(other, ctx, oi, oa, og, other_read, _ow);
+    admissions!(other, _oi, other_read, _ow);
     assert!(matches!(
         NativeTaskStore::search_lexical(
             ctx.snapshot(),
@@ -849,7 +822,7 @@ async fn task_lexical_search_late_typed_and_projection_corruption_invalidates_wh
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -959,7 +932,7 @@ async fn task_lexical_search_late_typed_and_projection_corruption_invalidates_wh
     assert_eq!(pin(&f).await.version(), corrupted);
     assert_eq!(all(&old).await, old_batches);
     let other = Fixture::new(&ctx, "main");
-    admissions!(other, ctx, oi, oa, og, other_read, other_write);
+    admissions!(other, oi, other_read, other_write);
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &other_write,
@@ -1001,37 +974,11 @@ async fn task_lexical_search_late_typed_and_projection_corruption_invalidates_wh
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn task_lexical_search_current_admission_revoke_deadline_cancel_and_partial_corpus() {
+async fn task_lexical_search_deadline_cancel_and_partial_corpus() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    let issuer = f.issuer(&ctx);
-    let (_, reference, _registration) = f.issue(&issuer, &ctx);
-    let secret =
-        std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let run = issuer
-        .start_run(&parent, &f.scope(), Duration::from_secs(120))
-        .unwrap();
-    let permissions = [
-        graphit_auth::Permission::Read(graphit_core::module_settings::Module::Task),
-        graphit_auth::Permission::WriteTask,
-    ];
-    let bearer = issuer
-        .issue(&parent, &run, &reference, &permissions, &f.scope())
-        .unwrap();
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Task)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Task)
-        .unwrap();
+    admissions!(f, _issuer, read, write);
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -1053,40 +1000,19 @@ async fn task_lexical_search_current_admission_revoke_deadline_cancel_and_partia
     let current = pin(&f).await;
     let fresh_cancel = Cancellation::default();
     let fresh = request(&fresh_cancel);
-    let fresh_grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &fresh)
-        .unwrap();
-    let fresh_read = authority
-        .admit_read(&fresh_grant, &fresh, ProjectReadModule::Task)
-        .unwrap();
-    assert!(matches!(
-        NativeTaskStore::search_lexical(
-            fresh.snapshot(),
-            &read,
-            query("authorityword"),
-            read_limits(),
-            query_max_bytes()
-        )
-        .await,
-        Err(TaskStoreError::DifferentRequest)
-    ));
+    let fresh_read = &read;
     assert_eq!(
-        published(search(fresh.snapshot(), &fresh_read, query("authorityword")).await).1,
+        published(search(fresh.snapshot(), fresh_read, query("authorityword")).await).1,
         1
     );
     let short_cancel = Cancellation::default();
     let short = request_until(&short_cancel, Instant::now() + Duration::from_secs(1));
-    let short_grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &short)
-        .unwrap();
-    let short_read = authority
-        .admit_read(&short_grant, &short, ProjectReadModule::Task)
-        .unwrap();
+    let short_read = &read;
     tokio::time::sleep_until(short.snapshot().deadline().unwrap().into()).await;
     assert!(matches!(
         NativeTaskStore::search_lexical(
             short.snapshot(),
-            &short_read,
+            short_read,
             query("authorityword"),
             read_limits(),
             query_max_bytes()
@@ -1098,7 +1024,7 @@ async fn task_lexical_search_current_admission_revoke_deadline_cancel_and_partia
     assert!(matches!(
         NativeTaskStore::search_lexical(
             fresh.snapshot(),
-            &fresh_read,
+            fresh_read,
             query("authorityword"),
             read_limits(),
             query_max_bytes()
@@ -1106,23 +1032,11 @@ async fn task_lexical_search_current_admission_revoke_deadline_cancel_and_partia
         .await,
         Err(TaskStoreError::Request(_))
     ));
-    issuer.revoke(&parent, &bearer).unwrap();
-    assert!(matches!(
-        NativeTaskStore::search_lexical(
-            ctx.snapshot(),
-            &read,
-            query("authorityword"),
-            read_limits(),
-            query_max_bytes()
-        )
-        .await,
-        Err(TaskStoreError::Auth(_))
-    ));
     assert_eq!(pin(&f).await.version(), current.version());
     let other_cancel = Cancellation::default();
     let other_ctx = request(&other_cancel);
     let other = Fixture::new(&other_ctx, "main");
-    admissions!(other, other_ctx, oi, oa, og, other_read, _ow);
+    admissions!(other, _oi, other_read, _ow);
     std::fs::create_dir_all(other.project.runtime_root().join("task")).unwrap();
     assert!(matches!(
         NativeTaskStore::search_lexical(

@@ -1,32 +1,36 @@
 use super::{TaskStoreError, rows};
-use graphit_auth::{
-    ProjectReadAdmission, ProjectReadModule, ProjectWriteAdmission, ProjectWriteOperation,
+use graphit_auth::{Permission, Principal, RemoteRecordStorage};
+use graphit_core::{
+    artifact_store::PublicationScope, file_io::SnapshotContext, module_settings::Module,
 };
-use graphit_core::{artifact_store::PublicationScope, file_io::SnapshotContext};
 use graphit_data::lance_branch_store::BranchSnapshot;
 use std::{path::Path, sync::Arc};
 
 pub(super) use crate::storage::Selection;
 
+/// Any Task write permission; each operation narrows it with [`require`].
+pub(super) const WRITE: &[Permission] = &[
+    Permission::WriteTask,
+    Permission::WriteOwnTask,
+    Permission::CoordinateTask,
+];
+
 pub(super) fn check_read(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
 ) -> Result<(), TaskStoreError> {
-    crate::storage::check_project_read(original, admission, ProjectReadModule::Task)
+    crate::storage::check(original, principal, &[Permission::Read(Module::Task)])
 }
 pub(super) fn check_write(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
 ) -> Result<(), TaskStoreError> {
-    crate::storage::check_project_write(
-        original,
-        admission,
-        &[
-            ProjectWriteOperation::Task,
-            ProjectWriteOperation::OwnTask,
-            ProjectWriteOperation::CoordinateTask,
-        ],
-    )
+    crate::storage::check(original, principal, WRITE)
+}
+pub(super) async fn storage(
+    principal: &Principal,
+) -> Result<Option<RemoteRecordStorage>, TaskStoreError> {
+    crate::storage::project_storage(principal, "task").await
 }
 pub(super) fn project_id(
     scope: &PublicationScope,
@@ -37,7 +41,7 @@ pub(super) fn uri(scope: &PublicationScope, relative: &Path) -> Result<String, T
     crate::storage::uri(scope, relative)
 }
 pub(super) fn selection(
-    remote: Option<graphit_auth::RemoteRecordStorage>,
+    remote: Option<RemoteRecordStorage>,
     scope: &PublicationScope,
 ) -> Result<Selection, TaskStoreError> {
     Selection::resolve(remote, scope, "task")
@@ -48,12 +52,12 @@ pub(super) struct ReadPin {
 }
 pub(super) async fn read_pin(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    admission: &Principal,
 ) -> Result<Option<ReadPin>, TaskStoreError> {
     check_read(original, admission)?;
     let project = admission.project()?;
     let scope = project.scope;
-    if let Some(storage) = admission.record_storage().await? {
+    if let Some(storage) = storage(admission).await? {
         check_read(original, admission)?;
         storage.check()?;
         let branch = project.version.lance_branch();
@@ -103,14 +107,11 @@ pub(super) async fn read_pin(
     }))
 }
 
-pub(super) fn require_operation(
-    admission: &ProjectWriteAdmission<'_>,
-    allowed: &[ProjectWriteOperation],
-) -> Result<(), TaskStoreError> {
-    if allowed.contains(&admission.operation()) {
+pub(super) fn require(principal: &Principal, any: &[Permission]) -> Result<(), TaskStoreError> {
+    if any.iter().any(|permission| principal.has(*permission)) {
         Ok(())
     } else {
-        Err(TaskStoreError::WrongAdmission)
+        Err(graphit_auth::AuthError::Denied.into())
     }
 }
 
@@ -118,7 +119,7 @@ pub(super) fn require_operation(
 /// field. Native nullable-column evolution never replaces existing fragments.
 pub(super) async fn remote_pin(
     original: &Arc<SnapshotContext>,
-    storage: &graphit_auth::RemoteRecordStorage,
+    storage: &RemoteRecordStorage,
     branch: Option<&str>,
     create: bool,
 ) -> Result<Option<BranchSnapshot>, TaskStoreError> {

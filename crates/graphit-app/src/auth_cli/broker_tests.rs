@@ -17,13 +17,12 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use graphit_auth::{
-    AuthenticatedCaller,
+    Principal,
     broker::{BrokerPolicy, BrokerVerifier, JsonLimits, VerifierLimits, oauth::OAuthLimits},
-    profile_manager::{InteractiveLoginLimits, InteractiveTransportError},
+    profile_manager::InteractiveLoginLimits,
 };
-use graphit_core::{auth_document::publication::AuthPublicationEffect, file_lock::Cancellation};
+use graphit_core::file_lock::Cancellation;
 use graphit_http::client::{ClientPolicy, Limits as NetworkLimits};
-use graphit_hub::policy::RequestContext;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -314,15 +313,8 @@ fn seed(f: &Fixture, b: &Broker) {
         1,
     );
 }
-fn caller<'a>(f: &'a Fixture, ctx: &'a RequestContext<'a>) -> AuthenticatedCaller<'a> {
-    let key = f.auth.runtime().check(ctx.snapshot()).unwrap();
-    f.auth
-        .issuer()
-        .authenticate_runtime(
-            std::str::from_utf8(key.secret(ctx.snapshot()).unwrap()).unwrap(),
-            ctx,
-        )
-        .unwrap()
+fn caller(f: &Fixture) -> Principal {
+    f.auth.issuer().installation_principal()
 }
 async fn callback(callback: url::Url, malformed: bool) {
     let address = callback_request(callback, malformed).await;
@@ -362,17 +354,14 @@ async fn native_login_callback_and_refresh_publish_actual_signed_profile() {
     let oauth = NativeOAuth::new(&verifier, oauth_limits()).unwrap();
     let cancel = Cancellation::default();
     let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
-    let caller = caller(&f, &ctx);
-    let session = f.auth.issuer().bootstrap_admin(&caller).unwrap();
-    let parent = f.auth.issuer().admin_parent(&caller, &session).unwrap();
-    let manager = NativeProfileManager::new(f.auth.issuer());
+    let caller = caller(&f);
+    let manager = NativeProfileManager::new(f.auth.issuer(), &caller, &ctx).unwrap();
     let input = login_args();
     let mut peer = None;
     applied(
         login(
             &input,
             &manager,
-            ProfileManagerAuthority::Admin(&parent),
             &oauth,
             config(),
             |url| {
@@ -390,19 +379,7 @@ async fn native_login_callback_and_refresh_publish_actual_signed_profile() {
     let token_revision = metadata["profile"]["token_revision"].as_u64().unwrap();
     assert!(token_revision > 0);
     assert!(!metadata.to_string().contains("refresh-token"));
-    applied(
-        refresh(
-            &RefreshArguments {
-                expected_revision: None,
-            },
-            &manager,
-            ProfileManagerAuthority::Admin(&parent),
-            &oauth,
-            now().unwrap(),
-        )
-        .await
-        .unwrap(),
-    );
+    applied(refresh(&manager, &oauth, now().unwrap()).await.unwrap());
     assert_eq!(
         f.read(&["account", "show"])["profile"]["token_revision"],
         token_revision + 1
@@ -598,16 +575,13 @@ async fn native_login_reauthenticates_same_profile_after_provider_revision() {
         let oauth = NativeOAuth::new(&verifier, oauth_limits()).unwrap();
         let cancel = Cancellation::default();
         let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
-        let caller = caller(&f, &ctx);
-        let session = f.auth.issuer().bootstrap_admin(&caller).unwrap();
-        let parent = f.auth.issuer().admin_parent(&caller, &session).unwrap();
-        let manager = NativeProfileManager::new(f.auth.issuer());
+        let caller = caller(&f);
+        let manager = NativeProfileManager::new(f.auth.issuer(), &caller, &ctx).unwrap();
         let mut peer = None;
         applied(
             login(
                 &input,
                 &manager,
-                ProfileManagerAuthority::Admin(&parent),
                 &oauth,
                 config(),
                 |url| {
@@ -652,16 +626,13 @@ async fn native_login_before_authorization_reports_finite_oauth_category() {
     let oauth = NativeOAuth::new(&verifier, oauth_limits()).unwrap();
     let cancel = Cancellation::default();
     let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
-    let caller = caller(&f, &ctx);
-    let session = f.auth.issuer().bootstrap_admin(&caller).unwrap();
-    let parent = f.auth.issuer().admin_parent(&caller, &session).unwrap();
-    let manager = NativeProfileManager::new(f.auth.issuer());
+    let caller = caller(&f);
+    let manager = NativeProfileManager::new(f.auth.issuer(), &caller, &ctx).unwrap();
     let input = login_args();
     let mut announced = false;
     let error = login(
         &input,
         &manager,
-        ProfileManagerAuthority::Admin(&parent),
         &oauth,
         config(),
         |_| {
@@ -694,16 +665,13 @@ async fn invalid_native_proofs_do_not_publish_credentials() {
         let oauth = NativeOAuth::new(&verifier, oauth_limits()).unwrap();
         let cancel = Cancellation::default();
         let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
-        let caller = caller(&f, &ctx);
-        let session = f.auth.issuer().bootstrap_admin(&caller).unwrap();
-        let parent = f.auth.issuer().admin_parent(&caller, &session).unwrap();
-        let manager = NativeProfileManager::new(f.auth.issuer());
+        let caller = caller(&f);
+        let manager = NativeProfileManager::new(f.auth.issuer(), &caller, &ctx).unwrap();
         let input = login_args();
         let mut peer = None;
         let outcome = login(
             &input,
             &manager,
-            ProfileManagerAuthority::Admin(&parent),
             &oauth,
             config(),
             |url| {
@@ -738,16 +706,13 @@ async fn announce_failure_and_original_cancel_close_owned_callback() {
         let oauth = NativeOAuth::new(&verifier, oauth_limits()).unwrap();
         let cancel = Cancellation::default();
         let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
-        let caller = caller(&f, &ctx);
-        let session = f.auth.issuer().bootstrap_admin(&caller).unwrap();
-        let parent = f.auth.issuer().admin_parent(&caller, &session).unwrap();
-        let manager = NativeProfileManager::new(f.auth.issuer());
+        let caller = caller(&f);
+        let manager = NativeProfileManager::new(f.auth.issuer(), &caller, &ctx).unwrap();
         let input = login_args();
         let mut address = None;
         let outcome = login(
             &input,
             &manager,
-            ProfileManagerAuthority::Admin(&parent),
             &oauth,
             config(),
             |url| {
@@ -768,9 +733,7 @@ async fn announce_failure_and_original_cancel_close_owned_callback() {
         if cancelled {
             assert!(matches!(
                 outcome,
-                Err(Error::Interactive(InteractiveLoginError::Transport(
-                    InteractiveTransportError::Cancelled
-                )))
+                Err(Error::Interactive(InteractiveLoginError::Transport(_)))
             ));
         } else {
             assert!(matches!(outcome, Err(Error::Announce(_))));
@@ -790,16 +753,13 @@ async fn dropping_login_future_closes_owned_listener() {
     let oauth = NativeOAuth::new(&verifier, oauth_limits()).unwrap();
     let cancel = Cancellation::default();
     let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
-    let caller = caller(&f, &ctx);
-    let session = f.auth.issuer().bootstrap_admin(&caller).unwrap();
-    let parent = f.auth.issuer().admin_parent(&caller, &session).unwrap();
-    let manager = NativeProfileManager::new(f.auth.issuer());
+    let caller = caller(&f);
+    let manager = NativeProfileManager::new(f.auth.issuer(), &caller, &ctx).unwrap();
     let input = login_args();
     let (tx, rx) = tokio::sync::oneshot::channel();
     let mut pending = Box::pin(login(
         &input,
         &manager,
-        ProfileManagerAuthority::Admin(&parent),
         &oauth,
         config(),
         |url| {
@@ -828,16 +788,13 @@ async fn provider_change_during_exchange_preserves_newer_document() {
     let oauth = NativeOAuth::new(&verifier, oauth_limits()).unwrap();
     let cancel = Cancellation::default();
     let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
-    let caller = caller(&f, &ctx);
-    let session = f.auth.issuer().bootstrap_admin(&caller).unwrap();
-    let parent = f.auth.issuer().admin_parent(&caller, &session).unwrap();
-    let manager = NativeProfileManager::new(f.auth.issuer());
+    let caller = caller(&f);
+    let manager = NativeProfileManager::new(f.auth.issuer(), &caller, &ctx).unwrap();
     let input = login_args();
     let mut peer = None;
     let pending = login(
         &input,
         &manager,
-        ProfileManagerAuthority::Admin(&parent),
         &oauth,
         config(),
         |url| {
@@ -888,17 +845,14 @@ async fn logout_during_refresh_cannot_restore_deleted_credentials() {
     let oauth = NativeOAuth::new(&verifier, oauth_limits()).unwrap();
     let cancel = Cancellation::default();
     let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
-    let caller = caller(&f, &ctx);
-    let session = f.auth.issuer().bootstrap_admin(&caller).unwrap();
-    let parent = f.auth.issuer().admin_parent(&caller, &session).unwrap();
-    let manager = NativeProfileManager::new(f.auth.issuer());
+    let caller = caller(&f);
+    let manager = NativeProfileManager::new(f.auth.issuer(), &caller, &ctx).unwrap();
     let input = login_args();
     let mut peer = None;
     applied(
         login(
             &input,
             &manager,
-            ProfileManagerAuthority::Admin(&parent),
             &oauth,
             config(),
             |url| {
@@ -913,16 +867,7 @@ async fn logout_during_refresh_cannot_restore_deleted_credentials() {
     peer.unwrap().await.unwrap();
     b.state.started.notified().await;
     b.state.pause.store(true, Ordering::SeqCst);
-    let refresh_input = RefreshArguments {
-        expected_revision: None,
-    };
-    let pending = refresh(
-        &refresh_input,
-        &manager,
-        ProfileManagerAuthority::Admin(&parent),
-        &oauth,
-        now().unwrap(),
-    );
+    let pending = refresh(&manager, &oauth, now().unwrap());
     let logout = async {
         b.state.started.notified().await;
         f.publish(&["logout"], now().unwrap());

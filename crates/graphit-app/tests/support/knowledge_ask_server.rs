@@ -1,15 +1,11 @@
 // Shared real Source/Auth fixture for unit and compiled-CLI ingress tests.
 use super::{NativeInstallPolicy, SourcePolicy, SourceServer};
-use graphit_auth::{
-    AdminSessionPolicy, IssuerAuthorityPolicy, IssuerLimits, Permission, ServiceAdmissionLimits,
-    ServiceAuthorityInput, SourceAuthorityPolicy, TtlPolicy, profile::ProfileLimits,
-};
+use graphit_auth::{AuthPolicy, Permission, WebPolicy, profile::ProfileLimits};
 use graphit_core::{
     artifact_store::{
         CopyLimits, CopyPolicy, RetainedBytesLimits, RetainedFileSet, SnapshotPolicy,
         SourceReadLimits,
     },
-    auth_document::AuthDocumentLimits,
     brand::Brand,
     file_lock::Cancellation,
     git_checkout::GitCheckout,
@@ -50,68 +46,57 @@ pub fn fixture_with_projects(
     binding: NativeBinding,
     names: &[&str],
 ) -> Fixture {
-    fixture_with_projects_and_rules(permissions, brand, binding, names, &[])
+    fixture_with_projects_and_authority(permissions, &[], brand, binding, names)
 }
 
-pub fn fixture_with_projects_and_rules(
-    permissions: &[Permission],
-    brand: Brand,
-    binding: NativeBinding,
-    names: &[&str],
-    rules: &[graphit_auth::ServiceRuleInput<'_>],
-) -> Fixture {
-    fixture_with_projects_and_authority(permissions, &[], brand, binding, names, rules)
-}
-
+/// The runtime owner holds `permissions` plus the `administrative` ones.
 pub fn fixture_with_projects_and_authority(
     permissions: &[Permission],
     administrative: &[Permission],
     brand: Brand,
     binding: NativeBinding,
     names: &[&str],
-    rules: &[graphit_auth::ServiceRuleInput<'_>],
 ) -> Fixture {
-    fixture_with_imported_ast_provider(
-        permissions,
-        administrative,
-        brand,
-        binding,
-        names,
-        rules,
-        None,
-    )
+    fixture_with_web_read_providers(permissions, administrative, brand, binding, names, &[])
 }
 
-pub fn fixture_with_imported_ast_provider(
-    permissions: &[Permission],
-    administrative: &[Permission],
-    brand: Brand,
-    binding: NativeBinding,
-    names: &[&str],
-    rules: &[graphit_auth::ServiceRuleInput<'_>],
-    imported_ast_provider: Option<&str>,
-) -> Fixture {
-    fixture_with_web_read_providers(
-        permissions,
-        administrative,
-        brand,
-        binding,
-        names,
-        rules,
-        (imported_ast_provider, None),
-    )
-}
-
+/// Web users of `providers` may read imported AST/Knowledge and installed Hub content.
 pub(crate) fn fixture_with_web_read_providers(
     permissions: &[Permission],
     administrative: &[Permission],
     brand: Brand,
     binding: NativeBinding,
     names: &[&str],
-    rules: &[graphit_auth::ServiceRuleInput<'_>],
-    providers: (Option<&str>, Option<&str>),
+    providers: &[&str],
 ) -> Fixture {
-    let (imported_ast_provider, installed_hub_provider) = providers;
+    let mut runtime = permissions.to_vec();
+    runtime.extend_from_slice(administrative);
+    fixture_with_policy(
+        AuthPolicy {
+            runtime,
+            local: permissions.to_vec(),
+            web: providers
+                .iter()
+                .map(|provider| WebPolicy {
+                    provider: (*provider).to_owned(),
+                    user: Vec::new(),
+                    imported_reads: true,
+                })
+                .collect(),
+            ..AuthPolicy::default()
+        },
+        brand,
+        binding,
+        names,
+    )
+}
+
+pub(crate) fn fixture_with_policy(
+    authority: AuthPolicy,
+    brand: Brand,
+    binding: NativeBinding,
+    names: &[&str],
+) -> Fixture {
     let temp = tempfile::tempdir().unwrap();
     let paths = InstallationPaths::resolve(
         brand,
@@ -131,42 +116,7 @@ pub(crate) fn fixture_with_web_read_providers(
     };
     let ctx =
         RequestContext::new(content, &cancel, Instant::now() + Duration::from_secs(30)).unwrap();
-    let source = || SourceAuthorityPolicy {
-        ordinary: permissions,
-        administrative,
-        sessions: AdminSessionPolicy {
-            lifetime: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-        },
-    };
-    let authority = IssuerAuthorityPolicy::new(
-        source(),
-        source(),
-        IssuerLimits {
-            max_permissions: 64,
-            max_scope_bytes: 65536,
-            max_parent_bearer_bytes: 4096,
-        },
-        ServiceAuthorityInput {
-            rules,
-            limits: ServiceAdmissionLimits {
-                max_rules: 16,
-                max_binding_bytes: 8192,
-            },
-            native_refresh_margin: Duration::ZERO,
-        },
-    )
-    .unwrap();
-    let authority = match imported_ast_provider {
-        Some(provider) => authority.with_web_imported_ast_read(provider).unwrap(),
-        None => authority,
-    };
-    let authority = match installed_hub_provider {
-        Some(provider) => authority.with_web_installed_hub_read(provider).unwrap(),
-        None => authority,
-    };
     let policy = StartupPolicy {
-        document: AuthDocumentLimits::new(65536).unwrap(),
         profiles: ProfileLimits {
             bytes: 65536,
             nodes: 4096,
@@ -176,11 +126,6 @@ pub(crate) fn fixture_with_web_read_providers(
             profiles: 16,
         },
         authority,
-        ttl: TtlPolicy {
-            ttl: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-            refresh_margin: Duration::from_secs(120),
-        },
     };
     let project_paths: Vec<_> = names
         .iter()
@@ -191,7 +136,7 @@ pub(crate) fn fixture_with_web_read_providers(
             ProjectPaths::at(&root, &paths).unwrap()
         })
         .collect();
-    let auth = Arc::new(DaemonAuth::start(&paths, &project_paths, policy, &ctx).unwrap());
+    let auth = Arc::new(DaemonAuth::start(&paths, policy, &ctx).unwrap());
     let raw = {
         let key = auth.runtime().check(ctx.snapshot()).unwrap();
         String::from_utf8(key.secret(ctx.snapshot()).unwrap().to_vec()).unwrap()

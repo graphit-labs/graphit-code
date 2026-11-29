@@ -7,7 +7,7 @@ use crate::{
 };
 use arrow_array::StringArray;
 use futures::TryStreamExt;
-use graphit_auth::{ProjectReadAdmission, ProjectWriteAdmission};
+use graphit_auth::{AuthError, Principal};
 use graphit_core::{artifact_store::StoreOwner, file_io::SnapshotContext};
 use std::{collections::BTreeSet, error::Error, fmt, sync::Arc};
 
@@ -24,7 +24,6 @@ pub enum KnowledgeBranchMaterialization {
 #[derive(Debug)]
 pub enum KnowledgeBranchMaterializationError {
     Data(KnowledgeIndexError),
-    ScopeMismatch,
     GenerationChanged {
         observed: KnowledgeGeneration,
     },
@@ -53,25 +52,6 @@ impl From<KnowledgeIndexError> for KnowledgeBranchMaterializationError {
         Self::Data(e)
     }
 }
-fn check_authority(
-    original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
-) -> Result<(), KnowledgeBranchMaterializationError> {
-    index::check_read(original, read)?;
-    index::check_write(original, write)?;
-    let r = read.project().map_err(KnowledgeIndexError::from)?;
-    let w = write.project().map_err(KnowledgeIndexError::from)?;
-    if r.scope.owner() != w.scope.owner()
-        || r.scope.runtime_root() != w.scope.runtime_root()
-        || r.version.version() != w.version.version()
-        || r.version.lance_branch() != w.version.lance_branch()
-    {
-        return Err(KnowledgeBranchMaterializationError::ScopeMismatch);
-    }
-    Ok(())
-}
-
 /// Check the expected generation and the entire canonical18 image before a no-op
 /// or an SDK branch-reference creation. This clones the captured version, even
 /// if a noncooperative writer later advances default. It is not a parent CAS.
@@ -82,12 +62,11 @@ fn check_authority(
 /// with the actual generation. SDK bootstrap errors retain their own uncertainty.
 pub async fn materialize_native_knowledge_branch(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     expected: &KnowledgeGeneration,
     limits: KnowledgeDocumentUpdateLimits,
 ) -> Result<KnowledgeBranchMaterialization, KnowledgeBranchMaterializationError> {
-    materialize_inner(original, read, write, expected, limits, &|_| {}).await
+    materialize_inner(original, principal, expected, limits, &|_| {}).await
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -103,31 +82,27 @@ enum MaterializationPhase {
 }
 async fn materialize_inner(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     expected: &KnowledgeGeneration,
     limits: KnowledgeDocumentUpdateLimits,
     phase: &(dyn Fn(MaterializationPhase) + Sync),
 ) -> Result<KnowledgeBranchMaterialization, KnowledgeBranchMaterializationError> {
-    check_authority(original, read, write)?;
-    let project = write.project().map_err(KnowledgeIndexError::from)?;
+    index::check_read_project(original, principal)?;
+    let project = index::check_write_project(original, principal)?;
     let scope = project.scope;
     let StoreOwner::Project { project_id } = scope.owner() else {
-        return Err(KnowledgeIndexError::WrongAdmission.into());
+        return Err(KnowledgeIndexError::Auth(AuthError::Denied).into());
     };
     let branch = project.version.lance_branch();
     let encoded_branch = (!branch.is_empty()).then_some(branch.as_str());
     let corpus = index::local_corpus(scope)?;
     let uri = corpus.uri.clone();
-    let check = || -> Result<(), KnowledgeIndexError> {
-        index::check_read(original, read)?;
-        index::check_write(original, write)
-    };
+    let check = || -> Result<(), KnowledgeIndexError> { Ok(original.check()?) };
     phase(MaterializationPhase::BeforeWriter);
     check()?;
     let writer = index::acquire_local_writer_lock(original, scope).await?;
     phase(MaterializationPhase::WriterAcquired);
-    check_authority(original, read, write)?;
+    check()?;
     if !graphit_core::local_files::directory_exists(&corpus.path)
         .map_err(KnowledgeIndexError::from)?
     {

@@ -97,7 +97,8 @@ impl Operation {
 pub(crate) enum Origin {
     Runtime,
     Local,
-    Role(Zeroizing<String>),
+    /// A helper-agent run's role credential.
+    Role,
 }
 pub(crate) const ROLE_BINDING_HEADER: &str = "x-graphit-role-binding";
 pub(crate) struct Credential {
@@ -119,17 +120,10 @@ impl Credential {
         {
             Some("runtime") => Origin::Runtime,
             Some("local") => Origin::Local,
-            Some("role") => {
-                let reference = headers
-                    .get("x-graphit-role-reference")
-                    .and_then(|v| v.to_str().ok())
-                    .filter(|v| !v.is_empty() && v.len() <= policy.content.max_input_bytes)
-                    .ok_or("role_reference_required")?;
-                Origin::Role(Zeroizing::new(reference.to_owned()))
-            }
+            Some("role") => Origin::Role,
             _ => return Err("credential_origin_required"),
         };
-        let role_binding = if matches!(&origin, Origin::Role(_)) {
+        let role_binding = if matches!(&origin, Origin::Role) {
             headers
                 .get(ROLE_BINDING_HEADER)
                 .map(|value| {
@@ -148,5 +142,16 @@ impl Credential {
             origin,
             role_binding,
         })
+    }
+    /// The caller this credential authenticates; selects no project.
+    pub fn authenticate(
+        &self,
+        issuer: &graphit_auth::RoleIssuer,
+    ) -> Result<graphit_auth::Principal, graphit_auth::AuthError> {
+        match self.origin {
+            Origin::Runtime => issuer.authenticate_runtime(&self.bearer),
+            Origin::Local => issuer.authenticate_local(&self.bearer),
+            Origin::Role => issuer.verify_role(&self.bearer),
+        }
     }
 }

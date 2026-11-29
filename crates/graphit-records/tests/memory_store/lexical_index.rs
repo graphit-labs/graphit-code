@@ -22,9 +22,8 @@ async fn lexical_index_no_corpus_existing_parent_empty_and_authority_before_io()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, _read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let write = f.principal(&issuer);
     assert_eq!(
         NativeMemoryStore::maintain_lexical_index(
             ctx.snapshot(),
@@ -37,12 +36,18 @@ async fn lexical_index_no_corpus_existing_parent_empty_and_authority_before_io()
         MemoryLexicalIndexOutcome::NoCorpus
     );
     assert!(!f.project.runtime_root().join("memory").exists());
-    let task = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Task)
-        .unwrap();
-    let fenced = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::FencedMemory)
-        .unwrap();
+    let task = f.role(
+        &issuer,
+        graphit_hub::native::Role::Tracker,
+        &[graphit_auth::Permission::Read(
+            graphit_core::module_settings::Module::Task,
+        )],
+    );
+    let fenced = f.role(
+        &issuer,
+        graphit_hub::native::Role::Dream,
+        &[graphit_auth::Permission::WriteFencedMemory],
+    );
     for wrong in [&task, &fenced] {
         assert!(matches!(
             NativeMemoryStore::maintain_lexical_index(
@@ -52,21 +57,9 @@ async fn lexical_index_no_corpus_existing_parent_empty_and_authority_before_io()
                 write_limits()
             )
             .await,
-            Err(MemoryStoreError::WrongAdmission)
+            Err(MemoryStoreError::Auth(graphit_auth::AuthError::Denied))
         ));
     }
-    let other_cancel = Cancellation::default();
-    let other = request(&other_cancel);
-    assert!(matches!(
-        NativeMemoryStore::maintain_lexical_index(
-            other.snapshot(),
-            &write,
-            MemoryLexicalIndexOperation::Ensure,
-            write_limits()
-        )
-        .await,
-        Err(MemoryStoreError::DifferentRequest)
-    ));
     assert!(!f.project.runtime_root().join("memory").exists());
     sdk::directory_only(&f, &ctx).await;
     assert!(matches!(
@@ -81,18 +74,8 @@ async fn lexical_index_no_corpus_existing_parent_empty_and_authority_before_io()
         MemoryLexicalIndexOutcome::NoCorpus
     ));
     let empty = Fixture::new_for(&ctx, "main", "01KSH1CRFFG8Z74B5ZS78WW809");
-    admissions!(
-        empty,
-        ctx,
-        issuer2,
-        _authority2,
-        _grant2,
-        _read2,
-        write2,
-        _bearer2,
-        _reference2,
-        _admin2
-    );
+    let issuer2 = empty.issuer();
+    let write2 = empty.principal(&issuer2);
     sdk::empty_with_schema(&empty, &ctx, sdk::schema()).await;
     let before = sdk::pin(&empty).await;
     let result = publication(
@@ -127,9 +110,9 @@ async fn lexical_index_publication_preserves_history_rows_and_real_key_reobserva
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, bearer, reference, _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     let a = NativeMemoryStore::create(ctx.snapshot(), &write, input("a"), write_limits())
         .await
         .unwrap();
@@ -237,12 +220,7 @@ async fn lexical_index_publication_preserves_history_rows_and_real_key_reobserva
     );
     assert_eq!(sdk::pin(&f).await.version(), after.version());
     let fresh = request(&cancel);
-    let freshgrant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &fresh)
-        .unwrap();
-    let freshwrite = authority
-        .admit_write(&freshgrant, &fresh, ProjectWriteOperation::Memory)
-        .unwrap();
+    let freshwrite = write.clone();
     assert_eq!(
         NativeMemoryStore::resolve_lexical_index(
             fresh.snapshot(),
@@ -257,18 +235,8 @@ async fn lexical_index_publication_preserves_history_rows_and_real_key_reobserva
     );
     assert_eq!(sdk::pin(&f).await.version(), after.version());
     let foreign = Fixture::new_for(&ctx, "main", "01KSH1CRFFG8Z74B5ZS78WW809");
-    admissions!(
-        foreign,
-        ctx,
-        issuer2,
-        authority2,
-        grant2,
-        _read2,
-        write2,
-        _bearer2,
-        _reference2,
-        _admin2
-    );
+    let issuer2 = foreign.issuer();
+    let write2 = foreign.principal(&issuer2);
     assert!(matches!(
         NativeMemoryStore::resolve_lexical_index(ctx.snapshot(), &write2, &result.recovery_key)
             .await,
@@ -282,9 +250,9 @@ async fn lexical_index_inherited_validation_then_named_publication_isolated_from
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     let a = NativeMemoryStore::create(ctx.snapshot(), &write, input("main"), write_limits())
         .await
         .unwrap();
@@ -308,18 +276,14 @@ async fn lexical_index_inherited_validation_then_named_publication_isolated_from
         "",
     )
     .unwrap();
-    let mut scope = f.scope();
-    scope.project.as_mut().unwrap().version = &version;
-    let (bearer, reference, _run, _admin) = f.issue_for(&issuer, &ctx, scope);
-    let featuregrant = issuer
-        .verify(bearer.expose_for_transport(), &reference, scope, &ctx)
+    let featurewrite = issuer
+        .installation_principal()
+        .with_project(graphit_auth::ProjectSelection {
+            scope: &f.project,
+            version: &version,
+        })
         .unwrap();
-    let featurewrite = authority
-        .admit_write(&featuregrant, &ctx, ProjectWriteOperation::Memory)
-        .unwrap();
-    let featureread = authority
-        .admit_read(&featuregrant, &ctx, ProjectReadModule::Memory)
-        .unwrap();
+    let featureread = featurewrite.clone();
     let inherited = NativeMemoryStore::get(ctx.snapshot(), &featureread, a.id, read_limits())
         .await
         .unwrap()
@@ -380,12 +344,7 @@ async fn lexical_index_inherited_validation_then_named_publication_isolated_from
     let dataset = lance::Dataset::open(&uri).await.unwrap();
     dataset.branches().delete(physical, false).await.unwrap();
     let fresh = request(&cancel);
-    let freshgrant = issuer
-        .verify(bearer.expose_for_transport(), &reference, scope, &fresh)
-        .unwrap();
-    let freshwrite = authority
-        .admit_write(&freshgrant, &fresh, ProjectWriteOperation::Memory)
-        .unwrap();
+    let freshwrite = featurewrite.clone();
     assert_eq!(
         NativeMemoryStore::resolve_lexical_index(
             fresh.snapshot(),
@@ -407,9 +366,8 @@ async fn lexical_index_global_caps_and_late_chain_corruption_precede_index_build
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, _authority, _grant, _read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let write = f.principal(&issuer);
     NativeMemoryStore::create(ctx.snapshot(), &write, input("a"), write_limits())
         .await
         .unwrap();
@@ -470,9 +428,8 @@ async fn lexical_index_incomplete_chain_is_rejected_before_materializing_inherit
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "feature");
-    admissions!(
-        f, ctx, issuer, _authority, _grant, _read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let write = f.principal(&issuer);
     sdk::empty_with_schema(&f, &ctx, sdk::schema()).await;
     let mainuri = url::Url::from_file_path(f.project.runtime_root().join("memory/index.lance"))
         .unwrap()
@@ -494,18 +451,8 @@ async fn lexical_index_incomplete_chain_is_rejected_before_materializing_inherit
         .clone()
         .with_metadata(std::collections::HashMap::new());
     let badfixture = Fixture::new(&ctx, "branch-bad");
-    admissions!(
-        badfixture,
-        ctx,
-        issuer2,
-        _authority2,
-        _grant2,
-        _read2,
-        write2,
-        _bearer2,
-        _reference2,
-        _admin2
-    );
+    let issuer2 = badfixture.issuer();
+    let write2 = badfixture.principal(&issuer2);
     sdk::empty_with_schema(&badfixture, &ctx, Arc::new(bad)).await;
     assert!(
         NativeMemoryStore::maintain_lexical_index(
@@ -548,9 +495,8 @@ async fn lexical_index_complete_eof_preserves_all_rows() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, _issuer, _authority, _grant, _read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let write = f.principal(&issuer);
     NativeMemoryStore::create(ctx.snapshot(), &write, input("a"), write_limits())
         .await
         .unwrap();
@@ -574,27 +520,21 @@ async fn lexical_index_complete_eof_preserves_all_rows() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn lexical_index_read_only_revoke_cancel_and_deadline_gate_without_publication() {
+async fn lexical_index_read_only_cancel_and_deadline_gate_without_publication() {
     use graphit_auth::Permission;
     use graphit_core::module_settings::Module;
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, _read, write, bearer, reference, admin
-    );
+    let issuer = f.issuer();
+    let write = f.principal(&issuer);
     NativeMemoryStore::create(ctx.snapshot(), &write, input("a"), write_limits())
         .await
         .unwrap();
     let version = sdk::pin(&f).await.version();
     let fresh_cancel = Cancellation::default();
     let fresh = request(&fresh_cancel);
-    let freshgrant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &fresh)
-        .unwrap();
-    let freshwrite = authority
-        .admit_write(&freshgrant, &fresh, ProjectWriteOperation::Memory)
-        .unwrap();
+    let freshwrite = write.clone();
     fresh_cancel.cancel();
     assert!(
         NativeMemoryStore::maintain_lexical_index(
@@ -608,17 +548,7 @@ async fn lexical_index_read_only_revoke_cancel_and_deadline_gate_without_publica
     );
     let expired_cancel = Cancellation::default();
     let expired = request_until(&expired_cancel, Instant::now() + Duration::from_secs(5));
-    let expiredgrant = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &reference,
-            f.scope(),
-            &expired,
-        )
-        .unwrap();
-    let expiredwrite = authority
-        .admit_write(&expiredgrant, &expired, ProjectWriteOperation::Memory)
-        .unwrap();
+    let expiredwrite = write.clone();
     tokio::time::sleep_until(expired.snapshot().deadline().unwrap().into()).await;
     assert!(matches!(
         NativeMemoryStore::maintain_lexical_index(
@@ -630,49 +560,23 @@ async fn lexical_index_read_only_revoke_cancel_and_deadline_gate_without_publica
         .await,
         Err(MemoryStoreError::Request(error)) if error.kind() == std::io::ErrorKind::TimedOut
     ));
-    let secret =
-        std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    issuer.revoke(&parent, &bearer).unwrap();
-    assert!(
-        NativeMemoryStore::maintain_lexical_index(
-            ctx.snapshot(),
-            &write,
-            MemoryLexicalIndexOperation::Refresh,
-            write_limits()
-        )
-        .await
-        .is_err()
-    );
     assert_eq!(sdk::pin(&f).await.version(), version);
     let readfixture = Fixture::new(&ctx, "main");
-    let readissuer = readfixture.issuer(&ctx);
-    let (readbearer, readreference, _run, _admin) = readfixture.issue_role_for(
+    let readissuer = readfixture.issuer();
+    let readonly = readfixture.role(
         &readissuer,
-        &ctx,
-        readfixture.scope(),
         graphit_hub::native::Role::Coordinator,
         &[Permission::Read(Module::Memory)],
     );
-    let readgrant = readissuer
-        .verify(
-            readbearer.expose_for_transport(),
-            &readreference,
-            readfixture.scope(),
-            &ctx,
+    assert!(matches!(
+        NativeMemoryStore::maintain_lexical_index(
+            ctx.snapshot(),
+            &readonly,
+            MemoryLexicalIndexOperation::Refresh,
+            write_limits()
         )
-        .unwrap();
-    let readauthority = ProjectRecordAuthority::new(&readissuer);
-    assert!(
-        readauthority
-            .admit_read(&readgrant, &ctx, ProjectReadModule::Memory)
-            .is_ok()
-    );
-    assert!(
-        readauthority
-            .admit_write(&readgrant, &ctx, ProjectWriteOperation::Memory)
-            .is_err()
-    );
+        .await,
+        Err(MemoryStoreError::Auth(graphit_auth::AuthError::Denied))
+    ));
     assert!(!readfixture.project.runtime_root().join("memory").exists());
 }

@@ -108,7 +108,7 @@ pub enum KnowledgeSourceOrigins {
 /// Read only managed membership metadata; no document bodies are captured.
 pub async fn read_native_knowledge_source_origins(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
     limits: KnowledgeIndexReadLimits,
 ) -> Result<KnowledgeSourceOrigins, KnowledgeDocumentLifecycleError> {
     let project = index::check_read_project(original, read)?;
@@ -120,8 +120,7 @@ pub async fn read_native_knowledge_source_origins(
         return Ok(KnowledgeSourceOrigins::NoCorpus);
     };
     let check = || -> Result<(), KnowledgeDocumentLifecycleError> {
-        index::check_read(original, read)?;
-        Ok(())
+        Ok(original.check().map_err(KnowledgeIndexError::from)?)
     };
     check()?;
     let uri = corpus.uri.clone();
@@ -287,8 +286,7 @@ pub async fn read_native_knowledge_source_origins(
 #[allow(clippy::too_many_arguments)]
 pub async fn reconcile_native_knowledge_source_file(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     expected: &KnowledgeGeneration,
     source: &CapturedSourceReader,
     batch: RecordBatch,
@@ -319,8 +317,7 @@ pub async fn reconcile_native_knowledge_source_file(
         .collect();
     scoped(
         original,
-        read,
-        write,
+        principal,
         expected,
         source,
         batch,
@@ -336,8 +333,7 @@ pub async fn reconcile_native_knowledge_source_file(
 #[allow(clippy::too_many_arguments)]
 pub async fn remove_native_knowledge_source_origins(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     expected: &KnowledgeGeneration,
     source: &CapturedSourceReader,
     origins: &HashSet<String>,
@@ -355,8 +351,7 @@ pub async fn remove_native_knowledge_source_origins(
         .collect::<Result<HashSet<_>, _>>()?;
     scoped(
         original,
-        read,
-        write,
+        principal,
         expected,
         source,
         RecordBatch::new_empty(index::physical_schema()),
@@ -371,8 +366,7 @@ pub async fn remove_native_knowledge_source_origins(
 #[allow(clippy::too_many_arguments)]
 async fn scoped(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     expected: &KnowledgeGeneration,
     source: &CapturedSourceReader,
     batch: RecordBatch,
@@ -390,8 +384,7 @@ async fn scoped(
         ));
         match stream::reconcile_stream(
             original,
-            read,
-            write,
+            principal,
             &attempt,
             source,
             input,
@@ -405,8 +398,7 @@ async fn scoped(
             Err(KnowledgeDocumentLifecycleError::GenerationChanged { observed }) => {
                 // This error precedes commit. Reapply only if this operation's
                 // complete documentary selection is unchanged at the new HEAD.
-                check_authority(original, read, write)?;
-                let project = index::check_read_project(original, read)?;
+                let project = principal.project().map_err(KnowledgeIndexError::from)?;
                 let corpus = index::local_corpus(project.scope)?;
                 if !graphit_core::local_files::directory_exists(&corpus.path)
                     .map_err(KnowledgeIndexError::from)?
@@ -414,7 +406,6 @@ async fn scoped(
                     return Err(KnowledgeDocumentLifecycleError::NoCorpus);
                 }
                 let before = || {
-                    check_authority(original, read, write)?;
                     original
                         .check()
                         .map_err(KnowledgeDocumentLifecycleError::Source)
@@ -458,7 +449,7 @@ async fn scoped(
                 let previous = documentary_selection(
                     &baseline,
                     original,
-                    read,
+                    principal,
                     origins,
                     slugs,
                     limits.read,
@@ -468,7 +459,7 @@ async fn scoped(
                 let latest = documentary_selection(
                     &current,
                     original,
-                    read,
+                    principal,
                     origins,
                     slugs,
                     limits.read,
@@ -489,16 +480,16 @@ async fn scoped(
 async fn documentary_selection(
     pin: &BranchSnapshot,
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     origins: &HashSet<String>,
     slugs: &HashSet<String>,
     limits: KnowledgeIndexReadLimits,
     before: &impl Fn() -> Result<(), KnowledgeDocumentLifecycleError>,
 ) -> Result<HashMap<String, RecordBatch>, KnowledgeDocumentLifecycleError> {
     use crate::lance_branch_store::{col, lit};
-    let project = index::check_read_project(original, read)?;
+    let project = principal.project().map_err(KnowledgeIndexError::from)?;
     let StoreOwner::Project { project_id } = project.scope.owner() else {
-        return Err(KnowledgeIndexError::WrongAdmission.into());
+        return Err(KnowledgeIndexError::Auth(AuthError::Denied).into());
     };
     let mut scanner = pin.scan();
     let schema = index::physical_schema();
@@ -527,9 +518,12 @@ async fn documentary_selection(
         .map_err(StoreError::from)
         .map_err(KnowledgeIndexError::from)?
     {
-        index::validate_full_batch(&batch, limits.content, &mut counts, || {
-            index::check_read(original, read)
-        })?;
+        index::validate_full_batch(
+            &batch,
+            limits.content,
+            &mut counts,
+            || Ok(original.check()?),
+        )?;
         let batch = index::canonical_reference_batch(batch)?;
         let names = index::array::<StringArray>(&batch, 0)?;
         for row in 0..batch.num_rows() {

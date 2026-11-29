@@ -6,13 +6,11 @@ use graphit_app::foreground_source::ForegroundSource;
 use graphit_auth::{
     profile::{
         AiService, BrokerService, LocalCredentials, OidcTokens, ProfileCredentials, ProfileData,
-        ProfileExpectation, ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source,
-        Secret,
+        ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
     },
     store::AuthStore,
 };
 use graphit_core::{
-    auth_document::{AuthDocumentLimits, AuthDocumentStore, publication::AuthPublicationEffect},
     brand::Brand,
     config::ConfigSnapshot,
     file_lock::Cancellation,
@@ -381,8 +379,6 @@ impl Installation {
     fn broker_profile(&self, broker: &Broker) -> Result {
         let config = ConfigSnapshot::new(self.paths.brand(), [])?;
         let policy = HubResourcePolicy::resolve(&config)?;
-        let cancel = Cancellation::default();
-        let original = policy.request_context(Instant::now(), &cancel)?;
         let number = |setting| usize::try_from(policy.limit(setting).value);
         let bytes = number(ResourceSetting::ContentInputBytes)?;
         let scalar = number(ResourceSetting::ContentScalarBytes)?;
@@ -392,11 +388,7 @@ impl Installation {
             .unit_id()
             .ok_or("installation identity missing")?;
         let store = AuthStore::new(
-            AuthDocumentStore::new(
-                self.paths.root().to_owned(),
-                AuthDocumentLimits::new(bytes)?,
-                original.snapshot(),
-            )?,
+            self.paths.root().to_owned(),
             ProfileLimits {
                 bytes,
                 nodes: number(ResourceSetting::ContentNodes)?,
@@ -405,7 +397,6 @@ impl Installation {
                 providers: entries,
                 profiles: entries,
             },
-            &original,
         )?;
         let endpoint = broker.text("endpoint")?;
         let access = broker.text("access_bearer")?;
@@ -455,7 +446,7 @@ impl Installation {
                 S3Source::LocalCredentials,
             ),
         };
-        let outcome = store.mutate(store.load(&original)?, &original, |doc, ctx| {
+        let outcome = store.mutate(|doc| {
             doc.add_provider(
                 "inventory".into(),
                 ProviderConfig {
@@ -470,9 +461,7 @@ impl Installation {
                         source: s3_source,
                     },
                 },
-                doc.revision(),
                 1,
-                ctx,
             )?;
             doc.replace_profile_data(
                 ProfileData {
@@ -483,21 +472,12 @@ impl Installation {
                     teams: vec![],
                     credentials,
                 },
-                ProfileExpectation {
-                    document_revision: doc.revision(),
-                    provider_revision: doc
-                        .provider("inventory")
-                        .expect("created provider")
-                        .revision(),
-                    profile_revision: None,
-                },
                 1,
-                ctx,
             )?;
-            doc.activate("fixture", doc.revision(), ctx)?;
+            doc.activate("fixture")?;
             Ok(())
         })?;
-        assert_eq!(outcome, AuthPublicationEffect::Applied);
+        assert_eq!(outcome, graphit_auth::store::AuthPublicationEffect::Applied);
         Ok(())
     }
     async fn revise_task(&self, seeded: &SeededTasks, title: &str) -> Result {

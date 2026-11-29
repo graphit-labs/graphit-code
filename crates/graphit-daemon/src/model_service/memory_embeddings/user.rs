@@ -1,6 +1,6 @@
 use super::{MemoryEmbeddingCause, MemoryEmbeddingModel};
 use crate::model_service::{EmbedInput, EmbedOperation, RpcLimits};
-use graphit_auth::{UserMemoryWriteOperation, UserReadAdmission, UserWriteAdmission};
+use graphit_auth::{Permission, Principal, authorize};
 use graphit_records::{
     memory_store::{
         MemoryEmbeddingAttachment, MemoryHybridQuery, MemoryHybridSearchOptions,
@@ -12,7 +12,7 @@ use graphit_records::{
         UserMemoryGeneration, UserMemoryHybridSearchRead, UserMemorySemanticSearchRead,
     },
 };
-use std::{error::Error, fmt, future::Future, num::NonZeroU64, sync::Arc};
+use std::{error::Error, fmt, future::Future, num::NonZeroU64};
 
 /// Captured source generation and the latest independently observed attachment.
 #[derive(Debug)]
@@ -68,39 +68,14 @@ impl<E> From<MemoryStoreError> for UserMemoryEmbeddingFailure<E> {
 }
 
 impl MemoryEmbeddingModel<'_> {
-    fn check_user_read(&self, read: &UserReadAdmission<'_>) -> Result<(), MemoryStoreError> {
-        self.original.check().map_err(MemoryStoreError::Request)?;
-        if !Arc::ptr_eq(self.original, read.request()?.snapshot()) {
-            return Err(MemoryStoreError::DifferentRequest);
-        }
-        Ok(())
+    fn check(&self) -> Result<(), MemoryStoreError> {
+        self.original.check().map_err(MemoryStoreError::Request)
     }
 
-    fn check_user_write(
-        &self,
-        read: &UserReadAdmission<'_>,
-        write: &UserWriteAdmission<'_>,
-    ) -> Result<(), MemoryStoreError> {
-        self.check_user_read(read)?;
-        if write.operation()? != UserMemoryWriteOperation::Memory {
-            return Err(MemoryStoreError::WrongAdmission);
-        }
-        if !Arc::ptr_eq(self.original, write.request()?.snapshot()) {
-            return Err(MemoryStoreError::DifferentRequest);
-        }
-        let reader = read.user()?;
-        let writer = write.user()?;
-        if reader.owner() != writer.owner() || reader.runtime_root() != writer.runtime_root() {
-            return Err(MemoryStoreError::WrongAdmission);
-        }
-        Ok(())
-    }
-
-    /// USER authority is independent of the model lease. Each chunk commits separately.
+    /// Each chunk commits separately.
     pub async fn index_user<E, F, Fut>(
         &self,
-        read: &UserReadAdmission<'_>,
-        write: &UserWriteAdmission<'_>,
+        principal: &Principal,
         read_limits: MemoryStoreReadLimits,
         write_limits: MemoryStoreWriteLimits,
         batch_limits: RpcLimits,
@@ -110,31 +85,32 @@ impl MemoryEmbeddingModel<'_> {
         F: FnMut(EmbedOperation) -> Fut,
         Fut: Future<Output = Result<Vec<Vec<f32>>, E>>,
     {
-        self.check_user_write(read, write)?;
+        self.check()?;
+        authorize(principal, Permission::WriteMemory).map_err(MemoryStoreError::Auth)?;
         let UserMemoryEmbeddingCorpusRead::Published(mut corpus) =
             NativeUserMemoryStore::capture_embeddings(
                 self.original,
-                read,
+                principal,
                 self.identity.clone(),
                 read_limits,
             )
             .await?
         else {
-            self.check_user_write(read, write)?;
+            self.check()?;
             return Ok(UserMemoryEmbeddingIndexRead::NoCorpus);
         };
         let generation = corpus.generation().clone();
         let mut last_attachment = None;
         let result: Result<(), UserMemoryEmbeddingFailure<E>> = async {
-            while let Some(documents) = corpus.next_documents(self.original, read).await? {
-                self.check_user_write(read, write)?;
+            while let Some(documents) = corpus.next_documents(self.original, principal).await? {
+                self.check()?;
                 let width = self.identity.dimensions().get() as usize;
                 let count_limit = batch_limits
                     .max_texts
                     .min(batch_limits.max_output_values / width);
                 let mut documents = documents.into_iter().peekable();
                 while documents.peek().is_some() {
-                    self.check_user_write(read, write)?;
+                    self.check()?;
                     let mut metadata = Vec::new();
                     let mut texts = Vec::new();
                     let mut reused = Vec::new();
@@ -179,7 +155,7 @@ impl MemoryEmbeddingModel<'_> {
                             MemoryStoreError::Limit("Memory embedding batch capacity").into()
                         );
                     }
-                    self.check_user_write(read, write)?;
+                    self.check()?;
                     let inferred_count = texts.len();
                     let vectors = if texts.is_empty() {
                         Vec::new()
@@ -192,7 +168,7 @@ impl MemoryEmbeddingModel<'_> {
                         .await
                         .map_err(UserMemoryEmbeddingFailure::service)?
                     };
-                    self.check_user_write(read, write)?;
+                    self.check()?;
                     self.validate_vectors(&vectors, inferred_count)?;
                     let mut inferred = vectors.into_iter();
                     let vectors = reused
@@ -218,17 +194,17 @@ impl MemoryEmbeddingModel<'_> {
                     last_attachment = Some(Box::new(
                         NativeUserMemoryStore::attach_embeddings(
                             self.original,
-                            write,
+                            principal,
                             &corpus,
                             attachments,
                             write_limits,
                         )
                         .await?,
                     ));
-                    self.check_user_write(read, write)?;
+                    self.check()?;
                 }
             }
-            self.check_user_write(read, write)?;
+            self.check()?;
             Ok(())
         }
         .await;
@@ -244,7 +220,7 @@ impl MemoryEmbeddingModel<'_> {
 
     pub async fn query_user_hybrid<E, F, Fut>(
         &self,
-        read: &UserReadAdmission<'_>,
+        principal: &Principal,
         text: String,
         options: MemoryHybridSearchOptions,
         limits: MemoryStoreReadLimits,
@@ -254,27 +230,27 @@ impl MemoryEmbeddingModel<'_> {
         F: FnMut(EmbedOperation) -> Fut,
         Fut: Future<Output = Result<Vec<Vec<f32>>, E>>,
     {
-        self.check_user_read(read)?;
+        self.check()?;
         let query = MemoryHybridQuery::new(&text, options, limits)?;
         let UserMemoryEmbeddingCorpusRead::Published(mut corpus) =
             NativeUserMemoryStore::capture_embeddings(
                 self.original,
-                read,
+                principal,
                 self.identity.clone(),
                 limits,
             )
             .await?
         else {
-            self.check_user_read(read)?;
+            self.check()?;
             return Ok(UserMemoryHybridSearchRead::NoCorpus);
         };
         if corpus.is_empty() {
-            self.check_user_read(read)?;
+            self.check()?;
             return Ok(UserMemoryHybridSearchRead::PublishedEmpty {
                 generation: corpus.generation().clone(),
             });
         }
-        self.check_user_read(read)?;
+        self.check()?;
         let vector =
             self.query_vector(text, embed)
                 .await
@@ -282,17 +258,17 @@ impl MemoryEmbeddingModel<'_> {
                     cause: failure.cause,
                     last_attachment: None,
                 })?;
-        self.check_user_read(read)?;
+        self.check()?;
         let result = corpus
-            .search_hybrid(self.original, read, query, &vector)
+            .search_hybrid(self.original, principal, query, &vector)
             .await?;
-        self.check_user_read(read)?;
+        self.check()?;
         Ok(result)
     }
 
     pub async fn query_user<E, F, Fut>(
         &self,
-        read: &UserReadAdmission<'_>,
+        principal: &Principal,
         text: String,
         options: MemorySemanticSearchOptions,
         limits: MemoryStoreReadLimits,
@@ -302,26 +278,26 @@ impl MemoryEmbeddingModel<'_> {
         F: FnMut(EmbedOperation) -> Fut,
         Fut: Future<Output = Result<Vec<Vec<f32>>, E>>,
     {
-        self.check_user_read(read)?;
+        self.check()?;
         let UserMemoryEmbeddingCorpusRead::Published(mut corpus) =
             NativeUserMemoryStore::capture_embeddings(
                 self.original,
-                read,
+                principal,
                 self.identity.clone(),
                 limits,
             )
             .await?
         else {
-            self.check_user_read(read)?;
+            self.check()?;
             return Ok(UserMemorySemanticSearchRead::NoCorpus);
         };
         if corpus.is_empty() {
-            self.check_user_read(read)?;
+            self.check()?;
             return Ok(UserMemorySemanticSearchRead::PublishedEmpty {
                 generation: corpus.generation().clone(),
             });
         }
-        self.check_user_read(read)?;
+        self.check()?;
         let vector =
             self.query_vector(text, embed)
                 .await
@@ -329,11 +305,11 @@ impl MemoryEmbeddingModel<'_> {
                     cause: failure.cause,
                     last_attachment: None,
                 })?;
-        self.check_user_read(read)?;
+        self.check()?;
         let result = corpus
-            .search_semantic(self.original, read, &vector, options)
+            .search_semantic(self.original, principal, &vector, options)
             .await?;
-        self.check_user_read(read)?;
+        self.check()?;
         Ok(result)
     }
 }

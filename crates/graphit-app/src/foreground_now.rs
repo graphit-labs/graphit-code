@@ -5,10 +5,8 @@ mod tests;
 
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use graphit_auth::{
-    ProjectRecordAuthority, ProjectSelection, ScopeInput, ServiceBindingView, ServicePurpose,
-    ServiceUseError,
-    broker::BrokerError,
-    profile::{ProviderKind, ProviderRecord},
+    ProjectSelection, ServiceBinding, ServicePurpose, ServiceUseError, broker::BrokerError,
+    profile::ProviderRecord,
 };
 use graphit_core::{
     artifact_store::PublicationScope, file_lock::Cancellation, project_identity::ProjectId,
@@ -17,10 +15,9 @@ use graphit_core::{
 use graphit_daemon::{
     auth_startup::DaemonAuth,
     broker_inventory::{
-        InventoryAdmissionFailure, InventoryCredentialMode, OwnInventoryPublicationFailure,
-        publish_maintained_inventory,
+        InventoryAdmissionFailure, OwnInventoryPublicationFailure, publish_maintained_inventory,
     },
-    broker_verifiers::{BrokerVerifierCache, BrokerVerifierCacheError},
+    broker_verifiers::BrokerVerifierCache,
     now_publisher::{
         NowPublisherError, NowPublisherInput, NowPublisherLimits, start_now_publisher,
     },
@@ -46,7 +43,6 @@ struct Plan {
     provider: ProviderRecord,
     verifiers: Option<Arc<BrokerVerifierCache>>,
     policy: HubResourcePolicy,
-    binding: NativeBinding,
     heads: ProjectNowLimits,
     network: Limits,
     websocket: WebSocketLimits,
@@ -108,7 +104,6 @@ impl ForegroundNow {
                 provider,
                 verifiers,
                 policy,
-                binding,
                 heads,
                 network,
                 websocket: WebSocketLimits {
@@ -523,65 +518,29 @@ async fn run(
                 RequestContext::service(plan.policy.content(), &stop).map_err(io::Error::other)?;
             let (project, id, version) = &selection;
             let scope = PublicationScope::project(project, *id)?;
-            let caller = {
-                let runtime = plan
-                    .auth
-                    .runtime()
-                    .check(original.snapshot())
-                    .map_err(io::Error::other)?;
-                let raw = std::str::from_utf8(
-                    runtime
-                        .secret(original.snapshot())
-                        .map_err(io::Error::other)?,
-                )
-                .map_err(io::Error::other)?;
-                plan.auth
-                    .issuer()
-                    .authenticate_runtime(raw, &original)
-                    .map_err(io::Error::other)?
-            };
-            let authority = ProjectRecordAuthority::new(plan.auth.issuer());
-            let scope = ScopeInput {
-                installation: plan.auth.installation(),
-                project: Some(ProjectSelection {
+            let caller = plan.auth.issuer().installation_principal();
+            let principal = caller
+                .with_project(ProjectSelection {
                     scope: &scope,
                     version,
-                }),
-                providers: &[],
-                binding: plan.binding,
-                global_version: "",
-            };
-            let mut selection = plan
+                })
+                .map_err(io::Error::other)?;
+            let service = plan
                 .auth
                 .issuer()
-                .capture_presence_publish_service(&caller, plan.provider.name())
+                .service(&caller, ServicePurpose::PresencePublish)
                 .map_err(io::Error::other)?;
-            let verifier = if matches!(plan.provider.config().kind, ProviderKind::Broker(_)) {
-                Some(
-                    plan.verifiers
-                        .as_ref()
-                        .ok_or(io::ErrorKind::InvalidInput)?
-                        .get(&mut selection)
-                        .map_err(io::Error::other)?,
-                )
-            } else {
-                None
-            };
-            let lease = match &verifier {
-                Some(verifier) => selection
-                    .native_credential(verifier)
-                    .await
-                    .map_err(io::Error::other)?,
-                None => selection.credential().map_err(io::Error::other)?,
-            };
-            let ServiceBindingView::Broker {
+            let ServiceBinding::Broker {
                 purpose: ServicePurpose::PresencePublish,
                 endpoint,
                 ..
-            } = lease.binding().map_err(io::Error::other)?
+            } = service.binding()
             else {
                 return Err(io::ErrorKind::InvalidInput.into());
             };
+            if service.provider() != plan.provider.name() {
+                return Err(io::Error::other(ServiceUseError::WrongMode));
+            }
             if ready.is_none() {
                 let client = BoundedClient::new(
                     ClientPolicy {
@@ -597,15 +556,6 @@ async fn run(
                     &client,
                     &plan.auth,
                     &caller,
-                    if matches!(plan.provider.config().kind, ProviderKind::Broker(_)) {
-                        InventoryCredentialMode::BrokerNative(
-                            plan.verifiers
-                                .as_deref()
-                                .ok_or(io::ErrorKind::InvalidInput)?,
-                        )
-                    } else {
-                        InventoryCredentialMode::LocalBrokerKey
-                    },
                     &original,
                     usize::try_from(plan.policy.limit(ResourceSetting::ContentInputBytes).value)
                         .map_err(io::Error::other)?,
@@ -633,12 +583,10 @@ async fn run(
             .map_err(io::Error::other)?;
             let mut publisher = start_now_publisher(
                 &client,
-                &lease,
+                &service,
                 &original,
                 NowPublisherInput {
-                    authority: &authority,
-                    caller: &caller,
-                    scope,
+                    principal: &principal,
                     heads: plan.heads,
                 },
                 plan.wire,
@@ -727,10 +675,7 @@ fn reconnectable(error: &io::Error) -> bool {
         return matches!(
             error,
             ServiceUseError::Broker(BrokerError::Connection)
-                | ServiceUseError::Auth(graphit_auth::AuthError::Io)
-                | ServiceUseError::Store(graphit_auth::store::AuthStoreError::Core(
-                    graphit_core::auth_document::AuthDocumentError::Io
-                ))
+                | ServiceUseError::Auth(graphit_auth::AuthError::Unavailable)
         );
     }
     if matches!(
@@ -738,19 +683,16 @@ fn reconnectable(error: &io::Error) -> bool {
         Some(graphit_core::runtime_key::RuntimeKeyError::Io)
     ) || matches!(
         cause.downcast_ref::<graphit_auth::AuthError>(),
-        Some(graphit_auth::AuthError::Io)
+        Some(graphit_auth::AuthError::Unavailable)
     ) {
         return true;
     }
     matches!(
         cause.downcast_ref::<OwnInventoryPublicationFailure>(),
         Some(OwnInventoryPublicationFailure::Admission {
-            source: InventoryAdmissionFailure::Auth(
-                ServiceUseError::Auth(graphit_auth::AuthError::Io)
-                    | ServiceUseError::Store(graphit_auth::store::AuthStoreError::Core(
-                        graphit_core::auth_document::AuthDocumentError::Io
-                    ))
-            ),
+            source: InventoryAdmissionFailure::Auth(ServiceUseError::Auth(
+                graphit_auth::AuthError::Unavailable
+            )),
             effect: graphit_http::client::NetworkEffect::NotSent,
         }) | Some(
             OwnInventoryPublicationFailure::Network {
@@ -758,8 +700,6 @@ fn reconnectable(error: &io::Error) -> bool {
                 ..
             } | OwnInventoryPublicationFailure::Admission {
                 source: InventoryAdmissionFailure::Auth(ServiceUseError::Broker(
-                    BrokerError::Connection
-                )) | InventoryAdmissionFailure::Verifier(BrokerVerifierCacheError::Broker(
                     BrokerError::Connection
                 )),
                 ..

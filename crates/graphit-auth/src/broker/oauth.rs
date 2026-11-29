@@ -312,13 +312,6 @@ impl<'a> NativeOAuth<'a> {
                 GuardedNativeError::Native(error) | GuardedNativeError::Admission(error) => error,
             })
     }
-    pub(crate) fn matches_request(
-        &self,
-        original: &graphit_core::file_io::SnapshotContext,
-        context: BrokerRequestContext<'_>,
-    ) -> bool {
-        original.same_request(context.original)
-    }
     pub(crate) fn matches_provider(
         &self,
         endpoint: &str,
@@ -428,7 +421,7 @@ impl<'a> NativeOAuth<'a> {
     fn finish(
         &'a self,
         tokens: codec::TokenResponse,
-        identity: VerifiedNativeLogin<'a>,
+        identity: VerifiedNativeLogin,
         anchor: Moment,
         context: BrokerRequestContext<'a>,
     ) -> Result<FinalNativeTokens<'a>, NativeError> {
@@ -447,7 +440,7 @@ impl<'a> NativeOAuth<'a> {
 }
 fn token_expiry(
     expires_in: u64,
-    identity: &VerifiedNativeLogin<'_>,
+    identity: &VerifiedNativeLogin,
     anchor: Moment,
 ) -> Result<(SystemTime, Instant, i64), NativeError> {
     let lifetime = Duration::from_secs(expires_in);
@@ -543,7 +536,7 @@ impl PendingLogin<'_> {
 pub struct FinalNativeTokens<'a> {
     source: &'a NativeOAuth<'a>,
     tokens: codec::TokenResponse,
-    identity: VerifiedNativeLogin<'a>,
+    identity: VerifiedNativeLogin,
     utc: SystemTime,
     mono: Instant,
     micros: i64,
@@ -557,9 +550,6 @@ impl FinalNativeTokens<'_> {
         if !std::ptr::eq(self.source, source) {
             return Err(NativeError::remote(NativeErrorKind::InvalidPolicy));
         }
-        self.identity
-            .check(source.client.verifier, context)
-            .map_err(|e| NativeError::remote(NativeErrorKind::Broker(e)))?;
         source
             .client
             .verifier
@@ -570,7 +560,7 @@ impl FinalNativeTokens<'_> {
     pub fn identity(
         &self,
         context: BrokerRequestContext<'_>,
-    ) -> Result<&VerifiedNativeLogin<'_>, NativeError> {
+    ) -> Result<&VerifiedNativeLogin, NativeError> {
         self.check(self.source, context)?;
         Ok(&self.identity)
     }

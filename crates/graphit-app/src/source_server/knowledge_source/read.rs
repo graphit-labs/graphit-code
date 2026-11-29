@@ -7,7 +7,7 @@ use crate::{
     },
     task_server::browser::codec::encode_response,
 };
-use graphit_auth::ProjectRecordAuthority;
+use graphit_auth::ServicePurpose;
 use graphit_data::knowledge_index::{KnowledgeIndexContentLimits, KnowledgeIndexReadLimits};
 use graphit_knowledge::imported_knowledge::{
     ImportedKnowledgeInput, ImportedKnowledgeOpen, ImportedKnowledgeReadLimits,
@@ -52,13 +52,9 @@ pub(super) async fn execute(
     request: &RequestContext<'_>,
 ) -> Result<Value, Value> {
     request.check().map_err(io_failure)?;
-    let issuer = state.auth.issuer();
-    let caller = if local {
-        issuer.authenticate_local(credential, request)
-    } else {
-        issuer.authenticate_runtime(credential, request)
-    }
-    .map_err(|_| code("authentication_or_permission_denied"))?;
+    let caller = state
+        .authenticate(credential, local)
+        .map_err(|_| code("authentication_or_permission_denied"))?;
     let index = KnowledgeIndexReadLimits {
         content: KnowledgeIndexContentLimits {
             max_identifier_bytes: NonZeroUsize::new(state.policy.content.max_scalar_bytes)
@@ -67,8 +63,8 @@ pub(super) async fn execute(
         batch_rows: NonZeroU32::new(8192).expect("positive SDK batch"),
     };
     if let Some(SourceKey::ImportedKnowledge { artifact }) = &input.source {
-        let admission = issuer
-            .admit_authenticated_imported_knowledge_read(&caller, state.auth.installation())
+        caller
+            .authorize_imported(graphit_core::module_settings::Module::Knowledge)
             .map_err(|_| code("authentication_or_permission_denied"))?;
         let id = ArtifactId::new(&artifact.id, state.policy.registry.limits().projection())
             .map_err(|_| code("invalid_import_selection"))?;
@@ -78,43 +74,27 @@ pub(super) async fn execute(
         )
         .map_err(|_| code("invalid_import_selection"))?;
         if let Some(selection) = crate::remote_native_mount::Selection::capture(
-            crate::remote_native_mount::ReadAdmission::Knowledge(&admission),
+            &caller,
+            graphit_hub::ArtifactType::Knowledge,
+            request,
             &state.policy.registry,
             &id,
             &version,
         )
         .map_err(|error| code(error.code()))?
         {
-            let mut service = issuer
-                .capture_imported_knowledge_hub_service(
-                    &admission,
+            let service = state
+                .auth
+                .issuer()
+                .provider_service(
+                    &caller,
+                    ServicePurpose::HubRead,
                     selection.record().provider_name(),
                 )
                 .map_err(|_| code("authentication_or_permission_denied"))?;
-            let verifier = if service
-                .mode()
-                .map_err(|_| code("authentication_or_permission_denied"))?
-                == graphit_auth::ServiceMode::BrokerNative
-            {
-                Some(
-                    state
-                        .native_verifiers
-                        .as_ref()
-                        .ok_or_else(|| code("native_verifier_unavailable"))?
-                        .get(&mut service)
-                        .map_err(|_| code("native_verifier_unavailable"))?,
-                )
-            } else {
-                None
-            };
-            let lease = match verifier.as_deref() {
-                Some(verifier) => service.native_credential(verifier).await,
-                None => service.credential(),
-            }
-            .map_err(|_| code("authentication_or_permission_denied"))?;
             let opened = super::super::remote_native::open(
                 selection,
-                &lease,
+                &service,
                 &state.native_http,
                 state.native_allow_loopback_http,
                 crate::native_publication::metadata_limits(
@@ -125,21 +105,19 @@ pub(super) async fn execute(
             .await
             .map_err(|error| code(error.code()))?;
             let page = opened
-                .page(&lease, &input.slug, index)
+                .page(&service, &input.slug, index)
                 .await
                 .map_err(|error| code(error.code()))?;
             let result =
                 KnowledgeSourceRead::from_page(page, &input.selectors).map_err(source_error)?;
             let payload = encode(state, result)?;
-            opened.check(&lease).map_err(|error| code(error.code()))?;
-            admission
-                .recheck()
-                .map_err(|_| code("authentication_or_permission_denied"))?;
+            opened.check(&service).map_err(|error| code(error.code()))?;
             request.check().map_err(io_failure)?;
             return Ok(payload);
         }
         let opened = open_imported_knowledge(
-            &admission,
+            request.snapshot(),
+            &caller,
             ImportedKnowledgeInput {
                 registry: &state.policy.registry,
                 id: &id,
@@ -166,9 +144,6 @@ pub(super) async fn execute(
                 payload
             }
         };
-        admission
-            .recheck()
-            .map_err(|_| code("authentication_or_permission_denied"))?;
         request.check().map_err(io_failure)?;
         return Ok(payload);
     }
@@ -182,21 +157,14 @@ pub(super) async fn execute(
     }
     let live = PublicationScope::project(paths, *id).map_err(io_failure)?;
 
-    let scope = ScopeInput {
-        installation: state.auth.installation(),
-        project: Some(ProjectSelection {
+    let reader = caller
+        .with_project(ProjectSelection {
             scope: &live,
             version,
-        }),
-        providers: &[],
-        binding: state.policy.binding,
-        global_version: "",
-    };
-    let authority = ProjectRecordAuthority::new(issuer);
+        })
+        .map_err(|_| code("authentication_or_permission_denied"))?;
     let result = read_knowledge_source_authenticated(
-        &authority,
-        &caller,
-        scope,
+        &reader,
         KnowledgeSourceRequest {
             slug: &input.slug,
             selection: &input.selectors,

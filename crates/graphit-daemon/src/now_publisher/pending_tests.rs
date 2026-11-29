@@ -5,7 +5,10 @@ use graphit_http::{
     client::{ClientPolicy, Limits},
     websocket::WebSocketLimits,
 };
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use tokio::sync::{mpsc, oneshot};
 
 struct Dropped(Arc<AtomicUsize>);

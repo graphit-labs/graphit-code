@@ -58,7 +58,7 @@ async fn full_eof_rejects_late_duplicate_orphan_marker_foreign_owner_and_missing
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let memory =
         NativeUserMemoryStore::create(ctx.snapshot(), &write, input("integrity"), write_limits())
             .await
@@ -130,7 +130,7 @@ async fn exact_input_guard_and_complete_eof_remain_independent_of_query_bound() 
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let input = input("exact-input");
     let bytes =
         input.title.len() + input.body.len() + input.tags.iter().map(String::len).sum::<usize>();
@@ -170,7 +170,7 @@ async fn metadata_ignores_body_but_owner_projection_and_eof_still_apply() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let first = NativeUserMemoryStore::create(
         ctx.snapshot(),
         &write,
@@ -230,7 +230,7 @@ async fn actual_empty_dataset_has_published_empty_and_missing_index_is_integrity
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let first =
         NativeUserMemoryStore::create(ctx.snapshot(), &write, input("empty-start"), write_limits())
             .await
@@ -291,7 +291,7 @@ async fn catalogue_rejects_late_malformed_and_duplicate_live_heads_without_prefi
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     NativeUserMemoryStore::create(ctx.snapshot(), &write, input("valid-head"), write_limits())
         .await
         .unwrap();

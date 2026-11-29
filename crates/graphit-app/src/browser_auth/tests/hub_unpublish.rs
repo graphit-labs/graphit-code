@@ -1,10 +1,7 @@
 //! Real Web catalog CAS, authority and effects without a local publication source.
 use super::*;
 use futures_util::FutureExt;
-use graphit_auth::{
-    CredentialSource, Permission, RemoteServiceBindingInput, ServiceOrigin, ServicePurpose,
-    ServiceRuleInput,
-};
+use graphit_auth::Permission;
 use graphit_core::{brand::Brand, module_settings::Module, project_identity::ProjectId};
 use graphit_hub::{ArtifactId, ArtifactType, NativeBinding, policy::RequestContext};
 use hub_remote_catalog::{page, request};
@@ -204,15 +201,7 @@ async fn real_web_unpublish_version_cas_preserves_payload_cache_and_authority() 
     let mut held_sts = false;
     let mut pending_request = None;
     let observed = std::panic::AssertUnwindSafe(Box::pin(async {
-        let rules: Vec<_> = [ServicePurpose::HubRead, ServicePurpose::HubWrite].into_iter().map(|purpose| ServiceRuleInput::Remote {
-            origin: ServiceOrigin::Web,
-            binding: RemoteServiceBindingInput::Broker { provider: "broker", purpose, endpoint: wire(&broker.ready, "endpoint"), resource: None },
-            credential: CredentialSource::IncomingBearer, incoming: None,
-        }).collect();
-        let fixture = crate::source_server::test_fixture::fixture_with_web_read_providers(
-            &[Permission::Read(Module::Hub), Permission::Configure], &[Permission::ManageAuthProfiles],
-            Brand::default(), NativeBinding::KiroV3, &["unrelated-local-project"], &rules, (None, Some("broker")));
-        drop(rules);
+        let fixture = crate::source_server::test_fixture::fixture_with_web_read_providers(&[Permission::Read(Module::Hub), Permission::Configure], &[Permission::ManageAuthProfiles], Brand::default(), NativeBinding::KiroV3, &["unrelated-local-project"], &["broker"]);
         fixture_owner = Some(configure_hub_fixture(fixture).await);
         let fixture = fixture_owner.as_ref().expect("owned installation");
         assert_ne!(fixture.projects[0].1, producer, "local PROJECT never supplies remote identity");

@@ -10,13 +10,12 @@ enum Query {
     Projects(ProjectsArguments),
     Search(SearchArguments),
 }
-pub(super) async fn read<'a>(
+pub(super) async fn read(
     state: &State,
-    authority: &'a ProjectRecordAuthority<'_>,
-    grant: &'a VerifiedRoleGrant<'a>,
+    grant: &Principal,
     operation: Operation,
     input: Option<Value>,
-    original: &'a RequestContext<'a>,
+    original: &RequestContext<'_>,
 ) -> ToolResult {
     let policy = &state.policy.source.native_install.hub;
     let query = match operation {
@@ -44,84 +43,39 @@ pub(super) async fn read<'a>(
             )
         }
     };
-    let read = authority
-        .admit_read(grant, original, ProjectReadModule::Hub)
+    authorize(grant, Permission::Read(Module::Hub))
         .map_err(|_| error("authentication_or_permission_denied"))?;
     original.check().map_err(io_failure)?;
-    read.recheck()
-        .map_err(|_| error("authentication_or_permission_denied"))?;
     let issuer = state.auth.issuer();
-    let mut service = match transport {
-        Transport::Broker => issuer.capture_role_hub_service(grant, provider),
+    let lease = match transport {
+        Transport::Broker => issuer.provider_service(grant, ServicePurpose::HubRead, provider),
         Transport::Standalone => {
-            issuer.capture_role_standalone_s3_service(grant, provider, profile)
+            issuer.service_for(grant, ServicePurpose::HubRead, provider, profile)
         }
     }
     .map_err(service_failure)?;
-    let verifier = if service.mode().map_err(service_failure)? == ServiceMode::BrokerNative {
-        Some(
-            state
-                .hub_verifiers
-                .as_ref()
-                .ok_or_else(|| error("hub_transport_unavailable"))?
-                .get(&mut service)
-                .map_err(|_| error("hub_verifier_failure"))?,
-        )
-    } else {
-        None
-    };
-    let lease = match verifier.as_deref() {
-        Some(v) => service
-            .native_credential(v)
-            .await
-            .map_err(service_failure)?,
-        None => service.credential().map_err(service_failure)?,
-    };
-    let mut identity = identity_provider
-        .map(|provider| issuer.capture_role_hub_service(grant, provider))
+    let identity = identity_provider
+        .map(|provider| issuer.provider_service(grant, ServicePurpose::HubRead, provider))
         .transpose()
         .map_err(service_failure)?;
-    let identity_verifier = if let Some(identity) = identity.as_mut() {
-        if identity.mode().map_err(service_failure)? != ServiceMode::BrokerNative {
-            return Err(error("wrong_service_mode"));
-        }
-        Some(
-            state
-                .hub_verifiers
-                .as_ref()
-                .ok_or_else(|| error("hub_transport_unavailable"))?
-                .get(identity)
-                .map_err(|_| error("hub_verifier_failure"))?,
-        )
-    } else {
-        None
-    };
-    let identity_lease = match (identity.as_mut(), identity_verifier.as_deref()) {
-        (Some(identity), Some(verifier)) => Some(
-            identity
-                .native_credential(verifier)
-                .await
-                .map_err(service_failure)?,
-        ),
-        _ => None,
-    };
-    let subject = match &identity_lease {
-        Some(identity) => identity.user_subject().map_err(service_failure)?,
-        None => lease.user_subject().map_err(service_failure)?,
-    };
+    if identity
+        .as_ref()
+        .is_some_and(|identity| identity.mode() != graphit_auth::ServiceMode::BrokerNative)
+    {
+        return Err(error("wrong_service_mode"));
+    }
     let before = || -> io::Result<()> {
         original.check()?;
-        read.recheck()
-            .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
-        if let Some(identity) = &identity_lease {
+        if let Some(identity) = &identity {
             identity.check().map_err(io::Error::other)?;
         }
         Ok(())
     };
     before().map_err(io_failure)?;
     let capture = catalog::Catalog {
-        lease: &lease,
-        subject,
+        service: &lease,
+        principal: grant,
+        original,
         policy,
         http: state
             .hub_http
@@ -151,7 +105,6 @@ pub(super) async fn read<'a>(
     {
         return Err(error("response_limit"));
     }
-    lease.check().map_err(service_failure)?;
     before().map_err(io_failure)?;
     Ok(value)
 }

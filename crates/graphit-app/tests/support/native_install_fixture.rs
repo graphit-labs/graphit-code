@@ -29,6 +29,16 @@ pub fn original(cancel: &Cancellation) -> RequestContext<'_> {
     )
     .unwrap()
 }
+/// This process's view of the installation's auth.json, for writes after the owner left.
+fn own_store(paths: &InstallationPaths) -> Arc<graphit_auth::store::AuthStore> {
+    Arc::new(
+        graphit_auth::store::AuthStore::new(
+            paths.root(),
+            graphit_auth::profile::ProfileLimits::default(),
+        )
+        .unwrap(),
+    )
+}
 pub struct Fixture {
     pub temp: tempfile::TempDir,
     pub paths: InstallationPaths,
@@ -51,11 +61,11 @@ impl Fixture {
             temp,
             paths,
             auth,
-            store,
             policy,
             config,
             registry,
         } = f;
+        let store = own_store(&paths);
         (
             Self {
                 temp,
@@ -71,16 +81,8 @@ impl Fixture {
     pub fn new(broker: &auth::Broker, ctx: &RequestContext<'_>, local: bool) -> Self {
         let f = auth::Fixture::new(ctx, true);
         f.profile(broker, auth::now() + 600, "broker-api", local, ctx);
-        let cleared = f
-            .store
-            .mutate(f.store.load(ctx).unwrap(), ctx, |doc, ctx| {
-                doc.logout(Some("native"), doc.revision(), ctx)
-            })
-            .unwrap();
-        assert_eq!(
-            cleared,
-            graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-        );
+        let cleared = f.store().mutate(|doc| doc.logout(Some("native"))).unwrap();
+        assert_eq!(cleared, graphit_auth::store::AuthPublicationEffect::Applied);
         assert_eq!(f.key(ctx).len(), 64);
         assert!(
             f.config
@@ -92,13 +94,13 @@ impl Fixture {
             temp,
             paths,
             auth,
-            store,
             policy,
             config,
             registry,
         } = f;
         drop(auth);
         drop(config);
+        let store = own_store(&paths);
         Self {
             temp,
             paths,
@@ -110,13 +112,12 @@ impl Fixture {
     pub fn activate(
         &self,
         broker: &auth::Broker,
-        ctx: &RequestContext<'_>,
+        _ctx: &RequestContext<'_>,
         audience: &str,
         local: bool,
     ) {
         use graphit_auth::profile::{
-            LocalCredentials, OidcTokens, ProfileCredentials, ProfileData, ProfileExpectation,
-            Secret,
+            LocalCredentials, OidcTokens, ProfileCredentials, ProfileData, Secret,
         };
         let data = ProfileData {
             name: "native".into(),
@@ -149,20 +150,15 @@ impl Fixture {
         };
         let published = self
             .store
-            .mutate(self.store.load(ctx).unwrap(), ctx, |doc, ctx| {
-                let expected = ProfileExpectation {
-                    document_revision: doc.revision(),
-                    provider_revision: doc.provider("service").unwrap().revision(),
-                    profile_revision: doc.profile("native").map(|p| p.revision()),
-                };
+            .mutate(|doc| {
                 let updated = doc.profile("native").map_or(1, |p| p.updated_at() + 1);
-                doc.replace_profile_data(data, expected, updated, ctx)?;
-                doc.activate("native", doc.revision(), ctx)
+                doc.replace_profile_data(data, updated)?;
+                doc.activate("native")
             })
             .unwrap();
         assert_eq!(
             published,
-            graphit_core::auth_document::publication::AuthPublicationEffect::Applied
+            graphit_auth::store::AuthPublicationEffect::Applied
         );
     }
     pub async fn package(

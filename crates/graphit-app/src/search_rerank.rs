@@ -12,8 +12,8 @@ use graphit_ai::{
     ranking::{self, RankingError, RankingLimits},
 };
 use graphit_auth::{
-    ServiceBindingView, ServiceCredentialLease, ServiceMode, ServicePurpose, ServiceSelection,
-    ServiceUseError, broker::BrokerRerankService,
+    Service, ServiceBinding, ServiceMode, ServicePurpose, ServiceUseError,
+    broker::BrokerRerankService,
 };
 use graphit_core::{file_io::SnapshotContext, runtime_key::RuntimeKeyOwner};
 use graphit_daemon::{
@@ -48,21 +48,21 @@ pub(crate) fn configured(snapshot: &graphit_core::config::ConfigSnapshot) -> io:
 /// are reused per origin and transport policy so connections and TLS state persist
 /// across requests; `TransportInflight` therefore bounds all requests to an origin.
 pub(crate) fn http_client(
-    selection: &mut ServiceSelection<'_>,
+    service: &Service,
     config: &graphit_core::config::ConfigSnapshot,
     policy: &HubResourcePolicy,
 ) -> io::Result<Option<Arc<BoundedClient>>> {
-    let endpoint = match selection.binding().map_err(io::Error::other)? {
-        ServiceBindingView::Local {
+    let endpoint = match service.binding() {
+        ServiceBinding::Local {
             purpose: ServicePurpose::Embedding | ServicePurpose::Rerank,
             ..
         } => return Ok(None),
-        ServiceBindingView::Direct {
+        ServiceBinding::Direct {
             purpose: ServicePurpose::Embedding | ServicePurpose::Rerank,
             endpoint,
             ..
         }
-        | ServiceBindingView::Broker {
+        | ServiceBinding::Broker {
             purpose: ServicePurpose::Embedding | ServicePurpose::Rerank,
             endpoint,
             ..
@@ -126,7 +126,6 @@ pub(crate) fn http_client(
 pub(crate) struct SearchRerankResources<'a> {
     pub(crate) local: Option<LocalRerankResources<'a>>,
     pub(crate) http: Option<&'a BoundedClient>,
-    pub(crate) verifiers: Option<&'a BrokerVerifierCache>,
     /// Validated discovery data, borrowed from the existing metadata owner.
     /// The descriptor remains an observation, never service authority.
     pub(crate) broker: Option<&'a BrokerRerankService>,
@@ -151,7 +150,6 @@ enum Failure {
     Broker(GuardedRerankError<ServiceUseError>),
     Native(NativeRerankError),
     Ranking(RankingError),
-    ForeignRequest,
     WrongPurpose,
     MissingLocalResources,
     MissingHttpResources,
@@ -209,9 +207,7 @@ impl SearchRerankError {
                 "request_cancelled_or_expired"
             }
             Failure::Service(error) => service(error),
-            Failure::ForeignRequest | Failure::WrongPurpose => {
-                "authentication_or_permission_denied"
-            }
+            Failure::WrongPurpose => "authentication_or_permission_denied",
             Failure::Native(error) => native(error),
             Failure::Broker(GuardedRerankError::Rerank { source, .. }) => native(source),
             Failure::Broker(GuardedRerankError::Admission { source, .. }) => service(source),
@@ -276,22 +272,13 @@ impl Error for SearchRerankError {
     }
 }
 
-fn check(
-    original: &Arc<SnapshotContext>,
-    selection: &mut ServiceSelection<'_>,
-) -> Result<(), Failure> {
+fn check(original: &SnapshotContext, service: &Service) -> Result<(), Failure> {
     original.check().map_err(Failure::Request)?;
-    if !Arc::ptr_eq(
-        original,
-        selection.original().map_err(Failure::Service)?.snapshot(),
-    ) {
-        return Err(Failure::ForeignRequest);
-    }
-    match selection.binding().map_err(Failure::Service)? {
-        ServiceBindingView::Local { purpose, .. }
-        | ServiceBindingView::Direct { purpose, .. }
-        | ServiceBindingView::Broker { purpose, .. }
-            if purpose == ServicePurpose::Rerank =>
+    match service.binding() {
+        ServiceBinding::Local { purpose, .. }
+        | ServiceBinding::Direct { purpose, .. }
+        | ServiceBinding::Broker { purpose, .. }
+            if *purpose == ServicePurpose::Rerank =>
         {
             Ok(())
         }
@@ -309,30 +296,27 @@ fn owned(text: &str) -> Result<String, Failure> {
 }
 
 async fn broker_scores(
-    lease: &ServiceCredentialLease<'_>,
+    service: &Service,
+    original: &SnapshotContext,
     descriptor: &BrokerRerankService,
     resources: &SearchRerankResources<'_>,
     query: &str,
     documents: &[&str],
 ) -> Result<Vec<f64>, Failure> {
-    lease.check().map_err(Failure::Service)?;
+    service.check().map_err(Failure::Service)?;
     if !matches!(
-        lease.binding().map_err(Failure::Service)?,
-        ServiceBindingView::Broker {
+        service.binding(),
+        ServiceBinding::Broker {
             purpose: ServicePurpose::Rerank,
             ..
         }
     ) {
         return Err(Failure::WrongPurpose);
     }
-    let original = lease.original().map_err(Failure::Service)?;
-    let deadline = original
-        .snapshot()
-        .required_deadline()
-        .map_err(Failure::Request)?;
+    let deadline = original.required_deadline().map_err(Failure::Request)?;
     let context = InferenceContext::new(original.cancellation(), deadline);
     let mut headers = HeaderMap::new();
-    if let Some(key) = lease.credential().map_err(Failure::Service)? {
+    if let Some(key) = service.credential() {
         let bearer = Zeroizing::new(format!("Bearer {key}"));
         let mut value =
             HeaderValue::from_str(&bearer).map_err(|_| Failure::InvalidCredentialHeader)?;
@@ -342,7 +326,7 @@ async fn broker_scores(
     let http = resources.http.ok_or(Failure::MissingHttpResources)?;
     GraphitReranker::new(http, descriptor, resources.limits)
         .map_err(Failure::Native)?
-        .score_guarded(query, documents, &headers, context, &mut || lease.check())
+        .score_guarded(query, documents, &headers, context, &mut || service.check())
         .await
         .map_err(Failure::Broker)
 }
@@ -351,14 +335,14 @@ async fn broker_scores(
 /// Every error remains terminal; no retrieval-score or similarity substitution.
 pub(crate) async fn score(
     original: &Arc<SnapshotContext>,
-    selection: &mut ServiceSelection<'_>,
+    service: &Service,
     resources: &SearchRerankResources<'_>,
     query: &str,
     documents: &[&str],
 ) -> Result<RerankScores, SearchRerankError> {
     let mut effect = NetworkEffect::NotSent;
     let result = async {
-        check(original, selection)?;
+        check(original, service)?;
         let deadline = original.required_deadline().map_err(Failure::Request)?;
         let context = InferenceContext::new(original.cancellation(), deadline);
         // Empty pages need no credential discovery, connection or model load.
@@ -368,13 +352,12 @@ pub(crate) async fn score(
                 order: Vec::new(),
             });
         }
-        let scores = match selection.mode().map_err(Failure::Service)? {
+        let scores = match service.mode() {
             ServiceMode::LocalAuthorized => {
                 let local = resources
                     .local
                     .as_ref()
                     .ok_or(Failure::MissingLocalResources)?;
-                let lease = selection.local().map_err(Failure::Service)?;
                 let mut texts = Vec::new();
                 texts
                     .try_reserve_exact(documents.len())
@@ -389,7 +372,8 @@ pub(crate) async fn score(
                 local
                     .client
                     .rerank(
-                        &lease,
+                        service,
+                        original,
                         local.runtime,
                         local.expected,
                         query,
@@ -402,33 +386,28 @@ pub(crate) async fn score(
             }
             ServiceMode::Direct => {
                 let http = resources.http.ok_or(Failure::MissingHttpResources)?;
-                let lease = selection.credential().map_err(Failure::Service)?;
-                direct_native_rerank::score(&lease, query, documents, http, resources.limits)
-                    .await
-                    .map_err(Failure::Direct)?
+                direct_native_rerank::score(
+                    service,
+                    original,
+                    query,
+                    documents,
+                    http,
+                    resources.limits,
+                )
+                .await
+                .map_err(Failure::Direct)?
             }
-            ServiceMode::BrokerNative => {
+            ServiceMode::BrokerNative
+            | ServiceMode::BrokerKey
+            | ServiceMode::BrokerIncoming
+            | ServiceMode::BrokerAnonymous => {
                 let descriptor = resources.broker.ok_or(Failure::MissingBrokerDescriptor)?;
-                let verifier = resources
-                    .verifiers
-                    .ok_or(Failure::MissingBrokerVerifier)?
-                    .get(selection)
-                    .map_err(Failure::Verifier)?;
-                let lease = selection
-                    .native_credential(&verifier)
-                    .await
-                    .map_err(Failure::Service)?;
-                broker_scores(&lease, descriptor, resources, query, documents).await?
-            }
-            ServiceMode::BrokerKey | ServiceMode::BrokerIncoming | ServiceMode::BrokerAnonymous => {
-                let descriptor = resources.broker.ok_or(Failure::MissingBrokerDescriptor)?;
-                let lease = selection.credential().map_err(Failure::Service)?;
-                broker_scores(&lease, descriptor, resources, query, documents).await?
+                broker_scores(service, original, descriptor, resources, query, documents).await?
             }
             ServiceMode::StandaloneS3 => return Err(Failure::WrongPurpose),
         };
         effect = NetworkEffect::MayHaveApplied;
-        check(original, selection)?;
+        check(original, service)?;
         let mut positions = Vec::new();
         positions
             .try_reserve_exact(documents.len())
@@ -436,7 +415,7 @@ pub(crate) async fn score(
         positions.extend(0..documents.len());
         let order = ranking::rank_order(&positions, &scores, resources.ranking, context)
             .map_err(Failure::Ranking)?;
-        check(original, selection)?;
+        check(original, service)?;
         Ok(RerankScores { scores, order })
     }
     .await;
@@ -455,7 +434,7 @@ pub(crate) async fn score(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run(
     original: &Arc<SnapshotContext>,
-    selection: &mut ServiceSelection<'_>,
+    service: &Service,
     local_owner: Option<(
         &crate::foreground_project_control::ProjectControl,
         &RuntimeKeyOwner,
@@ -470,7 +449,7 @@ pub(crate) async fn run(
         cause,
         effect: NetworkEffect::NotSent,
     };
-    check(original, selection).map_err(before)?;
+    check(original, service).map_err(before)?;
     original
         .required_deadline()
         .map_err(|error| before(Failure::Request(error)))?;
@@ -480,17 +459,12 @@ pub(crate) async fn run(
             order: Vec::new(),
         });
     }
-    let mode = selection
-        .mode()
-        .map_err(|error| before(Failure::Service(error)))?;
+    let mode = service.mode();
     let local = if mode == ServiceMode::LocalAuthorized {
         let (control, _) = local_owner.ok_or_else(|| before(Failure::MissingLocalResources))?;
-        let lease = selection
-            .local()
-            .map_err(|error| before(Failure::Service(error)))?;
         Some(
             control
-                .ensure_local_model(&lease)
+                .ensure_local_model(service, original)
                 .await
                 .map_err(|error| before(Failure::Request(error)))?,
         )
@@ -498,7 +472,7 @@ pub(crate) async fn run(
         None
     };
     let http =
-        http_client(selection, config, policy).map_err(|error| before(Failure::Request(error)))?;
+        http_client(service, config, policy).map_err(|error| before(Failure::Request(error)))?;
     let descriptor = if matches!(
         mode,
         ServiceMode::BrokerNative
@@ -508,12 +482,12 @@ pub(crate) async fn run(
     ) {
         let cache = verifiers.ok_or_else(|| before(Failure::MissingBrokerVerifier))?;
         let verifier = cache
-            .get_for_service(selection)
+            .get(service)
             .map_err(|error| before(Failure::Verifier(error)))?;
         let metadata = verifier
             .metadata(graphit_auth::broker::BrokerRequestContext::new(original))
             .await;
-        check(original, selection).map_err(before)?;
+        check(original, service).map_err(before)?;
         Some(
             metadata
                 .map_err(|error| before(Failure::Discovery(error)))?
@@ -551,12 +525,11 @@ pub(crate) async fn run(
                 },
             ),
         http: http.as_deref(),
-        verifiers,
         broker: descriptor.as_ref(),
         limits,
         ranking,
     };
-    score(original, selection, &resources, query, documents).await
+    score(original, service, &resources, query, documents).await
 }
 
 #[cfg(test)]

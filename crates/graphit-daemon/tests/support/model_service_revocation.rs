@@ -1,28 +1,22 @@
 //! Provider service revocation shared by Models and Memory fixtures.
-use graphit_auth::{profile::AiService, store};
-use graphit_core::auth_document::publication::AuthPublicationEffect;
-use graphit_hub::policy::RequestContext;
+use graphit_auth::{
+    profile::AiService,
+    store::{self, AuthPublicationEffect},
+};
 
-/// Runtime Local service authority observes the provider binding, independently
-/// of Local profile credentials and the retained PROJECT record admission.
+/// Disable the provider's embedding service; services selected afterwards are refused.
 #[allow(
     dead_code,
     reason = "shared fixture; service revocation is exercised by model and project memory tests"
 )]
-pub fn revoke_service(store: &store::AuthStore, ctx: &RequestContext<'_>) {
+pub fn revoke_service(store: &store::AuthStore) {
     let result = store
-        .mutate(store.load(ctx).unwrap(), ctx, |doc, ctx| {
+        .mutate(|doc| {
             let provider = doc.provider("service").unwrap();
             let mut config = provider.config().clone();
             config.embedding = AiService::Disabled;
-            doc.update_provider(
-                "service",
-                config,
-                doc.revision(),
-                provider.revision(),
-                provider.updated_at() + 1,
-                ctx,
-            )
+            let now = provider.updated_at() + 1;
+            doc.update_provider("service", config, now)
         })
         .unwrap();
     assert_eq!(result, AuthPublicationEffect::Applied);

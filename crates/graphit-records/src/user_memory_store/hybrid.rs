@@ -7,7 +7,7 @@ use crate::memory_store::{
     hybrid::fuse,
     lexical_search,
 };
-use graphit_auth::UserReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::lance_branch_store::JsonFtsIndexState;
 use serde::Serialize;
@@ -34,7 +34,7 @@ pub enum UserMemoryHybridSearchRead {
 impl NativeUserMemoryStore {
     pub async fn search_hybrid(
         original: &Arc<SnapshotContext>,
-        admission: &UserReadAdmission<'_>,
+        admission: &Principal,
         identity: MemoryEmbeddingIdentity,
         query: MemoryHybridQuery,
         query_vector: &[f32],
@@ -62,7 +62,7 @@ impl super::UserMemoryEmbeddingCorpus {
     pub async fn search_hybrid(
         &mut self,
         original: &Arc<SnapshotContext>,
-        admission: &UserReadAdmission<'_>,
+        admission: &Principal,
         query: MemoryHybridQuery,
         query_vector: &[f32],
     ) -> Result<UserMemoryHybridSearchRead, MemoryStoreError> {

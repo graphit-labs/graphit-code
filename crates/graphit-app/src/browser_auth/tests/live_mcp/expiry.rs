@@ -57,38 +57,15 @@ async fn exercise(expires: Expires) {
     )
     .unwrap();
     let rendered = render_mcp_agent(&mut original);
-    let bearer = zeroize::Zeroizing::new(entry.credentials.lock().await.access_token().to_owned());
-    let flow = fixture
+    let principal = fixture
         .service
         .0
-        .flow(entry.provider)
-        .unwrap_or_else(|_| panic!("Live MCP expiry flow fixture"));
-    let (provider, verifier) = &fixture.service.0.providers[entry.provider];
-    let caller = flow
-        .verify_access(
-            &entry.registered,
-            &bearer,
-            BrokerRequestContext::new(original.snapshot()),
-        )
+        .principal(&entry, resources.auth.issuer(), original.snapshot())
         .await
-        .unwrap();
-    let identity = (&caller, verifier.as_ref(), provider.as_str());
-    let issuer = resources.auth.issuer();
-    let scope = crate::foreground_user_memory::capture(
-        issuer,
-        resources.auth.installation(),
-        &caller,
-        verifier,
-        &original,
-    )
-    .unwrap();
-    let read = issuer
-        .admit_web_user_knowledge_read(&caller, verifier, &original, provider, &scope)
-        .unwrap();
-    let write = issuer
-        .admit_web_user_knowledge_write(&caller, verifier, &original, provider, &scope)
-        .unwrap();
-    let access = Access::user(&read, Some(&write)).unwrap();
+        .unwrap_or_else(|_| panic!("signed-in Web user"));
+    let identity = &principal;
+    let bearer = principal.identity().unwrap().bearer_for_broker().to_owned();
+    let access = Access::user(&principal, &original).unwrap();
     let backend = task::backend(&format!(
         "{}/v1/project/access/authorize",
         fixture.issuer.origin
@@ -152,7 +129,7 @@ async fn exercise(expires: Expires) {
             session: &session,
             read_contexts: &read_contexts,
             turn: &turn,
-            identity,
+            principal: identity,
             original: &original,
         })
         .await
@@ -209,9 +186,6 @@ async fn exercise(expires: Expires) {
             Expires::WebEntry => {
                 assert_eq!(code, "permission_denied");
                 original.check().unwrap();
-                caller
-                    .check(verifier, BrokerRequestContext::new(original.snapshot()))
-                    .unwrap();
             }
         }
         assert_eq!(fixture.issuer.project_calls.load(Ordering::SeqCst), calls);

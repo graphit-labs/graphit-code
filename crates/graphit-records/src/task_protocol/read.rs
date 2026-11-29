@@ -3,16 +3,16 @@ use crate::task_store::{
     CatalogueFilter, NativeTaskStore, RecordGet, SessionHead, TaskReadView, TaskSearchMode,
     TaskStoreError, TaskStoreReadLimits,
 };
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use std::{num::NonZeroUsize, sync::Arc};
 
-/// Dispatches against the caller's actual admission and original request.
+/// Dispatches against the caller's principal and original request.
 /// Semantic and hybrid search need an embedding model, so hosts run those.
 pub async fn execute_read(
     request: ReadRequest,
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    admission: &Principal,
     limits: TaskStoreReadLimits,
     max_query_bytes: NonZeroUsize,
 ) -> Result<ReadResponse, TaskStoreError> {
@@ -86,7 +86,7 @@ pub async fn execute_read(
 async fn find_sessions(
     input: &FindInput,
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    admission: &Principal,
     limits: TaskStoreReadLimits,
 ) -> Result<Page<FindItem>, TaskStoreError> {
     let offset: usize = input

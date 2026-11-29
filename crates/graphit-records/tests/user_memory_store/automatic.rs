@@ -44,7 +44,7 @@ async fn automatic_user_fold_one_delta_preserves_audits_markers_and_whole_group_
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::fenced(&ctx).await;
-    fenced!(f, ctx, verifier, proof, read, _ordinary, write);
+    fenced!(f, ctx, read, _ordinary, write);
     let mut records = vec![];
     for (i, attributes) in [
         MemoryAttributes {
@@ -84,7 +84,6 @@ async fn automatic_user_fold_one_delta_preserves_audits_markers_and_whole_group_
     let before = version(&f).await;
     let receipt = NativeUserMemoryStore::automatic_fold(
         ctx.snapshot(),
-        &read,
         &write,
         proposal.clone(),
         write_limits(),
@@ -164,7 +163,6 @@ async fn automatic_user_fold_one_delta_preserves_audits_markers_and_whole_group_
     assert!(coverage.memory_user_source_complete && warnings.is_empty());
     let observed = NativeUserMemoryStore::reobserve_automatic_fold(
         ctx.snapshot(),
-        &read,
         &write,
         proposal.clone(),
         write_limits(),
@@ -178,7 +176,6 @@ async fn automatic_user_fold_one_delta_preserves_audits_markers_and_whole_group_
     assert_eq!(
         NativeUserMemoryStore::automatic_fold(
             ctx.snapshot(),
-            &read,
             &write,
             proposal.clone(),
             write_limits()
@@ -197,7 +194,6 @@ async fn automatic_user_fold_one_delta_preserves_audits_markers_and_whole_group_
     assert_eq!(
         NativeUserMemoryStore::reobserve_automatic_fold(
             ctx.snapshot(),
-            &read,
             &write,
             proposal.clone(),
             write_limits()
@@ -209,7 +205,6 @@ async fn automatic_user_fold_one_delta_preserves_audits_markers_and_whole_group_
     assert_eq!(
         NativeUserMemoryStore::automatic_fold(
             ctx.snapshot(),
-            &read,
             &write,
             proposal.clone(),
             write_limits()
@@ -229,14 +224,8 @@ async fn automatic_user_fold_one_delta_preserves_audits_markers_and_whole_group_
             _ => unreachable!(),
         };
         assert!(matches!(
-            NativeUserMemoryStore::automatic_fold(
-                ctx.snapshot(),
-                &read,
-                &write,
-                changed,
-                write_limits()
-            )
-            .await,
+            NativeUserMemoryStore::automatic_fold(ctx.snapshot(), &write, changed, write_limits())
+                .await,
             Err(MemoryStoreError::IdempotencyConflict)
         ));
         assert_eq!(version(&f).await, after);
@@ -249,7 +238,7 @@ async fn automatic_user_merge_transitively_retains_importance_and_validates_ever
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::fenced(&ctx).await;
-    fenced!(f, ctx, verifier, proof, read, _ordinary, write);
+    fenced!(f, ctx, read, _ordinary, write);
     let mut a = fenced("merge-a");
     a.attributes = MemoryAttributes {
         classification: MemoryClass::Fact,
@@ -293,20 +282,14 @@ async fn automatic_user_merge_transitively_retains_importance_and_validates_ever
             _ => unreachable!(),
         };
         assert!(
-            NativeUserMemoryStore::automatic_fold(
-                ctx.snapshot(),
-                &read,
-                &write,
-                invalid,
-                write_limits()
-            )
-            .await
-            .is_err(),
+            NativeUserMemoryStore::automatic_fold(ctx.snapshot(), &write, invalid, write_limits())
+                .await
+                .is_err(),
             "invalid group {variant}"
         );
         assert_eq!(version(&f).await, before);
     }
-    NativeUserMemoryStore::automatic_fold(ctx.snapshot(), &read, &write, proposal, write_limits())
+    NativeUserMemoryStore::automatic_fold(ctx.snapshot(), &write, proposal, write_limits())
         .await
         .unwrap();
     let first = NativeUserMemoryStore::get(ctx.snapshot(), &read, a.id, read_limits())
@@ -321,7 +304,6 @@ async fn automatic_user_merge_transitively_retains_importance_and_validates_ever
     let before_second = version(&f).await;
     let receipt = NativeUserMemoryStore::automatic_fold(
         ctx.snapshot(),
-        &read,
         &write,
         second_proposal,
         write_limits(),
@@ -351,7 +333,7 @@ async fn automatic_user_delete_protection_refusal_does_not_consume_attempt_and_r
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::fenced(&ctx).await;
-    fenced!(f, ctx, verifier, proof, read, ordinary, write);
+    fenced!(f, ctx, read, ordinary, write);
     let mut authored = fenced("protected-importance");
     authored.attributes.mandatory = false;
     authored.attributes.important = true;
@@ -373,7 +355,6 @@ async fn automatic_user_delete_protection_refusal_does_not_consume_attempt_and_r
         assert_eq!(
             NativeUserMemoryStore::automatic_delete(
                 ctx.snapshot(),
-                &read,
                 &write,
                 memory.id,
                 deletion("refused", memory.revision),
@@ -387,7 +368,6 @@ async fn automatic_user_delete_protection_refusal_does_not_consume_attempt_and_r
         assert_eq!(
             NativeUserMemoryStore::reobserve_automatic_delete(
                 ctx.snapshot(),
-                &read,
                 &write,
                 memory.id,
                 deletion("refused", memory.revision),
@@ -414,7 +394,6 @@ async fn automatic_user_delete_protection_refusal_does_not_consume_attempt_and_r
     let attempt = deletion("refused", unprotected.revision);
     let AutomaticDeleteOutcome::Deleted(effect) = NativeUserMemoryStore::automatic_delete(
         ctx.snapshot(),
-        &read,
         &write,
         important.id,
         attempt.clone(),
@@ -429,7 +408,6 @@ async fn automatic_user_delete_protection_refusal_does_not_consume_attempt_and_r
     let after = version(&f).await;
     let observed = NativeUserMemoryStore::reobserve_automatic_delete(
         ctx.snapshot(),
-        &read,
         &write,
         important.id,
         attempt.clone(),
@@ -443,7 +421,6 @@ async fn automatic_user_delete_protection_refusal_does_not_consume_attempt_and_r
     assert_eq!(
         NativeUserMemoryStore::automatic_delete(
             ctx.snapshot(),
-            &read,
             &write,
             important.id,
             attempt.clone(),
@@ -471,7 +448,6 @@ async fn automatic_user_delete_protection_refusal_does_not_consume_attempt_and_r
     assert!(matches!(
         NativeUserMemoryStore::automatic_delete(
             ctx.snapshot(),
-            &read,
             &write,
             important.id,
             changed,
@@ -488,7 +464,7 @@ async fn concurrent_automatic_deletes_keep_the_actual_last_live_record() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::fenced(&ctx).await;
-    fenced!(f, ctx, verifier, proof, read, _ordinary, write);
+    fenced!(f, ctx, read, _ordinary, write);
     let mut authored = fenced("last-a");
     authored.attributes.mandatory = false;
     let a = NativeUserMemoryStore::fenced_create(ctx.snapshot(), &write, authored, write_limits())
@@ -503,7 +479,6 @@ async fn concurrent_automatic_deletes_keep_the_actual_last_live_record() {
     let (left, right) = tokio::join!(
         NativeUserMemoryStore::automatic_delete(
             ctx.snapshot(),
-            &read,
             &write,
             a.id,
             deletion("delete-a", 1),
@@ -511,7 +486,6 @@ async fn concurrent_automatic_deletes_keep_the_actual_last_live_record() {
         ),
         NativeUserMemoryStore::automatic_delete(
             ctx.snapshot(),
-            &read,
             &write,
             b.id,
             deletion("delete-b", 1),
@@ -546,7 +520,6 @@ async fn concurrent_automatic_deletes_keep_the_actual_last_live_record() {
     assert_eq!(
         NativeUserMemoryStore::automatic_delete(
             ctx.snapshot(),
-            &read,
             &write,
             remaining.id,
             deletion("again-last", 1),
@@ -560,11 +533,11 @@ async fn concurrent_automatic_deletes_keep_the_actual_last_live_record() {
 }
 
 #[tokio::test]
-async fn automatic_reobserve_absence_ordinary_write_and_foreign_read_original_never_birth() {
+async fn automatic_reobserve_absence_and_ordinary_write_never_birth() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::fenced(&ctx).await;
-    fenced!(f, ctx, verifier, proof, read, ordinary, write);
+    fenced!(f, ctx, read, _ordinary, write);
     let id = "01KSH1CRFFG8Z74B5ZS78WW808".parse().unwrap();
     let member = "01KSH1CRFFG8Z74B5ZS78WW809".parse().unwrap();
     let proposal = FoldMemories {
@@ -586,7 +559,6 @@ async fn automatic_reobserve_absence_ordinary_write_and_foreign_read_original_ne
     assert_eq!(
         NativeUserMemoryStore::reobserve_automatic_fold(
             ctx.snapshot(),
-            &read,
             &write,
             proposal.clone(),
             write_limits()
@@ -598,7 +570,6 @@ async fn automatic_reobserve_absence_ordinary_write_and_foreign_read_original_ne
     assert_eq!(
         NativeUserMemoryStore::reobserve_automatic_delete(
             ctx.snapshot(),
-            &read,
             &write,
             id,
             deletion("absent", 1),
@@ -611,7 +582,6 @@ async fn automatic_reobserve_absence_ordinary_write_and_foreign_read_original_ne
     assert!(
         NativeUserMemoryStore::automatic_fold(
             ctx.snapshot(),
-            &read,
             &write,
             proposal.clone(),
             write_limits()
@@ -622,7 +592,6 @@ async fn automatic_reobserve_absence_ordinary_write_and_foreign_read_original_ne
     assert!(
         NativeUserMemoryStore::automatic_delete(
             ctx.snapshot(),
-            &read,
             &write,
             id,
             deletion("absent", 1),
@@ -632,10 +601,11 @@ async fn automatic_reobserve_absence_ordinary_write_and_foreign_read_original_ne
         .is_err()
     );
     assert!(!f.user.runtime_root().exists());
+    let plain = Fixture::new(&ctx).await;
+    let ordinary = plain.incoming(&ctx).await;
     assert!(
         NativeUserMemoryStore::automatic_fold(
             ctx.snapshot(),
-            &read,
             &ordinary,
             proposal.clone(),
             write_limits()
@@ -646,7 +616,6 @@ async fn automatic_reobserve_absence_ordinary_write_and_foreign_read_original_ne
     assert!(
         NativeUserMemoryStore::automatic_delete(
             ctx.snapshot(),
-            &read,
             &ordinary,
             id,
             deletion("ordinary", 1),
@@ -655,19 +624,8 @@ async fn automatic_reobserve_absence_ordinary_write_and_foreign_read_original_ne
         .await
         .is_err()
     );
-    let foreign = request(&cancel);
-    assert!(
-        NativeUserMemoryStore::reobserve_automatic_fold(
-            foreign.snapshot(),
-            &read,
-            &write,
-            proposal,
-            write_limits()
-        )
-        .await
-        .is_err()
-    );
     assert!(!f.user.runtime_root().exists());
+    assert!(!plain.user.runtime_root().exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -675,7 +633,7 @@ async fn concurrent_fold_and_ordinary_member_edit_have_one_serial_winner_without
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::fenced(&ctx).await;
-    fenced!(f, ctx, verifier, proof, read, ordinary, write);
+    fenced!(f, ctx, read, ordinary, write);
     let mut authored = fenced("race-survivor");
     authored.references = Some(vec![reference()]);
     let a = NativeUserMemoryStore::fenced_create(ctx.snapshot(), &write, authored, write_limits())
@@ -692,7 +650,6 @@ async fn concurrent_fold_and_ordinary_member_edit_have_one_serial_winner_without
     let (folded, edited) = tokio::join!(
         NativeUserMemoryStore::automatic_fold(
             ctx.snapshot(),
-            &read,
             &write,
             proposal.clone(),
             write_limits()
@@ -777,12 +734,12 @@ async fn concurrent_fold_and_ordinary_member_edit_have_one_serial_winner_without
 }
 
 #[tokio::test]
-async fn paired_automatic_authority_config_and_cancellation_deny_without_publication() {
-    for ending in [0, 2] {
+async fn paired_automatic_cancellation_denies_without_publication() {
+    {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::fenced(&ctx).await;
-        fenced!(f, ctx, verifier, proof, read, _ordinary, write);
+        fenced!(f, ctx, read, _ordinary, write);
         let mut authored = fenced("guarded-member");
         authored.attributes.mandatory = false;
         let target =
@@ -798,30 +755,10 @@ async fn paired_automatic_authority_config_and_cancellation_deny_without_publica
         .await
         .unwrap();
         let before = version(&f).await;
-        match ending {
-            0 => {
-                let result = f
-                    .store
-                    .mutate(f.store.load(&ctx).unwrap(), &ctx, |doc, ctx| {
-                        let p = doc.provider("service").unwrap();
-                        let revision = p.revision();
-                        let at = p.updated_at() + 1;
-                        let config = p.config().clone();
-                        doc.update_provider("service", config, doc.revision(), revision, at, ctx)
-                    })
-                    .unwrap();
-                assert_eq!(
-                    result,
-                    graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-                );
-            }
-            2 => cancel.cancel(),
-            _ => unreachable!(),
-        }
+        cancel.cancel();
         assert!(
             NativeUserMemoryStore::automatic_delete(
                 ctx.snapshot(),
-                &read,
                 &write,
                 target.id,
                 deletion("guarded-delete", 1),
@@ -833,7 +770,6 @@ async fn paired_automatic_authority_config_and_cancellation_deny_without_publica
         assert!(
             NativeUserMemoryStore::reobserve_automatic_delete(
                 ctx.snapshot(),
-                &read,
                 &write,
                 target.id,
                 deletion("guarded-delete", 1),
@@ -842,11 +778,7 @@ async fn paired_automatic_authority_config_and_cancellation_deny_without_publica
             .await
             .is_err()
         );
-        if ending == 1 {
-            assert!(!f.user.runtime_root().join("memory").exists());
-        } else {
-            assert_eq!(version(&f).await, before);
-        }
+        assert_eq!(version(&f).await, before);
         assert_eq!(f.server.count("/userinfo"), 0);
         assert_eq!(f.server.count("/token"), 0);
     }
@@ -861,7 +793,7 @@ async fn automatic_user_head_counter_consumes_eof_and_enforces_exact_metadata_ca
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::fenced(&ctx).await;
-    fenced!(f, ctx, verifier, proof, read, _ordinary, write);
+    fenced!(f, ctx, read, _ordinary, write);
     let mut authored = fenced("counter-target");
     authored.attributes.mandatory = false;
     authored.body = "small target body".into();
@@ -918,7 +850,6 @@ async fn automatic_user_head_counter_consumes_eof_and_enforces_exact_metadata_ca
             matches!(
                 NativeUserMemoryStore::automatic_delete(
                     ctx.snapshot(),
-                    &read,
                     &write,
                     target.id,
                     deletion(&format!("corrupt-counter-{index}"), 1),
@@ -975,7 +906,6 @@ async fn automatic_user_head_counter_consumes_eof_and_enforces_exact_metadata_ca
     exact.read.max_query_bytes = NonZeroUsize::MIN;
     let AutomaticDeleteOutcome::Deleted(effect) = NativeUserMemoryStore::automatic_delete(
         ctx.snapshot(),
-        &read,
         &write,
         target.id,
         deletion("counter-exact", 1),

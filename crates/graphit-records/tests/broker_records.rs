@@ -6,24 +6,15 @@ pub mod fixture;
 use fixture::{Fixture, read_limits, request_until, write_limits};
 use futures::FutureExt;
 use graphit_auth::{
-    ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation, RoleIssuer,
+    AuthError, Permission, RoleIssuer,
     broker::{
         BrokerPolicy, BrokerRequestContext, BrokerVerifier, JsonLimits, VerifierLimits,
-        project_access::{
-            BrokerProjectAccess, BrokerProjectCaller, BrokerProjectError, BrokerProjectScope,
-            BrokerRecordRead, ProjectAccessPolicy,
-        },
+        project_access::{BrokerProjectAccess, BrokerProjectError, ProjectAccessPolicy},
     },
     profile::{AiService, BrokerService, ProviderConfig, ProviderKind, S3Location, S3Source},
     store::AuthStore,
 };
-use graphit_core::{
-    artifact_store::PublicationScope,
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
-    file_lock::Cancellation,
-    installation_identity::InstallationId,
-    project_paths::InstallationPaths,
-};
+use graphit_core::{file_lock::Cancellation, module_settings::Module};
 use graphit_http::client::{ClientPolicy, Limits as NetworkLimits};
 use graphit_records::task_store::{NativeTaskStore, NewSession, TaskStoreError};
 use serde_json::{Value, json};
@@ -219,50 +210,9 @@ impl BrokerProcess {
     }
 }
 
-fn auth_store(fixture: &Fixture, original: &graphit_hub::policy::RequestContext<'_>) -> AuthStore {
-    let paths = InstallationPaths::resolve(
-        fixture.installation.brand().clone(),
-        &fixture.root,
-        None,
-        Some(fixture.installation.owner_root()),
-    )
-    .unwrap();
-    let scope = PublicationScope::installation(
-        &paths,
-        InstallationId::new("native-task-test").unwrap(),
-        [fixture.installation.owner_root().to_owned()],
-    )
-    .unwrap();
-    let physical = AuthDocumentStore::new(
-        scope.owner_root().to_owned(),
-        AuthDocumentLimits::new(4096).unwrap(),
-        original.snapshot(),
-    )
-    .unwrap();
-    AuthStore::new(
-        physical,
-        graphit_auth::profile::ProfileLimits {
-            bytes: 4096,
-            nodes: 4096,
-            scalar_bytes: 256,
-            collection_entries: 64,
-            providers: 16,
-            profiles: 16,
-        },
-        original,
-    )
-    .unwrap()
-}
-
-fn add_provider(
-    store: &AuthStore,
-    original: &graphit_hub::policy::RequestContext<'_>,
-    discovery: &Discovery,
-) -> u64 {
-    let snapshot = store.load(original).unwrap();
-    let revision = snapshot.document().revision();
-    let _ = store
-        .mutate(snapshot, original, |document, request| {
+fn add_provider(store: &AuthStore, discovery: &Discovery) -> u64 {
+    store
+        .mutate(|document| {
             document.add_provider(
                 "broker".into(),
                 ProviderConfig {
@@ -281,14 +231,12 @@ fn add_provider(
                         source: S3Source::BrokerScope,
                     },
                 },
-                revision,
                 1,
-                request,
             )
         })
         .unwrap();
     store
-        .load(original)
+        .load()
         .unwrap()
         .document()
         .provider("broker")
@@ -296,18 +244,9 @@ fn add_provider(
         .revision()
 }
 
-fn broker_scope(fixture: &Fixture) -> BrokerProjectScope<'_> {
-    let scope = fixture.scope();
-    BrokerProjectScope {
-        installation: scope.installation,
-        project: scope.project.unwrap(),
-        providers: &[],
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires Docker and the qualified public Broker PostgreSQL/TLS PROJECT fixture binary"]
-// This fixture proves actual Broker PROJECT ACL, Original binding and module checks.
+// This fixture proves actual Broker PROJECT ACL and module checks.
 // It does not compose RecordStorage discovery/STS or qualify successful corpus reads;
 // those belong to App consumers using the production record-storage resolver.
 async fn broker_task_project_acl_preserves_original_and_denies_before_storage_io() {
@@ -315,22 +254,9 @@ async fn broker_task_project_acl_preserves_original_and_denies_before_storage_io
     let cancel = Cancellation::default();
     let original = request_until(&cancel, Instant::now() + Duration::from_secs(240));
     let fixture = Fixture::new(&original, "main");
-    let issuer: RoleIssuer = fixture.issuer(&original);
-    let store = auth_store(&fixture, &original);
-    let revision = add_provider(&store, &original, &discovery);
-    let (bearer, reference, _run) = fixture.issue(&issuer, &original);
-    let grant = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &reference,
-            fixture.scope(),
-            &original,
-        )
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let write = authority
-        .admit_write(&grant, &original, ProjectWriteOperation::Task)
-        .unwrap();
+    let issuer: RoleIssuer = fixture.issuer();
+    let revision = add_provider(issuer.store(), &discovery);
+    let write = fixture.principal(&issuer);
     // A genuine local corpus is only the sentinel for checks that must deny before IO.
     let session = NativeTaskStore::create_session(
         original.snapshot(),
@@ -368,12 +294,15 @@ async fn broker_task_project_acl_preserves_original_and_denies_before_storage_io
             verifier_limits(),
         )
         .unwrap();
-        let caller = verifier
+        let identity = verifier
             .verify(
                 ready["access_bearer"].as_str().unwrap(),
                 BrokerRequestContext::new(original.snapshot()),
             )
             .await
+            .unwrap();
+        let caller = issuer
+            .incoming_principal(identity, &verifier, "broker")
             .unwrap();
         let endpoint = ready["authorize_endpoint"].as_str().unwrap();
         let access = BrokerProjectAccess::new(
@@ -385,48 +314,21 @@ async fn broker_task_project_acl_preserves_original_and_denies_before_storage_io
             json_limits(),
         )
         .unwrap();
-        let input = |module| BrokerRecordRead {
-            caller: BrokerProjectCaller::Incoming(&caller),
-            verifier: &verifier,
-            backend: &access,
-            original: &original,
-            scope: broker_scope(&fixture),
-            provider: "broker",
-            module,
-        };
-        let read = authority
-            .admit_broker_read(input(ProjectReadModule::Task))
-            .await
-            .unwrap();
-        assert!(std::ptr::eq(read.request().unwrap(), &original));
-        assert_eq!(read.project().unwrap().version.version(), "main");
-        assert_eq!(read.module(), ProjectReadModule::Task);
-        read.recheck().unwrap();
-
-        let memory_read = authority
-            .admit_broker_read(input(ProjectReadModule::Memory))
-            .await
-            .unwrap();
-        let foreign = fixture::request(&cancel);
-        assert!(matches!(
-            NativeTaskStore::read_record(
-                foreign.snapshot(),
-                &read,
-                graphit_records::task_store::RecordGet {
-                    id: session.id.into(),
-                    history: false,
-                    comments: false,
-                },
-                read_limits()
+        let admit = |module| {
+            issuer.broker_project(
+                &caller,
+                &access,
+                fixture.selection(),
+                Permission::Read(module),
+                &original,
             )
-            .await,
-            Err(TaskStoreError::DifferentRequest)
-        ));
-        let mut foreign_input = input(ProjectReadModule::Task);
-        foreign_input.original = &foreign;
-        assert!(authority.admit_broker_read(foreign_input).await.is_err());
+        };
+        let read = admit(Module::Task).await.unwrap();
+        assert_eq!(read.project().unwrap().version.version(), "main");
+        assert!(read.has(Permission::Read(Module::Task)));
+        let memory_read = admit(Module::Memory).await.unwrap();
 
-        // Invalid storage cannot mask admission denial or trigger a disk fallback.
+        // Invalid storage cannot mask a permission denial or trigger a disk fallback.
         let index = fixture.project.runtime_root().join("task/index.lance");
         std::fs::rename(&index, index.with_extension("saved")).unwrap();
         std::fs::write(&index, b"not a dataset").unwrap();
@@ -442,20 +344,16 @@ async fn broker_task_project_acl_preserves_original_and_denies_before_storage_io
                 read_limits()
             )
             .await,
-            Err(TaskStoreError::WrongAdmission)
+            Err(TaskStoreError::Auth(AuthError::Denied))
         ));
         assert_eq!(
             broker.command(json!({"command":"deny_access"})).await["ok"],
             true
         );
         assert!(matches!(
-            authority
-                .admit_broker_read(input(ProjectReadModule::Task))
-                .await,
+            admit(Module::Task).await,
             Err(BrokerProjectError::Denied)
         ));
-        // The existing proof only rechecks local facts. A new operation needs fresh ACL.
-        read.recheck().unwrap();
     })
     .catch_unwind()
     .await;

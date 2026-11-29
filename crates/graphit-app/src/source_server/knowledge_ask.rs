@@ -9,7 +9,7 @@ use graphit_ai::{
     cli_codex_wire::*,
     codex_completion::{AttemptPurpose, CompletionOutcome},
 };
-use graphit_auth::ProjectRecordAuthority;
+use graphit_auth::{Permission, Principal, authorize};
 use graphit_core::file_io::SnapshotContext;
 use graphit_process::SinkFailure;
 use rmcp::{
@@ -205,15 +205,9 @@ async fn execute(
         Err(_) => return failure("Knowledge Ask request context invalid"),
     };
     let caller = if local {
-        state
-            .auth
-            .issuer()
-            .authenticate_local(credential, &original)
+        state.auth.issuer().authenticate_local(credential)
     } else {
-        state
-            .auth
-            .issuer()
-            .authenticate_runtime(credential, &original)
+        state.auth.issuer().authenticate_runtime(credential)
     };
     let caller = match caller {
         Ok(caller) => caller,
@@ -230,24 +224,19 @@ async fn execute(
         }
     };
 
-    let scope = ScopeInput {
-        installation: state.auth.installation(),
-        project: Some(ProjectSelection {
+    // Optional startup failure is returned only after authentication and project admission.
+    let admission = match caller
+        .with_project(ProjectSelection {
             scope: &live,
             version,
-        }),
-        providers: &[],
-        binding: state.policy.binding,
-        global_version: "",
-    };
-    let authority = ProjectRecordAuthority::new(state.auth.issuer());
-    // Optional startup failure is returned only after authentication and project admission.
-    let admission = match authority.admit_authenticated_read(
-        &caller,
-        &original,
-        scope,
-        graphit_auth::ProjectReadModule::Knowledge,
-    ) {
+        })
+        .and_then(|admission| {
+            authorize(
+                &admission,
+                Permission::Read(graphit_core::module_settings::Module::Knowledge),
+            )
+            .map(|()| admission)
+        }) {
         Ok(admission) => admission,
         Err(error) => return failure(&format!("Knowledge Ask authorization: {error}")),
     };
@@ -284,11 +273,11 @@ async fn execute(
             resources = None;
         }
     }
-    let mut embedding_service = match resources.as_ref() {
+    let embedding_service = match resources.as_ref() {
         Some(_) => match state
             .auth
             .issuer()
-            .capture_service(&caller, graphit_auth::ServicePurpose::Embedding)
+            .service(&admission, graphit_auth::ServicePurpose::Embedding)
         {
             Ok(service) => Some(service),
             Err(error) => return failure(&error.to_string()),
@@ -312,7 +301,7 @@ async fn execute(
         QuestionRetrieval {
             content: state.policy.content,
             instruction: &instruction,
-            model: resources.as_deref().zip(embedding_service.as_mut()).map(
+            model: resources.as_deref().zip(embedding_service.as_ref()).map(
                 |(resources, service)| crate::foreground_knowledge::search::QuestionModel {
                     resources,
                     service,
@@ -335,7 +324,7 @@ pub(crate) struct QuestionRetrieval<'a, 'lease> {
 pub(crate) async fn execute_admitted(
     service: &crate::knowledge_ask_service::AskService,
     original: &RequestContext<'_>,
-    admission: &graphit_auth::ProjectReadAdmission<'_>,
+    admission: &Principal,
     cwd: &Path,
     input: &crate::foreground_knowledge::ask::Input,
     retrieval: QuestionRetrieval<'_, '_>,
@@ -431,10 +420,10 @@ pub(crate) async fn execute_admitted(
 async fn execute_prepared(
     service: &crate::knowledge_ask_service::AskService,
     original: &RequestContext<'_>,
-    admission: &graphit_auth::ProjectReadAdmission<'_>,
+    admission: &Principal,
     cwd: &Path,
     input: &crate::foreground_knowledge::ask::Input,
-    prepared: crate::knowledge_question::PreparedDocumentaryQuestion<'_, '_, '_>,
+    prepared: crate::knowledge_question::PreparedDocumentaryQuestion<'_, '_>,
     sink: &mut ProgressSink<'_>,
 ) -> CallToolResult {
     if service.is_copilot() {

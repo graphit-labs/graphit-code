@@ -88,7 +88,6 @@ async fn changed_file_withdraws_its_vectors_and_preserves_the_intact_file() -> T
             base: ConfigSnapshot::new(source.policy().installation.brand(), [])?,
             policy: owner.policy.clone(),
 
-            binding: NativeBinding::KiroV3,
             environment: vec![("PATH".into(), no_docker.path().as_os_str().to_owned())],
         },
         original.snapshot(),
@@ -182,7 +181,6 @@ async fn first_file_is_queryable_before_raw_full_eof_and_delta_preempts_tail() -
             base: ConfigSnapshot::new(source.policy().installation.brand(), [])?,
             policy: owner.policy.clone(),
 
-            binding: NativeBinding::KiroV3,
             environment: vec![("PATH".into(), no_docker.path().as_os_str().to_owned())],
         },
         original.snapshot(),
@@ -487,7 +485,6 @@ async fn incremental_scopes_preserve_unchanged_files_and_repair_missing_native_f
             base: ConfigSnapshot::new(source.policy().installation.brand(), [])?,
             policy: owner.policy.clone(),
 
-            binding: NativeBinding::KiroV3,
             environment: vec![("PATH".into(), no_docker.path().as_os_str().to_owned())],
         },
         original.snapshot(),
@@ -710,7 +707,6 @@ async fn idle_nn_releases_live_database_and_reopens_the_same_source_and_vectors(
             base: ConfigSnapshot::new(source.policy().installation.brand(), [])?,
             policy: owner.policy.clone(),
 
-            binding: graphit_hub::NativeBinding::KiroV3,
             environment: vec![("PATH".into(), no_docker.path().as_os_str().to_owned())],
         },
         original.snapshot(),

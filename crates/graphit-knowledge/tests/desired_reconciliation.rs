@@ -1,12 +1,13 @@
 use graphit_knowledge as knowledge;
 #[path = "support/desired_reconciliation_fixture.rs"]
+#[allow(dead_code, reason = "shared with the crate's private tests")]
 mod fixture;
 use arrow_array::{
     Array, DurationNanosecondArray, RecordBatch, StringArray, TimestampNanosecondArray,
 };
 use fixture::*;
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};
-use graphit_core::{brand::Brand, file_lock::Cancellation};
+use graphit_auth::Permission;
+use graphit_core::{brand::Brand, file_lock::Cancellation, module_settings::Module};
 use graphit_data::{
     knowledge_document_update::KnowledgeDocumentUpdateResult, knowledge_index::*,
     knowledge_reference_query::*, knowledge_references::*, lance_branch_store::BranchSnapshot,
@@ -53,15 +54,7 @@ async fn progressive_selection_preserves_full_bodies_digests_and_literal_referen
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::with_version(&ctx, version);
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let admin = issuer.bootstrap_admin(&caller)?;
-        let parent = issuer.admin_parent(&caller, &admin)?;
-        let (bearer, credential) = f.issue(&issuer, &parent);
-        let grant = issuer.verify(bearer.expose_for_transport(), &credential, f.scope(), &ctx)?;
-        let read = auth.admit_read(&grant, &ctx, ProjectReadModule::Knowledge)?;
-        let write = auth.admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)?;
+        let principal = f.principal();
         let guide = "\u{feff}---\r\nid: ' Manual Ω '\r\ntitle: Guia\r\ndescription: ''\r\nreferences:\r\n- target: {type: memory, id: ' literal ID ', scope: user, scope_id: 'owner β'}\r\n  relation: ' rel β '\r\n  field: ''\r\n---\r\nOlá 世界. [[b]] [[b]] [[missing]]\r\n";
         put(&f, "docs/guide.md", guide);
         put(&f, "docs/b.md", "---\nid: b\nreferences: []\n---\n# B\n");
@@ -73,8 +66,7 @@ async fn progressive_selection_preserves_full_bodies_digests_and_literal_referen
         let config = config(&[]);
         let result = reconcile_knowledge_source_changes(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &config,
             "spec",
             None,
@@ -121,7 +113,7 @@ async fn progressive_selection_preserves_full_bodies_digests_and_literal_referen
             documents,
             generation,
             ..
-        } = read_native_knowledge_index(ctx.snapshot(), &read, limits().index.read).await?
+        } = read_native_knowledge_index(ctx.snapshot(), &principal, limits().index.read).await?
         else {
             panic!()
         };
@@ -137,7 +129,7 @@ async fn progressive_selection_preserves_full_bodies_digests_and_literal_referen
             read: references, ..
         } = read_native_knowledge_reference_query(
             ctx.snapshot(),
-            &read,
+            &principal,
             KnowledgeReferenceQuery {
                 outgoing: Some(" Manual Ω "),
                 incoming: None,
@@ -168,21 +160,14 @@ async fn existing_selection_noop_updates_omission_return_rename_and_foreign_inte
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let principal = f.principal();
     put(&f, "docs/a.md", "---\nid: a\nreferences: []\n---\n# A\n");
     put(&f, "docs/b.md", "---\nid: b\n---\n# B\n");
     let config = config(&[("knowledge.include_readme", serde_json::json!(false))]);
     let mut generation = generation(
         reconcile_knowledge_source_changes(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &config,
             "page",
             None,
@@ -223,8 +208,7 @@ async fn existing_selection_noop_updates_omission_return_rename_and_foreign_inte
     generation.version = store.snapshot().version();
     let result = reconcile_knowledge_source_changes(
         ctx.snapshot(),
-        &read,
-        &write,
+        &principal,
         &config,
         "page",
         None,
@@ -255,8 +239,7 @@ async fn existing_selection_noop_updates_omission_return_rename_and_foreign_inte
     generation = updated(
         reconcile_knowledge_source_changes(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &config,
             "page",
             Some(&delta),
@@ -280,8 +263,7 @@ async fn existing_selection_noop_updates_omission_return_rename_and_foreign_inte
     generation = updated(
         reconcile_knowledge_source_changes(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &config,
             "page",
             None,
@@ -310,8 +292,7 @@ async fn existing_selection_noop_updates_omission_return_rename_and_foreign_inte
     generation = updated(
         reconcile_knowledge_source_changes(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &config,
             "page",
             None,
@@ -337,8 +318,7 @@ async fn existing_selection_noop_updates_omission_return_rename_and_foreign_inte
     generation = updated(
         reconcile_knowledge_source_changes(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &config,
             "page",
             None,
@@ -367,8 +347,7 @@ async fn existing_selection_noop_updates_omission_return_rename_and_foreign_inte
     generation = updated(
         reconcile_knowledge_source_changes(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &config,
             "page",
             Some(&moved),
@@ -397,8 +376,7 @@ async fn existing_selection_noop_updates_omission_return_rename_and_foreign_inte
     generation = updated(
         reconcile_knowledge_source_changes(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &config,
             "page",
             Some(&removed_directory),
@@ -422,8 +400,7 @@ async fn existing_selection_noop_updates_omission_return_rename_and_foreign_inte
     generation = updated(
         reconcile_knowledge_source_changes(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &config,
             "page",
             None,
@@ -448,8 +425,7 @@ async fn existing_selection_noop_updates_omission_return_rename_and_foreign_inte
     generation = updated(
         reconcile_knowledge_source_changes(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &config,
             "page",
             None,
@@ -472,19 +448,12 @@ async fn ordinary_brand_operations_original_and_selection_errors_precede_bootstr
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let principal = f.principal();
     let wrong = config_brand(&[], Brand::new("other").unwrap());
     assert!(matches!(
         reconcile_knowledge_source_changes(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &wrong,
             "page",
             None,
@@ -503,79 +472,28 @@ async fn ordinary_brand_operations_original_and_selection_errors_precede_bootstr
             .exists()
     );
     let config = config(&[]);
-    let memory =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Memory)?;
-    assert!(matches!(
-        reconcile_knowledge_source_changes(
-            ctx.snapshot(),
-            &memory,
-            &write,
-            &config,
-            "page",
-            None,
-            &|_| {},
-            &|| Ok(()),
-            limits()
-        )
-        .await,
-        Err(KnowledgeDesiredReconciliationError::WrongAdmission)
-    ));
-    let memory_write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Memory)?;
-    assert!(matches!(
-        reconcile_knowledge_source_changes(
-            ctx.snapshot(),
-            &read,
-            &memory_write,
-            &config,
-            "page",
-            None,
-            &|_| {},
-            &|| Ok(()),
-            limits()
-        )
-        .await,
-        Err(KnowledgeDesiredReconciliationError::WrongAdmission)
-    ));
-    let other_cancel = Cancellation::default();
-    let other = request(&other_cancel);
-    assert!(matches!(
-        reconcile_knowledge_source_changes(
-            other.snapshot(),
-            &read,
-            &write,
-            &config,
-            "page",
-            None,
-            &|_| {},
-            &|| Ok(()),
-            limits()
-        )
-        .await,
-        Err(KnowledgeDesiredReconciliationError::DifferentRequest)
-    ));
-    let version = f.named_version("other version");
-    let named = auth.admit_authenticated_write(
-        &caller,
-        &ctx,
-        f.scope_for(&version),
-        ProjectWriteOperation::Knowledge,
-    )?;
-    assert!(matches!(
-        reconcile_knowledge_source_changes(
-            ctx.snapshot(),
-            &read,
-            &named,
-            &config,
-            "page",
-            None,
-            &|_| {},
-            &|| Ok(()),
-            limits()
-        )
-        .await,
-        Err(KnowledgeDesiredReconciliationError::ScopeMismatch)
-    ));
+    for perms in [
+        &[Permission::Read(Module::Memory)][..],
+        &[Permission::Read(Module::Knowledge)][..],
+        &[Permission::MutateModule(Module::Knowledge)][..],
+    ] {
+        assert!(matches!(
+            reconcile_knowledge_source_changes(
+                ctx.snapshot(),
+                &f.principal_with(perms),
+                &config,
+                "page",
+                None,
+                &|_| {},
+                &|| Ok(()),
+                limits()
+            )
+            .await,
+            Err(KnowledgeDesiredReconciliationError::Auth(
+                graphit_auth::AuthError::Denied
+            ))
+        ));
+    }
     assert!(!f.project.runtime_root().exists());
     assert_no_birth(&f);
     Ok(())
@@ -591,14 +509,10 @@ async fn malformed_late_files_preserve_confirmed_prefix_and_pending_source()
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let read = auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-        let write = auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+        let principal = f.principal();
         put(&f, "docs/a.md", "---\nid: a\n---\n# Valid prefix\n");
         put(&f, "docs/z.md", late);
-        let error = reconcile_knowledge_source_changes(ctx.snapshot(), &read, &write,
+        let error = reconcile_knowledge_source_changes(ctx.snapshot(), &principal,
             &config(&[("knowledge.include_readme",serde_json::json!(false))]),
             "page", None, &|_| {}, &|| Ok(()), limits()).await.unwrap_err();
         let KnowledgeDesiredReconciliationError::Published { publication, pending_paths, cause } = error else {
@@ -621,17 +535,7 @@ async fn real_capture_mapping_projection_and_data_limits_accept_equality_and_rej
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let read =
-            auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-        let write = auth.admit_authenticated_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            ProjectWriteOperation::Knowledge,
-        )?;
+        let principal = f.principal();
         let a = format!(
             "---\nid: a\n---\n# A\n[[bbbb]] [[bbbb]]\n{}",
             "x".repeat(128)
@@ -655,8 +559,7 @@ async fn real_capture_mapping_projection_and_data_limits_accept_equality_and_rej
         }
         let result = reconcile_knowledge_source_changes(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &config,
             "page",
             None,

@@ -4,7 +4,7 @@ use crate::task_server::{
     browser::codec::{self, AdmittedSelection, Body},
     request::Arguments,
 };
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::{
     knowledge_document_lifecycle::{
@@ -293,8 +293,7 @@ enum HeadRead<'a> {
 )]
 pub(crate) async fn read<'a>(
     request: &'a graphit_hub::policy::RequestContext<'a>,
-    caller: search::ReadIdentity<'a>,
-    admission: &'a ProjectReadAdmission<'a>,
+    admission: &'a Principal,
     policy: &TaskPolicy,
     selection: &AdmittedSelection,
     query: Query,
@@ -308,7 +307,7 @@ pub(crate) async fn read<'a>(
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         Query::Search(input) => {
             return search::read(
-                request, caller, admission, policy, selection, &input, resources, context,
+                request, admission, policy, selection, &input, resources, context,
             )
             .await;
         }
@@ -339,8 +338,13 @@ pub(crate) async fn read<'a>(
             )?
         }
         Query::Page(input) => {
-            let native =
-                knowledge_index::read_native_knowledge_page(admission, &input.slug, limits).await?;
+            let native = knowledge_index::read_native_knowledge_page(
+                original,
+                admission,
+                &input.slug,
+                limits,
+            )
+            .await?;
             let focused_source = match &native {
                 KnowledgeIndexPageRead::Published {
                     page:

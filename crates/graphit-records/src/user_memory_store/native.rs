@@ -1,10 +1,11 @@
 use super::*;
 use crate::memory_store::MemoryStoreError;
-use graphit_auth::{Obligation, UserMemoryWriteOperation, UserReadAdmission, UserWriteAdmission};
+use graphit_auth::{Permission, Principal, RemoteRecordStorage, authorize};
 use graphit_core::{
     artifact_store::{PublicationScope, StoreOwner},
     file_io::SnapshotContext,
     file_lock::FileLock,
+    module_settings::Module,
 };
 use graphit_data::{
     lance_branch_store::{BranchSnapshot, LanceBranchStore},
@@ -24,21 +25,17 @@ pub(super) fn owner(scope: &PublicationScope) -> Result<UserMemoryOwner, MemoryS
         _ => Err(MemoryStoreError::WrongAdmission),
     }
 }
+/// USER Memory reads need `ReadUser` and `Read(Memory)`.
 pub(super) fn check_read(
     original: &Arc<SnapshotContext>,
-    admission: &UserReadAdmission<'_>,
+    principal: &Principal,
 ) -> Result<(), MemoryStoreError> {
     original.check()?;
-    if !Arc::ptr_eq(original, admission.request()?.snapshot()) {
-        return Err(MemoryStoreError::DifferentRequest);
-    }
-    admission.recheck()?;
-    let scope = admission.user()?;
-    if owner(scope)?.identity != *admission.identity()? {
-        return Err(MemoryStoreError::WrongAdmission);
-    }
+    authorize(principal, Permission::ReadUser)?;
+    authorize(principal, Permission::Read(Module::Memory))?;
     Ok(())
 }
+/// USER Memory writes need `MutateUser` plus `WriteMemory` or, when fenced, `WriteFencedMemory`.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum UserWritePolicy {
     Ordinary,
@@ -48,33 +45,30 @@ impl UserWritePolicy {
     pub fn check(
         self,
         original: &Arc<SnapshotContext>,
-        admission: &UserWriteAdmission<'_>,
+        principal: &Principal,
     ) -> Result<(), MemoryStoreError> {
         original.check()?;
-        if !Arc::ptr_eq(original, admission.request()?.snapshot()) {
-            return Err(MemoryStoreError::DifferentRequest);
-        }
-        let (operation, obligation) = match self {
-            Self::Ordinary => (UserMemoryWriteOperation::Memory, Obligation::Unconditional),
-            Self::Fenced => (
-                UserMemoryWriteOperation::FencedMemory,
-                Obligation::MemoryFenceRequired,
-            ),
-        };
-        if admission.operation()? != operation
-            || admission.recheck()? != obligation
-            || owner(admission.user()?)?.identity != *admission.identity()?
-        {
-            return Err(MemoryStoreError::WrongAdmission);
-        }
+        authorize(principal, Permission::MutateUser)?;
+        authorize(
+            principal,
+            match self {
+                Self::Ordinary => Permission::WriteMemory,
+                Self::Fenced => Permission::WriteFencedMemory,
+            },
+        )?;
         Ok(())
     }
 }
 pub(super) fn check_write(
     original: &Arc<SnapshotContext>,
-    admission: &UserWriteAdmission<'_>,
+    principal: &Principal,
 ) -> Result<(), MemoryStoreError> {
-    UserWritePolicy::Ordinary.check(original, admission)
+    UserWritePolicy::Ordinary.check(original, principal)
+}
+pub(super) async fn storage(
+    principal: &Principal,
+) -> Result<Option<RemoteRecordStorage>, MemoryStoreError> {
+    crate::storage::user_storage(principal).await
 }
 pub(super) fn uri(scope: &PublicationScope) -> Result<String, MemoryStoreError> {
     scope
@@ -92,13 +86,13 @@ pub(super) struct ReadPin {
 }
 pub(super) async fn read_pin(
     original: &Arc<SnapshotContext>,
-    admission: &UserReadAdmission<'_>,
+    admission: &Principal,
 ) -> Result<Option<ReadPin>, MemoryStoreError> {
     read_pin_with_check(original, admission, || Ok(())).await
 }
 pub(super) async fn read_pin_with_check(
     original: &Arc<SnapshotContext>,
-    admission: &UserReadAdmission<'_>,
+    admission: &Principal,
     extra: impl Fn() -> Result<(), MemoryStoreError>,
 ) -> Result<Option<ReadPin>, MemoryStoreError> {
     let check = || {
@@ -110,13 +104,13 @@ pub(super) async fn read_pin_with_check(
         original,
         admission.user()?,
         check,
-        admission.record_storage().await?,
+        storage(admission).await?,
     )
     .await
 }
 pub(super) async fn read_write_pin(
     original: &Arc<SnapshotContext>,
-    admission: &UserWriteAdmission<'_>,
+    admission: &Principal,
     policy: UserWritePolicy,
 ) -> Result<Option<ReadPin>, MemoryStoreError> {
     policy.check(original, admission)?;
@@ -124,7 +118,7 @@ pub(super) async fn read_write_pin(
         original,
         admission.user()?,
         || policy.check(original, admission),
-        admission.record_storage().await?,
+        storage(admission).await?,
     )
     .await
 }
@@ -132,7 +126,7 @@ async fn open_read_pin(
     original: &Arc<SnapshotContext>,
     scope: &PublicationScope,
     check: impl Fn() -> Result<(), MemoryStoreError>,
-    storage: Option<graphit_auth::RemoteRecordStorage>,
+    storage: Option<RemoteRecordStorage>,
 ) -> Result<Option<ReadPin>, MemoryStoreError> {
     check()?;
     if let Some(storage) = storage {
@@ -186,18 +180,14 @@ impl WritePin {
     pub fn check(
         &self,
         original: &Arc<SnapshotContext>,
-        admission: &UserWriteAdmission<'_>,
+        admission: &Principal,
     ) -> Result<(), MemoryStoreError> {
-        self.policy.check(original, admission)?;
-        if self.owner != owner(admission.user()?)? {
-            return Err(MemoryStoreError::WrongAdmission);
-        }
-        Ok(())
+        self.policy.check(original, admission)
     }
 }
 pub(super) async fn acquire(
     original: &Arc<SnapshotContext>,
-    admission: &UserWriteAdmission<'_>,
+    admission: &Principal,
     create: bool,
 ) -> Result<Option<WritePin>, MemoryStoreError> {
     acquire_with_check(
@@ -211,7 +201,7 @@ pub(super) async fn acquire(
 }
 pub(super) async fn acquire_with_check(
     original: &Arc<SnapshotContext>,
-    admission: &UserWriteAdmission<'_>,
+    admission: &Principal,
     create: bool,
     policy: UserWritePolicy,
     extra: impl Fn() -> Result<(), MemoryStoreError>,
@@ -222,7 +212,7 @@ pub(super) async fn acquire_with_check(
     };
     check()?;
     let scope = admission.user()?;
-    if let Some(storage) = admission.record_storage().await? {
+    if let Some(storage) = storage(admission).await? {
         check()?;
         storage.check()?;
         let opened =
@@ -304,6 +294,6 @@ pub(super) fn generation(pin: &BranchSnapshot, owner: &UserMemoryOwner) -> UserM
         inherited_target: pin.inherited_target().map(str::to_owned),
     }
 }
-pub(super) fn actor(admission: &UserWriteAdmission<'_>) -> Result<String, MemoryStoreError> {
-    Ok(admission.actor()?.identifier().to_string())
+pub(super) fn actor(admission: &Principal) -> Result<String, MemoryStoreError> {
+    Ok(admission.actor().identifier().to_string())
 }

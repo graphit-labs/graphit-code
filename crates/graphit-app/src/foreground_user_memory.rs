@@ -8,15 +8,15 @@ use crate::{
     },
 };
 use graphit_auth::{
-    AuthError, AuthenticatedCaller, RoleIssuer, ServiceUseError, UserReadAdmission,
-    broker::{BrokerVerifier, oauth::web::AuthenticatedWebCaller},
+    AuthError, Principal, PrincipalKind, RoleIssuer, ServicePurpose, ServiceUseError,
+    broker::BrokerVerifier, profile::ProviderKind,
 };
 use graphit_core::{
-    artifact_store::{PublicationScope, StoreOwner, UserIdentity},
-    file_io::SnapshotContext,
-    project_paths::InstallationPaths,
+    artifact_store::StoreOwner, config::ConfigSnapshot, file_io::SnapshotContext,
+    file_lock::Cancellation,
 };
-use graphit_hub::{native::ContentLimits, policy::RequestContext};
+use graphit_hub::native::ContentLimits;
+use graphit_hub::policy::HubResourcePolicy;
 use graphit_records::{
     memory_store::{Memory, MemoryStoreError},
     user_memory_store::{
@@ -25,24 +25,46 @@ use graphit_records::{
     },
 };
 use serde::{Deserialize, Serialize};
-use std::{io, sync::Arc};
+use std::{io, sync::Arc, time::Instant};
 
-/// Capture a verifier only when the installation has selected a Native account.
+/// The active Broker profile's verifier, when the installation owner uses a Native account;
+/// `None` when it uses the private local USER namespace.
 pub(crate) async fn native_verifier(
     issuer: &RoleIssuer,
-    caller: &AuthenticatedCaller<'_>,
+    caller: &Principal,
     cache: Option<&graphit_daemon::broker_verifiers::BrokerVerifierCache>,
 ) -> io::Result<Option<Arc<BrokerVerifier>>> {
-    if caller.uses_local_user_memory().map_err(io::Error::other)? {
+    if !matches!(caller.kind(), PrincipalKind::Runtime) || caller.user().is_ok() {
         return Ok(None);
     }
-    issuer.prepare_native_record_access(caller).await?;
-    let (binding, revision) = caller.native_provider().map_err(io::Error::other)?;
+    let snapshot = issuer.store().load().map_err(io::Error::other)?;
+    let (provider, _) = snapshot.document().active().map_err(io::Error::other)?;
+    let ProviderKind::Broker(binding) = &provider.config().kind else {
+        return Err(io::Error::other(AuthError::Denied));
+    };
     let cache = cache.ok_or_else(|| io::Error::other("Native verifier unavailable"))?;
-    cache
-        .get_native(&binding, revision)
-        .map(Some)
-        .map_err(io::Error::other)
+    let verifier = cache
+        .get_native(binding, provider.revision())
+        .map_err(io::Error::other)?;
+    // Native authentication verifies the stored access token: renew it first when due.
+    if matches!(
+        issuer.service(caller, ServicePurpose::PresenceRead),
+        Err(ServiceUseError::NeedsRefresh)
+    ) {
+        let config = ConfigSnapshot::new(issuer.installation().brand(), [])?;
+        let policy = HubResourcePolicy::resolve(&config).map_err(io::Error::other)?;
+        let cancellation = Cancellation::default();
+        let request = policy
+            .request_context(Instant::now(), &cancellation)
+            .map_err(io::Error::other)?;
+        if let Err(error) = crate::record_storage::refresh_native(issuer, &verifier, &request).await
+            // Another caller may have rotated the same account meanwhile.
+            && issuer.service(caller, ServicePurpose::PresenceRead).is_err()
+        {
+            return Err(error);
+        }
+    }
+    Ok(Some(verifier))
 }
 
 #[derive(Deserialize)]
@@ -129,35 +151,6 @@ impl From<io::Error> for CaptureError {
     }
 }
 
-pub(crate) fn capture<'a>(
-    issuer: &'a RoleIssuer,
-    installation: &'a PublicationScope,
-    caller: &'a AuthenticatedWebCaller<'a>,
-    verifier: &'a BrokerVerifier,
-    original: &'a RequestContext<'a>,
-) -> Result<PublicationScope, CaptureError> {
-    original.snapshot().check()?;
-    let StoreOwner::Installation { installation_id } = installation.owner() else {
-        return Err(AuthError::Denied.into());
-    };
-    let verified = issuer.user_from_web(caller, verifier, original)?;
-    let identity = UserIdentity::new(
-        verified.issuer()?.to_owned(),
-        verified.subject()?.to_owned(),
-    )?;
-    let paths = InstallationPaths::resolve(
-        installation.brand().clone(),
-        installation.owner_root(),
-        None,
-        Some(installation.owner_root()),
-    )?;
-    Ok(PublicationScope::user(
-        &paths,
-        installation_id.clone(),
-        identity,
-    )?)
-}
-
 #[derive(Serialize)]
 pub(crate) struct Response<'a, T> {
     pub(crate) scope_id: &'a UserMemoryScopeId,
@@ -176,7 +169,7 @@ enum Catalogue<'a> {
 }
 pub(crate) async fn read(
     original: &Arc<SnapshotContext>,
-    admission: &UserReadAdmission<'_>,
+    admission: &Principal,
     policy: &TaskPolicy,
     query: Query,
 ) -> Result<Vec<u8>, MemoryStoreError> {
@@ -239,7 +232,6 @@ pub(crate) async fn read(
         Query::Mutation(_) => return Err(MemoryStoreError::WrongAdmission),
         Query::Search(_) => return Err(MemoryStoreError::WrongAdmission),
     };
-    admission.recheck()?;
     original.check()?;
     Ok(output)
 }

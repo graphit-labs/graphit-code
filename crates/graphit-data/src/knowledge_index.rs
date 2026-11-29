@@ -19,10 +19,8 @@ use arrow_array::{
     builder::{FixedSizeBinaryBuilder, ListBuilder, StringBuilder},
 };
 use arrow_schema::{ArrowError, DataType, Field, Fields, Schema, TimeUnit};
-use graphit_auth::{
-    AuthError, ProjectReadAdmission, ProjectReadModule, ProjectSelection, ProjectWriteAdmission,
-    ProjectWriteOperation,
-};
+use graphit_auth::{AuthError, Permission, Principal, ProjectSelection, authorize};
+use graphit_core::module_settings::Module;
 use graphit_core::{artifact_store::PublicationScope, file_io::SnapshotContext};
 use graphit_core::{artifact_store::StoreOwner, project_identity::ProjectId};
 use serde::Serialize;
@@ -190,94 +188,12 @@ pub enum KnowledgeIndexError {
     LimitExceeded(&'static str),
     Overflow(&'static str),
     DuplicateSlug,
-    WrongAdmission,
-    DifferentRequest,
     WriterAcquisition(tokio::task::JoinError),
     InitialTargetChanged,
     PartialDefault {
         generation: KnowledgeGeneration,
         cause: Box<KnowledgeIndexError>,
     },
-}
-impl KnowledgeIndexError {
-    // Auth may observe expiry inside its recheck, after our initial check.
-    // Recover only this same Original's real error; retain every other cause.
-    fn with_original_request(self, original: &SnapshotContext) -> Self {
-        match self {
-            Self::Auth(AuthError::Request) => original
-                .check()
-                .err()
-                .map(Self::Request)
-                .unwrap_or(Self::Auth(AuthError::Request)),
-            cause => cause,
-        }
-    }
-}
-
-#[cfg(test)]
-mod request_cause_tests {
-    use super::*;
-    use graphit_core::file_lock::Cancellation;
-    use std::time::Instant;
-
-    #[test]
-    fn auth_request_recovers_same_original_cancellation_and_deadline() {
-        let cancellation = Cancellation::default();
-        let original = SnapshotContext::new(
-            Instant::now() + Duration::from_secs(60),
-            cancellation.clone(),
-        );
-        original.check().unwrap();
-        cancellation.cancel();
-        let cause = KnowledgeIndexError::Auth(AuthError::Request).with_original_request(&original);
-        assert!(
-            matches!(cause, KnowledgeIndexError::Request(e) if e.kind() == io::ErrorKind::Interrupted)
-        );
-
-        let expired = SnapshotContext::new(Instant::now(), Cancellation::default());
-        let cause = KnowledgeIndexError::Auth(AuthError::Request).with_original_request(&expired);
-        assert!(
-            matches!(cause, KnowledgeIndexError::Request(e) if e.kind() == io::ErrorKind::TimedOut)
-        );
-    }
-
-    #[test]
-    fn live_auth_request_denial_and_existing_io_keep_their_cause() {
-        let cancellation = Cancellation::default();
-        let original = SnapshotContext::new(
-            Instant::now() + Duration::from_secs(60),
-            cancellation.clone(),
-        );
-        assert!(matches!(
-            KnowledgeIndexError::Auth(AuthError::Request).with_original_request(&original),
-            KnowledgeIndexError::Auth(AuthError::Request)
-        ));
-        cancellation.cancel();
-        for auth in [AuthError::Denied, AuthError::Expired, AuthError::State] {
-            assert!(matches!(
-                KnowledgeIndexError::Auth(auth).with_original_request(&original),
-                KnowledgeIndexError::Auth(actual) if actual == auth
-            ));
-        }
-        let inner = Box::new(io::Error::other("existing IO cause"));
-        let pointer = &*inner as *const io::Error;
-        let inner: Box<dyn Error + Send + Sync> = inner;
-        let cause =
-            KnowledgeIndexError::Request(io::Error::new(io::ErrorKind::PermissionDenied, inner))
-                .with_original_request(&original);
-        let KnowledgeIndexError::Request(actual) = cause else {
-            panic!("existing IO category changed");
-        };
-        assert_eq!(actual.kind(), io::ErrorKind::PermissionDenied);
-        assert!(std::ptr::eq(
-            actual
-                .get_ref()
-                .unwrap()
-                .downcast_ref::<io::Error>()
-                .unwrap(),
-            pointer,
-        ));
-    }
 }
 impl fmt::Display for KnowledgeIndexError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -332,51 +248,23 @@ impl From<lance_branch::BranchError> for KnowledgeIndexError {
     }
 }
 
-pub(crate) fn check_read(
-    original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
-) -> Result<(), KnowledgeIndexError> {
-    check_read_project(original, admission).map(|_| ())
-}
-
-pub(crate) fn check_read_project<'admission, 'request>(
-    original: &Arc<SnapshotContext>,
-    admission: &'admission ProjectReadAdmission<'request>,
-) -> Result<&'admission ProjectSelection<'request>, KnowledgeIndexError> {
-    if admission.module() != ProjectReadModule::Knowledge {
-        return Err(KnowledgeIndexError::WrongAdmission);
-    }
+/// Authorize a Knowledge read and return the principal's project.
+pub(crate) fn check_read_project<'p>(
+    original: &SnapshotContext,
+    principal: &'p Principal,
+) -> Result<ProjectSelection<'p>, KnowledgeIndexError> {
+    authorize(principal, Permission::Read(Module::Knowledge))?;
     original.check()?;
-    let (project, request) = admission
-        .project_and_request()
-        .map_err(|cause| KnowledgeIndexError::from(cause).with_original_request(original))?;
-    if !Arc::ptr_eq(original, request.snapshot()) {
-        return Err(KnowledgeIndexError::DifferentRequest);
-    }
-    Ok(project)
+    Ok(principal.project()?)
 }
-pub(crate) fn check_write(
-    original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
-) -> Result<(), KnowledgeIndexError> {
-    check_write_project(original, admission).map(|_| ())
-}
-
-pub(crate) fn check_write_project<'admission, 'request>(
-    original: &Arc<SnapshotContext>,
-    admission: &'admission ProjectWriteAdmission<'request>,
-) -> Result<&'admission ProjectSelection<'request>, KnowledgeIndexError> {
-    if admission.operation() != ProjectWriteOperation::Knowledge {
-        return Err(KnowledgeIndexError::WrongAdmission);
-    }
+/// Authorize a Knowledge mutation and return the principal's project.
+pub(crate) fn check_write_project<'p>(
+    original: &SnapshotContext,
+    principal: &'p Principal,
+) -> Result<ProjectSelection<'p>, KnowledgeIndexError> {
+    authorize(principal, Permission::MutateModule(Module::Knowledge))?;
     original.check()?;
-    let (project, request) = admission
-        .project_and_request()
-        .map_err(|cause| KnowledgeIndexError::from(cause).with_original_request(original))?;
-    if !Arc::ptr_eq(original, request.snapshot()) {
-        return Err(KnowledgeIndexError::DifferentRequest);
-    }
-    Ok(project)
+    Ok(principal.project()?)
 }
 pub(crate) struct LocalKnowledgeCorpus {
     pub(crate) path: std::path::PathBuf,
@@ -493,9 +381,9 @@ fn finish_retirement(
 
 pub(crate) async fn retire_corpus(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
 ) -> Result<KnowledgeBranchRetirement, KnowledgeRetirementFailure> {
-    let project = check_write_project(original, admission)?;
+    let project = check_write_project(original, principal)?;
     let scope = project.scope;
     let branch = project.version.lance_branch();
     if branch.is_empty() {
@@ -506,16 +394,16 @@ pub(crate) async fn retire_corpus(
         graphit_core::local_files::directory_exists(&corpus.path).map_err(KnowledgeIndexError::from)
     };
     if !exists()? {
-        check_write(original, admission)?;
+        original.check().map_err(KnowledgeIndexError::from)?;
         return Ok(KnowledgeBranchRetirement::NoCorpus);
     }
     let writer = acquire_local_writer_lock(original, scope).await?;
     if !exists()? {
-        check_write(original, admission)?;
+        original.check().map_err(KnowledgeIndexError::from)?;
         return Ok(KnowledgeBranchRetirement::NoCorpus);
     };
     let before = || {
-        check_write(original, admission)?;
+        original.check()?;
 
         Ok(())
     };
@@ -535,9 +423,9 @@ pub(crate) async fn retire_corpus(
 /// Does not create a corpus, materialize inherited targets or alter inventory.
 pub async fn retire_native_knowledge_index(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
 ) -> Result<KnowledgeBranchRetirement, KnowledgeRetirementFailure> {
-    retire_corpus(original, admission).await
+    retire_corpus(original, principal).await
 }
 
 #[cfg(test)]
@@ -656,12 +544,12 @@ mod retirement_tests {
 /// Acquire active documents from the complete native corpus. No output precedes EOF.
 pub async fn read_native_knowledge_index(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     limits: KnowledgeIndexReadLimits,
 ) -> Result<KnowledgeIndexRead, KnowledgeIndexError> {
     let read = scan_native_knowledge_index(
         original,
-        admission,
+        principal,
         limits,
         |batch, counts, rows, before| decode_batch(batch, limits.content, counts, rows, before),
         |row: &KnowledgeDocument| row.slug.as_str(),
@@ -680,12 +568,12 @@ pub async fn read_native_knowledge_index(
 /// Source bodies remain in local SDK batches and are never copied into DTOs.
 pub async fn read_native_knowledge_dates(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     limits: KnowledgeIndexReadLimits,
 ) -> Result<KnowledgeDateRead, KnowledgeIndexError> {
     let read = scan_native_knowledge_index(
         original,
-        admission,
+        principal,
         limits,
         |batch, counts, rows, before| {
             decode_batch_inner(
@@ -748,7 +636,7 @@ pub(crate) async fn open_native_index(
 
 async fn scan_native_knowledge_index<T>(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     limits: KnowledgeIndexReadLimits,
     mut visit: impl FnMut(
         &RecordBatch,
@@ -759,17 +647,17 @@ async fn scan_native_knowledge_index<T>(
     slug: impl for<'row> Fn(&'row T) -> &'row str,
 ) -> Result<Option<(KnowledgeGeneration, Vec<T>)>, KnowledgeIndexError> {
     use futures::TryStreamExt;
-    let project = check_read_project(original, admission)?;
+    let project = check_read_project(original, principal)?;
     let scope = project.scope;
     let branch = project.version.lance_branch();
     let encoded_branch = (!branch.is_empty()).then_some(branch.as_str());
     let corpus = local_corpus(scope)?;
     if !graphit_core::local_files::directory_exists(&corpus.path)? {
-        check_read(original, admission)?;
+        original.check()?;
         return Ok(None);
     };
     let before = || {
-        check_read(original, admission)?;
+        original.check()?;
 
         Ok(())
     };
@@ -791,7 +679,7 @@ async fn scan_native_knowledge_index<T>(
         .map_err(lance_foundation::StoreError::from)?;
     before()?;
     let StoreOwner::Project { project_id } = scope.owner() else {
-        return Err(KnowledgeIndexError::WrongAdmission);
+        return Err(KnowledgeIndexError::Auth(AuthError::Denied));
     };
     let mut counts = NamespaceValidation {
         expected_project: Some(*project_id),
@@ -838,16 +726,12 @@ async fn scan_native_knowledge_index<T>(
 /// Read one exact slug from the admitted local pin through selected-stream EOF.
 /// Duplicate, namespace and integrity checks apply to matching records only.
 pub async fn read_native_knowledge_page(
-    admission: &ProjectReadAdmission<'_>,
+    original: &Arc<SnapshotContext>,
+    principal: &Principal,
     slug: &str,
     limits: KnowledgeIndexReadLimits,
 ) -> Result<KnowledgeIndexPageRead, KnowledgeIndexError> {
-    if admission.module() != ProjectReadModule::Knowledge {
-        return Err(KnowledgeIndexError::WrongAdmission);
-    }
-    let original = admission.snapshot();
-    let map_auth = |error| KnowledgeIndexError::from(error).with_original_request(original);
-    let project = admission.project().map_err(map_auth)?;
+    let project = check_read_project(original, principal)?;
     validate_slug(slug)?;
     if slug.len() > limits.content.max_identifier_bytes.get() {
         return Err(KnowledgeIndexError::LimitExceeded("identifier_bytes"));
@@ -857,11 +741,11 @@ pub async fn read_native_knowledge_page(
     let encoded_branch = (!branch.is_empty()).then_some(branch.as_str());
     let corpus = local_corpus(scope)?;
     if !graphit_core::local_files::directory_exists(&corpus.path)? {
-        admission.recheck().map_err(map_auth)?;
+        original.check()?;
         return Ok(KnowledgeIndexPageRead::NoCorpus);
     };
     let before = || {
-        admission.recheck().map_err(map_auth)?;
+        original.check()?;
 
         Ok(())
     };
@@ -873,7 +757,7 @@ pub async fn read_native_knowledge_page(
     before()?;
     let generation = generation(&uri, &pin);
     let StoreOwner::Project { project_id } = scope.owner() else {
-        return Err(KnowledgeIndexError::WrongAdmission);
+        return Err(KnowledgeIndexError::Auth(AuthError::Denied));
     };
     let page = crate::knowledge_snapshot::read_page_guarded(
         original,
@@ -895,17 +779,17 @@ pub async fn read_native_knowledge_page(
 /// and are validated before exclusion. Results are sorted without a page limit.
 pub async fn read_native_knowledge_heads(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     limits: KnowledgeHeadReadLimits,
 ) -> Result<KnowledgeHeadRead, KnowledgeIndexError> {
-    read_native_heads_selected(original, admission, limits, None).await
+    read_native_heads_selected(original, principal, limits, None).await
 }
 
 /// Point lookup of an authored source identity in the admitted PROJECT/version.
 /// Uses the existing head decoder and SDK predicate, without loading page bodies.
 pub async fn read_native_knowledge_head_by_source_path(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     source_path: &str,
     limits: KnowledgeHeadReadLimits,
 ) -> Result<KnowledgeHeadRead, KnowledgeIndexError> {
@@ -917,7 +801,7 @@ pub async fn read_native_knowledge_head_by_source_path(
     }
     let result = read_native_heads_selected(
         original,
-        admission,
+        principal,
         limits,
         Some(KnowledgeHeadLookup::SourcePath(source_path)),
     )
@@ -931,7 +815,7 @@ pub async fn read_native_knowledge_head_by_source_path(
 /// Point head/reference lookup by literal slug, without loading the destination body.
 pub async fn read_native_knowledge_head_by_slug(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     slug: &str,
     limits: KnowledgeHeadReadLimits,
 ) -> Result<KnowledgeHeadRead, KnowledgeIndexError> {
@@ -941,7 +825,7 @@ pub async fn read_native_knowledge_head_by_slug(
     }
     let result = read_native_heads_selected(
         original,
-        admission,
+        principal,
         limits,
         Some(KnowledgeHeadLookup::Slug(slug)),
     )
@@ -954,14 +838,14 @@ pub async fn read_native_knowledge_head_by_slug(
 
 async fn read_native_heads_selected(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     limits: KnowledgeHeadReadLimits,
     selection: Option<KnowledgeHeadLookup<'_>>,
 ) -> Result<KnowledgeHeadRead, KnowledgeIndexError> {
     Ok(
         match read_native_heads_projected(
             original,
-            admission,
+            principal,
             limits,
             selection,
             &HEAD_COLUMNS,
@@ -980,12 +864,12 @@ async fn read_native_heads_selected(
 /// `None` means no local corpus exists.
 pub async fn read_native_knowledge_catalogue(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     limits: KnowledgeHeadReadLimits,
 ) -> Result<Option<(KnowledgeGeneration, Vec<KnowledgeCatalogueEntry>)>, KnowledgeIndexError> {
     read_native_heads_projected(
         original,
-        admission,
+        principal,
         limits,
         None,
         &CATALOGUE_COLUMNS,
@@ -1029,7 +913,7 @@ pub async fn read_native_knowledge_catalogue(
 )]
 async fn read_native_heads_projected<T>(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     limits: KnowledgeHeadReadLimits,
     selection: Option<KnowledgeHeadLookup<'_>>,
     columns: &[&str],
@@ -1037,17 +921,17 @@ async fn read_native_heads_projected<T>(
     slug_of: impl Fn(&T) -> &str,
 ) -> Result<Option<(KnowledgeGeneration, Vec<T>)>, KnowledgeIndexError> {
     use futures::TryStreamExt;
-    let project = check_read_project(original, admission)?;
+    let project = check_read_project(original, principal)?;
     let scope = project.scope;
     let branch = project.version.lance_branch();
     let encoded_branch = (!branch.is_empty()).then_some(branch.as_str());
     let corpus = local_corpus(scope)?;
     if !graphit_core::local_files::directory_exists(&corpus.path)? {
-        check_read(original, admission)?;
+        original.check()?;
         return Ok(None);
     };
     let before = || {
-        check_read(original, admission)?;
+        original.check()?;
 
         Ok(())
     };
@@ -1077,7 +961,7 @@ async fn read_native_heads_projected<T>(
     let mut stream = stream.map_err(lance_foundation::StoreError::from)?;
     rechecked?;
     let StoreOwner::Project { project_id } = scope.owner() else {
-        return Err(KnowledgeIndexError::WrongAdmission);
+        return Err(KnowledgeIndexError::Auth(AuthError::Denied));
     };
     let mut counts = NamespaceValidation {
         expected_project: Some(*project_id),
@@ -1150,43 +1034,43 @@ async fn read_native_heads_projected<T>(
 /// A failure after default confirmation reports that default and preserves its cause.
 pub async fn publish_native_authored(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     rows: &PreparedKnowledgeDocumentRows<'_, '_>,
     limits: KnowledgeIndexWriteLimits,
 ) -> Result<KnowledgeFirstPublication, KnowledgeIndexError> {
-    publish_native_authored_inner(original, admission, rows, None, limits).await
+    publish_native_authored_inner(original, principal, rows, None, limits).await
 }
 
 /// Publish complete typed references and document state with the same atomic batch.
 pub async fn publish_native_authored_with_references(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     rows: &PreparedKnowledgeDocumentRows<'_, '_>,
     references: &PreparedKnowledgeReferences<'_>,
     limits: KnowledgeIndexWriteLimits,
 ) -> Result<KnowledgeFirstPublication, KnowledgeIndexError> {
-    publish_native_authored_inner(original, admission, rows, Some(references), limits).await
+    publish_native_authored_inner(original, principal, rows, Some(references), limits).await
 }
 
 async fn publish_native_authored_inner(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     rows: &PreparedKnowledgeDocumentRows<'_, '_>,
     references: Option<&PreparedKnowledgeReferences<'_>>,
     limits: KnowledgeIndexWriteLimits,
 ) -> Result<KnowledgeFirstPublication, KnowledgeIndexError> {
-    let project = check_write_project(original, admission)?;
+    let project = check_write_project(original, principal)?;
     let scope = project.scope;
     if let Some(references) = references {
         let StoreOwner::Project { project_id } = scope.owner() else {
-            return Err(KnowledgeIndexError::WrongAdmission);
+            return Err(KnowledgeIndexError::Auth(AuthError::Denied));
         };
         refs::check_native_source(references, *project_id)?;
     }
     let batch = encode_with_references(rows, references, original, limits.content, || {
-        check_write(original, admission)
+        original.check().map_err(KnowledgeIndexError::from)
     })?;
-    publish_native_authored_batch(original, admission, batch, &|_| {}).await
+    publish_native_authored_batch(original, principal, batch, &|_| {}).await
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1205,21 +1089,21 @@ pub(crate) enum FirstPublicationPhase {
 // authorize the exclusive native directory and the authenticated branch.
 pub(crate) async fn publish_native_authored_batch(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     batch: RecordBatch,
     phase: &(dyn Fn(FirstPublicationPhase) + Sync),
 ) -> Result<KnowledgeFirstPublication, KnowledgeIndexError> {
-    check_write(original, admission)?;
+    original.check()?;
     let NativeFirstPublicationTarget {
         writer,
         uri,
         encoded_branch,
-    } = acquire_native_first_publication_target(original, admission, phase, || {
-        check_write(original, admission)
+    } = acquire_native_first_publication_target(original, principal, phase, || {
+        original.check().map_err(KnowledgeIndexError::from)
     })
     .await?;
     let before = || {
-        check_write(original, admission)?;
+        original.check()?;
 
         Ok(())
     };
@@ -1258,22 +1142,22 @@ pub(crate) struct NativeFirstPublicationTarget {
 }
 pub(crate) async fn acquire_native_first_publication_target(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     phase: &(dyn Fn(FirstPublicationPhase) + Sync),
     caller_guard: impl Fn() -> Result<(), KnowledgeIndexError>,
 ) -> Result<NativeFirstPublicationTarget, KnowledgeIndexError> {
-    let project = check_write_project(original, admission)?;
+    let project = check_write_project(original, principal)?;
     let scope = project.scope;
     let branch = project.version.lance_branch();
     let encoded_branch = (!branch.is_empty()).then_some(branch);
     let corpus = local_corpus(scope)?;
     let uri = corpus.uri.clone();
     phase(FirstPublicationPhase::BeforeWriter);
-    check_write(original, admission)?;
+    original.check()?;
     phase(FirstPublicationPhase::WriterWaiting);
     let writer = acquire_local_writer_lock(original, scope).await?;
     phase(FirstPublicationPhase::WriterAcquired);
-    check_write(original, admission)?;
+    original.check()?;
     caller_guard()?;
     // The writer serializes publication; SDK Create CAS decides whether Main exists.
     std::fs::create_dir_all(
@@ -1282,11 +1166,11 @@ pub(crate) async fn acquire_native_first_publication_target(
             .parent()
             .ok_or(KnowledgeIndexError::InvalidField("corpus parent"))?,
     )?;
-    check_write(original, admission)?;
+    original.check()?;
     caller_guard()?;
     if graphit_core::local_files::directory_exists(&corpus.path)? {
         let before = || {
-            check_write(original, admission)?;
+            original.check()?;
             caller_guard()
         };
         if open_native_index(&uri, encoded_branch.as_deref(), &before)

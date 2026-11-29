@@ -1,7 +1,8 @@
-//! PROJECT FILE selection and HubWrite remain independent admissions.
+//! PROJECT FILE selection and HubWrite remain independent permissions.
 use super::*;
 use crate::file_publication::{self, Metadata};
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ServiceMode};
+use graphit_auth::{Permission, ServicePurpose};
+use graphit_core::module_settings::Module;
 use graphit_core::{
     artifact_store::{CapturedSourceReader, CopyPolicy, PublicationScope, SourceReadLimits},
     native_path::NativePath,
@@ -23,7 +24,7 @@ pub(super) async fn execute(
     state: &State,
     selected: &(ProjectPaths, ProjectId, VersionContext),
     input: Arguments,
-    caller: &graphit_auth::AuthenticatedCaller<'_>,
+    caller: &graphit_auth::Principal,
     request: &RequestContext<'_>,
 ) -> io::Result<Value> {
     let (paths, id, version) = selected;
@@ -35,48 +36,18 @@ pub(super) async fn execute(
     let issuer = state.auth.issuer();
     let scope = PublicationScope::project(paths, *id)?;
 
-    let authority = ProjectRecordAuthority::new(issuer);
-    let admission = authority
-        .admit_authenticated_read(
+    project_principal(caller, &scope, version, Permission::Read(Module::Hub))
+        .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
+    let service = issuer
+        .provider_service(
             caller,
-            request,
-            ScopeInput {
-                installation: state.auth.installation(),
-                project: Some(ProjectSelection {
-                    scope: &scope,
-                    version,
-                }),
-                providers: &[],
-                binding: state.policy.binding,
-                global_version: "",
-            },
-            ProjectReadModule::Hub,
+            ServicePurpose::HubWrite,
+            &input.publication.provider,
         )
         .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
-    let mut selection = issuer
-        .capture_hub_write_service(caller, &input.publication.provider)
-        .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
-    let verifier = if selection.mode().map_err(io::Error::other)? == ServiceMode::BrokerNative {
-        Some(
-            state
-                .native_verifiers
-                .as_ref()
-                .ok_or(io::ErrorKind::NotConnected)?
-                .get(&mut selection)
-                .map_err(io::Error::other)?,
-        )
-    } else {
-        None
-    };
-    let lease = match verifier.as_deref() {
-        Some(verifier) => selection.native_credential(verifier).await,
-        None => selection.credential(),
-    }
-    .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
     let before = || -> io::Result<()> {
         request.check()?;
-        admission.recheck().map_err(io::Error::other)?;
-        lease.check().map_err(io::Error::other)?;
+        service.check().map_err(io::Error::other)?;
         if !state.live_projects.is_active(paths, *id, version)? {
             return Err(io::ErrorKind::NotFound.into());
         }
@@ -109,7 +80,8 @@ pub(super) async fn execute(
         file_publication::prepare(&input.publication, *id, &reader, policy, request, &before)?;
     before()?;
     let storage = crate::native_storage_credentials::broker_credentials(
-        &lease,
+        &service,
+        request,
         *id,
         &state.native_http,
         state.native_allow_loopback_http,

@@ -692,30 +692,13 @@ async fn publish_ast_sdk(
     receipt
 }
 
-async fn fixture(broker: &Value) -> crate::source_server::test_fixture::Fixture {
-    fixture_with_web_admissions(broker, (Some("broker"), None), &[]).await
+async fn fixture(_broker: &Value) -> crate::source_server::test_fixture::Fixture {
+    fixture_with_web_admissions(&["broker"]).await
 }
+/// Web users of `providers` read imported and installed Hub content.
 async fn fixture_with_web_admissions(
-    broker: &Value,
-    providers: (Option<&str>, Option<&str>),
-    extra_rules: &[graphit_auth::ServiceRuleInput<'_>],
+    providers: &[&str],
 ) -> crate::source_server::test_fixture::Fixture {
-    use graphit_auth::{
-        CredentialSource, RemoteServiceBindingInput, ServiceOrigin, ServicePurpose,
-        ServiceRuleInput,
-    };
-    let mut rules = vec![ServiceRuleInput::Remote {
-        origin: ServiceOrigin::Web,
-        binding: RemoteServiceBindingInput::Broker {
-            provider: "broker",
-            purpose: ServicePurpose::HubRead,
-            endpoint: wire(broker, "endpoint"),
-            resource: None,
-        },
-        credential: CredentialSource::IncomingBearer,
-        incoming: None,
-    }];
-    rules.extend_from_slice(extra_rules);
     use graphit_auth::Permission;
     use graphit_core::{brand::Brand, module_settings::Module};
     let fixture = crate::source_server::test_fixture::fixture_with_web_read_providers(
@@ -724,7 +707,6 @@ async fn fixture_with_web_admissions(
         Brand::default(),
         graphit_hub::NativeBinding::KiroV3,
         &["consumer"],
-        &rules,
         providers,
     );
     configure_hub_fixture(fixture).await
@@ -873,7 +855,7 @@ fn install_record(
     );
 }
 fn remove_current_provider(fixture: &crate::source_server::test_fixture::Fixture) {
-    use graphit_auth::profile_manager::{NativeProfileManager, ProfileManagerAuthority};
+    use graphit_auth::profile_manager::NativeProfileManager;
     use graphit_core::file_lock::Cancellation;
     use graphit_hub::policy::RequestContext;
     let cancel = Cancellation::default();
@@ -886,31 +868,21 @@ fn remove_current_provider(fixture: &crate::source_server::test_fixture::Fixture
         "current provider mutation Original",
     );
     let issuer = fixture.auth.issuer();
-    let caller = checked(
-        issuer.authenticate_runtime(&fixture.raw, &original),
+    let parent = checked(
+        issuer.authenticate_runtime(&fixture.raw),
         "real Native manager caller",
     );
-    let session = checked(
-        issuer.bootstrap_admin(&caller),
-        "current administrative session",
+    let manager = checked(
+        NativeProfileManager::new(issuer, &parent, &original),
+        "profile manager",
     );
-    let parent = checked(
-        issuer.admin_parent(&caller, &session),
-        "current provider manager authority",
-    );
-    let manager = NativeProfileManager::new(issuer);
-    let snapshot = checked(
-        manager.begin(ProfileManagerAuthority::Admin(&parent)),
-        "actual provider snapshot",
-    );
-    let revision = snapshot.revision();
     let publication = checked(
-        manager.remove_provider(snapshot, "broker", false, revision),
+        manager.remove_provider("broker", false),
         "remove provider through actual manager",
     );
     assert_eq!(
         publication,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
+        graphit_auth::store::AuthPublicationEffect::Applied
     );
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1551,8 +1523,6 @@ async fn cpu_index_ast(producer: &CpuFixture) {
                 installation: producer_source.policy().installation.clone(),
                 base: producer_fixture.config().clone(),
                 policy: resources.policy.clone(),
-
-                binding: resources.binding,
                 environment: Vec::new(),
             },
             request.snapshot(),
@@ -1605,10 +1575,9 @@ async fn cpu_publish_ast(
     broker: &Value,
     store: &Arc<dyn object_store::ObjectStore>,
 ) {
-    use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ScopeInput};
-    use graphit_core::{artifact_store::PublicationScope, file_lock::Cancellation};
+    use graphit_core::file_lock::Cancellation;
     use graphit_hub::{ArtifactType, native_root::NativeRole};
-    let (producer_fixture, _, _, producer_source, producer_raw, producer_selected) = producer;
+    let (producer_fixture, _, _, producer_source, _, producer_selected) = producer;
     let resources = checked(producer_source.semantic_model(), "producer CPU resources")
         .expect("actual CPU resources");
     let cancellation = Cancellation::default();
@@ -1617,34 +1586,6 @@ async fn cpu_publish_ast(
             .policy
             .request_context(std::time::Instant::now(), &cancellation),
         "AST publication Original",
-    );
-    let issuer = resources.auth.issuer();
-    let caller = checked(
-        issuer.authenticate_runtime(producer_raw, &request),
-        "actual AST producer caller",
-    );
-    let scope = checked(
-        PublicationScope::project(&producer_selected.0, producer_selected.1),
-        "AST project selection",
-    );
-    let authority = ProjectRecordAuthority::new(issuer);
-    let admission = checked(
-        authority.admit_authenticated_read(
-            &caller,
-            &request,
-            ScopeInput {
-                installation: resources.auth.installation(),
-                project: Some(graphit_auth::ProjectSelection {
-                    scope: &scope,
-                    version: &producer_selected.2,
-                }),
-                providers: &[],
-                binding: resources.binding,
-                global_version: "",
-            },
-            ProjectReadModule::Ast,
-        ),
-        "actual AST publication admission",
     );
     let live = producer_source.live_projects();
     let capture = checked(
@@ -1737,7 +1678,6 @@ async fn cpu_publish_ast(
                 &request,
                 || {
                     request.check()?;
-                    admission.recheck().map_err(std::io::Error::other)?;
                     capture
                         .check(producer_source.policy(), producer_fixture.config(), &live)
                         .map_err(std::io::Error::other)
@@ -1756,7 +1696,6 @@ async fn cpu_publish_knowledge(
     broker: &Value,
     store: &Arc<dyn object_store::ObjectStore>,
 ) -> u64 {
-    use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ScopeInput};
     use graphit_core::{artifact_store::PublicationScope, file_lock::Cancellation};
     use graphit_hub::ArtifactType;
     let (_producer_fixture, _, _, producer_source, producer_raw, producer_selected) = producer;
@@ -1771,30 +1710,18 @@ async fn cpu_publish_knowledge(
     );
     let issuer = resources.auth.issuer();
     let caller = checked(
-        issuer.authenticate_runtime(producer_raw, &request),
+        issuer.authenticate_runtime(producer_raw),
         "actual Knowledge producer caller",
     );
     let scope = checked(
         PublicationScope::project(&producer_selected.0, producer_selected.1),
         "Knowledge project selection",
     );
-    let authority = ProjectRecordAuthority::new(issuer);
     let admission = checked(
-        authority.admit_authenticated_read(
-            &caller,
-            &request,
-            ScopeInput {
-                installation: resources.auth.installation(),
-                project: Some(graphit_auth::ProjectSelection {
-                    scope: &scope,
-                    version: &producer_selected.2,
-                }),
-                providers: &[],
-                binding: resources.binding,
-                global_version: "",
-            },
-            ProjectReadModule::Knowledge,
-        ),
+        caller.with_project(graphit_auth::ProjectSelection {
+            scope: &scope,
+            version: &producer_selected.2,
+        }),
         "actual Knowledge publication admission",
     );
     let task_policy = checked(
@@ -1805,7 +1732,6 @@ async fn cpu_publish_knowledge(
         crate::knowledge_package_export::capture_native_knowledge(
             &request,
             &admission,
-            &caller,
             checked(
                 crate::foreground_knowledge::limits(&task_policy),
                 "actual Knowledge read limits",
@@ -1840,10 +1766,7 @@ async fn cpu_publish_knowledge(
                     ),
                 },
                 &request,
-                || {
-                    request.check()?;
-                    admission.recheck().map_err(std::io::Error::other)
-                },
+                || request.check(),
             )
             .await,
             "publish real Knowledge Pair through Broker STS/S3",

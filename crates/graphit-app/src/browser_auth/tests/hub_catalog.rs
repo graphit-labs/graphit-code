@@ -19,8 +19,7 @@ fn hub_source(provider: Option<&str>) -> source_fixture::Fixture {
         Brand::default(),
         NativeBinding::KiroV3,
         &["producer"],
-        &[],
-        (None, provider),
+        &provider.into_iter().collect::<Vec<_>>(),
     )
 }
 
@@ -246,7 +245,7 @@ async fn installed_native_metadata_uses_web_admission_and_registry_pagination() 
     finish(&mut f, &source.server).await;
 }
 #[tokio::test]
-async fn installed_native_metadata_denies_unconfigured_policy_and_changed_installation() {
+async fn installed_native_metadata_denies_unconfigured_policy() {
     for provider in [None, Some("another-provider")] {
         let (source, _tasks, mut f) = setup(provider, policy()).await;
         let cookie = f.login().await;
@@ -259,17 +258,6 @@ async fn installed_native_metadata_denies_unconfigured_policy_and_changed_instal
         assert_eq!(f.issuer.project_calls.load(Ordering::SeqCst), 0);
         finish(&mut f, &source.server).await;
     }
-    let (source, _tasks, mut f) = setup(Some("broker"), policy()).await;
-    let cookie = f.login().await;
-    std::fs::rename(
-        source.paths.root(),
-        source.paths.root().with_extension("replaced"),
-    )
-    .unwrap();
-    std::fs::create_dir(source.paths.root()).unwrap();
-    let response = read(&f, &cookie, r#"{"scope":"global_installation","limit":10}"#).await;
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    finish(&mut f, &source.server).await;
 }
 #[tokio::test]
 async fn installed_native_metadata_rejects_invalid_input_and_storage_failure() {
@@ -441,52 +429,6 @@ async fn installed_native_metadata_denies_expired_signed_access_before_registry_
     // Invalid access cancels the session; the final HTTP recheck owns this error.
     assert_eq!(body, json!({"error":"session unavailable"}));
     assert_eq!(f.issuer.refresh.load(Ordering::SeqCst), refreshes + 1);
-    assert_eq!(f.issuer.userinfo.load(Ordering::SeqCst), 0);
-    assert_eq!(f.issuer.project_calls.load(Ordering::SeqCst), 0);
-}
-
-#[tokio::test]
-async fn installed_native_metadata_rechecks_installation_changed_during_refresh() {
-    let mut p = policy();
-    p.refresh_margin = Duration::from_secs(600);
-    let (source, _tasks, mut f) = setup(Some("broker"), p).await;
-    publish(&source, ArtifactType::Knowledge, "release-1");
-    let cookie = f.login().await;
-    f.issuer.hold_refresh.store(true, Ordering::Release);
-    let timeout = f.tasks.as_ref().unwrap().0.browser_policy().1;
-    let response = tokio::time::timeout(timeout + Duration::from_secs(5), async {
-        let request = async {
-            let response = read(&f, &cookie, r#"{"scope":"global_installation","limit":10}"#).await;
-            (response.status(), response.json::<Value>().await.unwrap())
-        };
-        let invalidate = async {
-            tokio::time::timeout(Duration::from_secs(2), f.issuer.refresh_started.notified())
-                .await
-                .unwrap();
-            // execute has retained its Original, but has not reached registry I/O.
-            std::fs::rename(
-                source.paths.root(),
-                source
-                    .paths
-                    .root()
-                    .with_extension("replaced-during-refresh"),
-            )
-            .unwrap();
-            let registry = source.server.policy().registry.path();
-            std::fs::create_dir_all(registry.parent().unwrap()).unwrap();
-            std::fs::write(registry, b"invalid replacement registry").unwrap();
-            f.issuer.release_refresh.notify_one();
-        };
-        let (response, ()) = tokio::join!(request, invalidate);
-        response
-    })
-    .await;
-    f.issuer.release_refresh.notify_one();
-    // The standard owner drains the request and the issuer even on a guard failure.
-    finish(&mut f, &source.server).await;
-    let (status, body) = response.expect("in-flight installation recheck response");
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(body, json!({"error":{"code":"permission_denied"}}));
     assert_eq!(f.issuer.userinfo.load(Ordering::SeqCst), 0);
     assert_eq!(f.issuer.project_calls.load(Ordering::SeqCst), 0);
 }

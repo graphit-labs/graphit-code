@@ -1,6 +1,6 @@
-//! Direct Memory tools under a real borrowed FencedMemory admission.
+//! Direct Memory tools for a principal holding `WriteFencedMemory`.
 use super::{native::WritePolicy, revision, *};
-use graphit_auth::ProjectWriteAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use std::sync::Arc;
 
@@ -23,9 +23,7 @@ mod tests {
         memory_attributes::{MemoryAttributes, MemoryClass},
         memory_store as memory_api,
     };
-    use graphit_auth::{
-        Permission, ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation,
-    };
+    use graphit_auth::Permission;
     use graphit_core::{file_lock::Cancellation, module_settings::Module};
     use graphit_hub::native::Role;
     use std::cell::Cell;
@@ -37,24 +35,16 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fenced_confirmed_sdk_delta_preserves_event_and_fresh_reobservation() {
         // This exercises the production publish composition, not SDK interception.
-        for revoked in [false, true] {
+        {
             let cancel = Cancellation::default();
             let ctx = request(&cancel);
             let f = Fixture::new(&ctx, "main");
-            let issuer = f.issuer(&ctx);
+            let issuer = f.issuer();
             let permissions = [
                 Permission::Read(Module::Memory),
                 Permission::WriteFencedMemory,
             ];
-            let (bearer, credential, run, admin) =
-                f.issue_role_for(&issuer, &ctx, f.scope(), Role::Dream, &permissions);
-            let grant = issuer
-                .verify(bearer.expose_for_transport(), &credential, f.scope(), &ctx)
-                .unwrap();
-            let authority = ProjectRecordAuthority::new(&issuer);
-            let write = authority
-                .admit_write(&grant, &ctx, ProjectWriteOperation::FencedMemory)
-                .unwrap();
+            let write = f.role(&issuer, Role::Dream, &permissions);
             let authored = CreateMemory {
                 title: "Seed".into(),
                 body: "Durable body".into(),
@@ -131,20 +121,11 @@ mod tests {
                 .await
                 .unwrap();
             let expected_version = capture.pin.version() + 1;
-            let secret =
-                std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key"))
-                    .unwrap();
-            let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-            let parent = issuer.admin_parent(&caller, &admin).unwrap();
             let checks = Cell::new(0);
             let checked = || {
                 checks.set(checks.get() + 1);
                 if checks.get() == 2 {
-                    if revoked {
-                        issuer.revoke(&parent, &bearer).unwrap();
-                    } else {
-                        cancel.cancel();
-                    }
+                    cancel.cancel();
                 }
                 capture.check(ctx.snapshot(), &write)
             };
@@ -155,41 +136,16 @@ mod tests {
             };
             assert_eq!(version, expected_version);
             assert_eq!(checks.get(), 2);
-            if revoked {
-                assert!(matches!(cause.as_ref(), MemoryStoreError::Auth(_)));
-            } else {
-                assert!(matches!(cause.as_ref(), MemoryStoreError::Request(_)));
-            }
+            assert!(matches!(cause.as_ref(), MemoryStoreError::Request(_)));
             drop(capture);
             let fresh_cancel = Cancellation::default();
             let fresh = request(&fresh_cancel);
-            let replacement = if revoked {
-                let caller = issuer.authenticate_runtime(&secret, &fresh).unwrap();
-                let parent = issuer.admin_parent(&caller, &admin).unwrap();
-                issuer
-                    .issue(&parent, &run, &credential, &permissions, &f.scope())
-                    .unwrap()
-            } else {
-                bearer
-            };
-            let fresh_grant = issuer
-                .verify(
-                    replacement.expose_for_transport(),
-                    &credential,
-                    f.scope(),
-                    &fresh,
-                )
-                .unwrap();
-            let fresh_write = authority
-                .admit_write(&fresh_grant, &fresh, ProjectWriteOperation::FencedMemory)
-                .unwrap();
-            let fresh_read = authority
-                .admit_read(&fresh_grant, &fresh, ProjectReadModule::Memory)
-                .unwrap();
+            let fresh_write = &write;
+            let fresh_read = &write;
             assert_eq!(
                 NativeMemoryStore::reobserve_fenced_mutation(
                     fresh.snapshot(),
-                    &fresh_write,
+                    fresh_write,
                     initial.id,
                     FencedMemoryMutation::Update(attempt),
                     write_limits()
@@ -198,47 +154,32 @@ mod tests {
                 .unwrap(),
                 Some(event.clone())
             );
-            let history = NativeMemoryStore::history(
-                fresh.snapshot(),
-                &fresh_read,
-                initial.id,
-                read_limits(),
-            )
-            .await
-            .unwrap()
-            .unwrap();
+            let history =
+                NativeMemoryStore::history(fresh.snapshot(), fresh_read, initial.id, read_limits())
+                    .await
+                    .unwrap()
+                    .unwrap();
             assert_eq!(history.generation.sdk_version, version);
             assert_eq!(history.current, after);
             assert_eq!(history.revisions, vec![event]);
         }
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn native_read_rechecks_cancel_and_revocation_after_acquisition() {
-        for revoked in [false, true] {
+    async fn native_read_rechecks_cancel_after_acquisition() {
+        {
             let cancel = Cancellation::default();
             let ctx = request(&cancel);
             let f = Fixture::new(&ctx, "main");
-            let issuer = f.issuer(&ctx);
-            let (bearer, credential, _run, admin) = f.issue_role_for(
+            let issuer = f.issuer();
+            let read = f.role(
                 &issuer,
-                &ctx,
-                f.scope(),
                 Role::Dream,
                 &[
                     Permission::Read(Module::Memory),
                     Permission::WriteFencedMemory,
                 ],
             );
-            let grant = issuer
-                .verify(bearer.expose_for_transport(), &credential, f.scope(), &ctx)
-                .unwrap();
-            let authority = ProjectRecordAuthority::new(&issuer);
-            let read = authority
-                .admit_read(&grant, &ctx, ProjectReadModule::Memory)
-                .unwrap();
-            let write = authority
-                .admit_write(&grant, &ctx, ProjectWriteOperation::FencedMemory)
-                .unwrap();
+            let write = read.clone();
             NativeMemoryStore::fenced_create(
                 ctx.snapshot(),
                 &write,
@@ -268,20 +209,11 @@ mod tests {
                     .unwrap()
                     .snapshot()
                     .version();
-            let secret =
-                std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key"))
-                    .unwrap();
-            let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-            let parent = issuer.admin_parent(&caller, &admin).unwrap();
             let checks = Cell::new(0);
             let error = match native::read_pin_with_check(ctx.snapshot(), &read, || {
                 checks.set(checks.get() + 1);
                 if checks.get() == 2 {
-                    if revoked {
-                        issuer.revoke(&parent, &bearer).unwrap();
-                    } else {
-                        cancel.cancel();
-                    }
+                    cancel.cancel();
                 }
                 native::check_read(ctx.snapshot(), &read)
             })
@@ -291,11 +223,7 @@ mod tests {
                 Ok(_) => panic!("late invalidation must not deliver a record snapshot"),
             };
             assert_eq!(checks.get(), 2);
-            if revoked {
-                assert!(matches!(error, MemoryStoreError::Auth(_)));
-            } else {
-                assert!(matches!(error, MemoryStoreError::Request(_)));
-            }
+            assert!(matches!(error, MemoryStoreError::Request(_)));
             assert_eq!(
                 graphit_data::lance_module_store::LanceModuleStore::open(&uri, rows::schema())
                     .await
@@ -341,7 +269,7 @@ impl NativeMemoryStore {
     /// Set important, or return the current state after a matching revision check.
     pub async fn fenced_promote(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         id: MemoryId,
         input: ChangeMemoryImportance,
         limits: MemoryStoreWriteLimits,
@@ -360,7 +288,7 @@ impl NativeMemoryStore {
     /// Clear important independently of mandatory, with the same revision precondition.
     pub async fn fenced_demote(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         id: MemoryId,
         input: ChangeMemoryImportance,
         limits: MemoryStoreWriteLimits,
@@ -379,7 +307,7 @@ impl NativeMemoryStore {
     /// Create a Memory with canonical attributes and references under FencedMemory.
     pub async fn fenced_create(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         input: FencedCreateMemory,
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
@@ -397,7 +325,7 @@ impl NativeMemoryStore {
     /// Update content/references with a current expected revision and immutable metadata.
     pub async fn fenced_update(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         id: MemoryId,
         input: FencedUpdateMemory,
         limits: MemoryStoreWriteLimits,
@@ -416,7 +344,7 @@ impl NativeMemoryStore {
     /// Archive the final state and tombstone it in one conditional publication.
     pub async fn fenced_delete(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         id: MemoryId,
         input: DeleteMemory,
         limits: MemoryStoreWriteLimits,
@@ -435,7 +363,7 @@ impl NativeMemoryStore {
     /// Reobserve the original actor/version/key/input with fresh live FencedMemory authority.
     pub async fn reobserve_fenced_create(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         input: FencedCreateMemory,
         limits: MemoryStoreWriteLimits,
     ) -> Result<MemoryCreateObservation, MemoryStoreError> {
@@ -453,7 +381,7 @@ impl NativeMemoryStore {
     /// Observe an exact historical attempt without publishing or replaying it.
     pub async fn reobserve_fenced_mutation(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         id: MemoryId,
         input: FencedMemoryMutation,
         limits: MemoryStoreWriteLimits,

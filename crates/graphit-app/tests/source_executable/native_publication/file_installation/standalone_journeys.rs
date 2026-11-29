@@ -8,13 +8,9 @@ mod remote_catalog;
 use graphit_auth::{
     profile::{
         AiService, LocalCredentials, LocalS3, OidcTokens, ProfileCredentials, ProfileData,
-        ProfileExpectation, ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source,
-        Secret,
+        ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
     },
-    store::AuthStore,
-};
-use graphit_core::auth_document::{
-    AuthDocumentLimits, AuthDocumentStore, publication::AuthPublicationEffect,
+    store::{AuthPublicationEffect, AuthStore},
 };
 use graphit_hub::{SourceRef, registry::HubRegistry};
 use std::path::{Path, PathBuf};
@@ -63,16 +59,8 @@ fn storage_client(keys: &StandaloneStorage) -> Result<Arc<dyn ObjectStore>> {
 }
 
 fn local_profiles(f: &Fixture, ready: &Ready, keys: &StandaloneStorage) -> Result {
-    let config = ConfigSnapshot::new(f.paths.brand(), [])?;
-    let policy = HubResourcePolicy::resolve(&config)?;
-    let cancellation = Cancellation::default();
-    let original = policy.request_context(Instant::now(), &cancellation)?;
     let store = AuthStore::new(
-        AuthDocumentStore::new(
-            f.paths.root().to_owned(),
-            AuthDocumentLimits::new(65536)?,
-            original.snapshot(),
-        )?,
+        f.paths.root().to_owned(),
         ProfileLimits {
             bytes: 65536,
             nodes: 4096,
@@ -81,9 +69,8 @@ fn local_profiles(f: &Fixture, ready: &Ready, keys: &StandaloneStorage) -> Resul
             providers: 16,
             profiles: 16,
         },
-        &original,
     )?;
-    let publication = store.mutate(store.load(&original)?, &original, |doc, ctx| {
+    let publication = store.mutate(|doc| {
         for (provider, profile, chain) in [(LOCAL, PROFILE, false), (CHAIN, CHAIN_PROFILE, true)] {
             doc.add_provider(
                 provider.into(),
@@ -106,18 +93,8 @@ fn local_profiles(f: &Fixture, ready: &Ready, keys: &StandaloneStorage) -> Resul
                         },
                     },
                 },
-                doc.revision(),
                 1,
-                ctx,
             )?;
-            let expected = ProfileExpectation {
-                document_revision: doc.revision(),
-                provider_revision: doc
-                    .provider(provider)
-                    .ok_or(graphit_auth::profile::ProfileError::Missing)?
-                    .revision(),
-                profile_revision: None,
-            };
             doc.replace_profile_data(
                 ProfileData {
                     name: profile.into(),
@@ -148,25 +125,14 @@ fn local_profiles(f: &Fixture, ready: &Ready, keys: &StandaloneStorage) -> Resul
                         }),
                     }),
                 },
-                expected,
                 1,
-                ctx,
             )?;
         }
         // Change only persisted presentation claims; keep the genuine signed bearer.
         let native = doc
             .profile("publication")
             .ok_or(graphit_auth::profile::ProfileError::Missing)?;
-        let native_revision = native.revision();
         let updated = native.updated_at() + 1;
-        let expected = ProfileExpectation {
-            document_revision: doc.revision(),
-            provider_revision: doc
-                .provider(PROVIDER)
-                .ok_or(graphit_auth::profile::ProfileError::Missing)?
-                .revision(),
-            profile_revision: Some(native_revision),
-        };
         doc.replace_profile_data(
             ProfileData {
                 name: "publication".into(),
@@ -186,11 +152,9 @@ fn local_profiles(f: &Fixture, ready: &Ready, keys: &StandaloneStorage) -> Resul
                     },
                 },
             },
-            expected,
             updated,
-            ctx,
         )?;
-        doc.activate("publication", doc.revision(), ctx)?;
+        doc.activate("publication")?;
         Ok(())
     })?;
     if publication != AuthPublicationEffect::Applied {

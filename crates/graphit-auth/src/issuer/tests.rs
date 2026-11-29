@@ -1,2030 +1,440 @@
 use super::*;
-use crate::{ExternalEffect, IssuerLimits, ProjectSelection, Setting};
+use crate::{
+    ExternalEffect, ServiceBinding, ServiceMode, ServicePurpose, authorize,
+    profile::{
+        AiService, DirectProtocol, LocalCredentials, LocalDevice, LocalExecution, ProfileData,
+        ProfileLimits, ProviderConfig, S3Location, Secret,
+    },
+};
 use graphit_core::{
     brand::Brand,
+    file_io::SnapshotContext,
     file_lock::Cancellation,
-    native_path::NativePath,
-    project_paths::{InstallationPaths, ProjectPaths},
-    version_context::{Checkout, VersionContext},
+    project_identity::{ProjectIdentityStore, ProjectMetadata},
+    project_paths::ProjectPaths,
+    version_context::Checkout,
 };
 use graphit_hub::native::Role;
-use graphit_hub::{
-    ArtifactType, NativeBinding, ProjectionLimits, SourceOrigin, SourceRecord, SourceRef,
-    native::ContentLimits,
-};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-mod broker_records;
-mod hub_definitions;
-mod local;
-mod native_installation;
-mod presence_credentials;
-#[path = "../profile_manager/tests.rs"]
-pub(crate) mod profile_manager;
-mod records;
-mod records_deadline;
-mod tool_owned_roles;
-mod trusted_roots;
+use tempfile::TempDir;
 
-fn limits() -> IssuerLimits {
-    IssuerLimits {
-        max_permissions: 64,
-        max_scope_bytes: 65536,
-        max_parent_bearer_bytes: 1024,
-    }
-}
-fn ttl() -> TtlPolicy {
-    TtlPolicy {
-        ttl: Duration::from_secs(900),
-        maximum: Duration::from_secs(3600),
-        refresh_margin: Duration::from_secs(120),
-    }
-}
-fn request(cancel: &Cancellation) -> RequestContext<'_> {
-    request_before(cancel, Instant::now() + Duration::from_secs(30))
-}
-fn request_before(cancel: &Cancellation, deadline: Instant) -> RequestContext<'_> {
-    RequestContext::new(
-        ContentLimits {
-            max_input_bytes: 4096,
-            max_output_bytes: 4096,
-            max_depth: 32,
-            max_nodes: 4096,
-            max_scalar_bytes: 256,
-            max_collection_entries: 64,
-        },
-        cancel,
-        deadline,
-    )
-    .unwrap()
-}
-
-fn all_permissions() -> Vec<Permission> {
-    use Permission::*;
-    let mut p = graphit_core::module_settings::Module::ALL
-        .map(Read)
-        .to_vec();
-    p.extend([
-        WriteMemory,
-        WriteOwnTask,
-        WriteFencedMemory,
-        InspectGit,
-        CoordinateTask,
-        Delegate,
-        WriteTask,
-        ReadUser,
-        MutateUser,
-        Configure,
-        ManageAuthProfiles,
-        ManageAccessGrants,
-        ManageCache,
-        External(ExternalEffect::NativeLaunch),
-        External(ExternalEffect::HookExecution),
-        External(ExternalEffect::RemoteRequest),
-        External(ExternalEffect::PublishedFilesystem),
-    ]);
-    p.extend(
-        graphit_core::module_settings::Module::ALL
-            .into_iter()
-            .filter(|m| {
-                !matches!(
-                    m,
-                    graphit_core::module_settings::Module::Task
-                        | graphit_core::module_settings::Module::Memory
-                )
-            })
-            .map(MutateModule),
-    );
-    p
-}
-struct Fixture {
+pub(crate) struct Fixture {
+    pub(crate) issuer: RoleIssuer,
     runtime: Arc<RuntimeKeyOwner>,
-    installation: PublicationScope,
-
-    project: PublicationScope,
-
-    version: VersionContext,
-    source_root: std::path::PathBuf,
-    _dir: tempfile::TempDir,
+    projects: Vec<(PublicationScope, VersionContext)>,
+    _temp: TempDir,
+}
+pub(crate) fn fixture(runtime_permissions: &[Permission]) -> Fixture {
+    let temp = TempDir::new().unwrap();
+    let paths = InstallationPaths::resolve(
+        Brand::default(),
+        temp.path(),
+        None,
+        Some(&temp.path().join("installation")),
+    )
+    .unwrap();
+    graphit_fs::create_private_directory(paths.root()).unwrap();
+    let original = SnapshotContext::service(Cancellation::default());
+    let runtime = Arc::new(RuntimeKeyOwner::start(paths.root().to_owned(), &original).unwrap());
+    let mut projects = Vec::new();
+    for name in ["first", "second"] {
+        let root = temp.path().join(name);
+        std::fs::create_dir(&root).unwrap();
+        let project = ProjectPaths::at(&root, &paths).unwrap();
+        let id = ProjectIdentityStore::at(&project)
+            .writer(Duration::from_secs(5), &Cancellation::default())
+            .unwrap()
+            .ensure(&ProjectMetadata::new(name).unwrap())
+            .unwrap();
+        let scope = PublicationScope::project(&project, id.id()).unwrap();
+        let version = VersionContext::select(&project, Checkout::NonGit, "", None, "").unwrap();
+        projects.push((scope, version));
+    }
+    let realm = PublicationScope::installation(
+        &paths,
+        InstallationId::new("test-installation").unwrap(),
+        [paths.root().to_owned()],
+    )
+    .unwrap();
+    let store = Arc::new(AuthStore::new(paths.root(), ProfileLimits::default()).unwrap());
+    let issuer = RoleIssuer::new(
+        &realm,
+        Arc::clone(&runtime),
+        store,
+        AuthPolicy {
+            runtime: runtime_permissions.to_vec(),
+            local: vec![Permission::Read(Module::Memory)],
+            ..AuthPolicy::default()
+        },
+    )
+    .unwrap();
+    Fixture {
+        issuer,
+        runtime,
+        projects,
+        _temp: temp,
+    }
 }
 impl Fixture {
-    fn new(request: &RequestContext<'_>) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let root = dir.path().join("project");
-        std::fs::create_dir(&home).unwrap();
-        std::fs::create_dir(&root).unwrap();
-        let install =
-            InstallationPaths::resolve(Brand::default(), &root, Some(&home), None).unwrap();
-        std::fs::create_dir_all(install.root().parent().unwrap()).unwrap();
-        graphit_fs::create_private_directory(install.root()).unwrap();
-        let runtime = Arc::new(
-            RuntimeKeyOwner::start(install.root().to_owned(), request.snapshot()).unwrap(),
-        );
-        let paths = ProjectPaths::at(&root, &install).unwrap();
-
-        let installation = PublicationScope::installation(
-            &install,
-            InstallationId::new("local-installation").unwrap(),
-            [paths.root().to_owned()],
-        )
-        .unwrap();
-
-        let project =
-            PublicationScope::project(&paths, "01KSH1CRFFG8Z74B5ZS78WW808".parse().unwrap())
-                .unwrap();
-        let version =
-            VersionContext::select(&paths, Checkout::NonGit, "development", None, "").unwrap();
-
-        Self {
-            runtime,
-            installation,
-
-            project,
-
-            version,
-            source_root: root,
-            _dir: dir,
-        }
+    fn project(&self, index: usize) -> ProjectSelection<'_> {
+        let (scope, version) = &self.projects[index];
+        ProjectSelection { scope, version }
     }
-    fn realm(&self) -> &PublicationScope {
-        &self.installation
+    fn key(&self) -> String {
+        let path = self.runtime.root().join("daemon/mcp.key");
+        std::fs::read_to_string(path).unwrap()
     }
-    fn scope(&self) -> ScopeInput<'_> {
-        ScopeInput {
-            installation: self.realm(),
-            project: Some(ProjectSelection {
-                scope: &self.project,
-                version: &self.version,
-            }),
-            providers: &[],
-            binding: NativeBinding::KiroV3,
-            global_version: "",
-        }
-    }
-    fn definition(
-        &self,
-        role: Role,
-        permissions: &[Permission],
-        policy: u8,
-        limits: IssuerLimits,
-    ) -> RoleDefinition {
-        self.definition_for_binding(role, permissions, policy, limits, NativeBinding::KiroV3)
-    }
-    fn definition_for_binding(
-        &self,
-        role: Role,
-        permissions: &[Permission],
-        policy: u8,
-        limits: IssuerLimits,
-        binding: NativeBinding,
-    ) -> RoleDefinition {
-        let source = self.source(role, ArtifactType::Agent);
-        RoleDefinition::new(role, &source, binding, permissions, [policy; 32], limits).unwrap()
-    }
-    fn source(&self, role: Role, artifact_type: ArtifactType) -> SourceRef {
-        let id = format!("roles/{}", role.as_str());
-        SourceRef::restore(
-            SourceRecord {
-                remote_file_origin: None,
-                archive_sha256: None,
-                origin: SourceOrigin::LocalLink,
-                producer: "01KSH1CRFFG8Z74B5ZS78WW808".parse().unwrap(),
-                artifact_type,
-                id: id.clone(),
-                physical_id: None,
-                version: "1.0.0".into(),
-                root: NativePath::new(self.source_root.clone()).unwrap(),
-            },
-            ProjectionLimits::new(128, 4096, 32, 128).unwrap(),
-        )
-        .unwrap()
-    }
-    fn auth_store(&self, request: &RequestContext<'_>) -> Arc<AuthStore> {
-        self.auth_store_policy(
-            request,
-            crate::profile::ProfileLimits {
-                bytes: 4096,
-                nodes: 4096,
-                scalar_bytes: 256,
-                collection_entries: 64,
-                providers: 16,
-                profiles: 16,
-            },
-        )
-    }
-    fn auth_store_policy(
-        &self,
-        request: &RequestContext<'_>,
-        policy: crate::profile::ProfileLimits,
-    ) -> Arc<AuthStore> {
-        let paths = InstallationPaths::resolve(
-            self.installation.brand().clone(),
-            &self.source_root,
-            None,
-            Some(self.installation.owner_root()),
-        )
-        .unwrap();
-        let physical = graphit_core::auth_document::AuthDocumentStore::new(
-            paths.root().to_owned(),
-            graphit_core::auth_document::AuthDocumentLimits::new(4096).unwrap(),
-            request.snapshot(),
-        )
-        .unwrap();
-        Arc::new(AuthStore::new(physical, policy, request).unwrap())
-    }
-    fn secret(&self) -> Zeroizing<String> {
-        Zeroizing::new(
-            std::fs::read_to_string(self.installation.owner_root().join("daemon/mcp.key")).unwrap(),
-        )
-    }
-    fn issuer(&self, request: &RequestContext<'_>, limits: IssuerLimits) -> RoleIssuer {
-        RoleIssuer::new(
-            self.realm(),
-            Arc::clone(&self.runtime),
-            self.auth_store(request),
-            authority(&all_permissions(), &all_permissions(), limits, 7200),
-            ttl(),
-            request,
-        )
-        .unwrap()
-    }
-}
-fn authority(
-    ordinary: &[Permission],
-    admin: &[Permission],
-    limits: IssuerLimits,
-    seconds: u64,
-) -> crate::IssuerAuthorityPolicy {
-    authority_result(
-        ordinary,
-        admin,
-        crate::AdminSessionPolicy {
-            lifetime: Duration::from_secs(seconds),
-            maximum: Duration::from_secs(seconds),
-        },
-        limits,
-    )
-    .unwrap()
-}
-fn authority_result(
-    ordinary: &[Permission],
-    admin: &[Permission],
-    sessions: crate::AdminSessionPolicy,
-    limits: IssuerLimits,
-) -> Result<crate::IssuerAuthorityPolicy, AuthError> {
-    crate::IssuerAuthorityPolicy::new(
-        crate::SourceAuthorityPolicy {
-            ordinary,
-            administrative: admin,
-            sessions,
-        },
-        crate::SourceAuthorityPolicy {
-            ordinary,
-            administrative: admin,
-            sessions,
-        },
-        limits,
-        deny_services(),
-    )
-}
-
-fn actor_bytes(actor: &Actor) -> [u8; 16] {
-    actor.identifier().to_bytes()
-}
-
-#[test]
-fn actor_identifier_is_stable_ulid128_from_the_originating_digest_prefix() {
-    let first = Actor::from_digest([0xa5; 32]);
-    let mut changed_tail = [0xa5; 32];
-    changed_tail[31] ^= 1;
-    let second = Actor::from_digest(changed_tail);
-    assert!(first == second);
-    assert_eq!(actor_bytes(&first), actor_bytes(&second));
-    assert_eq!(first.identifier(), second.identifier());
-    assert_eq!(first.identifier().to_bytes(), [0xa5; 16]);
-    let text = first.identifier().to_string();
-    assert_eq!(text.len(), 26);
-    assert_eq!(ulid::Ulid::from_string(&text).unwrap(), first.identifier());
-    assert_eq!(text, first.identifier().to_string());
-}
-
-#[test]
-fn actual_key_roles_scopes_and_conditional_obligations() {
-    use graphit_core::module_settings::Module;
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx, limits());
-    assert!(matches!(
-        issuer.authenticate_runtime("wrong-key-sentinel", &ctx),
-        Err(AuthError::Denied)
-    ));
-    let caller_parent = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let session_parent = issuer.bootstrap_admin(&caller_parent).unwrap();
-    let parent = issuer
-        .admin_parent(&caller_parent, &session_parent)
-        .unwrap();
-    let roles = [
-        (
-            Role::Scout,
-            Permission::Read(Module::Hub),
-            Obligation::Unconditional,
-        ),
-        (
-            Role::Tracker,
-            Permission::InspectGit,
-            Obligation::Unconditional,
-        ),
-        (Role::Scribe, Permission::WriteOwnTask, Obligation::OwnActor),
-        (
-            Role::Dream,
-            Permission::WriteFencedMemory,
-            Obligation::MemoryFenceRequired,
-        ),
-        (
-            Role::Coordinator,
-            Permission::Configure,
-            Obligation::Unconditional,
-        ),
-    ];
-    let mut actors = Vec::new();
-    for (role, permission, obligation) in roles {
-        let def = f.definition(role, &[permission], 1, limits());
-        let reference = def.reference().clone();
-        issuer.register_definition(&parent, def).unwrap();
-        let run = issuer
-            .start_run(&parent, &f.scope(), Duration::from_secs(3600))
-            .unwrap();
-        let token = issuer
-            .issue(&parent, &run, &reference, &[permission], &f.scope())
-            .unwrap();
-        assert_eq!(token.expose_for_transport().len(), 47);
-        let grant = issuer
-            .verify(token.expose_for_transport(), &reference, f.scope(), &ctx)
-            .unwrap();
-        assert_eq!(grant.authorize(permission), Ok(obligation));
-        assert_eq!(
-            grant.authorize(Permission::Delegate),
-            Err(AuthError::Denied)
-        );
-        actors.push(actor_bytes(&grant.actor().unwrap()));
-        let mut wrong = f.scope();
-        wrong.binding = NativeBinding::Codex;
-        assert!(matches!(
-            issuer.verify(token.expose_for_transport(), &reference, wrong, &ctx),
-            Err(AuthError::Denied)
-        ));
-    }
-    actors.sort();
-    actors.dedup();
-    assert_eq!(actors.len(), 5);
-    assert!(
-        RoleDefinition::new(
-            Role::Scout,
-            &SourceRef::restore(
-                SourceRecord {
-                    remote_file_origin: None,
-                    archive_sha256: None,
-                    origin: SourceOrigin::LocalLink,
-                    producer: "01KSH1CRFFG8Z74B5ZS78WW808".parse().unwrap(),
-                    artifact_type: ArtifactType::Agent,
-                    id: "bad".into(),
-                    physical_id: None,
-                    version: "1".into(),
-                    root: NativePath::new(f.source_root.clone()).unwrap(),
-                },
-                ProjectionLimits::new(128, 4096, 32, 128).unwrap()
-            )
-            .unwrap(),
-            NativeBinding::KiroV3,
-            &[Permission::Configure],
+    fn tool_role(&self, role: Role, permissions: &[Permission]) -> RoleDefinition {
+        RoleDefinition::tool_owned(
+            role,
+            self.issuer.installation().brand(),
+            graphit_hub::NativeBinding::KiroV3,
+            permissions,
             [0; 32],
-            limits()
         )
-        .is_err()
-    );
-}
-#[test]
-fn refresh_invalidates_old_nonce_preserves_actor_with_other_active_credentials() {
-    use graphit_core::module_settings::Module;
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let bounds = limits();
-    let issuer = f.issuer(&ctx, bounds);
-    let caller_parent = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let session_parent = issuer.bootstrap_admin(&caller_parent).unwrap();
-    let parent = issuer
-        .admin_parent(&caller_parent, &session_parent)
-        .unwrap();
-    let permission = Permission::Read(Module::Task);
-    let def = f.definition(Role::Scout, &[permission], 1, bounds);
-    let reference = def.reference().clone();
-    issuer.register_definition(&parent, def).unwrap();
-    let run = issuer
-        .start_run(&parent, &f.scope(), Duration::from_secs(3600))
-        .unwrap();
-    let old = issuer
-        .issue(&parent, &run, &reference, &[permission], &f.scope())
-        .unwrap();
-    let old_grant = issuer
-        .verify(old.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let actor = old_grant.actor().unwrap();
-    let sibling = issuer
-        .issue(&parent, &run, &reference, &[permission], &f.scope())
-        .unwrap();
-    let fresh = issuer.refresh(&parent, &old, &f.scope()).unwrap();
-    assert_eq!(old_grant.authorize(permission), Err(AuthError::Denied));
-    assert!(old_grant.actor().is_err());
-    assert!(old_grant.refresh_due().is_err());
-    assert_ne!(old.expose_for_transport(), fresh.expose_for_transport());
-    assert!(
-        issuer
-            .verify(old.expose_for_transport(), &reference, f.scope(), &ctx)
-            .is_err()
-    );
-    let grant = issuer
-        .verify(fresh.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    assert!(grant.actor().unwrap() == actor);
-    issuer.revoke(&parent, &fresh).unwrap();
-    assert_eq!(grant.authorize(permission), Err(AuthError::Denied));
-    assert!(issuer.refresh(&parent, &fresh, &f.scope()).is_err());
-    issuer
-        .verify(sibling.expose_for_transport(), &reference, f.scope(), &ctx)
         .unwrap()
-        .authorize(permission)
-        .unwrap();
-}
-#[test]
-fn delegation_requires_explicit_permission_and_revocation_reaches_descendants() {
-    use graphit_core::module_settings::Module;
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx, limits());
-    let caller_root = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let session_root = issuer.bootstrap_admin(&caller_root).unwrap();
-    let root = issuer.admin_parent(&caller_root, &session_root).unwrap();
-    let read = Permission::Read(Module::Task);
-    let coord = f.definition(
-        Role::Coordinator,
-        &[Permission::Delegate, read],
-        1,
-        limits(),
-    );
-    let cref = coord.reference().clone();
-    let scout = f.definition(Role::Scout, &[read], 1, limits());
-    let sref = scout.reference().clone();
-    issuer.register_definition(&root, coord).unwrap();
-    issuer.register_definition(&root, scout).unwrap();
-    let run = issuer
-        .start_run(&root, &f.scope(), Duration::from_secs(3600))
-        .unwrap();
-    let token = issuer
-        .issue(
-            &root,
-            &run,
-            &cref,
-            &[Permission::Delegate, read],
-            &f.scope(),
-        )
-        .unwrap();
-    let grant = issuer
-        .verify(token.expose_for_transport(), &cref, f.scope(), &ctx)
-        .unwrap();
-    let child = issuer
-        .delegate(&grant, &sref, &[read], Duration::from_secs(900))
-        .unwrap();
-    let childgrant = issuer
-        .verify(child.bearer.expose_for_transport(), &sref, f.scope(), &ctx)
-        .unwrap();
-    assert!(childgrant.actor().unwrap() != grant.actor().unwrap());
-    assert_eq!(childgrant.authorize(read), Ok(Obligation::Unconditional));
-    assert!(
-        issuer
-            .delegate(&childgrant, &sref, &[read], Duration::from_secs(1))
-            .is_err()
-    );
-    assert!(
-        issuer
-            .delegate(
-                &grant,
-                &sref,
-                &[Permission::Configure],
-                Duration::from_secs(1)
-            )
-            .is_err()
-    );
-    issuer.revoke(&root, &token).unwrap();
-    assert!(childgrant.authorize(read).is_err());
-    assert!(
-        issuer
-            .verify(child.bearer.expose_for_transport(), &sref, f.scope(), &ctx)
-            .is_err()
-    );
-}
-#[test]
-fn definition_rotation_run_close_restart_and_real_generation_invalidate_proofs() {
-    use graphit_core::module_settings::Module;
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx, limits());
-    let caller_root = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let session_root = issuer.bootstrap_admin(&caller_root).unwrap();
-    let root = issuer.admin_parent(&caller_root, &session_root).unwrap();
-    let read = Permission::Read(Module::Task);
-    let def = f.definition(Role::Scout, &[read], 1, limits());
-    let reference = def.reference().clone();
-    issuer.register_definition(&root, def).unwrap();
-    let run = issuer
-        .start_run(&root, &f.scope(), Duration::from_secs(3600))
-        .unwrap();
-    let token = issuer
-        .issue(&root, &run, &reference, &[read], &f.scope())
-        .unwrap();
-    let grant = issuer
-        .verify(token.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let replacement = f.definition(Role::Scout, &[read], 2, limits());
-    let rref = replacement.reference().clone();
-    issuer
-        .replace_definition(&root, &reference, replacement)
-        .unwrap();
-    assert!(grant.authorize(read).is_err());
-    let next = issuer
-        .issue(&root, &run, &rref, &[read], &f.scope())
-        .unwrap();
-    let proof = issuer
-        .verify(next.expose_for_transport(), &rref, f.scope(), &ctx)
-        .unwrap();
-    issuer.close_run(&root, &run).unwrap();
-    assert!(proof.authorize(read).is_err());
-    let run2 = issuer
-        .start_run(&root, &f.scope(), Duration::from_secs(3600))
-        .unwrap();
-    let token2 = issuer
-        .issue(&root, &run2, &rref, &[read], &f.scope())
-        .unwrap();
-    let restarted = f.issuer(&ctx, limits());
-    assert!(
-        restarted
-            .verify(token2.expose_for_transport(), &rref, f.scope(), &ctx)
-            .is_err()
-    );
-    let fresh = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    fresh.check().unwrap();
-}
-#[test]
-fn wrong_identity_version_scope_and_native_replacement_fail_without_business_writes() {
-    use graphit_core::module_settings::Module;
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let other = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx, limits());
-    let caller_root = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let session_root = issuer.bootstrap_admin(&caller_root).unwrap();
-    let root = issuer.admin_parent(&caller_root, &session_root).unwrap();
-    let read = Permission::Read(Module::Task);
-    let def = f.definition(Role::Scout, &[read], 1, limits());
-    let reference = def.reference().clone();
-    issuer.register_definition(&root, def).unwrap();
-    let run = issuer
-        .start_run(&root, &f.scope(), Duration::from_secs(3600))
-        .unwrap();
-    let token = issuer
-        .issue(&root, &run, &reference, &[read], &f.scope())
-        .unwrap();
-    let business = f.source_root.join("business-write");
-    assert!(
-        issuer
-            .verify(
-                token.expose_for_transport(),
-                &reference,
-                other.scope(),
-                &ctx
-            )
-            .is_err()
-    );
-    let paths = ProjectPaths::at(
-        &f.source_root,
-        &InstallationPaths::resolve(Brand::default(), &f.source_root, Some(&f.source_root), None)
-            .unwrap(),
-    )
-    .unwrap();
-    let version =
-        VersionContext::select(&paths, Checkout::NonGit, "other-version", None, "").unwrap();
-    let mut wrong = f.scope();
-    wrong.project.as_mut().unwrap().version = &version;
-    assert!(
-        issuer
-            .verify(token.expose_for_transport(), &reference, wrong, &ctx)
-            .is_err()
-    );
-    for malformed in [
-        "",
-        &f.secret(),
-        "gr1_bad",
-        "gr1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-        "gr1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB",
-    ] {
-        let error = match issuer.verify(malformed, &reference, f.scope(), &ctx) {
-            Ok(_) => panic!("invalid token admitted"),
-            Err(e) => e,
-        };
-        assert!(!format!("{error:?} {error}").contains(f.secret().as_str()));
     }
-    let unknown = RoleCredentialReference::new(Role::Dream, reference.source().clone(), [9; 32]);
-    assert!(
-        issuer
-            .verify(token.expose_for_transport(), &unknown, f.scope(), &ctx)
-            .is_err()
-    );
-    assert!(!business.exists());
-}
-
-struct TestClock {
-    start: Moment,
-    seconds: AtomicU64,
-    rollback: AtomicBool,
-}
-impl Clock for TestClock {
-    fn now(&self) -> Moment {
-        let duration = Duration::from_secs(self.seconds.load(Ordering::SeqCst));
-        Moment {
-            utc: if self.rollback.load(Ordering::SeqCst) {
-                self.start.utc - Duration::from_secs(1)
-            } else {
-                self.start.utc + duration
-            },
-            mono: self.start.mono + duration,
-        }
-    }
-}
-struct TestEntropy {
-    fail: AtomicBool,
-    counter: AtomicU64,
-}
-impl Entropy for TestEntropy {
-    fn fill(&self, bytes: &mut [u8]) -> Result<(), AuthError> {
-        if self.fail.load(Ordering::SeqCst) {
-            return Err(AuthError::Entropy);
-        }
-        let n = self.counter.fetch_add(1, Ordering::SeqCst) + 1;
-        bytes.fill(1);
-        bytes[..8].copy_from_slice(&n.to_le_bytes());
-        Ok(())
-    }
-}
-#[test]
-fn exact_expiry_clock_rollback_entropy_failure_and_cancellation() {
-    use graphit_core::module_settings::Module;
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let clock = Arc::new(TestClock {
-        start: Moment {
-            utc: SystemTime::now(),
-            mono: Instant::now(),
-        },
-        seconds: AtomicU64::new(0),
-        rollback: AtomicBool::new(false),
-    });
-    let entropy = Arc::new(TestEntropy {
-        fail: AtomicBool::new(false),
-        counter: AtomicU64::new(0),
-    });
-    let issuer = RoleIssuer::with_sources(
-        f.realm(),
-        Arc::clone(&f.runtime),
-        f.auth_store(&ctx),
-        authority(&all_permissions(), &all_permissions(), limits(), 7200),
-        ttl(),
-        &ctx,
-        clock.clone(),
-        entropy.clone(),
-    )
-    .unwrap();
-    let caller_root = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let session_root = issuer.bootstrap_admin(&caller_root).unwrap();
-    let root = issuer.admin_parent(&caller_root, &session_root).unwrap();
-    let read = Permission::Read(Module::Task);
-    let def = f.definition(Role::Scout, &[read], 1, limits());
-    let reference = def.reference().clone();
-    issuer.register_definition(&root, def).unwrap();
-    let run = issuer
-        .start_run(&root, &f.scope(), Duration::from_secs(3600))
-        .unwrap();
-    let token = issuer
-        .issue(&root, &run, &reference, &[read], &f.scope())
-        .unwrap();
-    let grant = issuer
-        .verify(token.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    entropy.fail.store(true, Ordering::SeqCst);
-    assert!(matches!(
-        issuer.refresh(&root, &token, &f.scope()),
-        Err(AuthError::Entropy)
-    ));
-    assert_eq!(grant.authorize(read), Ok(Obligation::Unconditional));
-    entropy.fail.store(false, Ordering::SeqCst);
-    clock.seconds.store(780, Ordering::SeqCst);
-    assert!(grant.refresh_due().unwrap());
-    clock.rollback.store(true, Ordering::SeqCst);
-    assert_eq!(grant.authorize(read), Err(AuthError::Expired));
-    clock.rollback.store(false, Ordering::SeqCst);
-    clock.seconds.store(900, Ordering::SeqCst);
-    assert_eq!(grant.authorize(read), Err(AuthError::Expired));
-    assert!(issuer.refresh(&root, &token, &f.scope()).is_err());
-    cancel.cancel();
-    assert_eq!(grant.authorize(read), Err(AuthError::Request));
-}
-#[test]
-fn delegation_denies_other_native_binding_without_changing_registry() {
-    use graphit_core::module_settings::Module;
-    let cancellation = Cancellation::default();
-    let ctx = request(&cancellation);
-    let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx, limits());
-    let caller_root = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let session_root = issuer.bootstrap_admin(&caller_root).unwrap();
-    let root = issuer.admin_parent(&caller_root, &session_root).unwrap();
-    let read = Permission::Read(Module::Task);
-    let coordinator = f.definition(
-        Role::Coordinator,
-        &[Permission::Delegate, read],
-        1,
-        limits(),
-    );
-    let coordinator_ref = coordinator.reference().clone();
-    let scout = f.definition_for_binding(Role::Scout, &[read], 1, limits(), NativeBinding::Codex);
-    let scout_ref = scout.reference().clone();
-    issuer.register_definition(&root, coordinator).unwrap();
-    issuer.register_definition(&root, scout).unwrap();
-    let run = issuer
-        .start_run(&root, &f.scope(), Duration::from_secs(3600))
-        .unwrap();
-    let token = issuer
-        .issue(
-            &root,
-            &run,
-            &coordinator_ref,
-            &[Permission::Delegate, read],
-            &f.scope(),
-        )
-        .unwrap();
-    let parent = issuer
-        .verify(
-            token.expose_for_transport(),
-            &coordinator_ref,
-            f.scope(),
-            &ctx,
-        )
-        .unwrap();
-    assert!(matches!(
-        issuer.delegate(&parent, &scout_ref, &[read], Duration::from_secs(900)),
-        Err(AuthError::Denied)
-    ));
-    let refreshed = issuer.refresh(&root, &token, &f.scope()).unwrap();
-    assert!(parent.authorize(Permission::Delegate).is_err());
-    assert!(parent.actor().is_err());
-    assert!(
-        issuer
-            .delegate(&parent, &scout_ref, &[read], Duration::from_secs(1))
-            .is_err()
-    );
-    assert!(
-        issuer
-            .verify(
-                refreshed.expose_for_transport(),
-                &coordinator_ref,
-                f.scope(),
-                &ctx
-            )
-            .is_ok()
-    );
-}
-
-#[test]
-fn concurrent_issuance_preserves_all_legitimate_credentials() {
-    use graphit_core::module_settings::Module;
-    let cancellation = Cancellation::default();
-    let ctx = request(&cancellation);
-    let f = Fixture::new(&ctx);
-    let policy = limits();
-    let issuer = f.issuer(&ctx, policy);
-    let caller_root = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let session_root = issuer.bootstrap_admin(&caller_root).unwrap();
-    let root = issuer.admin_parent(&caller_root, &session_root).unwrap();
-    let read = Permission::Read(Module::Task);
-    let definition = f.definition(Role::Scout, &[read], 1, policy);
-    let reference = definition.reference().clone();
-    issuer.register_definition(&root, definition).unwrap();
-    let run = issuer
-        .start_run(&root, &f.scope(), Duration::from_secs(3600))
-        .unwrap();
-    let tokens = std::thread::scope(|threads| {
-        let mut workers = Vec::new();
-        for _ in 0..16 {
-            let (issuer, root, run, reference, f) = (&issuer, &root, &run, &reference, &f);
-            workers.push(
-                threads.spawn(move || issuer.issue(root, run, reference, &[read], &f.scope())),
-            );
-        }
-        let mut tokens = Vec::new();
-        for worker in workers {
-            tokens.push(worker.join().unwrap().unwrap());
-        }
-        tokens
-    });
-    assert_eq!(tokens.len(), 16);
-    for token in &tokens {
-        assert!(
-            issuer
-                .verify(token.expose_for_transport(), &reference, f.scope(), &ctx)
-                .is_ok()
-        );
-    }
-    assert!(
-        issuer
-            .verify(
-                tokens[0].expose_for_transport(),
-                &reference,
-                f.scope(),
-                &ctx
-            )
-            .is_ok()
-    );
-}
-
-#[test]
-fn every_limit_requires_positive_nonoverflowing_input() {
-    type LimitSetter = fn(&mut IssuerLimits, usize);
-    let setters: [(Setting, LimitSetter); 3] = [
-        (Setting::MaxPermissions, |l, n| l.max_permissions = n),
-        (Setting::MaxScopeBytes, |l, n| l.max_scope_bytes = n),
-        (Setting::MaxParentBearerBytes, |l, n| {
-            l.max_parent_bearer_bytes = n
-        }),
-    ];
-    for (field, set) in setters {
-        for invalid in [0, usize::MAX] {
-            let mut policy = limits();
-            set(&mut policy, invalid);
-            let error = policy.validate().unwrap_err();
-            assert_eq!(error, AuthError::InvalidSetting(field));
-            assert!(error.to_string().ends_with(field.as_str()));
-        }
-    }
-    for policy in [
-        TtlPolicy {
-            ttl: Duration::ZERO,
-            ..ttl()
-        },
-        TtlPolicy {
-            maximum: Duration::ZERO,
-            ..ttl()
-        },
-        TtlPolicy {
-            refresh_margin: Duration::ZERO,
-            ..ttl()
-        },
-        TtlPolicy {
-            refresh_margin: Duration::from_secs(451),
-            ..ttl()
-        },
-        TtlPolicy {
-            refresh_margin: ttl().ttl,
-            ..ttl()
-        },
-        TtlPolicy {
-            maximum: Duration::from_secs(1),
-            ..ttl()
-        },
-    ] {
-        assert!(matches!(
-            policy.validate(),
-            Err(AuthError::InvalidSetting(_))
-        ));
+    fn local_profile(&self, mcp_key: &str, embedding: AiService) {
+        self.issuer
+            .store()
+            .mutate(|doc| {
+                doc.add_provider(
+                    "local".into(),
+                    ProviderConfig {
+                        kind: ProviderKind::Local {
+                            allow_aws_credential_chain: false,
+                            broker: None,
+                        },
+                        embedding,
+                        rerank: AiService::Disabled,
+                        s3: S3Location {
+                            bucket: None,
+                            region: None,
+                            endpoint: None,
+                            prefix: None,
+                            source: crate::profile::S3Source::LocalCredentials,
+                        },
+                    },
+                    1,
+                )?;
+                doc.replace_profile_data(
+                    ProfileData {
+                        name: "me".into(),
+                        provider: "local".into(),
+                        username: "me".into(),
+                        organization: None,
+                        teams: vec![],
+                        credentials: ProfileCredentials::Local(LocalCredentials {
+                            anonymous: false,
+                            mcp_key: Some(Secret::new(mcp_key.to_owned().into())),
+                            broker_key: None,
+                            embedding_api_key: Some(Secret::new("api-key".to_owned().into())),
+                            rerank_api_key: None,
+                            s3: None,
+                        }),
+                    },
+                    1,
+                )?;
+                doc.activate("me")
+            })
+            .unwrap();
     }
 }
 
 #[test]
-fn permission_and_parent_input_bounds_preserve_existing_grants() {
-    use graphit_core::module_settings::Module;
-    let cancellation = Cancellation::default();
-    let ctx = request(&cancellation);
-    let f = Fixture::new(&ctx);
-    let read = Permission::Read(Module::Task);
-    let mut policy = limits();
-    policy.max_parent_bearer_bytes = 64;
-    let issuer = f.issuer(&ctx, policy);
-    let caller_root = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let session_root = issuer.bootstrap_admin(&caller_root).unwrap();
-    let root = issuer.admin_parent(&caller_root, &session_root).unwrap();
-    assert!(matches!(
-        issuer.authenticate_runtime(&"a".repeat(64 + 1), &ctx),
-        Err(AuthError::Limit)
-    ));
-    let definition = f.definition(Role::Scout, &[read], 1, policy);
-    let reference = definition.reference().clone();
-    issuer.register_definition(&root, definition).unwrap();
-    issuer
-        .register_definition(&root, f.definition(Role::Tracker, &[read], 1, policy))
-        .unwrap();
-    let run = issuer
-        .start_run(&root, &f.scope(), Duration::from_secs(3600))
-        .unwrap();
-    let sibling_run = issuer
-        .start_run(&root, &f.scope(), Duration::from_secs(3600))
-        .unwrap();
-    issuer.close_run(&root, &sibling_run).unwrap();
-    let token = issuer
-        .issue(&root, &run, &reference, &[read], &f.scope())
-        .unwrap();
-    assert!(
-        issuer
-            .issue(
-                &root,
-                &run,
-                &reference,
-                &[read, Permission::Configure],
-                &f.scope()
-            )
-            .is_err()
-    );
-    issuer
-        .verify(token.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap()
-        .authorize(read)
-        .unwrap();
-    let mut one_permission = limits();
-    one_permission.max_permissions = 1;
+fn runtime_key_authenticates_only_the_live_key() {
+    let f = fixture(&[Permission::Read(Module::Task)]);
+    let principal = f.issuer.authenticate_runtime(&f.key()).unwrap();
+    assert!(matches!(principal.kind(), PrincipalKind::Runtime));
     assert_eq!(
-        f.scope().validate(
-            &InstallationId::new("local-installation").unwrap(),
-            f.installation.brand().key(),
-            &ctx,
+        f.issuer.authenticate_runtime("wrong").unwrap_err(),
+        AuthError::Denied
+    );
+    let mut wrong = f.key();
+    wrong.replace_range(0..1, if wrong.starts_with('0') { "1" } else { "0" });
+    assert!(f.issuer.authenticate_runtime(&wrong).is_err());
+    let key = f.key();
+    f.runtime
+        .remove(&SnapshotContext::service(Cancellation::default()))
+        .unwrap();
+    assert!(f.issuer.authenticate_runtime(&key).is_err());
+}
+
+#[test]
+fn authorize_allows_exactly_the_granted_permissions() {
+    let granted = [
+        Permission::Read(Module::Memory),
+        Permission::WriteMemory,
+        Permission::External(ExternalEffect::RemoteRequest),
+    ];
+    let f = fixture(&granted);
+    let principal = f.issuer.installation_principal();
+    for permission in granted {
+        assert_eq!(authorize(&principal, permission), Ok(()));
+    }
+    for permission in [
+        Permission::Read(Module::Task),
+        Permission::WriteTask,
+        Permission::WriteFencedMemory,
+        Permission::ManageAuthProfiles,
+        Permission::MutateModule(Module::Knowledge),
+        Permission::External(ExternalEffect::NativeLaunch),
+    ] {
+        assert_eq!(authorize(&principal, permission), Err(AuthError::Denied));
+    }
+}
+
+#[test]
+fn permission_codes_stay_byte_compatible() {
+    for (permission, code) in [
+        (Permission::Read(Module::Task), 0),
+        (Permission::Read(Module::Hub), Module::Hub as u16),
+        (
+            Permission::MutateModule(Module::Knowledge),
+            32 + Module::Knowledge as u16,
         ),
-        Ok(())
-    );
-    let source_definition = f.definition(Role::Scout, &[read], 1, one_permission);
-    assert_eq!(source_definition.permissions(), &[read]);
-    let mut too_short = policy;
-    too_short.max_parent_bearer_bytes -= 1;
-    let short = RoleIssuer::new(
-        f.realm(),
-        Arc::clone(&f.runtime),
-        f.auth_store(&ctx),
-        authority(&[read], &[read], too_short, 3600),
-        ttl(),
-        &ctx,
-    )
-    .unwrap();
-    assert!(matches!(
-        short.authenticate_runtime(&f.secret(), &ctx),
-        Err(AuthError::Limit)
-    ));
-}
-
-struct ControlledEntropy {
-    counter: AtomicU64,
-    calls: AtomicU64,
-    repeat: AtomicBool,
-    fail: AtomicBool,
-    cancel_next: AtomicBool,
-    cancellation: Mutex<Cancellation>,
-}
-impl Entropy for ControlledEntropy {
-    fn fill(&self, bytes: &mut [u8]) -> Result<(), AuthError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        if self.fail.load(Ordering::SeqCst) {
-            return Err(AuthError::Entropy);
-        }
-        let n = if self.repeat.load(Ordering::SeqCst) {
-            self.counter.load(Ordering::SeqCst)
-        } else {
-            self.counter.fetch_add(1, Ordering::SeqCst) + 1
-        };
-        bytes.fill(1);
-        bytes[..8].copy_from_slice(&n.to_le_bytes());
-        if self.cancel_next.swap(false, Ordering::SeqCst) {
-            self.cancellation.lock().unwrap().cancel();
-        }
-        Ok(())
+        (Permission::WriteMemory, 64),
+        (Permission::WriteOwnTask, 65),
+        (Permission::WriteFencedMemory, 66),
+        (Permission::InspectGit, 67),
+        (Permission::CoordinateTask, 68),
+        (Permission::Delegate, 69),
+        (Permission::WriteTask, 70),
+        (Permission::ReadUser, 71),
+        (Permission::MutateUser, 72),
+        (Permission::Configure, 73),
+        (Permission::ManageAuthProfiles, 74),
+        (Permission::ManageAccessGrants, 75),
+        (Permission::ManageCache, 76),
+        (Permission::External(ExternalEffect::NativeLaunch), 80),
+        (
+            Permission::External(ExternalEffect::PublishedFilesystem),
+            83,
+        ),
+    ] {
+        assert_eq!(permission.code(), Ok(code));
     }
+    assert!(Permission::MutateModule(Module::Memory).code().is_err());
 }
 
 #[test]
-fn entropy_collision_failure_and_cancel_during_nonce_leave_previous_registry_intact() {
-    use graphit_core::module_settings::Module;
-    let cancellation = Cancellation::default();
-    let ctx = request(&cancellation);
-    let f = Fixture::new(&ctx);
-    let entropy = Arc::new(ControlledEntropy {
-        counter: AtomicU64::new(0),
-        calls: AtomicU64::new(0),
-        repeat: AtomicBool::new(false),
-        fail: AtomicBool::new(false),
-        cancel_next: AtomicBool::new(false),
-        cancellation: Mutex::new(cancellation.clone()),
-    });
-    let issuer = RoleIssuer::with_sources(
-        f.realm(),
-        Arc::clone(&f.runtime),
-        f.auth_store(&ctx),
-        authority(&all_permissions(), &all_permissions(), limits(), 7200),
-        ttl(),
-        &ctx,
-        Arc::new(SystemClock),
-        entropy.clone(),
-    )
-    .unwrap();
-    let caller_root = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let session_root = issuer.bootstrap_admin(&caller_root).unwrap();
-    let root = issuer.admin_parent(&caller_root, &session_root).unwrap();
-    let read = Permission::Read(Module::Task);
-    let definition = f.definition(
-        Role::Coordinator,
-        &[Permission::Delegate, read],
-        1,
-        limits(),
+fn projects_are_selected_per_principal() {
+    let f = fixture(&[Permission::Read(Module::Ast)]);
+    let principal = f.issuer.installation_principal();
+    assert_eq!(principal.project().err(), Some(AuthError::Denied));
+    let first = principal.with_project(f.project(0)).unwrap();
+    assert!(first.project().unwrap().scope == f.project(0).scope);
+    let second = first.with_project(f.project(1)).unwrap();
+    assert!(second.project().unwrap().scope == f.project(1).scope);
+    // The installation scope is not a project.
+    let installation = f.issuer.installation().clone();
+    assert!(
+        principal
+            .with_project(ProjectSelection {
+                scope: &installation,
+                version: f.project(0).version,
+            })
+            .is_err()
     );
-    let reference = definition.reference().clone();
-    issuer.register_definition(&root, definition).unwrap();
-    let run = issuer
-        .start_run(&root, &f.scope(), Duration::from_secs(3600))
-        .unwrap();
-    let token = issuer
-        .issue(
-            &root,
-            &run,
-            &reference,
-            &[Permission::Delegate, read],
-            &f.scope(),
-        )
-        .unwrap();
-    assert_eq!(entropy.counter.load(Ordering::SeqCst), 4);
-    entropy.repeat.store(true, Ordering::SeqCst);
-    let calls = entropy.calls.load(Ordering::SeqCst);
-    assert!(matches!(
-        issuer.refresh(&root, &token, &f.scope()),
-        Err(AuthError::Entropy)
-    ));
-    assert_eq!(entropy.calls.load(Ordering::SeqCst) - calls, 8);
-    entropy.repeat.store(false, Ordering::SeqCst);
-    entropy.fail.store(true, Ordering::SeqCst);
-    assert!(matches!(
-        issuer.issue(&root, &run, &reference, &[read], &f.scope()),
-        Err(AuthError::Entropy)
-    ));
-    entropy.fail.store(false, Ordering::SeqCst);
-    entropy.cancel_next.store(true, Ordering::SeqCst);
-    assert!(matches!(
-        issuer.refresh(&root, &token, &f.scope()),
-        Err(AuthError::Request)
-    ));
-    let fresh_cancel = Cancellation::default();
-    let fresh_ctx = request(&fresh_cancel);
-    let caller_parent = issuer
-        .authenticate_runtime(&f.secret(), &fresh_ctx)
-        .unwrap();
-    let parent = issuer.admin_parent(&caller_parent, &session_root).unwrap();
-    let old = issuer
-        .verify(
-            token.expose_for_transport(),
-            &reference,
-            f.scope(),
-            &fresh_ctx,
-        )
-        .unwrap();
-    old.authorize(read).unwrap();
-    for operation in 0..4 {
-        let op_cancel = Cancellation::default();
-        let op_ctx = request(&op_cancel);
-        let caller_op_parent = issuer.authenticate_runtime(&f.secret(), &op_ctx).unwrap();
-        let op_parent = issuer
-            .admin_parent(&caller_op_parent, &session_root)
-            .unwrap();
-        let op_grant = issuer
-            .verify(token.expose_for_transport(), &reference, f.scope(), &op_ctx)
-            .unwrap();
-        *entropy.cancellation.lock().unwrap() = op_cancel.clone();
-        entropy.cancel_next.store(true, Ordering::SeqCst);
-        let error = match operation {
-            0 => issuer
-                .start_run(&op_parent, &f.scope(), Duration::from_secs(3600))
-                .err(),
-            1 => issuer
-                .issue(&op_parent, &run, &reference, &[read], &f.scope())
-                .err(),
-            2 => issuer.refresh(&op_parent, &token, &f.scope()).err(),
-            _ => issuer
-                .delegate(&op_grant, &reference, &[read], Duration::from_secs(900))
-                .err(),
-        };
-        assert_eq!(error, Some(AuthError::Request));
-        assert!(op_cancel.is_cancelled());
-        old.authorize(read).unwrap();
-    }
-    parent.check().unwrap();
 }
 
 #[test]
-fn exact_parent_expiry_caps_root_child_and_refresh_without_extending_run() {
-    use graphit_core::module_settings::Module;
-    let cancellation = Cancellation::default();
-    let ctx = request(&cancellation);
-    let f = Fixture::new(&ctx);
-    let clock = Arc::new(TestClock {
-        start: Moment {
-            utc: SystemTime::now(),
-            mono: Instant::now(),
-        },
-        seconds: AtomicU64::new(0),
-        rollback: AtomicBool::new(false),
-    });
-    let entropy = Arc::new(TestEntropy {
-        fail: AtomicBool::new(false),
-        counter: AtomicU64::new(0),
-    });
-    let issuer = RoleIssuer::with_sources(
-        f.realm(),
-        Arc::clone(&f.runtime),
-        f.auth_store(&ctx),
-        authority(&all_permissions(), &all_permissions(), limits(), 60),
-        ttl(),
-        &ctx,
-        clock.clone(),
-        entropy,
-    )
-    .unwrap();
-    let caller_root = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let session_root = issuer.bootstrap_admin(&caller_root).unwrap();
-    let root = issuer.admin_parent(&caller_root, &session_root).unwrap();
-    let read = Permission::Read(Module::Task);
-    let definition = f.definition(
-        Role::Coordinator,
-        &[Permission::Delegate, read],
-        1,
-        limits(),
+fn roles_carry_a_subset_and_stay_in_their_project() {
+    let f = fixture(&[
+        Permission::ManageAccessGrants,
+        Permission::Read(Module::Memory),
+        Permission::Read(Module::Task),
+        Permission::WriteMemory,
+    ]);
+    let owner = f.issuer.installation_principal();
+    let scribe = f.tool_role(
+        Role::Scribe,
+        &[Permission::Read(Module::Memory), Permission::WriteMemory],
     );
-    let reference = definition.reference().clone();
-    issuer.register_definition(&root, definition).unwrap();
-    let run = issuer
-        .start_run(&root, &f.scope(), Duration::from_secs(3600))
-        .unwrap();
-    let token = issuer
-        .issue(
-            &root,
-            &run,
-            &reference,
-            &[Permission::Delegate, read],
-            &f.scope(),
+    let issued = f
+        .issuer
+        .issue_role(
+            &owner,
+            &scribe,
+            f.project(0),
+            &[Permission::Read(Module::Memory)],
+            Duration::from_secs(60),
         )
         .unwrap();
-    let grant = issuer
-        .verify(token.expose_for_transport(), &reference, f.scope(), &ctx)
+    assert!(issued.bearer.expose_for_transport().starts_with("gr1_"));
+    let role = f
+        .issuer
+        .verify_role(issued.bearer.expose_for_transport())
         .unwrap();
-    let child = issuer
-        .delegate(&grant, &reference, &[read], Duration::from_secs(3600))
-        .unwrap();
-    clock.seconds.store(59, Ordering::SeqCst);
-    grant.authorize(read).unwrap();
-    let refreshed = issuer.refresh(&root, &token, &f.scope()).unwrap();
-    issuer
-        .verify(
-            child.bearer.expose_for_transport(),
-            &reference,
-            f.scope(),
-            &ctx,
-        )
-        .unwrap()
-        .authorize(read)
-        .unwrap();
-    clock.seconds.store(60, Ordering::SeqCst);
-    assert!(matches!(root.check(), Err(AuthError::Expired)));
-    for bearer in [&refreshed, &child.bearer] {
-        assert!(matches!(
-            issuer.verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx),
-            Err(AuthError::Expired)
-        ));
-    }
-    assert!(matches!(
-        issuer.refresh(&root, &refreshed, &f.scope()),
-        Err(AuthError::Expired)
-    ));
-}
-
-#[test]
-fn root_scope_authorization_denies_unconfigured_project_and_provider_roots() {
-    let cancellation = Cancellation::default();
-    let ctx = request(&cancellation);
-    let f = Fixture::new(&ctx);
-    let other = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx, limits());
-    let caller_root = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let session_root = issuer.bootstrap_admin(&caller_root).unwrap();
-    let root = issuer.admin_parent(&caller_root, &session_root).unwrap();
-    let mut scope = f.scope();
-    scope.project = other.scope().project;
-    assert!(matches!(
-        issuer.start_run(&root, &scope, Duration::from_secs(3600)),
+    assert!(matches!(role.kind(), PrincipalKind::Role { run, .. } if *run == issued.run));
+    assert_eq!(authorize(&role, Permission::Read(Module::Memory)), Ok(()));
+    assert_eq!(
+        authorize(&role, Permission::WriteMemory),
         Err(AuthError::Denied)
-    ));
-    let home = f._dir.path().join("home");
-    let paths =
-        InstallationPaths::resolve(Brand::default(), &f.source_root, Some(&home), None).unwrap();
-    let provider = PublicationScope::installation(
-        &paths,
-        InstallationId::new("local-installation").unwrap(),
-        [other.source_root.clone()],
-    )
-    .unwrap();
-    assert_eq!(provider.owner_root(), f.installation.owner_root());
-
-    let providers = [&provider];
-    let mut scope = f.scope();
-    scope.providers = &providers;
-    assert!(matches!(
-        issuer.start_run(&root, &scope, Duration::from_secs(3600)),
-        Err(AuthError::Denied)
-    ));
-    assert!(issuer.lock().unwrap().runs.is_empty());
-    assert!(issuer.lock().unwrap().tokens.is_empty());
-    root.check().unwrap();
-}
-
-#[test]
-fn unavailable_registry_fails_closed_without_exposing_secrets() {
-    use graphit_core::module_settings::Module;
-    let cancellation = Cancellation::default();
-    let ctx = request(&cancellation);
-    let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx, limits());
-    let caller_root = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let session_root = issuer.bootstrap_admin(&caller_root).unwrap();
-    let root = issuer.admin_parent(&caller_root, &session_root).unwrap();
-    let read = Permission::Read(Module::Task);
-    let definition = f.definition(Role::Scout, &[read], 1, limits());
-    let reference = definition.reference().clone();
-    issuer.register_definition(&root, definition).unwrap();
-    let run = issuer
-        .start_run(&root, &f.scope(), Duration::from_secs(3600))
-        .unwrap();
-    let token = issuer
-        .issue(&root, &run, &reference, &[read], &f.scope())
-        .unwrap();
-    let grant = issuer
-        .verify(token.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    std::thread::scope(|threads| {
+    );
+    assert!(role.with_project(f.project(0)).is_ok());
+    assert_eq!(
+        role.with_project(f.project(1)).err(),
+        Some(AuthError::Denied)
+    );
+    // Not in the definition, or not held by the parent.
+    for permissions in [
+        &[Permission::Read(Module::Task)][..],
+        &[Permission::WriteOwnTask][..],
+    ] {
         assert!(
-            threads
-                .spawn(|| {
-                    let _guard = issuer.state.lock().unwrap();
-                    panic!("test registry failure");
-                })
-                .join()
+            f.issuer
+                .issue_role(
+                    &owner,
+                    &scribe,
+                    f.project(0),
+                    permissions,
+                    Duration::from_secs(60)
+                )
                 .is_err()
         );
-    });
-    for result in [root.check(), grant.authorize(read).map(|_| ())] {
-        let error = result.unwrap_err();
-        assert_eq!(error, AuthError::State);
-        assert!(!format!("{error:?} {error}").contains(f.secret().as_str()));
-        assert!(!format!("{error:?} {error}").contains(token.expose_for_transport()));
     }
-    let encoded_reference = reference.encode(4096, &ctx).unwrap();
+    // A role cannot mint roles.
     assert!(
-        !std::str::from_utf8(&encoded_reference)
-            .unwrap()
-            .contains(f.secret().as_str())
-    );
-}
-
-#[test]
-fn original_request_deadline_expires_proof_without_resetting_valid_role_token() {
-    use graphit_core::module_settings::Module;
-    let cancellation = Cancellation::default();
-    let setup_ctx = request(&cancellation);
-    let f = Fixture::new(&setup_ctx);
-    let issuer = f.issuer(&setup_ctx, limits());
-    let caller_setup_parent = issuer
-        .authenticate_runtime(&f.secret(), &setup_ctx)
-        .unwrap();
-    let session_setup_parent = issuer.bootstrap_admin(&caller_setup_parent).unwrap();
-    let setup_parent = issuer
-        .admin_parent(&caller_setup_parent, &session_setup_parent)
-        .unwrap();
-    let read = Permission::Read(Module::Task);
-    let definition = f.definition(Role::Scout, &[read], 1, limits());
-    let reference = definition.reference().clone();
-    issuer
-        .register_definition(&setup_parent, definition)
-        .unwrap();
-    let run = issuer
-        .start_run(&setup_parent, &f.scope(), Duration::from_secs(3600))
-        .unwrap();
-    let token = issuer
-        .issue(&setup_parent, &run, &reference, &[read], &f.scope())
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(1);
-    let ctx = request_before(&cancellation, deadline);
-    let caller_parent = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let parent = issuer
-        .admin_parent(&caller_parent, &session_setup_parent)
-        .unwrap();
-    let grant = issuer
-        .verify(token.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    grant.authorize(read).unwrap();
-    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-    assert_eq!(parent.check(), Err(AuthError::Request));
-    assert_eq!(grant.authorize(read), Err(AuthError::Request));
-    assert!(matches!(
-        issuer.refresh(&parent, &token, &f.scope()),
-        Err(AuthError::Request)
-    ));
-    issuer
-        .verify(
-            token.expose_for_transport(),
-            &reference,
-            f.scope(),
-            &setup_ctx,
-        )
-        .unwrap()
-        .authorize(read)
-        .unwrap();
-}
-
-#[test]
-fn role_definition_and_parent_permissions_reject_bad_sources_duplicates_and_over_budget() {
-    use graphit_core::module_settings::Module;
-    let cancellation = Cancellation::default();
-    let ctx = request(&cancellation);
-    let f = Fixture::new(&ctx);
-    let read = Permission::Read(Module::Task);
-    let source = f.source(Role::Scout, ArtifactType::Agent);
-    let definition = |source: &SourceRef, permissions: &[Permission], policy| {
-        RoleDefinition::new(
-            Role::Scout,
-            source,
-            NativeBinding::KiroV3,
-            permissions,
-            [1; 32],
-            policy,
-        )
-    };
-    assert!(matches!(
-        definition(
-            &f.source(Role::Scout, ArtifactType::Skill),
-            &[read],
-            limits()
-        ),
-        Err(AuthError::Invalid)
-    ));
-    assert!(matches!(
-        definition(&source, &[read, read], limits()),
-        Err(AuthError::Invalid)
-    ));
-    assert!(matches!(
-        definition(&source, &[Permission::Configure], limits()),
-        Err(AuthError::Denied)
-    ));
-    let mut policy = limits();
-    policy.max_permissions = 1;
-    assert!(definition(&source, &[read], policy).is_ok());
-    assert!(matches!(
-        definition(&source, &[read, Permission::Read(Module::Memory)], policy),
-        Err(AuthError::Limit)
-    ));
-    assert!(matches!(
-        authority_result(
-            &[read, Permission::Read(Module::Memory)],
-            &[],
-            crate::AdminSessionPolicy {
-                lifetime: Duration::from_secs(60),
-                maximum: Duration::from_secs(60)
-            },
-            policy
-        ),
-        Err(AuthError::Limit)
-    ));
-}
-
-std::thread_local! {
-    static BEFORE_FINAL_SOURCE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const {std::cell::RefCell::new(None)};
-}
-pub(super) fn before_final_source() {
-    let hook = BEFORE_FINAL_SOURCE.with(|slot| slot.borrow_mut().take());
-    if let Some(hook) = hook {
-        hook();
-    }
-}
-
-fn request_for_documents(cancel: &Cancellation) -> RequestContext<'_> {
-    RequestContext::new(
-        ContentLimits {
-            max_input_bytes: 4096,
-            max_output_bytes: 4096,
-            max_depth: 32,
-            max_nodes: 4096,
-            max_scalar_bytes: 256,
-            max_collection_entries: 64,
-        },
-        cancel,
-        Instant::now() + Duration::from_secs(30),
-    )
-    .unwrap()
-}
-fn clock() -> Arc<TestClock> {
-    Arc::new(TestClock {
-        start: Moment {
-            utc: SystemTime::now(),
-            mono: Instant::now(),
-        },
-        seconds: AtomicU64::new(0),
-        rollback: AtomicBool::new(false),
-    })
-}
-fn fixture_issuer(
-    f: &Fixture,
-    ctx: &RequestContext<'_>,
-    clock: Arc<TestClock>,
-    ordinary: &[Permission],
-    admin: &[Permission],
-    cap: IssuerLimits,
-    seconds: u64,
-) -> RoleIssuer {
-    RoleIssuer::with_sources(
-        f.realm(),
-        Arc::clone(&f.runtime),
-        f.auth_store(ctx),
-        authority(ordinary, admin, cap, seconds),
-        ttl(),
-        ctx,
-        clock,
-        Arc::new(OsEntropy),
-    )
-    .unwrap()
-}
-
-#[test]
-fn ordinary_runtime_has_no_admin_expiry_or_implicit_session_and_actor_is_server_owned() {
-    use graphit_core::module_settings::Module;
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let clock = clock();
-    let read = Permission::Read(Module::Task);
-    let issuer = fixture_issuer(
-        &f,
-        &ctx,
-        Arc::clone(&clock),
-        &[Permission::WriteOwnTask],
-        &[Permission::ManageAccessGrants, read],
-        limits(),
-        60,
-    );
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    assert_eq!(issuer.lock().unwrap().sessions.len(), 0);
-    assert_eq!(
-        caller.authorize(Permission::WriteOwnTask),
-        Ok(Obligation::OwnActor)
-    );
-    assert_eq!(caller.authorize(read), Err(AuthError::Denied));
-    let actor = actor_bytes(&caller.actor().unwrap());
-    let session = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &session).unwrap();
-    clock.seconds.store(60, Ordering::SeqCst);
-    assert_eq!(parent.check(), Err(AuthError::Expired));
-    caller.authorize(Permission::WriteOwnTask).unwrap();
-    assert_eq!(actor_bytes(&caller.actor().unwrap()), actor);
-    assert_eq!(issuer.lock().unwrap().sessions.len(), 1);
-    assert!(issuer.lock().unwrap().runs.is_empty());
-    assert!(issuer.lock().unwrap().credentials.is_empty());
-}
-
-#[test]
-fn new_session_cannot_adopt_other_live_run_or_revive_expired_lineage() {
-    use graphit_core::module_settings::Module;
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let clock = clock();
-    let issuer = fixture_issuer(
-        &f,
-        &ctx,
-        Arc::clone(&clock),
-        &all_permissions(),
-        &all_permissions(),
-        limits(),
-        60,
-    );
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let first = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &first).unwrap();
-    let read = Permission::Read(Module::Task);
-    let def = f.definition(
-        Role::Coordinator,
-        &[Permission::Delegate, read],
-        1,
-        limits(),
-    );
-    let reference = def.reference().clone();
-    issuer.register_definition(&parent, def).unwrap();
-    let run = issuer
-        .start_run(&parent, &f.scope(), Duration::from_secs(3600))
-        .unwrap();
-    let token = issuer
-        .issue(
-            &parent,
-            &run,
-            &reference,
-            &[Permission::Delegate, read],
-            &f.scope(),
-        )
-        .unwrap();
-    let second = issuer.bootstrap_admin(&caller).unwrap();
-    let other = issuer.admin_parent(&caller, &second).unwrap();
-    assert!(matches!(
-        issuer.issue(&other, &run, &reference, &[read], &f.scope()),
-        Err(AuthError::Denied)
-    ));
-    assert!(matches!(
-        issuer.refresh(&other, &token, &f.scope()),
-        Err(AuthError::Denied)
-    ));
-    assert_eq!(issuer.revoke(&other, &token), Err(AuthError::Denied));
-    assert_eq!(issuer.close_run(&other, &run), Err(AuthError::Denied));
-    let grant = issuer
-        .verify(token.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    clock.seconds.store(60, Ordering::SeqCst);
-    assert_eq!(grant.authorize(read), Err(AuthError::Expired));
-    assert!(matches!(
-        issuer.delegate(&grant, &reference, &[read], Duration::from_secs(60)),
-        Err(AuthError::Expired)
-    ));
-    let new = issuer.bootstrap_admin(&caller).unwrap();
-    let fresh = issuer.admin_parent(&caller, &new).unwrap();
-    assert!(matches!(
-        issuer.issue(&fresh, &run, &reference, &[read], &f.scope()),
-        Err(AuthError::Denied)
-    ));
-    assert!(
-        issuer
-            .verify(token.expose_for_transport(), &reference, f.scope(), &ctx)
+        f.issuer
+            .issue_role(&role, &scribe, f.project(0), &[], Duration::from_secs(60))
             .is_err()
     );
-    let restarted = f.issuer(&ctx, limits());
-    let restarted_caller = restarted.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    assert!(matches!(
-        restarted.admin_parent(&restarted_caller, &new),
-        Err(AuthError::Denied)
-    ));
-    assert!(matches!(
-        restarted.bootstrap_admin(&caller),
-        Err(AuthError::Denied)
-    ));
-}
-
-#[test]
-fn management_permission_is_required_even_for_a_valid_subset() {
-    use graphit_core::module_settings::Module;
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let read = Permission::Read(Module::Task);
-    let issuer = fixture_issuer(&f, &ctx, clock(), &all_permissions(), &[read], limits(), 60);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let session = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &session).unwrap();
+    f.issuer.close_run(issued.run).unwrap();
     assert_eq!(
-        issuer.register_definition(&parent, f.definition(Role::Scout, &[read], 1, limits())),
-        Err(AuthError::Denied)
-    );
-    // A registered definition still cannot be replaced after removal of the explicit management ceiling.
-    let issuer = f.issuer(&ctx, limits());
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let session = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &session).unwrap();
-    let first = f.definition(Role::Scout, &[read], 1, limits());
-    let reference = first.reference().clone();
-    issuer.register_definition(&parent, first).unwrap();
-    // The second policy is immutable; exercise the register/replace branch on a server fixture without that permission.
-    let restricted = fixture_issuer(&f, &ctx, clock(), &[], &[read], limits(), 60);
-    {
-        let mut state = restricted.lock().unwrap();
-        let definition = f.definition(Role::Scout, &[read], 1, limits());
-        state.profiles.push(Profile {
-            definition,
-            generation: 1,
-        });
-    }
-    let caller = restricted.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let session = restricted.bootstrap_admin(&caller).unwrap();
-    let parent = restricted.admin_parent(&caller, &session).unwrap();
-    assert_eq!(
-        restricted.replace_definition(
-            &parent,
-            &reference,
-            f.definition(Role::Scout, &[read], 2, limits())
-        ),
-        Err(AuthError::Denied)
+        f.issuer
+            .verify_role(issued.bearer.expose_for_transport())
+            .err(),
+        Some(AuthError::Denied)
     );
 }
 
 #[test]
-fn session_policy_is_explicit_and_expiry_prunes_only_expired_sessions() {
-    use crate::AdminSessionPolicy;
-    for (lifetime, maximum) in [
-        (Duration::ZERO, Duration::from_secs(1)),
-        (Duration::from_secs(2), Duration::from_secs(1)),
-        (Duration::from_secs(1), Duration::ZERO),
-    ] {
-        assert!(
-            authority_result(&[], &[], AdminSessionPolicy { lifetime, maximum }, limits()).is_err()
-        );
-    }
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let clock = clock();
-    let issuer = fixture_issuer(&f, &ctx, Arc::clone(&clock), &[], &[], limits(), 60);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let first = issuer.bootstrap_admin(&caller).unwrap();
-    let second = issuer.bootstrap_admin(&caller).unwrap();
-    issuer.admin_parent(&caller, &second).unwrap();
-    issuer.admin_parent(&caller, &first).unwrap();
-    clock.seconds.store(60, Ordering::SeqCst);
-    let next = issuer.bootstrap_admin(&caller).unwrap();
-    assert_ne!(first.id, next.id);
-    assert_eq!(issuer.lock().unwrap().sessions.len(), 1);
-    let policy = authority_result(
-        &[],
-        &[],
-        AdminSessionPolicy {
-            lifetime: Duration::MAX,
-            maximum: Duration::MAX,
-        },
-        limits(),
-    )
-    .unwrap();
-    let overflow = RoleIssuer::new(
-        f.realm(),
-        Arc::clone(&f.runtime),
-        f.auth_store(&ctx),
-        policy,
-        ttl(),
-        &ctx,
-    )
-    .unwrap();
-    let caller = overflow.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    assert!(matches!(
-        overflow.bootstrap_admin(&caller),
-        Err(AuthError::Invalid)
-    ));
-    assert!(overflow.lock().unwrap().sessions.is_empty());
-}
-
-#[test]
-fn session_entropy_collision_failure_and_cancel_publish_nothing() {
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let entropy = Arc::new(ControlledEntropy {
-        counter: AtomicU64::new(0),
-        calls: AtomicU64::new(0),
-        repeat: AtomicBool::new(false),
-        fail: AtomicBool::new(false),
-        cancel_next: AtomicBool::new(false),
-        cancellation: Mutex::new(cancel.clone()),
-    });
-    let issuer = RoleIssuer::with_sources(
-        f.realm(),
-        Arc::clone(&f.runtime),
-        f.auth_store(&ctx),
-        authority(&[], &[], limits(), 60),
-        ttl(),
-        &ctx,
-        Arc::new(SystemClock),
-        entropy.clone(),
-    )
-    .unwrap();
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let first = issuer.bootstrap_admin(&caller).unwrap();
-    entropy.repeat.store(true, Ordering::SeqCst);
-    let calls = entropy.calls.load(Ordering::SeqCst);
-    assert!(matches!(
-        issuer.bootstrap_admin(&caller),
-        Err(AuthError::Entropy)
-    ));
-    assert_eq!(entropy.calls.load(Ordering::SeqCst) - calls, 8);
-    issuer.admin_parent(&caller, &first).unwrap();
-    entropy.repeat.store(false, Ordering::SeqCst);
-    entropy.fail.store(true, Ordering::SeqCst);
-    assert!(matches!(
-        issuer.bootstrap_admin(&caller),
-        Err(AuthError::Entropy)
-    ));
-    entropy.fail.store(false, Ordering::SeqCst);
-    entropy.cancel_next.store(true, Ordering::SeqCst);
-    assert!(matches!(
-        issuer.bootstrap_admin(&caller),
-        Err(AuthError::Request)
-    ));
-    assert_eq!(issuer.lock().unwrap().sessions.len(), 1);
-}
-
-#[test]
-fn concurrent_runtime_requests_authenticate_and_authorize_actual_records() {
-    let cancel = Cancellation::default();
-    let setup = request(&cancel);
-    let f = Fixture::new(&setup);
-    let issuer = f.issuer(&setup, limits());
-    let secret = f.secret();
-    let barrier = std::sync::Barrier::new(2);
-    std::thread::scope(|threads| {
-        let run = || {
-            let cancel = Cancellation::default();
-            let ctx = request(&cancel);
-            barrier.wait();
-            let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-            caller.check().unwrap();
-            caller
-                .authorize(Permission::Read(
-                    graphit_core::module_settings::Module::Task,
-                ))
-                .unwrap();
-            let authority = crate::ProjectRecordAuthority::new(&issuer);
-            let scope = f.scope();
-            let admission = authority
-                .admit_authenticated_read(&caller, &ctx, scope, crate::ProjectReadModule::Task)
-                .unwrap();
-            admission.recheck().unwrap();
-            assert_eq!(admission.module(), crate::ProjectReadModule::Task);
-        };
-        let first = threads.spawn(run);
-        let second = threads.spawn(run);
-        first.join().unwrap();
-        second.join().unwrap();
-    });
-}
-
-#[test]
-fn issuer_requires_matching_owner_root_and_scope_brand() {
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let g = Fixture::new(&ctx);
-    assert!(matches!(
-        RoleIssuer::new(
-            g.realm(),
-            Arc::clone(&f.runtime),
-            f.auth_store(&ctx),
-            authority(&[], &[], limits(), 60),
-            ttl(),
-            &ctx
-        ),
-        Err(AuthError::Denied)
-    ));
-    let paths = InstallationPaths::resolve(
-        Brand::new("otherbrand").unwrap(),
-        &f.source_root,
-        None,
-        Some(f.installation.owner_root()),
-    )
-    .unwrap();
-    let wrong = PublicationScope::installation(
-        &paths,
-        InstallationId::new("local-installation").unwrap(),
-        [f.source_root.clone()],
-    )
-    .unwrap();
-
-    let other_brand = RoleIssuer::new(
-        &wrong,
-        Arc::clone(&f.runtime),
-        f.auth_store(&ctx),
-        authority(&[], &[], limits(), 60),
-        ttl(),
-        &ctx,
-    )
-    .unwrap();
+fn role_credentials_expire_and_revoke() {
+    let f = fixture(&[
+        Permission::ManageAccessGrants,
+        Permission::Read(Module::Memory),
+    ]);
+    let owner = f.issuer.installation_principal();
+    let scout = f.tool_role(Role::Scout, &[Permission::Read(Module::Memory)]);
+    let short = f
+        .issuer
+        .issue_role(&owner, &scout, f.project(0), &[], Duration::ZERO)
+        .unwrap();
     assert_eq!(
-        other_brand.validate_scope(&f.scope(), &ctx),
-        Err(AuthError::Denied)
+        f.issuer
+            .verify_role(short.bearer.expose_for_transport())
+            .err(),
+        Some(AuthError::Expired)
     );
-    let issuer = f.issuer(&ctx, limits());
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    caller.check().unwrap();
-    assert!(issuer.bootstrap_admin(&caller).is_ok());
-}
-
-#[test]
-fn final_source_check_denies_cancellation_after_full_scope_inspection() {
-    use graphit_core::module_settings::Module;
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx, limits());
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let session = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &session).unwrap();
-    let read = Permission::Read(Module::Task);
-    let def = f.definition(Role::Scout, &[read], 1, limits());
-    let reference = def.reference().clone();
-    issuer.register_definition(&parent, def).unwrap();
-    let run = issuer
-        .start_run(&parent, &f.scope(), Duration::from_secs(60))
+    let issued = f
+        .issuer
+        .issue_role(&owner, &scout, f.project(0), &[], Duration::from_secs(60))
         .unwrap();
-    let token = issuer
-        .issue(&parent, &run, &reference, &[read], &f.scope())
-        .unwrap();
-    let original = f.secret();
-    let captured_cancel = cancel.clone();
-    BEFORE_FINAL_SOURCE
-        .with(|slot| *slot.borrow_mut() = Some(Box::new(move || captured_cancel.cancel())));
-    let effect_ctx = request(&cancel);
-    let result = issuer.verify(
-        token.expose_for_transport(),
-        &reference,
-        f.scope(),
-        &effect_ctx,
-    );
-    assert!(result.is_err());
-    assert!(BEFORE_FINAL_SOURCE.with(|slot| slot.borrow().is_none()));
-    assert_eq!(&*f.secret(), &*original);
-}
-
-#[test]
-fn refresh_rechecks_old_credential_after_entropy_before_publishing_new_nonce() {
-    use graphit_core::module_settings::Module;
-
-    struct AdvanceOnEntropy {
-        clock: Arc<TestClock>,
-        next_second: AtomicU64,
-        entropy: TestEntropy,
-    }
-    impl Entropy for AdvanceOnEntropy {
-        fn fill(&self, bytes: &mut [u8]) -> Result<(), AuthError> {
-            self.entropy.fill(bytes)?;
-            let next = self.next_second.swap(0, Ordering::SeqCst);
-            if next != 0 {
-                self.clock.seconds.store(next, Ordering::SeqCst);
-            }
-            Ok(())
-        }
-    }
-
-    // Both enter refresh before the old900s expiry. Only the second crosses it
-    // during nonce generation; session7200/run3600/new expiry1798 stay valid.
-    for after_entropy in [899, 901] {
-        let cancel = Cancellation::default();
-        let ctx = request_before(&cancel, Instant::now() + Duration::from_secs(10800));
-        let f = Fixture::new(&ctx);
-        let clock = clock();
-        let entropy = Arc::new(AdvanceOnEntropy {
-            clock: Arc::clone(&clock),
-            next_second: AtomicU64::new(0),
-            entropy: TestEntropy {
-                fail: AtomicBool::new(false),
-                counter: AtomicU64::new(0),
-            },
-        });
-        let issuer = RoleIssuer::with_sources(
-            f.realm(),
-            Arc::clone(&f.runtime),
-            f.auth_store(&ctx),
-            authority(&all_permissions(), &all_permissions(), limits(), 7200),
-            ttl(),
-            &ctx,
-            clock.clone(),
-            entropy.clone(),
-        )
-        .unwrap();
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-        let session = issuer.bootstrap_admin(&caller).unwrap();
-        let parent = issuer.admin_parent(&caller, &session).unwrap();
-        let read = Permission::Read(Module::Task);
-        let definition = f.definition(Role::Scout, &[read], 1, limits());
-        let reference = definition.reference().clone();
-        issuer.register_definition(&parent, definition).unwrap();
-        let run = issuer
-            .start_run(&parent, &f.scope(), Duration::from_secs(3600))
-            .unwrap();
-        let token = issuer
-            .issue(&parent, &run, &reference, &[read], &f.scope())
-            .unwrap();
-        let old_hash = token_hash(token.expose_for_transport()).unwrap();
-        let (id, old_expiry, before_tokens, run_next) = {
-            let state = issuer.lock().unwrap();
-            let id = state.tokens[&old_hash];
-            (
-                id,
-                state.credentials[&id].expiry,
-                state.tokens.clone(),
-                state.runs[&run.id].next,
-            )
-        };
-        clock.seconds.store(898, Ordering::SeqCst);
-        issuer
-            .check_credential(&issuer.lock().unwrap(), id, &ctx)
-            .unwrap();
-        entropy.next_second.store(after_entropy, Ordering::SeqCst);
-        let refreshed = issuer.refresh(&parent, &token, &f.scope());
-        assert_eq!(clock.seconds.load(Ordering::SeqCst), after_entropy);
-        // A parent/run/new expiry failure must not accidentally qualify this case.
-        let now = clock.now();
-        let state = issuer.lock().unwrap();
-        issuer.parent_locked(&parent, &state).unwrap();
-        state.runs[&run.id].expiry.remaining(now).unwrap();
-        Expiry::after(
-            ttl().ttl,
-            Moment {
-                utc: clock.start.utc + Duration::from_secs(898),
-                mono: clock.start.mono + Duration::from_secs(898),
-            },
-        )
-        .unwrap()
-        .remaining(now)
-        .unwrap();
-        assert_eq!(state.runs[&run.id].next, run_next);
-        if after_entropy == 901 {
-            assert_eq!(refreshed.err(), Some(AuthError::Expired));
-            assert!(state.tokens == before_tokens);
-            assert_eq!(state.credentials[&id].hash, old_hash);
-            assert_eq!(state.credentials[&id].expiry.utc, old_expiry.utc);
-            assert_eq!(state.credentials[&id].expiry.mono, old_expiry.mono);
-            assert_eq!(state.credentials.len(), 1);
-            assert_eq!(state.runs.len(), 1);
-            assert_eq!(state.sessions.len(), 1);
-            assert_eq!(old_expiry.remaining(now), Err(AuthError::Expired));
-        } else {
-            old_expiry.remaining(now).unwrap();
-            let refreshed = refreshed.unwrap();
-            let new_hash = token_hash(refreshed.expose_for_transport()).unwrap();
-            assert_ne!(new_hash, old_hash);
-            assert!(!state.tokens.contains_key(&old_hash));
-            assert!(state.tokens.get(&new_hash) == Some(&id));
-            drop(state);
-            issuer
-                .verify(
-                    refreshed.expose_for_transport(),
-                    &reference,
-                    f.scope(),
-                    &ctx,
-                )
-                .unwrap()
-                .authorize(read)
-                .unwrap();
-        }
-    }
-}
-
-fn deny_services() -> crate::ServiceAuthorityInput<'static> {
-    crate::ServiceAuthorityInput {
-        rules: &[],
-        limits: crate::ServiceAdmissionLimits {
-            max_rules: 16,
-            max_binding_bytes: 65536,
-        },
-        native_refresh_margin: Duration::ZERO,
-    }
-}
-mod hub_credentials;
-mod hub_write_credentials;
-mod service_credentials;
-mod user_subject;
-
-#[test]
-fn logical_scope_keeps_role_global_and_project_version_rules() {
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx, limits());
-    let mut input = f.scope();
-    input.global_version = " invalid ";
-    assert_eq!(issuer.validate_scope(&input, &ctx), Ok(()));
-    input.project = None;
+    f.issuer.revoke(&issued.bearer).unwrap();
     assert_eq!(
-        issuer.validate_scope_owners(input.installation, input.project, input.providers, &ctx),
+        f.issuer
+            .verify_role(issued.bearer.expose_for_transport())
+            .err(),
+        Some(AuthError::Denied)
+    );
+    assert!(f.issuer.verify_role("gr1_unknown").is_err());
+}
+
+#[test]
+fn local_key_authenticates_the_active_local_profile() {
+    let f = fixture(&[]);
+    assert!(f.issuer.authenticate_local("local-key").is_err());
+    f.local_profile("local-key", AiService::Disabled);
+    let principal = f.issuer.authenticate_local("local-key").unwrap();
+    assert!(matches!(principal.kind(), PrincipalKind::Local { profile, .. } if profile == "me"));
+    assert_eq!(
+        authorize(&principal, Permission::Read(Module::Memory)),
         Ok(())
     );
-    assert_eq!(issuer.validate_scope(&input, &ctx), Err(AuthError::Invalid));
-    input.global_version = "";
-    assert_eq!(issuer.validate_scope(&input, &ctx), Err(AuthError::Invalid));
-    input.global_version = "main";
-    assert_eq!(issuer.validate_scope(&input, &ctx), Ok(()));
+    assert!(principal.user().is_ok());
+    assert!(f.issuer.authenticate_local("other").is_err());
+    assert!(f.issuer.authenticate_local("").is_err());
 }
 
-mod user_records;
+#[test]
+fn services_follow_the_active_provider() {
+    let f = fixture(&[]);
+    let execution = LocalExecution {
+        device: LocalDevice::Cpu,
+        device_id: 0,
+    };
+    f.local_profile("key", AiService::Local(execution));
+    let principal = f.issuer.installation_principal();
+    let local = f
+        .issuer
+        .service(&principal, ServicePurpose::Embedding)
+        .unwrap();
+    assert_eq!(local.mode(), ServiceMode::LocalAuthorized);
+    assert_eq!(local.execution(), Some(execution));
+    assert_eq!(local.credential(), None);
+    assert!(matches!(
+        f.issuer.service(&principal, ServicePurpose::Rerank),
+        Err(ServiceUseError::Disabled)
+    ));
+    f.issuer
+        .store()
+        .mutate(|doc| {
+            let mut config = doc.provider("local").unwrap().config().clone();
+            config.embedding = AiService::Direct {
+                protocol: DirectProtocol::OpenAi,
+                endpoint: "https://api.openai.com/v1/embeddings".into(),
+                model: "text-embedding-3-small".into(),
+                model_revision: "r1".into(),
+                recipe: "openai-v1".into(),
+                dimensions: 1536,
+                request_dimensions: None,
+                batch_endpoint: None,
+            };
+            doc.update_provider("local", config, 2)
+        })
+        .unwrap();
+    // The provider changed, so its profile must log in again.
+    assert!(matches!(
+        f.issuer.service(&principal, ServicePurpose::Embedding),
+        Err(ServiceUseError::Profile(ProfileError::Stale))
+    ));
+}
 
-mod imported_ast;
-mod imported_knowledge;
-mod installed_hub;
+#[test]
+fn direct_services_use_the_profile_key() {
+    let f = fixture(&[]);
+    f.local_profile(
+        "key",
+        AiService::Direct {
+            protocol: DirectProtocol::OpenAi,
+            endpoint: "https://api.openai.com/v1/embeddings".into(),
+            model: "text-embedding-3-small".into(),
+            model_revision: "r1".into(),
+            recipe: "openai-v1".into(),
+            dimensions: 1536,
+            request_dimensions: None,
+            batch_endpoint: None,
+        },
+    );
+    let service = f
+        .issuer
+        .service(
+            &f.issuer.installation_principal(),
+            ServicePurpose::Embedding,
+        )
+        .unwrap();
+    assert_eq!(service.mode(), ServiceMode::Direct);
+    assert_eq!(service.credential(), Some("api-key"));
+    assert!(matches!(
+        service.binding(),
+        ServiceBinding::Direct {
+            dimensions: 1536,
+            ..
+        }
+    ));
+    assert!(matches!(
+        f.issuer
+            .service(&f.issuer.installation_principal(), ServicePurpose::HubWrite),
+        Err(ServiceUseError::WrongMode)
+    ));
+}

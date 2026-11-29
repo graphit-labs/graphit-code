@@ -1,7 +1,8 @@
 //! Root PROJECT synchronization history through the current Source job owner.
 use super::*;
 use crate::knowledge_log::{Input, failure as history_failure, view};
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority};
+use graphit_auth::Permission;
+use graphit_core::module_settings::Module;
 use graphit_core::native_path::NativePath;
 use graphit_data::knowledge_index::{KnowledgeIndexContentLimits, KnowledgeIndexReadLimits};
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -69,13 +70,9 @@ async fn execute(
     request: &RequestContext<'_>,
 ) -> Result<Value, Value> {
     request.check().map_err(io_failure)?;
-    let issuer = state.auth.issuer();
-    let caller = if local {
-        issuer.authenticate_local(credential, request)
-    } else {
-        issuer.authenticate_runtime(credential, request)
-    }
-    .map_err(|_| code("authentication_or_permission_denied"))?;
+    let caller = state
+        .authenticate(credential, local)
+        .map_err(|_| code("authentication_or_permission_denied"))?;
     let (paths, id, version) = selected;
     if !state
         .live_projects
@@ -86,24 +83,13 @@ async fn execute(
     }
     let capture = PublicationScope::project(paths, *id).map_err(io_failure)?;
 
-    let authority = ProjectRecordAuthority::new(issuer);
-    let read = authority
-        .admit_authenticated_read(
-            &caller,
-            request,
-            ScopeInput {
-                installation: state.auth.installation(),
-                project: Some(ProjectSelection {
-                    scope: &capture,
-                    version,
-                }),
-                providers: &[],
-                binding: state.policy.binding,
-                global_version: "",
-            },
-            ProjectReadModule::Knowledge,
-        )
-        .map_err(|_| code("authentication_or_permission_denied"))?;
+    let read = project_principal(
+        &caller,
+        &capture,
+        version,
+        Permission::Read(Module::Knowledge),
+    )
+    .map_err(|_| code("authentication_or_permission_denied"))?;
     let limits = KnowledgeIndexReadLimits {
         batch_rows: NonZeroU32::new(8192).expect("native scanner batch"),
         content: KnowledgeIndexContentLimits {
@@ -120,8 +106,6 @@ async fn execute(
     .await
     .map_err(history_failure)?;
     let value = view(history);
-    read.recheck()
-        .map_err(|_| code("authentication_or_permission_denied"))?;
     if !state
         .live_projects
         .is_active(paths, *id, version)

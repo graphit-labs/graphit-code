@@ -114,25 +114,15 @@ async fn execute(
     let original = RequestContext::new(routes.tasks.browser_policy().0, cancellation, deadline)
         .map_err(|_| Failure::Invalid)?;
     let work = async {
-        let credentials = shared.credentials(entry, original.snapshot()).await?;
-        // The verified caller borrows its bearer; retain only that token during the
-        // request, rather than locking credentials throughout a provider process.
-        let access = zeroize::Zeroizing::new(credentials.access_token().to_owned());
-        drop(credentials);
-        let flow = shared.flow(entry.provider)?;
-        let (provider, verifier) = &shared.providers[entry.provider];
-        let context = BrokerRequestContext::new(original.snapshot());
-        let caller = flow
-            .verify_access(&entry.registered, &access, context)
-            .await
-            .map_err(Failure::from)?;
-        caller.check(verifier, context).map_err(Failure::from)?;
+        let principal = shared
+            .principal(entry, routes.tasks.issuer(), original.snapshot())
+            .await?;
         let mut value = routes
             .tasks
             .read_broker(
                 arguments,
                 operation,
-                (&caller, verifier, provider),
+                &principal,
                 &routes.backend,
                 &original,
                 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]

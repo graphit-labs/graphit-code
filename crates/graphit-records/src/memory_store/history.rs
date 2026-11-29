@@ -1,5 +1,5 @@
 use super::{native, read, *};
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::{file_io::SnapshotContext, project_identity::ProjectId};
 use graphit_data::lance_branch_store::BranchSnapshot;
 use std::{collections::HashSet, sync::Arc};
@@ -152,7 +152,7 @@ impl NativeMemoryStore {
     /// Validate the complete immutable chain, including the final deleted state.
     pub async fn history(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
         id: MemoryId,
         limits: MemoryStoreReadLimits,
     ) -> Result<Option<MemoryHistory>, MemoryStoreError> {

@@ -1,12 +1,9 @@
 //! Received FILE bytes use the actual Web/Broker/STSv3/storage consumers.
 use super::*;
-use graphit_auth::{
-    CredentialSource, Permission, RemoteServiceBindingInput, ServiceOrigin, ServicePurpose,
-    ServiceRuleInput,
-};
+use graphit_auth::Permission;
 use graphit_core::{brand::Brand, module_settings::Module};
 use graphit_hub::{ArtifactType, NativeBinding};
-use hub_file_publication::{administrators, trust_source_projects};
+use hub_file_publication::administrators;
 use hub_remote_catalog::page;
 use sha2::{Digest, Sha256};
 use std::io::Write;
@@ -148,8 +145,7 @@ async fn real_received_packages_preserve_bytes_authority_and_owned_lifecycle() {
         Brand::default(),
         NativeBinding::KiroV3,
         &["upload-producer", "denied-producer"],
-        &[],
-        (None, Some("broker")),
+        &["broker"],
     );
     checked(
         source_owner.server.shutdown().await,
@@ -168,14 +164,8 @@ async fn real_received_packages_preserve_bytes_authority_and_owned_lifecycle() {
     let mut held_sts = false;
     let mut pending_request = None;
     let observed=std::panic::AssertUnwindSafe(Box::pin(async {
-        let rules:Vec<_>=[ServicePurpose::HubRead,ServicePurpose::HubWrite].into_iter().map(|purpose|ServiceRuleInput::Remote {
-            origin:ServiceOrigin::Web,binding:RemoteServiceBindingInput::Broker{provider:"broker",purpose,endpoint:wire(&broker.ready,"endpoint"),resource:None},
-            credential:CredentialSource::IncomingBearer,incoming:None,
-        }).collect();
-        let mut fixture=crate::source_server::test_fixture::fixture_with_web_read_providers(
-            &[Permission::Read(Module::Hub),Permission::Configure],&[Permission::ManageAuthProfiles],Brand::default(),NativeBinding::KiroV3,
-            &["upload-installation"],&rules,(None,Some("broker")));
-        fixture.projects=Arc::clone(&source_owner.projects);trust_source_projects(&fixture);
+        let mut fixture=crate::source_server::test_fixture::fixture_with_web_read_providers(&[Permission::Read(Module::Hub),Permission::Configure], &[Permission::ManageAuthProfiles], Brand::default(), NativeBinding::KiroV3, &["upload-installation"], &["broker"]);
+        fixture.projects=Arc::clone(&source_owner.projects);
         fixture_owner=Some(configure_hub_fixture(fixture).await);
         let fixture=fixture_owner.as_ref().unwrap();
         let revision=crate::graph_server::tests::browser_provider(&fixture.server.graph_server(),&fixture.raw,wire(&broker.ready,"endpoint"));

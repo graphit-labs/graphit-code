@@ -140,7 +140,7 @@ mod installation_codec {
     }
 }
 
-/// Closed observation data. Every continuation requires a fresh USER admission.
+/// Closed observation data. Every continuation is checked against the caller's principal.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct UserMemoryReferencesCursor(

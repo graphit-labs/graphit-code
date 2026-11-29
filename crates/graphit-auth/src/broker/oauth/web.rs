@@ -1,5 +1,5 @@
 //! Web OAuth client registration and token flows for browser sessions.
-use super::super::{AuthenticatedBrokerCaller, NativeInput, TokenPurpose};
+use super::super::{NativeInput, TokenPurpose};
 use super::*;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 
@@ -324,32 +324,31 @@ impl<'a> WebOAuth<'a> {
         self.client.post(endpoint, &form, context).await?;
         Ok(RevocationReceipt { _private: () })
     }
-    pub async fn verify_access<'r>(
-        &'r self,
-        registered: &'r RegisteredWebClient,
-        access: &'r str,
-        context: BrokerRequestContext<'r>,
-    ) -> Result<AuthenticatedWebCaller<'r>, BrokerError> {
+    /// Verify a browser session's access token for this registered client.
+    pub async fn verify_access(
+        &self,
+        registered: &RegisteredWebClient,
+        access: &str,
+        context: BrokerRequestContext<'_>,
+    ) -> Result<crate::BrokerIdentity, BrokerError> {
         registered.check(self.client.verifier, context)?;
         if registered.redirect != self.callback {
             return Err(BrokerError::InvalidPolicy);
         }
-        let caller = self
-            .client
+        self.client
             .verifier
             .verify_access(access, TokenPurpose::WebAccess(registered), context)
-            .await?;
-        Ok(AuthenticatedWebCaller { caller, registered })
+            .await
     }
     fn finish(
         &self,
         mut tokens: codec::TokenResponse,
-        identity: VerifiedNativeLogin<'_>,
+        identity: VerifiedNativeLogin,
         registered: &RegisteredWebClient,
         anchor: Moment,
         context: BrokerRequestContext<'_>,
     ) -> Result<WebCredentials, NativeError> {
-        identity.check(self.client.verifier, context)?;
+        context.check()?;
         let (expires_at, expires_mono, _) = token_expiry(tokens.expires_in, &identity, anchor)?;
         tokens.id = None;
         Ok(WebCredentials {
@@ -442,38 +441,5 @@ impl WebCredentials {
         flow.client
             .verifier
             .current(self.expires_at, self.expires_mono, context)
-    }
-}
-/// Locally verified Web access identity, distinct from MCP admission.
-pub struct AuthenticatedWebCaller<'a> {
-    caller: AuthenticatedBrokerCaller<'a>,
-    registered: &'a RegisteredWebClient,
-}
-impl AuthenticatedWebCaller<'_> {
-    pub fn subject(&self) -> &str {
-        self.caller.subject()
-    }
-    pub fn username(&self) -> Option<&str> {
-        self.caller.username()
-    }
-    pub fn teams(&self) -> &[String] {
-        self.caller.teams()
-    }
-    pub fn issuer(&self) -> &str {
-        self.caller.issuer()
-    }
-    pub fn provider_revision(&self) -> u64 {
-        self.caller.provider_revision()
-    }
-    pub fn bearer_for_broker(&self) -> &str {
-        self.caller.bearer_for_broker()
-    }
-    pub fn check(
-        &self,
-        verifier: &BrokerVerifier,
-        context: BrokerRequestContext<'_>,
-    ) -> Result<(), BrokerError> {
-        self.registered.check(verifier, context)?;
-        self.caller.check(verifier, context)
     }
 }

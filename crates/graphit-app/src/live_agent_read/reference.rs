@@ -1,4 +1,4 @@
-//! Resolve one clicked Knowledge target inside persisted, freshly admitted contexts.
+//! Resolve one clicked Knowledge target inside persisted, authorized contexts.
 use super::*;
 use graphit_data::knowledge_reference_query::{
     KnowledgeReferenceOwnedNamespace, KnowledgeReferenceOwnedScope, KnowledgeReferenceSource,
@@ -60,16 +60,10 @@ pub(super) async fn resolve(
         reference_explorer::text(alias, r.policy.content).map_err(invalid)?;
     }
     context.check()?;
-    let (caller, verifier, provider) = context.identity;
+    let principal = context.principal;
     let hub = if selections.iter().any(|selection| selection.source == "hub") {
-        match r.auth.issuer().admit_web_installed_hub_read(
-            caller,
-            verifier,
-            context.original,
-            provider,
-            r.auth.installation(),
-        ) {
-            Ok(read) => Some(read),
+        match principal.authorize_imported(Module::Hub) {
+            Ok(()) => Some(principal),
             Err(error) => {
                 let error = Error::from(error);
                 context.check()?;
@@ -145,29 +139,24 @@ pub(super) async fn resolve(
             scopes.push((index, scope));
         }
     }
-    let authority = ProjectRecordAuthority::new(r.auth.issuer());
     let mut admissions = Vec::new();
     for (index, scope) in &scopes {
         let project = selectors[*index]
             .project_index
             .ok_or_else(|| invalid("selected_context_changed"))?;
-        let result = authority
-            .admit_broker_read(BrokerRecordRead {
-                caller: BrokerProjectCaller::Web(caller),
-                verifier,
-                backend: context.backend,
-                original: context.original,
-                scope: BrokerProjectScope {
-                    installation: r.auth.installation(),
-                    project: ProjectSelection {
-                        scope,
-                        version: &r.projects[project].2,
-                    },
-                    providers: &[],
+        let result = r
+            .auth
+            .issuer()
+            .broker_project(
+                principal,
+                context.backend,
+                ProjectSelection {
+                    scope,
+                    version: &r.projects[project].2,
                 },
-                provider,
-                module: ProjectReadModule::Knowledge,
-            })
+                Permission::Read(Module::Knowledge),
+                context.original,
+            )
             .await;
         match result {
             Ok(read) => admissions.push((*index, read)),
@@ -181,14 +170,8 @@ pub(super) async fn resolve(
         }
     }
     let imported = if selectors.iter().any(|selected| selected.imported.is_some()) {
-        match r.auth.issuer().admit_web_imported_knowledge_read(
-            caller,
-            verifier,
-            context.original,
-            provider,
-            r.auth.installation(),
-        ) {
-            Ok(read) => Some(read),
+        match principal.authorize_imported(Module::Knowledge) {
+            Ok(()) => Some(principal),
             Err(error) => {
                 context.check()?;
                 let error = Error::from(error);
@@ -205,13 +188,15 @@ pub(super) async fn resolve(
     let registry = r.policy.imported_knowledge.as_ref();
     let mut remotes = Vec::new();
     let mut remote_indices = std::collections::BTreeSet::new();
-    if let (Some(read), Some(registry)) = (&imported, registry) {
+    if let (Some(read), Some(registry)) = (imported, registry) {
         for (index, selected) in selectors.iter().enumerate() {
             let Some((id, version)) = &selected.imported else {
                 continue;
             };
             match crate::remote_native_mount::Selection::capture(
-                crate::remote_native_mount::ReadAdmission::Knowledge(read),
+                read,
+                graphit_hub::ArtifactType::Knowledge,
+                context.original,
                 registry,
                 id,
                 version,
@@ -231,24 +216,18 @@ pub(super) async fn resolve(
             }
         }
     }
-    let mut services = Vec::new();
+    let mut service_indices = Vec::new();
+    let mut leases = Vec::new();
     for (remote_index, (_, remote)) in remotes.iter().enumerate() {
-        match r.auth.issuer().capture_imported_knowledge_hub_service(
-            imported
-                .as_ref()
-                .ok_or_else(|| invalid("selected_context_unavailable"))?,
+        match r.auth.issuer().provider_service(
+            imported.ok_or_else(|| invalid("selected_context_unavailable"))?,
+            graphit_auth::ServicePurpose::HubRead,
             remote.record().provider_name(),
         ) {
-            Ok(mut service) => match service.mode() {
-                Ok(mode) => services.push((remote_index, service, mode)),
-                Err(error) => {
-                    context.check()?;
-                    let error = crate::remote_native_mount::ErrorKind::Service(error);
-                    if !remote_omitted(&error) {
-                        return Err(io::Error::other(error).into());
-                    }
-                }
-            },
+            Ok(service) => {
+                service_indices.push(remote_index);
+                leases.push(Some(service));
+            }
             Err(error) => {
                 context.check()?;
                 let error = crate::remote_native_mount::ErrorKind::Service(error);
@@ -257,42 +236,6 @@ pub(super) async fn resolve(
                 }
             }
         }
-    }
-    let mut verifiers = Vec::new();
-    for (_, service, mode) in &mut services {
-        verifiers.push(if *mode == graphit_auth::ServiceMode::BrokerNative {
-            Some(
-                r.native_verifiers
-                    .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?
-                    .get(service)
-                    .map_err(io::Error::other)?,
-            )
-        } else {
-            None
-        });
-    }
-    let service_indices = services
-        .iter()
-        .map(|(index, _, _)| *index)
-        .collect::<Vec<_>>();
-    let mut leases = Vec::new();
-    for ((_, service, _), verifier) in services.iter_mut().zip(&verifiers) {
-        let result = match verifier.as_deref() {
-            Some(verifier) => service.native_credential(verifier).await,
-            None => service.credential(),
-        };
-        leases.push(match result {
-            Ok(lease) => Some(lease),
-            Err(error) => {
-                context.check()?;
-                let error = crate::remote_native_mount::ErrorKind::Service(error);
-                if remote_omitted(&error) {
-                    None
-                } else {
-                    return Err(io::Error::other(error).into());
-                }
-            }
-        });
     }
     let mut opened = Vec::new();
     for (remote_index, (index, selection)) in remotes.into_iter().enumerate() {
@@ -362,8 +305,8 @@ pub(super) async fn resolve(
                 .map(Some)
         } else if remote_indices.contains(&index) {
             continue;
-        } else if let Some(read) = &imported {
-            contexts::capture_local_imported(selected, r, read)
+        } else if let Some(read) = imported {
+            contexts::capture_local_imported(selected, r, read, context.original.snapshot())
                 .await
                 .map(Some)
         } else {

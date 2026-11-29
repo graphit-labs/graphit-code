@@ -34,11 +34,10 @@ fn resolved(link: &mut NavigationLink, head: Option<KnowledgeHead>) {
 
 pub(crate) async fn project(
     original: &Arc<SnapshotContext>,
-    admission: &graphit_auth::ProjectReadAdmission<'_>,
+    admission: &graphit_auth::Principal,
     document: &KnowledgeDocument,
     limits: KnowledgeIndexReadLimits,
 ) -> Result<DocumentNavigation, KnowledgeIndexError> {
-    admission.recheck()?;
     let mut navigation = prepare(original, document)?;
     for link in navigation
         .previous
@@ -84,7 +83,6 @@ pub(crate) async fn project(
         resolved(link, target);
     }
     original.check()?;
-    admission.recheck()?;
     Ok(navigation)
 }
 
@@ -131,7 +129,7 @@ pub(crate) async fn imported(
 
 pub(crate) async fn remote(
     opened: &crate::source_server::remote_native::Opened<'_>,
-    lease: &graphit_auth::ServiceCredentialLease<'_>,
+    lease: &graphit_auth::Service,
     document: &KnowledgeDocument,
     limits: KnowledgeIndexReadLimits,
 ) -> Result<DocumentNavigation, crate::remote_native_mount::ErrorKind> {

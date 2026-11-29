@@ -9,16 +9,16 @@ use graphit_ai::{
     cli_stream::{StreamSink, run_stream},
     cli_stream_wire::StreamEvent,
 };
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use std::{marker::PhantomData, path::Path, sync::Arc};
 
 pub(super) async fn execute<P: StreamCli>(
     service: &AskService,
     original: &RequestContext<'_>,
-    admission: &ProjectReadAdmission<'_>,
+    admission: &Principal,
     cwd: &Path,
     input: &crate::foreground_knowledge::ask::Input,
-    prepared: PreparedDocumentaryQuestion<'_, '_, '_>,
+    prepared: PreparedDocumentaryQuestion<'_, '_>,
     progress: &mut ProgressSink<'_>,
 ) -> CallToolResult {
     let content = match prepared.into_execution() {
@@ -70,13 +70,13 @@ pub(super) async fn execute<P: StreamCli>(
         Err(_) => denied(),
     }
 }
-struct AuthoritySink<'a, 'admission, 'sink, P> {
+struct AuthoritySink<'a, 'sink, P> {
     original: &'a Arc<SnapshotContext>,
-    admission: &'a ProjectReadAdmission<'admission>,
+    admission: &'a Principal,
     progress: &'a mut ProgressSink<'sink>,
     protocol: PhantomData<fn() -> P>,
 }
-impl<P: StreamCli> StreamSink<P> for AuthoritySink<'_, '_, '_, P> {
+impl<P: StreamCli> StreamSink<P> for AuthoritySink<'_, '_, P> {
     async fn push<'a, 'e>(
         &'a mut self,
         event: &'a StreamEvent<'e, P::Data<'e>>,

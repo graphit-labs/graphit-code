@@ -274,7 +274,6 @@ async fn perform(
             s3_session_token: None,
             s3_expires_at: None,
             aws_profile: None,
-            expected_revision: None,
         };
         auth(
             inputs,

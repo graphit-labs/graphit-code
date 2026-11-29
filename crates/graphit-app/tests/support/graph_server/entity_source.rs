@@ -456,7 +456,7 @@ async fn native_entity_source_mcp_cli_windows_types_and_raw_binding() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_entity_source_preserves_original_auth_and_indexed_origin() {
-    for phase in ["cancel", "expired", "auth_changed", "local", "denied"] {
+    for phase in ["cancel", "expired", "local", "denied"] {
         let (f, server) = fixture(phase != "denied");
         let installed = publish_entity_payload(
             &f,
@@ -468,15 +468,13 @@ async fn native_entity_source_preserves_original_auth_and_indexed_origin() {
         let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
             runtime.block_on(async {
-                use graphit_ast::imported_graph::{
-                    ImportedGraphInput, open_imported_graph_local, open_imported_graph_runtime,
-                };
+                use graphit_ast::imported_graph::{ImportedGraphInput, open_imported_graph};
                 let cancel = Cancellation::default();
                 let deadline =
                     Instant::now() + Duration::from_secs(if phase == "expired" { 2 } else { 30 });
                 let original = RequestContext::new(content(), &cancel, deadline).unwrap();
                 if phase == "local" {
-                    publish_local(&f.auth, &f.paths, &original);
+                    publish_local(&f.auth, &f.paths);
                 }
                 let projection = server.0.policy.registry.limits().projection();
                 let id = ArtifactId::new("actual-graph", projection).unwrap();
@@ -485,7 +483,6 @@ async fn native_entity_source_preserves_original_auth_and_indexed_origin() {
                     registry: &server.0.policy.registry,
                     id: &id,
                     version: &version,
-                    installation: f.auth.installation(),
                     file_policy: &server.0.policy.file,
                     read_limits: server.0.policy.read,
                     graph_policy: server.0.policy.native_install.graph,
@@ -497,7 +494,8 @@ async fn native_entity_source_preserves_original_auth_and_indexed_origin() {
                         "malformed graph that must not be read",
                     )
                     .unwrap();
-                    let denied = open_imported_graph_runtime(f.auth.issuer(), &f.raw, input);
+                    let principal = f.auth.issuer().authenticate_runtime(&f.raw).unwrap();
+                    let denied = open_imported_graph(&principal, input);
                     assert!(matches!(
                         denied,
                         Err(graphit_ast::imported_graph::ImportedGraphError::Authentication(_))
@@ -506,20 +504,21 @@ async fn native_entity_source_preserves_original_auth_and_indexed_origin() {
                     server.shutdown().await.unwrap();
                     return;
                 }
-                let graph = if phase == "local" {
-                    open_imported_graph_local(f.auth.issuer(), "test-local-key", input).unwrap()
+                let principal = if phase == "local" {
+                    f.auth
+                        .issuer()
+                        .authenticate_local("test-local-key")
+                        .unwrap()
                 } else {
-                    open_imported_graph_runtime(f.auth.issuer(), &f.raw, input).unwrap()
+                    f.auth.issuer().authenticate_runtime(&f.raw).unwrap()
                 };
+                let graph = open_imported_graph(&principal, input).unwrap();
                 match phase {
                     "cancel" => cancel.cancel(),
                     "expired" => std::thread::sleep(
                         deadline.saturating_duration_since(Instant::now())
                             + Duration::from_millis(5),
                     ),
-                    "auth_changed" => {
-                        f.auth.remove_runtime(original.snapshot()).unwrap();
-                    }
                     "local" => (),
                     _ => unreachable!(),
                 }

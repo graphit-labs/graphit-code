@@ -22,7 +22,7 @@ impl FileTransport<'_, '_> {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         self.check()?;
-        let original = self.lease.original().map_err(io::Error::other)?;
+        let original = self.original;
         original.check()?;
         let path = root.join(relative);
         if !std::fs::metadata(&path)?.is_file() {

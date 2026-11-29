@@ -28,28 +28,16 @@ use broker_presence::{
 };
 use broker_security::TokenKind;
 use graphit_auth::{
-    AdminSessionPolicy, CredentialSource, ExternalEffect, IssuerAuthorityPolicy, IssuerLimits,
-    Permission, RemoteServiceBindingInput, ServiceAdmissionLimits, ServiceAuthorityInput,
-    ServiceOrigin, ServicePurpose, ServiceRuleInput, SourceAuthorityPolicy, TtlPolicy,
-    broker::{JsonLimits, VerifierLimits},
+    Service, ServicePurpose,
     profile::{
         AiService, BrokerService, LocalCredentials, OidcTokens, ProfileCredentials, ProfileData,
-        ProfileExpectation, ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source,
-        Secret,
+        ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
     },
-    store::AuthStore,
+    store::AuthPublicationEffect,
 };
-use graphit_core::{
-    artifact_store::PublicationScope,
-    auth_document::{AuthDocumentLimits, AuthDocumentStore, publication::AuthPublicationEffect},
-    brand::Brand,
-    file_lock::Cancellation,
-    installation_identity::InstallationIdentityStore,
-    project_paths::InstallationPaths,
-};
+use graphit_core::{brand::Brand, file_lock::Cancellation, project_paths::InstallationPaths};
 use graphit_daemon::{
     auth_startup::{DaemonAuth, StartupPolicy},
-    broker_verifiers::BrokerVerifierCache,
     now_subscription::{
         NowRecoveryCause, NowRemoteCode, NowSubscriptionConfig, NowSubscriptionError,
         start_now_subscription,
@@ -132,28 +120,6 @@ fn websocket(origin: &str) -> WebSocketClient {
     )
     .unwrap()
 }
-fn cache() -> BrokerVerifierCache {
-    BrokerVerifierCache::new(
-        network(),
-        VerifierLimits {
-            token_bytes: 8192,
-            json: JsonLimits {
-                bytes: 8192,
-                nodes: 256,
-                depth: 16,
-                scalar_bytes: 2048,
-                collection_entries: 32,
-            },
-            max_keys: 8,
-            metadata_ttl: Duration::from_secs(300),
-            key_ttl: Duration::from_secs(300),
-            unknown_key_cooldown: Duration::from_millis(100),
-        },
-        true,
-        None,
-        &[],
-    )
-}
 fn config(project: &str) -> NowSubscriptionConfig<'_> {
     NowSubscriptionConfig {
         project_id: project.parse().unwrap(),
@@ -170,7 +136,6 @@ enum Credential {
 }
 struct AuthFixture {
     auth: DaemonAuth,
-    store: AuthStore,
     _directory: tempfile::TempDir,
 }
 impl AuthFixture {
@@ -184,94 +149,15 @@ impl AuthFixture {
         )
         .unwrap();
         let native = matches!(&credential, Credential::Native(_));
-        let document = AuthDocumentLimits::new(65536).unwrap();
-        let profiles = ProfileLimits {
-            bytes: 65536,
-            nodes: 4096,
-            scalar_bytes: 4096,
-            collection_entries: 64,
-            providers: 4,
-            profiles: 4,
-        };
-        let rules = [ServiceRuleInput::Remote {
-            origin: ServiceOrigin::Runtime,
-            binding: RemoteServiceBindingInput::Broker {
-                provider: "now",
-                purpose: ServicePurpose::PresenceRead,
-                endpoint,
-                resource: None,
-            },
-            credential: if native {
-                CredentialSource::NativeAccess
-            } else {
-                CredentialSource::LocalBrokerKey
-            },
-            incoming: None,
-        }];
-        let permissions = [Permission::External(ExternalEffect::RemoteRequest)];
-        let source = || SourceAuthorityPolicy {
-            ordinary: &permissions,
-            administrative: &[],
-            sessions: AdminSessionPolicy {
-                lifetime: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-            },
-        };
         let policy = StartupPolicy {
-            document,
-            profiles,
-            authority: IssuerAuthorityPolicy::new(
-                source(),
-                source(),
-                IssuerLimits {
-                    max_permissions: 64,
-                    max_scope_bytes: 65536,
-                    max_parent_bearer_bytes: 1024,
-                },
-                ServiceAuthorityInput {
-                    rules: &rules,
-                    limits: ServiceAdmissionLimits {
-                        max_rules: 4,
-                        max_binding_bytes: 8192,
-                    },
-                    native_refresh_margin: Duration::ZERO,
-                },
-            )
-            .unwrap(),
-            ttl: TtlPolicy {
-                ttl: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-                refresh_margin: Duration::from_secs(120),
-            },
+            profiles: ProfileLimits::default(),
+            authority: Default::default(),
         };
-        let auth = DaemonAuth::start(&paths, &[], policy, original).unwrap();
-        let id = InstallationIdentityStore::new(&paths)
-            .unwrap()
-            .load()
-            .unwrap()
-            .unit_id()
-            .unwrap()
-            .clone();
-        let captured = PublicationScope::installation(
-            &paths,
-            id,
-            auth.installation().allowed_roots().map(ToOwned::to_owned),
-        )
-        .unwrap();
-        let store = AuthStore::new(
-            AuthDocumentStore::new(
-                captured.owner_root().to_path_buf(),
-                document,
-                original.snapshot(),
-            )
-            .unwrap(),
-            profiles,
-            original,
-        )
-        .unwrap();
-        let before = store.load(original).unwrap();
-        let result = store
-            .mutate(before, original, |doc, ctx| {
+        let auth = DaemonAuth::start(&paths, policy, original).unwrap();
+        let result = auth
+            .issuer()
+            .store()
+            .mutate(|doc| {
                 let service = BrokerService {
                     endpoint: endpoint.into(),
                     mcp_resource: None,
@@ -302,15 +188,8 @@ impl AuthFixture {
                             },
                         },
                     },
-                    doc.revision(),
                     1,
-                    ctx,
                 )?;
-                let expected = ProfileExpectation {
-                    document_revision: doc.revision(),
-                    provider_revision: doc.provider("now").unwrap().revision(),
-                    profile_revision: None,
-                };
                 let credentials = match &credential {
                     Credential::Native(raw) => ProfileCredentials::Broker {
                         issuer: endpoint.into(),
@@ -320,7 +199,11 @@ impl AuthFixture {
                             access_token: Secret::new(SecretString::from(raw.clone())),
                             refresh_token: None,
                             id_token: Secret::new(SecretString::from("historical-fixture")),
-                            expires_at: (seconds() + 3600).try_into().unwrap(),
+                            // Renewable OAuth profile expiry is stored in UTC microseconds.
+                            expires_at: i64::try_from(
+                                Duration::from_secs(seconds() + 3600).as_micros(),
+                            )
+                            .unwrap(),
                         },
                     },
                     Credential::Local => ProfileCredentials::Local(LocalCredentials {
@@ -341,26 +224,22 @@ impl AuthFixture {
                         teams: vec![],
                         credentials,
                     },
-                    expected,
                     1,
-                    ctx,
                 )?;
-                doc.activate("now", doc.revision(), ctx)?;
-                Ok(())
+                doc.activate("now")
             })
             .unwrap();
         assert_eq!(result, AuthPublicationEffect::Applied);
         Self {
             auth,
-            store,
             _directory: directory,
         }
     }
-    fn runtime_key(&self, original: &RequestContext<'_>) -> Zeroizing<String> {
-        let key = self.auth.runtime().check(original.snapshot()).unwrap();
-        Zeroizing::new(
-            String::from_utf8(key.secret(original.snapshot()).unwrap().to_vec()).unwrap(),
-        )
+    fn service(&self, purpose: ServicePurpose) -> Service {
+        let issuer = self.auth.issuer();
+        issuer
+            .service(&issuer.installation_principal(), purpose)
+            .unwrap()
     }
 }
 
@@ -645,25 +524,7 @@ async fn now_subscription_broker_postgres() {
     )
     .await;
     let auth = AuthFixture::new(&origin, Credential::Native(raw.to_string()), &original);
-    let runtime_key = auth.runtime_key(&original);
-    let caller = auth
-        .auth
-        .issuer()
-        .authenticate_runtime(&runtime_key, &original)
-        .unwrap();
-    let mut selection = auth
-        .auth
-        .issuer()
-        .capture_presence_read_service(&caller, "now")
-        .unwrap();
-    let cache = cache();
-    let verifier = cache.get(&mut selection).unwrap();
-    let lease = selection.native_credential(&verifier).await.unwrap();
-    let foreign_original = request(&signal, Duration::from_secs(40));
-    assert!(matches!(
-        start_now_subscription(&transport, &lease, &foreign_original, config(PROJECT)).await,
-        Err(NowSubscriptionError::DifferentOriginal)
-    ));
+    let lease = auth.service(ServicePurpose::PresenceRead);
     let mut invalid = config(PROJECT);
     invalid.instance_id = Some("");
     assert!(matches!(
@@ -789,23 +650,13 @@ async fn now_subscription_broker_postgres() {
         Err(NowSubscriptionError::Closed(1000))
     ));
     subscription.shutdown().await.unwrap();
-    let mut replay_selection = auth
-        .auth
-        .issuer()
-        .capture_presence_read_service(&caller, "now")
-        .unwrap();
-    let replay_verifier = cache.get(&mut replay_selection).unwrap();
-    let replay_lease = replay_selection
-        .native_credential(&replay_verifier)
-        .await
-        .unwrap();
+    let replay_lease = auth.service(ServicePurpose::PresenceRead);
     let mut replay = start_now_subscription(&transport, &replay_lease, &original, config(PROJECT))
         .await
         .unwrap();
     assert_eq!(replay.next().await.unwrap().instances().len(), 2);
     replay.shutdown().await.unwrap();
     drop(replay_lease);
-    drop(replay_selection);
     let mut subscription = start_now_subscription(&transport, &lease, &original, config(OTHER))
         .await
         .unwrap();
@@ -832,18 +683,7 @@ async fn now_subscription_broker_postgres() {
         .unwrap(),
     );
     let local_auth = AuthFixture::new(&local.origin, Credential::Local, &original);
-    let local_key = local_auth.runtime_key(&original);
-    let local_caller = local_auth
-        .auth
-        .issuer()
-        .authenticate_runtime(&local_key, &original)
-        .unwrap();
-    let mut local_selection = local_auth
-        .auth
-        .issuer()
-        .capture_presence_read_service(&local_caller, "now")
-        .unwrap();
-    let local_lease = local_selection.credential().unwrap();
+    let local_lease = local_auth.service(ServicePurpose::PresenceRead);
     let local_transport = websocket(&local.origin);
     store
         .local_instance_registrar("explicit-audience", n(16384), n(65536))
@@ -927,29 +767,12 @@ async fn now_subscription_broker_postgres() {
         Credential::Native(insufficient_raw.to_string()),
         &original,
     );
-    let insufficient_key = insufficient_auth.runtime_key(&original);
-    let insufficient_caller = insufficient_auth
-        .auth
-        .issuer()
-        .authenticate_runtime(&insufficient_key, &original)
-        .unwrap();
-    let mut insufficient_selection = insufficient_auth
-        .auth
-        .issuer()
-        .capture_presence_read_service(&insufficient_caller, "now")
-        .unwrap();
-    let insufficient_verifier = cache.get(&mut insufficient_selection).unwrap();
-    let insufficient_lease = insufficient_selection
-        .native_credential(&insufficient_verifier)
-        .await
-        .unwrap();
+    let insufficient_lease = insufficient_auth.service(ServicePurpose::PresenceRead);
     assert!(matches!(
         start_now_subscription(&transport, &insufficient_lease, &original, config(PROJECT)).await,
         Err(NowSubscriptionError::Http { status: 403, .. })
     ));
     drop(insufficient_lease);
-    drop(insufficient_selection);
-    drop(insufficient_caller);
     drop(insufficient_auth);
     // Real broadcast lag: only the Local subscriber's SQL authentication is held.
     let lag_runtime = RealtimeServerRuntime::new(Duration::from_secs(2), n(1)).unwrap();
@@ -981,18 +804,7 @@ async fn now_subscription_broker_postgres() {
         .unwrap(),
     );
     let lag_auth = AuthFixture::new(&lag_local.origin, Credential::Local, &original);
-    let lag_key = lag_auth.runtime_key(&original);
-    let lag_caller = lag_auth
-        .auth
-        .issuer()
-        .authenticate_runtime(&lag_key, &original)
-        .unwrap();
-    let mut lag_selection = lag_auth
-        .auth
-        .issuer()
-        .capture_presence_read_service(&lag_caller, "now")
-        .unwrap();
-    let lag_lease = lag_selection.credential().unwrap();
+    let lag_lease = lag_auth.service(ServicePurpose::PresenceRead);
     let lag_transport = websocket(&lag_local.origin);
     let lag_publish_transport = websocket(&lag_native.origin);
     let mut timeout_connection = fixture.connection().await;
@@ -1057,13 +869,7 @@ async fn now_subscription_broker_postgres() {
     ));
     lagged.shutdown().await.unwrap();
     drop(lag_lease);
-    drop(lag_selection);
-    let mut fresh_selection = lag_auth
-        .auth
-        .issuer()
-        .capture_presence_read_service(&lag_caller, "now")
-        .unwrap();
-    let fresh_lease = fresh_selection.credential().unwrap();
+    let fresh_lease = lag_auth.service(ServicePurpose::PresenceRead);
     let mut fresh =
         start_now_subscription(&lag_transport, &fresh_lease, &original, config(PROJECT))
             .await
@@ -1071,25 +877,17 @@ async fn now_subscription_broker_postgres() {
     assert_eq!(fresh.next().await.unwrap().instances().len(), 1);
     fresh.shutdown().await.unwrap();
     drop(fresh_lease);
-    drop(fresh_selection);
     lag_publisher.close(CloseCode::Normal).await.unwrap();
     lag_runtime.shutdown().await.unwrap();
-    let mut closed_selection = lag_auth
-        .auth
-        .issuer()
-        .capture_presence_read_service(&lag_caller, "now")
-        .unwrap();
-    let closed_lease = closed_selection.credential().unwrap();
+    let closed_lease = lag_auth.service(ServicePurpose::PresenceRead);
     assert!(matches!(
         start_now_subscription(&lag_transport, &closed_lease, &original, config(PROJECT)).await,
         Err(NowSubscriptionError::Http { status: 503, .. })
     ));
     drop(closed_lease);
-    drop(closed_selection);
     lag_native.shutdown().await;
     lag_local.shutdown().await;
     lock_connection.close().await.unwrap();
-    drop(lag_caller);
     drop(lag_auth);
     renew(&mut p1, "native-a", "main").await;
     renew(&mut p2, "native-b", "branch/ação").await;
@@ -1136,21 +934,6 @@ async fn now_subscription_broker_postgres() {
         .await
         .unwrap();
     subscription.next().await.unwrap();
-    let before = auth.store.load(&original).unwrap();
-    let changed = auth
-        .store
-        .mutate(before, &original, |document, ctx| {
-            let provider = document.provider("now").unwrap();
-            let revision = provider.revision();
-            let config = provider.config().clone();
-            document.update_provider("now", config, document.revision(), revision, 2, ctx)
-        })
-        .unwrap();
-    assert_eq!(changed, AuthPublicationEffect::Applied);
-    assert!(matches!(
-        subscription.next().await,
-        Err(NowSubscriptionError::Admission(_))
-    ));
     subscription.shutdown().await.unwrap();
     for cancel in [true, false] {
         let bounded_signal = Cancellation::default();
@@ -1162,17 +945,7 @@ async fn now_subscription_broker_postgres() {
                 Duration::from_millis(500)
             },
         );
-        let bounded_caller = local_auth
-            .auth
-            .issuer()
-            .authenticate_runtime(&local_key, &bounded_original)
-            .unwrap();
-        let mut bounded_selection = local_auth
-            .auth
-            .issuer()
-            .capture_presence_read_service(&bounded_caller, "now")
-            .unwrap();
-        let bounded_lease = bounded_selection.credential().unwrap();
+        let bounded_lease = local_auth.service(ServicePurpose::PresenceRead);
         let mut bounded = start_now_subscription(
             &local_transport,
             &bounded_lease,
@@ -1205,11 +978,7 @@ async fn now_subscription_broker_postgres() {
     native.shutdown().await;
     local.shutdown().await;
     drop(lease);
-    drop(selection);
     drop(local_lease);
-    drop(local_selection);
-    drop(caller);
-    drop(local_caller);
     drop(auth);
     drop(local_auth);
     connection.close().await.unwrap();

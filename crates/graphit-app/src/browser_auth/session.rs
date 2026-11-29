@@ -58,6 +58,51 @@ impl Shared {
         credentials.check(&flow, &entry.registered, ctx)?;
         Ok(credentials)
     }
+    /// Verify the session's current access token.
+    pub(super) async fn identity(
+        &self,
+        entry: &Session,
+        original: &SnapshotContext,
+    ) -> Result<graphit_auth::BrokerIdentity, Failure> {
+        let credentials = self.credentials(entry, original).await?;
+        // Keep only the token while the Broker verifies it, not the credentials lock.
+        let access = zeroize::Zeroizing::new(credentials.access_token().to_owned());
+        drop(credentials);
+        let flow = self.flow(entry.provider)?;
+        Ok(flow
+            .verify_access(
+                &entry.registered,
+                &access,
+                BrokerRequestContext::new(original),
+            )
+            .await?)
+    }
+    /// The signed-in Web user of `entry`, from a freshly verified access token.
+    pub(super) async fn principal(
+        &self,
+        entry: &Session,
+        issuer: &graphit_auth::RoleIssuer,
+        original: &SnapshotContext,
+    ) -> Result<graphit_auth::Principal, Failure> {
+        let identity = self.identity(entry, original).await?;
+        self.web_principal(entry, issuer, identity)
+    }
+    /// The Web principal for an identity verified for `entry`'s provider.
+    pub(super) fn web_principal(
+        &self,
+        entry: &Session,
+        issuer: &graphit_auth::RoleIssuer,
+        identity: graphit_auth::BrokerIdentity,
+    ) -> Result<graphit_auth::Principal, Failure> {
+        let (provider, verifier) = &self.providers[entry.provider];
+        issuer
+            .web_principal(identity, verifier, provider)
+            .map_err(|error| match error {
+                graphit_auth::AuthError::Expired => Failure::Unauthorized,
+                graphit_auth::AuthError::Denied => Failure::Forbidden,
+                _ => Failure::Unavailable,
+            })
+    }
     pub(super) async fn session(&self, jar: &CookieJar) -> Result<(String, Arc<Session>), Failure> {
         if self.stop.is_cancelled() {
             return Err(Failure::Unavailable);
@@ -89,12 +134,14 @@ pub(super) async fn identity(State(service): State<BrowserAuth>, jar: CookieJar)
     };
     let work = async {
         let credentials = shared.credentials(&entry, &original).await?;
-        let flow = shared.flow(entry.provider)?;
-        let ctx = BrokerRequestContext::new(&original);
-        let caller = flow
-            .verify_access(&entry.registered, credentials.access_token(), ctx)
+        let caller = shared
+            .flow(entry.provider)?
+            .verify_access(
+                &entry.registered,
+                credentials.access_token(),
+                BrokerRequestContext::new(&original),
+            )
             .await?;
-        caller.check(&shared.providers[entry.provider].1, ctx)?;
         if entry.cancelled.is_cancelled()
             || entry.expires <= Instant::now()
             || shared.stop.is_cancelled()
@@ -103,8 +150,8 @@ pub(super) async fn identity(State(service): State<BrowserAuth>, jar: CookieJar)
         }
         Ok(Identity {
             provider: shared.providers[entry.provider].0.clone(),
-            subject: caller.subject().to_owned(),
-            username: caller.username().map(str::to_owned),
+            subject: caller.subject,
+            username: caller.username,
             expires_at: credentials
                 .expires_at()
                 .duration_since(UNIX_EPOCH)

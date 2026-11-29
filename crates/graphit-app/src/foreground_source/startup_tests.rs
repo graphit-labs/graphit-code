@@ -3,14 +3,12 @@ use super::*;
 use axum::{Router, extract::State, http::StatusCode};
 use graphit_auth::{
     profile::{
-        AiService, BrokerService, LocalCredentials, ProfileCredentials, ProfileData,
-        ProfileExpectation, ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source,
-        Secret,
+        AiService, BrokerService, LocalCredentials, ProfileCredentials, ProfileData, ProfileLimits,
+        ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
     },
     store::AuthStore,
 };
 use graphit_core::{
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
     brand::Brand,
     config::{ConfigDocument, ConfigSource},
     project_identity::{ProjectIdentityStore, ProjectMetadata},
@@ -60,11 +58,7 @@ fn fixture_projects(
     graphit_core::installation_identity::InstallationIdentityStore::new(&installation)?
         .ensure(Duration::from_secs(5), &cancellation)?;
     let store = AuthStore::new(
-        AuthDocumentStore::new(
-            installation.root().to_owned(),
-            AuthDocumentLimits::new(1048576)?,
-            original.snapshot(),
-        )?,
+        installation.root().to_owned(),
         ProfileLimits {
             bytes: 1048576,
             nodes: 65536,
@@ -73,10 +67,8 @@ fn fixture_projects(
             providers: 16,
             profiles: 16,
         },
-        &original,
     )?;
-    let before = store.load(&original)?;
-    let published = store.mutate(before, &original, |doc, request| {
+    let published = store.mutate(|doc| {
         doc.add_provider(
             "local".into(),
             ProviderConfig {
@@ -98,15 +90,8 @@ fn fixture_projects(
                     source: S3Source::LocalCredentials,
                 },
             },
-            doc.revision(),
             1,
-            request,
         )?;
-        let expected = ProfileExpectation {
-            document_revision: doc.revision(),
-            provider_revision: doc.provider("local").unwrap().revision(),
-            profile_revision: None,
-        };
         doc.replace_profile_data(
             ProfileData {
                 name: "local".into(),
@@ -123,16 +108,14 @@ fn fixture_projects(
                     s3: None,
                 }),
             },
-            expected,
             1,
-            request,
         )?;
-        doc.activate("local", doc.revision(), request)?;
+        doc.activate("local")?;
         Ok(())
     })?;
     assert_eq!(
         published,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
+        graphit_auth::store::AuthPublicationEffect::Applied
     );
     drop(store);
     let mut projects = Vec::new();

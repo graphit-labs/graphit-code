@@ -120,41 +120,20 @@ async fn execute(
     let original =
         RequestContext::new(limits, cancellation, deadline).map_err(|_| Failure::Invalid)?;
     let work = async {
-        let credentials = shared.credentials(entry, original.snapshot()).await?;
-        let access = zeroize::Zeroizing::new(credentials.access_token().to_owned());
-        drop(credentials);
-        let flow = shared.flow(entry.provider)?;
-        let (provider, verifier) = &shared.providers[entry.provider];
-        let context = BrokerRequestContext::new(original.snapshot());
-        let caller = flow
-            .verify_access(&entry.registered, &access, context)
-            .await
-            .map_err(Failure::from)?;
-        caller.check(verifier, context).map_err(Failure::from)?;
+        let principal = shared
+            .principal(entry, routes.source.issuer(), original.snapshot())
+            .await?;
         let bytes = match query {
             Query::Files(query) => {
                 routes
                     .source
-                    .web_file_read(
-                        &caller,
-                        verifier,
-                        provider,
-                        routes.backend.as_ref(),
-                        &original,
-                        query,
-                    )
+                    .web_file_read(&principal, routes.backend.as_ref(), &original, query)
                     .await
             }
             Query::Contexts => {
                 routes
                     .source
-                    .web_hub_contexts(
-                        &caller,
-                        verifier,
-                        provider,
-                        routes.backend.as_ref(),
-                        &original,
-                    )
+                    .web_hub_contexts(&principal, routes.backend.as_ref(), &original)
                     .await
             }
         }

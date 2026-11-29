@@ -5,23 +5,17 @@ use graphit_auth::*;
 use graphit_auth::{profile::ProfileLimits, store::AuthStore};
 use graphit_core::{
     artifact_store::PublicationScope,
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
     brand::Brand,
     file_lock::Cancellation,
     installation_identity::InstallationId,
     module_settings::Module,
-    native_path::NativePath,
     project_paths::{InstallationPaths, ProjectPaths},
     runtime_key::RuntimeKeyOwner,
     version_context::{Checkout, VersionContext},
 };
 use graphit_data::knowledge_embeddings::*;
 use graphit_data::{knowledge_document_projection as h, knowledge_index::*};
-use graphit_hub::{
-    ArtifactType, NativeBinding, ProjectionLimits, SourceOrigin, SourceRecord, SourceRef,
-    native::{ContentLimits, Role, RoleCredentialReference},
-    policy::RequestContext,
-};
+use graphit_hub::{native::ContentLimits, policy::RequestContext};
 use lance::{
     Dataset,
     dataset::{CommitBuilder, WriteMode, WriteParams, write::InsertBuilder},
@@ -50,13 +44,6 @@ fn request(cancel: &Cancellation) -> RequestContext<'_> {
         Instant::now() + Duration::from_secs(180),
     )
     .unwrap()
-}
-fn issuer_limits() -> IssuerLimits {
-    IssuerLimits {
-        max_permissions: 64,
-        max_scope_bytes: 65536,
-        max_parent_bearer_bytes: 1024,
-    }
 }
 fn permissions() -> Vec<Permission> {
     vec![
@@ -141,143 +128,26 @@ impl Fixture {
     fn realm(&self) -> &PublicationScope {
         &self.installation
     }
-    fn scope(&self) -> ScopeInput<'_> {
+    fn scope(&self) -> ProjectSelection<'_> {
         self.scope_for(&self.version)
     }
-    fn scope_for<'a>(&'a self, version: &'a VersionContext) -> ScopeInput<'a> {
-        ScopeInput {
-            installation: self.realm(),
-            project: Some(ProjectSelection {
-                scope: &self.project,
-                version,
-            }),
-            providers: &[],
-            binding: NativeBinding::KiroV3,
-            global_version: "",
+    fn scope_for<'a>(&'a self, version: &'a VersionContext) -> ProjectSelection<'a> {
+        ProjectSelection {
+            scope: &self.project,
+            version,
         }
     }
-    fn issuer(&self, ctx: &RequestContext<'_>) -> RoleIssuer {
-        let paths = InstallationPaths::resolve(
-            self.installation.brand().clone(),
-            &self.root,
-            None,
-            Some(self.installation.owner_root()),
-        )
-        .unwrap();
-        let scope = PublicationScope::installation(
-            &paths,
-            InstallationId::new("local-installation").unwrap(),
-            [self.installation.owner_root().to_owned()],
-        )
-        .unwrap();
-        let physical = AuthDocumentStore::new(
-            scope.owner_root().to_owned(),
-            AuthDocumentLimits::new(4096).unwrap(),
-            ctx.snapshot(),
-        )
-        .unwrap();
-        let local = Arc::new(
-            AuthStore::new(
-                physical,
-                ProfileLimits {
-                    bytes: 4096,
-                    nodes: 4096,
-                    scalar_bytes: 256,
-                    collection_entries: 64,
-                    providers: 16,
-                    profiles: 16,
-                },
-                ctx,
-            )
-            .unwrap(),
-        );
-        let perms = permissions();
-        let source = SourceAuthorityPolicy {
-            ordinary: &perms,
-            administrative: &perms,
-            sessions: AdminSessionPolicy {
-                lifetime: Duration::from_secs(3600),
-                maximum: Duration::from_secs(3600),
-            },
+    fn issuer(&self) -> RoleIssuer {
+        self.issuer_permissions(&permissions())
+    }
+    fn issuer_permissions(&self, perms: &[Permission]) -> RoleIssuer {
+        let store =
+            AuthStore::new(self.installation.owner_root(), ProfileLimits::default()).unwrap();
+        let policy = AuthPolicy {
+            runtime: perms.to_vec(),
+            ..AuthPolicy::default()
         };
-        let policy = IssuerAuthorityPolicy::new(
-            source,
-            source,
-            issuer_limits(),
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 65536,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap();
-        RoleIssuer::new(
-            self.realm(),
-            self.runtime.clone(),
-            local,
-            policy,
-            TtlPolicy {
-                ttl: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-                refresh_margin: Duration::from_secs(120),
-            },
-            ctx,
-        )
-        .unwrap()
-    }
-    fn secret(&self) -> String {
-        std::fs::read_to_string(self.installation.owner_root().join("daemon/mcp.key")).unwrap()
-    }
-    fn issue(
-        &self,
-        issuer: &RoleIssuer,
-        parent: &AdminParent<'_>,
-    ) -> (RoleBearer, RoleCredentialReference) {
-        self.issue_for(issuer, parent, &self.version)
-    }
-    fn issue_for(
-        &self,
-        issuer: &RoleIssuer,
-        parent: &AdminParent<'_>,
-        version: &VersionContext,
-    ) -> (RoleBearer, RoleCredentialReference) {
-        let source = SourceRef::restore(
-            SourceRecord {
-                remote_file_origin: None,
-                archive_sha256: None,
-                origin: SourceOrigin::LocalLink,
-                producer: "01KSH1CRFFG8Z74B5ZS78WW808".parse().unwrap(),
-                artifact_type: ArtifactType::Agent,
-                id: format!("roles/coordinator-{}", version.version()),
-                physical_id: None,
-                version: "1.0.0".into(),
-                root: NativePath::new(self.root.clone()).unwrap(),
-            },
-            ProjectionLimits::new(128, 32, 128, 32).unwrap(),
-        )
-        .unwrap();
-        let perms = permissions();
-        let definition = RoleDefinition::new(
-            Role::Coordinator,
-            &source,
-            NativeBinding::KiroV3,
-            &perms,
-            [1; 32],
-            issuer_limits(),
-        )
-        .unwrap();
-        let reference = definition.reference().clone();
-        issuer.register_definition(parent, definition).unwrap();
-        let run = issuer
-            .start_run(parent, &self.scope_for(version), Duration::from_secs(3600))
-            .unwrap();
-        let bearer = issuer
-            .issue(parent, &run, &reference, &perms, &self.scope_for(version))
-            .unwrap();
-        (bearer, reference)
+        RoleIssuer::new(self.realm(), self.runtime.clone(), Arc::new(store), policy).unwrap()
     }
 }
 fn content() -> KnowledgeIndexContentLimits {
@@ -333,25 +203,16 @@ fn page<'a>(slug: &'a str, targets: &'a [&'a str]) -> h::AuthoredPageFields<'a> 
 }
 
 macro_rules! setup {
-    ($cancel:ident,$ctx:ident,$f:ident,$issuer:ident,$authority:ident,$read:ident,$write:ident,$grant:ident) => {
+    ($cancel:ident,$ctx:ident,$f:ident,$issuer:ident,$read:ident,$write:ident) => {
         let $cancel = Cancellation::default();
         let $ctx = request(&$cancel);
         let $f = Fixture::new(&$ctx);
-        let $issuer = $f.issuer(&$ctx);
-        let caller = $issuer.authenticate_runtime(&$f.secret(), &$ctx).unwrap();
-        let admin = $issuer.bootstrap_admin(&caller).unwrap();
-        let parent = $issuer.admin_parent(&caller, &admin).unwrap();
-        let (bearer, reference) = $f.issue(&$issuer, &parent);
-        let $grant = $issuer
-            .verify(bearer.expose_for_transport(), &reference, $f.scope(), &$ctx)
+        let $issuer = $f.issuer();
+        let $read = $issuer
+            .installation_principal()
+            .with_project($f.scope())
             .unwrap();
-        let $authority = ProjectRecordAuthority::new(&$issuer);
-        let $read = $authority
-            .admit_read(&$grant, &$ctx, ProjectReadModule::Knowledge)
-            .unwrap();
-        let $write = $authority
-            .admit_write(&$grant, &$ctx, ProjectWriteOperation::Knowledge)
-            .unwrap();
+        let $write = $read.clone();
     };
 }
 fn identity(config: u8, dimensions: u32) -> KnowledgeEmbeddingIdentity {
@@ -390,7 +251,7 @@ impl TestCorpus {
         &self.documents
     }
 }
-async fn capture(ctx: &RequestContext<'_>, read: &ProjectReadAdmission<'_>) -> TestCorpus {
+async fn capture(ctx: &RequestContext<'_>, read: &Principal) -> TestCorpus {
     let capture = match capture_knowledge_embedding_corpus(ctx.snapshot(), read, read_limits())
         .await
         .unwrap()
@@ -409,7 +270,7 @@ async fn capture(ctx: &RequestContext<'_>, read: &ProjectReadAdmission<'_>) -> T
 
 async fn publish_source(
     ctx: &RequestContext<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    write: &Principal,
     slugs: &[&str],
 ) -> KnowledgeFirstPublication {
     let pages: Vec<_> = slugs.iter().map(|slug| page(slug, &[])).collect();

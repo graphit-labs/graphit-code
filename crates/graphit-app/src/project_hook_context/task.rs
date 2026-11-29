@@ -45,7 +45,7 @@ pub(super) struct TaskContext {
 }
 async fn record(
     original: &RequestContext<'_>,
-    admission: &ProjectReadAdmission<'_>,
+    admission: &Principal,
     id: graphit_records::task_store::RecordId,
     limits: TaskStoreReadLimits,
 ) -> Result<Option<RecordRead>, HookContextError> {
@@ -65,7 +65,7 @@ async fn record(
 pub(super) async fn read(
     original: &RequestContext<'_>,
     selection: &TaskContextSelection,
-    admission: &ProjectReadAdmission<'_>,
+    admission: &Principal,
     limits: TaskStoreReadLimits,
 ) -> Result<TaskContext, HookContextError> {
     let session = match record(original, admission, selection.session_id.into(), limits).await? {

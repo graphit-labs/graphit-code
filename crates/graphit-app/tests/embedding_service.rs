@@ -105,15 +105,11 @@ async fn direct_code_and_record_roles_preserve_literal_text_without_local_resour
     let cancel = Cancellation::default();
     let request = auth::request(&cancel, Instant::now() + Duration::from_secs(30));
     let auth = auth::AuthFixture::embedding(&request, DirectProtocol::OpenAi, &endpoint);
-    let issuer = auth.issuer(&request, ServicePurpose::Embedding);
-    let caller = issuer.authenticate_local(auth::MCP_KEY, &request).unwrap();
     let http = client(&tcp.origin);
     let brokers = verifiers();
     let execution = resources(&http, &brokers);
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let expected = metadata(&mut selection, &execution).await.unwrap();
+    let selection = auth.service(ServicePurpose::Embedding);
+    let expected = metadata(&selection, &execution).await.unwrap();
     assert_eq!(expected.dimensions, 3);
     assert_eq!(expected.local_generation, None);
     for input in [
@@ -123,7 +119,7 @@ async fn direct_code_and_record_roles_preserve_literal_text_without_local_resour
         EmbedInput::CodeDocument,
     ] {
         let output = embed(
-            &mut selection,
+            &selection,
             &execution,
             &expected,
             EmbedOperation {
@@ -166,18 +162,14 @@ async fn changed_vector_space_is_rejected_before_a_connection() {
     let cancel = Cancellation::default();
     let request = auth::request(&cancel, Instant::now() + Duration::from_secs(30));
     let auth = auth::AuthFixture::embedding(&request, DirectProtocol::OpenAi, &tcp.origin);
-    let issuer = auth.issuer(&request, ServicePurpose::Embedding);
-    let caller = issuer.authenticate_local(auth::MCP_KEY, &request).unwrap();
     let http = client(&tcp.origin);
     let brokers = verifiers();
     let execution = resources(&http, &brokers);
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let mut expected = metadata(&mut selection, &execution).await.unwrap();
+    let selection = auth.service(ServicePurpose::Embedding);
+    let mut expected = metadata(&selection, &execution).await.unwrap();
     expected.vector_id[0] ^= 1;
     let error = embed(
-        &mut selection,
+        &selection,
         &execution,
         &expected,
         EmbedOperation {
@@ -264,25 +256,18 @@ async fn broker_dispatcher_discovers_once_and_embeds_documents_and_query_without
     let cancel = Cancellation::default();
     let request = auth::request(&cancel, Instant::now() + Duration::from_secs(30));
     let auth = auth::AuthFixture::broker(&request, &tcp.origin);
-    let issuer = auth.issuer(&request, ServicePurpose::Embedding);
-    let caller = issuer.authenticate_local(auth::MCP_KEY, &request).unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    assert_eq!(
-        selection.mode().unwrap(),
-        graphit_auth::ServiceMode::BrokerKey
-    );
+    let selection = auth.service(ServicePurpose::Embedding);
+    assert_eq!(selection.mode(), graphit_auth::ServiceMode::BrokerKey);
     let http = client(&tcp.origin);
     let brokers = verifiers();
     let execution = resources(&http, &brokers);
-    let expected = metadata(&mut selection, &execution).await.unwrap();
+    let expected = metadata(&selection, &execution).await.unwrap();
     assert_eq!(expected.model, "fixture-remote-embedding");
     assert_eq!(expected.revision, "weights-r2");
     assert_eq!(expected.dimensions, 3);
     let deadline = request.snapshot().required_deadline().unwrap();
     let documents = embed(
-        &mut selection,
+        &selection,
         &execution,
         &expected,
         EmbedOperation {
@@ -295,7 +280,7 @@ async fn broker_dispatcher_discovers_once_and_embeds_documents_and_query_without
     .unwrap();
     assert_eq!(documents.vectors, [vec![1., 0., 0.], vec![0., 1., 0.]]);
     let query = embed(
-        &mut selection,
+        &selection,
         &execution,
         &expected,
         EmbedOperation {

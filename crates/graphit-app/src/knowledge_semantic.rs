@@ -1,9 +1,6 @@
 //! Authorized Knowledge corpus inference and NN through existing producers.
 use crate::embedding_service::EmbeddingMetadata;
-use graphit_auth::{
-    AuthError, ProjectReadAdmission, ProjectReadModule, ProjectWriteAdmission,
-    ProjectWriteOperation, ServiceUseError,
-};
+use graphit_auth::{AuthError, Permission, Principal, ServiceUseError, authorize};
 use graphit_core::{file_io::SnapshotContext, runtime_key::RuntimeKeyError};
 use graphit_daemon::model_service::{EmbedInput, EmbedOperation, ModelServiceError, RpcLimits};
 use graphit_data::{knowledge_embeddings::*, knowledge_index::*};
@@ -64,8 +61,6 @@ pub enum KnowledgeSemanticError {
         cause: Box<KnowledgeSemanticError>,
     },
     Imported(Box<graphit_knowledge::imported_knowledge::ImportedKnowledgeSemanticError>),
-    InvalidAdmission,
-    ForeignRequest,
     MissingEmbeddingDimensions,
 }
 impl fmt::Display for KnowledgeSemanticError {
@@ -134,38 +129,20 @@ impl From<graphit_knowledge::imported_knowledge::ImportedKnowledgeReadError>
 
 fn check_read(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
 ) -> Result<(), KnowledgeSemanticError> {
     original.check()?;
-    if read.module() != ProjectReadModule::Knowledge {
-        return Err(KnowledgeSemanticError::InvalidAdmission);
-    }
-    read.recheck()?;
-    if !Arc::ptr_eq(original, read.request()?.snapshot()) {
-        return Err(KnowledgeSemanticError::ForeignRequest);
-    }
-    Ok(())
-}
-fn check_write(
-    original: &Arc<SnapshotContext>,
-    write: &ProjectWriteAdmission<'_>,
-) -> Result<(), KnowledgeSemanticError> {
-    original.check()?;
-    if write.operation() != ProjectWriteOperation::Knowledge {
-        return Err(KnowledgeSemanticError::InvalidAdmission);
-    }
-    write.recheck()?;
-    if !Arc::ptr_eq(original, write.request()?.snapshot()) {
-        return Err(KnowledgeSemanticError::ForeignRequest);
-    }
+    authorize(
+        read,
+        Permission::Read(graphit_core::module_settings::Module::Knowledge),
+    )?;
     Ok(())
 }
 
 /// Infer bounded input batches, then publish once after the source cursor reaches EOF.
 pub async fn index_knowledge_semantics<E, F, C>(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    read: &Principal,
     model: &KnowledgeSemanticModel<'_>,
     mode: KnowledgeEmbeddingWriteMode,
     limits: KnowledgeSemanticIndexLimits,
@@ -176,10 +153,7 @@ where
     F: Future<Output = Result<Vec<Vec<f32>>, E>>,
     C: FnMut(EmbedOperation) -> F,
 {
-    index_knowledge_semantics_inner(
-        original, read, write, model, mode, limits, infer, None, None,
-    )
-    .await
+    index_knowledge_semantics_inner(original, read, model, mode, limits, infer, None, None).await
 }
 
 /// Index the exact documental generation already observed by the caller.
@@ -187,8 +161,7 @@ where
 #[allow(clippy::too_many_arguments)]
 pub async fn index_knowledge_semantics_at_generation<E, F, C>(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    read: &Principal,
     model: &KnowledgeSemanticModel<'_>,
     mode: KnowledgeEmbeddingWriteMode,
     limits: KnowledgeSemanticIndexLimits,
@@ -203,7 +176,6 @@ where
     index_knowledge_semantics_inner(
         original,
         read,
-        write,
         model,
         mode,
         limits,
@@ -220,8 +192,7 @@ where
 #[allow(clippy::too_many_arguments)]
 pub async fn index_knowledge_semantics_selection<E, F, C>(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    read: &Principal,
     model: &KnowledgeSemanticModel<'_>,
     limits: KnowledgeSemanticIndexLimits,
     infer: C,
@@ -235,7 +206,6 @@ where
     index_knowledge_semantics_inner(
         original,
         read,
-        write,
         model,
         KnowledgeEmbeddingWriteMode::Attach,
         limits,
@@ -249,8 +219,7 @@ where
 #[allow(clippy::too_many_arguments)]
 async fn index_knowledge_semantics_inner<E, F, C>(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    read: &Principal,
     model: &KnowledgeSemanticModel<'_>,
     mode: KnowledgeEmbeddingWriteMode,
     limits: KnowledgeSemanticIndexLimits,
@@ -264,7 +233,10 @@ where
     C: FnMut(EmbedOperation) -> F,
 {
     check_read(original, read)?;
-    check_write(original, write)?;
+    authorize(
+        read,
+        Permission::MutateModule(graphit_core::module_settings::Module::Knowledge),
+    )?;
     let captured = match selected {
         Some(slugs) => {
             capture_knowledge_embedding_selection(original, read, slugs, limits.read).await
@@ -320,14 +292,12 @@ where
             let mut sent_any = false;
             while let Some(documents) = corpus.next_documents(original, read).await? {
                 check_read(original, read)?;
-                check_write(original, write)?;
                 let mut texts = Vec::new();
                 let mut inputs = Vec::new();
                 let mut reusable = Vec::new();
                 let mut bytes = 0usize;
                 for document in &documents {
                     check_read(original, read)?;
-                    check_write(original, write)?;
                     let projected = prepare_knowledge_embedding_document(
                         original, &corpus, document, &identity,
                     )?;
@@ -348,7 +318,6 @@ where
                         if !send_document_batch(
                             original,
                             read,
-                            write,
                             model,
                             &corpus,
                             &identity,
@@ -375,7 +344,6 @@ where
                         if !send_document_batch(
                             original,
                             read,
-                            write,
                             model,
                             &corpus,
                             &identity,
@@ -397,7 +365,6 @@ where
                     if !send_document_batch(
                         original,
                         read,
-                        write,
                         model,
                         &corpus,
                         &identity,
@@ -414,13 +381,10 @@ where
                     sent_any = true;
                 }
                 if !reusable.is_empty() {
-                    let permit =
-                        match semantic_guarded(sender.reserve(), original, read, Some(write))
-                            .await?
-                        {
-                            Ok(permit) => permit,
-                            Err(_) => return Ok(()),
-                        };
+                    let permit = match semantic_guarded(sender.reserve(), original, read).await? {
+                        Ok(permit) => permit,
+                        Err(_) => return Ok(()),
+                    };
                     let inputs: Vec<_> = reusable
                         .iter()
                         .map(|(slug, fingerprint)| KnowledgeEmbeddingInput {
@@ -432,7 +396,6 @@ where
                         corpus.read_reusable_embedding_batch(original, read, &identity, &inputs),
                         original,
                         read,
-                        Some(write),
                     )
                     .await??;
                     permit.send(Ok(batch));
@@ -441,17 +404,15 @@ where
                 // SDK-local bodies and text/vector batches drop before the next read.
             }
             check_read(original, read)?;
-            check_write(original, write)?;
             if !sent_any {
                 let empty = encode_native_knowledge_embedding_batch(
                     original,
-                    write,
+                    read,
                     &identity,
                     &[],
                     limits.write,
                 )?;
-                let _ =
-                    semantic_guarded(sender.send(Ok(empty)), original, read, Some(write)).await?;
+                let _ = semantic_guarded(sender.send(Ok(empty)), original, read).await?;
             }
             Ok(())
         }
@@ -471,7 +432,7 @@ where
     });
     let publish = Box::pin(publish_knowledge_embeddings_stream(
         original,
-        write,
+        read,
         &corpus,
         &identity,
         input,
@@ -503,8 +464,7 @@ where
 #[allow(clippy::too_many_arguments)]
 async fn send_document_batch<E, F, C>(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    read: &Principal,
     model: &KnowledgeSemanticModel<'_>,
     corpus: &KnowledgeEmbeddingCapture,
     identity: &KnowledgeEmbeddingIdentity,
@@ -523,7 +483,7 @@ where
 {
     // Reserve before RPC. A failed SDK consumer ends this producer without a
     // fabricated I/O error; the actual publisher failure owns the outcome.
-    let permit = match semantic_guarded(sender.reserve(), original, read, Some(write)).await? {
+    let permit = match semantic_guarded(sender.reserve(), original, read).await? {
         Ok(permit) => permit,
         Err(_) => return Ok(false),
     };
@@ -531,11 +491,9 @@ where
         Box::pin(infer_document_batch(original, model, inputs, texts, infer)),
         original,
         read,
-        Some(write),
     )
     .await;
     check_read(original, read)?;
-    check_write(original, write)?;
     corpus.recheck(original, read)?;
     let observed = observed??;
     let rows: Vec<_> = observed
@@ -548,31 +506,18 @@ where
             vector,
         })
         .collect();
-    let batch = encode_native_knowledge_embedding_batch(original, write, identity, &rows, limits)?;
+    let batch = encode_native_knowledge_embedding_batch(original, read, identity, &rows, limits)?;
     check_read(original, read)?;
-    check_write(original, write)?;
     permit.send(Ok(batch));
     Ok(true)
 }
 
-fn check_admissions(
-    original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: Option<&ProjectWriteAdmission<'_>>,
-) -> Result<(), KnowledgeSemanticError> {
-    check_read(original, read)?;
-    if let Some(write) = write {
-        check_write(original, write)?;
-    }
-    Ok(())
-}
 async fn semantic_guarded<T>(
     future: impl Future<Output = T>,
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: Option<&ProjectWriteAdmission<'_>>,
+    read: &Principal,
 ) -> Result<T, KnowledgeSemanticError> {
-    check_admissions(original, read, write)?;
+    check_read(original, read)?;
     let deadline = async {
         match original.deadline() {
             Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
@@ -581,16 +526,16 @@ async fn semantic_guarded<T>(
     };
     tokio::select! {
         value = future => {
-            check_admissions(original, read, write)?;
+            check_read(original, read)?;
             Ok(value)
         }
         // Report the admission's own cause for cancellation or expiry.
         () = original.cancellation().cancelled() => {
-            check_admissions(original, read, write)?;
+            check_read(original, read)?;
             Err(io::Error::from(io::ErrorKind::Interrupted).into())
         }
         () = deadline => {
-            check_admissions(original, read, write)?;
+            check_read(original, read)?;
             Err(io::Error::from(io::ErrorKind::TimedOut).into())
         }
     }
@@ -687,7 +632,7 @@ where
 /// Query literal text through Models and retain Data's distinct query outcomes.
 pub async fn query_knowledge_semantics<E, F, C>(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
     model: &KnowledgeSemanticModel<'_>,
     text: &str,
     options: KnowledgeSemanticQueryOptions,
@@ -742,7 +687,6 @@ where
         ),
         original,
         read,
-        None,
     )
     .await;
     check_read(original, read)?;
@@ -791,7 +735,7 @@ pub(crate) struct KnowledgeSearchExecution {
 /// Keep the same validated Source pin alive until selected Ask pages are obtained.
 pub(crate) async fn query_knowledge_search_capture<E, F, C>(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
     model: &KnowledgeSemanticModel<'_>,
     options: KnowledgeSemanticSearchOptions<'_>,
     infer: C,
@@ -856,7 +800,6 @@ where
             )),
             original,
             read,
-            None,
         )
         .await;
         check_read(original, read)?;

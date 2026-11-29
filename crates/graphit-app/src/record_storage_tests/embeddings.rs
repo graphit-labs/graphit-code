@@ -30,29 +30,17 @@ async fn index_and_query(
     let (paths, id, version) = &snapshot.projects[0];
     let scope = PublicationScope::project(paths, *id).unwrap();
 
-    let scope_input = ScopeInput {
-        installation: client.server.0.auth.installation(),
-        project: Some(ProjectSelection {
+    let read = client
+        .server
+        .0
+        .auth
+        .issuer()
+        .authenticate_runtime(&client.raw)
+        .unwrap()
+        .with_project(ProjectSelection {
             scope: &scope,
             version,
-        }),
-        providers: &[],
-        binding: policy.binding,
-        global_version: "",
-    };
-    let issuer = client.server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(&client.raw, &request).unwrap();
-    let authority = ProjectRecordAuthority::new(issuer);
-    let read = authority
-        .admit_authenticated_read(&caller, &request, scope_input, ProjectReadModule::Memory)
-        .unwrap();
-    let write = authority
-        .admit_authenticated_write(
-            &caller,
-            &request,
-            scope_input,
-            ProjectWriteOperation::Memory,
-        )
+        })
         .unwrap();
     let read_limits = MemoryStoreReadLimits {
         batch_rows: NonZeroU32::new(1).unwrap(),
@@ -74,7 +62,6 @@ async fn index_and_query(
     let indexed = model
         .index(
             &read,
-            &write,
             read_limits,
             write_limits,
             RpcLimits::new(65536, 2, 32768, 16).unwrap(),
@@ -201,25 +188,19 @@ async fn task_index_and_query(client: &Client) -> (usize, TaskLexicalSearchRead)
     let (paths, id, version) = &snapshot.projects[0];
     let captured = PublicationScope::project(paths, *id).unwrap();
 
-    let scope = ScopeInput {
-        installation: client.server.0.auth.installation(),
-        project: Some(ProjectSelection {
+    let principal = client
+        .server
+        .0
+        .auth
+        .issuer()
+        .installation_principal()
+        .with_project(ProjectSelection {
             scope: &captured,
             version,
-        }),
-        providers: &[],
-        binding: policy.binding,
-        global_version: "",
-    };
-    let issuer = client.server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(&client.raw, &request).unwrap();
-    let authority = ProjectRecordAuthority::new(issuer);
-    let read = authority
-        .admit_authenticated_read(&caller, &request, scope, ProjectReadModule::Task)
+        })
         .unwrap();
-    let write = authority
-        .admit_authenticated_write(&caller, &request, scope, ProjectWriteOperation::Task)
-        .unwrap();
+    let read = principal.clone();
+    let write = principal.clone();
     let identity = TaskEmbeddingIdentity::new(
         [23; 32],
         NonZeroU32::new(2).unwrap(),

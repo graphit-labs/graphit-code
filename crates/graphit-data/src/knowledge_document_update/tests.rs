@@ -4,7 +4,6 @@ mod fixture;
 use crate::knowledge_document_projection as h;
 use crate::lance_branch_store::{BranchSnapshot, DeltaResolution};
 use fixture::*;
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};
 use graphit_core::file_lock::Cancellation;
 use std::{
     error::Error,
@@ -40,15 +39,7 @@ async fn interruptions_at_real_phases_preserve_confirmed_commit_evidence()
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-        let admin = issuer.bootstrap_admin(&caller)?;
-        let parent = issuer.admin_parent(&caller, &admin)?;
-        let (bearer, reference) = f.issue(&issuer, &parent);
-        let grant = issuer.verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)?;
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let read = auth.admit_read(&grant, &ctx, ProjectReadModule::Knowledge)?;
-        let write = auth.admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)?;
+        let write = f.principal();
         let initial = h::prepare(ctx.snapshot(), &[page("a", &[])], &[], hlimits())?;
         let first =
             index::publish_native_authored(ctx.snapshot(), &write, &initial, write_limits())
@@ -68,7 +59,6 @@ async fn interruptions_at_real_phases_preserve_confirmed_commit_evidence()
                 original: ctx.snapshot(),
                 phase: &observe,
             },
-            &read,
             &write,
             &first,
             &rows,
@@ -114,15 +104,7 @@ async fn actual_sdk_concurrent_commit_retains_cas_key_and_sdk_cause() -> Result<
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let admin = issuer.bootstrap_admin(&caller)?;
-    let parent = issuer.admin_parent(&caller, &admin)?;
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer.verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read = auth.admit_read(&grant, &ctx, ProjectReadModule::Knowledge)?;
-    let write = auth.admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)?;
+    let write = f.principal();
     let initial = h::prepare(ctx.snapshot(), &[page("a", &[])], &[], hlimits())?;
     let first = index::publish_native_authored(ctx.snapshot(), &write, &initial, write_limits())
         .await?
@@ -171,7 +153,6 @@ async fn actual_sdk_concurrent_commit_retains_cas_key_and_sdk_cause() -> Result<
             original: ctx.snapshot(),
             phase: &observe,
         },
-        &read,
         &write,
         &first,
         &rows,
@@ -213,15 +194,7 @@ async fn real_deadline_after_prepare_stops_before_commit_without_renewing_origin
     let setup_cancel = Cancellation::default();
     let setup = request(&setup_cancel);
     let f = Fixture::new(&setup);
-    let setup_issuer = f.issuer(&setup);
-    let setup_caller = setup_issuer.authenticate_runtime(&f.secret(), &setup)?;
-    let setup_auth = ProjectRecordAuthority::new(&setup_issuer);
-    let setup_write = setup_auth.admit_authenticated_write(
-        &setup_caller,
-        &setup,
-        f.scope(),
-        ProjectWriteOperation::Knowledge,
-    )?;
+    let setup_write = f.principal();
     let initial = h::prepare(setup.snapshot(), &[page("a", &[])], &[], hlimits())?;
     let first =
         index::publish_native_authored(setup.snapshot(), &setup_write, &initial, write_limits())
@@ -236,15 +209,7 @@ async fn real_deadline_after_prepare_stops_before_commit_without_renewing_origin
     ctx.snapshot()
         .set_test_clock(std::sync::Arc::clone(&clock))
         .unwrap();
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let admin = issuer.bootstrap_admin(&caller)?;
-    let parent = issuer.admin_parent(&caller, &admin)?;
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer.verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read = auth.admit_read(&grant, &ctx, ProjectReadModule::Knowledge)?;
-    let write = auth.admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)?;
+    let write = f.principal();
     let mut changed = page("a", &[]);
     changed.body = Some("replacement");
     let rows = h::prepare(ctx.snapshot(), &[changed], &[], hlimits())?;
@@ -263,7 +228,6 @@ async fn real_deadline_after_prepare_stops_before_commit_without_renewing_origin
             original: ctx.snapshot(),
             phase: &observe,
         },
-        &read,
         &write,
         &first,
         &rows,

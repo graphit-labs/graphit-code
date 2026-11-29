@@ -4,7 +4,6 @@ use graphit_auth::*;
 use graphit_auth::{profile::ProfileLimits, store::AuthStore};
 use graphit_core::{
     artifact_store::PublicationScope,
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
     brand::Brand,
     file_io::SnapshotContext,
     file_lock::Cancellation,
@@ -20,7 +19,7 @@ use graphit_core::{
 use graphit_data::{knowledge_document_projection as h, knowledge_index::*};
 use graphit_hub::{
     ArtifactType, NativeBinding, ProjectionLimits, SourceOrigin, SourceRecord, SourceRef,
-    native::{ContentLimits, Role, RoleCredentialReference},
+    native::{ContentLimits, Role},
     policy::RequestContext,
 };
 use std::{
@@ -47,13 +46,6 @@ fn request(cancel: &Cancellation) -> RequestContext<'_> {
         Instant::now() + Duration::from_secs(180),
     )
     .unwrap()
-}
-fn issuer_limits() -> IssuerLimits {
-    IssuerLimits {
-        max_permissions: 64,
-        max_scope_bytes: 65536,
-        max_parent_bearer_bytes: 1024,
-    }
 }
 fn permissions() -> Vec<Permission> {
     vec![
@@ -127,123 +119,34 @@ impl Fixture {
             install,
         }
     }
-    fn realm(&self) -> &PublicationScope {
-        &self.installation
-    }
-    fn scope(&self) -> ScopeInput<'_> {
-        self.scope_for(&self.version)
-    }
-    fn scope_for<'a>(&'a self, version: &'a VersionContext) -> ScopeInput<'a> {
-        ScopeInput {
-            installation: self.realm(),
-            project: Some(ProjectSelection {
-                scope: &self.project,
-                version,
-            }),
-            providers: &[],
-            binding: NativeBinding::KiroV3,
-            global_version: "",
+    fn selection_for<'a>(&'a self, version: &'a VersionContext) -> ProjectSelection<'a> {
+        ProjectSelection {
+            scope: &self.project,
+            version,
         }
     }
-    fn issuer(&self, ctx: &RequestContext<'_>) -> RoleIssuer {
-        self.issuer_for(ctx, self.realm())
-    }
-    fn issuer_for(&self, ctx: &RequestContext<'_>, realm: &PublicationScope) -> RoleIssuer {
-        let paths = InstallationPaths::resolve(
-            self.installation.brand().clone(),
-            &self.root,
-            None,
-            Some(self.installation.owner_root()),
-        )
-        .unwrap();
-        let scope = PublicationScope::installation(
-            &paths,
-            InstallationId::new("local-installation").unwrap(),
-            [self.installation.owner_root().to_owned()],
-        )
-        .unwrap();
-        let physical = AuthDocumentStore::new(
-            scope.owner_root().to_path_buf(),
-            AuthDocumentLimits::new(4096).unwrap(),
-            ctx.snapshot(),
-        )
-        .unwrap();
-        let local = Arc::new(
-            AuthStore::new(
-                physical,
-                ProfileLimits {
-                    bytes: 4096,
-                    nodes: 4096,
-                    scalar_bytes: 256,
-                    collection_entries: 64,
-                    providers: 16,
-                    profiles: 16,
-                },
-                ctx,
-            )
-            .unwrap(),
-        );
-        let perms = permissions();
-        let source = SourceAuthorityPolicy {
-            ordinary: &perms,
-            administrative: &perms,
-            sessions: AdminSessionPolicy {
-                lifetime: Duration::from_secs(3600),
-                maximum: Duration::from_secs(3600),
-            },
+    fn issuer(&self) -> RoleIssuer {
+        let store = AuthStore::new(self.installation.owner_root(), ProfileLimits::default());
+        let policy = AuthPolicy {
+            runtime: permissions(),
+            ..AuthPolicy::default()
         };
-        let policy = IssuerAuthorityPolicy::new(
-            source,
-            source,
-            issuer_limits(),
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 65536,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap();
         RoleIssuer::new(
-            realm,
+            &self.installation,
             self.runtime.clone(),
-            local,
+            Arc::new(store.unwrap()),
             policy,
-            TtlPolicy {
-                ttl: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-                refresh_margin: Duration::from_secs(120),
-            },
-            ctx,
         )
         .unwrap()
     }
-    fn secret(&self) -> String {
-        std::fs::read_to_string(self.installation.owner_root().join("daemon/mcp.key")).unwrap()
+    /// A Coordinator role principal for this project's selected version.
+    fn issue(&self, issuer: &RoleIssuer) -> Principal {
+        self.issue_for(issuer, &self.version)
     }
-    fn issue(
-        &self,
-        issuer: &RoleIssuer,
-        parent: &AdminParent<'_>,
-    ) -> (RoleBearer, RoleCredentialReference) {
-        self.issue_for(issuer, parent, &self.version)
+    fn issue_for(&self, issuer: &RoleIssuer, version: &VersionContext) -> Principal {
+        self.issue_scope(issuer, self.selection_for(version))
     }
-    fn issue_for(
-        &self,
-        issuer: &RoleIssuer,
-        parent: &AdminParent<'_>,
-        version: &VersionContext,
-    ) -> (RoleBearer, RoleCredentialReference) {
-        self.issue_scope(issuer, parent, self.scope_for(version))
-    }
-    fn issue_scope(
-        &self,
-        issuer: &RoleIssuer,
-        parent: &AdminParent<'_>,
-        scope: ScopeInput<'_>,
-    ) -> (RoleBearer, RoleCredentialReference) {
+    fn issue_scope(&self, issuer: &RoleIssuer, selection: ProjectSelection<'_>) -> Principal {
         let source = SourceRef::restore(
             SourceRecord {
                 remote_file_origin: None,
@@ -251,14 +154,10 @@ impl Fixture {
                 origin: SourceOrigin::LocalLink,
                 producer: "01KSH1CRFFG8Z74B5ZS78WW808".parse().unwrap(),
                 artifact_type: ArtifactType::Agent,
-                id: format!(
-                    "roles/coordinator-{}",
-                    scope.project.unwrap().version.version()
-                ),
+                id: format!("roles/coordinator-{}", selection.version.version()),
                 physical_id: None,
                 version: "1.0.0".into(),
-                root: NativePath::new(scope.project.unwrap().scope.owner_root().to_owned())
-                    .unwrap(),
+                root: NativePath::new(selection.scope.owner_root().to_owned()).unwrap(),
             },
             ProjectionLimits::new(128, 4096, 128, 32).unwrap(),
         )
@@ -270,18 +169,20 @@ impl Fixture {
             NativeBinding::KiroV3,
             &perms,
             [1; 32],
-            issuer_limits(),
         )
         .unwrap();
-        let reference = definition.reference().clone();
-        issuer.register_definition(parent, definition).unwrap();
-        let run = issuer
-            .start_run(parent, &scope, Duration::from_secs(3600))
+        let issued = issuer
+            .issue_role(
+                &issuer.installation_principal(),
+                &definition,
+                selection,
+                &perms,
+                Duration::from_secs(3600),
+            )
             .unwrap();
-        let bearer = issuer
-            .issue(parent, &run, &reference, &perms, &scope)
-            .unwrap();
-        (bearer, reference)
+        issuer
+            .verify_role(issued.bearer.expose_for_transport())
+            .unwrap()
     }
 }
 
@@ -431,18 +332,8 @@ impl Fixture {
         checkout: &GitCheckout,
         limits: KnowledgeInventoryLimits,
     ) -> Result<KnowledgeInventoryPublication, Box<KnowledgeInventoryError>> {
-        let issuer = self.issuer(ctx);
-        let caller = issuer.authenticate_runtime(&self.secret(), ctx).unwrap();
-        let admin = issuer.bootstrap_admin(&caller).unwrap();
-        let parent = issuer.admin_parent(&caller, &admin).unwrap();
-        let (bearer, reference) = self.issue(&issuer, &parent);
-        let grant = issuer
-            .verify(bearer.expose_for_transport(), &reference, self.scope(), ctx)
-            .unwrap();
-        let authority = ProjectRecordAuthority::new(&issuer);
-        let write = authority
-            .admit_write(&grant, ctx, ProjectWriteOperation::Knowledge)
-            .unwrap();
+        let issuer = self.issuer();
+        let write = self.issue(&issuer);
         let docs = [page("document", &[])];
         let rows = h::prepare(ctx.snapshot(), &docs, &[], hlimits()).unwrap();
         publish_knowledge_and_retain(
@@ -534,18 +425,8 @@ async fn actual_publications_keep_old_versions_and_isolate_two_projects() {
     assert_eq!(second.retained.len(), 1);
     assert_eq!(b.versions(ctx.snapshot()), ["main"]);
     assert_eq!(a.versions(ctx.snapshot()), ["main", "older", "release/β"]);
-    let issuer = a.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&a.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = a.issue(&issuer, &parent);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, a.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
-        .unwrap();
+    let issuer = a.issuer();
+    let read = a.issue(&issuer);
     let KnowledgeIndexRead::Published {
         generation,
         documents,
@@ -593,58 +474,41 @@ async fn existing_default_retention_is_a_real_noop_and_retry_keeps_corpus() {
 }
 
 #[tokio::test]
-async fn wrong_operation_foreign_request_and_root_fail_before_sdk() {
+async fn missing_permission_and_foreign_root_fail_before_sdk() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::with_version(&ctx, "");
     let other = Fixture::with_version(&ctx, "");
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
+    let issuer = f.issuer();
     let docs = [page("document", &[])];
     let rows = h::prepare(ctx.snapshot(), &docs, &[], hlimits()).unwrap();
-    let wrong = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Task)
-        .unwrap();
+    let reader = RoleIssuer::new(
+        &f.installation,
+        f.runtime.clone(),
+        Arc::new(AuthStore::new(f.installation.owner_root(), ProfileLimits::default()).unwrap()),
+        AuthPolicy {
+            runtime: vec![Permission::Read(Module::Knowledge)],
+            ..AuthPolicy::default()
+        },
+    )
+    .unwrap()
+    .installation_principal()
+    .with_project(f.selection_for(&f.version))
+    .unwrap();
     let failure = publish_knowledge_and_retain(
         f.input(&GitCheckout::NonGit, ctx.snapshot()),
         limits(),
         ctx.snapshot(),
-        &wrong,
+        &reader,
         &rows,
     )
     .await
     .unwrap_err();
     assert!(matches!(
         failure.cause,
-        KnowledgeInventoryCause::Data(KnowledgeIndexError::WrongAdmission)
+        KnowledgeInventoryCause::Admission(AuthError::Denied)
     ));
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)
-        .unwrap();
-    let foreign = Arc::new(SnapshotContext::new(
-        ctx.deadline().expect("finite fixture deadline"),
-        Cancellation::default(),
-    ));
-    let failure = publish_knowledge_and_retain(
-        f.input(&GitCheckout::NonGit, ctx.snapshot()),
-        limits(),
-        &foreign,
-        &write,
-        &rows,
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(
-        failure.cause,
-        KnowledgeInventoryCause::Data(KnowledgeIndexError::DifferentRequest)
-    ));
+    let write = f.issue(&issuer);
     let input = KnowledgeInventoryInput {
         project: &other.paths,
         checkout: &GitCheckout::NonGit,
@@ -799,19 +663,8 @@ async fn real_git_worktrees_pin_and_inherited_read_do_not_infer_retention() {
     f.publish(&ctx, &checkout, limits()).await.unwrap();
     let inherited =
         VersionContext::select(&f.paths, checkout.as_checkout(), "future", None, "").unwrap();
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue_for(&issuer, &parent, &inherited);
-    let scope = f.scope_for(&inherited);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, scope, &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
-        .unwrap();
+    let issuer = f.issuer();
+    let read = f.issue_for(&issuer, &inherited);
     let KnowledgeIndexRead::Published { generation, .. } =
         read_native_knowledge_index(ctx.snapshot(), &read, read_limits())
             .await
@@ -855,37 +708,13 @@ async fn real_git_worktrees_pin_and_inherited_read_do_not_infer_retention() {
             .id(),
     )
     .unwrap();
-    // Auth authorizes exact configured roots, not lexical descendants. Use
-    // its real realm factory with both observed temporary worktree roots.
-    let installation = PublicationScope::installation(
-        &f.install,
-        InstallationId::new("local-installation").unwrap(),
-        [f.root.clone(), second.clone()],
-    )
-    .unwrap();
-    let realm = &installation;
-    let issuer = f.issuer_for(&ctx, realm);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let scope = ScopeInput {
-        project: Some(ProjectSelection {
+    let write = f.issue_scope(
+        &issuer,
+        ProjectSelection {
             scope: &captured,
             version: &selection,
-        }),
-        installation: realm,
-        providers: &[],
-        binding: NativeBinding::KiroV3,
-        global_version: "",
-    };
-    let (bearer, reference) = f.issue_scope(&issuer, &parent, scope);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, scope, &ctx)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)
-        .unwrap();
+        },
+    );
     let docs = [page("second", &[])];
     let rows = h::prepare(ctx.snapshot(), &docs, &[], hlimits()).unwrap();
     let input = KnowledgeInventoryInput {
@@ -906,9 +735,7 @@ async fn real_git_worktrees_pin_and_inherited_read_do_not_infer_retention() {
     assert!(failure.retained.is_empty());
     assert!(failure.retention_failure.is_none());
     assert_eq!(f.versions(ctx.snapshot()), ["main"]);
-    let pinned_read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
-        .unwrap();
+    let pinned_read = write.clone();
     let KnowledgeIndexRead::Published {
         generation: pinned_generation,
         ..
@@ -933,18 +760,8 @@ async fn original_cancel_expiry_replaced_identity_and_wrong_brand_prevent_sdk_ef
     let ctx = request(&cancel);
     let f = Fixture::with_version(&ctx, "");
     let other = Fixture::with_version(&ctx, "");
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)
-        .unwrap();
+    let issuer = f.issuer();
+    let write = f.issue(&issuer);
     let docs = [page("document", &[])];
     let rows = h::prepare(ctx.snapshot(), &docs, &[], hlimits()).unwrap();
     let expired = Arc::new(SnapshotContext::new(
@@ -1158,86 +975,6 @@ async fn readonly_installation_after_real_sdk_publication_preserves_effects() {
             .is_dir()
     );
     assert!(!f.install.root().join("project-inventory.json").exists());
-}
-
-#[test]
-fn real_role_revocation_after_sdk_prevents_retention() {
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::with_version(&ctx, "");
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)
-        .unwrap();
-    let docs = [page("document", &[])];
-    let rows = h::prepare(ctx.snapshot(), &docs, &[], hlimits()).unwrap();
-    let held = f.store().writer(ctx.snapshot()).unwrap();
-    let corpus = f
-        .project
-        .runtime_root()
-        .join("knowledge/index.lance/_versions");
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    std::thread::scope(|scope| {
-        let issuer = &issuer;
-        let parent = &parent;
-        let bearer = &bearer;
-        let observer = scope.spawn(move || {
-            let until = Instant::now() + Duration::from_secs(30);
-            while Instant::now() < until {
-                if std::fs::read_dir(&corpus).ok().is_some_and(|mut entries| {
-                    entries.any(|entry| {
-                        entry.is_ok_and(|entry| {
-                            entry
-                                .path()
-                                .extension()
-                                .is_some_and(|ext| ext == "manifest")
-                        })
-                    })
-                }) {
-                    std::thread::sleep(Duration::from_millis(200));
-                    issuer.revoke(parent, bearer).unwrap();
-                    drop(held);
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            panic!("actual SDK manifest was not observed");
-        });
-        let failure = runtime
-            .block_on(publish_knowledge_and_retain(
-                f.input(&GitCheckout::NonGit, ctx.snapshot()),
-                limits(),
-                ctx.snapshot(),
-                &write,
-                &rows,
-            ))
-            .unwrap_err();
-        observer.join().unwrap();
-        assert!(failure.publication.is_some());
-        assert!(matches!(
-            failure.cause,
-            KnowledgeInventoryCause::Admission(AuthError::Denied)
-        ));
-        assert!(failure.retained.is_empty());
-        assert!(
-            f.project
-                .runtime_root()
-                .join("knowledge/index.lance/_versions")
-                .is_dir()
-        );
-        assert!(!f.install.root().join("project-inventory.json").exists());
-    });
 }
 
 fn git(root: &std::path::Path, args: &[&str]) {

@@ -13,7 +13,7 @@ use graphit_ai::{
         ModelEvidenceUnavailableReason, UsageEvidence,
     },
 };
-use graphit_auth::{ProjectReadAdmission, ProjectWriteAdmission};
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_process::{Failure, Outcome, Request, SinkFailure};
 use graphit_records::memory_store::{
@@ -66,7 +66,7 @@ pub async fn propose(
 }
 
 /// Runs the same native driver while borrowing the caller's concrete event guard.
-/// The guard grants nothing: the caller retains and rechecks its actual admissions.
+/// The guard grants nothing.
 pub async fn propose_guarded(
     original: &Arc<SnapshotContext>,
     request: Request,
@@ -144,13 +144,12 @@ impl Application {
         self.next == self.recipe.operations.len()
     }
 
-    /// Reobserves the same Runtime-owned input/key before any replay under current admission.
+    /// Reobserves the same Runtime-owned input/key before any replay.
     /// A later failure leaves earlier receipts and the uncertain operation with this owner.
     pub async fn apply(
         &mut self,
         original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
-        write: &ProjectWriteAdmission<'_>,
+        principal: &Principal,
         limits: MemoryStoreWriteLimits,
     ) -> Result<(), MemoryStoreError> {
         original.check()?;
@@ -164,8 +163,7 @@ impl Application {
                 recipe::Operation::Fold(input) => {
                     let observed = NativeMemoryStore::reobserve_automatic_fold(
                         original,
-                        read,
-                        write,
+                        principal,
                         input.clone(),
                         limits,
                     )
@@ -175,8 +173,7 @@ impl Application {
                         None => {
                             NativeMemoryStore::automatic_fold(
                                 original,
-                                read,
-                                write,
+                                principal,
                                 input.clone(),
                                 limits,
                             )
@@ -187,8 +184,7 @@ impl Application {
                 recipe::Operation::Delete(id, input) => {
                     let observed = NativeMemoryStore::reobserve_automatic_delete(
                         original,
-                        read,
-                        write,
+                        principal,
                         *id,
                         input.clone(),
                         limits,
@@ -199,8 +195,7 @@ impl Application {
                         None => {
                             NativeMemoryStore::automatic_delete(
                                 original,
-                                read,
-                                write,
+                                principal,
                                 *id,
                                 input.clone(),
                                 limits,

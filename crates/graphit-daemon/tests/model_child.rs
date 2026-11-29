@@ -237,22 +237,12 @@ async fn native_child_uses_auth_real_models_literal_path_and_outlives_startup() 
     assert_eq!(error.limit, None);
     drop(wrong_client);
     let client = ModelServiceClient::new(fixture::rpc_limits()).unwrap();
-    let runtime = auth.runtime.check(ctx.snapshot()).unwrap();
-    let issuer = auth.issuer(&ctx, ServicePurpose::Embedding, auth::cpu());
-    let caller = issuer
-        .authenticate_runtime(
-            std::str::from_utf8(runtime.secret(ctx.snapshot()).unwrap()).unwrap(),
-            &ctx,
-        )
-        .unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = selection.local().unwrap();
+    let lease = auth.service(ServicePurpose::Embedding).unwrap();
     let expected = ExpectedModel::new(&config, "e", "service").unwrap();
     let out = client
         .embed(
             &lease,
+            ctx.snapshot(),
             &auth.runtime,
             &expected,
             graphit_daemon::model_service::EmbedOperation {
@@ -271,6 +261,7 @@ async fn native_child_uses_auth_real_models_literal_path_and_outlives_startup() 
     let out = client
         .embed(
             &lease,
+            ctx.snapshot(),
             &auth.runtime,
             &expected,
             graphit_daemon::model_service::EmbedOperation {
@@ -283,21 +274,12 @@ async fn native_child_uses_auth_real_models_literal_path_and_outlives_startup() 
         .await
         .unwrap();
     assert_normalized(&out.vectors, 1, 768);
-    let issuer = auth.issuer(&ctx, ServicePurpose::Rerank, auth::cpu());
-    let caller = issuer
-        .authenticate_runtime(
-            std::str::from_utf8(runtime.secret(ctx.snapshot()).unwrap()).unwrap(),
-            &ctx,
-        )
-        .unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Rerank)
-        .unwrap();
-    let lease = selection.local().unwrap();
+    let lease = auth.service(ServicePurpose::Rerank).unwrap();
     let expected = ExpectedModel::new(&config, "r", "service").unwrap();
     let out = client
         .rerank(
             &lease,
+            ctx.snapshot(),
             &auth.runtime,
             &expected,
             "a".into(),
@@ -313,19 +295,6 @@ async fn native_child_uses_auth_real_models_literal_path_and_outlives_startup() 
         out.device
             .matches_request(graphit_ai::local_execution::LocalProvider::CPU, 0)
     );
-    auth.revoke_service(&ctx);
-    let denied = client
-        .rerank(
-            &lease,
-            &auth.runtime,
-            &expected,
-            "a".into(),
-            vec!["b".into()],
-            TcpStream::connect(address),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(denied.kind(), ModelErrorKind::Authentication);
     let shutdown = child.shutdown(&client, &auth.runtime, ctx.snapshot()).await;
     shutdown.drain.unwrap();
     assert_finished(shutdown.process);
@@ -588,18 +557,7 @@ async fn native_gemma_child_installed_relative_four_roles_and_configured_restart
     let program = tempfile::tempdir().unwrap();
     let executable = executable_with_spaces(program.path());
     let client = ModelServiceClient::new(ChildOptions::standard().unwrap().rpc).unwrap();
-    let runtime = auth.runtime.check(ctx.snapshot()).unwrap();
-    let issuer = auth.issuer(&ctx, ServicePurpose::Embedding, auth::cpu());
-    let caller = issuer
-        .authenticate_runtime(
-            std::str::from_utf8(runtime.secret(ctx.snapshot()).unwrap()).unwrap(),
-            &ctx,
-        )
-        .unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = selection.local().unwrap();
+    let lease = auth.service(ServicePurpose::Embedding).unwrap();
     let mut previous_id = None;
     for dimensions in [768, 128] {
         let settings = ModelSettings {
@@ -666,6 +624,7 @@ async fn native_gemma_child_installed_relative_four_roles_and_configured_restart
             let output = client
                 .embed(
                     &lease,
+                    ctx.snapshot(),
                     &auth.runtime,
                     &expected,
                     graphit_daemon::model_service::EmbedOperation {

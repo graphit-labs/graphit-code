@@ -13,7 +13,7 @@ use crate::{
 };
 use arrow_array::{RecordBatch, StringArray, StructArray, UInt8Array};
 use futures::TryStreamExt;
-use graphit_auth::{ProjectReadAdmission, ProjectWriteAdmission};
+use graphit_auth::{AuthError, Principal};
 use graphit_core::{artifact_store::StoreOwner, file_io::SnapshotContext};
 use std::{collections::BTreeMap, error::Error, fmt, io, sync::Arc};
 
@@ -49,7 +49,6 @@ pub enum KnowledgeDocumentUpdateResult {
 pub enum KnowledgeDocumentUpdateError {
     Data(KnowledgeIndexError),
     InvalidInput(&'static str),
-    ScopeMismatch,
     GenerationChanged {
         observed: KnowledgeGeneration,
     },
@@ -90,25 +89,6 @@ fn reserve<T>(items: &mut Vec<T>, count: usize) -> Result<(), KnowledgeIndexErro
         .map_err(|e| KnowledgeIndexError::Request(io::Error::new(io::ErrorKind::OutOfMemory, e)))
 }
 
-fn check_authority(
-    original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
-) -> Result<(), KnowledgeDocumentUpdateError> {
-    index::check_read(original, read)?;
-    index::check_write(original, write)?;
-    let r = read.project().map_err(KnowledgeIndexError::from)?;
-    let w = write.project().map_err(KnowledgeIndexError::from)?;
-    if r.scope.owner() != w.scope.owner()
-        || r.scope.runtime_root() != w.scope.runtime_root()
-        || r.version.version() != w.version.version()
-        || r.version.lance_branch() != w.version.lance_branch()
-    {
-        return Err(KnowledgeDocumentUpdateError::ScopeMismatch);
-    }
-    Ok(())
-}
-
 /// Replace exactly the requested existing Active rows under both real admissions.
 /// Requested rows are validated before preparation. Unchanged documents create no
 /// transaction; changed inherited targets require a separate materialization effect.
@@ -120,8 +100,7 @@ fn check_authority(
 )]
 pub async fn update_existing_native_knowledge_documents(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     expected: &KnowledgeGeneration,
     rows: &PreparedKnowledgeDocumentRows<'_, '_>,
     references: &[KnowledgeDocumentReferenceUpdate<'_>],
@@ -133,8 +112,7 @@ pub async fn update_existing_native_knowledge_documents(
             original,
             phase: &|_| {},
         },
-        read,
-        write,
+        principal,
         expected,
         rows,
         references,
@@ -167,8 +145,7 @@ struct UpdateObservation<'a> {
 )]
 async fn update_documents_inner(
     observation: UpdateObservation<'_>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     expected: &KnowledgeGeneration,
     rows: &PreparedKnowledgeDocumentRows<'_, '_>,
     references: &[KnowledgeDocumentReferenceUpdate<'_>],
@@ -176,20 +153,17 @@ async fn update_documents_inner(
     body_equivalent: index::KnowledgeBodyEquivalence,
 ) -> Result<KnowledgeDocumentUpdateResult, KnowledgeDocumentUpdateError> {
     let original = observation.original;
-    check_authority(original, read, write)?;
-    let project = write.project().map_err(KnowledgeIndexError::from)?;
+    index::check_read_project(original, principal)?;
+    let project = index::check_write_project(original, principal)?;
     let scope = project.scope;
     let StoreOwner::Project { project_id } = scope.owner() else {
-        return Err(KnowledgeIndexError::WrongAdmission.into());
+        return Err(KnowledgeIndexError::Auth(AuthError::Denied).into());
     };
     let branch = project.version.lance_branch();
     let encoded_branch = (!branch.is_empty()).then_some(branch.as_str());
     let corpus = index::local_corpus(scope)?;
     let uri = corpus.uri.clone();
-    let check = || -> Result<(), KnowledgeIndexError> {
-        index::check_read(original, read)?;
-        index::check_write(original, write)
-    };
+    let check = || -> Result<(), KnowledgeIndexError> { Ok(original.check()?) };
     index::preflight_document_rows(rows, original, limits.write.content, check)?;
     let mut changes = BTreeMap::new();
     let mut headers = Vec::new();
@@ -224,7 +198,7 @@ async fn update_documents_inner(
     // Existing cooperative writer; waiting cannot block the SDK holder's executor.
     let writer = index::acquire_local_writer_lock(original, scope).await?;
     (observation.phase)(UpdatePhase::WriterAcquired);
-    check_authority(original, read, write)?;
+    check()?;
     if !graphit_core::local_files::directory_exists(&corpus.path)
         .map_err(KnowledgeIndexError::from)?
     {

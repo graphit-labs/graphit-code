@@ -122,6 +122,17 @@ impl RuntimeKeyOwner {
     pub fn root(&self) -> &Path {
         &self.root
     }
+    /// Constant-time comparison of a presented key with the live key.
+    pub fn matches(&self, presented: &[u8]) -> bool {
+        let present = self.state.read().is_ok_and(|state| state.present);
+        let same_length = presented.len() == self.secret.len();
+        let difference = self
+            .secret
+            .iter()
+            .zip(presented.iter().chain(std::iter::repeat(&0)))
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b));
+        present && same_length && difference == 0
+    }
     pub fn check(
         &self,
         original: &SnapshotContext,

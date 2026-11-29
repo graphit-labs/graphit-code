@@ -1,9 +1,7 @@
-//! Provider-neutral Memory orchestration over real admissions and Records producers.
+//! Provider-neutral Memory orchestration over Records producers.
 use super::{EmbedInput, EmbedOperation, RpcLimits};
-use graphit_auth::{
-    ProjectReadAdmission, ProjectReadModule, ProjectWriteAdmission, ProjectWriteOperation,
-};
-use graphit_core::file_io::SnapshotContext;
+use graphit_auth::{Permission, Principal, authorize};
+use graphit_core::{file_io::SnapshotContext, module_settings::Module};
 use graphit_records::memory_store::{
     MemoryEmbeddingAttachOutcome, MemoryEmbeddingAttachment, MemoryEmbeddingCorpusRead,
     MemoryEmbeddingIdentity, MemoryGeneration, MemoryHybridQuery, MemoryHybridSearchOptions,
@@ -77,9 +75,8 @@ impl<E> From<MemoryStoreError> for MemoryEmbeddingFailure<E> {
 }
 
 /// Retain the caller's Original and exact vector-space identity, not a model
-/// worker. The callback must execute that identity through an actual admitted
-/// provider, with a finite subrequest for each operation. Corpus authority stays
-/// bound to the original read/write admissions across those callbacks.
+/// worker. The callback must execute that identity through an actual provider,
+/// with a finite subrequest for each operation.
 pub struct MemoryEmbeddingModel<'a> {
     original: &'a Arc<SnapshotContext>,
     identity: MemoryEmbeddingIdentity,
@@ -134,8 +131,7 @@ impl<'a> MemoryEmbeddingModel<'a> {
     /// Each inference subrequest is an independent SDK attachment; failures retain earlier publications.
     pub async fn index<E, F, Fut>(
         &self,
-        read: &ProjectReadAdmission<'_>,
-        write: &ProjectWriteAdmission<'_>,
+        principal: &Principal,
         read_limits: MemoryStoreReadLimits,
         write_limits: MemoryStoreWriteLimits,
         batch_limits: RpcLimits,
@@ -146,20 +142,11 @@ impl<'a> MemoryEmbeddingModel<'a> {
         Fut: Future<Output = Result<Vec<Vec<f32>>, E>>,
     {
         self.original.check().map_err(MemoryStoreError::Request)?;
-        if write.operation() != ProjectWriteOperation::Memory {
-            return Err(MemoryStoreError::WrongAdmission.into());
-        }
-        if !Arc::ptr_eq(
-            self.original,
-            write.request().map_err(MemoryStoreError::Auth)?.snapshot(),
-        ) {
-            return Err(MemoryStoreError::DifferentRequest.into());
-        }
-        write.recheck().map_err(MemoryStoreError::Auth)?;
+        authorize(principal, Permission::WriteMemory).map_err(MemoryStoreError::Auth)?;
         let MemoryEmbeddingCorpusRead::Published(mut corpus) =
             NativeMemoryStore::capture_embeddings(
                 self.original,
-                read,
+                principal,
                 self.identity.clone(),
                 read_limits,
             )
@@ -170,7 +157,7 @@ impl<'a> MemoryEmbeddingModel<'a> {
         let generation = corpus.generation().clone();
         let mut last_attachment = None;
         let result: Result<(), MemoryEmbeddingFailure<E>> = async {
-            while let Some(documents) = corpus.next_documents(self.original, read).await? {
+            while let Some(documents) = corpus.next_documents(self.original, principal).await? {
                 let limits = batch_limits;
                 let dimensions = usize::try_from(self.identity.dimensions().get())
                     .map_err(|_| MemoryStoreError::Invalid("Memory embedding dimensions"))?;
@@ -225,8 +212,6 @@ impl<'a> MemoryEmbeddingModel<'a> {
                         );
                     }
                     self.original.check().map_err(MemoryStoreError::Request)?;
-                    read.recheck().map_err(MemoryStoreError::Auth)?;
-                    write.recheck().map_err(MemoryStoreError::Auth)?;
                     let inferred_count = texts.len();
                     let vectors = if texts.is_empty() {
                         Vec::new()
@@ -240,8 +225,6 @@ impl<'a> MemoryEmbeddingModel<'a> {
                         .map_err(MemoryEmbeddingFailure::service)?
                     };
                     self.original.check().map_err(MemoryStoreError::Request)?;
-                    read.recheck().map_err(MemoryStoreError::Auth)?;
-                    write.recheck().map_err(MemoryStoreError::Auth)?;
                     self.validate_vectors(&vectors, inferred_count)?;
                     let mut inferred = vectors.into_iter();
                     let vectors = reused
@@ -267,7 +250,7 @@ impl<'a> MemoryEmbeddingModel<'a> {
                     last_attachment = Some(Box::new(
                         NativeMemoryStore::attach_embeddings(
                             self.original,
-                            write,
+                            principal,
                             &corpus,
                             attachments,
                             write_limits,
@@ -291,7 +274,7 @@ impl<'a> MemoryEmbeddingModel<'a> {
 
     pub async fn query<E, F, Fut>(
         &self,
-        read: &ProjectReadAdmission<'_>,
+        principal: &Principal,
         text: String,
         options: MemorySemanticSearchOptions,
         limits: MemoryStoreReadLimits,
@@ -304,7 +287,7 @@ impl<'a> MemoryEmbeddingModel<'a> {
         let MemoryEmbeddingCorpusRead::Published(mut corpus) =
             NativeMemoryStore::capture_embeddings(
                 self.original,
-                read,
+                principal,
                 self.identity.clone(),
                 limits,
             )
@@ -319,12 +302,12 @@ impl<'a> MemoryEmbeddingModel<'a> {
         }
         let vector = self.query_vector(text, embed).await?;
         Ok(corpus
-            .search_semantic(self.original, read, &vector, options)
+            .search_semantic(self.original, principal, &vector, options)
             .await?)
     }
     pub async fn query_hybrid<E, F, Fut>(
         &self,
-        read: &ProjectReadAdmission<'_>,
+        principal: &Principal,
         text: String,
         options: MemoryHybridSearchOptions,
         limits: MemoryStoreReadLimits,
@@ -335,21 +318,12 @@ impl<'a> MemoryEmbeddingModel<'a> {
         Fut: Future<Output = Result<Vec<Vec<f32>>, E>>,
     {
         self.original.check().map_err(MemoryStoreError::Request)?;
-        if read.module() != ProjectReadModule::Memory {
-            return Err(MemoryStoreError::WrongAdmission.into());
-        }
-        if !Arc::ptr_eq(
-            self.original,
-            read.request().map_err(MemoryStoreError::from)?.snapshot(),
-        ) {
-            return Err(MemoryStoreError::DifferentRequest.into());
-        }
-        read.recheck().map_err(MemoryStoreError::from)?;
+        authorize(principal, Permission::Read(Module::Memory)).map_err(MemoryStoreError::Auth)?;
         let query = MemoryHybridQuery::new(&text, options, limits)?;
         let MemoryEmbeddingCorpusRead::Published(mut corpus) =
             NativeMemoryStore::capture_embeddings(
                 self.original,
-                read,
+                principal,
                 self.identity.clone(),
                 limits,
             )
@@ -364,7 +338,7 @@ impl<'a> MemoryEmbeddingModel<'a> {
         }
         let vector = self.query_vector(text, embed).await?;
         Ok(corpus
-            .search_hybrid(self.original, read, query, &vector)
+            .search_hybrid(self.original, principal, query, &vector)
             .await?)
     }
 

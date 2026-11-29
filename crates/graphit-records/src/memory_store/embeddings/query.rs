@@ -6,7 +6,7 @@ use super::{MemoryEmbeddingIdentity, SourceOwner, metadata, source_at, validate_
 use crate::memory_store::lexical_search::HistoryView;
 use arrow_array::ListArray;
 use futures::TryStreamExt;
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::lance_module_store::StoreError;
 use serde::Serialize;
@@ -72,7 +72,7 @@ impl NativeMemoryStore {
     /// Exact SDK cosine across eligible immutable revisions, collapsed before the total cap.
     pub async fn search_semantic(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
         identity: MemoryEmbeddingIdentity,
         query_vector: &[f32],
         options: MemorySemanticSearchOptions,
@@ -99,7 +99,7 @@ impl super::MemoryEmbeddingCorpus {
     pub async fn search_semantic(
         &mut self,
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
         query_vector: &[f32],
         options: MemorySemanticSearchOptions,
     ) -> Result<MemorySemanticSearchRead, MemoryStoreError> {

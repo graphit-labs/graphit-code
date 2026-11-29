@@ -1,8 +1,8 @@
 use super::*;
 use crate::source_server::memory_search::tests as search_fixture;
 use graphit_auth::{Permission, profile::*};
-use graphit_core::{artifact_store::UserIdentity, brand::Brand};
-use graphit_daemon::broker_verifiers::BrokerVerifierCache;
+use graphit_core::brand::Brand;
+use graphit_daemon::{auth_startup::DaemonAuth, broker_verifiers::BrokerVerifierCache};
 
 // Reuse the signed Broker used by the Native installation journeys. Its
 // UserInfo and refresh endpoints are absent: authentication must use the JWT.
@@ -200,28 +200,11 @@ async fn fenced_memory_permission_does_not_authorize_explicit_ordinary_index() {
     serving.await.unwrap().unwrap();
 }
 
-fn native_store(source: &SourceFixture, request: &RequestContext<'_>) -> AuthStore {
-    AuthStore::new(
-        AuthDocumentStore::new(
-            source.paths.root().to_owned(),
-            AuthDocumentLimits::new(1048576).unwrap(),
-            request.snapshot(),
-        )
-        .unwrap(),
-        ProfileLimits {
-            bytes: 1048576,
-            nodes: 65536,
-            scalar_bytes: 65536,
-            collection_entries: 1024,
-            providers: 16,
-            profiles: 16,
-        },
-        request,
-    )
-    .unwrap()
+fn native_store(source: &SourceFixture, _request: &RequestContext<'_>) -> Arc<DaemonAuth> {
+    Arc::clone(&source.auth)
 }
 fn native_profile(
-    store: &AuthStore,
+    store: &DaemonAuth,
     broker: &native_support::Broker,
     audience: &str,
     request: &RequestContext<'_>,
@@ -246,12 +229,15 @@ fn native_profile(
                 access_token: Secret::new(broker.token(expiry, audience).into()),
                 refresh_token: None,
                 id_token: Secret::new("historical-fixture-id-token".into()),
-                expires_at: expiry.try_into().unwrap(),
+                expires_at: (expiry * 1_000_000).try_into().unwrap(),
             },
         },
     };
+    let _ = request;
     let result = store
-        .mutate(store.load(request).unwrap(), request, |doc, request| {
+        .issuer()
+        .store()
+        .mutate(|doc| {
             if doc.provider("service").is_none() {
                 doc.add_provider(
                     "service".into(),
@@ -267,27 +253,17 @@ fn native_profile(
                             source: S3Source::BrokerScope,
                         },
                     },
-                    doc.revision(),
                     1,
-                    request,
                 )?;
             }
-            let expected = ProfileExpectation {
-                document_revision: doc.revision(),
-                provider_revision: doc.provider("service").unwrap().revision(),
-                profile_revision: doc.profile("native").map(|profile| profile.revision()),
-            };
             let updated = doc
                 .profile("native")
                 .map_or(1, |profile| profile.updated_at() + 1);
-            doc.replace_profile_data(data, expected, updated, request)?;
-            doc.activate("native", doc.revision(), request)
+            doc.replace_profile_data(data, updated)?;
+            doc.activate("native")
         })
         .unwrap();
-    assert_eq!(
-        result,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-    );
+    assert_eq!(result, graphit_auth::store::AuthPublicationEffect::Applied);
 }
 fn cache(source: &SourceFixture) -> Arc<BrokerVerifierCache> {
     Arc::new(BrokerVerifierCache::new(
@@ -312,12 +288,8 @@ fn cache(source: &SourceFixture) -> Arc<BrokerVerifierCache> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn verified_user_index_through_project_selected_proxy_preserves_subject_and_warm_jwks() {
-    use graphit_auth::{
-        CredentialSource, RemoteServiceBindingInput, ServiceOrigin, ServiceRuleInput,
-    };
-
     let broker = native_support::Broker::start().await;
-    let mut source = super::super::test_fixture::fixture_with_projects_and_rules(
+    let mut source = super::super::test_fixture::fixture_with_projects(
         &[
             Permission::Read(Module::Memory),
             Permission::WriteMemory,
@@ -328,17 +300,6 @@ async fn verified_user_index_through_project_selected_proxy_preserves_subject_an
         Brand::default(),
         NativeBinding::Codex,
         &["project"],
-        &[ServiceRuleInput::Remote {
-            origin: ServiceOrigin::Runtime,
-            binding: RemoteServiceBindingInput::Broker {
-                provider: "service",
-                purpose: ServicePurpose::RecordStorage,
-                endpoint: &broker.origin,
-                resource: None,
-            },
-            credential: CredentialSource::NativeAccess,
-            incoming: None,
-        }],
     );
     let cancel = Cancellation::default();
     let request = request(&cancel);
@@ -354,19 +315,24 @@ async fn verified_user_index_through_project_selected_proxy_preserves_subject_an
         .server
         .attach_native_verifiers(Arc::clone(&cache))
         .unwrap();
-    let caller = source
-        .auth
-        .issuer()
-        .authenticate_runtime(&source.raw, &request)
+    let issuer = source.auth.issuer();
+    let caller = issuer.authenticate_runtime(&source.raw).unwrap();
+    let verifier = crate::foreground_user_memory::native_verifier(issuer, &caller, Some(&cache))
+        .await
+        .unwrap()
         .unwrap();
-    let (binding, revision) = caller.native_provider().unwrap();
-    let verifier = cache.get_native(&binding, revision).unwrap();
     assert!(Arc::ptr_eq(
         &verifier,
-        &cache.get_native(&binding, revision).unwrap()
+        &crate::foreground_user_memory::native_verifier(issuer, &caller, Some(&cache))
+            .await
+            .unwrap()
+            .unwrap()
     ));
     assert_eq!(broker.requests(), [0, 0, 0]);
-    let caller = caller.authenticate_native(&verifier).await.unwrap();
+    let caller = issuer
+        .authenticate_native(&caller, &verifier, &request)
+        .await
+        .unwrap();
     let connection = Connection::new(&source, &request).await;
     let absent = connection.tool(TOOL, json!({"scope":"user"})).await;
     assert_eq!(payload(&absent)["scope"], "user");
@@ -374,36 +340,12 @@ async fn verified_user_index_through_project_selected_proxy_preserves_subject_an
     assert!(payload(&absent).get("project").is_none());
     let warm = broker.requests();
     assert_eq!(warm, [1, 1, 1]);
-    let issuer = source.auth.issuer();
-    let subject = issuer.user_from_authenticated(&caller).unwrap();
-    assert_eq!(subject.subject().unwrap(), "native-fixture-sub");
-    let StoreOwner::Installation { installation_id } = source.auth.installation().owner() else {
-        unreachable!()
-    };
-    let live = PublicationScope::user(
-        &source.paths,
-        installation_id.clone(),
-        UserIdentity::new(
-            subject.issuer().unwrap().to_owned(),
-            subject.subject().unwrap().to_owned(),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-
-    let scope = &live;
-    let write = issuer
-        .admit_authenticated_user_memory_write(
-            &caller,
-            &request,
-            scope,
-            UserMemoryWriteOperation::Memory,
-        )
-        .unwrap();
+    assert_eq!(caller.identity().unwrap().subject, "native-fixture-sub");
+    let write = &caller;
     let limits = write_limits(&source.server.0).unwrap_or_else(|error| panic!("{}", error.0));
     NativeUserMemoryStore::create(
         request.snapshot(),
-        &write,
+        write,
         CreateMemory {
             title: "User index".into(),
             body: "userindexneedle belongs to verified subject".into(),
@@ -429,12 +371,10 @@ async fn verified_user_index_through_project_selected_proxy_preserves_subject_an
         .tool(TOOL, json!({"scope":"user","refresh":true}))
         .await;
     assert_eq!(payload(&refreshed)["lexical"]["state"], "published");
-    let read = issuer
-        .admit_authenticated_user_memory_read(&caller, &request, scope)
-        .unwrap();
+    let read = &caller;
     let found = NativeUserMemoryStore::search_lexical(
         request.snapshot(),
-        &read,
+        read,
         MemoryLexicalQuery {
             text: "userindexneedle".into(),
             filter: MemoryListFilter::default(),
@@ -474,7 +414,7 @@ async fn verified_user_index_through_project_selected_proxy_preserves_subject_an
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn configured_index_uses_existing_model_and_preserves_lexical_publication_on_model_failure() {
-    let mut fixture = search_fixture::Fixture::new(true).await;
+    let mut fixture = search_fixture::Fixture::new().await;
     search_fixture::create(&fixture.source, 0, "model-index", "model index first text").await;
     let cancel = Cancellation::default();
     let request = request(&cancel);
@@ -510,12 +450,9 @@ async fn configured_index_uses_existing_model_and_preserves_lexical_publication_
 async fn native_terminal_user_memory_uses_verified_subject_and_rejects_project_selection() {
     use axum::body::{Body, to_bytes};
     use axum::http::{Request, StatusCode};
-    use graphit_auth::{
-        CredentialSource, RemoteServiceBindingInput, ServiceOrigin, ServiceRuleInput,
-    };
     use tower::ServiceExt;
     let broker = native_support::Broker::start().await;
-    let mut source = super::super::test_fixture::fixture_with_projects_and_rules(
+    let mut source = super::super::test_fixture::fixture_with_projects(
         &[
             Permission::Read(Module::Memory),
             Permission::WriteMemory,
@@ -526,17 +463,6 @@ async fn native_terminal_user_memory_uses_verified_subject_and_rejects_project_s
         Brand::default(),
         NativeBinding::Codex,
         &["project"],
-        &[ServiceRuleInput::Remote {
-            origin: ServiceOrigin::Runtime,
-            binding: RemoteServiceBindingInput::Broker {
-                provider: "service",
-                purpose: ServicePurpose::RecordStorage,
-                endpoint: &broker.origin,
-                resource: None,
-            },
-            credential: CredentialSource::NativeAccess,
-            incoming: None,
-        }],
     );
     let cancel = Cancellation::default();
     let request = request(&cancel);

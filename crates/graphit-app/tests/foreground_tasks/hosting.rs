@@ -1,11 +1,10 @@
 use super::*;
 use axum::{extract::RawQuery, response::Redirect};
 use graphit_auth::{
-    ProjectWriteOperation, RecordStorageAdmission, RecordStorageResolver, RemoteRecordStorage,
-    UserMemoryWriteOperation,
+    Principal, RecordStorageResolver, RecordStorageScope, RemoteRecordStorage,
     broker::{BrokerPolicy, BrokerRequestContext, BrokerVerifier, JsonLimits, VerifierLimits},
 };
-use graphit_core::artifact_store::{CopyLimits, CopyPolicy, StoreOwner, UserIdentity};
+use graphit_core::artifact_store::{CopyLimits, CopyPolicy, StoreOwner};
 use graphit_data::graph_writer::{GraphEdge, GraphNode, GraphValue, IcebugWriter};
 use graphit_data::{
     knowledge_document_projection as projection, knowledge_index as index,
@@ -96,25 +95,15 @@ async fn write_memory_at(seed: &Seed, paths: &ProjectPaths, operation: MemorySee
     let version = VersionContext::select(paths, checkout.as_checkout(), "", None, "").unwrap();
     let project = PublicationScope::project(paths, id).unwrap();
 
-    let issuer = seed.auth.issuer();
-    let caller = issuer.authenticate_runtime(&seed.raw, &original).unwrap();
-    let authority = ProjectRecordAuthority::new(issuer);
-    let admission = authority
-        .admit_authenticated_write(
-            &caller,
-            &original,
-            ScopeInput {
-                installation: seed.auth.installation(),
-                project: Some(ProjectSelection {
-                    scope: &project,
-                    version: &version,
-                }),
-                providers: &[],
-                binding: NativeBinding::Codex,
-                global_version: "",
-            },
-            ProjectWriteOperation::Memory,
-        )
+    let admission = seed
+        .auth
+        .issuer()
+        .authenticate_runtime(&seed.raw)
+        .unwrap()
+        .with_project(ProjectSelection {
+            scope: &project,
+            version: &version,
+        })
         .unwrap();
     match operation {
         MemorySeed::Create(input) => {
@@ -151,13 +140,9 @@ fn incoming_user(seed: &Seed, broker: &Broker) -> BrokerVerifier {
     )
     .unwrap();
     let issuer = seed.auth.issuer();
-    let caller = issuer.authenticate_runtime(&seed.raw, &original).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let manager = NativeProfileManager::new(issuer);
-    let snapshot = manager
-        .begin(ProfileManagerAuthority::Admin(&parent))
-        .unwrap();
+    let caller = issuer.authenticate_runtime(&seed.raw).unwrap();
+    let manager = NativeProfileManager::new(issuer, &caller, &original).unwrap();
+    let snapshot = manager.snapshot().unwrap();
     let revision = snapshot
         .providers()
         .find(|p| p.name() == "seed")
@@ -222,33 +207,10 @@ async fn write_user_memory(
         .verify(token, BrokerRequestContext::new(original.snapshot()))
         .await
         .unwrap();
-    let issuer = seed.auth.issuer();
-    let verified = issuer
-        .user_from_incoming(&proof, verifier, &original)
-        .unwrap();
-    let StoreOwner::Installation { installation_id } = seed.auth.installation().owner() else {
-        panic!("installation owner");
-    };
-    let user = PublicationScope::user(
-        &seed.paths,
-        installation_id.clone(),
-        UserIdentity::new(
-            verified.issuer().unwrap().into(),
-            verified.subject().unwrap().into(),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-
-    let admission = issuer
-        .admit_incoming_user_memory_write(
-            &proof,
-            verifier,
-            &original,
-            "seed",
-            &user,
-            UserMemoryWriteOperation::Memory,
-        )
+    let admission = seed
+        .auth
+        .issuer()
+        .incoming_principal(proof, verifier, "seed")
         .unwrap();
     NativeUserMemoryStore::create(original.snapshot(), &admission, input, memory_limits(seed))
         .await
@@ -260,14 +222,12 @@ struct LocalSeedStorage;
 impl RecordStorageResolver for LocalSeedStorage {
     fn resolve<'a>(
         &'a self,
-        admission: RecordStorageAdmission<'a>,
+        _principal: &'a Principal,
+        _scope: RecordStorageScope,
     ) -> std::pin::Pin<
         Box<dyn Future<Output = std::io::Result<Option<RemoteRecordStorage>>> + Send + 'a>,
     > {
-        Box::pin(async move {
-            admission.recheck().map_err(std::io::Error::other)?;
-            Ok(None)
-        })
+        Box::pin(async move { Ok(None) })
     }
 }
 
@@ -378,25 +338,15 @@ async fn publish_knowledge_with_mode(
     let version = VersionContext::select(paths, checkout.as_checkout(), "", None, "").unwrap();
     let project = PublicationScope::project(paths, id).unwrap();
 
-    let issuer = seed.auth.issuer();
-    let caller = issuer.authenticate_runtime(&seed.raw, &original).unwrap();
-    let authority = ProjectRecordAuthority::new(issuer);
-    let admission = authority
-        .admit_authenticated_write(
-            &caller,
-            &original,
-            ScopeInput {
-                installation: seed.auth.installation(),
-                project: Some(ProjectSelection {
-                    scope: &project,
-                    version: &version,
-                }),
-                providers: &[],
-                binding: NativeBinding::Codex,
-                global_version: "",
-            },
-            ProjectWriteOperation::Knowledge,
-        )
+    let admission = seed
+        .auth
+        .issuer()
+        .authenticate_runtime(&seed.raw)
+        .unwrap()
+        .with_project(ProjectSelection {
+            scope: &project,
+            version: &version,
+        })
         .unwrap();
     let additional_titles: Vec<_> = if matches!(mode, KnowledgeFixtureMode::BrowserReferences) {
         (1..=21)

@@ -6,7 +6,7 @@ use crate::{
     },
     desired_reconciliation::{
         KnowledgeDesiredReconciliationError as E, KnowledgeDesiredReconciliationLimits,
-        KnowledgeDesiredReconciliationResult, auth_error, check, convert_authored_references,
+        KnowledgeDesiredReconciliationResult, check, convert_authored_references,
     },
     document::{DocumentParseError, envelope, parse_document},
     document_authored_references::project_document_authored_references,
@@ -21,7 +21,7 @@ use arrow_array::{
     TimestampNanosecondArray,
 };
 use futures::stream;
-use graphit_auth::{ProjectReadAdmission, ProjectWriteAdmission};
+use graphit_auth::{AuthError, Principal};
 use graphit_core::{
     artifact_store::StoreOwner, file_io::SnapshotContext, project_identity::ProjectId,
 };
@@ -78,8 +78,7 @@ fn generation(result: &KnowledgeDesiredReconciliationResult) -> &KnowledgeGenera
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn publish_source_changes(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     selection: &KnowledgeSourceSelection,
     kind_on_absent: &str,
     changes: Option<&BTreeSet<PathBuf>>,
@@ -96,10 +95,10 @@ pub(crate) async fn publish_source_changes(
         },
         knowledge_document_update::{KnowledgeDocumentUpdateLimits, KnowledgeDocumentUpdateResult},
     };
-    let before = || check(original, read, write);
+    let before = || check(original);
     before()?;
     let (mut published, mut old_origins, heads) =
-        match read_native_knowledge_source_origins(original, read, limits.index.read)
+        match read_native_knowledge_source_origins(original, principal, limits.index.read)
             .await
             .map_err(E::DataLifecycle)?
         {
@@ -113,8 +112,7 @@ pub(crate) async fn publish_source_changes(
                     generation =
                         match crate::branch_materialization::materialize_native_document_branch(
                             original,
-                            read,
-                            write,
+                            principal,
                             &generation,
                             KnowledgeDocumentUpdateLimits {
                                 read: limits.index.read,
@@ -200,8 +198,8 @@ pub(crate) async fn publish_source_changes(
             // rename can retain its slug, without hashing unrelated FILEs.
             let mut capture = missing_paths.clone();
             capture.insert(relative.clone());
-            let sources = selection.capture_worker(read, &capture).await?;
-            let source = sources.checked_reader(original, read)?;
+            let sources = selection.capture_worker(principal, &capture).await?;
+            let source = sources.checked_reader(original, principal)?;
             let node = source
                 .nodes()
                 .find(|node| node.kind() == NodeKind::File && node.relative() == relative)
@@ -216,11 +214,9 @@ pub(crate) async fn publish_source_changes(
             // An unchanged source digest does not certify the identities of
             // linked FILEs. Prepare its projection; Data still detects true
             // no-ops and retains compatible semantic fields and vectors.
-            let project = read
-                .project()
-                .map_err(|cause| auth_error(original, cause))?;
+            let project = principal.project().map_err(E::Auth)?;
             let StoreOwner::Project { project_id } = project.scope.owner() else {
-                return Err(E::WrongAdmission);
+                return Err(E::Auth(AuthError::Denied));
             };
             let project_id = *project_id;
             let request = Arc::clone(original);
@@ -271,13 +267,12 @@ pub(crate) async fn publish_source_changes(
                 .value(0)
                 .to_owned();
             before()?;
-            check_targets(original, read, dependencies.as_ref())?;
+            check_targets(original, principal, dependencies.as_ref())?;
             let next = match published.as_ref() {
                 Some(current) => KnowledgeDesiredReconciliationResult::Existing(
                     reconcile_native_knowledge_source_file(
                         original,
-                        read,
-                        write,
+                        principal,
                         generation(current),
                         source,
                         batch,
@@ -290,8 +285,7 @@ pub(crate) async fn publish_source_changes(
                 None => {
                     match publish_native_knowledge_source_file(
                         original,
-                        read,
-                        write,
+                        principal,
                         source,
                         batch.clone(),
                         limits.index.write,
@@ -309,7 +303,7 @@ pub(crate) async fn publish_source_changes(
                             // was prepared. Reopen the current branch and use its
                             // ordinary delta/CAS path, never replay an exclusive Create.
                             let (current, inherited_origins, current_dates) =
-                                reopen_first_target(original, read, write, Some(&batch), limits)
+                                reopen_first_target(original, principal, Some(&batch), limits)
                                     .await?;
                             Arc::make_mut(&mut dates).extend(
                                 current_dates.into_iter().map(|date| (date.slug.clone(), date)),
@@ -327,8 +321,7 @@ pub(crate) async fn publish_source_changes(
                             KnowledgeDesiredReconciliationResult::Existing(
                                 reconcile_native_knowledge_source_file(
                                     original,
-                                    read,
-                                    write,
+                                    principal,
                                     &current,
                                     source,
                                     batch,
@@ -359,15 +352,15 @@ pub(crate) async fn publish_source_changes(
             {
                 published = Some(next);
             }
-            check_targets(original, read, dependencies.as_ref())?;
+            check_targets(original, principal, dependencies.as_ref())?;
             pending_paths.remove(node.relative());
             on_file(&slug);
             ordinal += 1;
         }
         before_file().map_err(E::Request)?;
         selection.check_selection_worker().await?;
-        let sources = selection.capture_worker(read, &missing_paths).await?;
-        let source = sources.checked_reader(original, read)?;
+        let sources = selection.capture_worker(principal, &missing_paths).await?;
+        let source = sources.checked_reader(original, principal)?;
         if source.nodes().any(|node| node.kind() == NodeKind::File) {
             return Err(E::Request(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -394,8 +387,7 @@ pub(crate) async fn publish_source_changes(
             if !removed.is_empty() {
                 let removed = remove_native_knowledge_source_origins(
                     original,
-                    read,
-                    write,
+                    principal,
                     generation(current),
                     source,
                     &removed,
@@ -416,8 +408,7 @@ pub(crate) async fn publish_source_changes(
             published = Some(
                 match publish_native_knowledge_source_stream(
                     original,
-                    read,
-                    write,
+                    principal,
                     source,
                     input,
                     limits.index.write,
@@ -432,7 +423,7 @@ pub(crate) async fn publish_source_changes(
                     }
                     Err(cause) if first_target_changed(&cause) => {
                         let (generation, _, _) =
-                            reopen_first_target(original, read, write, None, limits).await?;
+                            reopen_first_target(original, principal, None, limits).await?;
                         KnowledgeDesiredReconciliationResult::Existing(
                             KnowledgeDocumentUpdateResult::Unchanged { generation },
                         )
@@ -470,8 +461,7 @@ fn first_target_changed(
 
 async fn reopen_first_target(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     file: Option<&RecordBatch>,
     limits: KnowledgeDesiredReconciliationLimits,
 ) -> Result<(
@@ -487,18 +477,18 @@ async fn reopen_first_target(
         knowledge_document_update::KnowledgeDocumentUpdateLimits,
         knowledge_index::KnowledgeIndexError,
     };
-    check(original, read, write)?;
+    check(original)?;
     let KnowledgeSourceOrigins::Published {
         mut generation,
         origins,
         heads,
-    } = read_native_knowledge_source_origins(original, read, limits.index.read)
+    } = read_native_knowledge_source_origins(original, principal, limits.index.read)
         .await
         .map_err(E::DataLifecycle)?
     else {
         return Err(E::DataImage(KnowledgeIndexError::InitialTargetChanged));
     };
-    check(original, read, write)?;
+    check(original)?;
     if let Some(file) = file {
         // An inherited branch can legitimately differ from this checkout. An
         // already materialized target with different bytes is a concurrent FILE
@@ -539,8 +529,7 @@ async fn reopen_first_target(
     if generation.inherited_target.is_some() {
         generation = match crate::branch_materialization::materialize_native_document_branch(
             original,
-            read,
-            write,
+            principal,
             &generation,
             KnowledgeDocumentUpdateLimits {
                 read: limits.index.read,
@@ -554,7 +543,7 @@ async fn reopen_first_target(
             | KnowledgeBranchMaterialization::Materialized { generation, .. } => generation,
         };
     }
-    check(original, read, write)?;
+    check(original)?;
     let dates = heads
         .into_iter()
         .map(|head| KnowledgeDocumentDates {
@@ -857,11 +846,11 @@ fn prepare_file(
 
 fn check_targets(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     targets: Option<&CapturedKnowledgeSources>,
 ) -> Result<()> {
     if let Some(targets) = targets {
-        targets.check_access(original, read)?;
+        targets.check_access(original, principal)?;
     }
     Ok(())
 }

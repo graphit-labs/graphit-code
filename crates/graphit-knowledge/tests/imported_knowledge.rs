@@ -2,7 +2,7 @@
 #[path = "support/imported_knowledge_fixture.rs"]
 mod fixture;
 use fixture::*;
-use graphit_auth::{AuthError, broker::BrokerRequestContext};
+use graphit_auth::AuthError;
 use graphit_core::file_lock::Cancellation;
 use graphit_data::{
     knowledge_index::*, knowledge_references::*, knowledge_snapshot::KnowledgeSnapshotPage,
@@ -75,14 +75,8 @@ fn registry_spelling_preserves_cache_metadata_and_rejects_foreign_brand_and_root
             f.registry.limits().projection(),
         )
         .unwrap();
-        let issuer = f.issuer(&ctx);
-        f.seed(&issuer, &ctx, &[page("captured", &[])], None).await;
-        let secret =
-            std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-        let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-        let read = issuer
-            .admit_authenticated_imported_knowledge_read(&caller, f.realm())
-            .unwrap();
+        f.seed(&ctx, &[page("captured", &[])], None).await;
+        let read = f.principal();
         let projection = f.registry.limits().projection();
         let cache_id = ArtifactId::new("vendor/cached-skill", projection).unwrap();
         let cache_source = SourceRef::hub_cache(
@@ -131,7 +125,7 @@ fn registry_spelling_preserves_cache_metadata_and_rejects_foreign_brand_and_root
         );
         assert_eq!(configured.parent().unwrap(), f.installation.owner_root());
         let ImportedKnowledgeOpen::Published(reader) =
-            open_imported_knowledge(&read, input(&f, None), limits())
+            open_imported_knowledge(ctx.snapshot(), &read, input(&f, None), limits())
                 .await
                 .unwrap()
         else {
@@ -162,6 +156,7 @@ fn registry_spelling_preserves_cache_metadata_and_rejects_foreign_brand_and_root
             HubRegistry::global(&wrong_brand, &installation_id, f.registry.limits()).unwrap();
         assert!(matches!(
             open_imported_knowledge(
+                ctx.snapshot(),
                 &read,
                 ImportedKnowledgeInput {
                     registry: &wrong_brand,
@@ -180,6 +175,7 @@ fn registry_spelling_preserves_cache_metadata_and_rejects_foreign_brand_and_root
         let foreign = HubRegistry::global(&foreign, &installation_id, f.registry.limits()).unwrap();
         assert!(matches!(
             open_imported_knowledge(
+                ctx.snapshot(),
                 &read,
                 ImportedKnowledgeInput {
                     registry: &foreign,
@@ -190,7 +186,6 @@ fn registry_spelling_preserves_cache_metadata_and_rejects_foreign_brand_and_root
             .await,
             Err(ImportedKnowledgeReadError::InvalidRegistryScope)
         ));
-        read.recheck().unwrap();
         assert_eq!(std::fs::read(f.registry.path()).unwrap(), before);
     });
 }
@@ -201,8 +196,7 @@ fn signed_web_native_source_preserves_observation_state_and_same_pin() {
         let cancel = Cancellation::default();
         let ctx = context(&cancel);
         let f = Fixture::new(&ctx);
-        let revision = f.provider(&server, &ctx);
-        let issuer = f.issuer(&ctx);
+        let revision = f.provider(&server);
         let pages = [
             page("active", &["ghost", "active", "ghost"]),
             page("removed", &[]),
@@ -219,31 +213,22 @@ fn signed_web_native_source_preserves_observation_state_and_same_pin() {
             fields("active", KnowledgeDocumentState::Active, &refs),
             fields("removed", KnowledgeDocumentState::Removed, &[]),
         ];
-        f.seed(&issuer, &ctx, &pages, Some(&fields)).await;
+        f.seed(&ctx, &pages, Some(&fields)).await;
         let verifier = server.verifier(revision);
-        let flow = web(&verifier);
-        let registered = flow
-            .register(BrokerRequestContext::new(ctx.snapshot()))
-            .await
-            .unwrap();
-        let raw = server.access(registered.resource());
-        let proof = flow
-            .verify_access(&registered, &raw, BrokerRequestContext::new(ctx.snapshot()))
-            .await
-            .unwrap();
-        let read = issuer
-            .admit_web_imported_knowledge_read(&proof, &verifier, &ctx, "service", f.realm())
-            .unwrap();
+        let read = f.web_principal(&server, &verifier, &ctx).await;
         let keys = server.count("/keys");
         let before = (
             f.registry.load().unwrap(),
             image(f.source.directory().as_path()),
         );
-        let ImportedKnowledgeOpen::Published(reader) =
-            open_imported_knowledge(&read, input(&f, Some(" alias literal ")), limits())
-                .await
-                .unwrap()
-        else {
+        let ImportedKnowledgeOpen::Published(reader) = open_imported_knowledge(
+            ctx.snapshot(),
+            &read,
+            input(&f, Some(" alias literal ")),
+            limits(),
+        )
+        .await
+        .unwrap() else {
             panic!()
         };
         assert_eq!(reader.observation().version.as_str(), "exact-version");
@@ -318,42 +303,30 @@ fn registry_absence_is_distinct_from_required_child_errors_and_empty_publication
             let cancel = Cancellation::default();
             let ctx = context(&cancel);
             let f = Fixture::new(&ctx);
-            let revision = f.provider(&server, &ctx);
-            let issuer = f.issuer(&ctx);
+            let revision = f.provider(&server);
             match state {
                 "missing-child" => {
                     std::fs::create_dir_all(f.source.directory().as_path()).unwrap();
                     f.register(&ctx)
                 }
-                "empty" => f.seed(&issuer, &ctx, &[], None).await,
+                "empty" => f.seed(&ctx, &[], None).await,
                 "removed" => {
                     let pages = [page("removed", &[])];
                     let entries = [fields("removed", KnowledgeDocumentState::Removed, &[])];
-                    f.seed(&issuer, &ctx, &pages, Some(&entries)).await
+                    f.seed(&ctx, &pages, Some(&entries)).await
                 }
-                "ordinary" => f.seed(&issuer, &ctx, &[page("active", &[])], None).await,
+                "ordinary" => f.seed(&ctx, &[page("active", &[])], None).await,
                 _ => (),
             }
             let verifier = server.verifier(revision);
-            let flow = web(&verifier);
-            let registered = flow
-                .register(BrokerRequestContext::new(ctx.snapshot()))
-                .await
-                .unwrap();
-            let raw = server.access(registered.resource());
-            let proof = flow
-                .verify_access(&registered, &raw, BrokerRequestContext::new(ctx.snapshot()))
-                .await
-                .unwrap();
-            let read = issuer
-                .admit_web_imported_knowledge_read(&proof, &verifier, &ctx, "service", f.realm())
-                .unwrap();
+            let read = f.web_principal(&server, &verifier, &ctx).await;
             let before = (
                 f.registry.load().unwrap(),
                 f.registry.path().try_exists().unwrap(),
                 f.source.directory().as_path().try_exists().unwrap(),
             );
-            let opened = open_imported_knowledge(&read, input(&f, None), limits()).await;
+            let opened =
+                open_imported_knowledge(ctx.snapshot(), &read, input(&f, None), limits()).await;
             match state {
                 "unregistered" => {
                     assert!(matches!(opened, Ok(ImportedKnowledgeOpen::RegistryAbsent)))
@@ -408,31 +381,13 @@ fn registry_change_after_open_and_during_scan_never_returns_a_healthy_prefix() {
             let cancel = Cancellation::default();
             let ctx = context(&cancel);
             let f = Fixture::new(&ctx);
-            let revision = f.provider(&server, &ctx);
-            let issuer = f.issuer(&ctx);
-            f.seed(
-                &issuer,
-                &ctx,
-                &[page("picked", &[]), page("other", &[])],
-                None,
-            )
-            .await;
+            let revision = f.provider(&server);
+            f.seed(&ctx, &[page("picked", &[]), page("other", &[])], None)
+                .await;
             let verifier = server.verifier(revision);
-            let flow = web(&verifier);
-            let registered = flow
-                .register(BrokerRequestContext::new(ctx.snapshot()))
-                .await
-                .unwrap();
-            let raw = server.access(registered.resource());
-            let proof = flow
-                .verify_access(&registered, &raw, BrokerRequestContext::new(ctx.snapshot()))
-                .await
-                .unwrap();
-            let read = issuer
-                .admit_web_imported_knowledge_read(&proof, &verifier, &ctx, "service", f.realm())
-                .unwrap();
+            let read = f.web_principal(&server, &verifier, &ctx).await;
             let ImportedKnowledgeOpen::Published(reader) =
-                open_imported_knowledge(&read, input(&f, None), limits())
+                open_imported_knowledge(ctx.snapshot(), &read, input(&f, None), limits())
                     .await
                     .unwrap()
             else {
@@ -459,101 +414,25 @@ fn registry_change_after_open_and_during_scan_never_returns_a_healthy_prefix() {
     });
 }
 #[test]
-fn current_auth_provider_replacement_denies_held_reader_without_network() {
-    native_test(async {
-        let server = Server::new().await;
-        let cancel = Cancellation::default();
-        let ctx = context(&cancel);
-        let f = Fixture::new(&ctx);
-        let revision = f.provider(&server, &ctx);
-        let issuer = f.issuer(&ctx);
-        f.seed(&issuer, &ctx, &[page("picked", &[])], None).await;
-        let verifier = server.verifier(revision);
-        let flow = web(&verifier);
-        let registered = flow
-            .register(BrokerRequestContext::new(ctx.snapshot()))
-            .await
-            .unwrap();
-        let raw = server.access(registered.resource());
-        let proof = flow
-            .verify_access(&registered, &raw, BrokerRequestContext::new(ctx.snapshot()))
-            .await
-            .unwrap();
-        let read = issuer
-            .admit_web_imported_knowledge_read(&proof, &verifier, &ctx, "service", f.realm())
-            .unwrap();
-        let ImportedKnowledgeOpen::Published(reader) =
-            open_imported_knowledge(&read, input(&f, None), limits())
-                .await
-                .unwrap()
-        else {
-            panic!()
-        };
-        let keys = server.count("/keys");
-        let result = f
-            .store
-            .mutate(f.store.load(&ctx).unwrap(), &ctx, |doc, ctx| {
-                doc.update_provider(
-                    "service",
-                    broker_config(&server.origin),
-                    doc.revision(),
-                    revision,
-                    2,
-                    ctx,
-                )
-            })
-            .unwrap();
-        assert_eq!(
-            result,
-            graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-        );
-        assert!(matches!(
-            reader.page("picked", page_limits()).await,
-            Err(ImportedKnowledgeReadError::Auth(AuthError::Denied))
-        ));
-        assert!(matches!(
-            reader.heads(heads_limits()).await,
-            Err(ImportedKnowledgeReadError::Auth(AuthError::Denied))
-        ));
-        assert_eq!(reader.observation().id, &f.id);
-        assert_eq!(server.count("/keys"), keys);
-        assert_eq!(server.count("/userinfo"), 0);
-        assert_eq!(server.count("/token"), 0);
-    });
-}
-#[test]
 fn exact_selection_alias_and_content_limits_reject_before_partial_delivery() {
     native_test(async {
         let server = Server::new().await;
         let cancel = Cancellation::default();
         let ctx = context(&cancel);
         let f = Fixture::new(&ctx);
-        let revision = f.provider(&server, &ctx);
-        let issuer = f.issuer(&ctx);
+        let revision = f.provider(&server);
         f.seed(
-            &issuer,
             &ctx,
             &[page("picked", &["one", "two"]), page("late", &[])],
             None,
         )
         .await;
         let verifier = server.verifier(revision);
-        let flow = web(&verifier);
-        let registered = flow
-            .register(BrokerRequestContext::new(ctx.snapshot()))
-            .await
-            .unwrap();
-        let raw = server.access(registered.resource());
-        let proof = flow
-            .verify_access(&registered, &raw, BrokerRequestContext::new(ctx.snapshot()))
-            .await
-            .unwrap();
-        let read = issuer
-            .admit_web_imported_knowledge_read(&proof, &verifier, &ctx, "service", f.realm())
-            .unwrap();
+        let read = f.web_principal(&server, &verifier, &ctx).await;
         let absent = ArtifactId::new("vendor/other", f.registry_limits_projection()).unwrap();
         assert!(matches!(
             open_imported_knowledge(
+                ctx.snapshot(),
                 &read,
                 ImportedKnowledgeInput {
                     id: &absent,
@@ -567,6 +446,7 @@ fn exact_selection_alias_and_content_limits_reject_before_partial_delivery() {
         let other_version = ConcreteVersion::new("1", f.registry_limits_projection()).unwrap();
         assert!(matches!(
             open_imported_knowledge(
+                ctx.snapshot(),
                 &read,
                 ImportedKnowledgeInput {
                     version: &other_version,
@@ -578,16 +458,16 @@ fn exact_selection_alias_and_content_limits_reject_before_partial_delivery() {
             Ok(ImportedKnowledgeOpen::RegistryAbsent)
         ));
         assert!(matches!(
-            open_imported_knowledge(&read, input(&f, Some("")), limits()).await,
+            open_imported_knowledge(ctx.snapshot(), &read, input(&f, Some("")), limits()).await,
             Err(ImportedKnowledgeReadError::InvalidLocator)
         ));
         let alias = "é".repeat(129);
         assert!(matches!(
-            open_imported_knowledge(&read, input(&f, Some(&alias)), limits()).await,
+            open_imported_knowledge(ctx.snapshot(), &read, input(&f, Some(&alias)), limits()).await,
             Err(ImportedKnowledgeReadError::InvalidLocator)
         ));
         let ImportedKnowledgeOpen::Published(reader) =
-            open_imported_knowledge(&read, input(&f, None), limits())
+            open_imported_knowledge(ctx.snapshot(), &read, input(&f, None), limits())
                 .await
                 .unwrap()
         else {
@@ -623,9 +503,8 @@ fn cancelled_original_and_expired_original_remain_auth_causes() {
             let cancel = Cancellation::default();
             let base = context(&cancel);
             let f = Fixture::new(&base);
-            let revision = f.provider(&server, &base);
-            let issuer = f.issuer(&base);
-            f.seed(&issuer, &base, &[page("picked", &[])], None).await;
+            let revision = f.provider(&server);
+            f.seed(&base, &[page("picked", &[])], None).await;
             let deadline = if expire {
                 Instant::now() + Duration::from_secs(2)
             } else {
@@ -633,21 +512,9 @@ fn cancelled_original_and_expired_original_remain_auth_causes() {
             };
             let ctx = context_deadline(&cancel, deadline);
             let verifier = server.verifier(revision);
-            let flow = web(&verifier);
-            let registered = flow
-                .register(BrokerRequestContext::new(ctx.snapshot()))
-                .await
-                .unwrap();
-            let raw = server.access(registered.resource());
-            let proof = flow
-                .verify_access(&registered, &raw, BrokerRequestContext::new(ctx.snapshot()))
-                .await
-                .unwrap();
-            let read = issuer
-                .admit_web_imported_knowledge_read(&proof, &verifier, &ctx, "service", f.realm())
-                .unwrap();
+            let read = f.web_principal(&server, &verifier, &ctx).await;
             let ImportedKnowledgeOpen::Published(reader) =
-                open_imported_knowledge(&read, input(&f, None), limits())
+                open_imported_knowledge(ctx.snapshot(), &read, input(&f, None), limits())
                     .await
                     .unwrap()
             else {
@@ -711,27 +578,15 @@ fn foreign_registry_and_wrong_schema_are_errors_while_configured_links_work() {
             let cancel = Cancellation::default();
             let ctx = context(&cancel);
             let f = Fixture::new(&ctx);
-            let revision = f.provider(&server, &ctx);
-            let issuer = f.issuer(&ctx);
-            f.seed(&issuer, &ctx, &[page("picked", &[])], None).await;
+            let revision = f.provider(&server);
+            f.seed(&ctx, &[page("picked", &[])], None).await;
             let verifier = server.verifier(revision);
-            let flow = web(&verifier);
-            let registered = flow
-                .register(BrokerRequestContext::new(ctx.snapshot()))
-                .await
-                .unwrap();
-            let raw = server.access(registered.resource());
-            let proof = flow
-                .verify_access(&registered, &raw, BrokerRequestContext::new(ctx.snapshot()))
-                .await
-                .unwrap();
-            let read = issuer
-                .admit_web_imported_knowledge_read(&proof, &verifier, &ctx, "service", f.realm())
-                .unwrap();
+            let read = f.web_principal(&server, &verifier, &ctx).await;
             if fault == "registry" {
                 let foreign = f.foreign_registry();
                 assert!(matches!(
                     open_imported_knowledge(
+                        ctx.snapshot(),
                         &read,
                         ImportedKnowledgeInput {
                             registry: &foreign,
@@ -751,7 +606,7 @@ fn foreign_registry_and_wrong_schema_are_errors_while_configured_links_work() {
                 std::fs::rename(&path, &moved).unwrap();
                 std::os::unix::fs::symlink(&moved, &path).unwrap();
                 let ImportedKnowledgeOpen::Published(reader) =
-                    open_imported_knowledge(&read, input(&f, None), limits())
+                    open_imported_knowledge(ctx.snapshot(), &read, input(&f, None), limits())
                         .await
                         .unwrap()
                 else {
@@ -770,10 +625,11 @@ fn foreign_registry_and_wrong_schema_are_errors_while_configured_links_work() {
                     std::collections::HashMap::from([("foreign".into(), "schema".into())]),
                 ));
                 LanceModuleStore::create(&uri, wrong, vec![]).await.unwrap();
-                let error = open_imported_knowledge(&read, input(&f, None), limits())
-                    .await
-                    .err()
-                    .unwrap();
+                let error =
+                    open_imported_knowledge(ctx.snapshot(), &read, input(&f, None), limits())
+                        .await
+                        .err()
+                        .unwrap();
                 assert!(
                     matches!(
                         &error,
@@ -805,15 +661,14 @@ fn lexical_search_keeps_payload_namespace_and_imported_selection_bound_to_its_pi
         let cancel = Cancellation::default();
         let ctx = context(&cancel);
         let f = Fixture::new(&ctx);
-        let revision = f.provider(&server, &ctx);
-        let issuer = f.issuer(&ctx);
+        let revision = f.provider(&server);
         let pages = [page("a", &[]), page("b", &[]), page("removed", &[])];
         let entries = [
             fields("a", KnowledgeDocumentState::Active, &[]),
             fields("b", KnowledgeDocumentState::Active, &[]),
             fields("removed", KnowledgeDocumentState::Removed, &[]),
         ];
-        f.seed(&issuer, &ctx, &pages, Some(&entries)).await;
+        f.seed(&ctx, &pages, Some(&entries)).await;
         let other = "01KSH1CRFFG8Z74B5ZS78WW809".parse().unwrap();
         let rows = search_sdk::rows(&f).await;
         assert_eq!(search_sdk::row(&rows, "a").num_rows(), 1);
@@ -839,21 +694,9 @@ fn lexical_search_keeps_payload_namespace_and_imported_selection_bound_to_its_pi
             .collect();
         search_sdk::replace(&f, patched).await;
         let verifier = server.verifier(revision);
-        let flow = web(&verifier);
-        let registered = flow
-            .register(BrokerRequestContext::new(ctx.snapshot()))
-            .await
-            .unwrap();
-        let raw = server.access(registered.resource());
-        let proof = flow
-            .verify_access(&registered, &raw, BrokerRequestContext::new(ctx.snapshot()))
-            .await
-            .unwrap();
-        let read = issuer
-            .admit_web_imported_knowledge_read(&proof, &verifier, &ctx, "service", f.realm())
-            .unwrap();
+        let read = f.web_principal(&server, &verifier, &ctx).await;
         let ImportedKnowledgeOpen::Published(reader) =
-            open_imported_knowledge(&read, input(&f, Some("mount α")), limits())
+            open_imported_knowledge(ctx.snapshot(), &read, input(&f, Some("mount α")), limits())
                 .await
                 .unwrap()
         else {
@@ -918,11 +761,14 @@ fn lexical_search_keeps_payload_namespace_and_imported_selection_bound_to_its_pi
         assert_ne!(reader.observation().producer, other);
         assert_eq!(reader.observation().context_alias, Some("mount α"));
         let cursor = first.next_cursor.as_ref().unwrap();
-        let ImportedKnowledgeOpen::Published(other_mount) =
-            open_imported_knowledge(&read, input(&f, Some("mount changed")), limits())
-                .await
-                .unwrap()
-        else {
+        let ImportedKnowledgeOpen::Published(other_mount) = open_imported_knowledge(
+            ctx.snapshot(),
+            &read,
+            input(&f, Some("mount changed")),
+            limits(),
+        )
+        .await
+        .unwrap() else {
             panic!()
         };
         assert!(matches!(

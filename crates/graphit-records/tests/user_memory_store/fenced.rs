@@ -1,29 +1,10 @@
 use super::*;
-use graphit_auth::{Obligation, UserMemoryWriteOperation};
 use graphit_core::file_lock::Cancellation;
 use graphit_records::reference_projection::ReferenceTargetKind;
 macro_rules! fenced {
-    ($f:ident,$ctx:ident,$verifier:ident,$proof:ident,$read:ident,$ordinary:ident,$write:ident) => {
-        incoming!($f, $ctx, $verifier, $proof, $read, $ordinary);
-        let $write = $f
-            .issuer
-            .admit_incoming_user_memory_write(
-                &$proof,
-                &$verifier,
-                &$ctx,
-                "service",
-                $f.scope(),
-                graphit_auth::UserMemoryWriteOperation::FencedMemory,
-            )
-            .unwrap();
-        assert_eq!(
-            $write.operation().unwrap(),
-            graphit_auth::UserMemoryWriteOperation::FencedMemory
-        );
-        assert_eq!(
-            $write.recheck().unwrap(),
-            graphit_auth::Obligation::MemoryFenceRequired
-        );
+    ($f:ident,$ctx:ident,$read:ident,$ordinary:ident,$write:ident) => {
+        incoming!($f, $ctx, $read, $ordinary);
+        let $write = $ordinary.clone();
     };
 }
 pub(super) use fenced;
@@ -72,7 +53,7 @@ async fn fenced_user_lifecycle_preserves_attributes_refs_and_historical_attempts
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::fenced(&ctx).await;
-    fenced!(f, ctx, verifier, proof, read, _ordinary, write);
+    fenced!(f, ctx, read, _ordinary, write);
     let mut authored = fenced("fenced-create '\nβ");
     authored.body = "fenceduserquartz".into();
     authored.attributes.classification =
@@ -335,24 +316,13 @@ async fn fenced_user_lifecycle_preserves_attributes_refs_and_historical_attempts
 }
 
 #[tokio::test]
-async fn ordinary_permission_and_original_denial_never_birth_fenced_user_corpus() {
+async fn ordinary_permission_denial_never_births_fenced_user_corpus() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, _read, ordinary);
+    incoming!(f, ctx, _read, ordinary);
     let id = "01KSH1CRFFG8Z74B5ZS78WW808".parse().unwrap();
-    assert!(
-        f.issuer
-            .admit_incoming_user_memory_write(
-                &proof,
-                &verifier,
-                &ctx,
-                "service",
-                f.scope(),
-                UserMemoryWriteOperation::FencedMemory
-            )
-            .is_err()
-    );
+    assert!(!ordinary.has(graphit_auth::Permission::WriteFencedMemory));
     assert!(
         NativeUserMemoryStore::fenced_create(
             ctx.snapshot(),
@@ -428,20 +398,6 @@ async fn ordinary_permission_and_original_denial_never_birth_fenced_user_corpus(
         .is_err()
     );
     assert!(!f.user.runtime_root().exists());
-    let f = Fixture::fenced(&ctx).await;
-    fenced!(f, ctx, verifier, proof, _read, _ordinary, write);
-    let foreign = request(&cancel);
-    assert!(
-        NativeUserMemoryStore::fenced_create(
-            foreign.snapshot(),
-            &write,
-            fenced("foreign-original"),
-            write_limits()
-        )
-        .await
-        .is_err()
-    );
-    assert!(!f.user.runtime_root().exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -449,30 +405,8 @@ async fn native_fenced_concurrent_create_cas_and_changed_attempt_key_conflict() 
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::native_fenced(&ctx).await;
-    f.install_native_profile(&ctx);
-    let verifier = f.server.verifier(false, f.provider_revision(&ctx));
-    let secret = f.secret();
-    let caller = f
-        .issuer
-        .authenticate_runtime(&secret, &ctx)
-        .unwrap()
-        .authenticate_native(&verifier)
-        .await
-        .unwrap();
-    let read = f
-        .issuer
-        .admit_authenticated_user_memory_read(&caller, &ctx, f.scope())
-        .unwrap();
-    let write = f
-        .issuer
-        .admit_authenticated_user_memory_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            UserMemoryWriteOperation::FencedMemory,
-        )
-        .unwrap();
-    assert_eq!(write.recheck().unwrap(), Obligation::MemoryFenceRequired);
+    let read = f.native_principal(&ctx).await;
+    let write = read.clone();
     let authored = fenced("native-concurrent");
     let (a, b) = tokio::join!(
         NativeUserMemoryStore::fenced_create(

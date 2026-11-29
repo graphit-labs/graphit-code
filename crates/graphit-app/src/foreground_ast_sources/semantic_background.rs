@@ -64,32 +64,16 @@ impl ForegroundAstSources {
                     scope: &capture,
                     version: &selected.version,
                 };
-                let key = self.auth.runtime().check(original).map_err(err)?;
-                let credential =
-                    std::str::from_utf8(key.secret(original).map_err(err)?).map_err(err)?;
-                let caller = self
+                let principal = self
                     .auth
                     .issuer()
-                    .authenticate_runtime(credential, &request)
+                    .installation_principal()
+                    .with_project(project_capture)
                     .map_err(err)?;
-                let authority = ProjectRecordAuthority::new(self.auth.issuer());
-                let scope = ScopeInput {
-                    installation: self.auth.installation(),
-                    project: Some(project_capture),
-                    providers: &[],
-                    binding: self.binding,
-                    global_version: "",
-                };
-                let read = authority
-                    .admit_authenticated_read(&caller, &request, scope, ProjectReadModule::Ast)
-                    .map_err(err)?;
-                let write = authority
-                    .admit_authenticated_write(&caller, &request, scope, ProjectWriteOperation::Ast)
-                    .map_err(err)?;
+                authorize(&principal, Permission::Read(Module::Ast)).map_err(err)?;
+                authorize(&principal, Permission::MutateModule(Module::Ast)).map_err(err)?;
                 let recheck = || -> io::Result<()> {
                     original.check()?;
-                    read.recheck().map_err(err)?;
-                    write.recheck().map_err(err)?;
                     Ok(())
                 };
                 recheck()?;

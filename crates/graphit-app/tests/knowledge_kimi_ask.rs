@@ -4,9 +4,7 @@ use crate::agent_fixture;
 use crate::knowledge_ask_server as fixture_support;
 use crate::knowledge_cli_daemon as cli_daemon;
 use graphit_app::source_server::SourceServer;
-use graphit_auth::{
-    Permission, ProjectRecordAuthority, ProjectSelection, ProjectWriteOperation, ScopeInput,
-};
+use graphit_auth::{Permission, ProjectSelection};
 use graphit_core::{
     artifact_store::PublicationScope, brand::Brand, file_io::SnapshotContext,
     file_lock::Cancellation, module_settings::Module,
@@ -46,24 +44,15 @@ async fn publish_corpus(f: &fixture_support::Fixture, ctx: &RequestContext<'_>, 
     let (paths, id, version) = &f.projects[0];
     let live = PublicationScope::project(paths, *id).unwrap();
 
-    let caller = f.auth.issuer().authenticate_runtime(&f.raw, ctx).unwrap();
-    let authority = ProjectRecordAuthority::new(f.auth.issuer());
-    let admission = authority
-        .admit_authenticated_write(
-            &caller,
-            ctx,
-            ScopeInput {
-                installation: f.auth.installation(),
-                project: Some(ProjectSelection {
-                    scope: &live,
-                    version,
-                }),
-                providers: &[],
-                binding: NativeBinding::Kimi,
-                global_version: "",
-            },
-            ProjectWriteOperation::Knowledge,
-        )
+    let admission = f
+        .auth
+        .issuer()
+        .authenticate_runtime(&f.raw)
+        .unwrap()
+        .with_project(ProjectSelection {
+            scope: &live,
+            version,
+        })
         .unwrap();
     let pages = [h::AuthoredPageFields {
         slug: Some("Paris"),
@@ -593,7 +582,7 @@ fn renaming_project_after_kimi_delta_preserves_answer_and_source() {
         let displaced = f.temp.path().join("displaced-project");
         std::fs::rename(f.projects[0].0.root(), &displaced).unwrap();
         // Checkout location is content data; the captured PROJECT and real Auth remain valid.
-        f.auth.issuer().authenticate_runtime(&f.raw, &ctx).unwrap();
+        f.auth.issuer().authenticate_runtime(&f.raw).unwrap();
         release(&f).await.unwrap();
         let result = tokio::time::timeout(Duration::from_secs(15), completion)
             .await

@@ -1,6 +1,7 @@
-//! Broker STSv3 transport. A returned store is data; callers retain their service lease.
-use graphit_auth::{ServiceBindingView, ServiceCredentialLease, ServicePurpose, ServiceUseError};
+//! Broker STSv3 transport. A returned store is data; callers retain their service.
+use graphit_auth::{Service, ServiceBinding, ServicePurpose, ServiceUseError};
 use graphit_core::project_identity::ProjectId;
+use graphit_hub::policy::RequestContext;
 use object_store::aws::{AmazonS3, AmazonS3Builder, S3CopyIfNotExists};
 use serde::Deserialize;
 use std::{
@@ -326,18 +327,19 @@ fn parse_scoped_response(
 }
 
 pub(crate) async fn broker_credentials(
-    lease: &ServiceCredentialLease<'_>,
+    service: &Service,
+    original: &RequestContext<'_>,
     producer: ProjectId,
     client: &reqwest::Client,
     allow_loopback_http: bool,
 ) -> Result<BrokerStorage, StorageCredentialsError> {
-    let deadline = lease
-        .original()?
+    let deadline = original
         .snapshot()
         .required_deadline()
         .map_err(StorageCredentialsError::Request)?;
     broker_credentials_for(
-        lease,
+        service,
+        original,
         StorageScope::Project {
             project_id: producer,
             module: "hub",
@@ -351,22 +353,23 @@ pub(crate) async fn broker_credentials(
 }
 
 pub(crate) async fn broker_credentials_for(
-    lease: &ServiceCredentialLease<'_>,
+    service: &Service,
+    original: &RequestContext<'_>,
     scope: StorageScope<'_>,
     client: &reqwest::Client,
     allow_loopback_http: bool,
     deadline: Instant,
     request_timeout: Duration,
 ) -> Result<BrokerStorage, StorageCredentialsError> {
-    lease.check()?;
-    let ServiceBindingView::Broker {
+    service.check()?;
+    let ServiceBinding::Broker {
         purpose, endpoint, ..
-    } = lease.binding()?
+    } = service.binding()
     else {
         return Err(invalid("service binding is not HubRead or HubWrite"));
     };
     if !matches!(
-        (purpose, scope),
+        (*purpose, scope),
         (
             ServicePurpose::HubRead | ServicePurpose::HubWrite,
             StorageScope::Project { module: "hub", .. }
@@ -382,12 +385,11 @@ pub(crate) async fn broker_credentials_for(
     }
     let mut endpoint = origin(endpoint, allow_loopback_http)?;
     endpoint.set_path("/v1/s3/credentials");
-    let credential = lease
-        .credential()?
+    let credential = service
+        .credential()
         .ok_or_else(|| invalid("authenticated Broker credential required"))?;
-    let original = lease.original()?;
     let operation = async {
-        lease.check()?;
+        service.check()?;
         let mut response = client
             .post(endpoint)
             .bearer_auth(credential)
@@ -395,7 +397,7 @@ pub(crate) async fn broker_credentials_for(
             .send()
             .await
             .map_err(|e| StorageCredentialsError::Transport(e.without_url()))?;
-        lease.check()?;
+        service.check()?;
         if !response.status().is_success() {
             return Err(StorageCredentialsError::Http(response.status()));
         }
@@ -412,7 +414,7 @@ pub(crate) async fn broker_credentials_for(
             .await
             .map_err(|e| StorageCredentialsError::Transport(e.without_url()))?
         {
-            lease.check()?;
+            service.check()?;
             if bytes
                 .len()
                 .checked_add(chunk.len())
@@ -425,9 +427,9 @@ pub(crate) async fn broker_credentials_for(
                 .map_err(|_| invalid("response allocation failed"))?;
             bytes.extend_from_slice(&chunk);
         }
-        lease.check()?;
+        service.check()?;
         let storage = parse_scoped_response(&bytes, scope, allow_loopback_http, request_timeout)?;
-        lease.check()?;
+        service.check()?;
         storage.check()?;
         Ok(storage)
     };

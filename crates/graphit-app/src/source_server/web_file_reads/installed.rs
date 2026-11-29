@@ -3,7 +3,7 @@ use graphit_hub::InstallationTarget;
 
 pub(super) async fn content(
     state: &State,
-    read: &InstalledHubReadAdmission<'_>,
+    (read, original): (&Principal, &RequestContext<'_>),
     registry: &HubRegistry,
     cache: &ArtifactStore,
     (slot, input): (
@@ -48,24 +48,11 @@ pub(super) async fn content(
     let origin = source
         .remote_file_origin()
         .ok_or(io::ErrorKind::InvalidData)?;
-    let issuer = state.auth.issuer();
-    let mut service = match origin {
-        RemoteFileOrigin::Broker { provider } => {
-            issuer.capture_installed_hub_service(read, provider)
-        }
-        RemoteFileOrigin::Standalone { provider, profile } => {
-            issuer.capture_installed_hub_standalone_s3_service(read, provider, profile.as_deref())
-        }
-    }
-    .map_err(denied)?;
-    let lease = service.credential().map_err(denied)?;
-    let subject = lease
-        .user_subject()
-        .map_err(denied)?
-        .ok_or(io::ErrorKind::PermissionDenied)?;
+    let service = crate::remote_file_install::origin_service(state.auth.issuer(), read, origin)?;
     let transport = FileTransport::open(
-        &lease,
-        Some(subject),
+        &service,
+        read,
+        original,
         source.producer(),
         &state.native_http,
         state.native_allow_loopback_http,
@@ -96,7 +83,7 @@ pub(super) async fn content(
         return Err(io::ErrorKind::AlreadyExists.into());
     }
     transport.check()?;
-    lease.check().map_err(denied)?;
+    service.check().map_err(denied)?;
     before()?;
     Ok(
         json!({"status":"ok","source":"installed","scope":input.scope,"producer":source.producer(),"artifact_type":kind,"id":source.id(),"version":source.version(),"target":target,"content":content,"cache":"Verified"}),

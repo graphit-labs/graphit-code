@@ -1,6 +1,6 @@
 //! Test-only writes through actual native Auth/PROJECT admission and Lance publication.
 use super::*;
-use graphit_auth::{ProjectWriteOperation, ScopeInput};
+
 use graphit_records::memory_store::{
     CreateMemory, Memory, MemoryStoreWriteLimits, NativeMemoryStore, UpdateMemory,
 };
@@ -30,24 +30,12 @@ pub(crate) async fn seed(
     let project = PublicationScope::project(paths, *id).unwrap();
 
     let issuer = server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(raw, &original).unwrap();
-    let authority = ProjectRecordAuthority::new(issuer);
-    let admission = authority
-        .admit_authenticated_write(
-            &caller,
-            &original,
-            ScopeInput {
-                installation: server.0.auth.installation(),
-                project: Some(ProjectSelection {
-                    scope: &project,
-                    version,
-                }),
-                providers: &[],
-                binding: server.0.policy.binding,
-                global_version: "",
-            },
-            ProjectWriteOperation::Memory,
-        )
+    let caller = issuer.authenticate_runtime(raw).unwrap();
+    let admission = caller
+        .with_project(ProjectSelection {
+            scope: &project,
+            version,
+        })
         .unwrap();
     let limits = MemoryStoreWriteLimits {
         read: crate::foreground_memory::limits(&server.0.policy).unwrap(),

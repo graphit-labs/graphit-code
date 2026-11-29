@@ -3,14 +3,14 @@ use super::{
     store, *,
 };
 use crate::{memory_store::*, reference_projection::LogicalScope};
-use graphit_auth::UserWriteAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use std::sync::Arc;
 
 impl NativeUserMemoryStore {
     pub async fn fenced_create(
         original: &Arc<SnapshotContext>,
-        admission: &UserWriteAdmission<'_>,
+        admission: &Principal,
         input: FencedCreateMemory,
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
@@ -26,7 +26,7 @@ impl NativeUserMemoryStore {
     }
     pub async fn reobserve_fenced_create(
         original: &Arc<SnapshotContext>,
-        admission: &UserWriteAdmission<'_>,
+        admission: &Principal,
         input: FencedCreateMemory,
         limits: MemoryStoreWriteLimits,
     ) -> Result<MemoryCreateObservation, MemoryStoreError> {
@@ -42,7 +42,7 @@ impl NativeUserMemoryStore {
     }
     pub async fn fenced_update(
         original: &Arc<SnapshotContext>,
-        admission: &UserWriteAdmission<'_>,
+        admission: &Principal,
         id: MemoryId,
         input: FencedUpdateMemory,
         limits: MemoryStoreWriteLimits,
@@ -59,7 +59,7 @@ impl NativeUserMemoryStore {
     }
     pub async fn fenced_delete(
         original: &Arc<SnapshotContext>,
-        admission: &UserWriteAdmission<'_>,
+        admission: &Principal,
         id: MemoryId,
         input: DeleteMemory,
         limits: MemoryStoreWriteLimits,
@@ -76,7 +76,7 @@ impl NativeUserMemoryStore {
     }
     pub async fn fenced_promote(
         original: &Arc<SnapshotContext>,
-        admission: &UserWriteAdmission<'_>,
+        admission: &Principal,
         id: MemoryId,
         input: ChangeMemoryImportance,
         limits: MemoryStoreWriteLimits,
@@ -93,7 +93,7 @@ impl NativeUserMemoryStore {
     }
     pub async fn fenced_demote(
         original: &Arc<SnapshotContext>,
-        admission: &UserWriteAdmission<'_>,
+        admission: &Principal,
         id: MemoryId,
         input: ChangeMemoryImportance,
         limits: MemoryStoreWriteLimits,
@@ -110,7 +110,7 @@ impl NativeUserMemoryStore {
     }
     pub async fn reobserve_fenced_mutation(
         original: &Arc<SnapshotContext>,
-        admission: &UserWriteAdmission<'_>,
+        admission: &Principal,
         id: MemoryId,
         input: FencedMemoryMutation,
         limits: MemoryStoreWriteLimits,

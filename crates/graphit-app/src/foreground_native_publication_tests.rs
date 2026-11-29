@@ -3,7 +3,7 @@ use super::*;
 use crate::native_publication::{
     PublicationMetadata, PublishInput, ast_components, metadata_limits, publish,
 };
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectSelection, ScopeInput};
+use graphit_auth::ProjectSelection;
 use graphit_core::artifact_store::PublicationScope;
 use graphit_hub::{ArtifactType, native_root::NativeRole};
 use object_store::{ObjectStoreExt, path::Path as ObjectPath};
@@ -480,31 +480,20 @@ async fn native_publication_preserves_actual_single_knowledge_dataset()
         foreground_memory_jobs_tests::browser_knowledge_search_fixture().await;
     let cancel = Cancellation::default();
     let request = foreground.policy.request_context(Instant::now(), &cancel)?;
-    let issuer = foreground.auth.issuer();
-    let caller = issuer.authenticate_runtime(&credential, &request)?;
     let scope = PublicationScope::project(&selected.0, selected.1)?;
-    let authority = ProjectRecordAuthority::new(issuer);
-    let admission = authority.admit_authenticated_read(
-        &caller,
-        &request,
-        ScopeInput {
-            installation: foreground.auth.installation(),
-            project: Some(ProjectSelection {
-                scope: &scope,
-                version: &selected.2,
-            }),
-            providers: &[],
-            binding: NativeBinding::KiroV3,
-            global_version: "",
-        },
-        ProjectReadModule::Knowledge,
-    )?;
+    let admission = foreground
+        .auth
+        .issuer()
+        .authenticate_runtime(&credential)?
+        .with_project(ProjectSelection {
+            scope: &scope,
+            version: &selected.2,
+        })?;
     let task_policy =
         crate::foreground_tasks::task_policy(&foreground.policy, NativeBinding::KiroV3)?;
     let frozen = crate::knowledge_package_export::capture_native_knowledge(
         &request,
         &admission,
-        &caller,
         crate::foreground_knowledge::limits(&task_policy)?,
     )
     .await?
@@ -527,10 +516,7 @@ async fn native_publication_preserves_actual_single_knowledge_dataset()
             limits,
         },
         &request,
-        || {
-            request.check()?;
-            admission.recheck().map_err(io::Error::other)
-        },
+        || request.check(),
     )
     .await?;
     assert_eq!(receipt.catalog, "published");
@@ -553,7 +539,6 @@ async fn native_publication_preserves_actual_single_knowledge_dataset()
     .await?;
     drop(frozen);
     drop(admission);
-    drop(caller);
     source.shutdown().await?;
     tasks.shutdown().await?;
     foreground.shutdown().await?;

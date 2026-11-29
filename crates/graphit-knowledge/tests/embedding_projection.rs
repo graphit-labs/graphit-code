@@ -1,29 +1,22 @@
-//! Real Auth/Core admissions and FULL16 projection; vectors below qualify storage only.
+//! Real Auth/Core principal and FULL16 projection; vectors below qualify storage only.
 use graphit_auth::*;
 use graphit_auth::{profile::ProfileLimits, store::AuthStore};
 use graphit_core::{
     artifact_store::PublicationScope,
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
     brand::Brand,
     file_lock::Cancellation,
     installation_identity::InstallationId,
     module_settings::Module,
-    native_path::NativePath,
     project_paths::{InstallationPaths, ProjectPaths},
     runtime_key::RuntimeKeyOwner,
     version_context::{Checkout, VersionContext},
 };
 use graphit_data::knowledge_embeddings::*;
 use graphit_data::{knowledge_document_projection as h, knowledge_index::*};
-use graphit_hub::{
-    ArtifactType, NativeBinding, ProjectionLimits, SourceOrigin, SourceRecord, SourceRef,
-    native::{ContentLimits, Role, RoleCredentialReference},
-    policy::RequestContext,
-};
+use graphit_hub::{native::ContentLimits, policy::RequestContext};
 use graphit_knowledge::embedding_projection::*;
 use std::{
     num::{NonZeroU32, NonZeroUsize},
-    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant, UNIX_EPOCH},
 };
@@ -46,13 +39,6 @@ fn request(cancel: &Cancellation) -> RequestContext<'_> {
     )
     .unwrap()
 }
-fn issuer_limits() -> IssuerLimits {
-    IssuerLimits {
-        max_permissions: 64,
-        max_scope_bytes: 65536,
-        max_parent_bearer_bytes: 1024,
-    }
-}
 fn permissions() -> Vec<Permission> {
     vec![
         Permission::Read(Module::Memory),
@@ -61,15 +47,11 @@ fn permissions() -> Vec<Permission> {
         Permission::MutateModule(Module::Knowledge),
         Permission::WriteMemory,
         Permission::WriteTask,
-        Permission::ManageAuthProfiles,
-        Permission::ManageAccessGrants,
-        Permission::Delegate,
     ]
 }
 
 struct Fixture {
     _dir: tempfile::TempDir,
-    root: PathBuf,
     runtime: Arc<RuntimeKeyOwner>,
     installation: PublicationScope,
 
@@ -110,7 +92,6 @@ impl Fixture {
 
         Self {
             _dir: dir,
-            root,
             runtime,
             installation,
 
@@ -122,132 +103,21 @@ impl Fixture {
     fn realm(&self) -> &PublicationScope {
         &self.installation
     }
-    fn scope(&self) -> ScopeInput<'_> {
-        ScopeInput {
-            installation: self.realm(),
-            project: Some(ProjectSelection {
+    fn principal(&self) -> Principal {
+        let store =
+            AuthStore::new(self.installation.owner_root(), ProfileLimits::default()).unwrap();
+        let policy = AuthPolicy {
+            runtime: permissions(),
+            ..AuthPolicy::default()
+        };
+        RoleIssuer::new(self.realm(), self.runtime.clone(), Arc::new(store), policy)
+            .unwrap()
+            .installation_principal()
+            .with_project(ProjectSelection {
                 scope: &self.project,
                 version: &self.version,
-            }),
-            providers: &[],
-            binding: NativeBinding::KiroV3,
-            global_version: "",
-        }
-    }
-    fn issuer(&self, ctx: &RequestContext<'_>) -> RoleIssuer {
-        let paths = InstallationPaths::resolve(
-            self.installation.brand().clone(),
-            &self.root,
-            None,
-            Some(self.installation.owner_root()),
-        )
-        .unwrap();
-        let scope = PublicationScope::installation(
-            &paths,
-            InstallationId::new("local-installation").unwrap(),
-            [self.installation.owner_root().to_owned()],
-        )
-        .unwrap();
-        let physical = AuthDocumentStore::new(
-            scope.owner_root().to_owned(),
-            AuthDocumentLimits::new(4096).unwrap(),
-            ctx.snapshot(),
-        )
-        .unwrap();
-        let local = Arc::new(
-            AuthStore::new(
-                physical,
-                ProfileLimits {
-                    bytes: 4096,
-                    nodes: 4096,
-                    scalar_bytes: 256,
-                    collection_entries: 64,
-                    providers: 16,
-                    profiles: 16,
-                },
-                ctx,
-            )
-            .unwrap(),
-        );
-        let perms = permissions();
-        let source = SourceAuthorityPolicy {
-            ordinary: &perms,
-            administrative: &perms,
-            sessions: AdminSessionPolicy {
-                lifetime: Duration::from_secs(3600),
-                maximum: Duration::from_secs(3600),
-            },
-        };
-        let policy = IssuerAuthorityPolicy::new(
-            source,
-            source,
-            issuer_limits(),
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 65536,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap();
-        RoleIssuer::new(
-            self.realm(),
-            self.runtime.clone(),
-            local,
-            policy,
-            TtlPolicy {
-                ttl: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-                refresh_margin: Duration::from_secs(120),
-            },
-            ctx,
-        )
-        .unwrap()
-    }
-    fn secret(&self) -> String {
-        std::fs::read_to_string(self.installation.owner_root().join("daemon/mcp.key")).unwrap()
-    }
-    fn issue(
-        &self,
-        issuer: &RoleIssuer,
-        parent: &AdminParent<'_>,
-    ) -> (RoleBearer, RoleCredentialReference) {
-        let source = SourceRef::restore(
-            SourceRecord {
-                remote_file_origin: None,
-                archive_sha256: None,
-                origin: SourceOrigin::LocalLink,
-                producer: "01KSH1CRFFG8Z74B5ZS78WW808".parse().unwrap(),
-                artifact_type: ArtifactType::Agent,
-                id: "roles/coordinator-main".into(),
-                physical_id: None,
-                version: "1.0.0".into(),
-                root: NativePath::new(self.root.clone()).unwrap(),
-            },
-            ProjectionLimits::new(128, 32, 128, 32).unwrap(),
-        )
-        .unwrap();
-        let perms = permissions();
-        let definition = RoleDefinition::new(
-            Role::Coordinator,
-            &source,
-            NativeBinding::KiroV3,
-            &perms,
-            [1; 32],
-            issuer_limits(),
-        )
-        .unwrap();
-        let reference = definition.reference().clone();
-        issuer.register_definition(parent, definition).unwrap();
-        let run = issuer
-            .start_run(parent, &self.scope(), Duration::from_secs(3600))
-            .unwrap();
-        let bearer = issuer
-            .issue(parent, &run, &reference, &perms, &self.scope())
-            .unwrap();
-        (bearer, reference)
+            })
+            .unwrap()
     }
 }
 fn content() -> KnowledgeIndexContentLimits {
@@ -301,25 +171,11 @@ fn page<'a>(slug: &'a str, targets: &'a [&'a str]) -> h::AuthoredPageFields<'a> 
 }
 
 macro_rules! setup {
-    ($cancel:ident,$ctx:ident,$f:ident,$issuer:ident,$authority:ident,$read:ident,$write:ident,$grant:ident) => {
+    ($cancel:ident,$ctx:ident,$f:ident,$principal:ident) => {
         let $cancel = Cancellation::default();
         let $ctx = request(&$cancel);
         let $f = Fixture::new(&$ctx);
-        let $issuer = $f.issuer(&$ctx);
-        let caller = $issuer.authenticate_runtime(&$f.secret(), &$ctx).unwrap();
-        let admin = $issuer.bootstrap_admin(&caller).unwrap();
-        let parent = $issuer.admin_parent(&caller, &admin).unwrap();
-        let (bearer, reference) = $f.issue(&$issuer, &parent);
-        let $grant = $issuer
-            .verify(bearer.expose_for_transport(), &reference, $f.scope(), &$ctx)
-            .unwrap();
-        let $authority = ProjectRecordAuthority::new(&$issuer);
-        let $read = $authority
-            .admit_read(&$grant, &$ctx, ProjectReadModule::Knowledge)
-            .unwrap();
-        let $write = $authority
-            .admit_write(&$grant, &$ctx, ProjectWriteOperation::Knowledge)
-            .unwrap();
+        let $principal = $f.principal();
     };
 }
 // Body retention is confined to this fixture's image/ABI assertions.
@@ -338,7 +194,7 @@ impl TestCorpus {
         &self.documents
     }
 }
-async fn capture(ctx: &RequestContext<'_>, read: &ProjectReadAdmission<'_>) -> TestCorpus {
+async fn capture(ctx: &RequestContext<'_>, read: &Principal) -> TestCorpus {
     let capture = match capture_knowledge_embedding_corpus(ctx.snapshot(), read, read_limits())
         .await
         .unwrap()
@@ -357,7 +213,7 @@ async fn capture(ctx: &RequestContext<'_>, read: &ProjectReadAdmission<'_>) -> T
 
 async fn publish_pages(
     ctx: &RequestContext<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    write: &Principal,
     pages: &[h::AuthoredPageFields<'_>],
 ) {
     let prepared = h::prepare(ctx.snapshot(), pages, &[], hlimits()).unwrap();
@@ -368,7 +224,7 @@ async fn publish_pages(
 
 #[tokio::test]
 async fn full_corpus_has_literal_text_fixed_digest_and_no_semantic_effects() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, principal);
     let body = format!(
         "α \"quoted\" {{{{ literal }}}}\r\n\t\u{1}{}",
         "完整\n".repeat(600)
@@ -379,8 +235,8 @@ async fn full_corpus_has_literal_text_fixed_digest_and_no_semantic_effects() {
     first.body = Some(&body);
     let mut second = page("beta", &[]);
     second.description = Some("");
-    publish_pages(&ctx, &write, &[first, second]).await;
-    let corpus = capture(&ctx, &read).await;
+    publish_pages(&ctx, &principal, &[first, second]).await;
+    let corpus = capture(&ctx, &principal).await;
     assert_eq!(corpus.documents().len(), 2); // batch_rows=1 must read to EOF
     assert!(corpus.semantic_generation().is_none());
     let generation = corpus.source_generation();
@@ -453,7 +309,7 @@ async fn full_corpus_has_literal_text_fixed_digest_and_no_semantic_effects() {
             .body,
         body
     );
-    let recaptured = capture(&ctx, &read).await;
+    let recaptured = capture(&ctx, &principal).await;
     assert_eq!(recaptured.source_generation(), generation);
     assert!(recaptured.semantic_generation().is_none());
     assert!(
@@ -466,7 +322,7 @@ async fn full_corpus_has_literal_text_fixed_digest_and_no_semantic_effects() {
 
 #[tokio::test]
 async fn included_fields_change_inputs_but_external_metadata_does_not() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, principal);
     let base = page("base", &[]);
     let mut empty = page("empty", &[]);
     empty.description = Some("");
@@ -486,11 +342,11 @@ async fn included_fields_change_inputs_but_external_metadata_does_not() {
     metadata.stale_after = Some(Duration::from_secs(11));
     publish_pages(
         &ctx,
-        &write,
+        &principal,
         &[base, empty, title, kind, summary, body, metadata],
     )
     .await;
-    let corpus = capture(&ctx, &read).await;
+    let corpus = capture(&ctx, &principal).await;
     let projection = prepare_knowledge_embedding_projection(
         ctx.snapshot(),
         &corpus,
@@ -538,9 +394,9 @@ async fn included_fields_change_inputs_but_external_metadata_does_not() {
 
 #[tokio::test]
 async fn attached_input_is_skipped_only_for_the_same_identity_and_fingerprint() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
-    publish_pages(&ctx, &write, &[page("alpha", &[]), page("beta", &[])]).await;
-    let corpus = capture(&ctx, &read).await;
+    setup!(cancel, ctx, f, principal);
+    publish_pages(&ctx, &principal, &[page("alpha", &[]), page("beta", &[])]).await;
+    let corpus = capture(&ctx, &principal).await;
     let projection = prepare_knowledge_embedding_projection(
         ctx.snapshot(),
         &corpus,
@@ -553,7 +409,7 @@ async fn attached_input_is_skipped_only_for_the_same_identity_and_fingerprint() 
     let attached_slug = first.slug().to_owned();
     publish_knowledge_embeddings(
         ctx.snapshot(),
-        &write,
+        &principal,
         projection.capture(),
         projection.identity(),
         &[KnowledgeEmbeddingRow {
@@ -570,7 +426,7 @@ async fn attached_input_is_skipped_only_for_the_same_identity_and_fingerprint() 
     .unwrap();
     drop(projection);
     drop(corpus);
-    let corpus = capture(&ctx, &read).await;
+    let corpus = capture(&ctx, &principal).await;
     assert!(corpus.semantic_generation().is_some());
     let projection = prepare_knowledge_embedding_projection(
         ctx.snapshot(),
@@ -597,7 +453,7 @@ async fn attached_input_is_skipped_only_for_the_same_identity_and_fingerprint() 
     stale_fingerprint[0] ^= 1;
     publish_knowledge_embeddings(
         ctx.snapshot(),
-        &write,
+        &principal,
         projection.capture(),
         projection.identity(),
         &[KnowledgeEmbeddingRow {
@@ -614,7 +470,7 @@ async fn attached_input_is_skipped_only_for_the_same_identity_and_fingerprint() 
     .unwrap();
     drop(projection);
     drop(corpus);
-    let corpus = capture(&ctx, &read).await;
+    let corpus = capture(&ctx, &principal).await;
     let projection = prepare_knowledge_embedding_projection(
         ctx.snapshot(),
         &corpus,
@@ -650,7 +506,7 @@ async fn attached_input_is_skipped_only_for_the_same_identity_and_fingerprint() 
         .unwrap();
         assert_eq!(changed.pending_documents().count(), 2);
     }
-    let recaptured = capture(&ctx, &read).await;
+    let recaptured = capture(&ctx, &principal).await;
     assert_eq!(
         corpus.semantic_generation(),
         recaptured.semantic_generation()
@@ -660,9 +516,9 @@ async fn attached_input_is_skipped_only_for_the_same_identity_and_fingerprint() 
 
 #[tokio::test]
 async fn invalid_dimensions_cancelled_and_expired_requests_return_typed_errors() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
-    publish_pages(&ctx, &write, &[page("alpha", &[])]).await;
-    let corpus = capture(&ctx, &read).await;
+    setup!(cancel, ctx, f, principal);
+    publish_pages(&ctx, &principal, &[page("alpha", &[])]).await;
+    let corpus = capture(&ctx, &principal).await;
     for dimensions in [
         0,
         u64::from(i32::MAX as u32) + 1,
@@ -712,14 +568,14 @@ async fn invalid_dimensions_cancelled_and_expired_requests_return_typed_errors()
 
 #[tokio::test]
 async fn admitted_batches_preserve_projection_abi_and_moved_text_for_both_batch_sizes() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, principal);
     let literal = format!("literal\r\nα\t{}", "完整\n".repeat(600));
     let mut a = page("a", &[]);
     a.body = Some(&literal);
     let mut b = page("b", &[]);
     b.description = Some("");
-    publish_pages(&ctx, &write, &[a, b]).await;
-    let baseline = capture(&ctx, &read).await;
+    publish_pages(&ctx, &principal, &[a, b]).await;
+    let baseline = capture(&ctx, &principal).await;
     let projection = prepare_knowledge_embedding_projection(
         ctx.snapshot(),
         &baseline,
@@ -746,7 +602,7 @@ async fn admitted_batches_preserve_projection_abi_and_moved_text_for_both_batch_
         let mut limits = read_limits();
         limits.batch_rows = NonZeroU32::new(size).unwrap();
         let KnowledgeEmbeddingRead::Published(actual) =
-            capture_knowledge_embedding_corpus(ctx.snapshot(), &read, limits)
+            capture_knowledge_embedding_corpus(ctx.snapshot(), &principal, limits)
                 .await
                 .unwrap()
         else {
@@ -754,7 +610,11 @@ async fn admitted_batches_preserve_projection_abi_and_moved_text_for_both_batch_
         };
         let mut inputs = std::collections::BTreeMap::new();
         let mut batches = 0;
-        while let Some(documents) = actual.next_documents(ctx.snapshot(), &read).await.unwrap() {
+        while let Some(documents) = actual
+            .next_documents(ctx.snapshot(), &principal)
+            .await
+            .unwrap()
+        {
             assert!(documents.len() <= size as usize);
             let projected = prepare_knowledge_embedding_projection(
                 ctx.snapshot(),

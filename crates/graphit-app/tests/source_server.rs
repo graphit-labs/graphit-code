@@ -3,20 +3,18 @@ use axum::http::{HeaderName, HeaderValue, header::AUTHORIZATION};
 use graphit_app::source_server::{SourcePolicy, SourceServer};
 use graphit_ast::indexed_source::source_schema;
 use graphit_auth::{
-    AdminSessionPolicy, IssuerAuthorityPolicy, IssuerLimits, Permission, ServiceAdmissionLimits,
-    ServiceAuthorityInput, SourceAuthorityPolicy, TtlPolicy,
+    AuthPolicy, Permission,
     profile::{
-        AiService, LocalCredentials, ProfileCredentials, ProfileData, ProfileExpectation,
-        ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
+        AiService, LocalCredentials, ProfileCredentials, ProfileData, ProfileLimits,
+        ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
     },
-    store::AuthStore,
+    store::AuthPublicationEffect,
 };
 use graphit_core::{
     artifact_store::{
         CopyLimits, CopyPolicy, PublicationScope, RetainedBytesLimits, RetainedFileSet,
         SnapshotPolicy, SourceReadLimits,
     },
-    auth_document::{AuthDocumentLimits, AuthDocumentStore, publication::AuthPublicationEffect},
     brand::Brand,
     config::ConfigSnapshot,
     file_lock::Cancellation,
@@ -75,9 +73,6 @@ fn request_until(cancel: &Cancellation, deadline: Instant) -> RequestContext<'_>
     )
     .unwrap()
 }
-fn documents() -> AuthDocumentLimits {
-    AuthDocumentLimits::new(65536).unwrap()
-}
 fn profiles() -> ProfileLimits {
     ProfileLimits {
         bytes: 65536,
@@ -94,44 +89,17 @@ fn policy(read: bool) -> StartupPolicy {
     } else {
         vec![]
     };
-    let source = || SourceAuthorityPolicy {
-        ordinary: &permissions,
-        administrative: &[],
-        sessions: AdminSessionPolicy {
-            lifetime: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-        },
-    };
     StartupPolicy {
-        document: documents(),
         profiles: profiles(),
-        authority: IssuerAuthorityPolicy::new(
-            source(),
-            source(),
-            IssuerLimits {
-                max_permissions: 64,
-                max_scope_bytes: 65536,
-                max_parent_bearer_bytes: 1024,
-            },
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 8192,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap(),
-        ttl: TtlPolicy {
-            ttl: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-            refresh_margin: Duration::from_secs(120),
+        authority: AuthPolicy {
+            runtime: permissions.clone(),
+            local: permissions,
+            ..AuthPolicy::default()
         },
     }
 }
 
-fn publish_local(auth: &DaemonAuth, paths: &InstallationPaths, ctx: &RequestContext<'_>) {
+fn publish_local(auth: &DaemonAuth, paths: &InstallationPaths) {
     let id = InstallationIdentityStore::new(paths)
         .unwrap()
         .load()
@@ -143,15 +111,9 @@ fn publish_local(auth: &DaemonAuth, paths: &InstallationPaths, ctx: &RequestCont
     assert_eq!(auth.installation().owner(), scope.owner());
     assert_eq!(auth.installation().owner_root(), scope.owner_root());
     assert_eq!(auth.installation().brand(), scope.brand());
-    let store = AuthStore::new(
-        AuthDocumentStore::new(paths.root().to_owned(), documents(), ctx.snapshot()).unwrap(),
-        profiles(),
-        ctx,
-    )
-    .unwrap();
-    let before = store.load(ctx).unwrap();
+    let store = auth.issuer().store();
     let result = store
-        .mutate(before, ctx, |doc, ctx| {
+        .mutate(|doc| {
             doc.add_provider(
                 "local".into(),
                 ProviderConfig {
@@ -169,15 +131,8 @@ fn publish_local(auth: &DaemonAuth, paths: &InstallationPaths, ctx: &RequestCont
                         source: S3Source::LocalCredentials,
                     },
                 },
-                doc.revision(),
                 1,
-                ctx,
             )?;
-            let expected = ProfileExpectation {
-                document_revision: doc.revision(),
-                provider_revision: doc.provider("local").unwrap().revision(),
-                profile_revision: None,
-            };
             doc.replace_profile_data(
                 ProfileData {
                     name: "actual-local".into(),
@@ -194,11 +149,9 @@ fn publish_local(auth: &DaemonAuth, paths: &InstallationPaths, ctx: &RequestCont
                         s3: None,
                     }),
                 },
-                expected,
                 1,
-                ctx,
             )?;
-            doc.activate("actual-local", doc.revision(), ctx)?;
+            doc.activate("actual-local")?;
             Ok(())
         })
         .unwrap();
@@ -295,13 +248,13 @@ impl Fixture {
             fs::create_dir(&root).unwrap();
             ProjectPaths::at(&root, &paths).unwrap()
         });
-        let auth = Arc::new(DaemonAuth::start(&paths, &trusted, policy(read), &ctx).unwrap());
+        let auth = Arc::new(DaemonAuth::start(&paths, policy(read), &ctx).unwrap());
         let raw = {
             let checked = auth.runtime().check(ctx.snapshot()).unwrap();
             String::from_utf8(checked.secret(ctx.snapshot()).unwrap().to_vec()).unwrap()
         };
         if local {
-            publish_local(&auth, &paths, &ctx);
+            publish_local(&auth, &paths);
         }
         let mut projects = Vec::new();
         for (name, project) in ["first", "second"].into_iter().zip(trusted) {
@@ -718,19 +671,8 @@ async fn per_call_credentials_fail_closed_and_current_local_replacement_is_obser
     assert_eq!(f.auth.installation().owner(), scope.owner());
     assert_eq!(f.auth.installation().owner_root(), scope.owner_root());
     assert_eq!(f.auth.installation().brand(), scope.brand());
-    let store = AuthStore::new(
-        AuthDocumentStore::new(f.paths.root().to_owned(), documents(), ctx.snapshot())?,
-        profiles(),
-        &ctx,
-    )?;
-    let before = store.load(&ctx)?;
-    let result = store.mutate(before, &ctx, |doc, ctx| {
-        let profile = doc.profile("actual-local").unwrap();
-        let expected = ProfileExpectation {
-            document_revision: doc.revision(),
-            provider_revision: doc.provider("local").unwrap().revision(),
-            profile_revision: Some(profile.revision()),
-        };
+    let store = f.auth.issuer().store();
+    let result = store.mutate(|doc| {
         doc.replace_profile_data(
             ProfileData {
                 name: "actual-local".into(),
@@ -747,9 +689,7 @@ async fn per_call_credentials_fail_closed_and_current_local_replacement_is_obser
                     s3: None,
                 }),
             },
-            expected,
             1,
-            ctx,
         )?;
         Ok(())
     })?;

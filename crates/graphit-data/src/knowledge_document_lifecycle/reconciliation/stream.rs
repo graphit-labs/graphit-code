@@ -256,8 +256,7 @@ impl Desired {
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn reconcile_stream(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     expected: &KnowledgeGeneration,
     source: &CapturedSourceReader,
     input: SendableRecordBatchStream,
@@ -266,29 +265,22 @@ pub(super) async fn reconcile_stream(
     limits: KnowledgeDocumentLifecycleLimits,
     body_equivalent: index::KnowledgeBodyEquivalence,
 ) -> Result<KnowledgeDocumentUpdateResult> {
-    check_authority(original, read, write)?;
-    original
-        .check()
-        .map_err(KnowledgeDocumentLifecycleError::Source)?;
+    let project = check_authority(original, principal)?;
     if input.schema() != index::physical_schema() {
         return Err(KnowledgeIndexError::InvalidField("schema").into());
     }
-    let project = write.project().map_err(KnowledgeIndexError::from)?;
     let scope = project.scope;
     let StoreOwner::Project { project_id } = scope.owner() else {
-        return Err(KnowledgeIndexError::WrongAdmission.into());
+        return Err(KnowledgeIndexError::Auth(AuthError::Denied).into());
     };
     let project_id = *project_id;
     let branch = project.version.lance_branch();
     let corpus = index::local_corpus(scope)?;
     let uri = corpus.uri.clone();
     let check = || -> std::result::Result<(), KnowledgeIndexError> {
-        index::check_read(original, read)?;
-        index::check_write(original, write)?;
         original.check().map_err(KnowledgeIndexError::Request)
     };
     check()?;
-    check_authority(original, read, write)?;
     if !graphit_core::local_files::directory_exists(&corpus.path)
         .map_err(KnowledgeIndexError::from)?
     {

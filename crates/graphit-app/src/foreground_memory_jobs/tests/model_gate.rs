@@ -19,17 +19,14 @@ fn broker_services_skip_local_model_settings_even_when_they_are_invalid() {
         .policy
         .request_context(Instant::now(), &cancellation)
         .unwrap();
-    let mut document = AuthDocument::new(
-        ProfileLimits {
-            bytes: 65536,
-            nodes: 4096,
-            scalar_bytes: 4096,
-            collection_entries: 64,
-            providers: 16,
-            profiles: 16,
-        },
-        &original,
-    )
+    let mut document = AuthDocument::new(ProfileLimits {
+        bytes: 65536,
+        nodes: 4096,
+        scalar_bytes: 4096,
+        collection_entries: 64,
+        providers: 16,
+        profiles: 16,
+    })
     .unwrap();
     document
         .add_provider(
@@ -50,9 +47,7 @@ fn broker_services_skip_local_model_settings_even_when_they_are_invalid() {
                     source: S3Source::BrokerScope,
                 },
             },
-            document.revision(),
             1,
-            &original,
         )
         .unwrap();
     assert!(
@@ -749,7 +744,7 @@ async fn acquired_rerank_survives_embedding_off_and_retires_missing_slot_or_prov
             )
             .unwrap();
         let (_, _, address) = foreground.ensure_local_model(&pending).await.unwrap();
-        fixture.remove_provider(&original);
+        fixture.remove_provider(Some(&foreground.auth));
         foreground.retire_unused_model(&original).await.unwrap();
         assert!(foreground.memory_jobs.is_none());
         assert!(foreground.requested_local_rerank.is_none());

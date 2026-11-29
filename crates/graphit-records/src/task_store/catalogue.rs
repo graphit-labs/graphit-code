@@ -2,7 +2,7 @@
 use super::{read::Projected, *};
 use crate::{gates, task_spec::TaskId};
 use futures::TryStreamExt;
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::lance_module_store::StoreError;
 use std::{
@@ -102,7 +102,7 @@ impl NativeTaskStore {
     /// Retain readiness facts for the complete graph and full summaries for this page only.
     pub async fn catalogue(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
         limits: TaskStoreReadLimits,
         filter: CatalogueFilter,
         page_size: NonZeroUsize,

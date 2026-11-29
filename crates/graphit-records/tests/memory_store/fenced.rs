@@ -1,38 +1,18 @@
 use super::*;
-use graphit_auth::{Obligation, Permission};
+use graphit_auth::{AuthError, Permission};
 use graphit_core::module_settings::Module;
 use graphit_data::lance_branch_store::LanceBranchStore;
 use graphit_hub::native::Role;
 
+const DREAM: [Permission; 2] = [
+    Permission::Read(Module::Memory),
+    Permission::WriteFencedMemory,
+];
+/// A Dream role principal: reads Memory and writes it under the fence.
 macro_rules! dream {
-    ($f:ident,$ctx:ident,$issuer:ident,$authority:ident,$grant:ident,$read:ident,$write:ident,$bearer:ident,$credential:ident,$admin:ident) => {
-        let $issuer = $f.issuer(&$ctx);
-        let ($bearer, $credential, _run, $admin) = $f.issue_role_for(
-            &$issuer,
-            &$ctx,
-            $f.scope(),
-            Role::Dream,
-            &[
-                Permission::Read(Module::Memory),
-                Permission::WriteFencedMemory,
-            ],
-        );
-        let $grant = $issuer
-            .verify(
-                $bearer.expose_for_transport(),
-                &$credential,
-                $f.scope(),
-                &$ctx,
-            )
-            .unwrap();
-        let $authority = ProjectRecordAuthority::new(&$issuer);
-        let $read = $authority
-            .admit_read(&$grant, &$ctx, ProjectReadModule::Memory)
-            .unwrap();
-        let $write = $authority
-            .admit_write(&$grant, &$ctx, ProjectWriteOperation::FencedMemory)
-            .unwrap();
-        assert_eq!($write.recheck().unwrap(), Obligation::MemoryFenceRequired);
+    ($f:ident,$read:ident,$write:ident) => {
+        let $read = $f.role(&$f.issuer(), Role::Dream, &DREAM);
+        let $write = $read.clone();
     };
 }
 
@@ -69,18 +49,7 @@ async fn fenced_direct_attributes_references_and_authoritative_archival() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    dream!(
-        f,
-        ctx,
-        issuer,
-        authority,
-        grant,
-        read,
-        write,
-        _bearer,
-        _credential,
-        _admin
-    );
+    dream!(f, read, write);
     for (i, classification) in [
         MemoryClass::Fact,
         MemoryClass::Skill,
@@ -209,9 +178,7 @@ async fn fenced_same_attempt_concurrency_cas_and_fresh_historical_recovery() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    dream!(
-        f, ctx, issuer, authority, grant, read, write, bearer, credential, _admin
-    );
+    dream!(f, read, write);
     let authored = fenced("literal'\nβ");
     assert_eq!(
         NativeMemoryStore::reobserve_fenced_create(
@@ -307,31 +274,10 @@ async fn fenced_same_attempt_concurrency_cas_and_fresh_historical_recovery() {
         Err(MemoryStoreError::IdempotencyConflict)
     ));
     let fresh = request(&cancel);
-    let fresh_grant = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &credential,
-            f.scope(),
-            &fresh,
-        )
-        .unwrap();
-    let fresh_write = authority
-        .admit_write(&fresh_grant, &fresh, ProjectWriteOperation::FencedMemory)
-        .unwrap();
-    assert!(matches!(
-        NativeMemoryStore::reobserve_fenced_create(
-            fresh.snapshot(),
-            &write,
-            authored.clone(),
-            write_limits()
-        )
-        .await,
-        Err(MemoryStoreError::DifferentRequest)
-    ));
     assert_eq!(
         NativeMemoryStore::reobserve_fenced_create(
             fresh.snapshot(),
-            &fresh_write,
+            &write,
             authored,
             write_limits()
         )
@@ -341,7 +287,7 @@ async fn fenced_same_attempt_concurrency_cas_and_fresh_historical_recovery() {
     );
     let event = NativeMemoryStore::reobserve_fenced_mutation(
         fresh.snapshot(),
-        &fresh_write,
+        &write,
         initial.id,
         FencedMemoryMutation::Update(attempt),
         write_limits(),
@@ -364,13 +310,11 @@ async fn fenced_same_attempt_concurrency_cas_and_fresh_historical_recovery() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn fenced_and_ordinary_authority_boundaries_cancel_deadline_revoke() {
+async fn fenced_and_ordinary_authority_boundaries_cancel_deadline() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    dream!(
-        f, ctx, issuer, authority, grant, read, write, bearer, credential, admin
-    );
+    dream!(f, read, write);
     assert!(matches!(
         NativeMemoryStore::create(
             ctx.snapshot(),
@@ -379,19 +323,11 @@ async fn fenced_and_ordinary_authority_boundaries_cancel_deadline_revoke() {
             write_limits()
         )
         .await,
-        Err(MemoryStoreError::WrongAdmission)
+        Err(MemoryStoreError::Auth(AuthError::Denied))
     ));
     assert!(!f.project.runtime_root().join("memory").exists());
-    assert!(
-        authority
-            .admit_write(&grant, &ctx, ProjectWriteOperation::Memory)
-            .is_err()
-    );
-    assert!(
-        authority
-            .admit_read(&grant, &ctx, ProjectReadModule::Task)
-            .is_err()
-    );
+    assert!(!write.has(Permission::WriteMemory));
+    assert!(!write.has(Permission::Read(Module::Task)));
     let memory = NativeMemoryStore::fenced_create(
         ctx.snapshot(),
         &write,
@@ -418,41 +354,20 @@ async fn fenced_and_ordinary_authority_boundaries_cancel_deadline_revoke() {
             write_limits()
         )
         .await,
-        Err(MemoryStoreError::WrongAdmission)
+        Err(MemoryStoreError::Auth(AuthError::Denied))
     ));
     assert!(matches!(
         NativeMemoryStore::delete(ctx.snapshot(), &write, memory.id, write_limits()).await,
-        Err(MemoryStoreError::WrongAdmission)
+        Err(MemoryStoreError::Auth(AuthError::Denied))
     ));
     let version = sdk::pin(&f).await.version();
     let other_cancel = Cancellation::default();
     let other = request(&other_cancel);
-    assert!(matches!(
-        NativeMemoryStore::fenced_create(
-            other.snapshot(),
-            &write,
-            fenced("foreign"),
-            write_limits()
-        )
-        .await,
-        Err(MemoryStoreError::DifferentRequest)
-    ));
-    let other_grant = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &credential,
-            f.scope(),
-            &other,
-        )
-        .unwrap();
-    let other_write = authority
-        .admit_write(&other_grant, &other, ProjectWriteOperation::FencedMemory)
-        .unwrap();
     other_cancel.cancel();
     assert!(matches!(
         NativeMemoryStore::fenced_delete(
             other.snapshot(),
-            &other_write,
+            &write,
             memory.id,
             deletion("cancel", 1),
             write_limits()
@@ -462,26 +377,11 @@ async fn fenced_and_ordinary_authority_boundaries_cancel_deadline_revoke() {
     ));
     let deadline_cancel = Cancellation::default();
     let deadline = request_until(&deadline_cancel, Instant::now() + Duration::from_secs(1));
-    let deadline_grant = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &credential,
-            f.scope(),
-            &deadline,
-        )
-        .unwrap();
-    let deadline_write = authority
-        .admit_write(
-            &deadline_grant,
-            &deadline,
-            ProjectWriteOperation::FencedMemory,
-        )
-        .unwrap();
     tokio::time::sleep_until(deadline.snapshot().deadline().unwrap().into()).await;
     assert!(matches!(
         NativeMemoryStore::reobserve_fenced_mutation(
             deadline.snapshot(),
-            &deadline_write,
+            &write,
             memory.id,
             FencedMemoryMutation::Delete(deletion("deadline", 1)),
             write_limits()
@@ -489,48 +389,15 @@ async fn fenced_and_ordinary_authority_boundaries_cancel_deadline_revoke() {
         .await,
         Err(MemoryStoreError::Request(_))
     ));
-    let secret =
-        std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    issuer.revoke(&parent, &bearer).unwrap();
-    assert!(matches!(
-        NativeMemoryStore::fenced_delete(
-            ctx.snapshot(),
-            &write,
-            memory.id,
-            deletion("revoke", 1),
-            write_limits()
-        )
-        .await,
-        Err(MemoryStoreError::Auth(_))
-    ));
     assert_eq!(sdk::pin(&f).await.version(), version);
-    // Read admission is retained only as an actual borrowed witness; revoke invalidates it too.
-    assert!(
-        NativeMemoryStore::get(ctx.snapshot(), &read, memory.id, read_limits())
-            .await
-            .is_err()
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn fenced_named_inheritance_project_isolation_and_wrong_admissions() {
+async fn fenced_named_inheritance_project_isolation_and_missing_fence() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let mut f = Fixture::new(&ctx, "main");
-    admissions!(
-        f,
-        ctx,
-        issuer,
-        authority,
-        grant,
-        read,
-        write,
-        _bearer,
-        _credential,
-        _admin
-    );
+    let write = f.role(&f.issuer(), Role::Scribe, &MEMORY);
     let initial =
         NativeMemoryStore::create(ctx.snapshot(), &write, input("default"), write_limits())
             .await
@@ -539,7 +406,7 @@ async fn fenced_named_inheritance_project_isolation_and_wrong_admissions() {
     assert!(matches!(
         NativeMemoryStore::fenced_create(ctx.snapshot(), &write, fenced("wrong"), write_limits())
             .await,
-        Err(MemoryStoreError::WrongAdmission)
+        Err(MemoryStoreError::Auth(AuthError::Denied))
     ));
     assert!(matches!(
         NativeMemoryStore::fenced_update(
@@ -550,7 +417,7 @@ async fn fenced_named_inheritance_project_isolation_and_wrong_admissions() {
             write_limits()
         )
         .await,
-        Err(MemoryStoreError::WrongAdmission)
+        Err(MemoryStoreError::Auth(AuthError::Denied))
     ));
     assert!(matches!(
         NativeMemoryStore::fenced_delete(
@@ -561,7 +428,7 @@ async fn fenced_named_inheritance_project_isolation_and_wrong_admissions() {
             write_limits()
         )
         .await,
-        Err(MemoryStoreError::WrongAdmission)
+        Err(MemoryStoreError::Auth(AuthError::Denied))
     ));
     assert!(matches!(
         NativeMemoryStore::reobserve_fenced_mutation(
@@ -572,11 +439,13 @@ async fn fenced_named_inheritance_project_isolation_and_wrong_admissions() {
             write_limits()
         )
         .await,
-        Err(MemoryStoreError::WrongAdmission)
+        Err(MemoryStoreError::Auth(AuthError::Denied))
     ));
-    let task = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Task)
-        .unwrap();
+    let task = f.role(
+        &f.issuer(),
+        Role::Coordinator,
+        &[Permission::Read(Module::Task), Permission::WriteTask],
+    );
     assert!(matches!(
         NativeMemoryStore::fenced_create(
             ctx.snapshot(),
@@ -585,13 +454,10 @@ async fn fenced_named_inheritance_project_isolation_and_wrong_admissions() {
             write_limits()
         )
         .await,
-        Err(MemoryStoreError::WrongAdmission)
+        Err(MemoryStoreError::Auth(AuthError::Denied))
     ));
     drop(task);
     drop(write);
-    drop(read);
-    drop(grant);
-    drop(issuer);
     let paths = graphit_core::project_paths::ProjectPaths::at(
         &f.root,
         &graphit_core::project_paths::InstallationPaths::resolve(
@@ -605,18 +471,7 @@ async fn fenced_named_inheritance_project_isolation_and_wrong_admissions() {
     .unwrap();
     f.version =
         VersionContext::select(&paths, Checkout::NonGit, "feature-fenced", None, "").unwrap();
-    dream!(
-        f,
-        ctx,
-        issuer,
-        authority,
-        grant,
-        read,
-        write,
-        _bearer,
-        _credential,
-        _admin
-    );
+    dream!(f, read, write);
     let inherited = NativeMemoryStore::get(ctx.snapshot(), &read, initial.id, read_limits())
         .await
         .unwrap()
@@ -656,18 +511,7 @@ async fn fenced_named_inheritance_project_isolation_and_wrong_admissions() {
     assert_eq!(default.version(), default_pin.version());
     assert_eq!(sdk::all(&default).await.num_rows(), 3);
     let other = Fixture::new_for(&ctx, "main", "01KSH1CRFFG8Z74B5ZS78WW809");
-    dream!(
-        other,
-        ctx,
-        issuer_b,
-        authority_b,
-        grant_b,
-        read_b,
-        write_b,
-        _bearer_b,
-        _credential_b,
-        _admin_b
-    );
+    dream!(other, read_b, write_b);
     assert_eq!(
         NativeMemoryStore::reobserve_fenced_mutation(
             ctx.snapshot(),
@@ -705,7 +549,7 @@ fn importance_operation(input: ChangeMemoryImportance, important: bool) -> Fence
 }
 async fn set_importance(
     original: &std::sync::Arc<graphit_core::file_io::SnapshotContext>,
-    admission: &graphit_auth::ProjectWriteAdmission<'_>,
+    admission: &graphit_auth::Principal,
     id: MemoryId,
     input: ChangeMemoryImportance,
     important: bool,
@@ -725,8 +569,8 @@ fn assert_importance_delta(before: &Memory, after: &Memory, important: bool, act
     assert!(after.updated_at >= before.updated_at);
     assert_eq!(after, &expected);
 }
-fn admitted_actor(write: &graphit_auth::ProjectWriteAdmission<'_>) -> String {
-    write.actor().unwrap().identifier().to_string()
+fn admitted_actor(write: &graphit_auth::Principal) -> String {
+    write.actor().identifier().to_string()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -734,35 +578,9 @@ async fn fenced_importance_transitions_noop_cas_and_historical_identity() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    dream!(
-        f, ctx, issuer, authority, grant, read, write, bearer, credential, admin
-    );
+    dream!(f, read, write);
     let actor = admitted_actor(&write);
-    let secret =
-        std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let run2 = issuer
-        .start_run(&parent, &f.scope(), Duration::from_secs(3600))
-        .unwrap();
-    let bearer2 = issuer
-        .issue(
-            &parent,
-            &run2,
-            &credential,
-            &[
-                Permission::Read(Module::Memory),
-                Permission::WriteFencedMemory,
-            ],
-            &f.scope(),
-        )
-        .unwrap();
-    let grant2 = issuer
-        .verify(bearer2.expose_for_transport(), &credential, f.scope(), &ctx)
-        .unwrap();
-    let write2 = authority
-        .admit_write(&grant2, &ctx, ProjectWriteOperation::FencedMemory)
-        .unwrap();
+    let write2 = f.role(&f.issuer(), Role::Dream, &DREAM);
     let actor2 = admitted_actor(&write2);
     assert_ne!(actor, actor2);
     for (i, (mandatory, important)) in [(false, false), (false, true), (true, false), (true, true)]
@@ -910,20 +728,9 @@ async fn fenced_importance_transitions_noop_cas_and_historical_identity() {
         ));
         let fresh_cancel = Cancellation::default();
         let fresh = request(&fresh_cancel);
-        let fresh_grant = issuer
-            .verify(
-                bearer.expose_for_transport(),
-                &credential,
-                f.scope(),
-                &fresh,
-            )
-            .unwrap();
-        let fresh_write = authority
-            .admit_write(&fresh_grant, &fresh, ProjectWriteOperation::FencedMemory)
-            .unwrap();
         let observed = NativeMemoryStore::reobserve_fenced_mutation(
             fresh.snapshot(),
-            &fresh_write,
+            &write,
             seed.id,
             importance_operation(first_input, !important),
             write_limits(),
@@ -957,18 +764,7 @@ async fn fenced_importance_named_noop_preserves_inheritance_and_project_isolatio
     let ctx = request(&cancel);
     let mut f = Fixture::new(&ctx, "main");
     let seed = {
-        dream!(
-            f,
-            ctx,
-            issuer,
-            authority,
-            grant,
-            read,
-            write,
-            _bearer,
-            _credential,
-            _admin
-        );
+        dream!(f, read, write);
         let mut authored = fenced("named-importance");
         authored.attributes.mandatory = true;
         authored.attributes.important = true;
@@ -1001,18 +797,7 @@ async fn fenced_importance_named_noop_preserves_inheritance_and_project_isolatio
     .unwrap();
     f.version =
         VersionContext::select(&paths, Checkout::NonGit, "importance-branch", None, "").unwrap();
-    dream!(
-        f,
-        ctx,
-        issuer,
-        authority,
-        grant,
-        read,
-        write,
-        _bearer,
-        _credential,
-        _admin
-    );
+    dream!(f, read, write);
     let inherited = NativeMemoryStore::history(ctx.snapshot(), &read, seed.id, read_limits())
         .await
         .unwrap()
@@ -1086,18 +871,7 @@ async fn fenced_importance_named_noop_preserves_inheritance_and_project_isolatio
     assert_eq!(default.version(), default_version);
     assert_eq!(sdk::all(&default).await.num_rows(), 3);
     let foreign = Fixture::new_for(&ctx, "main", "01KSH1CRFFG8Z74B5ZS78WW809");
-    dream!(
-        foreign,
-        ctx,
-        foreign_issuer,
-        foreign_authority,
-        foreign_grant,
-        foreign_read,
-        foreign_write,
-        _foreign_bearer,
-        _foreign_credential,
-        _foreign_admin
-    );
+    dream!(foreign, foreign_read, foreign_write);
     assert!(matches!(
         set_importance(
             ctx.snapshot(),
@@ -1125,34 +899,23 @@ async fn fenced_importance_named_noop_preserves_inheritance_and_project_isolatio
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn fenced_importance_denies_wrong_admission_original_cancel_deadline_and_revoke() {
+async fn fenced_importance_denies_missing_fence_cancel_and_deadline() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    dream!(
-        f, ctx, issuer, authority, grant, read, write, bearer, credential, admin
-    );
+    dream!(f, read, write);
     let mut authored = fenced("authority-importance");
     authored.attributes.important = true;
     let seed = NativeMemoryStore::fenced_create(ctx.snapshot(), &write, authored, write_limits())
         .await
         .unwrap();
     let version = sdk::pin(&f).await.version();
-    let (ordinary_bearer, ordinary_credential, _run, _admin) = f.issue(&issuer, &ctx);
-    let ordinary_grant = issuer
-        .verify(
-            ordinary_bearer.expose_for_transport(),
-            &ordinary_credential,
-            f.scope(),
-            &ctx,
-        )
-        .unwrap();
-    let ordinary = authority
-        .admit_write(&ordinary_grant, &ctx, ProjectWriteOperation::Memory)
-        .unwrap();
-    let task = authority
-        .admit_write(&ordinary_grant, &ctx, ProjectWriteOperation::Task)
-        .unwrap();
+    let ordinary = f.role(&f.issuer(), Role::Scribe, &MEMORY);
+    let task = f.role(
+        &f.issuer(),
+        Role::Coordinator,
+        &[Permission::Read(Module::Task), Permission::WriteTask],
+    );
     for desired in [false, true] {
         for wrong in [&ordinary, &task] {
             assert!(matches!(
@@ -1164,7 +927,7 @@ async fn fenced_importance_denies_wrong_admission_original_cancel_deadline_and_r
                     desired
                 )
                 .await,
-                Err(MemoryStoreError::WrongAdmission)
+                Err(MemoryStoreError::Auth(AuthError::Denied))
             ));
             assert!(matches!(
                 NativeMemoryStore::reobserve_fenced_mutation(
@@ -1175,42 +938,18 @@ async fn fenced_importance_denies_wrong_admission_original_cancel_deadline_and_r
                     write_limits()
                 )
                 .await,
-                Err(MemoryStoreError::WrongAdmission)
+                Err(MemoryStoreError::Auth(AuthError::Denied))
             ));
         }
     }
     let other_cancel = Cancellation::default();
     let other = request(&other_cancel);
-    for desired in [false, true] {
-        assert!(matches!(
-            set_importance(
-                other.snapshot(),
-                &write,
-                seed.id,
-                importance_attempt("foreign-original", 1),
-                desired
-            )
-            .await,
-            Err(MemoryStoreError::DifferentRequest)
-        ));
-    }
-    let other_grant = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &credential,
-            f.scope(),
-            &other,
-        )
-        .unwrap();
-    let other_write = authority
-        .admit_write(&other_grant, &other, ProjectWriteOperation::FencedMemory)
-        .unwrap();
     other_cancel.cancel();
     for desired in [false, true] {
         assert!(matches!(
             set_importance(
                 other.snapshot(),
-                &other_write,
+                &write,
                 seed.id,
                 importance_attempt("cancel", 1),
                 desired
@@ -1221,27 +960,12 @@ async fn fenced_importance_denies_wrong_admission_original_cancel_deadline_and_r
     }
     let deadline_cancel = Cancellation::default();
     let deadline = request_until(&deadline_cancel, Instant::now() + Duration::from_secs(1));
-    let deadline_grant = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &credential,
-            f.scope(),
-            &deadline,
-        )
-        .unwrap();
-    let deadline_write = authority
-        .admit_write(
-            &deadline_grant,
-            &deadline,
-            ProjectWriteOperation::FencedMemory,
-        )
-        .unwrap();
     tokio::time::sleep_until(deadline.snapshot().deadline().unwrap().into()).await;
     for desired in [false, true] {
         assert!(matches!(
             set_importance(
                 deadline.snapshot(),
-                &deadline_write,
+                &write,
                 seed.id,
                 importance_attempt("deadline", 1),
                 desired
@@ -1250,29 +974,12 @@ async fn fenced_importance_denies_wrong_admission_original_cancel_deadline_and_r
             Err(MemoryStoreError::Request(_))
         ));
     }
-    let secret =
-        std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    issuer.revoke(&parent, &bearer).unwrap();
-    for desired in [false, true] {
-        assert!(matches!(
-            set_importance(
-                ctx.snapshot(),
-                &write,
-                seed.id,
-                importance_attempt("revoke", 1),
-                desired
-            )
-            .await,
-            Err(MemoryStoreError::Auth(_))
-        ));
-    }
     assert_eq!(sdk::pin(&f).await.version(), version);
     assert!(
         NativeMemoryStore::get(ctx.snapshot(), &read, seed.id, read_limits())
             .await
-            .is_err()
+            .unwrap()
+            .is_some()
     );
 }
 
@@ -1282,18 +989,7 @@ async fn fenced_importance_durable_event_rejects_preserved_field_noop_and_codec_
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx, "main");
-        dream!(
-            f,
-            ctx,
-            issuer,
-            authority,
-            grant,
-            read,
-            write,
-            _bearer,
-            _credential,
-            _admin
-        );
+        dream!(f, read, write);
         let mut authored = fenced("corrupt-importance");
         authored.attributes.mandatory = true;
         authored.references = Some(vec![reference()]);

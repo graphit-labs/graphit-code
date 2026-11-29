@@ -31,13 +31,7 @@ async fn status(State(routes): State<Routes>, jar: CookieJar, headers: HeaderMap
         Err(error) => return error.into_response(),
     };
     let work = async {
-        let credentials = shared.credentials(&entry, &original).await?;
-        let flow = shared.flow(entry.provider)?;
-        let context = BrokerRequestContext::new(&original);
-        let caller = flow
-            .verify_access(&entry.registered, credentials.access_token(), context)
-            .await?;
-        caller.check(&shared.providers[entry.provider].1, context)?;
+        shared.identity(&entry, &original).await?;
         original.check().map_err(|_| Failure::Unavailable)?;
         if entry.cancelled.is_cancelled()
             || entry.expires <= Instant::now()

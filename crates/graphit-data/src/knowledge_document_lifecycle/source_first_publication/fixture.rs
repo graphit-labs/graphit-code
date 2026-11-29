@@ -4,7 +4,6 @@ use graphit_auth::*;
 use graphit_auth::{profile::ProfileLimits, store::AuthStore};
 use graphit_core::{
     artifact_store::PublicationScope,
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
     brand::Brand,
     file_lock::Cancellation,
     installation_identity::InstallationId,
@@ -13,7 +12,7 @@ use graphit_core::{
     runtime_key::RuntimeKeyOwner,
     version_context::{Checkout, VersionContext},
 };
-use graphit_hub::{NativeBinding, native::ContentLimits, policy::RequestContext};
+use graphit_hub::{native::ContentLimits, policy::RequestContext};
 use std::{
     num::NonZeroUsize,
     path::PathBuf,
@@ -41,13 +40,6 @@ pub fn request_deadline(cancel: &Cancellation, deadline: Instant) -> RequestCont
         deadline,
     )
     .unwrap()
-}
-fn issuer_limits() -> IssuerLimits {
-    IssuerLimits {
-        max_permissions: 64,
-        max_scope_bytes: 65536,
-        max_parent_bearer_bytes: 1024,
-    }
 }
 fn permissions() -> Vec<Permission> {
     vec![
@@ -122,8 +114,32 @@ impl Fixture {
     pub fn realm(&self) -> &PublicationScope {
         &self.installation
     }
-    pub fn scope(&self) -> ScopeInput<'_> {
+    pub fn scope(&self) -> ProjectSelection<'_> {
         self.scope_for(&self.version)
+    }
+    pub fn scope_for<'a>(&'a self, version: &'a VersionContext) -> ProjectSelection<'a> {
+        ProjectSelection {
+            scope: &self.project,
+            version,
+        }
+    }
+    pub fn issuer(&self) -> RoleIssuer {
+        self.issuer_permissions(&permissions())
+    }
+    pub fn issuer_permissions(&self, perms: &[Permission]) -> RoleIssuer {
+        let store =
+            AuthStore::new(self.installation.owner_root(), ProfileLimits::default()).unwrap();
+        let policy = AuthPolicy {
+            runtime: perms.to_vec(),
+            ..AuthPolicy::default()
+        };
+        RoleIssuer::new(self.realm(), self.runtime.clone(), Arc::new(store), policy).unwrap()
+    }
+    pub fn principal(&self) -> Principal {
+        self.issuer()
+            .installation_principal()
+            .with_project(self.scope())
+            .unwrap()
     }
     pub fn named_version(&self, name: &str) -> VersionContext {
         let install = InstallationPaths::resolve(
@@ -135,95 +151,6 @@ impl Fixture {
         .unwrap();
         let paths = ProjectPaths::at(&self.root, &install).unwrap();
         VersionContext::select(&paths, Checkout::NonGit, name, None, "").unwrap()
-    }
-    pub fn scope_for<'a>(&'a self, version: &'a VersionContext) -> ScopeInput<'a> {
-        ScopeInput {
-            installation: self.realm(),
-            project: Some(ProjectSelection {
-                scope: &self.project,
-                version,
-            }),
-            providers: &[],
-            binding: NativeBinding::KiroV3,
-            global_version: "",
-        }
-    }
-    pub fn issuer(&self, ctx: &RequestContext<'_>) -> RoleIssuer {
-        self.issuer_permissions(ctx, &permissions())
-    }
-    pub fn issuer_permissions(&self, ctx: &RequestContext<'_>, perms: &[Permission]) -> RoleIssuer {
-        let paths = InstallationPaths::resolve(
-            self.installation.brand().clone(),
-            &self.root,
-            None,
-            Some(self.installation.owner_root()),
-        )
-        .unwrap();
-        let scope = PublicationScope::installation(
-            &paths,
-            InstallationId::new("local-installation").unwrap(),
-            [self.installation.owner_root().to_owned()],
-        )
-        .unwrap();
-        let physical = AuthDocumentStore::new(
-            scope.owner_root().to_owned(),
-            AuthDocumentLimits::new(4096).unwrap(),
-            ctx.snapshot(),
-        )
-        .unwrap();
-        let local = Arc::new(
-            AuthStore::new(
-                physical,
-                ProfileLimits {
-                    bytes: 4096,
-                    nodes: 4096,
-                    scalar_bytes: 256,
-                    collection_entries: 64,
-                    providers: 16,
-                    profiles: 16,
-                },
-                ctx,
-            )
-            .unwrap(),
-        );
-        let source = SourceAuthorityPolicy {
-            ordinary: perms,
-            administrative: perms,
-            sessions: AdminSessionPolicy {
-                lifetime: Duration::from_secs(3600),
-                maximum: Duration::from_secs(3600),
-            },
-        };
-        let policy = IssuerAuthorityPolicy::new(
-            source,
-            source,
-            issuer_limits(),
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 65536,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap();
-        RoleIssuer::new(
-            self.realm(),
-            self.runtime.clone(),
-            local,
-            policy,
-            TtlPolicy {
-                ttl: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-                refresh_margin: Duration::from_secs(120),
-            },
-            ctx,
-        )
-        .unwrap()
-    }
-    pub fn secret(&self) -> String {
-        std::fs::read_to_string(self.installation.owner_root().join("daemon/mcp.key")).unwrap()
     }
 }
 

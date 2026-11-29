@@ -4,7 +4,7 @@ use crate::memory_store::{
     embeddings::{SourceOwner, query::EmbeddingScan},
     lexical_search,
 };
-use graphit_auth::UserReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::lance_branch_store::JsonFtsIndexState;
 use std::sync::Arc;
@@ -13,7 +13,7 @@ impl NativeUserMemoryStore {
     /// Same-pin JSON FTS search with complete validation of candidate histories.
     pub async fn search_lexical(
         original: &Arc<SnapshotContext>,
-        admission: &UserReadAdmission<'_>,
+        admission: &Principal,
         query: MemoryLexicalQuery,
         limits: MemoryStoreReadLimits,
     ) -> Result<UserMemoryLexicalSearchRead, MemoryStoreError> {

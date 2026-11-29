@@ -1,5 +1,5 @@
 use super::{State, ToolResult, error, parse};
-use graphit_auth::{Permission, VerifiedRoleGrant};
+use graphit_auth::{Permission, Principal, authorize};
 use graphit_core::{config::ConfigKey, module_settings::Module, project_paths::ProjectPaths};
 use graphit_hub::{ArtifactType, ConcreteVersion, NativeBinding, policy::RequestContext};
 use graphit_runtime::{
@@ -49,14 +49,13 @@ pub(super) fn read(
     state: &State,
     paths: &ProjectPaths,
     effective_binding: NativeBinding,
-    grant: &VerifiedRoleGrant<'_>,
+    grant: &Principal,
     input: Option<Value>,
     original: &RequestContext<'_>,
 ) -> ToolResult {
     let input: Input = parse(input)?;
     let module = input.module.module();
-    grant
-        .authorize(Permission::Read(module))
+    authorize(grant, Permission::Read(module))
         .map_err(|_| error("authentication_or_permission_denied"))?;
     let set = skill_templates(module).map_err(|_| error("unsupported_module"))?;
     let entry = match &input.reference {
@@ -72,9 +71,6 @@ pub(super) fn read(
     let mut observed = Vec::new();
     let mut hub_capture = None;
     for candidate in set.candidates() {
-        grant
-            .authorize(Permission::Read(module))
-            .map_err(|_| error("authentication_or_permission_denied"))?;
         for (root, relative, origin) in [
             (
                 paths.root(),
@@ -96,8 +92,7 @@ pub(super) fn read(
         }
     }
     if let Some(selected) = input.hub {
-        grant
-            .authorize(Permission::Read(Module::Hub))
+        authorize(grant, Permission::Read(Module::Hub))
             .map_err(|_| error("authentication_or_permission_denied"))?;
         let hub_registry = super::hub::global_registry(state, original)?;
         let registry = hub_registry.load().map_err(super::hub::io_failure)?;
@@ -219,13 +214,7 @@ pub(super) fn read(
         {
             return Err(error("installed_artifact_changed"));
         }
-        grant
-            .authorize(Permission::Read(Module::Hub))
-            .map_err(|_| error("authentication_or_permission_denied"))?;
     }
-    grant
-        .authorize(Permission::Read(module))
-        .map_err(|_| error("authentication_or_permission_denied"))?;
     Ok(
         json!({"module":module.name(),"reference":input.reference,"origin":format!("{:?}",rendered.origin()),"source":rendered.body(),"references":set.references().iter().map(|r|r.relative_path).collect::<Vec<_>>()}),
     )

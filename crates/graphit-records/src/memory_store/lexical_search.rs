@@ -5,7 +5,7 @@ use super::{
 };
 use arrow_array::{Float32Array, RecordBatch, StringArray};
 use futures::TryStreamExt;
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::lance_branch_store::JsonFtsIndexState;
 use lance_index::scalar::{
@@ -305,7 +305,7 @@ impl NativeMemoryStore {
     /// Filtering and unique top-k happen after the entire SDK candidate stream.
     pub async fn search_lexical(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
         query: MemoryLexicalQuery,
         limits: MemoryStoreReadLimits,
     ) -> Result<MemoryLexicalSearchRead, MemoryStoreError> {

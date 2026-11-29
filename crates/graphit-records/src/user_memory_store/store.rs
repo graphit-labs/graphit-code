@@ -5,7 +5,7 @@ use crate::{
 };
 use arrow_schema::{DataType, Field, Schema};
 use futures::TryStreamExt;
-use graphit_auth::{UserReadAdmission, UserWriteAdmission};
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::{
     lance_branch_store::{BranchSnapshot, DeltaRecoveryKey, DeltaResolution, JsonFtsIndexMode},
@@ -146,7 +146,7 @@ async fn lookup_create(
 pub(super) async fn lookup_mutation(
     capture: &native::WritePin,
     original: &Arc<SnapshotContext>,
-    admission: &UserWriteAdmission<'_>,
+    admission: &Principal,
     id: MemoryId,
     operation: &MemoryMutation,
     limits: MemoryStoreWriteLimits,
@@ -251,7 +251,7 @@ async fn publish_index(
 async fn initialize_lexical_index(
     capture: &mut native::WritePin,
     original: &Arc<SnapshotContext>,
-    admission: &UserWriteAdmission<'_>,
+    admission: &Principal,
     limits: MemoryStoreWriteLimits,
 ) -> Result<Option<UserMemoryLexicalIndexPublication>, MemoryStoreError> {
     use graphit_data::lance_branch_store::JsonFtsIndexState;
@@ -322,7 +322,7 @@ fn ordinary(operation: &MemoryMutation) -> Result<(), MemoryStoreError> {
 impl NativeUserMemoryStore {
     pub async fn create(
         original: &Arc<SnapshotContext>,
-        admission: &UserWriteAdmission<'_>,
+        admission: &Principal,
         input: CreateMemory,
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
@@ -340,7 +340,7 @@ impl NativeUserMemoryStore {
     /// unchanged update returns the current Memory without writing.
     pub async fn update(
         original: &Arc<SnapshotContext>,
-        admission: &UserWriteAdmission<'_>,
+        admission: &Principal,
         id: MemoryId,
         input: UpdateMemory,
         limits: MemoryStoreWriteLimits,
@@ -361,7 +361,7 @@ impl NativeUserMemoryStore {
     }
     pub async fn delete(
         original: &Arc<SnapshotContext>,
-        admission: &UserWriteAdmission<'_>,
+        admission: &Principal,
         id: MemoryId,
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
@@ -376,7 +376,7 @@ impl NativeUserMemoryStore {
     }
     pub async fn get(
         original: &Arc<SnapshotContext>,
-        admission: &UserReadAdmission<'_>,
+        admission: &Principal,
         id: MemoryId,
         limits: MemoryStoreReadLimits,
     ) -> Result<Option<UserMemoryDetail>, MemoryStoreError> {
@@ -398,7 +398,7 @@ impl NativeUserMemoryStore {
     }
     pub async fn history(
         original: &Arc<SnapshotContext>,
-        admission: &UserReadAdmission<'_>,
+        admission: &Principal,
         id: MemoryId,
         limits: MemoryStoreReadLimits,
     ) -> Result<Option<UserMemoryHistory>, MemoryStoreError> {
@@ -422,7 +422,7 @@ impl NativeUserMemoryStore {
     }
     pub async fn list(
         original: &Arc<SnapshotContext>,
-        admission: &UserReadAdmission<'_>,
+        admission: &Principal,
         filter: MemoryListFilter,
         limits: MemoryStoreReadLimits,
     ) -> Result<UserMemoryListRead, MemoryStoreError> {
@@ -467,7 +467,7 @@ impl NativeUserMemoryStore {
     }
     pub async fn observe_heads(
         original: &Arc<SnapshotContext>,
-        admission: &UserReadAdmission<'_>,
+        admission: &Principal,
         limits: MemoryHeadReadLimits,
     ) -> Result<UserMemoryHeadRead, MemoryStoreError> {
         let Some(capture) = native::read_pin(original, admission).await? else {
@@ -564,7 +564,7 @@ impl NativeUserMemoryStore {
     }
     pub async fn maintain_lexical_index(
         original: &Arc<SnapshotContext>,
-        admission: &UserWriteAdmission<'_>,
+        admission: &Principal,
         operation: MemoryLexicalIndexOperation,
         limits: MemoryStoreWriteLimits,
     ) -> Result<UserMemoryLexicalIndexOutcome, MemoryStoreError> {
@@ -603,11 +603,11 @@ impl NativeUserMemoryStore {
     }
     pub async fn resolve_lexical_index(
         original: &Arc<SnapshotContext>,
-        admission: &UserWriteAdmission<'_>,
+        admission: &Principal,
         key: &DeltaRecoveryKey,
     ) -> Result<DeltaResolution, MemoryStoreError> {
         native::check_write(original, admission)?;
-        let corpus_uri = match admission.record_storage().await? {
+        let corpus_uri = match crate::user_memory_store::native::storage(admission).await? {
             Some(storage) => storage.uri,
             None => native::uri(admission.user()?)?,
         };
@@ -626,7 +626,7 @@ impl NativeUserMemoryStore {
 }
 async fn mutate(
     original: &Arc<SnapshotContext>,
-    admission: &UserWriteAdmission<'_>,
+    admission: &Principal,
     id: MemoryId,
     operation: MemoryMutation,
     limits: MemoryStoreWriteLimits,
@@ -643,7 +643,7 @@ async fn mutate(
 }
 pub(super) async fn mutate_with_policy(
     original: &Arc<SnapshotContext>,
-    admission: &UserWriteAdmission<'_>,
+    admission: &Principal,
     id: MemoryId,
     mut operation: MemoryMutation,
     limits: MemoryStoreWriteLimits,
@@ -742,7 +742,7 @@ mod publication_tests;
 /// `key` is Dream's (fenced) attempt key; a repeated attempt returns the original record.
 pub(super) async fn create_with_policy(
     original: &Arc<SnapshotContext>,
-    admission: &UserWriteAdmission<'_>,
+    admission: &Principal,
     key: Option<String>,
     input: CreateMemory,
     limits: MemoryStoreWriteLimits,
@@ -835,7 +835,7 @@ pub(super) async fn create_with_policy(
 
 pub(super) async fn reobserve_create_with_policy(
     original: &Arc<SnapshotContext>,
-    admission: &UserWriteAdmission<'_>,
+    admission: &Principal,
     key: &str,
     input: CreateMemory,
     limits: MemoryStoreWriteLimits,

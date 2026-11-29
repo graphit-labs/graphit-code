@@ -3,11 +3,13 @@ mod fixture;
 #[path = "memory_store/sdk.rs"]
 mod sdk;
 use fixture::*;
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};
+use graphit_auth::{AuthError, Permission};
 use graphit_core::{
     file_lock::Cancellation,
+    module_settings::Module,
     version_context::{Checkout, VersionContext},
 };
+use graphit_hub::native::Role;
 use graphit_records::memory_store as memory_api;
 use graphit_records::{
     memory_attributes::{MemoryAttributes, MemoryClass},
@@ -39,27 +41,14 @@ fn input(_key: &str) -> CreateMemory {
         references: None,
     }
 }
+/// The installation owner reading and writing Memory in `$f`'s project.
 macro_rules! admissions {
-    ($f:ident,$ctx:ident,$issuer:ident,$authority:ident,$grant:ident,$read:ident,$write:ident,$bearer:ident,$reference:ident,$admin:ident) => {
-        let $issuer = $f.issuer(&$ctx);
-        let ($bearer, $reference, _run, $admin) = $f.issue(&$issuer, &$ctx);
-        let $grant = $issuer
-            .verify(
-                $bearer.expose_for_transport(),
-                &$reference,
-                $f.scope(),
-                &$ctx,
-            )
-            .unwrap();
-        let $authority = ProjectRecordAuthority::new(&$issuer);
-        let $read = $authority
-            .admit_read(&$grant, &$ctx, ProjectReadModule::Memory)
-            .unwrap();
-        let $write = $authority
-            .admit_write(&$grant, &$ctx, ProjectWriteOperation::Memory)
-            .unwrap();
+    ($f:ident,$read:ident,$write:ident) => {
+        let $read = $f.principal(&$f.issuer());
+        let $write = $read.clone();
     };
 }
+const MEMORY: [Permission; 2] = [Permission::Read(Module::Memory), Permission::WriteMemory];
 fn published(value: MemoryHeadRead) -> (MemoryGeneration, Vec<MemoryActivityHead>) {
     match value {
         MemoryHeadRead::Published { generation, heads } => (generation, heads),
@@ -95,8 +84,8 @@ async fn current_reads_switch_projects_without_pinning_old_commits() {
         let ctx = request(&cancel);
         let a = Fixture::new(&ctx, "main");
         let b = Fixture::new_for(&ctx, "main", "01KSH1CRFFG8Z74B5ZS78WW809");
-        admissions!(a, ctx, ia, aa, ga, ra, wa, ba, refa, _admina);
-        admissions!(b, ctx, ib, ab, gb, rb, wb, bb, refb, _adminb);
+        admissions!(a, ra, wa);
+        admissions!(b, rb, wb);
         let first = NativeMemoryStore::create(ctx.snapshot(), &wa, input("first"), write_limits())
             .await
             .unwrap();
@@ -180,9 +169,7 @@ async fn create_publishes_one_literal_pair_and_repeats_create_distinct_records()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, bearer, reference, _admin
-    );
+    admissions!(f, read, write);
     assert_eq!(
         NativeMemoryStore::observe_heads(ctx.snapshot(), &read, head_limits())
             .await
@@ -255,25 +242,10 @@ async fn distinct_actors_keys_and_cross_scope_references_preserve_history() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    let issuer = f.issuer(&ctx);
-    let (bearer, reference, _, _admin) = f.issue(&issuer, &ctx);
-    let (other, _) = f.issue_registered_for(&issuer, &ctx, f.scope(), &reference);
-    let a = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let b = issuer
-        .verify(other.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let wa = authority
-        .admit_write(&a, &ctx, ProjectWriteOperation::Memory)
-        .unwrap();
-    let wb = authority
-        .admit_write(&b, &ctx, ProjectWriteOperation::Memory)
-        .unwrap();
-    let read = authority
-        .admit_read(&b, &ctx, ProjectReadModule::Memory)
-        .unwrap();
+    let issuer = f.issuer();
+    let wa = f.role(&issuer, Role::Scribe, &MEMORY);
+    let wb = f.role(&issuer, Role::Scribe, &MEMORY);
+    let read = wb.clone();
     let mut value = input("same");
     value.references = Some(vec![
         MemoryReference {
@@ -335,20 +307,11 @@ async fn inherited_default_named_attempt_is_distinct_and_reobserve_does_not_mate
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let mut f = Fixture::new(&ctx, "main");
-    let issuer = f.issuer(&ctx);
-    let (a, ar, _, _admin) = f.issue(&issuer, &ctx);
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let default = {
-        let grant = issuer
-            .verify(a.expose_for_transport(), &ar, f.scope(), &ctx)
-            .unwrap();
-        let write = authority
-            .admit_write(&grant, &ctx, ProjectWriteOperation::Memory)
-            .unwrap();
-        NativeMemoryStore::create(ctx.snapshot(), &write, input("same"), write_limits())
-            .await
-            .unwrap()
-    };
+    let issuer = f.issuer();
+    let a = f.role(&issuer, Role::Scribe, &MEMORY);
+    let default = NativeMemoryStore::create(ctx.snapshot(), &a, input("same"), write_limits())
+        .await
+        .unwrap();
     let paths = graphit_core::project_paths::ProjectPaths::at(
         &f.root,
         &graphit_core::project_paths::InstallationPaths::resolve(
@@ -361,21 +324,10 @@ async fn inherited_default_named_attempt_is_distinct_and_reobserve_does_not_mate
     )
     .unwrap();
     f.version = VersionContext::select(&paths, Checkout::NonGit, "feature", None, "").unwrap();
-    assert!(
-        issuer
-            .verify(a.expose_for_transport(), &ar, f.scope(), &ctx)
-            .is_err()
-    );
-    let (b, br, _, _admin2) = f.issue_for(&issuer, &ctx, f.scope());
-    let grant = issuer
-        .verify(b.expose_for_transport(), &br, f.scope(), &ctx)
-        .unwrap();
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Memory)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Memory)
-        .unwrap();
+    // A role credential stays bound to the version it was minted for.
+    assert!(a.with_project(f.selection()).is_err());
+    let read = f.role(&issuer, Role::Scribe, &MEMORY);
+    let write = read.clone();
     let (inherited, heads) = published(
         NativeMemoryStore::observe_heads(ctx.snapshot(), &read, head_limits())
             .await
@@ -419,9 +371,7 @@ async fn input_and_output_budgets_absence_empty_and_incomplete_are_distinct() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, bearer, reference, _admin
-    );
+    admissions!(f, read, write);
     let mut limits = write_limits();
     limits.max_input_bytes = NonZeroUsize::new(1).unwrap();
     assert!(matches!(
@@ -462,18 +412,7 @@ async fn input_and_output_budgets_absence_empty_and_incomplete_are_distinct() {
         created
     );
     let f2 = Fixture::new_for(&ctx, "main", "01KSH1CRFFG8Z74B5ZS78WW809");
-    admissions!(
-        f2,
-        ctx,
-        issuer2,
-        authority2,
-        grant2,
-        read2,
-        _write2,
-        _bearer2,
-        _reference2,
-        _admin2
-    );
+    admissions!(f2, read2, _write2);
     sdk::directory_only(&f2, &ctx).await;
     assert!(matches!(
         NativeMemoryStore::observe_heads(ctx.snapshot(), &read2, head_limits())
@@ -495,55 +434,44 @@ async fn input_and_output_budgets_absence_empty_and_incomplete_are_distinct() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn foreign_request_wrong_module_fenced_revoke_cancel_deadline_and_project_isolation() {
+async fn missing_permission_cancel_deadline_and_project_isolation() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, bearer, reference, _admin
+    let issuer = f.issuer();
+    let write = f.principal(&issuer);
+    let read = write.clone();
+    let task = f.role(
+        &issuer,
+        Role::Coordinator,
+        &[Permission::Read(Module::Task), Permission::WriteTask],
     );
-    let other_cancel = Cancellation::default();
-    let other = request(&other_cancel);
+    let fenced = f.role(
+        &issuer,
+        Role::Dream,
+        &[
+            Permission::Read(Module::Memory),
+            Permission::WriteFencedMemory,
+        ],
+    );
     assert!(matches!(
-        NativeMemoryStore::observe_heads(other.snapshot(), &read, head_limits()).await,
-        Err(MemoryStoreError::DifferentRequest)
+        NativeMemoryStore::observe_heads(ctx.snapshot(), &task, head_limits()).await,
+        Err(MemoryStoreError::Auth(AuthError::Denied))
     ));
-    let task_read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Task)
-        .unwrap();
-    let task_write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Task)
-        .unwrap();
-    let fenced = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::FencedMemory)
-        .unwrap();
-    assert!(matches!(
-        NativeMemoryStore::observe_heads(ctx.snapshot(), &task_read, head_limits()).await,
-        Err(MemoryStoreError::WrongAdmission)
-    ));
-    for wrong in [&task_write, &fenced] {
+    for wrong in [&task, &fenced] {
         assert!(matches!(
             NativeMemoryStore::create(ctx.snapshot(), wrong, input("x"), write_limits()).await,
-            Err(MemoryStoreError::WrongAdmission)
+            Err(MemoryStoreError::Auth(AuthError::Denied))
         ));
     }
     assert!(!f.project.runtime_root().join("memory").exists());
     let memory = NativeMemoryStore::create(ctx.snapshot(), &write, input("x"), write_limits())
         .await
         .unwrap();
+    let other_cancel = Cancellation::default();
+    let other = request(&other_cancel);
     let f2 = Fixture::new_for(&other, "main", "01KSH1CRFFG8Z74B5ZS78WW809");
-    admissions!(
-        f2,
-        other,
-        issuer2,
-        authority2,
-        grant2,
-        read2,
-        _write2,
-        _bearer2,
-        _reference2,
-        _admin2
-    );
+    admissions!(f2, read2, _write2);
     assert!(
         NativeMemoryStore::get(other.snapshot(), &read2, memory.id, read_limits())
             .await
@@ -551,49 +479,17 @@ async fn foreign_request_wrong_module_fenced_revoke_cancel_deadline_and_project_
             .is_none()
     );
     assert!(!f2.project.runtime_root().join("memory").exists());
-    let fresh = request(&other_cancel);
-    let freshgrant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &fresh)
-        .unwrap();
-    let freshread = authority
-        .admit_read(&freshgrant, &fresh, ProjectReadModule::Memory)
-        .unwrap();
     other_cancel.cancel();
     assert!(
-        NativeMemoryStore::observe_heads(fresh.snapshot(), &freshread, head_limits())
-            .await
-            .is_err()
-    );
-    let secret =
-        std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let parent = issuer.admin_parent(&caller, &_admin).unwrap();
-    issuer.revoke(&parent, &bearer).unwrap();
-    assert!(
-        NativeMemoryStore::observe_heads(ctx.snapshot(), &read, head_limits())
-            .await
-            .is_err()
-    );
-    assert!(
-        NativeMemoryStore::create(ctx.snapshot(), &write, input("y"), write_limits())
+        NativeMemoryStore::observe_heads(other.snapshot(), &read, head_limits())
             .await
             .is_err()
     );
     let deadline_cancel = Cancellation::default();
-    let fd = Fixture::new(&ctx, "main");
-    let id = fd.issuer(&ctx);
-    let (bd, rd, _, _admin3) = fd.issue(&id, &ctx);
     let deadline = request_until(
         &deadline_cancel,
         Instant::now() + Duration::from_millis(200),
     );
-    let gd = id
-        .verify(bd.expose_for_transport(), &rd, fd.scope(), &deadline)
-        .unwrap();
-    let ad = ProjectRecordAuthority::new(&id);
-    let read = ad
-        .admit_read(&gd, &deadline, ProjectReadModule::Memory)
-        .unwrap();
     tokio::time::sleep_until(deadline.snapshot().deadline().unwrap().into()).await;
     assert!(
         NativeMemoryStore::observe_heads(deadline.snapshot(), &read, head_limits())
@@ -607,9 +503,7 @@ async fn metadata_complete_projection_eof_flags_and_body_independence() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    admissions!(f, read, write);
     let mut values = vec![];
     for i in 0..6 {
         let mut value = input(&format!("{i}"));
@@ -704,9 +598,7 @@ async fn duplicate_after_first_batch_fails_complete_metadata_and_full_pair() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    admissions!(f, read, write);
     let value = NativeMemoryStore::create(ctx.snapshot(), &write, input("x"), write_limits())
         .await
         .unwrap();
@@ -734,9 +626,7 @@ async fn full_read_rejects_missing_audit_header_and_reference_disagreement() {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx, "main");
-        admissions!(
-            f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-        );
+        admissions!(f, read, write);
         let value = NativeMemoryStore::create(ctx.snapshot(), &write, input("x"), write_limits())
             .await
             .unwrap();
@@ -763,9 +653,7 @@ async fn wrong_schema_is_rejected_for_reads_and_writes() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    admissions!(f, read, write);
     sdk::empty_with_schema(
         &f,
         &ctx,
@@ -822,9 +710,7 @@ async fn local_dataset_kind_is_checked_and_native_aliases_are_supported() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, _write, _bearer, _reference, _admin
-    );
+    admissions!(f, read, _write);
     assert!(matches!(
         NativeMemoryStore::observe_heads(ctx.snapshot(), &read, head_limits())
             .await
@@ -840,7 +726,6 @@ async fn local_dataset_kind_is_checked_and_native_aliases_are_supported() {
             .await
             .is_err()
     );
-    read.recheck().unwrap();
     std::fs::remove_file(&index).unwrap();
 
     // Either configured alias resolves to the same valid published empty dataset.
@@ -883,7 +768,6 @@ async fn local_dataset_kind_is_checked_and_native_aliases_are_supported() {
             "alias at index: {at_index}"
         );
         ctx.snapshot().check().unwrap();
-        read.recheck().unwrap();
         if at_index {
             #[cfg(unix)]
             std::fs::remove_file(&index).unwrap();

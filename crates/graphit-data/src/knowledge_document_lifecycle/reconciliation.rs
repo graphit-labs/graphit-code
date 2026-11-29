@@ -20,7 +20,7 @@ use arrow_array::ListArray;
 use arrow_array::builder::{ListBuilder, StringBuilder};
 use arrow_array::{FixedSizeBinaryArray, RecordBatch, StringArray, StructArray, UInt8Array};
 use arrow_schema::{DataType, Field};
-use graphit_auth::{ProjectReadAdmission, ProjectWriteAdmission};
+use graphit_auth::{AuthError, Principal, ProjectSelection};
 use graphit_core::{
     artifact_store::{CapturedSourceReader, StoreOwner},
     file_io::SnapshotContext,
@@ -79,7 +79,6 @@ pub struct KnowledgeDocumentLifecycleLimits {
 pub enum KnowledgeDocumentLifecycleError {
     Data(KnowledgeIndexError),
     InvalidInput(&'static str),
-    ScopeMismatch,
     GenerationChanged {
         observed: KnowledgeGeneration,
     },
@@ -126,23 +125,13 @@ fn reserve<T>(items: &mut Vec<T>, count: usize) -> Result<(), KnowledgeIndexErro
         .map_err(|e| KnowledgeIndexError::Request(io::Error::new(io::ErrorKind::OutOfMemory, e)))
 }
 
-fn check_authority(
-    original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
-) -> Result<(), KnowledgeDocumentLifecycleError> {
-    index::check_read(original, read)?;
-    index::check_write(original, write)?;
-    let r = read.project().map_err(KnowledgeIndexError::from)?;
-    let w = write.project().map_err(KnowledgeIndexError::from)?;
-    if r.scope.owner() != w.scope.owner()
-        || r.scope.runtime_root() != w.scope.runtime_root()
-        || r.version.version() != w.version.version()
-        || r.version.lance_branch() != w.version.lance_branch()
-    {
-        return Err(KnowledgeDocumentLifecycleError::ScopeMismatch);
-    }
-    Ok(())
+/// Authorize reading and mutating Knowledge; returns the principal's project.
+fn check_authority<'p>(
+    original: &SnapshotContext,
+    principal: &'p Principal,
+) -> Result<ProjectSelection<'p>, KnowledgeDocumentLifecycleError> {
+    index::check_read_project(original, principal)?;
+    Ok(index::check_write_project(original, principal)?)
 }
 
 fn allocation(error: std::collections::TryReserveError) -> KnowledgeIndexError {

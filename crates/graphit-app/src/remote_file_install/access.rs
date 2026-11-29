@@ -2,7 +2,8 @@
 use super::wait;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::TryStreamExt;
-use graphit_auth::{ServiceCredentialLease, VerifiedUserSubject};
+use graphit_auth::BrokerIdentity;
+use graphit_core::file_io::SnapshotContext;
 use graphit_core::project_identity::ProjectId;
 use graphit_hub::policy::HubResourcePolicy;
 use object_store::{ObjectStore, ObjectStoreExt, path::Path};
@@ -62,7 +63,7 @@ pub(crate) fn key(prefix: &str, relative: &str) -> io::Result<Path> {
     Path::parse(value).map_err(io::Error::other)
 }
 pub(crate) async fn document(
-    lease: &ServiceCredentialLease<'_>,
+    original: &SnapshotContext,
     store: &Arc<dyn ObjectStore>,
     prefix: &str,
     relative: &str,
@@ -70,9 +71,7 @@ pub(crate) async fn document(
     before: &(dyn Fn() -> io::Result<()> + Sync),
 ) -> io::Result<Option<Vec<u8>>> {
     before()?;
-    lease.check().map_err(io::Error::other)?;
-    let original = lease.original().map_err(io::Error::other)?;
-    let response = match wait(original.snapshot(), store.get(&key(prefix, relative)?)).await {
+    let response = match wait(original, store.get(&key(prefix, relative)?)).await {
         Ok(value) => value,
         Err(error)
             if error.get_ref().is_some_and(|e| {
@@ -93,9 +92,8 @@ pub(crate) async fn document(
     }
     let mut bytes = Vec::new();
     let mut stream = response.into_stream();
-    while let Some(chunk) = wait(original.snapshot(), stream.try_next()).await? {
+    while let Some(chunk) = wait(original, stream.try_next()).await? {
         before()?;
-        lease.check().map_err(io::Error::other)?;
         if chunk.len() > max.saturating_sub(bytes.len()) {
             return Err(io::ErrorKind::FileTooLarge.into());
         }
@@ -103,27 +101,24 @@ pub(crate) async fn document(
         bytes.extend_from_slice(&chunk);
     }
     before()?;
-    lease.check().map_err(io::Error::other)?;
     Ok(Some(bytes))
 }
 pub(crate) async fn capture(
-    lease: &ServiceCredentialLease<'_>,
-    subject: Option<&VerifiedUserSubject<'_>>,
+    original: &SnapshotContext,
+    subject: Option<&BrokerIdentity>,
     store: &Arc<dyn ObjectStore>,
     prefix: &str,
     policy: &HubResourcePolicy,
     before: &(dyn Fn() -> io::Result<()> + Sync),
 ) -> io::Result<Access> {
     before()?;
-    lease.check().map_err(io::Error::other)?;
     let mut keys = BTreeSet::from(["v1/global/projects.json".to_owned()]);
     if let Some(subject) = subject {
-        subject.check().map_err(io::Error::other)?;
-        let issuer = URL_SAFE_NO_PAD.encode(subject.issuer().map_err(io::Error::other)?);
-        let user = URL_SAFE_NO_PAD.encode(subject.subject().map_err(io::Error::other)?);
+        let issuer = URL_SAFE_NO_PAD.encode(&subject.issuer);
+        let user = URL_SAFE_NO_PAD.encode(&subject.subject);
         keys.insert("v1/authenticated/projects.json".into());
         keys.insert(format!("v1/users/{issuer}/{user}/projects.json"));
-        for team in subject.teams().map_err(io::Error::other)? {
+        for team in &subject.teams {
             keys.insert(format!(
                 "v1/teams/{issuer}/{}/projects.json",
                 URL_SAFE_NO_PAD.encode(team)
@@ -138,7 +133,7 @@ pub(crate) async fn capture(
         hash.update((path.len() as u64).to_le_bytes());
         hash.update(path.as_bytes());
         let bytes = document(
-            lease,
+            original,
             store,
             prefix,
             &path,
@@ -168,10 +163,6 @@ pub(crate) async fn capture(
         selectors.extend(doc.projects);
     }
     before()?;
-    lease.check().map_err(io::Error::other)?;
-    if let Some(subject) = subject {
-        subject.check().map_err(io::Error::other)?;
-    }
     Ok(Access {
         selectors,
         revision: URL_SAFE_NO_PAD.encode(hash.finalize()),

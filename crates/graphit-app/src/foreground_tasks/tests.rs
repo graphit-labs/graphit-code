@@ -192,19 +192,16 @@ fn active_broker_supplies_browser_defaults_while_local_needs_no_broker() {
     let hub = HubResourcePolicy::resolve(&config).unwrap();
     let cancellation = Cancellation::default();
     let original = hub.request_context(Instant::now(), &cancellation).unwrap();
-    let mut document = AuthDocument::new(
-        ProfileLimits {
-            bytes: 65536,
-            nodes: 4096,
-            scalar_bytes: 4096,
-            collection_entries: 64,
-            providers: 16,
-            profiles: 16,
-        },
-        &original,
-    )
+    let mut document = AuthDocument::new(ProfileLimits {
+        bytes: 65536,
+        nodes: 4096,
+        scalar_bytes: 4096,
+        collection_entries: 64,
+        providers: 16,
+        profiles: 16,
+    })
     .unwrap();
-    document.ensure_default_local(1, 1, &original).unwrap();
+    document.ensure_default_local(1).unwrap();
     assert!(
         ForegroundTaskConfig::for_active_broker(
             document.provider("local").unwrap(),
@@ -235,9 +232,7 @@ fn active_broker_supplies_browser_defaults_while_local_needs_no_broker() {
                     source: S3Source::BrokerScope,
                 },
             },
-            document.revision(),
             1,
-            &original,
         )
         .unwrap();
     let captured = ForegroundTaskConfig::for_active_broker(

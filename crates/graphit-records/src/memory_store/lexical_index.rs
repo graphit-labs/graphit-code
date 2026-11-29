@@ -1,6 +1,6 @@
 //! Derived JSON index initialization and explicit ordinary maintenance.
 use super::{history, native, read, write, *};
-use graphit_auth::ProjectWriteAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::lance_branch_store::{
     BranchError, BranchSnapshot, DeltaRecoveryKey, DeltaResolution, JsonFtsIndexMode,
@@ -15,7 +15,7 @@ const INDEX_NAME: &str = "memory-json-content-v1";
 pub(super) async fn initialize(
     capture: &mut write::WritePin,
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     limits: MemoryStoreWriteLimits,
 ) -> Result<Option<MemoryLexicalIndexPublication>, MemoryStoreError> {
     let before = || capture.check(original, admission);
@@ -114,7 +114,7 @@ impl NativeMemoryStore {
     /// Ensure a compatible index or explicitly refresh its physical segments.
     pub async fn maintain_lexical_index(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         operation: MemoryLexicalIndexOperation,
         limits: MemoryStoreWriteLimits,
     ) -> Result<MemoryLexicalIndexOutcome, MemoryStoreError> {
@@ -162,14 +162,17 @@ impl NativeMemoryStore {
     /// Does not materialize an inherited branch, replay or repair publication.
     pub async fn resolve_lexical_index(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         key: &DeltaRecoveryKey,
     ) -> Result<DeltaResolution, MemoryStoreError> {
         native::check_write(original, admission)?;
         let project = admission.project()?;
         let branch = project.version.lance_branch();
         let physical = (!branch.is_empty()).then_some(branch.as_str());
-        let selected = native::selection(admission.record_storage().await?, project.scope)?;
+        let selected = native::selection(
+            crate::memory_store::native::storage(admission).await?,
+            project.scope,
+        )?;
         if key.corpus_uri() != selected.uri() || key.physical_branch() != physical {
             return Err(BranchError::RecoveryBinding.into());
         }

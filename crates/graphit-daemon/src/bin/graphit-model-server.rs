@@ -1,5 +1,5 @@
+use graphit_auth::store::AuthStoreError;
 use graphit_core::{
-    auth_document::AuthDocumentError,
     file_lock::Cancellation,
     startup_priority::{PriorityOutcome, lower_background_priority},
 };
@@ -91,10 +91,10 @@ fn failure_message(error: &io::Error) -> String {
         format!("{message}; model=\"{:?}\"", model.kind())
     } else if let Some(auth) = error
         .get_ref()
-        .and_then(|cause| cause.downcast_ref::<AuthDocumentError>())
+        .and_then(|cause| cause.downcast_ref::<AuthStoreError>())
     {
-        // Both diagnostics use existing unit variants, never arbitrary cause text.
-        format!("{message}; auth_document=\"{auth:?}\"")
+        // Both diagnostics use existing finite variants, never arbitrary cause text.
+        format!("{message}; auth_store=\"{auth:?}\"")
     } else {
         message
     }
@@ -103,18 +103,24 @@ fn failure_message(error: &io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use graphit_auth::profile::ProfileError;
 
     #[test]
     fn startup_diagnostics_distinguish_private_bootstrap_errors_without_source_text() {
         for (cause, expected) in [
-            (AuthDocumentError::Denied, "Denied"),
-            (AuthDocumentError::Conflict, "Conflict"),
-            (AuthDocumentError::Io, "Io"),
+            (
+                AuthStoreError::Io(io::ErrorKind::PermissionDenied),
+                "Io(PermissionDenied)",
+            ),
+            (
+                AuthStoreError::Profile(ProfileError::InvalidDocument),
+                "Profile(InvalidDocument)",
+            ),
         ] {
             assert_eq!(
                 failure_message(&io::Error::other(cause)),
                 format!(
-                    "error: model service startup/service failed: Other; auth_document=\"{expected}\""
+                    "error: model service startup/service failed: Other; auth_store=\"{expected}\""
                 )
             );
         }

@@ -26,34 +26,14 @@ async fn prepared_contexts(f: &Fixture, ready: &Value) -> ReadContexts {
         Instant::now() + Duration::from_secs(30),
     )
     .unwrap();
-    let bearer = zeroize::Zeroizing::new(entry.credentials.lock().await.access_token().to_owned());
-    let flow = f
+    let principal = f
         .service
         .0
-        .flow(entry.provider)
-        .unwrap_or_else(|_| panic!("actual OAuth flow"));
-    let (provider, verifier) = &f.service.0.providers[entry.provider];
-    let caller = flow
-        .verify_access(
-            &entry.registered,
-            &bearer,
-            BrokerRequestContext::new(original.snapshot()),
-        )
+        .principal(&entry, resources.auth.issuer(), original.snapshot())
         .await
-        .unwrap();
-    let issuer = resources.auth.issuer();
-    let scope = crate::foreground_user_memory::capture(
-        issuer,
-        resources.auth.installation(),
-        &caller,
-        verifier,
-        &original,
-    )
-    .unwrap();
-    let read = issuer
-        .admit_web_user_knowledge_read(&caller, verifier, &original, provider, &scope)
-        .unwrap();
-    let access = Access::user(&read, None).unwrap();
+        .unwrap_or_else(|_| panic!("signed-in Web user"));
+
+    let access = Access::user(&principal, &original).unwrap();
     tasks
         .live_sessions()
         .unwrap()

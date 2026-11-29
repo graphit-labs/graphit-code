@@ -1,5 +1,5 @@
 use super::{native, read, *};
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::{file_io::SnapshotContext, project_identity::ProjectId};
 use graphit_data::lance_branch_store::BranchSnapshot;
 use std::{collections::HashSet, sync::Arc};
@@ -35,7 +35,7 @@ impl NativeMemoryStore {
     /// Limits cover every current input row, including rows excluded by filters.
     pub async fn list(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
         filter: MemoryListFilter,
         limits: MemoryStoreReadLimits,
     ) -> Result<MemoryListRead, MemoryStoreError> {

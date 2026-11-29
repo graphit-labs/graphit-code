@@ -4,18 +4,16 @@ use graphit_app::knowledge_retirement::*;
 use graphit_auth::*;
 use graphit_auth::{
     profile::{
-        AiService, LocalCredentials, ProfileCredentials, ProfileData, ProfileExpectation,
-        ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
+        AiService, LocalCredentials, ProfileCredentials, ProfileData, ProfileLimits,
+        ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
     },
-    store::AuthStore,
+    store::{AuthPublicationEffect, AuthStore},
 };
 use graphit_core::{
     artifact_store::PublicationScope,
-    auth_document::{AuthDocumentLimits, AuthDocumentStore, publication::AuthPublicationEffect},
     brand::Brand,
     file_lock::Cancellation,
     git_checkout::GitCheckout,
-    installation_identity::InstallationIdentityStore,
     module_settings::Module,
     project_identity::{ProjectId, ProjectIdentityStore, ProjectMetadata},
     project_inventory::{GlobalProjectInventory, ProjectInventoryObservation},
@@ -30,7 +28,7 @@ use graphit_daemon::{
 use graphit_data::{
     knowledge_document_projection as h, knowledge_embeddings::*, knowledge_index::*,
 };
-use graphit_hub::{NativeBinding, native::ContentLimits, policy::RequestContext};
+use graphit_hub::{native::ContentLimits, policy::RequestContext};
 use std::{
     collections::HashMap,
     fs, io,
@@ -58,9 +56,6 @@ fn request(cancel: &Cancellation) -> RequestContext<'_> {
     )
     .unwrap()
 }
-fn documents() -> AuthDocumentLimits {
-    AuthDocumentLimits::new(65536).unwrap()
-}
 fn profiles() -> ProfileLimits {
     ProfileLimits {
         bytes: 65536,
@@ -78,39 +73,11 @@ fn permissions() -> Vec<Permission> {
         Permission::MutateModule(Module::Knowledge),
     ]
 }
-fn authority_policy(perms: &[Permission]) -> IssuerAuthorityPolicy {
-    let source = SourceAuthorityPolicy {
-        ordinary: perms,
-        administrative: &[],
-        sessions: AdminSessionPolicy {
-            lifetime: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-        },
-    };
-    IssuerAuthorityPolicy::new(
-        source,
-        source,
-        IssuerLimits {
-            max_permissions: 64,
-            max_scope_bytes: 65536,
-            max_parent_bearer_bytes: 4096,
-        },
-        ServiceAuthorityInput {
-            rules: &[],
-            limits: ServiceAdmissionLimits {
-                max_rules: 16,
-                max_binding_bytes: 8192,
-            },
-            native_refresh_margin: Duration::ZERO,
-        },
-    )
-    .unwrap()
-}
-fn ttl() -> TtlPolicy {
-    TtlPolicy {
-        ttl: Duration::from_secs(900),
-        maximum: Duration::from_secs(3600),
-        refresh_margin: Duration::from_secs(120),
+fn policy(perms: &[Permission]) -> AuthPolicy {
+    AuthPolicy {
+        runtime: perms.to_vec(),
+        local: perms.to_vec(),
+        ..AuthPolicy::default()
     }
 }
 struct Fixture {
@@ -144,12 +111,9 @@ impl Fixture {
             .id();
         let auth = DaemonAuth::start(
             &install,
-            std::slice::from_ref(&paths),
             StartupPolicy {
-                document: documents(),
                 profiles: profiles(),
-                authority: authority_policy(&permissions()),
-                ttl: ttl(),
+                authority: policy(&permissions()),
             },
             ctx,
         )
@@ -200,19 +164,13 @@ impl Fixture {
     fn other(&self) -> VersionContext {
         VersionContext::select(&self.paths, Checkout::NonGit, "B", None, "").unwrap()
     }
-    fn scope(&self) -> ScopeInput<'_> {
+    fn scope(&self) -> ProjectSelection<'_> {
         self.scope_for(&self.version)
     }
-    fn scope_for<'a>(&'a self, version: &'a VersionContext) -> ScopeInput<'a> {
-        ScopeInput {
-            installation: self.auth.installation(),
-            project: Some(ProjectSelection {
-                scope: &self.project,
-                version,
-            }),
-            providers: &[],
-            binding: NativeBinding::KiroV3,
-            global_version: "",
+    fn scope_for<'a>(&'a self, version: &'a VersionContext) -> ProjectSelection<'a> {
+        ProjectSelection {
+            scope: &self.project,
+            version,
         }
     }
     fn secret(&self, ctx: &RequestContext<'_>) -> String {
@@ -227,25 +185,13 @@ impl Fixture {
         )
         .unwrap()
     }
-    fn issuer(&self, ctx: &RequestContext<'_>, perms: &[Permission]) -> RoleIssuer {
-        let local = AuthStore::new(
-            AuthDocumentStore::new(
-                self.auth.installation().owner_root().to_owned(),
-                documents(),
-                ctx.snapshot(),
-            )
-            .unwrap(),
-            profiles(),
-            ctx,
-        )
-        .unwrap();
+    fn issuer(&self, perms: &[Permission]) -> RoleIssuer {
+        let store = AuthStore::new(self.auth.installation().owner_root(), profiles()).unwrap();
         RoleIssuer::new(
             self.auth.installation(),
             self.auth.runtime().clone(),
-            Arc::new(local),
-            authority_policy(perms),
-            ttl(),
-            ctx,
+            Arc::new(store),
+            policy(perms),
         )
         .unwrap()
     }
@@ -346,35 +292,21 @@ fn io_kind(error: &(dyn std::error::Error + 'static)) -> Option<io::ErrorKind> {
     }
     error.source().and_then(io_kind)
 }
-async fn seed<'a>(
-    f: &'a Fixture,
-    ctx: &'a RequestContext<'a>,
-    authority: &'a ProjectRecordAuthority<'_>,
-    caller: &'a AuthenticatedCaller<'a>,
+async fn seed(
+    f: &Fixture,
+    ctx: &RequestContext<'_>,
+    caller: &Principal,
     semantic: bool,
 ) -> KnowledgeFirstPublication {
-    let write = authority
-        .admit_authenticated_write(caller, ctx, f.scope(), ProjectWriteOperation::Knowledge)
-        .unwrap();
+    let write = caller.with_project(f.scope()).unwrap();
     let first = Box::pin(publish(ctx, &write)).await;
     if semantic {
-        let read = authority
-            .admit_authenticated_read(caller, ctx, f.scope(), ProjectReadModule::Knowledge)
-            .unwrap();
-        Box::pin(publish_semantic(ctx, &write, &read, f)).await;
+        Box::pin(publish_semantic(ctx, &write, &write, f)).await;
     }
     let other = f.other();
-    let write = authority
-        .admit_authenticated_write(
-            caller,
-            ctx,
-            f.scope_for(&other),
-            ProjectWriteOperation::Knowledge,
-        )
-        .unwrap();
+    let write = caller.with_project(f.scope_for(&other)).unwrap();
     // The first-publication boundary cannot create a second default corpus.
     // Prepare sibling B through the actual SDK branch materialization.
-    write.recheck().unwrap();
     let project = write.project().unwrap();
     let branches = graphit_data::lance_branch_store::LanceBranchStore::open(
         &first.default.corpus_uri,
@@ -390,38 +322,26 @@ async fn seed<'a>(
     assert_eq!(target.physical_branch(), Some(branch.as_str()));
     drop(target);
     drop(branches);
-    write.recheck().unwrap();
     first
 }
-async fn read_index<'a>(
-    f: &'a Fixture,
-    ctx: &'a RequestContext<'a>,
-    authority: &'a ProjectRecordAuthority<'_>,
-    caller: &'a AuthenticatedCaller<'a>,
-    version: &'a VersionContext,
+async fn read_index(
+    f: &Fixture,
+    ctx: &RequestContext<'_>,
+    caller: &Principal,
+    version: &VersionContext,
 ) -> KnowledgeIndexRead {
-    let read = authority
-        .admit_authenticated_read(
-            caller,
-            ctx,
-            f.scope_for(version),
-            ProjectReadModule::Knowledge,
-        )
-        .unwrap();
+    let read = caller.with_project(f.scope_for(version)).unwrap();
     read_native_knowledge_index(ctx.snapshot(), &read, read_limits())
         .await
         .unwrap()
 }
 
-async fn semantic_generation<'a>(
-    f: &'a Fixture,
-    ctx: &'a RequestContext<'a>,
-    authority: &'a ProjectRecordAuthority<'_>,
-    caller: &'a AuthenticatedCaller<'a>,
+async fn semantic_generation(
+    f: &Fixture,
+    ctx: &RequestContext<'_>,
+    caller: &Principal,
 ) -> KnowledgeEmbeddingGeneration {
-    let read = authority
-        .admit_authenticated_read(caller, ctx, f.scope(), ProjectReadModule::Knowledge)
-        .unwrap();
+    let read = caller.with_project(f.scope()).unwrap();
     let KnowledgeEmbeddingRead::Published(capture) =
         capture_knowledge_embedding_corpus(ctx.snapshot(), &read, read_limits())
             .await
@@ -501,10 +421,7 @@ fn native_test(future: impl std::future::Future<Output = ()> + Send + 'static) {
         .unwrap();
 }
 
-async fn publish(
-    ctx: &RequestContext<'_>,
-    write: &ProjectWriteAdmission<'_>,
-) -> KnowledgeFirstPublication {
+async fn publish(ctx: &RequestContext<'_>, write: &Principal) -> KnowledgeFirstPublication {
     let docs = [page("literal-default", &[])];
     let prepared = h::prepare(ctx.snapshot(), &docs, &[], hlimits()).unwrap();
     publish_native_authored(ctx.snapshot(), write, &prepared, write_limits())
@@ -513,8 +430,8 @@ async fn publish(
 }
 async fn publish_semantic(
     ctx: &RequestContext<'_>,
-    write: &ProjectWriteAdmission<'_>,
-    read: &ProjectReadAdmission<'_>,
+    write: &Principal,
+    read: &Principal,
     f: &Fixture,
 ) -> (KnowledgeGeneration, String) {
     let KnowledgeEmbeddingRead::Published(capture) =
@@ -571,24 +488,9 @@ async fn publish_semantic(
     )
 }
 
-fn publish_local(paths: &InstallationPaths, ctx: &RequestContext<'_>) {
-    let id = InstallationIdentityStore::new(paths)
-        .unwrap()
-        .load()
-        .unwrap()
-        .unit_id()
-        .unwrap()
-        .clone();
-    let scope = PublicationScope::installation(paths, id, [paths.root().to_owned()]).unwrap();
-    let store = AuthStore::new(
-        AuthDocumentStore::new(scope.owner_root().to_owned(), documents(), ctx.snapshot()).unwrap(),
-        profiles(),
-        ctx,
-    )
-    .unwrap();
-    let before = store.load(ctx).unwrap();
+fn publish_local(store: &AuthStore) {
     let result = store
-        .mutate(before, ctx, |doc, ctx| {
+        .mutate(|doc| {
             doc.add_provider(
                 "local".into(),
                 ProviderConfig {
@@ -606,15 +508,8 @@ fn publish_local(paths: &InstallationPaths, ctx: &RequestContext<'_>) {
                         source: S3Source::LocalCredentials,
                     },
                 },
-                doc.revision(),
                 1,
-                ctx,
             )?;
-            let expected = ProfileExpectation {
-                document_revision: doc.revision(),
-                provider_revision: doc.provider("local").unwrap().revision(),
-                profile_revision: None,
-            };
             doc.replace_profile_data(
                 ProfileData {
                     name: "actual-local".into(),
@@ -631,11 +526,9 @@ fn publish_local(paths: &InstallationPaths, ctx: &RequestContext<'_>) {
                         s3: None,
                     }),
                 },
-                expected,
                 1,
-                ctx,
             )?;
-            doc.activate("actual-local", doc.revision(), ctx)?;
+            doc.activate("actual-local")?;
             Ok(())
         })
         .unwrap();
@@ -649,14 +542,13 @@ fn runtime_cleanup_precedes_single_corpus_retirement_and_keeps_sibling_and_core(
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx, "A");
         let issuer = f.auth.issuer();
-        let caller = issuer.authenticate_runtime(&f.secret(&ctx), &ctx).unwrap();
-        let authority = ProjectRecordAuthority::new(issuer);
-        seed(&f, &ctx, &authority, &caller, true).await;
-        let before_semantic = semantic_generation(&f, &ctx, &authority, &caller).await;
+        let caller = issuer.authenticate_runtime(&f.secret(&ctx)).unwrap();
+        seed(&f, &ctx, &caller, true).await;
+        let before_semantic = semantic_generation(&f, &ctx, &caller).await;
         let other = f.other();
         let default = VersionContext::select(&f.paths, Checkout::NonGit, "", None, "").unwrap();
-        let before_b = read_index(&f, &ctx, &authority, &caller, &other).await;
-        let before_default = read_index(&f, &ctx, &authority, &caller, &default).await;
+        let before_b = read_index(&f, &ctx, &caller, &other).await;
+        let before_default = read_index(&f, &ctx, &caller, &default).await;
         let metadata = f.metadata();
         let Held {
             mut registry,
@@ -668,20 +560,21 @@ fn runtime_cleanup_precedes_single_corpus_retirement_and_keeps_sibling_and_core(
         let driver = async {
             cancelled.recv().await.unwrap();
             let KnowledgeIndexRead::Published { generation, .. } =
-                read_index(&f, &ctx, &authority, &caller, &f.version).await
+                read_index(&f, &ctx, &caller, &f.version).await
             else {
                 panic!("I must remain until real cleanup joins")
             };
             assert_eq!(generation.version, before_semantic.version);
             assert_eq!(
                 before_semantic,
-                semantic_generation(&f, &ctx, &authority, &caller).await
+                semantic_generation(&f, &ctx, &caller).await
             );
             release.take().unwrap().send(()).unwrap();
         };
+        let selected = caller.with_project(f.scope()).unwrap();
         let completed = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(
-                retire_knowledge_selection(&authority, &caller, f.scope(), &mut registry, &ctx,),
+                retire_knowledge_selection(&selected, &mut registry, &ctx),
                 driver
             )
         })
@@ -711,13 +604,10 @@ fn runtime_cleanup_precedes_single_corpus_retirement_and_keeps_sibling_and_core(
             registry.supervised().next().unwrap().version.version(),
             other.version()
         );
-        assert_eq!(
-            before_b,
-            read_index(&f, &ctx, &authority, &caller, &other).await
-        );
+        assert_eq!(before_b, read_index(&f, &ctx, &caller, &other).await);
         assert_eq!(
             before_default,
-            read_index(&f, &ctx, &authority, &caller, &default).await
+            read_index(&f, &ctx, &caller, &default).await
         );
         assert_eq!(metadata, f.metadata());
         while sibling_events.try_recv().is_ok() {}
@@ -731,18 +621,17 @@ fn runtime_cleanup_precedes_single_corpus_retirement_and_keeps_sibling_and_core(
 }
 
 #[test]
-fn independent_permission_denials_and_foreign_lineage_precede_stop() {
+fn independent_permission_denials_precede_stop() {
     native_test(async {
-        for case in 0..4 {
+        for case in 0..2 {
             let cancel = Cancellation::default();
             let ctx = request(&cancel);
             let f = Fixture::new(&ctx, "A");
             let full = f.auth.issuer();
-            let caller = full.authenticate_runtime(&f.secret(&ctx), &ctx).unwrap();
-            let authority = ProjectRecordAuthority::new(full);
-            seed(&f, &ctx, &authority, &caller, true).await;
-            let before = read_index(&f, &ctx, &authority, &caller, &f.version).await;
-            let before_e = semantic_generation(&f, &ctx, &authority, &caller).await;
+            let caller = full.authenticate_runtime(&f.secret(&ctx)).unwrap();
+            seed(&f, &ctx, &caller, true).await;
+            let before = read_index(&f, &ctx, &caller, &f.version).await;
+            let before_e = semantic_generation(&f, &ctx, &caller).await;
             let metadata = f.metadata();
             let Held {
                 mut registry,
@@ -750,51 +639,17 @@ fn independent_permission_denials_and_foreign_lineage_precede_stop() {
                 release,
                 ..
             } = held(&f, false).await;
-            let restricted = f.issuer(
+            let restricted = f.issuer(&match case {
+                0 => vec![Permission::MutateModule(Module::Knowledge)],
+                _ => vec![Permission::Configure],
+            });
+            let restricted_caller = restricted.authenticate_runtime(&f.secret(&ctx)).unwrap();
+            let error = retire_knowledge_selection(
+                &restricted_caller.with_project(f.scope()).unwrap(),
+                &mut registry,
                 &ctx,
-                &match case {
-                    0 => vec![Permission::MutateModule(Module::Knowledge)],
-                    1 => vec![Permission::Configure],
-                    _ => permissions(),
-                },
-            );
-            let restricted_caller = restricted
-                .authenticate_runtime(&f.secret(&ctx), &ctx)
-                .unwrap();
-            let restricted_authority = ProjectRecordAuthority::new(&restricted);
-            let foreign_ctx = request(&cancel);
-            let error = match case {
-                0 | 1 => {
-                    retire_knowledge_selection(
-                        &restricted_authority,
-                        &restricted_caller,
-                        f.scope(),
-                        &mut registry,
-                        &ctx,
-                    )
-                    .await
-                }
-                2 => {
-                    retire_knowledge_selection(
-                        &authority,
-                        &caller,
-                        f.scope(),
-                        &mut registry,
-                        &foreign_ctx,
-                    )
-                    .await
-                }
-                _ => {
-                    retire_knowledge_selection(
-                        &restricted_authority,
-                        &caller,
-                        f.scope(),
-                        &mut registry,
-                        &ctx,
-                    )
-                    .await
-                }
-            }
+            )
+            .await
             .unwrap_err();
             assert_eq!(error.phase(), KnowledgeRetirementPhase::Admission);
             assert!(matches!(
@@ -808,14 +663,8 @@ fn independent_permission_denials_and_foreign_lineage_precede_stop() {
             ));
             assert_eq!(registry.supervised().count(), 2);
             assert_eq!(metadata, f.metadata());
-            assert_eq!(
-                before,
-                read_index(&f, &ctx, &authority, &caller, &f.version).await
-            );
-            assert_eq!(
-                before_e,
-                semantic_generation(&f, &ctx, &authority, &caller).await
-            );
+            assert_eq!(before, read_index(&f, &ctx, &caller, &f.version).await);
+            assert_eq!(before_e, semantic_generation(&f, &ctx, &caller).await);
             release.send(()).unwrap();
             registry.shutdown().await.unwrap();
         }
@@ -830,8 +679,7 @@ fn default_and_initial_cancellation_do_not_signal_owner() {
             let ctx = request(&cancel);
             let f = Fixture::new(&ctx, if cancelled_request { "A" } else { "" });
             let issuer = f.auth.issuer();
-            let caller = issuer.authenticate_runtime(&f.secret(&ctx), &ctx).unwrap();
-            let authority = ProjectRecordAuthority::new(issuer);
+            let caller = issuer.authenticate_runtime(&f.secret(&ctx)).unwrap();
             let metadata = f.metadata();
             let Held {
                 mut registry,
@@ -842,10 +690,13 @@ fn default_and_initial_cancellation_do_not_signal_owner() {
             if cancelled_request {
                 cancel.cancel();
             }
-            let error =
-                retire_knowledge_selection(&authority, &caller, f.scope(), &mut registry, &ctx)
-                    .await
-                    .unwrap_err();
+            let error = retire_knowledge_selection(
+                &caller.with_project(f.scope()).unwrap(),
+                &mut registry,
+                &ctx,
+            )
+            .await
+            .unwrap_err();
             assert_eq!(error.phase(), KnowledgeRetirementPhase::Admission);
             if cancelled_request {
                 assert_eq!(io_kind(&error), Some(io::ErrorKind::Interrupted));
@@ -879,11 +730,10 @@ fn actual_cleanup_error_retains_owner_and_blocks_data() {
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx, "A");
         let issuer = f.auth.issuer();
-        let caller = issuer.authenticate_runtime(&f.secret(&ctx), &ctx).unwrap();
-        let authority = ProjectRecordAuthority::new(issuer);
-        seed(&f, &ctx, &authority, &caller, true).await;
-        let before = read_index(&f, &ctx, &authority, &caller, &f.version).await;
-        let before_e = semantic_generation(&f, &ctx, &authority, &caller).await;
+        let caller = issuer.authenticate_runtime(&f.secret(&ctx)).unwrap();
+        seed(&f, &ctx, &caller, true).await;
+        let before = read_index(&f, &ctx, &caller, &f.version).await;
+        let before_e = semantic_generation(&f, &ctx, &caller).await;
         let metadata = f.metadata();
         let Held {
             mut registry,
@@ -896,9 +746,10 @@ fn actual_cleanup_error_retains_owner_and_blocks_data() {
             cancelled.recv().await.unwrap();
             release.take().unwrap().send(()).unwrap();
         };
+        let selected = caller.with_project(f.scope()).unwrap();
         let completed = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(
-                retire_knowledge_selection(&authority, &caller, f.scope(), &mut registry, &ctx,),
+                retire_knowledge_selection(&selected, &mut registry, &ctx),
                 driver
             )
         })
@@ -921,14 +772,8 @@ fn actual_cleanup_error_retains_owner_and_blocks_data() {
         assert!(error.index().is_none());
         assert_eq!(registry.supervised().count(), 2);
         assert_eq!(metadata, f.metadata());
-        assert_eq!(
-            before,
-            read_index(&f, &ctx, &authority, &caller, &f.version).await
-        );
-        assert_eq!(
-            before_e,
-            semantic_generation(&f, &ctx, &authority, &caller).await
-        );
+        assert_eq!(before, read_index(&f, &ctx, &caller, &f.version).await);
+        assert_eq!(before_e, semantic_generation(&f, &ctx, &caller).await);
         registry.shutdown().await.unwrap();
     });
 }
@@ -941,13 +786,10 @@ fn cancellation_and_deadline_during_join_wait_for_cleanup_then_block_data() {
             let setup = request(&setup_cancel);
             let f = Fixture::new(&setup, "A");
             let issuer = f.auth.issuer();
-            let setup_caller = issuer
-                .authenticate_runtime(&f.secret(&setup), &setup)
-                .unwrap();
-            let authority = ProjectRecordAuthority::new(issuer);
-            seed(&f, &setup, &authority, &setup_caller, true).await;
-            let before = read_index(&f, &setup, &authority, &setup_caller, &f.version).await;
-            let before_e = semantic_generation(&f, &setup, &authority, &setup_caller).await;
+            let setup_caller = issuer.authenticate_runtime(&f.secret(&setup)).unwrap();
+            seed(&f, &setup, &setup_caller, true).await;
+            let before = read_index(&f, &setup, &setup_caller, &f.version).await;
+            let before_e = semantic_generation(&f, &setup, &setup_caller).await;
             let metadata = f.metadata();
             let Held {
                 mut registry,
@@ -970,7 +812,7 @@ fn cancellation_and_deadline_during_join_wait_for_cleanup_then_block_data() {
                 deadline,
             )
             .unwrap();
-            let caller = issuer.authenticate_runtime(&f.secret(&ctx), &ctx).unwrap();
+            let caller = issuer.authenticate_runtime(&f.secret(&ctx)).unwrap();
             let mut release = Some(release);
             let driver = async {
                 cancelled.recv().await.unwrap();
@@ -982,20 +824,14 @@ fn cancellation_and_deadline_during_join_wait_for_cleanup_then_block_data() {
                 assert_eq!(metadata, f.metadata());
                 release.take().unwrap().send(()).unwrap();
             };
-            let completed =
-                tokio::time::timeout(Duration::from_secs(5), async {
-                    tokio::join!(
-                        retire_knowledge_selection(
-                            &authority,
-                            &caller,
-                            f.scope(),
-                            &mut registry,
-                            &ctx,
-                        ),
-                        driver
-                    )
-                })
-                .await;
+            let selected = caller.with_project(f.scope()).unwrap();
+            let completed = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    retire_knowledge_selection(&selected, &mut registry, &ctx,),
+                    driver
+                )
+            })
+            .await;
             let (result, ()) = match completed {
                 Ok(result) => result,
                 Err(_) => {
@@ -1021,11 +857,11 @@ fn cancellation_and_deadline_during_join_wait_for_cleanup_then_block_data() {
             assert_eq!(metadata, f.metadata());
             assert_eq!(
                 before,
-                read_index(&f, &setup, &authority, &setup_caller, &f.version).await
+                read_index(&f, &setup, &setup_caller, &f.version).await
             );
             assert_eq!(
                 before_e,
-                semantic_generation(&f, &setup, &authority, &setup_caller).await
+                semantic_generation(&f, &setup, &setup_caller).await
             );
             registry.shutdown().await.unwrap();
         }
@@ -1038,11 +874,10 @@ fn local_auth_rejects_foreign_corpus_file_before_retirement() {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx, "A");
-        publish_local(&f.install, &ctx);
+        publish_local(f.auth.issuer().store());
         let issuer = f.auth.issuer();
-        let caller = issuer.authenticate_local("test-local-key", &ctx).unwrap();
-        let authority = ProjectRecordAuthority::new(issuer);
-        seed(&f, &ctx, &authority, &caller, true).await;
+        let caller = issuer.authenticate_local("test-local-key").unwrap();
+        seed(&f, &ctx, &caller, true).await;
         let metadata = f.metadata();
         let path = f.project.runtime_root().join("knowledge/index.lance");
         fs::remove_dir_all(&path).unwrap();
@@ -1058,9 +893,10 @@ fn local_auth_rejects_foreign_corpus_file_before_retirement() {
             cancelled.recv().await.unwrap();
             release.take().unwrap().send(()).unwrap();
         };
+        let selected = caller.with_project(f.scope()).unwrap();
         let completed = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(
-                retire_knowledge_selection(&authority, &caller, f.scope(), &mut registry, &ctx,),
+                retire_knowledge_selection(&selected, &mut registry, &ctx),
                 driver
             )
         })
@@ -1098,10 +934,9 @@ fn absent_corpora_are_not_created_after_real_supervisor_cleanup() {
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx, "A");
         let issuer = f.auth.issuer();
-        let caller = issuer.authenticate_runtime(&f.secret(&ctx), &ctx).unwrap();
-        let authority = ProjectRecordAuthority::new(issuer);
+        let caller = issuer.authenticate_runtime(&f.secret(&ctx)).unwrap();
         let metadata = f.metadata();
-        let before = read_index(&f, &ctx, &authority, &caller, &f.version).await;
+        let before = read_index(&f, &ctx, &caller, &f.version).await;
         let Held {
             mut registry,
             mut cancelled,
@@ -1113,9 +948,10 @@ fn absent_corpora_are_not_created_after_real_supervisor_cleanup() {
             cancelled.recv().await.unwrap();
             release.take().unwrap().send(()).unwrap();
         };
+        let selected = caller.with_project(f.scope()).unwrap();
         let completed = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(
-                retire_knowledge_selection(&authority, &caller, f.scope(), &mut registry, &ctx,),
+                retire_knowledge_selection(&selected, &mut registry, &ctx),
                 driver
             )
         })
@@ -1140,10 +976,7 @@ fn absent_corpora_are_not_created_after_real_supervisor_cleanup() {
                 .exists()
         );
 
-        assert_eq!(
-            before,
-            read_index(&f, &ctx, &authority, &caller, &f.version).await
-        );
+        assert_eq!(before, read_index(&f, &ctx, &caller, &f.version).await);
         assert_eq!(metadata, f.metadata());
         assert_eq!(registry.supervised().count(), 1);
         registry.shutdown().await.unwrap();

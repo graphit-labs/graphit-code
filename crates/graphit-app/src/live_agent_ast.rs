@@ -12,13 +12,10 @@ use crate::{
 };
 use graphit_ast::{
     entity_search::EntitySearch,
-    imported_graph::{ImportedGraph, ImportedGraphInput, open_imported_graph_admitted},
+    imported_graph::{ImportedGraph, ImportedGraphInput, open_imported_graph},
     source_index_locator::{SourceIndexPresence, open_local_source_index},
 };
-use graphit_auth::{
-    ImportedAstReadAdmission, InstalledHubReadAdmission, ProjectReadAdmission, ProjectReadModule,
-    ServiceCredentialLease,
-};
+use graphit_auth::{Principal, Service};
 use graphit_core::{
     artifact_store::{PublicationScope, StoreOwner},
     file_io::SnapshotContext,
@@ -51,13 +48,13 @@ fn absent() -> io::Error {
     io::ErrorKind::NotFound.into()
 }
 
+/// `principal` must already hold installed Hub reads.
 pub(crate) fn select_contexts<'a>(
     resources: &Resources<'_>,
-    hub: &InstalledHubReadAdmission<'_>,
+    principal: &Principal,
     source: &SourceServer,
     selections: impl IntoIterator<Item = &'a ArtifactSelection>,
 ) -> io::Result<Vec<AstSelection<'a>>> {
-    hub.recheck().map_err(|_| denied())?;
     let mut result = Vec::new();
     for selection in selections {
         if selection.artifact_type != "ast" {
@@ -84,9 +81,6 @@ pub(crate) fn select_contexts<'a>(
                     return Err(invalid());
                 }
                 resources.require_active(project).map_err(|failure| {
-                    if let Err(cause) = hub.request().snapshot().check() {
-                        return cause;
-                    }
                     let (status, code) = failure.response();
                     let kind = match failure {
                         crate::reference_explorer::Failure::Physical(cause) => cause.kind(),
@@ -109,7 +103,7 @@ pub(crate) fn select_contexts<'a>(
                 let version =
                     ConcreteVersion::new(&selection.version, resources.policy.role_reference)
                         .map_err(|_| invalid())?;
-                let scope = hub.installation();
+                let scope = principal.installation();
                 let StoreOwner::Installation { installation_id } = scope.owner() else {
                     return Err(denied());
                 };
@@ -118,7 +112,6 @@ pub(crate) fn select_contexts<'a>(
                 {
                     return Err(denied());
                 }
-                hub.recheck().map_err(|_| denied())?;
                 let document = registry.load()?;
                 let artifact = document
                     .get_version(ArtifactType::Ast, id.as_str(), &version)
@@ -147,7 +140,6 @@ pub(crate) fn select_contexts<'a>(
             imported,
         });
     }
-    hub.recheck().map_err(|_| denied())?;
     Ok(result)
 }
 
@@ -159,17 +151,17 @@ enum GraphPin {
 enum Reader<'a> {
     Project {
         capture: Box<crate::project_graph::PreparedRead>,
-        read: &'a ProjectReadAdmission<'a>,
+        read: &'a Principal,
         installation: &'a PublicationScope,
     },
     Imported {
         graph: Box<ImportedGraph<'a, 'a>>,
-        read: &'a ImportedAstReadAdmission<'a>,
+        read: &'a Principal,
     },
     Remote {
         opened: &'a Opened<'a>,
-        lease: &'a ServiceCredentialLease<'a>,
-        read: &'a ImportedAstReadAdmission<'a>,
+        lease: &'a Service,
+        read: &'a Principal,
     },
 }
 
@@ -195,21 +187,13 @@ impl CapturedAstContext<'_> {
     pub(crate) fn recheck(&self) -> io::Result<()> {
         self.request.snapshot().check()?;
         match &self.reader {
-            Reader::Project { capture, read, .. } => {
-                self.server
-                    .recheck_project_search(capture, read, self.request)?;
+            Reader::Project { capture, .. } => {
+                self.server.recheck_project_search(capture, self.request)?;
             }
-            Reader::Imported { graph, read, .. } => {
-                read.recheck().map_err(io::Error::other)?;
+            Reader::Imported { graph, .. } => {
                 graph.check_access().map_err(io::Error::other)?;
             }
-            Reader::Remote {
-                opened,
-                lease,
-                read,
-                ..
-            } => {
-                read.recheck().map_err(io::Error::other)?;
+            Reader::Remote { opened, lease, .. } => {
                 opened.check(lease).map_err(io::Error::other)?;
             }
         }
@@ -226,7 +210,7 @@ pub(crate) async fn capture_project<'a>(
     project: &(ProjectPaths, ProjectId, VersionContext),
     server: &'a GraphServer,
     source: &'a SourceServer,
-    read: &'a ProjectReadAdmission<'a>,
+    read: &'a Principal,
     installation: &'a PublicationScope,
     request: &'a RequestContext<'a>,
 ) -> io::Result<CapturedAstContext<'a>> {
@@ -234,7 +218,6 @@ pub(crate) async fn capture_project<'a>(
         || selected.imported.is_some()
         || selected.selection.id != project.1.to_string()
         || selected.selection.version != project.2.version()
-        || read.module() != ProjectReadModule::Ast
     {
         return Err(denied());
     }
@@ -259,23 +242,22 @@ pub(crate) async fn capture_local_imported<'a>(
     selected: &'a AstSelection<'a>,
     server: &'a GraphServer,
     source: &'a SourceServer,
-    read: &'a ImportedAstReadAdmission<'a>,
+    read: &'a Principal,
+    request: &'a RequestContext<'a>,
 ) -> io::Result<CapturedAstContext<'a>> {
     let (id, version) = selected.imported.as_ref().ok_or_else(invalid)?;
     let policy = source.policy();
     let graph = Box::new(
-        open_imported_graph_admitted(
+        open_imported_graph(
             read,
             ImportedGraphInput {
                 registry: &policy.registry,
                 id,
                 version,
-                installation: read.installation(),
                 file_policy: &policy.file,
                 read_limits: policy.read,
                 graph_policy: policy.native_install.graph,
-
-                request: read.request(),
+                request,
             },
         )
         .map_err(io::Error::other)?,
@@ -285,8 +267,8 @@ pub(crate) async fn capture_local_imported<'a>(
         selected,
         source,
         server,
-        request: read.request(),
-        original: Arc::clone(read.request().snapshot()),
+        request,
+        original: Arc::clone(request.snapshot()),
         graph: GraphPin::Local(pin),
         reader: Reader::Imported { graph, read },
     }
@@ -298,14 +280,10 @@ pub(crate) async fn capture_remote_imported<'a>(
     server: &'a GraphServer,
     source: &'a SourceServer,
     opened: &'a Opened<'a>,
-    lease: &'a ServiceCredentialLease<'a>,
-    read: &'a ImportedAstReadAdmission<'a>,
+    lease: &'a Service,
+    read: &'a Principal,
 ) -> io::Result<CapturedAstContext<'a>> {
-    read.recheck().map_err(io::Error::other)?;
-    if !Arc::ptr_eq(
-        read.request().snapshot(),
-        opened.selection.request().snapshot(),
-    ) || selected.imported.is_none()
+    if selected.imported.is_none()
         || opened.selection.source().artifact_type() != ArtifactType::Ast
         || crate::live_agent_catalog::selection(opened.selection.source()) != *selected.selection
     {

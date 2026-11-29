@@ -3,13 +3,13 @@ use super::*;
 use crate::git_records::{
     self, Capture, GitModuleReport, GitRecordModule, GitRecordsError, Prepared,
 };
-use graphit_auth::ProjectWriteAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use std::sync::Arc;
 
 pub(crate) async fn capture(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     limits: MemoryStoreWriteLimits,
 ) -> Result<Option<Capture>, GitRecordsError> {
     let Some(writer) = write::acquire(original, admission, false).await? else {
@@ -25,12 +25,11 @@ pub(crate) async fn capture(
 
 pub(crate) async fn execute(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     limits: MemoryStoreWriteLimits,
     mut prepared: Prepared,
 ) -> Result<GitModuleReport, GitRecordsError> {
     if let Some((report, check_working)) = prepared.noop() {
-        admission.recheck().map_err(MemoryStoreError::Auth)?;
         original.check()?;
         if check_working {
             let current = capture(original, admission, limits)

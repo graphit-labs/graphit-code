@@ -1,8 +1,6 @@
 //! Native package export reads one admitted immutable graph and publishes one file.
 use super::*;
-use graphit_auth::{
-    ExternalEffect, Obligation, Permission, ProjectReadModule, ProjectRecordAuthority, ScopeInput,
-};
+use graphit_auth::{ExternalEffect, Permission, authorize};
 use graphit_core::native_path::NativePath;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use serde_json::{Value, json};
@@ -196,23 +194,22 @@ fn export(
     }
     let issuer = state.auth.issuer();
     let caller = if local {
-        issuer.authenticate_local(credential, &original)
+        issuer.authenticate_local(credential)
     } else {
-        issuer.authenticate_runtime(credential, &original)
+        issuer.authenticate_runtime(credential)
     }
     .map_err(|error| ReadFailure::Imported(ImportedGraphError::Authentication(error)))?;
-    caller
-        .authorize(Permission::Read(graphit_core::module_settings::Module::Ast))
-        .map_err(|error| ReadFailure::Imported(ImportedGraphError::Authentication(error)))?;
-    if caller
-        .authorize(Permission::External(ExternalEffect::PublishedFilesystem))
-        .map_err(|error| ReadFailure::Imported(ImportedGraphError::Authentication(error)))?
-        != Obligation::Unconditional
-    {
-        return Err(ReadFailure::Imported(ImportedGraphError::Authentication(
-            graphit_auth::AuthError::Denied,
-        )));
-    }
+    authorize(
+        &caller,
+        Permission::Read(graphit_core::module_settings::Module::Ast),
+    )
+    .and_then(|()| {
+        authorize(
+            &caller,
+            Permission::External(ExternalEffect::PublishedFilesystem),
+        )
+    })
+    .map_err(|error| ReadFailure::Imported(ImportedGraphError::Authentication(error)))?;
     let write = |graph: &graphit_data::CapturedLocalGraph| -> Result<Value, ReadFailure> {
         original.check().map_err(|_| ReadFailure::Context)?;
         let reader = graph
@@ -243,16 +240,12 @@ fn export(
         let id = ArtifactId::new(id, projection).map_err(|_| ReadFailure::BadInput)?;
         let version =
             ConcreteVersion::new(version, projection).map_err(|_| ReadFailure::BadInput)?;
-        let read = issuer
-            .admit_authenticated_imported_ast_read(&caller, state.auth.installation())
-            .map_err(|error| ReadFailure::Imported(ImportedGraphError::Authentication(error)))?;
-        let graph = graphit_ast::imported_graph::open_imported_graph_admitted(
-            &read,
+        let graph = graphit_ast::imported_graph::open_imported_graph(
+            &caller,
             ImportedGraphInput {
                 registry: &state.policy.registry,
                 id: &id,
                 version: &version,
-                installation: read.installation(),
                 file_policy: &state.policy.file,
                 read_limits: state.policy.read,
                 graph_policy: state.policy.native_install.graph,
@@ -263,8 +256,6 @@ fn export(
         let result = write(reader.as_ref())?;
         *published = Some(result.clone());
         graph.check_access()?;
-        read.recheck()
-            .map_err(|error| ReadFailure::Imported(ImportedGraphError::Authentication(error)))?;
         result
     } else {
         let access = state.project.as_ref().ok_or(ReadFailure::Context)?;
@@ -284,24 +275,7 @@ fn export(
         capture
             .check(&state.policy, &access.config, &access.live)
             .map_err(ReadFailure::Project)?;
-        let authority = ProjectRecordAuthority::new(issuer);
-        let read = authority
-            .admit_authenticated_read(
-                &caller,
-                &original,
-                ScopeInput {
-                    installation: state.auth.installation(),
-                    project: Some(capture.project()),
-                    providers: &[],
-                    binding: state.policy.binding,
-                    global_version: "",
-                },
-                ProjectReadModule::Ast,
-            )
-            .map_err(|error| {
-                ReadFailure::Project(crate::project_graph::ReadError::Authentication(error))
-            })?;
-        read.recheck().map_err(|error| {
+        caller.with_project(capture.project()).map_err(|error| {
             ReadFailure::Project(crate::project_graph::ReadError::Authentication(error))
         })?;
         let live_root = crate::foreground_ast_sources::progressive::location(capture.project())
@@ -325,23 +299,11 @@ fn export(
             .map_err(ReadFailure::Project)?;
         let result = write(&graph)?;
         *published = Some(result.clone());
-        read.recheck().map_err(|error| {
-            ReadFailure::Project(crate::project_graph::ReadError::Authentication(error))
-        })?;
         capture
             .check(&state.policy, &access.config, &access.live)
             .map_err(ReadFailure::Project)?;
         result
     };
-    if caller
-        .authorize(Permission::External(ExternalEffect::PublishedFilesystem))
-        .map_err(|error| ReadFailure::Imported(ImportedGraphError::Authentication(error)))?
-        != Obligation::Unconditional
-    {
-        return Err(ReadFailure::Imported(ImportedGraphError::Authentication(
-            graphit_auth::AuthError::Denied,
-        )));
-    }
     original.check().map_err(|_| ReadFailure::Context)?;
     if state.stop.is_cancelled() {
         return Err(ReadFailure::Context);

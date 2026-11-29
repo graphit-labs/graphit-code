@@ -16,31 +16,9 @@ use fixture::*;
 use graphit_core::file_lock::Cancellation;
 
 macro_rules! incoming {
-    ($f:ident,$ctx:ident,$v:ident,$p:ident,$r:ident,$w:ident) => {
-        let $v = $f.server.verifier(true, $f.provider_revision(&$ctx));
-        let token = $f.server.token(SUBJECT, RESOURCE, now_seconds() + 600);
-        let $p = $v
-            .verify(
-                &token,
-                graphit_auth::broker::BrokerRequestContext::new($ctx.snapshot()),
-            )
-            .await
-            .unwrap();
-        let $r = $f
-            .issuer
-            .admit_incoming_user_memory_read(&$p, &$v, &$ctx, "service", $f.scope())
-            .unwrap();
-        let $w = $f
-            .issuer
-            .admit_incoming_user_memory_write(
-                &$p,
-                &$v,
-                &$ctx,
-                "service",
-                $f.scope(),
-                graphit_auth::UserMemoryWriteOperation::Memory,
-            )
-            .unwrap();
+    ($f:ident,$ctx:ident,$read:ident,$write:ident) => {
+        let $read = $f.incoming(&$ctx).await;
+        let $write = $read.clone();
     };
 }
 #[tokio::test]
@@ -48,7 +26,7 @@ async fn actual_user_embedding_commit_preserves_key_cause_and_fresh_resolution_w
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, v, p, read, write);
+    incoming!(f, ctx, read, write);
     let first = NativeUserMemoryStore::create(
         ctx.snapshot(),
         &write,
@@ -83,7 +61,7 @@ async fn actual_user_embedding_commit_preserves_key_cause_and_fresh_resolution_w
     assert_eq!(docs.len(), 1);
     let fresh_cancel = Cancellation::default();
     let fresh = request(&fresh_cancel);
-    incoming!(f, fresh, fv, fp, fr, fw);
+    incoming!(f, fresh, fr, fw);
     let UserMemoryEmbeddingCorpusRead::Published(mut retry) =
         NativeUserMemoryStore::capture_embeddings(
             fresh.snapshot(),

@@ -13,7 +13,7 @@ use crate::reference_projection::{
     AuthoredReferenceEntry, AuthoredReferencesField, LogicalScope, ReferenceCandidate,
     ReferenceTargetKind, SourceNamespace, project_authored_references,
 };
-use graphit_auth::UserReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::{file_io::SnapshotContext, native_path::NativePath};
 use std::sync::Arc;
 
@@ -145,7 +145,7 @@ impl NativeUserMemoryStore {
     /// Query only the authorized USER Memory source from one captured SDK pin.
     pub async fn references(
         original: &Arc<SnapshotContext>,
-        admission: &UserReadAdmission<'_>,
+        admission: &Principal,
         query: UserMemoryReferencesQuery,
         limits: MemoryStoreReadLimits,
     ) -> Result<UserMemoryReferencesRead, MemoryStoreError> {

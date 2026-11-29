@@ -121,13 +121,7 @@ pub(crate) async fn http(
                             );
                         }
                     };
-                let issuer = owner.0.auth.issuer();
-                let caller = match credential.origin {
-                    Origin::Runtime => issuer.authenticate_runtime(&credential.bearer, &original),
-                    Origin::Local => issuer.authenticate_local(&credential.bearer, &original),
-                    _ => unreachable!("native credentials checked"),
-                };
-                let caller = match caller {
+                let caller = match credential.authenticate(owner.0.auth.issuer()) {
                     Ok(value) => value,
                     Err(_) => {
                         return failure(
@@ -162,11 +156,11 @@ pub(crate) async fn http(
         .unwrap_or_else(|_| failure(StatusCode::REQUEST_TIMEOUT, "request_cancelled_or_expired"))
 }
 
-async fn user_memory<'a>(
-    server: &'a TaskServer,
+async fn user_memory(
+    server: &TaskServer,
     arguments: Arguments,
-    caller: graphit_auth::AuthenticatedCaller<'a>,
-    original: &'a RequestContext<'a>,
+    caller: graphit_auth::Principal,
+    original: &RequestContext<'_>,
 ) -> Response {
     let issuer = server.0.auth.issuer();
     let identity = async {
@@ -179,8 +173,8 @@ async fn user_memory<'a>(
         .await
         .map_err(|_| denied())?;
         let caller = if let Some(verifier) = &verifier {
-            caller
-                .authenticate_native(verifier)
+            issuer
+                .authenticate_native(&caller, verifier, original)
                 .await
                 .map_err(|_| denied())?
         } else {
@@ -199,16 +193,17 @@ impl TaskServer {
         clippy::result_large_err,
         reason = "The ready HTTP response is returned to the router unchanged."
     )]
-    pub(crate) async fn execute_user_memory<'a>(
-        &'a self,
+    pub(crate) async fn execute_user_memory(
+        &self,
         arguments: Arguments,
-        caller: &'a graphit_auth::AuthenticatedCaller<'a>,
-        original: &'a RequestContext<'a>,
+        caller: &graphit_auth::Principal,
+        original: &RequestContext<'_>,
     ) -> Result<browser::BrowserReadOutput, Response> {
-        let issuer = self.0.auth.issuer();
-        let scope = caller
-            .user_memory_scope()
+        use graphit_auth::{Permission, authorize};
+        caller
+            .user()
             .map_err(|_| failure(StatusCode::FORBIDDEN, "user_memory_access_denied"))?;
+        let denied = |_| failure(StatusCode::FORBIDDEN, "authentication_or_permission_denied");
         let query: crate::foreground_memory::Query = serde_json::from_value(
             arguments
                 .input
@@ -217,19 +212,11 @@ impl TaskServer {
         .map_err(|_| failure(StatusCode::FORBIDDEN, "invalid_arguments"))?;
         let output = match query {
             crate::foreground_memory::Query::Mutation(input) => {
-                let admission = issuer
-                    .admit_authenticated_user_memory_write(
-                        caller,
-                        original,
-                        &scope,
-                        graphit_auth::UserMemoryWriteOperation::Memory,
-                    )
-                    .map_err(|_| {
-                        failure(StatusCode::FORBIDDEN, "authentication_or_permission_denied")
-                    })?;
+                authorize(caller, Permission::MutateUser).map_err(denied)?;
+                authorize(caller, Permission::WriteMemory).map_err(denied)?;
                 crate::foreground_memory::mutation::user(
                     original.snapshot(),
-                    &admission,
+                    caller,
                     &self.0.policy,
                     *input,
                 )
@@ -238,16 +225,13 @@ impl TaskServer {
                 .map_err(|error| browser::ReadFailure::memory(error).into_response())?
             }
             query => {
-                let admission = issuer
-                    .admit_authenticated_user_memory_read(caller, original, &scope)
-                    .map_err(|_| {
-                        failure(StatusCode::FORBIDDEN, "authentication_or_permission_denied")
-                    })?;
+                authorize(caller, Permission::ReadUser).map_err(denied)?;
+                authorize(caller, Permission::Read(Module::Memory)).map_err(denied)?;
                 let bytes = match query {
                     crate::foreground_memory::Query::Search(input) => {
                         crate::foreground_memory::search::user(
                             original,
-                            &admission,
+                            caller,
                             &self.0.policy,
                             input,
                             self.memory_model()
@@ -261,16 +245,13 @@ impl TaskServer {
                     }
                     query => crate::foreground_user_memory::read(
                         original.snapshot(),
-                        &admission,
+                        caller,
                         &self.0.policy,
                         query,
                     )
                     .await
                     .map_err(|error| browser::ReadFailure::memory(error).into_response())?,
                 };
-                admission.recheck().map_err(|_| {
-                    failure(StatusCode::FORBIDDEN, "authentication_or_permission_denied")
-                })?;
                 browser::BrowserReadOutput::Encoded(bytes)
             }
         };

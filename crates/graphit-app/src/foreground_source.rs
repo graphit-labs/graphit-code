@@ -27,18 +27,14 @@ use crate::foreground_now::{ForegroundNow, Settings as NowSettings};
 use crate::foreground_tasks::{ForegroundTaskConfig, ForegroundTasks};
 use crate::source_server::{SourcePolicy, SourceServer};
 use graphit_auth::{
-    AdminSessionPolicy, CredentialSource, ExternalEffect, IssuerAuthorityPolicy, IssuerLimits,
-    Permission, RemoteServiceBindingInput, ServiceAdmissionLimits, ServiceAuthorityInput,
-    ServiceOrigin, ServicePurpose, ServiceRuleInput, SourceAuthorityPolicy, TtlPolicy,
-    profile::{
-        AiService, ProfileCredentials, ProfileError, ProfileLimits, ProviderKind, ProviderRecord,
-        S3Source,
-    },
+    AuthPolicy, ExternalEffect, Permission, ServiceBinding, ServicePurpose, WebPolicy, authorize,
+    profile::{AiService, ProfileError, ProfileLimits, ProviderKind, ProviderRecord, S3Source},
     store::AuthStore,
 };
+#[cfg(test)]
+use graphit_core::artifact_store::PublicationScope;
 use graphit_core::{
-    artifact_store::{CopyPolicy, PublicationScope, SourceReadLimits},
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
+    artifact_store::{CopyPolicy, SourceReadLimits},
     config::{ConfigKey, ConfigSnapshot},
     file_lock::Cancellation,
     module_settings::Module,
@@ -50,7 +46,7 @@ use graphit_core::{
 };
 use graphit_daemon::{
     auth_startup::{DaemonAuth, StartupPolicy},
-    broker_inventory::{InventoryCredentialMode, publish_maintained_inventory},
+    broker_inventory::publish_maintained_inventory,
     broker_verifiers::BrokerVerifierCache,
     project_bootstrap::{ProjectBootstrapInput, bootstrap_project},
     source_discovery::{self, DiscoveryRecord},
@@ -246,13 +242,9 @@ pub(crate) fn auth_snapshot(
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
         Err(error) => return Err(error),
     }
+    original.check()?;
     let store = AuthStore::new(
-        AuthDocumentStore::new(
-            installation.root().to_owned(),
-            AuthDocumentLimits::new(bytes).map_err(io_error)?,
-            original.snapshot(),
-        )
-        .map_err(io_error)?,
+        installation.root(),
         ProfileLimits {
             bytes,
             nodes: number(&policy, ResourceSetting::ContentNodes)?,
@@ -261,10 +253,9 @@ pub(crate) fn auth_snapshot(
             providers: entries,
             profiles: entries,
         },
-        original,
     )
     .map_err(io_error)?;
-    store.load(original).map_err(io_error)
+    store.load().map_err(io_error)
 }
 
 fn active_provider(
@@ -276,7 +267,7 @@ fn active_provider(
     if !snapshot.was_present() {
         return Ok(None);
     }
-    let provider = match snapshot.document().active(original) {
+    let provider = match snapshot.document().active() {
         Ok((provider, _)) => provider,
         Err(ProfileError::NoActive) => return Ok(None),
         Err(error) => return Err(io_error(error)),
@@ -453,35 +444,11 @@ impl ForegroundSource {
             let mut refreshed = false;
             let published = loop {
                 let published = async {
-                    let caller = {
-                        let key = owner
-                            .auth
-                            .runtime()
-                            .check(original.snapshot())
-                            .map_err(io_error)?;
-                        let raw =
-                            std::str::from_utf8(key.secret(original.snapshot()).map_err(io_error)?)
-                                .map_err(io_error)?;
-                        owner
-                            .auth
-                            .issuer()
-                            .authenticate_runtime(raw, original)
-                            .map_err(io_error)?
-                    };
+                    let caller = owner.auth.issuer().installation_principal();
                     publish_maintained_inventory(
                         &client,
                         &owner.auth,
                         &caller,
-                        if matches!(provider.config().kind, ProviderKind::Broker(_)) {
-                            InventoryCredentialMode::BrokerNative(
-                                owner
-                                    .broker_verifiers
-                                    .as_deref()
-                                    .ok_or(io::ErrorKind::InvalidInput)?,
-                            )
-                        } else {
-                            InventoryCredentialMode::LocalBrokerKey
-                        },
                         original,
                         number(&owner.policy, ResourceSetting::ContentInputBytes)?,
                     )
@@ -584,7 +551,6 @@ impl ForegroundSource {
                     base: config.clone(),
                     policy: self.policy.clone(),
 
-                    binding,
                     environment: environment.to_vec(),
                 },
                 original.snapshot(),
@@ -725,8 +691,6 @@ impl ForegroundSource {
                     installation: Arc::clone(&installation),
                     base: Arc::clone(&base),
                     policy: self.policy.clone(),
-
-                    binding,
                 },
             )
             .with_observations(Arc::clone(&indices)),
@@ -1403,40 +1367,29 @@ impl ForegroundSource {
         }
         // Only an earlier admitted acquisition makes this a live demand. Capture
         // fresh authority/configuration; the retained identity is never a grant.
-        let runtime = self
-            .auth
-            .runtime()
-            .check(original.snapshot())
-            .map_err(io_error)?;
-        let credential =
-            std::str::from_utf8(runtime.secret(original.snapshot()).map_err(io_error)?)
-                .map_err(io_error)?;
-        let caller = self
+        let caller = self.auth.issuer().installation_principal();
+        let service = self
             .auth
             .issuer()
-            .authenticate_runtime(credential, original)
+            .service(&caller, ServicePurpose::Rerank)
             .map_err(io_error)?;
-        let mut service = self
-            .auth
-            .issuer()
-            .capture_service(&caller, ServicePurpose::Rerank)
-            .map_err(io_error)?;
-        let lease = service.local().map_err(io_error)?;
-        match lease.binding().map_err(io_error)? {
-            graphit_auth::ServiceBindingView::Local {
+        match service.binding() {
+            ServiceBinding::Local {
                 provider,
                 purpose: ServicePurpose::Rerank,
                 ..
             } if provider == requested_provider => {}
             _ => return Err(io::ErrorKind::PermissionDenied.into()),
         }
-        let Some(expected) =
-            crate::foreground_memory_jobs::expected_local_model(installation, &lease)?
+        let Some(expected) = crate::foreground_memory_jobs::expected_local_model(
+            installation,
+            &service,
+            original.snapshot(),
+        )?
         else {
             self.requested_local_rerank = None;
             return Ok(None);
         };
-        lease.check().map_err(io_error)?;
         original.check()?;
         let selected = (requested_provider.clone(), expected.config_id());
         self.requested_local_rerank = Some(selected.clone());
@@ -1676,7 +1629,6 @@ impl ForegroundSource {
                 first: port,
                 last: port,
             });
-        let mut trusted = Vec::with_capacity(inputs.len());
         let mut identities = Vec::with_capacity(inputs.len());
         for input in inputs {
             if input.project.brand() != installation.brand() {
@@ -1687,12 +1639,6 @@ impl ForegroundSource {
                 .ok_or_else(|| {
                     io::Error::new(io::ErrorKind::NotFound, "Source project identity is absent")
                 })?;
-            if !trusted
-                .iter()
-                .any(|p: &ProjectPaths| p.root() == input.project.root())
-            {
-                trusted.push(input.project.clone());
-            }
             identities.push(identity.id());
         }
         let policy = HubResourcePolicy::resolve(config).map_err(io_error)?;
@@ -1710,7 +1656,7 @@ impl ForegroundSource {
         if task_config.is_none()
             && let Some(snapshot) = &web_provider_snapshot
         {
-            match snapshot.document().active(original) {
+            match snapshot.document().active() {
                 Ok((provider, _)) => {
                     task_config = ForegroundTaskConfig::for_active_broker(
                         provider,
@@ -1737,216 +1683,42 @@ impl ForegroundSource {
             Permission::MutateModule(Module::Knowledge),
             Permission::External(ExternalEffect::RemoteRequest),
         ];
-        let mut rules =
-            publication.map_or_else(Vec::new, |provider| match &provider.config().kind {
-                ProviderKind::Local {
-                    broker: Some(broker),
-                    ..
-                } => vec![ServiceRuleInput::Remote {
-                    origin: ServiceOrigin::Runtime,
-                    binding: RemoteServiceBindingInput::BrokerInventory {
-                        provider: provider.name(),
-                        purpose: ServicePurpose::InventoryPublish,
-                        endpoint: &broker.endpoint,
-                    },
-                    credential: CredentialSource::LocalBrokerKey,
-                    incoming: None,
-                }],
-                ProviderKind::Broker(broker) => [
-                    ServicePurpose::InventoryRead,
-                    ServicePurpose::InventoryPublish,
-                ]
-                .into_iter()
-                .map(|purpose| ServiceRuleInput::Remote {
-                    origin: ServiceOrigin::Runtime,
-                    binding: RemoteServiceBindingInput::BrokerInventory {
-                        provider: provider.name(),
-                        purpose,
-                        endpoint: &broker.endpoint,
-                    },
-                    credential: CredentialSource::NativeAccess,
-                    incoming: None,
-                })
-                .collect(),
-                ProviderKind::Local { broker: None, .. } => Vec::new(),
-            });
-        if let Some(snapshot) = &web_provider_snapshot {
-            for provider in snapshot.document().providers() {
-                if matches!(
+        // Remote services (inventory, presence, Hub, record storage) are derived from
+        // auth.json per request; they only decide whether remote requests are permitted.
+        let remote_services_enabled =
+            publication.is_some_and(|provider| {
+                !matches!(
                     provider.config().kind,
                     ProviderKind::Local { broker: None, .. }
-                ) && provider.config().s3.source != S3Source::BrokerScope
-                {
-                    rules.push(ServiceRuleInput::StandaloneS3 {
-                        purpose: graphit_auth::ServicePurpose::HubRead,
-                        origin: ServiceOrigin::Runtime,
-                        provider: provider.name(),
-                        profile: None,
-                    });
-                    for profile in snapshot
-                        .document()
-                        .profiles()
-                        .iter()
-                        .filter(|profile| profile.provider() == provider.name())
-                    {
-                        rules.push(ServiceRuleInput::StandaloneS3 {
-                            purpose: graphit_auth::ServicePurpose::HubRead,
-                            origin: ServiceOrigin::Runtime,
-                            provider: provider.name(),
-                            profile: Some(profile.name()),
-                        });
-                    }
-                }
-            }
-        }
-        // Records resolve their own provider under each live admission. These
-        // transport rules grant no PROJECT or USER data permission.
-        if let Some(snapshot) = &web_provider_snapshot {
-            for provider in snapshot.document().providers() {
-                match &provider.config().kind {
-                    ProviderKind::Local { .. } if provider.config().s3.bucket.is_some() => {
-                        for origin in [ServiceOrigin::Runtime, ServiceOrigin::Local] {
-                            rules.push(ServiceRuleInput::StandaloneS3 {
-                                purpose: ServicePurpose::RecordStorage,
-                                origin,
-                                provider: provider.name(),
-                                profile: None,
-                            });
-                            for profile in snapshot
-                                .document()
-                                .profiles()
-                                .iter()
-                                .filter(|profile| profile.provider() == provider.name())
-                            {
-                                rules.push(ServiceRuleInput::StandaloneS3 {
-                                    purpose: ServicePurpose::RecordStorage,
-                                    origin,
-                                    provider: provider.name(),
-                                    profile: Some(profile.name()),
-                                });
-                            }
+                )
+            }) || web_provider_snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot.document().providers().iter().any(|provider| {
+                    match &provider.config().kind {
+                        ProviderKind::Broker(_) => true,
+                        ProviderKind::Local { broker, .. } => {
+                            provider.config().s3.bucket.is_some()
+                                || (broker.is_none()
+                                    && provider.config().s3.source != S3Source::BrokerScope)
                         }
                     }
-                    ProviderKind::Broker(broker) => {
-                        for origin in [ServiceOrigin::Runtime, ServiceOrigin::Local] {
-                            rules.push(ServiceRuleInput::Remote {
-                                origin,
-                                binding: RemoteServiceBindingInput::Broker {
-                                    provider: provider.name(),
-                                    purpose: ServicePurpose::RecordStorage,
-                                    endpoint: &broker.endpoint,
-                                    resource: broker.mcp_resource.as_deref(),
-                                },
-                                credential: CredentialSource::NativeAccess,
-                                incoming: None,
-                            });
-                        }
-                    }
-                    _ => (),
-                }
-            }
-        }
-        let remote_services_enabled = !rules.is_empty();
+                })
+            });
         let mut remote_inference = false;
         if let Some(provider) = publication {
             provider.config().validate_ai_services().map_err(io_error)?;
-            for (purpose, service) in [
-                (ServicePurpose::Embedding, &provider.config().embedding),
-                (ServicePurpose::Rerank, &provider.config().rerank),
-            ] {
-                let (binding, credential) = match service {
-                    AiService::Disabled => continue,
-                    AiService::Local(execution) => {
-                        for origin in [
-                            ServiceOrigin::Runtime,
-                            ServiceOrigin::Local,
-                            ServiceOrigin::Web,
-                        ] {
-                            rules.push(ServiceRuleInput::Local {
-                                origin,
-                                provider: provider.name(),
-                                purpose,
-                                execution: *execution,
-                            });
-                        }
-                        continue;
-                    }
-                    AiService::Direct {
-                        protocol,
-                        endpoint,
-                        model,
-                        model_revision,
-                        recipe,
-                        dimensions,
-                        request_dimensions,
-                        batch_endpoint,
-                    } => (
-                        RemoteServiceBindingInput::Direct {
-                            provider: provider.name(),
-                            purpose,
-                            protocol: *protocol,
-                            endpoint,
-                            model,
-                            model_revision,
-                            recipe,
-                            dimensions: *dimensions,
-                            request_dimensions: *request_dimensions,
-                            batch_endpoint: batch_endpoint.as_deref(),
-                        },
-                        CredentialSource::DirectKey,
-                    ),
+            for service in [&provider.config().embedding, &provider.config().rerank] {
+                match service {
+                    AiService::Disabled | AiService::Local(_) => {}
+                    AiService::Direct { .. } => remote_inference = true,
                     AiService::Broker => {
-                        let (broker, credential) = match &provider.config().kind {
-                            ProviderKind::Broker(broker) => {
-                                (broker, CredentialSource::NativeAccess)
-                            }
-                            ProviderKind::Local {
-                                broker: Some(broker),
-                                ..
-                            } => {
-                                let snapshot = web_provider_snapshot
-                                    .as_ref()
-                                    .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
-                                let (active_provider, profile) =
-                                    snapshot.document().active(original).map_err(io_error)?;
-                                if active_provider.name() != provider.name() {
-                                    return Err(io_error(ProfileError::Stale).into());
-                                }
-                                let anonymous = broker.allow_anonymous && profile.data().is_some_and(|data| {
-                                    matches!(&data.credentials, ProfileCredentials::Local(keys) if keys.broker_key.is_none())
-                                });
-                                (
-                                    broker,
-                                    if anonymous {
-                                        CredentialSource::Anonymous
-                                    } else {
-                                        CredentialSource::LocalBrokerKey
-                                    },
-                                )
-                            }
-                            ProviderKind::Local { broker: None, .. } => {
-                                return Err(io::Error::from(io::ErrorKind::InvalidData).into());
-                            }
-                        };
-                        (
-                            RemoteServiceBindingInput::Broker {
-                                provider: provider.name(),
-                                purpose,
-                                endpoint: &broker.endpoint,
-                                resource: broker.mcp_resource.as_deref(),
-                            },
-                            credential,
-                        )
+                        if matches!(
+                            provider.config().kind,
+                            ProviderKind::Local { broker: None, .. }
+                        ) {
+                            return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+                        }
+                        remote_inference = true;
                     }
-                };
-                remote_inference = true;
-                for origin in [ServiceOrigin::Runtime, ServiceOrigin::Local] {
-                    rules.push(ServiceRuleInput::Remote {
-                        origin,
-                        binding,
-                        credential,
-                        incoming: None,
-                    });
                 }
             }
         }
@@ -1978,177 +1750,47 @@ impl ForegroundSource {
         runtime_permissions.push(Permission::Configure);
         // Explicit write authority for the authenticated native Knowledge export.
         runtime_permissions.push(Permission::External(ExternalEffect::PublishedFilesystem));
-        if let Some(provider) = publication {
-            let (broker, credential) = match &provider.config().kind {
-                ProviderKind::Local { broker, .. } => {
-                    (broker.as_ref(), CredentialSource::LocalBrokerKey)
-                }
-                ProviderKind::Broker(broker) => (Some(broker), CredentialSource::NativeAccess),
-            };
-            if let Some(broker) = broker {
-                for purpose in [
-                    ServicePurpose::PresenceRead,
-                    ServicePurpose::PresencePublish,
-                    ServicePurpose::HubWrite,
-                ] {
-                    rules.push(ServiceRuleInput::Remote {
-                        origin: ServiceOrigin::Runtime,
-                        binding: RemoteServiceBindingInput::Broker {
-                            provider: provider.name(),
-                            purpose,
-                            endpoint: &broker.endpoint,
-                            resource: broker.mcp_resource.as_deref(),
-                        },
-                        credential,
-                        incoming: None,
-                    });
-                }
-                if credential == CredentialSource::NativeAccess {
-                    rules.push(ServiceRuleInput::Remote {
-                        origin: ServiceOrigin::Runtime,
-                        binding: RemoteServiceBindingInput::Broker {
-                            provider: provider.name(),
-                            purpose: ServicePurpose::HubRead,
-                            endpoint: &broker.endpoint,
-                            resource: broker.mcp_resource.as_deref(),
-                        },
-                        credential,
-                        incoming: None,
-                    });
-                }
-            }
-        }
-        if let (Some(browser), Some(snapshot)) = (&task_config, &web_provider_snapshot) {
-            for name in browser.browser_providers() {
-                if let Some(provider) = snapshot.document().provider(name)
-                    && let ProviderKind::Broker(broker) = &provider.config().kind
-                {
-                    for purpose in [
-                        ServicePurpose::HubRead,
-                        ServicePurpose::HubWrite,
-                        ServicePurpose::RecordStorage,
-                    ] {
-                        rules.push(ServiceRuleInput::Remote {
-                            origin: ServiceOrigin::Web,
-                            binding: RemoteServiceBindingInput::Broker {
-                                provider: provider.name(),
-                                purpose,
-                                endpoint: &broker.endpoint,
-                                resource: broker.mcp_resource.as_deref(),
-                            },
-                            credential: CredentialSource::IncomingBearer,
-                            incoming: None,
-                        });
-                    }
-                    for (purpose, service) in [
-                        (ServicePurpose::Embedding, &provider.config().embedding),
-                        (ServicePurpose::Rerank, &provider.config().rerank),
-                    ] {
-                        if matches!(service, AiService::Broker) {
-                            rules.push(ServiceRuleInput::Remote {
-                                origin: ServiceOrigin::Web,
-                                binding: RemoteServiceBindingInput::Broker {
-                                    provider: provider.name(),
-                                    purpose,
-                                    endpoint: &broker.endpoint,
-                                    resource: broker.mcp_resource.as_deref(),
-                                },
-                                credential: CredentialSource::IncomingBearer,
-                                incoming: None,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        let mut administrative = vec![
+        // The installation owner also administers profiles, grants and caches.
+        runtime_permissions.extend([
             Permission::ManageCache,
             Permission::ManageAuthProfiles,
             Permission::ManageAccessGrants,
             Permission::External(ExternalEffect::NativeLaunch),
-            Permission::Configure,
-            Permission::External(ExternalEffect::PublishedFilesystem),
-            Permission::Read(Module::Memory),
-            Permission::Read(Module::Task),
-            Permission::Read(Module::Ast),
-            Permission::Read(Module::Knowledge),
-            Permission::Read(Module::Hub),
             Permission::InspectGit,
-            Permission::WriteMemory,
-            Permission::WriteOwnTask,
-        ];
+        ]);
         if crate::foreground_dream::enabled(config)? {
-            administrative.push(Permission::WriteFencedMemory);
+            runtime_permissions.push(Permission::WriteFencedMemory);
         }
-        let origin = |ordinary, administrative| SourceAuthorityPolicy {
-            ordinary,
-            administrative,
-            sessions: AdminSessionPolicy {
-                lifetime: Duration::from_secs(15 * 60),
-                maximum: Duration::from_secs(60 * 60),
-            },
-        };
-        let mut authority = IssuerAuthorityPolicy::new(
-            origin(&runtime_permissions, &administrative),
-            origin(&local_permissions, &[]),
-            IssuerLimits {
-                max_permissions: entries,
-                max_scope_bytes: bytes,
-                max_parent_bearer_bytes: scalar,
-            },
-            ServiceAuthorityInput {
-                rules: &rules,
-                limits: ServiceAdmissionLimits {
-                    max_rules: entries,
-                    max_binding_bytes: bytes,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .map_err(io_error)?
-        .with_native_installation_permissions(&[
-            Permission::Configure,
-            Permission::ManageCache,
-            Permission::External(ExternalEffect::PublishedFilesystem),
-        ])
-        .map_err(io_error)?;
-        if let Some(browser) = &task_config {
-            for provider in browser.browser_providers() {
-                authority = authority
-                    .with_incoming_user_permissions(
-                        provider,
-                        &if browser.knowledge_conversations() {
-                            vec![
-                                Permission::ReadUser,
-                                Permission::Read(Module::Memory),
-                                Permission::Read(Module::Knowledge),
-                                Permission::MutateUser,
-                                Permission::MutateModule(Module::Knowledge),
-                                Permission::WriteMemory,
-                                Permission::WriteFencedMemory,
-                            ]
-                        } else {
-                            vec![
-                                Permission::ReadUser,
-                                Permission::Read(Module::Memory),
-                                Permission::MutateUser,
-                                Permission::WriteMemory,
-                                Permission::WriteFencedMemory,
-                            ]
-                        },
-                    )
-                    .map_err(io_error)?
-                    .with_web_imported_knowledge_read(provider)
-                    .map_err(io_error)?
-                    .with_web_imported_ast_read(provider)
-                    .map_err(io_error)?;
-                authority = authority
-                    .with_web_installed_hub_read(provider)
-                    .map_err(io_error)?;
-            }
-        }
+        let web = task_config.as_ref().map_or_else(Vec::new, |browser| {
+            browser
+                .browser_providers()
+                .iter()
+                .map(|provider| WebPolicy {
+                    provider: provider.clone(),
+                    user: if browser.knowledge_conversations() {
+                        vec![
+                            Permission::ReadUser,
+                            Permission::Read(Module::Memory),
+                            Permission::Read(Module::Knowledge),
+                            Permission::MutateUser,
+                            Permission::MutateModule(Module::Knowledge),
+                            Permission::WriteMemory,
+                            Permission::WriteFencedMemory,
+                        ]
+                    } else {
+                        vec![
+                            Permission::ReadUser,
+                            Permission::Read(Module::Memory),
+                            Permission::MutateUser,
+                            Permission::WriteMemory,
+                            Permission::WriteFencedMemory,
+                        ]
+                    },
+                    imported_reads: true,
+                })
+                .collect()
+        });
         let startup = StartupPolicy {
-            document: AuthDocumentLimits::new(bytes).map_err(io_error)?,
             profiles: ProfileLimits {
                 bytes,
                 nodes: number(&policy, ResourceSetting::ContentNodes)?,
@@ -2157,11 +1799,16 @@ impl ForegroundSource {
                 providers: entries,
                 profiles: entries,
             },
-            authority,
-            ttl: TtlPolicy {
-                ttl: Duration::from_secs(30 * 60),
-                maximum: Duration::from_secs(24 * 60 * 60),
-                refresh_margin: Duration::from_secs(60),
+            authority: AuthPolicy {
+                runtime: runtime_permissions,
+                local: local_permissions,
+                native: vec![
+                    Permission::Configure,
+                    Permission::ManageCache,
+                    Permission::External(ExternalEffect::PublishedFilesystem),
+                ],
+                web,
+                native_refresh_margin: Duration::ZERO,
             },
         };
         // Configuration may gain an active Native profile after startup. The
@@ -2175,9 +1822,7 @@ impl ForegroundSource {
             None,
             &[],
         )));
-        let auth = Arc::new(
-            DaemonAuth::start(installation, &trusted, startup, original).map_err(io_error)?,
-        );
+        let auth = Arc::new(DaemonAuth::start(installation, startup, original).map_err(io_error)?);
         let mut owner = Self {
             project_control: None,
             auth,
@@ -2212,47 +1857,18 @@ impl ForegroundSource {
         let configured = (|| -> io::Result<()> {
             // D0 has a real default provider, without creating an account or login.
             {
-                use graphit_auth::profile_manager::{
-                    NativeProfileManager, ProfileManagerAuthority,
-                };
-                let key = owner
-                    .auth
-                    .runtime()
-                    .check(original.snapshot())
+                use graphit_auth::profile_manager::NativeProfileManager;
+                let caller = owner.auth.issuer().installation_principal();
+                let manager = NativeProfileManager::new(owner.auth.issuer(), &caller, original)
                     .map_err(io_error)?;
-                let raw = std::str::from_utf8(key.secret(original.snapshot()).map_err(io_error)?)
-                    .map_err(io_error)?;
-                let caller = owner
-                    .auth
-                    .issuer()
-                    .authenticate_runtime(raw, original)
-                    .map_err(io_error)?;
-                let session = owner
-                    .auth
-                    .issuer()
-                    .bootstrap_admin(&caller)
-                    .map_err(io_error)?;
-                let parent = owner
-                    .auth
-                    .issuer()
-                    .admin_parent(&caller, &session)
-                    .map_err(io_error)?;
-                let manager = NativeProfileManager::new(owner.auth.issuer());
-                let snapshot = manager
-                    .begin(ProfileManagerAuthority::Admin(&parent))
-                    .map_err(io_error)?;
+                let snapshot = manager.snapshot().map_err(io_error)?;
                 if snapshot.providers().next().is_none() {
-                    let revision = snapshot.revision();
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_err(io_error)?
                         .as_secs();
                     manager
-                        .ensure_default_local(
-                            snapshot,
-                            revision,
-                            i64::try_from(now).map_err(io_error)?,
-                        )
+                        .ensure_default_local(i64::try_from(now).map_err(io_error)?)
                         .map_err(io_error)?;
                 }
             }
@@ -2389,7 +2005,7 @@ impl ForegroundSource {
                     .expect("captured verifier cache"),
             ))?;
             server.attach_role_tools(config.clone())?;
-            server.attach_now(owner.broker_verifiers.clone(), config)?;
+            server.attach_now(config)?;
             server.attach_human_activity(Arc::clone(&owner.dream_activity))?;
             if let Some(user) = &owner.user_dream {
                 server.attach_user_activity(user.activity_sender())?;
@@ -2470,7 +2086,7 @@ impl ForegroundSource {
         &mut self,
         pending: &crate::foreground_project_control::PendingCommand,
         original: &RequestContext<'_>,
-        caller: &graphit_auth::AuthenticatedCaller<'_>,
+        caller: &graphit_auth::Principal,
         installation: &InstallationPaths,
         config: &ConfigSnapshot,
         environment: &[(std::ffi::OsString, std::ffi::OsString)],
@@ -2555,9 +2171,8 @@ impl ForegroundSource {
                 installation,
                 number(&self.policy, ResourceSetting::ContentInputBytes)?,
             )?;
-            caller.authorize(Permission::Configure).map_err(io_error)?;
+            authorize(caller, Permission::Configure).map_err(io_error)?;
             phase = "inventory_registration";
-            let captured = PublicationScope::project(&paths, *project_id)?;
             let captured_inventory =
                 graphit_core::project_inventory::ProjectInventoryObservation::observe(
                     &paths,
@@ -2575,10 +2190,6 @@ impl ForegroundSource {
             selected_version = Some(observed_version.version().to_owned());
             let selection = (paths, *project_id, observed_version);
             phase = "project_trust";
-
-            self.auth
-                .trust_project_root(caller, original, &captured)
-                .map_err(io_error)?;
             trusted = Some(true);
             original.check()?;
             let replaced = previous.projects.iter().any(|(paths, id, version)| {
@@ -2598,7 +2209,7 @@ impl ForegroundSource {
                     .await?;
             }
             original.check()?;
-            caller.authorize(Permission::Configure).map_err(io_error)?;
+            authorize(caller, Permission::Configure).map_err(io_error)?;
             let mut desired: Vec<_> = previous
                 .projects
                 .iter()
@@ -2720,7 +2331,7 @@ impl ForegroundSource {
 
     async fn publish_live_inventory(
         &self,
-        caller: &graphit_auth::AuthenticatedCaller<'_>,
+        caller: &graphit_auth::Principal,
         original: &RequestContext<'_>,
         installation: &InstallationPaths,
         config: &ConfigSnapshot,
@@ -2739,15 +2350,6 @@ impl ForegroundSource {
             &client,
             &self.auth,
             caller,
-            if matches!(provider.config().kind, ProviderKind::Broker(_)) {
-                InventoryCredentialMode::BrokerNative(
-                    self.broker_verifiers
-                        .as_deref()
-                        .ok_or(io::ErrorKind::InvalidInput)?,
-                )
-            } else {
-                InventoryCredentialMode::LocalBrokerKey
-            },
             original,
             number(&self.policy, ResourceSetting::ContentInputBytes)?,
         )
@@ -2776,35 +2378,32 @@ impl ForegroundSource {
         )
         .map_err(io_error)?;
         let auth = Arc::clone(&self.auth);
-        let runtime = auth.runtime().check(request.snapshot()).map_err(io_error)?;
-        let credential = std::str::from_utf8(runtime.secret(request.snapshot()).map_err(io_error)?)
-            .map_err(io_error)?;
-        let caller = auth
+        let caller = auth.issuer().installation_principal();
+        let service = auth
             .issuer()
-            .authenticate_runtime(credential, &request)
+            .service(&caller, pending.purpose)
             .map_err(io_error)?;
-        let mut service = auth
-            .issuer()
-            .capture_service(&caller, pending.purpose)
-            .map_err(io_error)?;
-        let lease = service.local().map_err(io_error)?;
-        match lease.binding().map_err(io_error)? {
-            graphit_auth::ServiceBindingView::Local {
+        match service.binding() {
+            ServiceBinding::Local {
                 provider,
                 purpose,
                 execution,
-            } if provider == pending.provider
-                && purpose == pending.purpose
-                && execution == pending.execution => {}
+            } if *provider == pending.provider
+                && *purpose == pending.purpose
+                && *execution == pending.execution => {}
             _ => return Err(io::ErrorKind::PermissionDenied.into()),
         }
-        let expected = crate::foreground_memory_jobs::expected_local_model(&installation, &lease)?
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "selected local model slot is absent",
-                )
-            })?;
+        let expected = crate::foreground_memory_jobs::expected_local_model(
+            &installation,
+            &service,
+            request.snapshot(),
+        )?
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "selected local model slot is absent",
+            )
+        })?;
         if self.memory_jobs.is_none() {
             self.memory_jobs = Some(ForegroundMemoryJobs::new(
                 Arc::clone(&auth),
@@ -2832,7 +2431,6 @@ impl ForegroundSource {
             .ok_or(io::ErrorKind::NotConnected)?
             .ensure_process(&installation, environment, &request)
             .await?;
-        lease.check().map_err(io_error)?;
         pending.original.check()?;
         if pending.purpose == ServicePurpose::Rerank {
             self.requested_local_rerank = Some((pending.provider.clone(), expected.config_id()));
@@ -2876,17 +2474,11 @@ impl ForegroundSource {
             Err(_) => return failure(StatusCode::GATEWAY_TIMEOUT, "original", None, None),
         };
         let auth = Arc::clone(&self.auth);
-        let caller = match auth
-            .issuer()
-            .authenticate_runtime(&pending.credential, &original)
-        {
+        let caller = match auth.issuer().authenticate_runtime(&pending.credential) {
             Ok(caller) => caller,
             Err(_) => return failure(StatusCode::UNAUTHORIZED, "authentication", None, None),
         };
-        if !matches!(
-            caller.authorize(Permission::Configure),
-            Ok(graphit_auth::Obligation::Unconditional)
-        ) {
+        if authorize(&caller, Permission::Configure).is_err() {
             return failure(StatusCode::FORBIDDEN, "configure", None, None);
         }
         if let ProjectCommand::MaintainCheckout { .. } = &pending.command {

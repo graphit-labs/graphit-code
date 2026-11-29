@@ -88,7 +88,6 @@ async fn real_broker_web_now_native_heads_updates_scopes_and_owned_shutdown() {
         Brand::default(),
         NativeBinding::Codex,
         &["project", "denied-sibling"],
-        &[],
     );
     let remote = support::fixture(
         &[Permission::Read(Module::Task)],
@@ -104,7 +103,7 @@ async fn real_broker_web_now_native_heads_updates_scopes_and_owned_shutdown() {
         checked(f.server.attach_tasks(tasks_policy),"productive Task composition");
         let key=ConfigKey::new("broker.allow_loopback_http").unwrap();
         let config=ConfigSnapshot::new(f.paths.brand(),[ConfigSnapshot::capture_environment(f.paths.brand(),std::slice::from_ref(&key),[(key.environment_variable(f.paths.brand()).into(),"true".into())]).unwrap()]).unwrap();
-        checked(f.server.attach_now(None,&config),"productive Now composition");
+        checked(f.server.attach_now(&config),"productive Now composition");
         let tasks=f.server.task_server().unwrap();
         let revision=crate::task_server::tests::browser_provider(&tasks,&f.raw,wire(&broker.ready,"endpoint"),false);
         let session=crate::task_server::tests::seed_browser(&tasks,&f.raw,"save",json!({"kind":"session","title":"Native Now session","description":"Web stream observation","strategy":"Existing native heads"})).await;

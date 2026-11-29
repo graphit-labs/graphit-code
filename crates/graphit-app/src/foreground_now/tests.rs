@@ -1,13 +1,12 @@
 use super::*;
 use graphit_auth::{
-    AdminSessionPolicy, IssuerAuthorityPolicy, IssuerLimits, ServiceAdmissionLimits,
-    ServiceAuthorityInput, SourceAuthorityPolicy, TtlPolicy,
+    AuthPolicy,
     profile::{
-        AiService, AuthDocument, BrokerService, ProfileLimits, ProviderConfig, S3Location, S3Source,
+        AiService, AuthDocument, BrokerService, ProfileLimits, ProviderConfig, ProviderKind,
+        S3Location, S3Source,
     },
 };
 use graphit_core::{
-    auth_document::AuthDocumentLimits,
     brand::Brand,
     config::ConfigSnapshot,
     project_identity::{ProjectIdentityStore, ProjectMetadata},
@@ -36,14 +35,6 @@ impl Fixture {
             HubResourcePolicy::resolve(&ConfigSnapshot::new(paths.brand(), []).unwrap()).unwrap();
         let stop = Cancellation::default();
         let original = policy.request_context(Instant::now(), &stop).unwrap();
-        let source = || SourceAuthorityPolicy {
-            ordinary: &[],
-            administrative: &[],
-            sessions: AdminSessionPolicy {
-                lifetime: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-            },
-        };
         let profiles = ProfileLimits {
             bytes: 65536,
             nodes: 4096,
@@ -55,39 +46,15 @@ impl Fixture {
         let auth = Arc::new(
             DaemonAuth::start(
                 &paths,
-                &[],
                 StartupPolicy {
-                    document: AuthDocumentLimits::new(65536).unwrap(),
                     profiles,
-                    authority: IssuerAuthorityPolicy::new(
-                        source(),
-                        source(),
-                        IssuerLimits {
-                            max_permissions: 64,
-                            max_scope_bytes: 65536,
-                            max_parent_bearer_bytes: 1024,
-                        },
-                        ServiceAuthorityInput {
-                            rules: &[],
-                            limits: ServiceAdmissionLimits {
-                                max_rules: 4,
-                                max_binding_bytes: 8192,
-                            },
-                            native_refresh_margin: Duration::ZERO,
-                        },
-                    )
-                    .unwrap(),
-                    ttl: TtlPolicy {
-                        ttl: Duration::from_secs(900),
-                        maximum: Duration::from_secs(3600),
-                        refresh_margin: Duration::from_secs(120),
-                    },
+                    authority: AuthPolicy::default(),
                 },
                 &original,
             )
             .unwrap(),
         );
-        let mut document = AuthDocument::new(profiles, &original).unwrap();
+        let mut document = AuthDocument::new(profiles).unwrap();
         document
             .add_provider(
                 "now".into(),
@@ -107,9 +74,7 @@ impl Fixture {
                         source: S3Source::BrokerScope,
                     },
                 },
-                document.revision(),
                 1,
-                &original,
             )
             .unwrap();
         let root = directory.path().join("project");
@@ -234,30 +199,21 @@ fn closed_and_deadline_notices_recover_without_retrying_local_or_authority_failu
     assert!(!reconnectable(&io::Error::other(NowPublisherError::from(
         io::Error::from(io::ErrorKind::TimedOut)
     ))));
-    assert!(!reconnectable(&io::Error::other(
-        NowPublisherError::DifferentOriginal
-    )));
     for error in [
         graphit_auth::AuthError::Denied,
         graphit_auth::AuthError::Expired,
         graphit_auth::AuthError::Request,
-        graphit_auth::AuthError::State,
         graphit_auth::AuthError::Invalid,
     ] {
         let error = io::Error::other(NowPublisherError::from(ServiceUseError::Auth(error)));
         assert!(!reconnectable(&error));
         assert!(!ForegroundNow::needs_native_refresh(&error));
     }
-    for error in [
-        ServiceUseError::Auth(graphit_auth::AuthError::Io),
-        ServiceUseError::Store(graphit_auth::store::AuthStoreError::Core(
-            graphit_core::auth_document::AuthDocumentError::Io,
-        )),
-    ] {
-        let error = io::Error::other(NowPublisherError::from(error));
-        assert!(reconnectable(&error));
-        assert!(!ForegroundNow::needs_native_refresh(&error));
-    }
+    let error = io::Error::other(NowPublisherError::from(ServiceUseError::Auth(
+        graphit_auth::AuthError::Unavailable,
+    )));
+    assert!(reconnectable(&error));
+    assert!(!ForegroundNow::needs_native_refresh(&error));
     let disguised = io::Error::other("NeedsRefresh private-path/private-token");
     assert!(!ForegroundNow::needs_native_refresh(&disguised));
 }
@@ -408,7 +364,7 @@ async fn inventory_refresh_requires_the_exact_unsent_auth_admission() {
     for effect in [NetworkEffect::MayHaveApplied, NetworkEffect::NotSent] {
         let error = io::Error::other(OwnInventoryPublicationFailure::Admission {
             source: InventoryAdmissionFailure::Auth(ServiceUseError::Auth(
-                graphit_auth::AuthError::Io,
+                graphit_auth::AuthError::Unavailable,
             )),
             effect,
         });

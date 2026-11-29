@@ -1,9 +1,7 @@
-//! LocalLink to one authored Resources tree under independent Web source/read and target mutation admissions.
+//! LocalLink to one authored Resources tree under an independent Web source read and target mutation.
 use super::{EffectContext, Project, denied, local_input::LocalInstall};
-use graphit_auth::{
-    ProjectReadModule, ProjectRecordAuthority, ProjectSelection,
-    broker::project_access::{BrokerProjectCaller, BrokerProjectScope, BrokerRecordRead},
-};
+use graphit_auth::{Permission, ProjectSelection};
+use graphit_core::module_settings::Module;
 use graphit_core::{
     artifact_store::{
         ArtifactStore, CapturedSourceReader, CopyPolicy, PublicationScope, SourceReadLimits,
@@ -50,29 +48,23 @@ pub(super) async fn apply(
         .ok_or(io::ErrorKind::NotFound)?;
     let source_scope = PublicationScope::project(source_paths, *source_id)?;
 
-    let authority = ProjectRecordAuthority::new(state.auth.issuer());
-    let source_read = authority
-        .admit_broker_read(BrokerRecordRead {
-            caller: BrokerProjectCaller::Web(ctx.caller),
-            verifier: ctx.verifier,
-            backend: ctx.backend,
-            original,
-            provider: ctx.provider,
-            scope: BrokerProjectScope {
-                installation: state.auth.installation(),
-                project: ProjectSelection {
-                    scope: &source_scope,
-                    version: source_version,
-                },
-                providers: &[],
+    state
+        .auth
+        .issuer()
+        .broker_project(
+            ctx.caller,
+            ctx.backend,
+            ProjectSelection {
+                scope: &source_scope,
+                version: source_version,
             },
-            module: ProjectReadModule::Hub,
-        })
+            Permission::Read(Module::Hub),
+            original,
+        )
         .await
         .map_err(denied)?;
     let before_capture = || -> io::Result<()> {
         (ctx.current)()?;
-        source_read.recheck().map_err(denied)?;
         if !state
             .live_projects
             .is_active(source_paths, *source_id, source_version)?
@@ -179,7 +171,6 @@ pub(super) async fn apply(
     outcome["project"] = project_id.to_string().into();
     outcome["project_version"] = version.version().into();
     outcome["binding"] = serde_json::to_value(input.binding).map_err(io::Error::other)?;
-    ctx.admission.recheck_for_effect().await.map_err(denied)?;
     current()?;
     let core = ArtifactStore::new(consumer_scope.clone(), policy.artifacts());
     let coordinator =

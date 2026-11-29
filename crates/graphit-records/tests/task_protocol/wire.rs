@@ -1,4 +1,4 @@
-use graphit_auth::ProjectWriteOperation as Op;
+use graphit_auth::Permission as P;
 use graphit_records::{task_protocol::*, task_spec::FieldUpdate};
 use serde_json::json;
 
@@ -101,17 +101,17 @@ fn field_presence_distinguishes_keep_from_clear() {
 }
 
 #[test]
-fn classification_accepts_the_task_admission_family() {
+fn classification_accepts_the_task_permission_family() {
     let save = write(json!({"operation":"save","input":{"id":ID}})).unwrap();
     let note = write(json!({"operation":"note","input":{"id":ID,"body":"b"}})).unwrap();
-    assert_eq!(save.required_operation(), Op::Task);
-    assert_eq!(note.required_operation(), Op::OwnTask);
-    assert!(save.accepts(Op::Task) && save.accepts(Op::CoordinateTask));
-    assert!(!save.accepts(Op::OwnTask) && !save.accepts(Op::Memory));
-    assert!(
-        note.accepts(Op::OwnTask) && note.accepts(Op::Task) && note.accepts(Op::CoordinateTask)
+    assert_eq!(
+        save.accepted_permissions(),
+        &[P::WriteTask, P::CoordinateTask]
     );
-    assert!(!note.accepts(Op::Memory));
+    assert_eq!(
+        note.accepted_permissions(),
+        &[P::WriteOwnTask, P::WriteTask, P::CoordinateTask]
+    );
 }
 
 #[test]

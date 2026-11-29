@@ -210,61 +210,6 @@ impl BrokerMetadata {
         Ok(endpoint)
     }
 }
-/// Only a locally verified signed access token constructs this identity proof.
-pub struct AuthenticatedBrokerCaller<'a> {
-    bearer: &'a str,
-    issuer: &'a str,
-    provider_revision: u64,
-    subject: String,
-    username: Option<String>,
-    organization: Option<String>,
-    teams: Vec<String>,
-    expires_at: SystemTime,
-    expires_mono: Instant,
-    original: &'a SnapshotContext,
-    source: &'a BrokerVerifier,
-}
-impl AuthenticatedBrokerCaller<'_> {
-    pub fn subject(&self) -> &str {
-        &self.subject
-    }
-    pub fn username(&self) -> Option<&str> {
-        self.username.as_deref()
-    }
-    pub fn organization(&self) -> Option<&str> {
-        self.organization.as_deref()
-    }
-    pub fn teams(&self) -> &[String] {
-        &self.teams
-    }
-    pub fn issuer(&self) -> &str {
-        self.issuer
-    }
-    pub fn provider_revision(&self) -> u64 {
-        self.provider_revision
-    }
-    pub fn expires_at(&self) -> SystemTime {
-        self.expires_at
-    }
-    pub fn bearer_for_broker(&self) -> &str {
-        self.bearer
-    }
-    pub fn check(
-        &self,
-        verifier: &BrokerVerifier,
-        context: BrokerRequestContext<'_>,
-    ) -> Result<(), BrokerError> {
-        verifier.check_proof(
-            self.source,
-            self.original,
-            self.provider_revision,
-            self.expires_at,
-            self.expires_mono,
-            context,
-        )
-    }
-}
-
 #[derive(Clone, Copy)]
 struct Moment {
     utc: SystemTime,
@@ -359,6 +304,9 @@ impl BrokerVerifier {
     pub fn endpoint(&self) -> &str {
         &self.endpoint
     }
+    pub fn resource(&self) -> Option<&str> {
+        self.resource.as_deref()
+    }
     pub(crate) fn matches_service_binding(
         &self,
         endpoint: &str,
@@ -378,23 +326,24 @@ impl BrokerVerifier {
         context.check()?;
         Ok(entry.metadata.clone())
     }
-    pub async fn verify<'a>(
-        &'a self,
-        raw: &'a str,
-        context: BrokerRequestContext<'a>,
-    ) -> Result<AuthenticatedBrokerCaller<'a>, BrokerError> {
+    /// Verify an Incoming MCP access token (signature, issuer, audience, expiry).
+    pub async fn verify(
+        &self,
+        raw: &str,
+        context: BrokerRequestContext<'_>,
+    ) -> Result<crate::BrokerIdentity, BrokerError> {
         if self.resource.is_none() {
             return Err(BrokerError::InvalidPolicy);
         }
         self.verify_access(raw, TokenPurpose::IncomingMcp, context)
             .await
     }
-    async fn verify_access<'a>(
-        &'a self,
-        raw: &'a str,
+    async fn verify_access(
+        &self,
+        raw: &str,
         purpose: TokenPurpose<'_>,
-        context: BrokerRequestContext<'a>,
-    ) -> Result<AuthenticatedBrokerCaller<'a>, BrokerError> {
+        context: BrokerRequestContext<'_>,
+    ) -> Result<crate::BrokerIdentity, BrokerError> {
         context.check()?;
         let anchor = self.clock.now();
         let kid = self.preflight(raw, purpose, context)?;
@@ -423,18 +372,15 @@ impl BrokerVerifier {
             .checked_add(remaining)
             .ok_or(BrokerError::InvalidToken)?;
         self.current(expires_at, expires_mono, context)?;
-        Ok(AuthenticatedBrokerCaller {
-            bearer: raw,
-            issuer: &self.endpoint,
-            provider_revision: self.revision,
+        Ok(crate::BrokerIdentity {
+            issuer: self.endpoint.clone(),
             subject: claims.sub,
             username: claims.preferred_username.filter(|name| !name.is_empty()),
             organization: claims.organization,
             teams: claims.groups.unwrap_or_default(),
             expires_at,
-            expires_mono,
-            original: context.original,
-            source: self,
+            provider_revision: self.revision,
+            bearer: secrecy::SecretString::from(raw.to_owned()),
         })
     }
     fn current(
@@ -451,25 +397,6 @@ impl BrokerVerifier {
             Ok(())
         }
     }
-    fn check_proof(
-        &self,
-        source: &Self,
-        original: &SnapshotContext,
-        revision: u64,
-        utc: SystemTime,
-        mono: Instant,
-        context: BrokerRequestContext<'_>,
-    ) -> Result<(), BrokerError> {
-        context.check()?;
-        if !std::ptr::eq(self, source)
-            || revision != self.revision
-            || !original.same_request(context.original)
-        {
-            return Err(BrokerError::InvalidToken);
-        }
-        self.current(utc, mono, context)
-    }
-
     /// Verifies a native ID/access pair, without MCP UserInfo or permission grants.
     pub async fn verify_login<'a>(
         &'a self,
@@ -477,7 +404,7 @@ impl BrokerVerifier {
         access_token: &str,
         expected_nonce: &str,
         context: BrokerRequestContext<'a>,
-    ) -> Result<VerifiedNativeLogin<'a>, BrokerError> {
+    ) -> Result<VerifiedNativeLogin, BrokerError> {
         self.expected_input(expected_nonce)?;
         self.verify_pair(
             NativeInput {
@@ -499,7 +426,7 @@ impl BrokerVerifier {
         id_token: Option<&str>,
         expected_subject: &str,
         context: BrokerRequestContext<'a>,
-    ) -> Result<VerifiedNativeLogin<'a>, BrokerError> {
+    ) -> Result<VerifiedNativeLogin, BrokerError> {
         self.expected_input(expected_subject)?;
         self.verify_pair(
             NativeInput {
@@ -518,7 +445,7 @@ impl BrokerVerifier {
         &'a self,
         access_token: &str,
         context: BrokerRequestContext<'a>,
-    ) -> Result<VerifiedNativeLogin<'a>, BrokerError> {
+    ) -> Result<VerifiedNativeLogin, BrokerError> {
         if self.resource.is_some() {
             return Err(BrokerError::InvalidPolicy);
         }
@@ -548,7 +475,7 @@ impl BrokerVerifier {
         input: NativeInput<'_>,
         purposes: (TokenPurpose<'_>, TokenPurpose<'_>),
         context: BrokerRequestContext<'a>,
-    ) -> Result<VerifiedNativeLogin<'a>, BrokerError> {
+    ) -> Result<VerifiedNativeLogin, BrokerError> {
         context.check()?;
         let anchor = self.clock.now();
         let access_kid = self.preflight(input.access, purposes.1, context)?;
@@ -587,7 +514,7 @@ impl BrokerVerifier {
             .ok_or(BrokerError::InvalidToken)?;
         self.current(expires_at, expires_mono, context)?;
         Ok(VerifiedNativeLogin {
-            issuer: &self.endpoint,
+            issuer: self.endpoint.clone(),
             provider_revision: self.revision,
             subject: access.sub,
             username: access.preferred_username,
@@ -605,8 +532,6 @@ impl BrokerVerifier {
                 .transpose()?,
             expires_at,
             expires_mono,
-            source: self,
-            original: context.original,
         })
     }
     fn login_pair(
@@ -1120,9 +1045,9 @@ struct TokenKeys<'a> {
     id: Option<&'a str>,
 }
 
-/// A verified native credential result. It is never an MCP caller or role proof.
-pub struct VerifiedNativeLogin<'a> {
-    issuer: &'a str,
+/// Claims of a verified native ID/access token pair.
+pub struct VerifiedNativeLogin {
+    issuer: String,
     provider_revision: u64,
     subject: String,
     username: Option<String>,
@@ -1131,37 +1056,10 @@ pub struct VerifiedNativeLogin<'a> {
     profile_claims: Option<VerifiedNativeProfileClaims>,
     expires_at: SystemTime,
     expires_mono: Instant,
-    source: &'a BrokerVerifier,
-    original: &'a SnapshotContext,
 }
-impl VerifiedNativeLogin<'_> {
-    pub(crate) fn needs_service_refresh(
-        &self,
-        verifier: &BrokerVerifier,
-        context: BrokerRequestContext<'_>,
-        margin: Duration,
-    ) -> Result<bool, BrokerError> {
-        context.check()?;
-        // This opaque proof has already passed the existing native signature
-        // producer. Preserve its real binding before classifying its actual
-        // lifetime; never reinterpret a signature/issuer/audience failure.
-        if !std::ptr::eq(self.source, verifier)
-            || self.provider_revision != verifier.revision
-            || !self.original.same_request(context.original)
-        {
-            return Err(BrokerError::InvalidToken);
-        }
-        let now = verifier.clock.now();
-        let Some(utc) = self.expires_at.duration_since(now.utc).ok() else {
-            return Ok(true);
-        };
-        let Some(mono) = self.expires_mono.checked_duration_since(now.mono) else {
-            return Ok(true);
-        };
-        Ok(utc.min(mono) <= margin)
-    }
+impl VerifiedNativeLogin {
     pub fn issuer(&self) -> &str {
-        self.issuer
+        &self.issuer
     }
     pub fn provider_revision(&self) -> u64 {
         self.provider_revision
@@ -1169,8 +1067,6 @@ impl VerifiedNativeLogin<'_> {
     pub fn subject(&self) -> &str {
         &self.subject
     }
-    /// Identity attributes from the verified access JWT, never a permission.
-    /// Consumers must retain and check this proof's original lifetime.
     pub fn username(&self) -> Option<&str> {
         self.username.as_deref()
     }
@@ -1189,20 +1085,6 @@ impl VerifiedNativeLogin<'_> {
     }
     pub fn expires_at(&self) -> SystemTime {
         self.expires_at
-    }
-    pub fn check(
-        &self,
-        verifier: &BrokerVerifier,
-        context: BrokerRequestContext<'_>,
-    ) -> Result<(), BrokerError> {
-        verifier.check_proof(
-            self.source,
-            self.original,
-            self.provider_revision,
-            self.expires_at,
-            self.expires_mono,
-            context,
-        )
     }
 }
 fn checked_url(text: &str, max: usize) -> Result<Url, BrokerError> {

@@ -14,12 +14,10 @@ use graphit_auth::{
         oauth::{NativeOAuth, OAuthLimits},
     },
     profile::ProviderKind,
-    profile_manager::{
-        InteractiveLoginConfig, InteractiveLoginLimits, NativeProfileManager,
-        ProfileManagerAuthority,
-    },
+    profile_manager::{InteractiveLoginConfig, InteractiveLoginLimits, NativeProfileManager},
+    store::AuthPublicationEffect,
 };
-use graphit_core::{auth_document::publication::AuthPublicationEffect, file_lock::Cancellation};
+use graphit_core::file_lock::Cancellation;
 use graphit_daemon::auth_startup::DaemonAuth;
 use graphit_http::client::{ClientPolicy, Limits as NetworkLimits};
 use graphit_hub::{native::ContentLimits, policy::RequestContext};
@@ -188,34 +186,25 @@ async fn execute(
     send: &mpsc::Sender<Event>,
     accepted: oneshot::Sender<StatusCode>,
 ) -> io::Result<Event> {
-    let caller = match state.auth.issuer().authenticate_runtime(raw, original) {
+    let caller = match state.auth.issuer().authenticate_runtime(raw) {
         Ok(caller) => caller,
         Err(error) => {
             let _ = accepted.send(StatusCode::UNAUTHORIZED);
             return Err(io::Error::other(error));
         }
     };
-    let session = match state.auth.issuer().bootstrap_admin(&caller) {
-        Ok(session) => session,
-        Err(error) => {
-            let _ = accepted.send(StatusCode::FORBIDDEN);
-            return Err(io::Error::other(error));
-        }
-    };
-    let parent = match state.auth.issuer().admin_parent(&caller, &session) {
-        Ok(parent) => parent,
+    let manager = match NativeProfileManager::new(state.auth.issuer(), &caller, original) {
+        Ok(manager) => manager,
         Err(error) => {
             let _ = accepted.send(StatusCode::FORBIDDEN);
             return Err(io::Error::other(error));
         }
     };
     let _ = accepted.send(StatusCode::OK);
-    let manager = NativeProfileManager::new(state.auth.issuer());
-    let authority = || ProfileManagerAuthority::Admin(&parent);
     let selected = match &command {
         Command::Login(input) => Some(input.provider.clone()),
         Command::Refresh(_) => {
-            let snapshot = manager.begin(authority()).map_err(io::Error::other)?;
+            let snapshot = manager.snapshot().map_err(io::Error::other)?;
             let active = snapshot
                 .active_name()
                 .ok_or_else(|| io::Error::other("no active profile"))?;
@@ -231,7 +220,7 @@ async fn execute(
         _ => None,
     };
     let broker = if let Some(name) = selected {
-        let snapshot = manager.begin(authority()).map_err(io::Error::other)?;
+        let snapshot = manager.snapshot().map_err(io::Error::other)?;
         let provider = snapshot
             .providers()
             .find(|p| p.name() == name)
@@ -254,7 +243,6 @@ async fn execute(
                 auth_cli::device::login(
                     &input,
                     &manager,
-                    authority(),
                     &oauth,
                     move |prompt| {
                         announcement
@@ -279,7 +267,6 @@ async fn execute(
                 auth_cli::broker::login(
                     &input,
                     &manager,
-                    authority(),
                     &oauth,
                     InteractiveLoginConfig {
                         bind: "127.0.0.1:0".parse().map_err(io::Error::other)?,
@@ -301,9 +288,7 @@ async fn execute(
                 )
                 .await
             }
-            Command::Refresh(input) => {
-                auth_cli::broker::refresh(&input, &manager, authority(), &oauth, now()?).await
-            }
+            Command::Refresh(_) => auth_cli::broker::refresh(&manager, &oauth, now()?).await,
             _ => unreachable!("only login and refresh select a Broker"),
         };
         return match result {
@@ -314,7 +299,7 @@ async fn execute(
             }),
         };
     }
-    match auth_cli::execute(command, &manager, authority(), now()?) {
+    match auth_cli::execute(command, &manager, now()?) {
         Ok(CommandResult::Read(value)) => {
             original.snapshot().check()?;
             Ok(Event::Read { value })

@@ -10,8 +10,8 @@ use crate::{
     },
     references::ReferenceLimits,
 };
-use graphit_auth::{ProjectWriteAdmission, ProjectWriteOperation};
-use graphit_core::file_io::SnapshotContext;
+use graphit_auth::{Permission, Principal, authorize};
+use graphit_core::{file_io::SnapshotContext, module_settings::Module};
 use graphit_data::{
     knowledge_document_projection::{
         self as projection, KnowledgeDocumentProjectionError, KnowledgeDocumentProjectionLimits,
@@ -70,27 +70,20 @@ impl Error for NativeDocumentPublicationError {
 
 /// Publish a finite, explicit set of already compiled documents for the first time.
 ///
-/// The admission must authorize Knowledge on this exact original request. Checks precede
-/// preparation; Data rechecks at its own publication boundaries. All preparation succeeds
+/// The principal must hold Knowledge mutation. Checks precede preparation; Data
+/// authorizes again at its own publication boundary. All preparation succeeds
 /// before the first storage call. This does not update, adopt or retry an existing corpus.
 /// An empty set creates a published empty generation. Storage failures retain their cause;
 /// `Data(PartialDefault { .. })` retains the default generation already confirmed by Data.
 pub async fn publish_native_documents(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     documents: &[AuthoredDocumentInput<'_, '_>],
     limits: NativeDocumentPublicationLimits,
 ) -> Result<KnowledgeFirstPublication, NativeDocumentPublicationError> {
     let check = || -> Result<(), KnowledgeIndexError> {
-        if admission.operation() != ProjectWriteOperation::Knowledge {
-            return Err(KnowledgeIndexError::WrongAdmission);
-        }
-        original.check()?;
-        if !Arc::ptr_eq(original, admission.request()?.snapshot()) {
-            return Err(KnowledgeIndexError::DifferentRequest);
-        }
-        admission.recheck()?;
-        Ok(())
+        authorize(admission, Permission::MutateModule(Module::Knowledge))?;
+        Ok(original.check()?)
     };
     check().map_err(NativeDocumentPublicationError::Data)?;
     let mapping = prepare_native_authored_mapping(

@@ -1,7 +1,6 @@
 //! Thin Knowledge materialization followed by actual captured FILE republication.
 #[path = "../../graphit-data/tests/support/knowledge_reference_fixture.rs"]
 mod support;
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};
 use graphit_core::{
     artifact_store::{
         CapturedSourceReader, CopyLimits, CopyPolicy, RetainedBytesLimits, RetainedFileSet,
@@ -153,7 +152,7 @@ fn input<'d, 's>(
 }
 async fn read_docs(
     original: &std::sync::Arc<graphit_core::file_io::SnapshotContext>,
-    read: &graphit_auth::ProjectReadAdmission<'_>,
+    read: &graphit_auth::Principal,
 ) -> (KnowledgeGeneration, Vec<KnowledgeDocument>) {
     match read_native_knowledge_index(original, read, read_limits())
         .await
@@ -200,14 +199,7 @@ async fn real_public_knowledge_adapter_then_compiled_republication_changes_named
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let admin = issuer.bootstrap_admin(&caller)?;
-    let parent = issuer.admin_parent(&caller, &admin)?;
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer.verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let write = auth.admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)?;
+    let default_read = f.principal();
     let r = capture(
         &f,
         &ctx,
@@ -217,27 +209,25 @@ async fn real_public_knowledge_adapter_then_compiled_republication_changes_named
     let d = compile(&r, &ctx, "fallback");
     let first = publish_native_documents(
         ctx.snapshot(),
-        &write,
+        &default_read,
         &[input(&d, "a")],
         publication_limits(),
     )
     .await?
     .default;
-    let default_read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
     let (_, before) = read_docs(ctx.snapshot(), &default_read).await;
     let selected = branch(&f);
-    let scope = f.scope_for(&selected);
-    let read = auth.admit_authenticated_read(&caller, &ctx, scope, ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, scope, ProjectWriteOperation::Knowledge)?;
-    let (inherited, documents) = read_docs(ctx.snapshot(), &read).await;
+    let principal = f
+        .issuer()
+        .installation_principal()
+        .with_project(f.scope_for(&selected))?;
+    let (inherited, documents) = read_docs(ctx.snapshot(), &principal).await;
     assert!(inherited.inherited_target.is_some());
     assert_eq!(documents, before);
     let KnowledgeBranchMaterialization::Materialized {
         generation,
         inherited: observed,
-    } = materialize_native_document_branch(ctx.snapshot(), &read, &write, &inherited, limits())
+    } = materialize_native_document_branch(ctx.snapshot(), &principal, &inherited, limits())
         .await?
     else {
         panic!()
@@ -246,7 +236,7 @@ async fn real_public_knowledge_adapter_then_compiled_republication_changes_named
     assert_eq!(generation.version, first.version);
     assert!(generation.physical_branch.is_some());
     assert_eq!(generation.inherited_target, None);
-    assert_eq!(read_docs(ctx.snapshot(), &read).await.1, before);
+    assert_eq!(read_docs(ctx.snapshot(), &principal).await.1, before);
     let updated = capture(
         &f,
         &ctx,
@@ -256,8 +246,7 @@ async fn real_public_knowledge_adapter_then_compiled_republication_changes_named
     let compiled = compile(&updated, &ctx, "fallback");
     let result = republish_native_documents(
         ctx.snapshot(),
-        &read,
-        &write,
+        &principal,
         &generation,
         &[input(&compiled, "a")],
         NativeDocumentRepublicationLimits {
@@ -270,7 +259,7 @@ async fn real_public_knowledge_adapter_then_compiled_republication_changes_named
         result,
         KnowledgeDocumentUpdateResult::Updated { .. }
     ));
-    let (_, named) = read_docs(ctx.snapshot(), &read).await;
+    let (_, named) = read_docs(ctx.snapshot(), &principal).await;
     assert_eq!(named[0].body, compiled.whole_source());
     assert_eq!(named[0].title, "Changed");
     let (default, unchanged) = read_docs(ctx.snapshot(), &default_read).await;
@@ -279,7 +268,7 @@ async fn real_public_knowledge_adapter_then_compiled_republication_changes_named
     let KnowledgeReferencesRead::Published { read: refs, .. } =
         read_native_knowledge_reference_query(
             ctx.snapshot(),
-            &read,
+            &principal,
             KnowledgeReferenceQuery {
                 outgoing: Some("a"),
                 incoming: None,
@@ -304,31 +293,17 @@ async fn thin_adapter_retains_data_original_cancel_and_noop_contracts() -> Resul
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let principal = f.principal();
     let rows = h::prepare(ctx.snapshot(), &[page("a", &[])], &[], hlimits())?;
-    let first = publish_native_authored(ctx.snapshot(), &write, &rows, write_limits())
+    let first = publish_native_authored(ctx.snapshot(), &principal, &rows, write_limits())
         .await?
         .default;
     assert!(
-        matches!(materialize_native_document_branch(ctx.snapshot(),&read,&write,&first,limits()).await?,KnowledgeBranchMaterialization::Unchanged{generation} if generation==first)
+        matches!(materialize_native_document_branch(ctx.snapshot(),&principal,&first,limits()).await?,KnowledgeBranchMaterialization::Unchanged{generation} if generation==first)
     );
-    let other_cancel = Cancellation::default();
-    let other = request(&other_cancel);
-    assert!(matches!(
-        materialize_native_document_branch(other.snapshot(), &read, &write, &first, limits()).await,
-        Err(KnowledgeBranchMaterializationError::Data(
-            KnowledgeIndexError::DifferentRequest
-        ))
-    ));
     cancel.cancel();
     assert!(
-        matches!(materialize_native_document_branch(ctx.snapshot(),&read,&write,&first,limits()).await,Err(KnowledgeBranchMaterializationError::Data(KnowledgeIndexError::Request(ref e))) if e.kind()==std::io::ErrorKind::Interrupted)
+        matches!(materialize_native_document_branch(ctx.snapshot(),&principal,&first,limits()).await,Err(KnowledgeBranchMaterializationError::Data(KnowledgeIndexError::Request(ref e))) if e.kind()==std::io::ErrorKind::Interrupted)
     );
     Ok(())
 }

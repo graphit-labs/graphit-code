@@ -1,7 +1,7 @@
 //! Kimi's native REST/WS one-shot flow. Process retirement belongs to the registered owner.
 use crate::cli_codex_wire::{CodexWireError, CodexWireLimits, audit_json_frame};
-use graphit_auth::{ProjectReadAdmission, ProjectReadModule};
-use graphit_core::file_io::SnapshotContext;
+use graphit_auth::{Permission, Principal, authorize};
+use graphit_core::{file_io::SnapshotContext, module_settings::Module};
 use graphit_http::{
     client::{
         BoundedClient, ClientPolicy, Limits, NetworkError, NetworkRequest, NetworkRequestContext,
@@ -270,25 +270,6 @@ impl fmt::Display for KimiFailure {
 }
 impl Error for KimiFailure {}
 
-fn check_knowledge(
-    original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
-) -> Result<(), Cause> {
-    original.check().map_err(Cause::Context)?;
-    if admission.module() != ProjectReadModule::Knowledge {
-        return Err(Cause::Reason(KimiReason::Admission));
-    }
-    admission
-        .recheck()
-        .map_err(|error| Cause::Native(Box::new(error)))?;
-    let request = admission
-        .request()
-        .map_err(|error| Cause::Native(Box::new(error)))?;
-    if !Arc::ptr_eq(original, request.snapshot()) {
-        return Err(Cause::Reason(KimiReason::Admission));
-    }
-    Ok(())
-}
 fn audit(bytes: &[u8], limits: KimiLimits, original: &SnapshotContext) -> Result<(), Cause> {
     original.check().map_err(Cause::Context)?;
     audit_json_frame(bytes, &limits.wire, original)
@@ -433,16 +414,22 @@ struct Event<'a> {
     error: Option<&'a RawValue>,
 }
 
-/// Knowledge consumers retain their typed admission and exact original request.
+/// Run Kimi for a principal allowed to read Knowledge.
 pub async fn run_kimi<S: KimiSink>(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     endpoint: &KimiEndpoint,
     request: KimiRequest,
     limits: KimiLimits,
     sink: &mut S,
 ) -> Result<KimiReceipt, KimiFailure> {
-    let before = || check_knowledge(original, admission);
+    if authorize(principal, Permission::Read(Module::Knowledge)).is_err() {
+        return Err(KimiFailure {
+            receipt: Box::default(),
+            cause: Cause::Reason(KimiReason::Admission),
+        });
+    }
+    let before = || original.check().map_err(Cause::Context);
     run_checked(original, &before, endpoint, request, limits, sink).await
 }
 

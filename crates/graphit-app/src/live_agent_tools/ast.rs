@@ -1,4 +1,4 @@
-//! Per-call ReadAst admissions. The capture and its proofs live until the read joins.
+//! Per-call AST reads for Live. The capture lives until the read joins.
 use super::{CallContext, Error, invalid};
 use crate::{
     ast_source::SourceParameters,
@@ -7,11 +7,8 @@ use crate::{
     live_agent_ast::{self, CapturedAstContext},
     reference_explorer,
 };
-use graphit_auth::{
-    ProjectReadModule, ProjectRecordAuthority, ProjectSelection,
-    broker::project_access::{BrokerProjectCaller, BrokerProjectScope, BrokerRecordRead},
-};
-use graphit_core::artifact_store::PublicationScope;
+use graphit_auth::{Permission, ProjectSelection};
+use graphit_core::{artifact_store::PublicationScope, module_settings::Module};
 use serde_json::Value;
 use std::io;
 
@@ -116,7 +113,7 @@ async fn captured(
         Command::Source(input) => serde_json::to_value(capture.source(&input).await?)?,
         Command::Schema => capture.schema().await?,
         Command::Query(input) => capture.query(input).await?,
-        Command::Search(input) => capture.search(context.identity.0, input).await?,
+        Command::Search(input) => capture.search(input).await?,
     };
     capture.recheck()?;
     context.check_io()?;
@@ -165,17 +162,13 @@ pub(super) async fn read(
     }
     context.check_io()?;
     let r = context.resources;
-    let (caller, verifier, provider) = context.identity;
+    let principal = context.principal;
     let issuer = r.auth.issuer();
-    let hub = issuer.admit_web_installed_hub_read(
-        caller,
-        verifier,
-        context.original,
-        provider,
-        r.auth.installation(),
-    )?;
+    principal
+        .authorize_imported(Module::Hub)
+        .map_err(reference_explorer::Failure::from)?;
     let selectors =
-        live_agent_ast::select_contexts(r, &hub, source, std::iter::once(prepared.selection))?;
+        live_agent_ast::select_contexts(r, principal, source, std::iter::once(prepared.selection))?;
     let selected = selectors
         .first()
         .ok_or_else(|| invalid("selected_context_unavailable"))?;
@@ -189,24 +182,17 @@ pub(super) async fn read(
         let (paths, id, version) = project;
         let scope = PublicationScope::project(paths, *id)?;
 
-        let authority = ProjectRecordAuthority::new(issuer);
-        let read = authority
-            .admit_broker_read(BrokerRecordRead {
-                caller: BrokerProjectCaller::Web(caller),
-                verifier,
-                backend: context.backend,
-                original: context.original,
-                scope: BrokerProjectScope {
-                    installation: r.auth.installation(),
-                    project: ProjectSelection {
-                        scope: &scope,
-                        version,
-                    },
-                    providers: &[],
+        let read = issuer
+            .broker_project(
+                principal,
+                context.backend,
+                ProjectSelection {
+                    scope: &scope,
+                    version,
                 },
-                provider,
-                module: ProjectReadModule::Ast,
-            })
+                Permission::Read(Module::Ast),
+                context.original,
+            )
             .await
             .map_err(reference_explorer::Failure::from)?;
         context.check_io()?;
@@ -221,50 +207,35 @@ pub(super) async fn read(
         )
         .await?;
         let value = captured(context, &capture, command).await?;
-        read.recheck()?;
         r.require_active(project)?;
         value
     } else {
-        let read = issuer.admit_web_imported_ast_read(
-            caller,
-            verifier,
-            context.original,
-            provider,
-            r.auth.installation(),
-        )?;
+        principal
+            .authorize_imported(Module::Ast)
+            .map_err(reference_explorer::Failure::from)?;
+        let read = principal;
         let (id, version) = selected
             .imported
             .as_ref()
             .ok_or_else(|| invalid("selected_context_changed"))?;
         let registry = &source.policy().registry;
         let remote = crate::remote_native_mount::Selection::capture(
-            crate::remote_native_mount::ReadAdmission::Ast(&read),
+            read,
+            graphit_hub::ArtifactType::Ast,
+            context.original,
             registry,
             id,
             version,
         )
         .map_err(io::Error::other)?;
-        let value = if let Some(remote) = remote {
-            let mut service = issuer
-                .capture_imported_ast_hub_service(&read, remote.record().provider_name())
-                .map_err(io::Error::other)?;
-            let verifier = if service.mode().map_err(io::Error::other)?
-                == graphit_auth::ServiceMode::BrokerNative
-            {
-                Some(
-                    r.native_verifiers
-                        .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?
-                        .get(&mut service)
-                        .map_err(io::Error::other)?,
+        if let Some(remote) = remote {
+            let lease = issuer
+                .provider_service(
+                    read,
+                    graphit_auth::ServicePurpose::HubRead,
+                    remote.record().provider_name(),
                 )
-            } else {
-                None
-            };
-            let lease = match verifier.as_deref() {
-                Some(v) => service.native_credential(v).await,
-                None => service.credential(),
-            }
-            .map_err(io::Error::other)?;
+                .map_err(io::Error::other)?;
             let opened = crate::source_server::remote_native::open(
                 remote,
                 &lease,
@@ -279,21 +250,23 @@ pub(super) async fn read(
             .map_err(io::Error::other)?;
             context.check_io()?;
             let capture = live_agent_ast::capture_remote_imported(
-                selected, &server, source, &opened, &lease, &read,
+                selected, &server, source, &opened, &lease, read,
             )
             .await?;
             captured(context, &capture, command).await?
         } else {
             context.check_io()?;
-            let capture =
-                live_agent_ast::capture_local_imported(selected, &server, source, &read).await?;
+            let capture = live_agent_ast::capture_local_imported(
+                selected,
+                &server,
+                source,
+                read,
+                context.original,
+            )
+            .await?;
             captured(context, &capture, command).await?
-        };
-        read.recheck()?;
-        value
+        }
     };
-    live_agent_ast::select_contexts(r, &hub, source, std::iter::once(prepared.selection))?;
-    hub.recheck()?;
     Ok(value)
 }
 

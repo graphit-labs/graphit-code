@@ -4,14 +4,9 @@
 
 use crate::{
     now_subscription::{NowRecoveryCause, NowRemoteCode},
-    project_now::{
-        NowLocal, ProjectNowError, ProjectNowLimits, read_project_now, reauthorize_project_now,
-    },
+    project_now::{NowLocal, ProjectNowError, ProjectNowLimits, read_project_now},
 };
-use graphit_auth::{
-    AuthenticatedCaller, ProjectRecordAuthority, ScopeInput, ServiceBindingView,
-    ServiceCredentialLease, ServicePurpose, ServiceUseError,
-};
+use graphit_auth::{Principal, Service, ServiceBinding, ServicePurpose, ServiceUseError};
 use graphit_core::{artifact_store::StoreOwner, project_identity::ProjectId};
 use graphit_http::{
     client::NetworkRequestContext,
@@ -32,17 +27,14 @@ use std::{
     io::{self, Write},
     num::NonZeroUsize,
     pin::Pin,
-    sync::Arc,
     time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
 
-/// All authority and physical captures are real caller-owned producer objects.
+/// The principal whose selected PROJECT is observed and published.
 #[derive(Clone, Copy)]
-pub struct NowPublisherInput<'op, 'issuer> {
-    pub authority: &'op ProjectRecordAuthority<'issuer>,
-    pub caller: &'op AuthenticatedCaller<'issuer>,
-    pub scope: ScopeInput<'op>,
+pub struct NowPublisherInput<'op> {
+    pub principal: &'op Principal,
     pub heads: ProjectNowLimits,
 }
 
@@ -89,7 +81,6 @@ pub enum NowPublisherError {
     Http { status: u16, source: WebSocketError },
     InvalidScope,
     InvalidProtocol,
-    DifferentOriginal,
     WrongPurpose,
     Limit,
     Allocation,
@@ -178,10 +169,10 @@ type PendingObservation<'op> =
 
 /// Immutable channel under one Original, retaining its last genuine observation.
 /// At most one borrowed recomposition remains owned by this channel.
-pub struct NowPublisher<'op, 'issuer> {
-    lease: &'op ServiceCredentialLease<'issuer>,
-    original: &'op RequestContext<'issuer>,
-    input: NowPublisherInput<'op, 'issuer>,
+pub struct NowPublisher<'op, 'r> {
+    service: &'op Service,
+    original: &'op RequestContext<'r>,
+    input: NowPublisherInput<'op>,
     limits: NowPublisherLimits,
     instance_id: &'op str,
     project_id: ProjectId,
@@ -193,45 +184,41 @@ pub struct NowPublisher<'op, 'issuer> {
     pending: Option<PendingObservation<'op>>,
 }
 
-fn admitted(
-    lease: &ServiceCredentialLease<'_>,
-    original: &RequestContext<'_>,
-) -> Result<(), NowPublisherError> {
+fn admitted(service: &Service, original: &RequestContext<'_>) -> Result<(), NowPublisherError> {
     original.snapshot().check()?;
-    let result = lease.check();
-    original.snapshot().check()?;
-    result?;
-    if !Arc::ptr_eq(lease.original()?.snapshot(), original.snapshot()) {
-        return Err(NowPublisherError::DifferentOriginal);
-    }
+    service.check()?;
     Ok(())
 }
 
-/// Compose with actual module admissions, send the first publish, then await welcome.
-/// The caller retains the actual selection/verifier/credential and all scope captures.
-pub async fn start_now_publisher<'op, 'issuer>(
+/// Compose the principal's PROJECT Now, send the first publish, then await welcome.
+/// `service` is the principal's PresencePublish service; the caller retains it.
+pub async fn start_now_publisher<'op, 'r>(
     client: &WebSocketClient,
-    lease: &'op ServiceCredentialLease<'issuer>,
-    original: &'op RequestContext<'issuer>,
-    input: NowPublisherInput<'op, 'issuer>,
+    service: &'op Service,
+    original: &'op RequestContext<'r>,
+    input: NowPublisherInput<'op>,
     limits: NowPublisherLimits,
-) -> Result<NowPublisher<'op, 'issuer>, NowPublisherError> {
-    admitted(lease, original)?;
-    let StoreOwner::Installation { installation_id } = input.scope.installation.owner() else {
+) -> Result<NowPublisher<'op, 'r>, NowPublisherError> {
+    admitted(service, original)?;
+    let StoreOwner::Installation { installation_id } = input.principal.installation().owner()
+    else {
         return Err(NowPublisherError::InvalidScope);
     };
-    let project = input.scope.project.ok_or(NowPublisherError::InvalidScope)?;
+    let project = input
+        .principal
+        .project()
+        .map_err(|_| NowPublisherError::InvalidScope)?;
     let StoreOwner::Project { project_id } = project.scope.owner() else {
         return Err(NowPublisherError::InvalidScope);
     };
     let instance_id = installation_id.as_str();
     let project_id = *project_id;
     let version = project.version.version();
-    let ServiceBindingView::Broker {
+    let ServiceBinding::Broker {
         purpose: ServicePurpose::PresencePublish,
         endpoint,
         ..
-    } = lease.binding()?
+    } = service.binding()
     else {
         return Err(NowPublisherError::WrongPurpose);
     };
@@ -245,15 +232,17 @@ pub async fn start_now_publisher<'op, 'issuer>(
         .map_err(|_| NowPublisherError::InvalidProtocol)?
         .pop_if_empty()
         .extend(["v1", "realtime"]);
-    let raw = lease.credential()?.ok_or(NowPublisherError::WrongPurpose)?;
+    let raw = service
+        .credential()
+        .ok_or(NowPublisherError::WrongPurpose)?;
     let bearer = Zeroizing::new(format!("Bearer {raw}"));
     let mut value =
         HeaderValue::from_str(&bearer).map_err(|_| NowPublisherError::InvalidProtocol)?;
     value.set_sensitive(true);
     let mut headers = HeaderMap::new();
     headers.insert(header::AUTHORIZATION, value);
-    let observed = composed(input, lease, original, project_id).await?;
-    admitted(lease, original)?;
+    let observed = composed(input, service, original, project_id).await?;
+    admitted(service, original)?;
     let connected = client
         .connect(
             destination.as_str(),
@@ -261,29 +250,27 @@ pub async fn start_now_publisher<'op, 'issuer>(
             NetworkRequestContext::with_deadline(original.deadline(), original.cancellation()),
         )
         .await;
-    admitted(lease, original)?;
+    admitted(service, original)?;
     let mut socket = connected?;
-    let text = publication(
-        input,
-        lease,
-        original,
-        limits,
-        Publish {
+    let text = encode(
+        &Publish {
             op: "publish",
             instance_id,
             project_id,
             version,
             snapshot: &observed,
         },
+        original,
+        limits.command_bytes,
     )?;
     let published_at = Instant::now();
     let sent = socket.send(Message::Text(text)).await;
-    admitted(lease, original)?;
+    admitted(service, original)?;
     sent?;
     let (cadence, next_publication) = loop {
-        admitted(lease, original)?;
+        admitted(service, original)?;
         let received = socket.receive().await;
-        admitted(lease, original)?;
+        admitted(service, original)?;
         match received? {
             WebSocketRead::Message(Message::Text(text)) => {
                 match decode(&text, limits.control_bytes)? {
@@ -299,9 +286,9 @@ pub async fn start_now_publisher<'op, 'issuer>(
             _ => return Err(NowPublisherError::InvalidProtocol),
         }
     };
-    admitted(lease, original)?;
+    admitted(service, original)?;
     Ok(NowPublisher {
-        lease,
+        service,
         original,
         input,
         limits,
@@ -316,7 +303,7 @@ pub async fn start_now_publisher<'op, 'issuer>(
     })
 }
 
-impl<'op, 'issuer> NowPublisher<'op, 'issuer> {
+impl NowPublisher<'_, '_> {
     /// Publish on the negotiated tick while one real observation may be pending.
     /// Errors or abandonment drop the socket and the owned pending read together.
     pub async fn next(&mut self) -> Result<(), NowPublisherError> {
@@ -325,13 +312,13 @@ impl<'op, 'issuer> NowPublisher<'op, 'issuer> {
         if pending.is_none() {
             pending = Some(Box::pin(composed(
                 self.input,
-                self.lease,
+                self.service,
                 self.original,
                 self.project_id,
             )));
         }
         loop {
-            admitted(self.lease, self.original)?;
+            admitted(self.service, self.original)?;
             let received = receive_observation(
                 &mut socket,
                 self.next_publication,
@@ -339,25 +326,23 @@ impl<'op, 'issuer> NowPublisher<'op, 'issuer> {
                 &mut pending,
             )
             .await;
-            admitted(self.lease, self.original)?;
+            admitted(self.service, self.original)?;
             match received? {
                 WebSocketRead::Wakeup => {
-                    let text = publication(
-                        self.input,
-                        self.lease,
-                        self.original,
-                        self.limits,
-                        Publish {
+                    let text = encode(
+                        &Publish {
                             op: "publish",
                             instance_id: self.instance_id,
                             project_id: self.project_id,
                             version: self.version,
                             snapshot: &self.observed,
                         },
+                        self.original,
+                        self.limits.command_bytes,
                     )?;
-                    admitted(self.lease, self.original)?;
+                    admitted(self.service, self.original)?;
                     let sent = socket.send(Message::Text(text)).await;
-                    admitted(self.lease, self.original)?;
+                    admitted(self.service, self.original)?;
                     sent?;
                     self.next_publication = Instant::now()
                         .checked_add(self.cadence)
@@ -388,9 +373,9 @@ impl<'op, 'issuer> NowPublisher<'op, 'issuer> {
         let Some(socket) = self.socket.take() else {
             return Ok(());
         };
-        admitted(self.lease, self.original)?;
+        admitted(self.service, self.original)?;
         let result = socket.close(CloseCode::Normal).await;
-        admitted(self.lease, self.original)?;
+        admitted(self.service, self.original)?;
         result.map_err(Into::into)
     }
 }
@@ -425,56 +410,19 @@ async fn receive_observation(
 }
 
 async fn composed(
-    input: NowPublisherInput<'_, '_>,
-    lease: &ServiceCredentialLease<'_>,
+    input: NowPublisherInput<'_>,
+    service: &Service,
     original: &RequestContext<'_>,
     project_id: ProjectId,
 ) -> Result<NowLocal, NowPublisherError> {
-    admitted(lease, original)?;
-    let result = read_project_now(
-        input.authority,
-        input.caller,
-        original,
-        input.scope,
-        input.heads,
-    )
-    .await;
-    admitted(lease, original)?;
+    admitted(service, original)?;
+    let result = read_project_now(input.principal, original, input.heads).await;
+    admitted(service, original)?;
     let snapshot = result?;
     if snapshot.project_id() != project_id {
         return Err(NowPublisherError::InvalidScope);
     }
     Ok(snapshot)
-}
-
-fn publication(
-    input: NowPublisherInput<'_, '_>,
-    lease: &ServiceCredentialLease<'_>,
-    original: &RequestContext<'_>,
-    limits: NowPublisherLimits,
-    observed: Publish<'_>,
-) -> Result<String, NowPublisherError> {
-    admitted(lease, original)?;
-    let snapshot = reauthorize_project_now(
-        input.authority,
-        input.caller,
-        original,
-        input.scope,
-        observed.snapshot,
-    )?;
-    if snapshot.project_id() != observed.project_id {
-        return Err(NowPublisherError::InvalidScope);
-    }
-    let result = encode(
-        &Publish {
-            snapshot: &snapshot,
-            ..observed
-        },
-        original,
-        limits.command_bytes,
-    );
-    admitted(lease, original)?;
-    result
 }
 
 fn decode(text: &str, cap: NonZeroUsize) -> Result<Control, NowPublisherError> {
@@ -744,8 +692,9 @@ mod tests {
         assert!(!diagnostics.contains("private-path") && !diagnostics.contains("private-token"));
         assert!(error.source().is_some());
         assert!(error.source().unwrap().source().is_none());
-        let admission = NowPublisherError::from(ServiceUseError::Auth(graphit_auth::AuthError::Io));
-        assert_eq!(format!("{admission:?}"), "Admission(Auth(Io))");
+        let admission =
+            NowPublisherError::from(ServiceUseError::Auth(graphit_auth::AuthError::Unavailable));
+        assert_eq!(format!("{admission:?}"), "Admission(Auth(Unavailable))");
         assert!(matches!(
             admission
                 .source()
@@ -753,7 +702,7 @@ mod tests {
                 .source()
                 .unwrap()
                 .downcast_ref::<ServiceUseError>(),
-            Some(ServiceUseError::Auth(graphit_auth::AuthError::Io))
+            Some(ServiceUseError::Auth(graphit_auth::AuthError::Unavailable))
         ));
         assert!(matches!(
             encode(&"value", &original, n(65536)),

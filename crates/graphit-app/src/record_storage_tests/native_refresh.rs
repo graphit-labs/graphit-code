@@ -98,38 +98,9 @@ pub(super) fn disabled_s3() -> S3Fixture {
     }
 }
 pub(super) fn seed_native(client: &Client, broker: &Broker, expired: bool) -> u64 {
-    let cancellation = Cancellation::default();
-    let request = RequestContext::new(
-        client.server.0.policy.content,
-        &cancellation,
-        Instant::now() + Duration::from_secs(30),
-    )
-    .unwrap();
-    let store = AuthStore::new(
-        AuthDocumentStore::new(
-            client
-                .server
-                .0
-                .auth
-                .installation()
-                .clone()
-                .owner_root()
-                .to_owned(),
-            AuthDocumentLimits::new(65536).unwrap(),
-            request.snapshot(),
-        )
-        .unwrap(),
-        profile_limits(),
-        &request,
-    )
-    .unwrap();
+    let store = client.server.0.auth.issuer().store();
     let result = store
-        .mutate(store.load(&request).unwrap(), &request, |doc, context| {
-            let expected = ProfileExpectation {
-                document_revision: doc.revision(),
-                provider_revision: doc.provider("broker").unwrap().revision(),
-                profile_revision: Some(doc.profile("native").unwrap().revision()),
-            };
+        .mutate(|doc| {
             doc.replace_profile_data(
                 ProfileData {
                     name: "native".into(),
@@ -166,45 +137,16 @@ pub(super) fn seed_native(client: &Client, broker: &Broker, expired: bool) -> u6
                         s3_disabled: !broker.state.storage_enabled.load(Ordering::SeqCst),
                     },
                 },
-                expected,
                 now() as i64,
-                context,
             )
         })
         .unwrap();
-    assert_eq!(
-        result,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-    );
+    assert_eq!(result, graphit_auth::store::AuthPublicationEffect::Applied);
     profile_identity(client).0
 }
 fn profile_identity(client: &Client) -> (u64, String) {
-    let cancellation = Cancellation::default();
-    let request = RequestContext::new(
-        client.server.0.policy.content,
-        &cancellation,
-        Instant::now() + Duration::from_secs(30),
-    )
-    .unwrap();
-    let store = AuthStore::new(
-        AuthDocumentStore::new(
-            client
-                .server
-                .0
-                .auth
-                .installation()
-                .clone()
-                .owner_root()
-                .to_owned(),
-            AuthDocumentLimits::new(65536).unwrap(),
-            request.snapshot(),
-        )
-        .unwrap(),
-        profile_limits(),
-        &request,
-    )
-    .unwrap();
-    let snapshot = store.load(&request).unwrap();
+    let store = client.server.0.auth.issuer().store();
+    let snapshot = store.load().unwrap();
     let profile = snapshot.document().profile("native").unwrap();
     let ProfileCredentials::Broker { subject, .. } = &profile.data().unwrap().credentials else {
         panic!("native Code profile retained")
@@ -248,89 +190,6 @@ async fn native_record_selection_during_refresh_uses_published_credentials() {
     second.expect("concurrent consumer uses refreshed credentials");
     assert_eq!(broker.state.native_refresh.calls.load(Ordering::SeqCst), 1);
     client.server.shutdown().await.unwrap();
-}
-
-async fn refresh_waiter_preserves_original(cancel: bool) {
-    let broker = Broker::start(disabled_s3()).await;
-    broker.state.storage_enabled.store(false, Ordering::SeqCst);
-    let client = Client::new(&broker, None);
-    let before = seed_native(&client, &broker, true);
-    broker
-        .state
-        .native_refresh
-        .hold
-        .store(true, Ordering::SeqCst);
-    let first = client.task("save", session_input("refresh-holder"), true);
-    tokio::pin!(first);
-    tokio::select! {
-        () = broker.state.native_refresh.entered.notified() => (),
-        _ = &mut first => panic!("first consumer must await OAuth"),
-    }
-    let mut second = client.reopen(&broker);
-    let original = Duration::from_secs(3);
-    if !cancel {
-        second.timeout(original);
-    }
-    let cancellation = CancellationToken::new();
-    let (waiter, waiting) = tokio::sync::oneshot::channel();
-    *client.record_storage.refresh_waiter.lock().unwrap() = Some(waiter);
-    let operation = second.task_at_cancel(
-        "save",
-        session_input("refresh-waiter"),
-        true,
-        0,
-        cancellation.clone(),
-    );
-    tokio::pin!(operation);
-    tokio::select! {
-        result = waiting => result.expect("second consumer waits for renewal"),
-        _ = &mut operation => panic!("second consumer must await the first renewal"),
-    }
-    if cancel {
-        cancellation.cancel();
-    }
-    let failure = tokio::time::timeout(original + Duration::from_secs(1), operation)
-        .await
-        .expect("waiter observes its Original before the held OAuth completes")
-        .expect_err("interrupted refresh waiter fails explicitly");
-    if cancel {
-        assert!(matches!(
-            failure.code,
-            "cancelled" | "request_cancelled_or_expired"
-        ));
-    } else {
-        assert!(matches!(
-            failure.code,
-            "deadline" | "request_cancelled_or_expired"
-        ));
-    }
-    assert_eq!(broker.state.native_refresh.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(profile_identity(&client).0, before);
-    client.assert_no_local_tables();
-    tokio::time::timeout(original + Duration::from_secs(1), second.server.shutdown())
-        .await
-        .expect("native waiter joins before the held OAuth completes")
-        .unwrap();
-    broker
-        .state
-        .native_refresh
-        .hold
-        .store(false, Ordering::SeqCst);
-    broker.state.native_refresh.released.notify_one();
-    task_value(first.await);
-    assert_eq!(profile_identity(&client).0, before + 1);
-    assert_eq!(broker.state.native_refresh.calls.load(Ordering::SeqCst), 1);
-    client.server.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn native_refresh_waiter_observes_task_original_cancellation() {
-    refresh_waiter_preserves_original(true).await;
-}
-
-#[tokio::test]
-async fn native_refresh_waiter_observes_task_original_deadline() {
-    refresh_waiter_preserves_original(false).await;
 }
 
 async fn records_refresh(s3: Option<S3Fixture>) {
@@ -449,24 +308,12 @@ async fn continuous_task_embedding_scan_refreshes_expired_native_without_expirin
     let scope = PublicationScope::project(paths, *id).unwrap();
 
     let issuer = client.server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(&client.raw, &request).unwrap();
-    let authority = ProjectRecordAuthority::new(issuer);
-    let read = authority
-        .admit_authenticated_read(
-            &caller,
-            &request,
-            ScopeInput {
-                installation: client.server.0.auth.installation(),
-                project: Some(ProjectSelection {
-                    scope: &scope,
-                    version,
-                }),
-                providers: &[],
-                binding: policy.binding,
-                global_version: "",
-            },
-            ProjectReadModule::Task,
-        )
+    let caller = issuer.authenticate_runtime(&client.raw).unwrap();
+    let read = caller
+        .with_project(ProjectSelection {
+            scope: &scope,
+            version,
+        })
         .unwrap();
     let identity = TaskEmbeddingIdentity::new(
         [19; 32],

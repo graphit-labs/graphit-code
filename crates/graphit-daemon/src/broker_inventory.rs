@@ -4,13 +4,9 @@
 
 use crate::{
     auth_startup::DaemonAuth,
-    broker_verifiers::{BrokerVerifierCache, BrokerVerifierCacheError},
     maintained_inventory::{MaintainedProjectVersions, read_maintained_inventory},
 };
-use graphit_auth::{
-    AuthenticatedCaller, ServiceBindingView, ServiceCredentialLease, ServicePurpose,
-    ServiceUseError,
-};
+use graphit_auth::{Principal, Service, ServiceBinding, ServicePurpose, ServiceUseError};
 use graphit_core::{
     artifact_store::StoreOwner, installation_identity::InstallationId, project_identity::ProjectId,
 };
@@ -24,7 +20,7 @@ use serde::{
     Deserialize, Serialize, Serializer,
     ser::{SerializeSeq, SerializeStruct},
 };
-use std::{collections::HashSet, error::Error, fmt, io, sync::Arc};
+use std::{collections::HashSet, error::Error, fmt, io};
 use url::Url;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,28 +32,17 @@ pub struct OwnInventory {
     pub updated_at: i64,
 }
 
-/// The caller selects one credential path; a Native failure never retries with a local key.
-#[derive(Clone, Copy)]
-pub enum InventoryCredentialMode<'a> {
-    LocalBrokerKey,
-    BrokerNative(&'a BrokerVerifierCache),
-}
-
 /// Real admission causes remain available without appearing in diagnostics.
 pub enum InventoryAdmissionFailure {
     Auth(ServiceUseError),
-    Verifier(BrokerVerifierCacheError),
     Scope(io::Error),
-    DifferentOriginal,
     UnexpectedBinding,
 }
 impl fmt::Debug for InventoryAdmissionFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Auth(_) => "Auth",
-            Self::Verifier(_) => "Verifier",
             Self::Scope(_) => "Scope",
-            Self::DifferentOriginal => "DifferentOriginal",
             Self::UnexpectedBinding => "UnexpectedBinding",
         })
     }
@@ -71,9 +56,8 @@ impl Error for InventoryAdmissionFailure {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Auth(e) => Some(e),
-            Self::Verifier(e) => Some(e),
             Self::Scope(e) => Some(e),
-            _ => None,
+            Self::UnexpectedBinding => None,
         }
     }
 }
@@ -196,23 +180,33 @@ impl Error for OwnInventoryReadFailure {
 }
 
 fn recheck(
-    lease: &ServiceCredentialLease<'_>,
+    service: &Service,
     original: &RequestContext<'_>,
 ) -> Result<(), InventoryAdmissionFailure> {
-    lease.check().map_err(InventoryAdmissionFailure::Auth)?;
-    if !Arc::ptr_eq(
-        lease
-            .original()
-            .map_err(InventoryAdmissionFailure::Auth)?
-            .snapshot(),
-        original.snapshot(),
-    ) {
-        return Err(InventoryAdmissionFailure::DifferentOriginal);
-    }
+    service.check().map_err(InventoryAdmissionFailure::Auth)?;
     original
         .snapshot()
         .check()
         .map_err(InventoryAdmissionFailure::Scope)
+}
+/// The Broker inventory endpoint and bearer of an inventory service.
+fn inventory_target(
+    service: &Service,
+    purpose: ServicePurpose,
+) -> Result<(&str, &str), InventoryAdmissionFailure> {
+    match service.binding() {
+        ServiceBinding::BrokerInventory {
+            purpose: bound,
+            endpoint,
+            ..
+        } if *bound == purpose => Ok((
+            endpoint,
+            service
+                .credential()
+                .ok_or(InventoryAdmissionFailure::UnexpectedBinding)?,
+        )),
+        _ => Err(InventoryAdmissionFailure::UnexpectedBinding),
+    }
 }
 fn inventory_url(endpoint: &str, id: &InstallationId) -> Result<Url, ()> {
     let mut url = Url::parse(endpoint).map_err(|_| ())?;
@@ -223,108 +217,32 @@ fn inventory_url(endpoint: &str, id: &InstallationId) -> Result<Url, ()> {
     Ok(url)
 }
 
-/// Admit through this service's issuer and logical installation, preserving one Original.
-/// Bounds and origin policy are supplied by the existing BoundedClient. No request is retried.
+/// Read with `principal`'s inventory service. Bounds and origin policy are supplied by the
+/// existing BoundedClient. No request is retried.
 pub async fn read_own_inventory(
     client: &BoundedClient,
     service: &DaemonAuth,
-    caller: &AuthenticatedCaller<'_>,
-    mode: InventoryCredentialMode<'_>,
+    principal: &Principal,
     original: &RequestContext<'_>,
 ) -> Result<OwnInventory, OwnInventoryReadFailure> {
-    let capture = service.installation();
+    let not_sent = |e| OwnInventoryReadFailure::admission(e, NetworkEffect::NotSent);
     original
         .snapshot()
         .check()
-        .map_err(InventoryAdmissionFailure::Scope)
-        .map_err(|e| OwnInventoryReadFailure::admission(e, NetworkEffect::NotSent))?;
-    let StoreOwner::Installation { installation_id } = capture.owner() else {
-        return Err(OwnInventoryReadFailure::admission(
-            InventoryAdmissionFailure::UnexpectedBinding,
-            NetworkEffect::NotSent,
-        ));
+        .map_err(|e| not_sent(InventoryAdmissionFailure::Scope(e)))?;
+    let StoreOwner::Installation { installation_id } = service.installation().owner() else {
+        return Err(not_sent(InventoryAdmissionFailure::UnexpectedBinding));
     };
-    let mut selection = service
+    let selected = service
         .issuer()
-        .capture_service(caller, ServicePurpose::InventoryRead)
-        .map_err(|e| {
-            OwnInventoryReadFailure::admission(
-                InventoryAdmissionFailure::Auth(e),
-                NetworkEffect::NotSent,
-            )
-        })?;
-    let captured_original = selection.original().map_err(|e| {
-        OwnInventoryReadFailure::admission(
-            InventoryAdmissionFailure::Auth(e),
-            NetworkEffect::NotSent,
-        )
-    })?;
-    if !Arc::ptr_eq(captured_original.snapshot(), original.snapshot()) {
-        return Err(OwnInventoryReadFailure::admission(
-            InventoryAdmissionFailure::DifferentOriginal,
-            NetworkEffect::NotSent,
-        ));
-    }
-    // Keep this Arc alive through the borrowed lease, gates and HTTP awaits.
-    let verifier = match mode {
-        InventoryCredentialMode::LocalBrokerKey => None,
-        InventoryCredentialMode::BrokerNative(cache) => {
-            Some(cache.get(&mut selection).map_err(|e| {
-                OwnInventoryReadFailure::admission(
-                    InventoryAdmissionFailure::Verifier(e),
-                    NetworkEffect::NotSent,
-                )
-            })?)
-        }
-    };
-    let credential = match &verifier {
-        Some(verifier) => selection.native_credential(verifier).await,
-        None => selection.credential(),
-    };
-    let lease = credential.map_err(|e| {
-        OwnInventoryReadFailure::admission(
-            InventoryAdmissionFailure::Auth(e),
-            NetworkEffect::NotSent,
-        )
-    })?;
-    let mut gate = || recheck(&lease, original);
-    gate().map_err(|e| OwnInventoryReadFailure::admission(e, NetworkEffect::NotSent))?;
-    let ServiceBindingView::BrokerInventory {
-        purpose: ServicePurpose::InventoryRead,
-        endpoint,
-        ..
-    } = lease.binding().map_err(|e| {
-        OwnInventoryReadFailure::admission(
-            InventoryAdmissionFailure::Auth(e),
-            NetworkEffect::NotSent,
-        )
-    })?
-    else {
-        return Err(OwnInventoryReadFailure::admission(
-            InventoryAdmissionFailure::UnexpectedBinding,
-            NetworkEffect::NotSent,
-        ));
-    };
-    let url = inventory_url(endpoint, installation_id).map_err(|_| {
-        OwnInventoryReadFailure::admission(
-            InventoryAdmissionFailure::UnexpectedBinding,
-            NetworkEffect::NotSent,
-        )
-    })?;
-    let credential = lease
-        .credential()
-        .map_err(|e| {
-            OwnInventoryReadFailure::admission(
-                InventoryAdmissionFailure::Auth(e),
-                NetworkEffect::NotSent,
-            )
-        })?
-        .ok_or_else(|| {
-            OwnInventoryReadFailure::admission(
-                InventoryAdmissionFailure::UnexpectedBinding,
-                NetworkEffect::NotSent,
-            )
-        })?;
+        .service(principal, ServicePurpose::InventoryRead)
+        .map_err(|e| not_sent(InventoryAdmissionFailure::Auth(e)))?;
+    let mut gate = || recheck(&selected, original);
+    gate().map_err(not_sent)?;
+    let (endpoint, credential) =
+        inventory_target(&selected, ServicePurpose::InventoryRead).map_err(not_sent)?;
+    let url = inventory_url(endpoint, installation_id)
+        .map_err(|_| not_sent(InventoryAdmissionFailure::UnexpectedBinding))?;
     let mut bearer = HeaderValue::from_str(&format!("Bearer {credential}")).map_err(|_| {
         OwnInventoryReadFailure::Network {
             source: NetworkError::Encoding,
@@ -686,113 +604,50 @@ fn encode_inventory(
     Ok(writer.bytes)
 }
 
-/// Publish all historical Core inventory through this service's actual InventoryPublish admission.
+/// Publish all historical Core inventory with `principal`'s InventoryPublish service.
 /// `max_document_bytes` is the existing Core reader bound. Encoding uses this client's own
 /// request body limit; no request is retried or interpreted as rolled back after native send.
 pub async fn publish_maintained_inventory(
     client: &BoundedClient,
     service: &DaemonAuth,
-    caller: &AuthenticatedCaller<'_>,
-    mode: InventoryCredentialMode<'_>,
+    principal: &Principal,
     original: &RequestContext<'_>,
     max_document_bytes: usize,
 ) -> Result<OwnInventoryPublication, OwnInventoryPublicationFailure> {
-    let capture = service.installation();
     let not_sent = NetworkEffect::NotSent;
+    let admission = |e| OwnInventoryPublicationFailure::admission(e, not_sent);
     original
         .snapshot()
         .check()
-        .map_err(InventoryAdmissionFailure::Scope)
-        .map_err(|e| OwnInventoryPublicationFailure::admission(e, not_sent))?;
-    let StoreOwner::Installation { installation_id } = capture.owner() else {
-        return Err(OwnInventoryPublicationFailure::admission(
-            InventoryAdmissionFailure::UnexpectedBinding,
-            not_sent,
-        ));
+        .map_err(|e| admission(InventoryAdmissionFailure::Scope(e)))?;
+    let StoreOwner::Installation { installation_id } = service.installation().owner() else {
+        return Err(admission(InventoryAdmissionFailure::UnexpectedBinding));
     };
-    let mut selection = service
+    let selected = service
         .issuer()
-        .capture_service(caller, ServicePurpose::InventoryPublish)
-        .map_err(|e| {
-            OwnInventoryPublicationFailure::admission(InventoryAdmissionFailure::Auth(e), not_sent)
-        })?;
-    let captured_original = selection.original().map_err(|e| {
-        OwnInventoryPublicationFailure::admission(InventoryAdmissionFailure::Auth(e), not_sent)
-    })?;
-    if !Arc::ptr_eq(captured_original.snapshot(), original.snapshot()) {
-        return Err(OwnInventoryPublicationFailure::admission(
-            InventoryAdmissionFailure::DifferentOriginal,
-            not_sent,
-        ));
-    }
-    let verifier = match mode {
-        InventoryCredentialMode::LocalBrokerKey => None,
-        InventoryCredentialMode::BrokerNative(cache) => {
-            Some(cache.get(&mut selection).map_err(|e| {
-                OwnInventoryPublicationFailure::admission(
-                    InventoryAdmissionFailure::Verifier(e),
-                    not_sent,
-                )
-            })?)
-        }
-    };
-    let credential = match &verifier {
-        Some(verifier) => selection.native_credential(verifier).await,
-        None => selection.credential(),
-    };
-    let lease = credential.map_err(|e| {
-        OwnInventoryPublicationFailure::admission(InventoryAdmissionFailure::Auth(e), not_sent)
-    })?;
-    let mut gate = || recheck(&lease, original);
-    gate().map_err(|e| OwnInventoryPublicationFailure::admission(e, not_sent))?;
+        .service(principal, ServicePurpose::InventoryPublish)
+        .map_err(|e| admission(InventoryAdmissionFailure::Auth(e)))?;
+    let mut gate = || recheck(&selected, original);
+    gate().map_err(admission)?;
     let observed = read_maintained_inventory(service, original.snapshot(), max_document_bytes);
-    gate().map_err(|e| OwnInventoryPublicationFailure::admission(e, not_sent))?;
+    gate().map_err(admission)?;
     let snapshot = observed.map_err(|source| OwnInventoryPublicationFailure::Snapshot {
         source,
         effect: not_sent,
     })?;
     if &snapshot.installation_id != installation_id {
-        return Err(OwnInventoryPublicationFailure::admission(
-            InventoryAdmissionFailure::UnexpectedBinding,
-            not_sent,
-        ));
+        return Err(admission(InventoryAdmissionFailure::UnexpectedBinding));
     }
     let encoded = encode_inventory(&snapshot.projects, client, original);
-    gate().map_err(|e| OwnInventoryPublicationFailure::admission(e, not_sent))?;
+    gate().map_err(admission)?;
     let body = encoded.map_err(|source| OwnInventoryPublicationFailure::Encoding {
         source,
         effect: not_sent,
     })?;
-    let ServiceBindingView::BrokerInventory {
-        purpose: ServicePurpose::InventoryPublish,
-        endpoint,
-        ..
-    } = lease.binding().map_err(|e| {
-        OwnInventoryPublicationFailure::admission(InventoryAdmissionFailure::Auth(e), not_sent)
-    })?
-    else {
-        return Err(OwnInventoryPublicationFailure::admission(
-            InventoryAdmissionFailure::UnexpectedBinding,
-            not_sent,
-        ));
-    };
-    let url = inventory_url(endpoint, installation_id).map_err(|_| {
-        OwnInventoryPublicationFailure::admission(
-            InventoryAdmissionFailure::UnexpectedBinding,
-            not_sent,
-        )
-    })?;
-    let credential = lease
-        .credential()
-        .map_err(|e| {
-            OwnInventoryPublicationFailure::admission(InventoryAdmissionFailure::Auth(e), not_sent)
-        })?
-        .ok_or_else(|| {
-            OwnInventoryPublicationFailure::admission(
-                InventoryAdmissionFailure::UnexpectedBinding,
-                not_sent,
-            )
-        })?;
+    let (endpoint, credential) =
+        inventory_target(&selected, ServicePurpose::InventoryPublish).map_err(admission)?;
+    let url = inventory_url(endpoint, installation_id)
+        .map_err(|_| admission(InventoryAdmissionFailure::UnexpectedBinding))?;
     let mut bearer = HeaderValue::from_str(&format!("Bearer {credential}")).map_err(|_| {
         OwnInventoryPublicationFailure::Network {
             source: NetworkError::Encoding,

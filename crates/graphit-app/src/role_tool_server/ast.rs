@@ -1,7 +1,8 @@
 //! Readonly PROJECT graph tools under the retained Role admission.
 use super::{SelectedProject, State, ToolResult, catalog::Operation, error, parse};
 use crate::graph_server;
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, VerifiedRoleGrant};
+use graphit_auth::{Permission, Principal, authorize};
+use graphit_core::module_settings::Module;
 use graphit_hub::policy::RequestContext;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,16 +20,15 @@ enum Read {
 }
 pub(super) async fn execute<'a>(
     state: &State,
-    authority: &'a ProjectRecordAuthority<'_>,
-    grant: &'a VerifiedRoleGrant<'a>,
+    grant: &'a Principal,
     selected: &SelectedProject,
     operation: Operation,
     input: Option<Value>,
     original: &'a RequestContext<'a>,
 ) -> ToolResult {
-    let admission = authority
-        .admit_read(grant, original, ProjectReadModule::Ast)
+    authorize(grant, Permission::Read(Module::Ast))
         .map_err(|_| error("authentication_or_permission_denied"))?;
+    let admission = grant;
     let command = match operation {
         Operation::AstSchema => {
             let _: Empty = parse(input)?;
@@ -45,13 +45,10 @@ pub(super) async fn execute<'a>(
         }
         _ => return Err(error("unknown_tool")),
     };
-    admission
-        .recheck()
-        .map_err(|_| error("authentication_or_permission_denied"))?;
     let (capture, pin) = if matches!(&command, Read::Search(_)) {
         let Some((capture, pin)) = state
             .graph
-            .open_project_search(selected, &admission, original)
+            .open_project_search(selected, admission, original)
             .await
             .map_err(io_failure)?
         else {
@@ -62,7 +59,7 @@ pub(super) async fn execute<'a>(
         (
             state
                 .graph
-                .capture_project_read(selected, &admission, original)
+                .capture_project_read(selected, admission, original)
                 .map_err(io_failure)?,
             None,
         )
@@ -80,7 +77,7 @@ pub(super) async fn execute<'a>(
                     models: &state.semantic,
                 },
                 &pin,
-                graph_server::search::Authority::Role(grant, &admission),
+                graph_server::search::Authority::Project(grant),
                 original,
                 input,
             )
@@ -167,7 +164,7 @@ pub(super) async fn execute<'a>(
     };
     state
         .graph
-        .recheck_project_search(&capture, &admission, original)
+        .recheck_project_search(&capture, original)
         .map_err(io_failure)?;
     original
         .check()

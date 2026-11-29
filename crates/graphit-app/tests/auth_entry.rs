@@ -158,15 +158,6 @@ fn denied_and_stale_native_mutations_leave_authentication_document_unchanged() {
     f.publish(&["provider", "add", "workstation", "--type", "local"]);
     let before = std::fs::read(f.paths.auth_file()).unwrap();
     for args in [
-        vec![
-            "provider",
-            "update",
-            "workstation",
-            "--expected-revision",
-            "0",
-            "--rerank-mode",
-            "disabled",
-        ],
         vec!["account", "use", "missing-profile"],
         vec![
             "login",
@@ -631,22 +622,7 @@ async fn compiled_native_refresh(ended_owner: bool) {
     } else {
         None
     };
-    let stale = executable(&["refresh", "--expected-revision", "0"])
-        .output()
-        .await
-        .unwrap();
-    assert!(!stale.status.success());
-    assert!(stale.stdout.is_empty());
-    assert!(
-        String::from_utf8_lossy(&stale.stderr).contains("authentication document revision changed")
-    );
-    assert_eq!(std::fs::read(f.paths.auth_file()).unwrap(), bytes);
     assert_eq!(broker.state.rotation.load(Ordering::SeqCst), 1);
-    assert!(!f.paths.root().join("daemon/mcp.key").exists());
-    assert_eq!(
-        std::fs::read(f.paths.root().join("daemon/mcp.json")).ok(),
-        discovery
-    );
     let refresh_state = || {
         let document: Value =
             serde_json::from_slice(&std::fs::read(f.paths.auth_file()).unwrap()).unwrap();
@@ -668,8 +644,7 @@ async fn compiled_native_refresh(ended_owner: bool) {
         .await
         .expect("completed login reached the token endpoint");
     broker.state.pause.store(true, Ordering::SeqCst);
-    let revision = before["revision"].as_u64().unwrap().to_string();
-    let mut refresh = executable(&["refresh", "--expected-revision", &revision]);
+    let mut refresh = executable(&["refresh"]);
     let running = tokio::spawn(async move { refresh.output().await });
     tokio::time::timeout(Duration::from_secs(20), broker.state.started.notified())
         .await
@@ -748,26 +723,11 @@ fn administrative_owner(
     paths: &InstallationPaths,
     original: &graphit_hub::policy::RequestContext<'_>,
 ) -> graphit_daemon::auth_startup::DaemonAuth {
-    use graphit_auth::{
-        AdminSessionPolicy, IssuerAuthorityPolicy, IssuerLimits, Permission,
-        ServiceAdmissionLimits, ServiceAuthorityInput, SourceAuthorityPolicy, TtlPolicy,
-        profile::ProfileLimits,
-    };
-    use graphit_core::auth_document::AuthDocumentLimits;
+    use graphit_auth::{AuthPolicy, Permission, profile::ProfileLimits};
     use graphit_daemon::auth_startup::{DaemonAuth, StartupPolicy};
-    let origin = || SourceAuthorityPolicy {
-        ordinary: &[],
-        administrative: &[Permission::ManageAuthProfiles],
-        sessions: AdminSessionPolicy {
-            lifetime: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-        },
-    };
     DaemonAuth::start(
         paths,
-        &[],
         StartupPolicy {
-            document: AuthDocumentLimits::new(65536).unwrap(),
             profiles: ProfileLimits {
                 bytes: 65536,
                 nodes: 65536,
@@ -776,28 +736,9 @@ fn administrative_owner(
                 providers: 256,
                 profiles: 256,
             },
-            authority: IssuerAuthorityPolicy::new(
-                origin(),
-                origin(),
-                IssuerLimits {
-                    max_permissions: 256,
-                    max_scope_bytes: 65536,
-                    max_parent_bearer_bytes: 65536,
-                },
-                ServiceAuthorityInput {
-                    rules: &[],
-                    limits: ServiceAdmissionLimits {
-                        max_rules: 256,
-                        max_binding_bytes: 65536,
-                    },
-                    native_refresh_margin: Duration::ZERO,
-                },
-            )
-            .unwrap(),
-            ttl: TtlPolicy {
-                ttl: Duration::from_secs(1800),
-                maximum: Duration::from_secs(86400),
-                refresh_margin: Duration::from_secs(60),
+            authority: AuthPolicy {
+                runtime: vec![Permission::ManageAuthProfiles],
+                ..AuthPolicy::default()
             },
         },
         original,

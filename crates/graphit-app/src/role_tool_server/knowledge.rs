@@ -1,7 +1,8 @@
 mod search;
 
 use super::{State, ToolResult, catalog::Operation, error, parse};
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, VerifiedRoleGrant};
+use graphit_auth::{Permission, Principal, authorize};
+use graphit_core::module_settings::Module;
 use graphit_data::knowledge_index::{self, KnowledgeHeadRead, KnowledgeIndexPageRead};
 use graphit_hub::policy::RequestContext;
 use serde::Deserialize;
@@ -16,17 +17,16 @@ struct Source {
     #[serde(default)]
     selectors: graphit_core::text_slice::Request,
 }
-pub(super) async fn execute<'a>(
+pub(super) async fn execute(
     state: &State,
-    authority: &'a ProjectRecordAuthority<'_>,
-    grant: &'a VerifiedRoleGrant<'a>,
+    grant: &Principal,
     operation: Operation,
     input: Option<Value>,
-    original: &'a RequestContext<'a>,
+    original: &RequestContext<'_>,
 ) -> ToolResult {
-    let admission = authority
-        .admit_read(grant, original, ProjectReadModule::Knowledge)
+    authorize(grant, Permission::Read(Module::Knowledge))
         .map_err(|_| error("authentication_or_permission_denied"))?;
+    let admission = grant;
     let result = match operation {
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         Operation::KnowledgeLog => {
@@ -34,7 +34,7 @@ pub(super) async fn execute<'a>(
             input.validate(state.task.content)?;
             let read = graphit_data::knowledge_sync_history::read_native_knowledge_sync_history(
                 original.snapshot(),
-                &admission,
+                admission,
                 input.native(),
                 state.policy.knowledge,
             )
@@ -42,14 +42,12 @@ pub(super) async fn execute<'a>(
             .map_err(crate::knowledge_log::failure)?;
             crate::knowledge_log::view(read)
         }
-        Operation::KnowledgeSearch => {
-            search::execute(state, grant, &admission, input, original).await?
-        }
+        Operation::KnowledgeSearch => search::execute(state, grant, input, original).await?,
         Operation::KnowledgeList => {
             let _: Empty = parse(input)?;
             match knowledge_index::read_native_knowledge_heads(
                 original.snapshot(),
-                &admission,
+                admission,
                 state.policy.knowledge_heads,
             )
             .await
@@ -65,7 +63,8 @@ pub(super) async fn execute<'a>(
             let v: Source = parse(input)?;
             use crate::knowledge_source::KnowledgeSourceRead;
             let read = knowledge_index::read_native_knowledge_page(
-                &admission,
+                original.snapshot(),
+                admission,
                 &v.slug,
                 state.policy.knowledge,
             )
@@ -83,9 +82,6 @@ pub(super) async fn execute<'a>(
 
         _ => return Err(error("unknown_tool")),
     };
-    admission
-        .recheck()
-        .map_err(|_| error("authentication_or_permission_denied"))?;
     Ok(result)
 }
 
@@ -94,8 +90,6 @@ pub(super) fn failure(error_value: knowledge_index::KnowledgeIndexError) -> Valu
     match error_value {
         E::Auth(_) => error("authentication_or_permission_denied"),
         E::Request(e) => json!({"code":"request_failed", "io_kind":format!("{:?}",e.kind())}),
-        E::DifferentRequest => error("different_original_request"),
-        E::WrongAdmission => error("wrong_admission"),
         E::Store(_) => error("store_failure"),
         E::Branch(_) => error("branch_failure"),
         E::Arrow(_) => error("arrow_failure"),

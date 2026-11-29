@@ -235,19 +235,6 @@ async fn active_runtime_local_commands_preserve_same_key_cas_redaction_and_denia
     assert_eq!(account["profile"]["name"], "alice");
     assert!(!account.to_string().contains("admin-private-canary"));
     let bytes = fs::read(f.paths.auth_file()).unwrap();
-    let conflict = f
-        .execute(&[
-            "provider",
-            "update",
-            "admin-local",
-            "--expected-revision",
-            "0",
-            "--rerank-mode",
-            "disabled",
-        ])
-        .await;
-    assert_eq!(conflict.0, ExitCode::FAILURE);
-    assert_eq!(fs::read(f.paths.auth_file()).unwrap(), bytes);
     for (origin, bearer, status) in [
         ("runtime", "wrong-private-key", 401),
         ("local", "admin-private-canary", 403),

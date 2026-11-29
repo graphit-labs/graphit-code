@@ -7,7 +7,7 @@ async fn revisions_keep_literal_refs_generations_and_tombstone_history() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let owner = UserMemoryOwner {
         installation_id: graphit_core::installation_identity::InstallationId::new(
             "user-records-fixture",
@@ -182,7 +182,7 @@ async fn concurrent_identical_updates_publish_one_revision() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let memory =
         NativeUserMemoryStore::create(ctx.snapshot(), &write, input("cas"), write_limits())
             .await

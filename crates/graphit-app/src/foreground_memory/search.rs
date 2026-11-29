@@ -3,7 +3,7 @@ use super::{Filter, limits};
 use crate::embedding_service::EmbeddingServiceError;
 use crate::foreground_memory_jobs::MemoryJobResources;
 use crate::task_server::{TaskPolicy, browser::codec};
-use graphit_auth::{ProjectReadAdmission, ServicePurpose, UserReadAdmission};
+use graphit_auth::{Principal, Service, ServicePurpose};
 use graphit_core::artifact_store::StoreOwner;
 use graphit_daemon::model_service::EmbedInput;
 use graphit_hub::native::ContentLimits;
@@ -122,26 +122,18 @@ impl Model {
         }
     }
 }
-fn native_caller<'a>(
-    resources: &'a MemoryJobResources,
-    request: &'a RequestContext<'a>,
-) -> Result<graphit_auth::AuthenticatedCaller<'a>, Error> {
-    let key = resources
+/// The installation's own embedding service; the corpus principal authorizes only the read.
+fn installation_service(resources: &MemoryJobResources) -> Result<Service, Error> {
+    let owner = resources.auth.issuer().installation_principal();
+    Ok(resources
         .auth
-        .runtime()
-        .check(request.snapshot())
-        .map_err(std::io::Error::other)?;
-    let raw = std::str::from_utf8(
-        key.secret(request.snapshot())
-            .map_err(std::io::Error::other)?,
-    )
-    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    Ok(resources.auth.issuer().authenticate_runtime(raw, request)?)
+        .issuer()
+        .service(&owner, ServicePurpose::Embedding)?)
 }
 async fn infer(
     resources: &MemoryJobResources,
     request: &RequestContext<'_>,
-    service: &mut graphit_auth::ServiceSelection<'_>,
+    service: &Service,
     text: String,
 ) -> Result<(MemoryEmbeddingIdentity, Vec<f32>), Error> {
     let original = request.snapshot();
@@ -157,7 +149,8 @@ async fn infer(
         MEMORY_DOCUMENT_RECIPE.into(),
     )?;
     let mut output = resources
-        .embed(
+        .embed_within(
+            original,
             service,
             &metadata,
             graphit_daemon::model_service::EmbedOperation {
@@ -187,7 +180,7 @@ enum PreparedQuery {
 
 pub(crate) async fn project<'a>(
     request: &'a RequestContext<'a>,
-    admission: &ProjectReadAdmission<'_>,
+    admission: &Principal,
     policy: &TaskPolicy,
     selection: &codec::AdmittedSelection,
     input: Input,
@@ -211,12 +204,7 @@ pub(crate) async fn project<'a>(
         )?
     } else if let Some(resources) = resources {
         // Service identity authorizes inference; only the Web admission authorizes corpus access.
-        admission.recheck()?;
-        let caller = native_caller(resources, request)?;
-        let mut service = resources
-            .auth
-            .issuer()
-            .capture_service(&caller, ServicePurpose::Embedding)?;
+        let service = installation_service(resources)?;
         let query = if matches!(mode, Mode::Hybrid) {
             PreparedQuery::Hybrid(MemoryHybridQuery::new(
                 &input.text,
@@ -234,7 +222,7 @@ pub(crate) async fn project<'a>(
                 include_deleted_history: input.include_deleted_history,
             })
         };
-        let (identity, vector) = infer(resources, request, &mut service, input.text).await?;
+        let (identity, vector) = infer(resources, request, &service, input.text).await?;
         let model = Some(Model::from_identity(&identity));
         let bytes = match query {
             PreparedQuery::Hybrid(query) => {
@@ -268,7 +256,7 @@ pub(crate) async fn project<'a>(
                 )?
             }
         };
-        service.mode()?;
+        service.check()?;
         bytes
     } else {
         codec::encode(
@@ -281,13 +269,12 @@ pub(crate) async fn project<'a>(
             maximum,
         )?
     };
-    admission.recheck()?;
     original.check()?;
     Ok(bytes)
 }
 pub(crate) async fn user<'a>(
     request: &'a RequestContext<'a>,
-    admission: &UserReadAdmission<'_>,
+    admission: &Principal,
     policy: &TaskPolicy,
     input: Input,
     resources: Option<&'a MemoryJobResources>,
@@ -326,12 +313,7 @@ pub(crate) async fn user<'a>(
             maximum,
         )?
     } else if let Some(resources) = resources {
-        admission.recheck()?;
-        let caller = native_caller(resources, request)?;
-        let mut service = resources
-            .auth
-            .issuer()
-            .capture_service(&caller, ServicePurpose::Embedding)?;
+        let service = installation_service(resources)?;
         let query = if matches!(mode, Mode::Hybrid) {
             PreparedQuery::Hybrid(MemoryHybridQuery::new(
                 &input.text,
@@ -349,7 +331,7 @@ pub(crate) async fn user<'a>(
                 include_deleted_history: input.include_deleted_history,
             })
         };
-        let (identity, vector) = infer(resources, request, &mut service, input.text).await?;
+        let (identity, vector) = infer(resources, request, &service, input.text).await?;
         let model = Some(Model::from_identity(&identity));
         let bytes = match query {
             PreparedQuery::Hybrid(query) => {
@@ -389,7 +371,7 @@ pub(crate) async fn user<'a>(
                 )?
             }
         };
-        service.mode()?;
+        service.check()?;
         bytes
     } else {
         codec::encode_response(
@@ -405,7 +387,6 @@ pub(crate) async fn user<'a>(
             maximum,
         )?
     };
-    admission.recheck()?;
     original.check()?;
     Ok(bytes)
 }

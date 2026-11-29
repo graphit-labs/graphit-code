@@ -1,7 +1,7 @@
 //! Git transitions over authorized Task and Memory Lance snapshots.
 use crate::{memory_store, task_store};
 use arrow_array::{Array, RecordBatch, StringArray};
-use graphit_auth::{ProjectWriteAdmission, ProjectWriteOperation};
+use graphit_auth::{Permission, Principal};
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::lance_branch_store::{BranchError, BranchSnapshot};
 use serde::{Deserialize, Serialize};
@@ -198,20 +198,6 @@ pub(crate) enum ReadLimits {
     Memory(memory_store::MemoryStoreReadLimits),
     Task(task_store::TaskStoreReadLimits),
 }
-impl Capture {
-    fn check(
-        &self,
-        original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
-    ) -> Result<(), GitRecordsError> {
-        original.check()?;
-        admission
-            .recheck()
-            .map_err(|error| invalid_auth(self.module, error))?;
-        original.check()?;
-        Ok(())
-    }
-}
 fn invalid_auth(module: GitRecordModule, error: graphit_auth::AuthError) -> GitRecordsError {
     match module {
         GitRecordModule::Memory => memory_store::MemoryStoreError::Auth(error).into(),
@@ -236,45 +222,23 @@ fn oid(value: &str) -> Result<(), GitRecordsError> {
     }
 }
 
-fn check_admissions(
+/// Git records rewrite both Memory and Task in the principal's project.
+fn check_principal(
     original: &Arc<SnapshotContext>,
-    memory: &ProjectWriteAdmission<'_>,
-    task: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
 ) -> Result<(), GitRecordsError> {
     original.check()?;
-    if memory.operation() != ProjectWriteOperation::Memory
-        || !matches!(
-            task.operation(),
-            ProjectWriteOperation::Task | ProjectWriteOperation::CoordinateTask
-        )
-    {
-        return Err(invalid(
-            "Git records require Memory and Task write admissions",
+    graphit_auth::authorize(principal, Permission::WriteMemory)
+        .map_err(|e| invalid_auth(GitRecordModule::Memory, e))?;
+    if !principal.has(Permission::WriteTask) && !principal.has(Permission::CoordinateTask) {
+        return Err(invalid_auth(
+            GitRecordModule::Task,
+            graphit_auth::AuthError::Denied,
         ));
     }
-    let memory_project = memory
+    principal
         .project()
         .map_err(|e| invalid_auth(GitRecordModule::Memory, e))?;
-    let task_project = task
-        .project()
-        .map_err(|e| invalid_auth(GitRecordModule::Task, e))?;
-    if !Arc::ptr_eq(
-        original,
-        memory
-            .request()
-            .map_err(|e| invalid_auth(GitRecordModule::Memory, e))?
-            .snapshot(),
-    ) || !Arc::ptr_eq(
-        original,
-        task.request()
-            .map_err(|e| invalid_auth(GitRecordModule::Task, e))?
-            .snapshot(),
-    ) || memory_project.scope.owner() != task_project.scope.owner()
-        || memory_project.scope.runtime_root() != task_project.scope.runtime_root()
-        || memory_project.version.version() != task_project.version.version()
-    {
-        return Err(invalid("Git records admissions differ"));
-    }
     Ok(())
 }
 
@@ -282,26 +246,25 @@ fn check_admissions(
 /// instance. Native tags are the authoritative Git snapshot association.
 pub async fn has_git_commit(
     original: &Arc<SnapshotContext>,
-    memory: &ProjectWriteAdmission<'_>,
-    task: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     commit: &str,
     memory_limits: memory_store::MemoryStoreWriteLimits,
     task_limits: task_store::TaskStoreWriteLimits,
 ) -> Result<bool, GitRecordsError> {
-    check_admissions(original, memory, task)?;
+    check_principal(original, principal)?;
     oid(commit)?;
-    let memory_capture = memory_store::git::capture(original, memory, memory_limits).await?;
+    let memory_capture = memory_store::git::capture(original, principal, memory_limits).await?;
     let memory_tag = if let Some(capture) = memory_capture {
-        tagged(original, memory, &capture, commit).await?
+        tagged(original, &capture, commit).await?
     } else {
         None
     };
     if memory_tag.is_none() {
         return Ok(false);
     }
-    let task_capture = task_store::git::capture(original, task, task_limits).await?;
+    let task_capture = task_store::git::capture(original, principal, task_limits).await?;
     let task_tag = if let Some(capture) = task_capture {
-        tagged(original, task, &capture, commit).await?
+        tagged(original, &capture, commit).await?
     } else {
         None
     };
@@ -310,13 +273,12 @@ pub async fn has_git_commit(
 
 pub async fn apply(
     original: &Arc<SnapshotContext>,
-    memory: &ProjectWriteAdmission<'_>,
-    task: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     transition: GitRecordsTransition,
     memory_limits: memory_store::MemoryStoreWriteLimits,
     task_limits: task_store::TaskStoreWriteLimits,
 ) -> Result<GitRecordsOutcome, GitRecordsError> {
-    check_admissions(original, memory, task)?;
+    check_principal(original, principal)?;
     for value in match &transition {
         GitRecordsTransition::Commit { commit } | GitRecordsTransition::Initialize { commit } => {
             vec![commit]
@@ -335,9 +297,9 @@ pub async fn apply(
     let mut missing = Vec::new();
     let memory_plan = prepare(
         original,
-        memory,
+        principal,
         GitRecordModule::Memory,
-        memory_store::git::capture(original, memory, memory_limits).await?,
+        memory_store::git::capture(original, principal, memory_limits).await?,
         &transition,
         &mut conflicts,
         &mut missing,
@@ -346,9 +308,9 @@ pub async fn apply(
     .await?;
     let task_plan = prepare(
         original,
-        task,
+        principal,
         GitRecordModule::Task,
-        task_store::git::capture(original, task, task_limits).await?,
+        task_store::git::capture(original, principal, task_limits).await?,
         &transition,
         &mut conflicts,
         &mut missing,
@@ -359,8 +321,8 @@ pub async fn apply(
         return Ok(GitRecordsOutcome::Blocked { conflicts, missing });
     }
     let memory_report =
-        memory_store::git::execute(original, memory, memory_limits, memory_plan).await?;
-    let task_report = task_store::git::execute(original, task, task_limits, task_plan)
+        memory_store::git::execute(original, principal, memory_limits, memory_plan).await?;
+    let task_report = task_store::git::execute(original, principal, task_limits, task_plan)
         .await
         .map_err(|mut error| {
             if memory_report.effect != GitRecordEffect::Unchanged {
@@ -391,14 +353,14 @@ struct Index {
 }
 async fn index(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     module: GitRecordModule,
     capture: &Capture,
     batch_rows: u32,
 ) -> Result<Index, GitRecordsError> {
     use futures::TryStreamExt;
     use sha2::{Digest, Sha256};
-    capture.check(original, admission)?;
+    original.check()?;
     let project = match admission
         .project()
         .map_err(|e| invalid_auth(module, e))?
@@ -423,11 +385,11 @@ async fn index(
     let mut result = Index::default();
     let mut prior: Option<String> = None;
     loop {
-        capture.check(original, admission)?;
+        original.check()?;
         let next = crate::storage::read(original, stream.try_next())
             .await?
             .map_err(BranchError::from)?;
-        capture.check(original, admission)?;
+        original.check()?;
         let Some(batch) = next else { break };
         for row in 0..batch.num_rows() {
             original.check()?;
@@ -459,7 +421,7 @@ async fn index(
             hash.update(payload.as_bytes());
         }
     }
-    capture.check(original, admission)?;
+    original.check()?;
     result.public = digests
         .into_iter()
         .map(|(id, hash)| (id, hash.finalize().into()))
@@ -573,25 +535,24 @@ fn changed(left: &Index, right: &Index) -> Vec<String> {
 
 async fn tagged(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
     capture: &Capture,
     commit: &str,
 ) -> Result<Option<Capture>, GitRecordsError> {
-    capture.check(original, admission)?;
+    original.check()?;
     if let Some(pin) = crate::storage::read(original, capture.pin.at_git_commit(commit)).await?? {
-        capture.check(original, admission)?;
+        original.check()?;
         return Ok(Some(Capture {
             pin,
             ..capture.clone()
         }));
     }
-    capture.check(original, admission)?;
+    original.check()?;
     Ok(None)
 }
 #[allow(clippy::too_many_arguments)]
 async fn prepare(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     module: GitRecordModule,
     capture: Option<Capture>,
     transition: &GitRecordsTransition,
@@ -631,7 +592,7 @@ async fn prepare(
     let expected = Some(capture.pin.clone());
     match transition {
         GitRecordsTransition::Commit { commit } | GitRecordsTransition::Initialize { commit } => {
-            if let Some(existing) = tagged(original, admission, &capture, commit).await? {
+            if let Some(existing) = tagged(original, &capture, commit).await? {
                 if matches!(transition, GitRecordsTransition::Initialize { .. })
                     && let Some(branch) = capture.pin.inherited_target()
                 {
@@ -680,7 +641,7 @@ async fn prepare(
             commit,
             previous_commit,
         } => {
-            let Some(target) = tagged(original, admission, &capture, commit).await? else {
+            let Some(target) = tagged(original, &capture, commit).await? else {
                 missing.push(GitMissingSnapshot {
                     module,
                     commit: commit.clone(),
@@ -699,7 +660,6 @@ async fn prepare(
             if changed_ids.is_empty() {
                 return make_delta(
                     original,
-                    admission,
                     module,
                     &capture,
                     ours,
@@ -715,7 +675,7 @@ async fn prepare(
             let clean = if capture.pin.inherited_target().is_some() {
                 true
             } else if let Some(previous) = previous_commit {
-                if let Some(previous_pin) = tagged(original, admission, &capture, previous).await? {
+                if let Some(previous_pin) = tagged(original, &capture, previous).await? {
                     ours.public
                         == index(original, admission, module, &previous_pin, batch_rows)
                             .await?
@@ -740,7 +700,6 @@ async fn prepare(
             }
             make_delta(
                 original,
-                admission,
                 module,
                 &capture,
                 ours,
@@ -754,8 +713,8 @@ async fn prepare(
             .await
         }
         GitRecordsTransition::Merge { base, theirs } => {
-            let base_pin = tagged(original, admission, &capture, base).await?;
-            let theirs_pin = tagged(original, admission, &capture, theirs).await?;
+            let base_pin = tagged(original, &capture, base).await?;
+            let theirs_pin = tagged(original, &capture, theirs).await?;
             if base_pin.is_none() {
                 missing.push(GitMissingSnapshot {
                     module,
@@ -803,7 +762,6 @@ async fn prepare(
             }
             make_delta(
                 original,
-                admission,
                 module,
                 &capture,
                 ours,
@@ -821,7 +779,7 @@ async fn prepare(
 /// Only derivative association metadata is retained, never source bodies or vectors.
 async fn vector_metadata(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     capture: &Capture,
     batch_rows: u32,
 ) -> Result<BTreeMap<String, VectorRef>, GitRecordsError> {
@@ -841,17 +799,17 @@ async fn vector_metadata(
         .batch_size(batch_rows as usize)
         .fragment_readahead(1)
         .batch_readahead(1);
-    capture.check(original, admission)?;
+    original.check()?;
     let mut stream = crate::storage::read(original, scan.try_into_stream())
         .await?
         .map_err(BranchError::from)?;
     let mut vectors = BTreeMap::new();
     loop {
-        capture.check(original, admission)?;
+        original.check()?;
         let next = crate::storage::read(original, stream.try_next())
             .await?
             .map_err(BranchError::from)?;
-        capture.check(original, admission)?;
+        original.check()?;
         let Some(batch) = next else { break };
         for row in 0..batch.num_rows() {
             original.check()?;
@@ -904,7 +862,7 @@ async fn compatible(
 #[allow(clippy::too_many_arguments)]
 async fn branch_plan(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     capture: &Capture,
     target: &Capture,
     commit: &str,
@@ -913,7 +871,7 @@ async fn branch_plan(
 ) -> Result<Prepared, GitRecordsError> {
     let vectors = vector_metadata(original, admission, capture, batch_rows).await?;
     let vector_keys = compatible(original, capture, target, &vectors).await?;
-    capture.check(original, admission)?;
+    original.check()?;
     Ok(Prepared {
         module: capture.module,
         expected: Some(capture.pin.clone()),
@@ -929,7 +887,6 @@ async fn branch_plan(
 #[allow(clippy::too_many_arguments)]
 async fn make_delta(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
     module: GitRecordModule,
     capture: &Capture,
     ours: Index,
@@ -946,7 +903,7 @@ async fn make_delta(
         && capture.pin.physical_branch() == target.pin.physical_branch()
     {
         let vector_keys = compatible(original, capture, target, &ours.vectors).await?;
-        capture.check(original, admission)?;
+        original.check()?;
         return Ok(Prepared {
             module,
             expected: Some(capture.pin.clone()),
@@ -1016,13 +973,13 @@ async fn make_delta(
                 .await?
         }
     };
-    target.check(original, admission)?;
+    original.check()?;
     // Prefer already calculated compatible vectors from the working branch,
     // including when the tagged snapshot carries an older model at the same key.
     for key in &keep_keys {
         source_keys.remove(key);
     }
-    capture.check(original, admission)?;
+    original.check()?;
     if source_keys.is_empty() && delete_keys.is_empty() && keep_keys.is_empty() {
         return Ok(Prepared {
             module,
@@ -1044,8 +1001,8 @@ async fn make_delta(
         )
         .await?;
     }
-    target.check(original, admission)?;
-    capture.check(original, admission)?;
+    original.check()?;
+    original.check()?;
     Ok(Prepared {
         module,
         expected: Some(capture.pin.clone()),

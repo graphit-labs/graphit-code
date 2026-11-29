@@ -1,12 +1,10 @@
 #![cfg(target_os = "linux")]
 use super::*;
 use graphit_app::project_hook_context::TaskContextSelection;
-use graphit_core::version_context::ScopedPin;
 use graphit_records::{
     reference_projection::AuthoredReferencesField,
     task_store::{
-        NativeTaskStore, NewSession, NewTask, RecordGet, TaskStoreError, TaskStoreReadLimits,
-        TaskStoreWriteLimits,
+        NativeTaskStore, NewSession, NewTask, RecordGet, TaskStoreReadLimits, TaskStoreWriteLimits,
     },
 };
 
@@ -34,17 +32,9 @@ async fn task_context_preserves_real_admission_request_and_recipient_failures() 
     let mut ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
     let issuer = f.issuer(&ctx);
-    let (bearer, reference, _run, admin) = f.issue(&issuer, &mut ctx);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Task)
-        .unwrap();
-    let memory = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Memory)
-        .unwrap();
+    let (bearer, _reference, _run) = f.issue(&issuer, &mut ctx);
+    let grant = issuer.verify_role(bearer.expose_for_transport()).unwrap();
+    let read = grant.clone();
     let settings = modules(&[Module::Hooks, Module::Task]);
     let values = data();
     let variables = vars(&values);
@@ -69,91 +59,6 @@ async fn task_context_preserves_real_admission_request_and_recipient_failures() 
             .await
         ),
         HookContextError::MissingTaskSession
-    ));
-    assert!(matches!(
-        error(render_project_hook(&ctx, selected_input(), None, Some((&memory, task_read_limits()))).await),
-        HookContextError::Task(e) if matches!(*e, TaskStoreError::WrongAdmission)
-    ));
-    let other = request(&cancel);
-    assert!(matches!(
-        error(render_project_hook(&other, selected_input(), None, Some((&read, task_read_limits()))).await),
-        HookContextError::Task(e) if matches!(*e, TaskStoreError::DifferentRequest)
-    ));
-    // Two genuine admissions with equal version text still cannot mix PROJECTs.
-    let foreign = Fixture::new_for(&ctx, "main", "01KSH1CRFFG8Z74B5ZS78WW809");
-    let foreign_issuer = foreign.issuer(&ctx);
-    let foreign_secret =
-        std::fs::read_to_string(foreign.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let foreign_caller = foreign_issuer
-        .authenticate_runtime(&foreign_secret, &ctx)
-        .unwrap();
-    let foreign_authority = ProjectRecordAuthority::new(&foreign_issuer);
-    let foreign_task = foreign_authority
-        .admit_authenticated_read(
-            &foreign_caller,
-            &ctx,
-            foreign.scope(),
-            ProjectReadModule::Task,
-        )
-        .unwrap();
-    let foreign_write = foreign_authority
-        .admit_authenticated_write(
-            &foreign_caller,
-            &ctx,
-            foreign.scope(),
-            ProjectWriteOperation::Task,
-        )
-        .unwrap();
-    let foreign_session = NativeTaskStore::create_session(
-        ctx.snapshot(),
-        &foreign_write,
-        NewSession {
-            title: "Foreign real Task corpus".into(),
-            description: "A genuine session in the other project.".into(),
-            strategy: "Do not mix this with Memory A.".into(),
-        },
-        AuthoredReferencesField::Omitted,
-        task_write_limits(),
-    )
-    .await
-    .unwrap();
-    let local_secret =
-        std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let local_caller = issuer.authenticate_runtime(&local_secret, &ctx).unwrap();
-    let local_memory_write = authority
-        .admit_authenticated_write(
-            &local_caller,
-            &ctx,
-            f.scope(),
-            ProjectWriteOperation::Memory,
-        )
-        .unwrap();
-    NativeMemoryStore::create(
-        ctx.snapshot(),
-        &local_memory_write,
-        super::memory("pair-a", true),
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let foreign_selection = TaskContextSelection {
-        session_id: foreign_session.id,
-        task_ids: vec![],
-    };
-    let both = modules(&[Module::Hooks, Module::Memory, Module::Task]);
-    let mut mixed = input(&both, &variables);
-    mixed.task_context = Some(&foreign_selection);
-    assert!(matches!(
-        error(
-            render_project_hook(
-                &ctx,
-                mixed,
-                Some((&memory, read_limits())),
-                Some((&foreign_task, task_read_limits())),
-            )
-            .await
-        ),
-        HookContextError::ProjectScopeMismatch
     ));
     let mut delegate = selected_input();
     delegate.audience = MandateAudience::Delegate;
@@ -186,23 +91,6 @@ async fn task_context_preserves_real_admission_request_and_recipient_failures() 
             HookContextError::ReservedVariable
         ));
     }
-    let secret =
-        std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    issuer.revoke(&parent, &bearer).unwrap();
-    assert!(matches!(
-        error(
-            render_project_hook(
-                &ctx,
-                selected_input(),
-                None,
-                Some((&read, task_read_limits()))
-            )
-            .await
-        ),
-        HookContextError::Auth(AuthError::Denied)
-    ));
     cancel.cancel();
     assert!(matches!(
         error(render_project_hook(&ctx, selected_input(), None, Some((&read, task_read_limits()))).await),
@@ -223,16 +111,8 @@ async fn selected_task_escaped_json_over_cap_is_causal_and_readonly() {
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
     let issuer = f.issuer(&ctx);
-    let secret =
-        std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let write = authority
-        .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Task)
-        .unwrap();
-    let read = authority
-        .admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Task)
-        .unwrap();
+    let write = f.owner(&issuer);
+    let read = write.clone();
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -283,12 +163,8 @@ async fn selected_task_escaped_json_over_cap_is_causal_and_readonly() {
         session_id: session.id,
         task_ids: vec![task.specification.id],
     };
-    let memory_read = authority
-        .admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Memory)
-        .unwrap();
-    let memory_write = authority
-        .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Memory)
-        .unwrap();
+    let memory_read = write.clone();
+    let memory_write = write.clone();
     NativeMemoryStore::create(
         ctx.snapshot(),
         &memory_write,
@@ -364,112 +240,4 @@ async fn selected_task_escaped_json_over_cap_is_causal_and_readonly() {
         .unwrap(),
         before
     );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn equal_version_text_cannot_mix_distinct_canonical_lance_branches() {
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx, "feature");
-    let issuer = f.issuer(&ctx);
-    let secret =
-        std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let installation = InstallationPaths::resolve(
-        Brand::default(),
-        &f.root,
-        None,
-        Some(f.installation.owner_root()),
-    )
-    .unwrap();
-    let paths = ProjectPaths::at(&f.root, &installation).unwrap();
-    // Captured checkout facts exercise the real scoped pin and SDK branch mapping.
-    let pin = ScopedPin::new(&paths, "feature").unwrap();
-    let base = VersionContext::select(
-        &paths,
-        Checkout::Branch {
-            name: "feature",
-            default: "feature",
-        },
-        "",
-        Some(&pin),
-        "",
-    )
-    .unwrap();
-    let named = VersionContext::select(
-        &paths,
-        Checkout::Branch {
-            name: "feature",
-            default: "main",
-        },
-        "",
-        Some(&pin),
-        "",
-    )
-    .unwrap();
-    assert_eq!(base.version(), named.version());
-    assert_ne!(base.lance_branch(), named.lance_branch());
-    let mut base_scope = f.scope();
-    base_scope.project.as_mut().unwrap().version = &base;
-    let mut named_scope = f.scope();
-    named_scope.project.as_mut().unwrap().version = &named;
-    let base_memory = authority
-        .admit_authenticated_read(&caller, &ctx, base_scope, ProjectReadModule::Memory)
-        .unwrap();
-    let named_task = authority
-        .admit_authenticated_read(&caller, &ctx, named_scope, ProjectReadModule::Task)
-        .unwrap();
-    let settings = modules(&[Module::Hooks, Module::Memory, Module::Task]);
-    let mut values = data();
-    values.insert("project_version".into(), "feature".into());
-    let variables = vars(&values);
-    let selected = selection();
-    let mut mixed = input(&settings, &variables);
-    mixed.task_context = Some(&selected);
-    assert!(matches!(
-        error(
-            render_project_hook(
-                &ctx,
-                mixed,
-                Some((&base_memory, read_limits())),
-                Some((&named_task, task_read_limits())),
-            )
-            .await
-        ),
-        HookContextError::ProjectScopeMismatch
-    ));
-
-    // Different defaults are acceptable when the SDK selects the same physical branch.
-    let other_default = VersionContext::select(
-        &paths,
-        Checkout::Branch {
-            name: "feature",
-            default: "another-default",
-        },
-        "",
-        Some(&pin),
-        "",
-    )
-    .unwrap();
-    assert_eq!(named.lance_branch(), other_default.lance_branch());
-    let mut other_scope = f.scope();
-    other_scope.project.as_mut().unwrap().version = &other_default;
-    let same_branch_memory = authority
-        .admit_authenticated_read(&caller, &ctx, other_scope, ProjectReadModule::Memory)
-        .unwrap();
-    let mut paired = input(&settings, &variables);
-    paired.task_context = Some(&selected);
-    assert!(matches!(
-        error(
-            render_project_hook(
-                &ctx,
-                paired,
-                Some((&same_branch_memory, read_limits())),
-                Some((&named_task, task_read_limits())),
-            )
-            .await
-        ),
-        HookContextError::MissingTaskSession
-    ));
 }

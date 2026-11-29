@@ -1,15 +1,15 @@
-//! Installed remote readers keep the real admission, lease and SDK generation together.
+//! Installed remote readers keep the principal's service and SDK generation together.
 pub(crate) mod semantic;
 
 use crate::{
     native_storage_credentials::{BrokerStorage, broker_credentials},
-    remote_native_mount::{ErrorKind, Mount, ReadAdmission, Selection},
+    remote_native_mount::{ErrorKind, Mount, Selection},
 };
 use graphit_ast::{
     indexed_source::read_indexed_source,
     source_inspection::{IndexedSource, SourceInspection, inspect_source},
 };
-use graphit_auth::ServiceCredentialLease;
+use graphit_auth::{Principal, Service, ServicePurpose};
 use graphit_core::text_slice;
 use graphit_data::{
     knowledge_index::{
@@ -22,7 +22,10 @@ use graphit_data::{
         read_knowledge_snapshot_guarded, search_knowledge_snapshot_guarded,
     },
 };
-use graphit_hub::{ArtifactId, ConcreteVersion, remote_metadata::MetadataLimits};
+use graphit_hub::{
+    ArtifactId, ArtifactType, ConcreteVersion, policy::RequestContext,
+    remote_metadata::MetadataLimits,
+};
 use graphit_knowledge::preview::MarkdownPreviewLimits;
 use std::sync::Arc;
 
@@ -35,7 +38,8 @@ pub(crate) struct Opened<'a> {
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn search_admitted(
     state: &super::State,
-    read: &graphit_auth::ImportedKnowledgeReadAdmission<'_>,
+    principal: &Principal,
+    original: &RequestContext<'_>,
     id: &ArtifactId,
     version: &ConcreteVersion,
     input: &crate::foreground_knowledge::search::Input,
@@ -44,7 +48,9 @@ pub(super) async fn search_admitted(
 ) -> Result<Option<crate::foreground_knowledge::search::SearchOutcome>, ErrorKind> {
     use crate::foreground_knowledge::search;
     let Some(selection) = Selection::capture(
-        ReadAdmission::Knowledge(read),
+        principal,
+        ArtifactType::Knowledge,
+        original,
         &state.policy.registry,
         id,
         version,
@@ -52,33 +58,18 @@ pub(super) async fn search_admitted(
     else {
         return Ok(None);
     };
-    let mut service = state
-        .auth
-        .issuer()
-        .capture_imported_knowledge_hub_service(read, selection.record().provider_name())?;
-    let verifier = if service.mode()? == graphit_auth::ServiceMode::BrokerNative {
-        Some(
-            state
-                .native_verifiers
-                .as_ref()
-                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotConnected))?
-                .get(&mut service)
-                .map_err(|error| ErrorKind::Operation(std::io::Error::other(error)))?,
-        )
-    } else {
-        None
-    };
-    let lease = match verifier.as_deref() {
-        Some(verifier) => service.native_credential(verifier).await?,
-        None => service.credential()?,
-    };
+    let service = state.auth.issuer().provider_service(
+        principal,
+        ServicePurpose::HubRead,
+        selection.record().provider_name(),
+    )?;
     let metadata = crate::native_publication::metadata_limits(
         state.policy.content,
         state.policy.registry.limits().projection(),
     );
     let opened = open(
         selection,
-        &lease,
+        &service,
         &state.native_http,
         state.native_allow_loopback_http,
         metadata,
@@ -97,11 +88,11 @@ pub(super) async fn search_admitted(
     let outcome = if input.mode == search::Mode::Fts {
         opened
             .search(
-                &lease,
+                &service,
                 input.native(session),
                 limits,
                 preview,
-                read,
+                principal,
                 input,
                 &rerank,
             )
@@ -112,8 +103,8 @@ pub(super) async fn search_admitted(
             .map_err(|error| ErrorKind::Operation(std::io::Error::other(error)))?;
         semantic::query(
             &opened,
-            &lease,
-            read,
+            &service,
+            principal,
             resources.as_deref(),
             &rerank,
             input,
@@ -127,7 +118,7 @@ pub(super) async fn search_admitted(
         )
         .await?
     };
-    opened.check(&lease)?;
+    opened.check(&service)?;
     Ok(Some(outcome))
 }
 
@@ -145,16 +136,15 @@ pub(super) async fn inspect_with_auth(
 ) -> Result<Option<SourceInspection>, ErrorKind> {
     let issuer = state.auth.issuer();
     let caller = if local {
-        issuer.authenticate_local(credential, request)
+        issuer.authenticate_local(credential)
     } else {
-        issuer.authenticate_runtime(credential, request)
+        issuer.authenticate_runtime(credential)
     }
     .map_err(ErrorKind::Auth)?;
-    let read = issuer
-        .admit_authenticated_imported_ast_read(&caller, state.auth.installation())
-        .map_err(ErrorKind::Auth)?;
     let Some(selection) = Selection::capture(
-        ReadAdmission::Ast(&read),
+        &caller,
+        ArtifactType::Ast,
+        request,
         &state.policy.registry,
         id,
         version,
@@ -162,30 +152,18 @@ pub(super) async fn inspect_with_auth(
     else {
         return Ok(None);
     };
-    let mut service = issuer.capture_hub_service(&caller, selection.record().provider_name())?;
-    let verifier = if service.mode()? == graphit_auth::ServiceMode::BrokerNative {
-        Some(
-            state
-                .native_verifiers
-                .as_ref()
-                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotConnected))?
-                .get(&mut service)
-                .map_err(|error| ErrorKind::Operation(std::io::Error::other(error)))?,
-        )
-    } else {
-        None
-    };
-    let lease = match verifier.as_deref() {
-        Some(verifier) => service.native_credential(verifier).await?,
-        None => service.credential()?,
-    };
+    let service = issuer.provider_service(
+        &caller,
+        ServicePurpose::HubRead,
+        selection.record().provider_name(),
+    )?;
     let limits = crate::native_publication::metadata_limits(
         state.policy.content,
         state.policy.registry.limits().projection(),
     );
     let opened = open(
         selection,
-        &lease,
+        &service,
         &state.native_http,
         state.native_allow_loopback_http,
         limits,
@@ -195,14 +173,14 @@ pub(super) async fn inspect_with_auth(
     let result = if source.has_entity() {
         opened
             .entity(
-                &lease,
+                &service,
                 source,
                 &selectors,
                 state.policy.native_install.graph,
                 state.policy.graph_query,
             )
             .await?
-    } else if let Some(result) = opened.source(&lease, &source.path, &selectors).await? {
+    } else if let Some(result) = opened.source(&service, &source.path, &selectors).await? {
         result
     } else {
         use graphit_core::artifact_store::{CapturedSourceReader, StoreOwner};
@@ -215,22 +193,12 @@ pub(super) async fn inspect_with_auth(
         {
             return Err(ErrorKind::InvalidBinding);
         }
-        let authority = graphit_auth::ProjectRecordAuthority::new(issuer);
-        let project_read = authority
-            .admit_authenticated_read(
-                &caller,
-                request,
-                graphit_auth::ScopeInput {
-                    installation: state.auth.installation(),
-                    project: Some(project),
-                    providers: &[],
-                    binding: state.policy.binding,
-                    global_version: "",
-                },
-                graphit_auth::ProjectReadModule::Ast,
-            )
-            .map_err(ErrorKind::Auth)?;
-        project_read.recheck().map_err(ErrorKind::Auth)?;
+        let project_read = caller.with_project(project).map_err(ErrorKind::Auth)?;
+        graphit_auth::authorize(
+            &project_read,
+            graphit_auth::Permission::Read(graphit_core::module_settings::Module::Ast),
+        )
+        .map_err(ErrorKind::Auth)?;
         let physical = CapturedSourceReader::capture_project(
             project.scope,
             std::path::Path::new(&source.path),
@@ -239,7 +207,7 @@ pub(super) async fn inspect_with_auth(
             state.policy.read,
             request.snapshot(),
         )?;
-        let result = inspect_source(
+        inspect_source(
             IndexedSource::Missing,
             Some(graphit_ast::source_inspection::PhysicalSource {
                 reader: &physical,
@@ -248,33 +216,31 @@ pub(super) async fn inspect_with_auth(
             &selectors,
             request.snapshot(),
         )
-        .map_err(ErrorKind::Inspection)?;
-        project_read.recheck().map_err(ErrorKind::Auth)?;
-        result
+        .map_err(ErrorKind::Inspection)?
     };
-    opened.check(&lease)?;
-    read.recheck().map_err(ErrorKind::Auth)?;
+    opened.check(&service)?;
     Ok(Some(result))
 }
 
 /// Open the exact remote selection captured before acquiring its credentials.
 pub(crate) async fn open<'a>(
     selection: Selection<'a>,
-    lease: &ServiceCredentialLease<'_>,
+    service: &Service,
     client: &reqwest::Client,
     allow_loopback_http: bool,
     limits: MetadataLimits,
 ) -> Result<Opened<'a>, ErrorKind> {
-    selection.check(lease)?;
+    selection.check(service)?;
     let storage = broker_credentials(
-        lease,
+        service,
+        selection.request(),
         selection.source().producer(),
         client,
         allow_loopback_http,
     )
     .await
     .map_err(ErrorKind::Credentials)?;
-    selection.check(lease)?;
+    selection.check(service)?;
     let record = selection.record();
     if record.bucket() != storage.bucket
         || record.region() != storage.region
@@ -287,63 +253,63 @@ pub(crate) async fn open<'a>(
     {
         return Err(ErrorKind::InvalidBinding);
     }
-    let mount = Mount::open(&selection, lease, storage.store.clone(), limits).await?;
+    let mount = Mount::open(&selection, service, storage.store.clone(), limits).await?;
     let opened = Opened {
         selection,
         mount,
         storage,
     };
-    opened.check(lease)?;
+    opened.check(service)?;
     Ok(opened)
 }
 
 impl Opened<'_> {
-    pub(crate) fn check(&self, lease: &ServiceCredentialLease<'_>) -> Result<(), ErrorKind> {
-        self.selection.check(lease)?;
+    pub(crate) fn check(&self, service: &Service) -> Result<(), ErrorKind> {
+        self.selection.check(service)?;
         self.storage.check().map_err(ErrorKind::Credentials)
     }
-    fn data_check(&self, lease: &ServiceCredentialLease<'_>) -> Result<(), KnowledgeIndexError> {
-        self.check(lease)
+    fn data_check(&self, service: &Service) -> Result<(), KnowledgeIndexError> {
+        self.check(service)
             .map_err(|error| KnowledgeIndexError::Request(std::io::Error::other(error)))
     }
     /// An explicit source miss permits the caller's separately admitted disk fallback.
     pub(crate) async fn source(
         &self,
-        lease: &ServiceCredentialLease<'_>,
+        service: &Service,
         path: &str,
         selectors: &text_slice::Request,
     ) -> Result<Option<SourceInspection>, ErrorKind> {
-        self.check(lease)?;
-        let Some(snapshot) = self.mount.source(&self.selection, lease).await? else {
+        self.check(service)?;
+        let Some(snapshot) = self.mount.source(&self.selection, service).await? else {
             return Ok(None);
         };
         let original = self.selection.request().snapshot();
         let source = read_indexed_source(&snapshot, path, original)
             .await
             .map_err(ErrorKind::Indexed)?;
-        self.check(lease)?;
+        self.check(service)?;
         let indexed = source.source(original).map_err(ErrorKind::Indexed)?;
         if matches!(indexed, IndexedSource::Missing) {
             return Ok(None);
         }
         let inspected =
             inspect_source(indexed, None, selectors, original).map_err(ErrorKind::Inspection)?;
-        self.check(lease)?;
+        self.check(service)?;
         Ok(Some(inspected))
     }
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn entity(
         &self,
-        lease: &ServiceCredentialLease<'_>,
+        service: &Service,
         source: &crate::ast_source::SourceParameters,
         selectors: &text_slice::Request,
         graph_policy: graphit_data::LocalGraphPolicy,
         options: graphit_ast::icebug_query::QueryOptions,
     ) -> Result<SourceInspection, ErrorKind> {
-        self.check(lease)?;
+        self.check(service)?;
         let graph = self
             .mount
-            .graph(&self.selection, lease, graph_policy)
+            .graph(&self.selection, service, graph_policy)
             .await?;
         let original = Arc::clone(self.selection.request().snapshot());
         let runtime = tokio::runtime::Handle::current();
@@ -357,22 +323,23 @@ impl Opened<'_> {
         .await
         .map_err(|error| ErrorKind::Operation(std::io::Error::other(error)))?
         .map_err(ErrorKind::Entity)?;
-        self.check(lease)?;
-        self.entity_at(lease, &source.path, selectors, window).await
+        self.check(service)?;
+        self.entity_at(service, &source.path, selectors, window)
+            .await
     }
     /// Apply an extent resolved from this mount's exact graph on its owned query job.
     pub(crate) async fn entity_at(
         &self,
-        lease: &ServiceCredentialLease<'_>,
+        service: &Service,
         path: &str,
         selectors: &text_slice::Request,
         window: (usize, usize),
     ) -> Result<SourceInspection, ErrorKind> {
-        self.check(lease)?;
+        self.check(service)?;
         let original = Arc::clone(self.selection.request().snapshot());
         let snapshot = self
             .mount
-            .source(&self.selection, lease)
+            .source(&self.selection, service)
             .await?
             .ok_or_else(|| {
                 ErrorKind::Entity(graphit_ast::imported_graph::EntitySourceError::Unavailable)
@@ -380,7 +347,7 @@ impl Opened<'_> {
         let indexed = read_indexed_source(&snapshot, path, &original)
             .await
             .map_err(ErrorKind::Indexed)?;
-        self.check(lease)?;
+        self.check(service)?;
         let IndexedSource::Available(text) =
             indexed.source(&original).map_err(ErrorKind::Indexed)?
         else {
@@ -392,7 +359,7 @@ impl Opened<'_> {
             text, window.0, window.1, selectors, &original,
         )
         .map_err(ErrorKind::Inspection)?;
-        self.check(lease)?;
+        self.check(service)?;
         Ok(SourceInspection {
             origin: graphit_ast::source_inspection::SourceOrigin::Indexed,
             selection,
@@ -400,32 +367,32 @@ impl Opened<'_> {
     }
     pub(crate) async fn page(
         &self,
-        lease: &ServiceCredentialLease<'_>,
+        service: &Service,
         slug: &str,
         limits: KnowledgeIndexReadLimits,
     ) -> Result<KnowledgeSnapshotPage, ErrorKind> {
-        self.check(lease)?;
-        let snapshot = self.mount.wiki(&self.selection, lease).await?;
+        self.check(service)?;
+        let snapshot = self.mount.wiki(&self.selection, service).await?;
         let page = read_knowledge_snapshot_guarded(
             self.selection.request().snapshot(),
             &snapshot,
             slug,
             limits,
-            || self.data_check(lease),
+            || self.data_check(service),
         )
         .await
         .map_err(ErrorKind::Knowledge)?;
-        self.check(lease)?;
+        self.check(service)?;
         Ok(page)
     }
     pub(crate) async fn head_by_slug(
         &self,
-        lease: &ServiceCredentialLease<'_>,
+        service: &Service,
         slug: &str,
         limits: graphit_data::knowledge_index::KnowledgeHeadReadLimits,
     ) -> Result<Option<graphit_data::knowledge_index::KnowledgeHead>, ErrorKind> {
-        self.check(lease)?;
-        let snapshot = self.mount.wiki(&self.selection, lease).await?;
+        self.check(service)?;
+        let snapshot = self.mount.wiki(&self.selection, service).await?;
         let mut failure = None;
         let result =
             graphit_data::knowledge_snapshot::read_knowledge_head_by_slug_snapshot_guarded(
@@ -433,7 +400,7 @@ impl Opened<'_> {
                 &snapshot,
                 slug,
                 limits,
-                || match self.check(lease) {
+                || match self.check(service) {
                     Ok(()) => Ok(()),
                     Err(error) => {
                         failure = Some(error);
@@ -446,18 +413,18 @@ impl Opened<'_> {
             return Err(error);
         }
         let result = result.map_err(ErrorKind::Knowledge)?;
-        self.check(lease)?;
+        self.check(service)?;
         Ok(result)
     }
 
     pub(crate) async fn head_by_source_path(
         &self,
-        lease: &ServiceCredentialLease<'_>,
+        service: &Service,
         source_path: &str,
         limits: graphit_data::knowledge_index::KnowledgeHeadReadLimits,
     ) -> Result<Option<graphit_data::knowledge_index::KnowledgeHead>, ErrorKind> {
-        self.check(lease)?;
-        let snapshot = self.mount.wiki(&self.selection, lease).await?;
+        self.check(service)?;
+        let snapshot = self.mount.wiki(&self.selection, service).await?;
         let mut failure = None;
         let result =
             graphit_data::knowledge_snapshot::read_knowledge_head_by_source_path_snapshot_guarded(
@@ -465,7 +432,7 @@ impl Opened<'_> {
                 &snapshot,
                 source_path,
                 limits,
-                || match self.check(lease) {
+                || match self.check(service) {
                     Ok(()) => Ok(()),
                     Err(error) => {
                         failure = Some(error);
@@ -478,26 +445,26 @@ impl Opened<'_> {
             return Err(error);
         }
         let result = result.map_err(ErrorKind::Knowledge)?;
-        self.check(lease)?;
+        self.check(service)?;
         Ok(result)
     }
 
     pub(crate) async fn heads(
         &self,
-        lease: &ServiceCredentialLease<'_>,
+        service: &Service,
         limits: KnowledgeHeadReadLimits,
     ) -> Result<KnowledgeHeadRead, ErrorKind> {
-        self.check(lease)?;
-        let snapshot = self.mount.wiki(&self.selection, lease).await?;
+        self.check(service)?;
+        let snapshot = self.mount.wiki(&self.selection, service).await?;
         let heads = read_knowledge_heads_snapshot_guarded(
             self.selection.request().snapshot(),
             &snapshot,
             limits,
-            || self.data_check(lease),
+            || self.data_check(service),
         )
         .await
         .map_err(ErrorKind::Knowledge)?;
-        self.check(lease)?;
+        self.check(service)?;
         Ok(KnowledgeHeadRead::Published {
             generation: generation(&snapshot, self.selection.request().snapshot()).await?,
             heads,
@@ -529,20 +496,20 @@ impl Opened<'_> {
     }
     #[allow(
         clippy::too_many_arguments,
-        reason = "service lease, imported admission, pinned query and rerank context remain explicit"
+        reason = "service, principal, pinned query and rerank context remain explicit"
     )]
     pub(crate) async fn search(
         &self,
-        lease: &ServiceCredentialLease<'_>,
+        service: &Service,
         query: KnowledgeLexicalQuery<'_>,
         limits: KnowledgeSearchLimits,
         preview: MarkdownPreviewLimits,
-        admission: &graphit_auth::ImportedKnowledgeReadAdmission<'_>,
+        principal: &Principal,
         input: &crate::foreground_knowledge::search::Input,
         rerank: &crate::foreground_knowledge::imported_search::ImportedRerankContext<'_>,
     ) -> Result<crate::foreground_knowledge::search::SearchOutcome, ErrorKind> {
-        self.check(lease)?;
-        let snapshot = self.mount.wiki(&self.selection, lease).await?;
+        self.check(service)?;
+        let snapshot = self.mount.wiki(&self.selection, service).await?;
         let binding = self.search_binding(query.caller_binding, limits, preview)?;
         let query = KnowledgeLexicalQuery {
             caller_binding: &binding,
@@ -555,7 +522,7 @@ impl Opened<'_> {
             &generation(&snapshot, self.selection.request().snapshot()).await?,
             query,
             limits,
-            || self.data_check(lease),
+            || self.data_check(service),
             |body, summary, remaining| {
                 graphit_knowledge::search::render_preview(
                     original, body, summary, preview, remaining,
@@ -564,7 +531,7 @@ impl Opened<'_> {
         )
         .await
         .map_err(ErrorKind::Search)?;
-        self.check(lease)?;
+        self.check(service)?;
         let outcome = crate::foreground_knowledge::search::SearchOutcome::Lexical(page);
         // Disabled/empty pages must not capture or validate an embedding cursor.
         let Some((generation, slugs)) = outcome.rerank_selection() else {
@@ -577,7 +544,7 @@ impl Opened<'_> {
             return Ok(outcome);
         };
         let guard = || {
-            self.data_check(lease)
+            self.data_check(service)
                 .map_err(graphit_data::knowledge_embeddings::KnowledgeEmbeddingError::from)
         };
         let capture =
@@ -595,12 +562,14 @@ impl Opened<'_> {
             .await
             .map_err(ErrorKind::Search)?;
         let result = rerank
-            .score(admission, &config, input, generation, &slugs, &selected)
+            .score(
+                original, principal, &config, input, generation, &slugs, &selected,
+            )
             .await;
         capture
             .recheck_guarded(original, guard)
             .map_err(|error| ErrorKind::Embedding(Box::new(error)))?;
-        self.check(lease)?;
+        self.check(service)?;
         let scores = result.map_err(|error| ErrorKind::Semantic(Box::new(error)))?;
         Ok(crate::foreground_knowledge::search::SearchOutcome::Reranked(Box::new(outcome), scores))
     }

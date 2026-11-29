@@ -6,7 +6,7 @@ use crate::{
     knowledge_semantic::{KnowledgeSemanticError, KnowledgeSemanticSearchOptions},
     remote_native_mount::ErrorKind,
 };
-use graphit_auth::{ImportedKnowledgeReadAdmission, ServiceCredentialLease};
+use graphit_auth::{Principal, Service, ServicePurpose};
 use graphit_daemon::model_service::EmbedInput;
 use graphit_data::{
     knowledge_embeddings::{
@@ -20,7 +20,6 @@ use graphit_data::{
     },
 };
 use graphit_knowledge::{embedding_projection as projection, search::render_preview};
-use std::sync::Arc;
 
 fn embedding(error: KnowledgeEmbeddingError) -> ErrorKind {
     ErrorKind::Embedding(Box::new(error))
@@ -31,20 +30,16 @@ fn semantic(error: impl Into<KnowledgeSemanticError>) -> ErrorKind {
 
 pub(crate) async fn query(
     opened: &Opened<'_>,
-    lease: &ServiceCredentialLease<'_>,
-    admission: &ImportedKnowledgeReadAdmission<'_>,
+    hub: &Service,
+    principal: &Principal,
     resources: Option<&MemoryJobResources>,
     rerank: &crate::foreground_knowledge::imported_search::ImportedRerankContext<'_>,
     input: &crate::foreground_knowledge::search::Input,
     options: KnowledgeSemanticSearchOptions<'_>,
 ) -> Result<SearchOutcome, ErrorKind> {
-    opened.check(lease)?;
-    admission.recheck().map_err(ErrorKind::Auth)?;
-    let original = admission.request().snapshot();
-    if !Arc::ptr_eq(original, opened.selection.request().snapshot()) {
-        return Err(ErrorKind::InvalidBinding);
-    }
-    let source = opened.mount.wiki(&opened.selection, lease).await?;
+    opened.check(hub)?;
+    let original = opened.selection.request().snapshot();
+    let source = opened.mount.wiki(&opened.selection, hub).await?;
     let vector_observation =
         graphit_data::knowledge_embeddings::native_knowledge_embedding_dimensions(source.schema())
             .map_err(embedding)?
@@ -56,13 +51,13 @@ pub(crate) async fn query(
                 },
             );
     let nn = if resources.is_some() {
-        opened.mount.semantic(&opened.selection, lease).await?
+        opened.mount.semantic(&opened.selection, hub).await?
     } else {
         None
     };
     let guard = || {
         opened
-            .data_check(lease)
+            .data_check(hub)
             .map_err(KnowledgeEmbeddingError::from)
     };
     let capture = capture_knowledge_embedding_snapshots_guarded(
@@ -110,7 +105,7 @@ pub(crate) async fn query(
         } else {
             None
         };
-        opened.check(lease)?;
+        opened.check(hub)?;
         let outcome = SearchOutcome::WithoutModel(Some(WithoutModelPage {
             generation: capture.source_generation().clone(),
             semantic_generation: vector_observation,
@@ -118,20 +113,17 @@ pub(crate) async fn query(
             empty,
         }));
         let result = rerank
-            .snapshot(admission, &capture, input, outcome, guard)
+            .snapshot(original, principal, &capture, input, outcome, guard)
             .await;
-        opened.check(lease)?;
+        opened.check(hub)?;
         return result.map_err(semantic);
     };
-    let mut service = resources
+    let service = resources
         .auth
         .issuer()
-        .capture_imported_knowledge_embedding_service(admission)
+        .service(principal, ServicePurpose::Embedding)
         .map_err(semantic)?;
-    if !Arc::ptr_eq(original, service.original()?.snapshot()) {
-        return Err(ErrorKind::InvalidBinding);
-    }
-    let metadata = crate::embedding_service::metadata(&mut service, &resources.execution()).await;
+    let metadata = crate::embedding_service::metadata(&service, &resources.execution()).await;
     capture
         .recheck_guarded(original, guard)
         .map_err(embedding)?;
@@ -153,7 +145,7 @@ pub(crate) async fn query(
         .map_err(embedding)?
     {
         for document in documents {
-            opened.check(lease)?;
+            opened.check(hub)?;
             let text = projection::document_text(original, &document).map_err(semantic)?;
             let fingerprint = projection::fingerprint(&text, &identity).map_err(semantic)?;
             observed.push((document.slug, fingerprint));
@@ -170,10 +162,10 @@ pub(crate) async fn query(
         .search_readiness_guarded(original, &identity, &inputs, guard)
         .map_err(embedding)?;
     let output = if readiness == KnowledgeEmbeddingSearchReadiness::Ready {
-        opened.check(lease)?;
+        opened.check(hub)?;
         let result = resources
             .embed(
-                &mut service,
+                &service,
                 &metadata,
                 graphit_daemon::model_service::EmbedOperation {
                     input: EmbedInput::Query,
@@ -185,7 +177,7 @@ pub(crate) async fn query(
         capture
             .recheck_guarded(original, guard)
             .map_err(embedding)?;
-        opened.check(lease)?;
+        opened.check(hub)?;
         Some(result.map_err(semantic)?)
     } else {
         None
@@ -209,16 +201,17 @@ pub(crate) async fn query(
     )
     .await
     .map_err(ErrorKind::Search)?;
-    opened.check(lease)?;
+    opened.check(hub)?;
     let result = rerank
         .snapshot(
-            admission,
+            original,
+            principal,
             &capture,
             input,
             SearchOutcome::Vector(Some(page)),
             guard,
         )
         .await;
-    opened.check(lease)?;
+    opened.check(hub)?;
     result.map_err(semantic)
 }

@@ -8,7 +8,10 @@ storage and hosted embeddings/rerank).
 ## `auth.json`
 
 `<global>/auth.json` holds providers and profiles, protected by private file permissions (0600 on
-Unix, the user-profile ACL on Windows). Secrets are zeroized in memory.
+Unix, the user-profile ACL on Windows). Secrets are zeroized in memory. The owning process (the
+daemon, or an auth command while no daemon runs) reads the file once into memory; every change is
+written atomically and replaces the in-memory copy. Writes are last-write-wins; provider and profile
+revisions are still bumped and shown, but no command takes an expected revision.
 
 - **Provider**: `Local` or `Broker {endpoint, mcp_resource}`; embedding and rerank services
   (`local {device}`, `direct {protocol, endpoint, model, …}`, `broker`, `disabled`; a Broker
@@ -53,8 +56,19 @@ Every programmatic request to the daemon carries `Authorization: Bearer <token>`
 Remote MCP clients present a Broker access token. Browsers use a `__Host-graphit_session` cookie
 from the server-side sign-in, or, in local mode, same-origin loopback requests.
 
-Role credentials (`issuer.rs`) are minted from a runtime or local parent credential, carry the
-role's grant, are kept only as a hash in memory and die with the run.
+Every caller becomes one `Principal` (`principal.rs`): its kind (runtime, local, native, role, web
+or incoming), its permissions, its actor id, and optionally the project and USER namespace it acts
+in. Handlers check it once with `authorize(&principal, permission)` before the operation; stores
+receive the principal and read the project, USER scope or remote record storage from it. Web and
+Incoming users get a project only after the Broker's project-access endpoint allows it.
+
+Role credentials (`issuer.rs`) are minted by a parent holding `ManageAccessGrants`, for one run
+and one project, with a subset of the role's and the parent's permissions. They are kept only as a
+hash in memory, expire, and die with the run.
+
+Services (embedding, rerank, Hub, presence, inventory, record storage) are chosen from the cached
+auth.json for each principal (`services.rs`): the active provider and profile for the installation
+owner and roles, the user's own Broker provider and token for Web and Incoming users.
 
 ## Permissions
 
@@ -63,7 +77,10 @@ role's grant, are kept only as a hash in memory and die with the run.
 - roles: `Scout`, `Tracker`, `Scribe`, `Dream`, `Coordinator`;
 - permissions such as `Read(module)`, `WriteMemory`, `WriteOwnTask`, `WriteTask`,
   `CoordinateTask`, `InspectGit`, `MutateModule(module)`, plus configuration and external-effect
-  permissions.
+  permissions. Their numeric codes are stable.
+
+The daemon's `AuthPolicy` lists the permissions of the runtime owner, Local-key callers, the
+verified Native owner and each Broker provider's web users.
 
 The MCP catalogue maps them to tool needs (`agent_catalog::Need`): task saves need `WriteTask` or
 `CoordinateTask`, task notes `WriteOwnTask` or `WriteTask`, memory writes `WriteMemory`, Hub

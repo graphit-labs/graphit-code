@@ -1,9 +1,6 @@
 //! Freeze authorized Knowledge SDK snapshots before exporting a native package.
 use futures_util::StreamExt;
-use graphit_auth::{
-    AuthenticatedCaller, ExternalEffect, Obligation, Permission, ProjectReadAdmission,
-    ProjectReadModule,
-};
+use graphit_auth::{ExternalEffect, Permission, Principal, authorize};
 use graphit_core::{
     artifact_store::{CapturedSourceReader, SourceReadLimits},
     module_settings::Module,
@@ -67,24 +64,8 @@ impl Error for KnowledgePackagePublishedFailure {
     }
 }
 
-fn check_access(
-    original: &RequestContext<'_>,
-    admission: &ProjectReadAdmission<'_>,
-    caller: &AuthenticatedCaller<'_>,
-) -> io::Result<()> {
-    original.snapshot().check()?;
-    if admission.module() != ProjectReadModule::Knowledge
-        || !std::ptr::eq(caller.request(), original)
-        || !std::ptr::eq(admission.request().map_err(io::Error::other)?, original)
-    {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    admission.recheck().map_err(io::Error::other)?;
-    // The admission discharges the PROJECT read obligation for this request.
-    caller
-        .authorize(Permission::Read(Module::Knowledge))
-        .map_err(io::Error::other)?;
-    Ok(())
+fn check_access(original: &RequestContext<'_>) -> io::Result<()> {
+    original.snapshot().check()
 }
 
 type CloneJob = JoinHandle<io::Result<NativeModuleClone>>;
@@ -111,18 +92,18 @@ pub(crate) struct FrozenKnowledge {
 
 pub(crate) async fn capture_native_knowledge(
     original: &RequestContext<'_>,
-    admission: &ProjectReadAdmission<'_>,
-    caller: &AuthenticatedCaller<'_>,
+    admission: &Principal,
     index_limits: KnowledgeIndexReadLimits,
 ) -> io::Result<Option<FrozenKnowledge>> {
-    check_access(original, admission, caller)?;
+    check_access(original)?;
+    authorize(admission, Permission::Read(Module::Knowledge)).map_err(io::Error::other)?;
     let capture =
         match capture_knowledge_embedding_corpus(original.snapshot(), admission, index_limits)
             .await
             .map_err(io::Error::other)?
         {
             KnowledgeEmbeddingRead::NoCorpus => {
-                check_access(original, admission, caller)?;
+                check_access(original)?;
                 return Ok(None);
             }
             KnowledgeEmbeddingRead::Published(capture) => capture,
@@ -134,17 +115,17 @@ pub(crate) async fn capture_native_knowledge(
         .map_err(io::Error::other)?
         .is_some()
     {
-        check_access(original, admission, caller)?;
+        check_access(original)?;
     }
     let directory = tempfile::tempdir()?;
     let source_stage = TempDir::new_in(directory.path())?;
-    check_access(original, admission, caller)?;
+    check_access(original)?;
     let source_job = capture
         .spawn_source_clone(original.snapshot(), admission, source_stage)
         .map_err(io::Error::other)?;
     let source = join_clone(source_job).await?;
     drop(capture);
-    check_access(original, admission, caller)?;
+    check_access(original)?;
     let source_component = capture_clone(
         &source,
         "index.lance",
@@ -172,7 +153,7 @@ pub(crate) async fn capture_native_knowledge(
         SourceReadLimits::generated(64 * 1024, 64 * 1024)?,
         Arc::clone(original.snapshot()),
     )?;
-    check_access(original, admission, caller)?;
+    check_access(original)?;
     Ok(Some(FrozenKnowledge {
         reader,
         generation: KnowledgePackageGeneration::from(&source_generation),
@@ -185,22 +166,16 @@ pub(crate) async fn capture_native_knowledge(
 /// Export an admitted capture with separate filesystem publication authority.
 pub async fn export_native_knowledge_package(
     original: &RequestContext<'_>,
-    admission: &ProjectReadAdmission<'_>,
-    caller: &AuthenticatedCaller<'_>,
+    admission: &Principal,
     destination: &Path,
     index_limits: KnowledgeIndexReadLimits,
 ) -> io::Result<KnowledgePackageExportOutcome> {
-    let check = || -> io::Result<()> {
-        check_access(original, admission, caller)?;
-        if caller
-            .authorize(Permission::External(ExternalEffect::PublishedFilesystem))
-            .map_err(io::Error::other)?
-            != Obligation::Unconditional
-        {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        Ok(())
-    };
+    authorize(
+        admission,
+        Permission::External(ExternalEffect::PublishedFilesystem),
+    )
+    .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error))?;
+    let check = || check_access(original);
     check()?;
     if !destination.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -208,8 +183,7 @@ pub async fn export_native_knowledge_package(
     let destination =
         std::fs::canonicalize(destination.parent().ok_or(io::ErrorKind::InvalidInput)?)?
             .join(destination.file_name().ok_or(io::ErrorKind::InvalidInput)?);
-    let Some(frozen) = capture_native_knowledge(original, admission, caller, index_limits).await?
-    else {
+    let Some(frozen) = capture_native_knowledge(original, admission, index_limits).await? else {
         return Ok(KnowledgePackageExportOutcome::NoCorpus);
     };
     for root in &frozen.original_roots {

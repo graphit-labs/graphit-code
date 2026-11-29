@@ -14,7 +14,7 @@ use arrow_array::{
     Array, ListArray, RecordBatch, StringArray, StructArray, TimestampNanosecondArray, UInt8Array,
 };
 use futures::TryStreamExt;
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::{AuthError, Principal};
 use graphit_core::{
     artifact_store::StoreOwner, file_io::SnapshotContext, project_identity::ProjectId,
 };
@@ -346,31 +346,30 @@ pub(crate) async fn read_knowledge_reference_scan_guarded(
 /// Resolve the Native path/selector exclusively from a live PROJECT Knowledge grant.
 pub async fn read_native_knowledge_reference_query(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     query: KnowledgeReferenceQuery<'_>,
     limits: KnowledgeIndexReadLimits,
 ) -> Result<KnowledgeReferencesRead> {
-    index::check_read(original, admission)?;
+    let project = index::check_read_project(original, principal)?;
     input(query, limits)?;
-    let project = admission.project().map_err(KnowledgeIndexError::from)?;
     let scope = project.scope;
     let corpus = index::local_corpus(scope)?;
     let StoreOwner::Project { project_id } = scope.owner() else {
-        return Err(KnowledgeIndexError::WrongAdmission.into());
+        return Err(KnowledgeIndexError::Auth(AuthError::Denied).into());
     };
     let selected = project.version.lance_branch();
     let uri = corpus.uri.clone();
     if !graphit_core::local_files::directory_exists(&corpus.path)
         .map_err(KnowledgeIndexError::from)?
     {
-        index::check_read(original, admission)?;
+        original.check().map_err(KnowledgeIndexError::from)?;
         if query.outgoing_cursor.is_some() || query.incoming_cursor.is_some() {
             return Err(KnowledgeReferenceQueryError::InvalidCursor);
         }
         return Ok(KnowledgeReferencesRead::NoCorpus);
     };
     let before = || {
-        index::check_read(original, admission)?;
+        original.check().map_err(KnowledgeIndexError::from)?;
 
         Ok(())
     };

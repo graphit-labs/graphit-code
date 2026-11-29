@@ -177,20 +177,12 @@ async fn execute(
     let original =
         RequestContext::new(limits, cancellation, deadline).map_err(|_| Failure::Invalid)?;
     let result = async {
-        let credentials = shared.credentials(entry, original.snapshot()).await?;
-        let access = zeroize::Zeroizing::new(credentials.access_token().to_owned());
-        drop(credentials);
-        let flow = shared.flow(entry.provider)?;
-        let (provider, verifier) = &shared.providers[entry.provider];
-        let context = BrokerRequestContext::new(original.snapshot());
-        let caller = flow
-            .verify_access(&entry.registered, &access, context)
-            .await
-            .map_err(Failure::from)?;
-        caller.check(verifier, context).map_err(Failure::from)?;
+        let principal = shared
+            .principal(entry, routes.source.issuer(), original.snapshot())
+            .await?;
         let outcome = routes
             .source
-            .web_hub_unpublish(&caller, verifier, provider, &original, query)
+            .web_hub_unpublish(&principal, &original, query)
             .await
             .map_err(Error::Effects)?;
         Ok(outcome)

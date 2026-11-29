@@ -7,10 +7,7 @@ use graphit_ai::{
     http_rerank::{HttpReranker, RerankApi},
     native_rerank::{GuardedRerankError, NativeRerankError, NativeRerankLimits},
 };
-use graphit_auth::{
-    ServicePurpose, ServiceUseError,
-    profile::{DirectProtocol, ProfileError},
-};
+use graphit_auth::{ServicePurpose, ServiceUseError, profile::DirectProtocol};
 use graphit_core::file_lock::Cancellation;
 use graphit_http::client::{BoundedClient, ClientPolicy, Limits, NetworkEffect};
 use http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -155,15 +152,11 @@ async fn six_protocols_use_literal_binding_real_direct_key_and_complete_f64_batc
         let cancellation = Cancellation::default();
         let ctx = request(&cancellation, Instant::now() + Duration::from_secs(30));
         let auth = AuthFixture::new(&ctx, protocol, &endpoint);
-        let issuer = auth.issuer(&ctx, ServicePurpose::Rerank);
-        let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-        let mut selection = issuer
-            .capture_service(&caller, ServicePurpose::Rerank)
-            .unwrap();
-        let lease = selection.credential().unwrap();
+        let service = auth.service(ServicePurpose::Rerank);
         let transport = client(&tcp.origin);
         let scores = require_send(direct_native_rerank::score(
-            &lease,
+            &service,
+            ctx.snapshot(),
             "fixture-private-query",
             &["first", "second", "third"],
             &transport,
@@ -203,7 +196,7 @@ async fn six_protocols_use_literal_binding_real_direct_key_and_complete_f64_batc
 }
 
 #[tokio::test]
-async fn real_embedding_and_broker_leases_are_rejected_without_native_send() {
+async fn embedding_and_broker_services_are_rejected_without_native_send() {
     for broker in [false, true] {
         let tcp = fixture(vec![]).await;
         let cancellation = Cancellation::default();
@@ -218,13 +211,11 @@ async fn real_embedding_and_broker_leases_are_rejected_without_native_send() {
         } else {
             ServicePurpose::Embedding
         };
-        let issuer = auth.issuer(&ctx, purpose);
-        let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-        let mut selection = issuer.capture_service(&caller, purpose).unwrap();
-        let lease = selection.credential().unwrap();
+        let service = auth.service(purpose);
         let result = error(
             direct_native_rerank::score(
-                &lease,
+                &service,
+                ctx.snapshot(),
                 "query",
                 &["document"],
                 &client(&tcp.origin),
@@ -243,123 +234,6 @@ async fn real_embedding_and_broker_leases_are_rejected_without_native_send() {
 }
 
 #[tokio::test]
-async fn physical_key_rotation_before_entry_prevents_send() {
-    let tcp = fixture(vec![]).await;
-    let cancellation = Cancellation::default();
-    let ctx = request(&cancellation, Instant::now() + Duration::from_secs(30));
-    let auth = AuthFixture::new(&ctx, DirectProtocol::Cohere, &tcp.origin);
-    let issuer = auth.issuer(&ctx, ServicePurpose::Rerank);
-    let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Rerank)
-        .unwrap();
-    let lease = selection.credential().unwrap();
-    auth.rotate_key(&ctx);
-    assert!(lease.check().is_err());
-    let result = error(
-        direct_native_rerank::score(
-            &lease,
-            "query",
-            &["document"],
-            &client(&tcp.origin),
-            limits(1),
-        )
-        .await,
-    );
-    assert!(matches!(result, DirectNativeRerankError::Service { .. }));
-    assert_eq!(result.effect(), NetworkEffect::NotSent);
-    redacted(&result);
-    assert!(
-        std::error::Error::source(&result)
-            .unwrap()
-            .downcast_ref::<ServiceUseError>()
-            .is_some()
-    );
-    assert!(tcp.server.await.unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn physical_rotation_during_response_discards_all_output_with_remote_effect() {
-    let release = Arc::new(Semaphore::new(0));
-    let mut tcp = fixture_with_barriers(
-        vec![reply(rows(DirectProtocol::Cohere, &[0.8]))],
-        vec![release.clone()],
-    )
-    .await;
-    let cancellation = Cancellation::default();
-    let ctx = request(&cancellation, Instant::now() + Duration::from_secs(30));
-    let auth = AuthFixture::new(&ctx, DirectProtocol::Cohere, &tcp.origin);
-    let issuer = auth.issuer(&ctx, ServicePurpose::Rerank);
-    let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Rerank)
-        .unwrap();
-    let lease = selection.credential().unwrap();
-    let transport = client(&tcp.origin);
-    let call = direct_native_rerank::score(&lease, "query", &["document"], &transport, limits(1));
-    tokio::pin!(call);
-    await_response_headers(&mut tcp, call.as_mut()).await;
-    auth.rotate_key(&ctx);
-    let expected = lease.check().expect_err("rotation must revoke lease");
-    release.add_permits(1);
-    let result = error(call.await);
-    match &result {
-        DirectNativeRerankError::Service { source, effect } => {
-            assert_eq!(*effect, NetworkEffect::MayHaveApplied);
-            assert_eq!(
-                std::mem::discriminant(source),
-                std::mem::discriminant(&expected)
-            );
-        }
-        _ => panic!("expected typed Auth revocation"),
-    }
-    redacted(&result);
-    assert_eq!(finish_fixture(tcp).await, 1);
-}
-
-#[tokio::test]
-async fn successful_prior_batch_and_later_physical_revocation_never_return_partial_scores() {
-    let first = Arc::new(Semaphore::new(0));
-    let second = Arc::new(Semaphore::new(0));
-    let mut tcp = fixture_with_barriers(
-        vec![
-            reply(rows(DirectProtocol::Voyage, &[0.8])),
-            reply(rows(DirectProtocol::Voyage, &[0.7])),
-        ],
-        vec![first.clone(), second.clone()],
-    )
-    .await;
-    let cancellation = Cancellation::default();
-    let ctx = request(&cancellation, Instant::now() + Duration::from_secs(30));
-    let auth = AuthFixture::new(&ctx, DirectProtocol::Voyage, &tcp.origin);
-    let issuer = auth.issuer(&ctx, ServicePurpose::Rerank);
-    let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Rerank)
-        .unwrap();
-    let lease = selection.credential().unwrap();
-    let transport = client(&tcp.origin);
-    let call = direct_native_rerank::score(
-        &lease,
-        "query",
-        &["first", "second", "must-not-send"],
-        &transport,
-        limits(1),
-    );
-    tokio::pin!(call);
-    await_response_headers(&mut tcp, call.as_mut()).await;
-    first.add_permits(1);
-    await_response_headers(&mut tcp, call.as_mut()).await;
-    auth.rotate_key(&ctx);
-    assert!(lease.check().is_err());
-    second.add_permits(1);
-    let result = error(call.await);
-    assert!(matches!(result, DirectNativeRerankError::Service { .. }));
-    assert_eq!(result.effect(), NetworkEffect::MayHaveApplied);
-    assert_eq!(finish_fixture(tcp).await, 2);
-}
-
-#[tokio::test]
 async fn original_pre_cancel_and_deadline_fail_before_send_with_real_causes() {
     for cancel in [true, false] {
         let tcp = fixture(vec![]).await;
@@ -368,12 +242,7 @@ async fn original_pre_cancel_and_deadline_fail_before_send_with_real_causes() {
         let auth = AuthFixture::new(&setup, DirectProtocol::Jina, &tcp.origin);
         let deadline = Instant::now() + Duration::from_secs(1);
         let ctx = request(&cancellation, deadline);
-        let issuer = auth.issuer(&ctx, ServicePurpose::Rerank);
-        let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-        let mut selection = issuer
-            .capture_service(&caller, ServicePurpose::Rerank)
-            .unwrap();
-        let lease = selection.credential().unwrap();
+        let service = auth.service(ServicePurpose::Rerank);
         if cancel {
             cancellation.cancel();
         } else {
@@ -381,7 +250,8 @@ async fn original_pre_cancel_and_deadline_fail_before_send_with_real_causes() {
         }
         let result = error(
             direct_native_rerank::score(
-                &lease,
+                &service,
+                ctx.snapshot(),
                 "query",
                 &["document"],
                 &client(&tcp.origin),
@@ -389,22 +259,17 @@ async fn original_pre_cancel_and_deadline_fail_before_send_with_real_causes() {
             )
             .await,
         );
+        assert_eq!(result.effect(), NetworkEffect::NotSent);
         match result {
-            DirectNativeRerankError::Service {
-                source: ServiceUseError::Profile(source),
-                effect,
-            } => {
-                assert_eq!(effect, NetworkEffect::NotSent);
-                assert_eq!(
-                    source,
-                    if cancel {
-                        ProfileError::Cancelled
-                    } else {
-                        ProfileError::Deadline
-                    }
-                );
-            }
-            _ => panic!("expected original context cause from Auth"),
+            DirectNativeRerankError::Context(source) => assert_eq!(
+                source.kind(),
+                if cancel {
+                    std::io::ErrorKind::Interrupted
+                } else {
+                    std::io::ErrorKind::TimedOut
+                }
+            ),
+            _ => panic!("expected original context cause"),
         }
         assert!(tcp.server.await.unwrap().is_empty());
     }
@@ -422,21 +287,20 @@ async fn original_cancel_and_deadline_after_observed_send_preserve_effect() {
         let cancellation = Cancellation::default();
         let setup = request(&cancellation, Instant::now() + Duration::from_secs(30));
         let auth = AuthFixture::new(&setup, DirectProtocol::Jina, &tcp.origin);
-        // Issuer and transport are long-lived setup. Authentication, lease and
-        // inference still share the one unchanged finite Original below.
-        let issuer = auth.issuer(&setup, ServicePurpose::Rerank);
+        let service = auth.service(ServicePurpose::Rerank);
         let transport = client(&tcp.origin);
         let ctx = request(
             &cancellation,
             Instant::now() + Duration::from_secs(if cancel { 30 } else { 1 }),
         );
-        let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-        let mut selection = issuer
-            .capture_service(&caller, ServicePurpose::Rerank)
-            .unwrap();
-        let lease = selection.credential().unwrap();
-        let call =
-            direct_native_rerank::score(&lease, "query", &["document"], &transport, limits(1));
+        let call = direct_native_rerank::score(
+            &service,
+            ctx.snapshot(),
+            "query",
+            &["document"],
+            &transport,
+            limits(1),
+        );
         tokio::pin!(call);
         await_response_headers(&mut tcp, call.as_mut()).await;
         if cancel {
@@ -469,24 +333,33 @@ async fn empty_and_full_preflight_preserve_zero_send_and_admission() {
     let cancellation = Cancellation::default();
     let ctx = request(&cancellation, Instant::now() + Duration::from_secs(30));
     let auth = AuthFixture::new(&ctx, DirectProtocol::Cohere, &tcp.origin);
-    let issuer = auth.issuer(&ctx, ServicePurpose::Rerank);
-    let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Rerank)
-        .unwrap();
-    let lease = selection.credential().unwrap();
+    let service = auth.service(ServicePurpose::Rerank);
     let transport = client(&tcp.origin);
     assert!(
-        direct_native_rerank::score(&lease, "query", &[], &transport, limits(1))
-            .await
-            .unwrap()
-            .is_empty()
+        direct_native_rerank::score(
+            &service,
+            ctx.snapshot(),
+            "query",
+            &[],
+            &transport,
+            limits(1)
+        )
+        .await
+        .unwrap()
+        .is_empty()
     );
     let policy = NativeRerankLimits::new(100, 1, 10000, 220, 10000).unwrap();
     let escaped = "\\".repeat(100);
     let result = error(
-        direct_native_rerank::score(&lease, "query", &["small", &escaped], &transport, policy)
-            .await,
+        direct_native_rerank::score(
+            &service,
+            ctx.snapshot(),
+            "query",
+            &["small", &escaped],
+            &transport,
+            policy,
+        )
+        .await,
     );
     assert!(matches!(
         result,
@@ -507,15 +380,11 @@ async fn late_http_status_preserves_typed_native_cause_and_no_following_batch() 
     let cancellation = Cancellation::default();
     let ctx = request(&cancellation, Instant::now() + Duration::from_secs(30));
     let auth = AuthFixture::new(&ctx, DirectProtocol::Cohere, &tcp.origin);
-    let issuer = auth.issuer(&ctx, ServicePurpose::Rerank);
-    let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Rerank)
-        .unwrap();
-    let lease = selection.credential().unwrap();
+    let service = auth.service(ServicePurpose::Rerank);
     let result = error(
         direct_native_rerank::score(
-            &lease,
+            &service,
+            ctx.snapshot(),
             "query",
             &["first", "second", "must-not-send"],
             &client(&tcp.origin),
@@ -549,15 +418,11 @@ async fn dropping_consumer_future_releases_the_existing_client_permit() {
     let cancellation = Cancellation::default();
     let ctx = request(&cancellation, Instant::now() + Duration::from_secs(30));
     let auth = AuthFixture::new(&ctx, DirectProtocol::Cohere, &tcp.origin);
-    let issuer = auth.issuer(&ctx, ServicePurpose::Rerank);
-    let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Rerank)
-        .unwrap();
-    let lease = selection.credential().unwrap();
+    let service = auth.service(ServicePurpose::Rerank);
     let transport = client(&tcp.origin);
     let mut pending = Box::pin(direct_native_rerank::score(
-        &lease,
+        &service,
+        ctx.snapshot(),
         "query",
         &["document"],
         &transport,
@@ -567,9 +432,16 @@ async fn dropping_consumer_future_releases_the_existing_client_permit() {
     drop(pending);
     release.add_permits(1);
     assert_eq!(
-        direct_native_rerank::score(&lease, "query", &["document"], &transport, limits(1))
-            .await
-            .unwrap(),
+        direct_native_rerank::score(
+            &service,
+            ctx.snapshot(),
+            "query",
+            &["document"],
+            &transport,
+            limits(1)
+        )
+        .await
+        .unwrap(),
         [0.7]
     );
     assert_eq!(tcp.server.await.unwrap().len(), 2);
@@ -685,16 +557,12 @@ async fn service_original_without_deadline_is_causal_not_sent() {
         &cancel,
     )
     .unwrap();
-    let issuer = auth.issuer(&ctx, ServicePurpose::Rerank);
-    let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Rerank)
-        .unwrap();
-    let lease = selection.credential().unwrap();
-    assert_eq!(lease.original().unwrap().deadline(), None);
+    let service = auth.service(ServicePurpose::Rerank);
+    assert_eq!(ctx.snapshot().deadline(), None);
     let failure = error(
         direct_native_rerank::score(
-            &lease,
+            &service,
+            ctx.snapshot(),
             "fixture-private-query",
             &["first"],
             &client(&tcp.origin),

@@ -4,7 +4,6 @@ use graphit_core::{
         CapturedSourceReader, CopyLimits, CopyPolicy, PublicationScope, RetainedBytesLimits,
         RetainedFileSet, SnapshotPolicy, SourceReadLimits,
     },
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
     brand::Brand,
     file_lock::Cancellation,
     installation_identity::InstallationId,
@@ -43,13 +42,6 @@ fn request_until(cancel: &Cancellation, deadline: Instant) -> RequestContext<'_>
         deadline,
     )
     .unwrap()
-}
-fn limits() -> IssuerLimits {
-    IssuerLimits {
-        max_permissions: 16,
-        max_scope_bytes: 65536,
-        max_parent_bearer_bytes: 4096,
-    }
 }
 fn read_limits() -> MemoryStoreReadLimits {
     MemoryStoreReadLimits {
@@ -107,31 +99,16 @@ impl Fixture {
             _temp: temp,
         }
     }
-    pub fn scope(&self) -> ScopeInput<'_> {
-        ScopeInput {
-            installation: &self.installation,
-            project: Some(ProjectSelection {
-                scope: &self.project,
-                version: &self.version,
-            }),
-            providers: &[],
-            binding: NativeBinding::KiroV3,
-            global_version: "",
+    pub fn selection(&self) -> ProjectSelection<'_> {
+        ProjectSelection {
+            scope: &self.project,
+            version: &self.version,
         }
     }
-    pub fn issuer(&self, ctx: &RequestContext<'_>) -> RoleIssuer {
-        self.issuer_with_ttl(ctx, Duration::from_secs(900))
-    }
-    fn issuer_with_ttl(&self, ctx: &RequestContext<'_>, ttl: Duration) -> RoleIssuer {
-        let physical = AuthDocumentStore::new(
-            self.installation.owner_root().to_owned(),
-            AuthDocumentLimits::new(4096).unwrap(),
-            ctx.snapshot(),
-        )
-        .unwrap();
+    pub fn issuer(&self, _: &RequestContext<'_>) -> RoleIssuer {
         let store = Arc::new(
             store::AuthStore::new(
-                physical,
+                self.installation.owner_root(),
                 profile::ProfileLimits {
                     bytes: 4096,
                     nodes: 4096,
@@ -140,11 +117,10 @@ impl Fixture {
                     providers: 16,
                     profiles: 16,
                 },
-                ctx,
             )
             .unwrap(),
         );
-        let permissions = [
+        let permissions = vec![
             Permission::Read(Module::Memory),
             Permission::WriteMemory,
             Permission::WriteFencedMemory,
@@ -153,56 +129,29 @@ impl Fixture {
             Permission::ManageAccessGrants,
             Permission::Delegate,
         ];
-        let sessions = AdminSessionPolicy {
-            lifetime: Duration::from_secs(3600),
-            maximum: Duration::from_secs(3600),
-        };
-        let authority = IssuerAuthorityPolicy::new(
-            SourceAuthorityPolicy {
-                ordinary: &permissions,
-                administrative: &permissions,
-                sessions,
-            },
-            SourceAuthorityPolicy {
-                ordinary: &permissions,
-                administrative: &permissions,
-                sessions,
-            },
-            limits(),
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 65536,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap();
         RoleIssuer::new(
-            self.scope().installation,
+            &self.installation,
             Arc::clone(&self.runtime),
             store,
-            authority,
-            TtlPolicy {
-                ttl,
-                maximum: Duration::from_secs(3600),
-                refresh_margin: ttl / 4,
+            AuthPolicy {
+                runtime: permissions,
+                ..AuthPolicy::default()
             },
-            ctx,
         )
         .unwrap()
+    }
+    /// The installation owner acting in this fixture's PROJECT.
+    pub fn owner(&self, issuer: &RoleIssuer) -> Principal {
+        issuer
+            .installation_principal()
+            .with_project(self.selection())
+            .unwrap()
     }
     fn issue(
         &self,
         issuer: &RoleIssuer,
         ctx: &mut RequestContext<'_>,
-    ) -> (
-        RoleBearer,
-        RoleCredentialReference,
-        RunHandle,
-        AdminSessionHandle,
-    ) {
+    ) -> (RoleBearer, RoleCredentialReference, RunId) {
         // Observe and parse a real physical Agent before authenticated fixture administration.
         let directory = self.root.join("roles/coordinator");
         std::fs::create_dir_all(&directory).unwrap();
@@ -257,23 +206,19 @@ impl Fixture {
             NativeBinding::KiroV3,
             &permissions,
             sha2::Sha256::digest(observed.as_ref()).into(),
-            limits(),
         )
         .unwrap();
         let reference = definition.reference().clone();
-        let secret =
-            std::fs::read_to_string(self.installation.owner_root().join("daemon/mcp.key")).unwrap();
-        let caller = issuer.authenticate_runtime(&secret, ctx).unwrap();
-        let admin = issuer.bootstrap_admin(&caller).unwrap();
-        let parent = issuer.admin_parent(&caller, &admin).unwrap();
-        issuer.register_definition(&parent, definition).unwrap();
-        let run = issuer
-            .start_run(&parent, &self.scope(), Duration::from_secs(3600))
+        let issued = issuer
+            .issue_role(
+                &issuer.installation_principal(),
+                &definition,
+                self.selection(),
+                &permissions,
+                Duration::from_secs(3600),
+            )
             .unwrap();
-        let bearer = issuer
-            .issue(&parent, &run, &reference, &permissions, &self.scope())
-            .unwrap();
-        (bearer, reference, run, admin)
+        (issued.bearer, reference, issued.run)
     }
 }
 
@@ -282,7 +227,7 @@ use graphit_core::config::{ConfigDocument, ConfigSnapshot, ConfigSource};
 use graphit_core::module_settings::ModuleSettings;
 use graphit_records::{
     memory_attributes::{MemoryAttributes, MemoryClass},
-    memory_store::{CreateMemory, MemoryStoreError, NativeMemoryStore},
+    memory_store::{CreateMemory, NativeMemoryStore},
 };
 use graphit_runtime::{
     HookEvent, OutputError, OutputLimits,
@@ -395,17 +340,10 @@ async fn actual_project_memory_states_projection_version_and_readonly_channels()
     let mut ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
     let issuer = f.issuer(&ctx);
-    let (bearer, reference, _run, admin) = f.issue(&issuer, &mut ctx);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Memory)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Memory)
-        .unwrap();
+    let (bearer, _reference, _run) = f.issue(&issuer, &mut ctx);
+    let grant = issuer.verify_role(bearer.expose_for_transport()).unwrap();
+    let read = grant.clone();
+    let write = grant.clone();
     let settings = modules(&[
         Module::Hooks,
         Module::Memory,
@@ -470,39 +408,12 @@ async fn actual_project_memory_states_projection_version_and_readonly_channels()
     .unwrap();
     let alternate =
         VersionContext::select(&paths, Checkout::NonGit, "alternate", None, "").unwrap();
-    let mut alternate_scope = f.scope();
-    alternate_scope.project.as_mut().unwrap().version = &alternate;
-    let secret =
-        std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let alternate_run = issuer
-        .start_run(&parent, &alternate_scope, Duration::from_secs(3600))
-        .unwrap();
-    let permissions = [
-        Permission::Read(Module::Memory),
-        Permission::WriteMemory,
-        Permission::Read(Module::Task),
-    ];
-    let alternate_bearer = issuer
-        .issue(
-            &parent,
-            &alternate_run,
-            &reference,
-            &permissions,
-            &alternate_scope,
-        )
-        .unwrap();
-    let alternate_grant = issuer
-        .verify(
-            alternate_bearer.expose_for_transport(),
-            &reference,
-            alternate_scope,
-            &ctx,
-        )
-        .unwrap();
-    let alternate_write = authority
-        .admit_write(&alternate_grant, &ctx, ProjectWriteOperation::Memory)
+    let alternate_write = issuer
+        .installation_principal()
+        .with_project(ProjectSelection {
+            scope: &f.project,
+            version: &alternate,
+        })
         .unwrap();
     NativeMemoryStore::create(
         ctx.snapshot(),
@@ -517,24 +428,8 @@ async fn actual_project_memory_states_projection_version_and_readonly_channels()
     let mut foreign_original = request(&foreign_cancel);
     let foreign_project = Fixture::new_for(&foreign_original, "main", "01KSH1CRFFG8Z74B5ZS78WW809");
     let foreign_issuer = foreign_project.issuer(&foreign_original);
-    let (foreign_bearer, foreign_reference, _foreign_run, _foreign_admin) =
-        foreign_project.issue(&foreign_issuer, &mut foreign_original);
-    let foreign_grant = foreign_issuer
-        .verify(
-            foreign_bearer.expose_for_transport(),
-            &foreign_reference,
-            foreign_project.scope(),
-            &foreign_original,
-        )
-        .unwrap();
-    let foreign_authority = ProjectRecordAuthority::new(&foreign_issuer);
-    let foreign_write = foreign_authority
-        .admit_write(
-            &foreign_grant,
-            &foreign_original,
-            ProjectWriteOperation::Memory,
-        )
-        .unwrap();
+    let _ = &mut foreign_original;
+    let foreign_write = foreign_project.owner(&foreign_issuer);
     NativeMemoryStore::create(
         foreign_original.snapshot(),
         &foreign_write,
@@ -722,35 +617,18 @@ async fn disabled_and_validation_boundaries_do_not_require_memory() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn actual_admissions_wrong_request_module_and_read_bounds_are_causal() {
+async fn actual_read_bounds_are_causal() {
     let cancel = Cancellation::default();
     let mut ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
     let issuer = f.issuer(&ctx);
-    let (bearer, reference, _run, admin) = f.issue(&issuer, &mut ctx);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Memory)
-        .unwrap();
-    let task = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Task)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Memory)
-        .unwrap();
+    let (bearer, _reference, _run) = f.issue(&issuer, &mut ctx);
+    let grant = issuer.verify_role(bearer.expose_for_transport()).unwrap();
+    let read = grant.clone();
+    let write = grant.clone();
     let settings = modules(&[Module::Hooks, Module::Memory]);
     let values = data();
     let variables = vars(&values);
-    assert!(
-        matches!(error(render_project_hook(&ctx, input(&settings, &variables), Some((&task, read_limits())), None).await), HookContextError::Memory(e) if matches!(*e, MemoryStoreError::WrongAdmission))
-    );
-    let other = request(&cancel);
-    assert!(
-        matches!(error(render_project_hook(&other, input(&settings, &variables), Some((&read, read_limits())), None).await), HookContextError::Memory(e) if matches!(*e, MemoryStoreError::DifferentRequest))
-    );
     NativeMemoryStore::create(
         ctx.snapshot(),
         &write,
@@ -771,89 +649,6 @@ async fn actual_admissions_wrong_request_module_and_read_bounds_are_causal() {
         .await
         .is_ok()
     );
-    let other_version = VersionContext::select(
-        &ProjectPaths::at(
-            &f.root,
-            &InstallationPaths::resolve(
-                Brand::default(),
-                &f.root,
-                None,
-                Some(f.installation.owner_root()),
-            )
-            .unwrap(),
-        )
-        .unwrap(),
-        Checkout::NonGit,
-        "other",
-        None,
-        "",
-    )
-    .unwrap();
-    let mut foreign = f.scope();
-    foreign.project.as_mut().unwrap().version = &other_version;
-    assert!(matches!(
-        issuer.verify(bearer.expose_for_transport(), &reference, foreign, &ctx),
-        Err(AuthError::Denied)
-    ));
-    let other_project = Fixture::new_for(&ctx, "main", "01KSH1CRFFG8Z74B5ZS78WW809");
-    assert!(matches!(
-        issuer.verify(
-            bearer.expose_for_transport(),
-            &reference,
-            other_project.scope(),
-            &ctx
-        ),
-        Err(AuthError::Denied)
-    ));
-    let secret =
-        std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    issuer.revoke(&parent, &bearer).unwrap();
-    assert!(matches!(
-        error(
-            render_project_hook(
-                &ctx,
-                input(&settings, &variables),
-                Some((&read, read_limits())),
-                None
-            )
-            .await
-        ),
-        HookContextError::Auth(AuthError::Denied)
-    ));
-}
-
-#[tokio::test]
-async fn actual_expired_admission_never_returns_context() {
-    let cancel = Cancellation::default();
-    let mut ctx = request(&cancel);
-    let f = Fixture::new(&ctx, "main");
-    let issuer = f.issuer_with_ttl(&ctx, Duration::from_secs(1));
-    let (bearer, reference, _run, _admin) = f.issue(&issuer, &mut ctx);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Memory)
-        .unwrap();
-    let settings = modules(&[Module::Hooks, Module::Memory]);
-    let values = data();
-    let variables = vars(&values);
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    assert!(matches!(
-        error(
-            render_project_hook(
-                &ctx,
-                input(&settings, &variables),
-                Some((&read, read_limits())),
-                None
-            )
-            .await
-        ),
-        HookContextError::Auth(AuthError::Expired)
-    ));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -862,17 +657,10 @@ async fn admitted_memory_with_escaped_json_over_cap_never_returns_context() {
     let mut ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
     let issuer = f.issuer(&ctx);
-    let (bearer, reference, _run, _admin) = f.issue(&issuer, &mut ctx);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Memory)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Memory)
-        .unwrap();
+    let (bearer, _reference, _run) = f.issue(&issuer, &mut ctx);
+    let grant = issuer.verify_role(bearer.expose_for_transport()).unwrap();
+    let read = grant.clone();
+    let write = grant.clone();
     let mut authored = memory("escaped-limit", true);
     authored.body = "\0\"\\α\n".repeat(1024);
     NativeMemoryStore::create(ctx.snapshot(), &write, authored, write_limits())

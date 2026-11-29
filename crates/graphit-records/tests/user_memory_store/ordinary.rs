@@ -1,17 +1,12 @@
 use super::*;
 use graphit_auth::{
-    UserMemoryWriteOperation,
+    AuthError,
     broker::{
         BrokerRequestContext,
         oauth::{OAuthLimits, web::WebOAuth},
     },
 };
-use graphit_core::{
-    artifact_store::{PublicationScope, UserIdentity},
-    file_lock::Cancellation,
-    installation_identity::InstallationId,
-    project_paths::InstallationPaths,
-};
+use graphit_core::file_lock::Cancellation;
 use std::{
     num::NonZeroUsize,
     time::{Duration, Instant},
@@ -22,7 +17,7 @@ async fn concurrent_create_and_reopen_use_actual_user_schema_default_pin_and_ori
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     assert_eq!(
         NativeUserMemoryStore::observe_heads(ctx.snapshot(), &read, head_limits())
             .await
@@ -92,15 +87,7 @@ async fn concurrent_create_and_reopen_use_actual_user_schema_default_pin_and_ori
         detail.generation.sdk_version + 1
     );
     let fresh_ctx = request(&cancel);
-    let raw = f.server.token(SUBJECT, RESOURCE, now_seconds() + 600);
-    let fresh_proof = verifier
-        .verify(&raw, BrokerRequestContext::new(fresh_ctx.snapshot()))
-        .await
-        .unwrap();
-    let fresh_read = f
-        .issuer
-        .admit_incoming_user_memory_read(&fresh_proof, &verifier, &fresh_ctx, "service", f.scope())
-        .unwrap();
+    let fresh_read = f.incoming(&fresh_ctx).await;
     assert_eq!(
         NativeUserMemoryStore::get(fresh_ctx.snapshot(), &fresh_read, a.id, read_limits())
             .await
@@ -114,7 +101,7 @@ async fn concurrent_create_and_reopen_use_actual_user_schema_default_pin_and_ori
 }
 
 #[tokio::test]
-async fn missing_permissions_and_foreign_original_deny_without_birth() {
+async fn missing_permissions_deny_without_birth() {
     for permissions in [
         vec![],
         vec![ALL[0]],
@@ -125,47 +112,27 @@ async fn missing_permissions_and_foreign_original_deny_without_birth() {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::with_permissions(&ctx, &permissions).await;
-        let verifier = f.server.verifier(true, f.provider_revision(&ctx));
-        let raw = f.server.token(SUBJECT, RESOURCE, now_seconds() + 600);
-        let proof = verifier
-            .verify(&raw, BrokerRequestContext::new(ctx.snapshot()))
-            .await
-            .unwrap();
-        assert!(
-            f.issuer
-                .admit_incoming_user_memory_read(&proof, &verifier, &ctx, "service", f.scope())
-                .is_err()
-        );
-        assert!(
-            f.issuer
-                .admit_incoming_user_memory_write(
-                    &proof,
-                    &verifier,
-                    &ctx,
-                    "service",
-                    f.scope(),
-                    UserMemoryWriteOperation::Memory
-                )
-                .is_err()
-        );
+        let principal = f.incoming(&ctx).await;
+        assert!(matches!(
+            NativeUserMemoryStore::observe_heads(ctx.snapshot(), &principal, head_limits()).await,
+            Err(MemoryStoreError::Auth(AuthError::Denied))
+        ));
+        assert!(matches!(
+            NativeUserMemoryStore::create(
+                ctx.snapshot(),
+                &principal,
+                input("denied"),
+                write_limits()
+            )
+            .await,
+            Err(MemoryStoreError::Auth(AuthError::Denied))
+        ));
         assert!(!f.user.runtime_root().exists());
     }
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
-    let other = request(&cancel);
-    assert!(
-        NativeUserMemoryStore::observe_heads(other.snapshot(), &read, head_limits())
-            .await
-            .is_err()
-    );
-    assert!(
-        NativeUserMemoryStore::create(other.snapshot(), &write, input("foreign"), write_limits())
-            .await
-            .is_err()
-    );
-    assert!(!f.user.runtime_root().exists());
+    incoming!(f, ctx, read, write);
     let missing = "01KSH1CRFFG8Z74B5ZS78WW808".parse().unwrap();
     assert!(
         NativeUserMemoryStore::update(
@@ -188,102 +155,28 @@ async fn missing_permissions_and_foreign_original_deny_without_birth() {
 }
 
 #[tokio::test]
-async fn actual_incoming_config_cancel_deadline_and_expiry_invalidate_reads() {
-    for ending in 0..4 {
+async fn actual_incoming_cancel_and_deadline_invalidate_reads() {
+    for ending in 1..3 {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx).await;
-        let verifier = f.server.verifier(true, f.provider_revision(&ctx));
-        let seed_expiry = now_seconds() + 600;
-        let raw = f.server.token(SUBJECT, RESOURCE, seed_expiry);
-        let proof = verifier
-            .verify(&raw, BrokerRequestContext::new(ctx.snapshot()))
-            .await
-            .unwrap();
-        let write = f
-            .issuer
-            .admit_incoming_user_memory_write(
-                &proof,
-                &verifier,
-                &ctx,
-                "service",
-                f.scope(),
-                UserMemoryWriteOperation::Memory,
-            )
-            .unwrap();
+        incoming!(f, ctx, read, write);
         let memory =
             NativeUserMemoryStore::create(ctx.snapshot(), &write, input("valid"), write_limits())
                 .await
                 .unwrap();
-        // Seed/SDK setup uses a durable proof; expiry is measured only after it completes.
-        let expiry = now_seconds() + if ending == 3 { 2 } else { 600 };
-        let raw = f.server.token(SUBJECT, RESOURCE, expiry);
-        let proof = verifier
-            .verify(&raw, BrokerRequestContext::new(ctx.snapshot()))
-            .await
-            .unwrap();
-        let read = f
-            .issuer
-            .admit_incoming_user_memory_read(&proof, &verifier, &ctx, "service", f.scope())
-            .unwrap();
-        let write = f
-            .issuer
-            .admit_incoming_user_memory_write(
-                &proof,
-                &verifier,
-                &ctx,
-                "service",
-                f.scope(),
-                UserMemoryWriteOperation::Memory,
-            )
-            .unwrap();
         match ending {
-            0 => {
-                let result = f
-                    .store
-                    .mutate(f.store.load(&ctx).unwrap(), &ctx, |doc, ctx| {
-                        let p = doc.provider("service").unwrap();
-                        let revision = p.revision();
-                        let at = p.updated_at() + 1;
-                        let config = p.config().clone();
-                        doc.update_provider("service", config, doc.revision(), revision, at, ctx)
-                    })
-                    .unwrap();
-                assert_eq!(
-                    result,
-                    graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-                );
-            }
             1 => cancel.cancel(),
             2 => {
                 let deadline = Instant::now() + Duration::from_millis(100);
                 let timed = request_until(&cancel, deadline);
-                let raw = f.server.token(SUBJECT, RESOURCE, now_seconds() + 600);
-                let p = verifier
-                    .verify(&raw, BrokerRequestContext::new(timed.snapshot()))
-                    .await
-                    .unwrap();
-                let r = f
-                    .issuer
-                    .admit_incoming_user_memory_read(&p, &verifier, &timed, "service", f.scope())
-                    .unwrap();
                 tokio::time::sleep_until(deadline.into()).await;
                 assert!(
-                    NativeUserMemoryStore::get(timed.snapshot(), &r, memory.id, read_limits())
+                    NativeUserMemoryStore::get(timed.snapshot(), &read, memory.id, read_limits())
                         .await
                         .is_err()
                 );
                 continue;
-            }
-            3 => {
-                let until = std::time::UNIX_EPOCH + Duration::from_secs(expiry);
-                tokio::time::sleep(
-                    until
-                        .duration_since(std::time::SystemTime::now())
-                        .unwrap_or_default()
-                        + Duration::from_millis(20),
-                )
-                .await;
             }
             _ => unreachable!(),
         }
@@ -303,33 +196,12 @@ async fn actual_incoming_config_cancel_deadline_and_expiry_invalidate_reads() {
 }
 
 #[tokio::test]
-async fn native_profile_admits_real_crud_and_logout_invalidates_both_grants() {
+async fn native_profile_admits_real_crud() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::native(&ctx).await;
-    f.install_native_profile(&ctx);
-    let verifier = f.server.verifier(false, f.provider_revision(&ctx));
-    let secret = f.secret();
-    let caller = f
-        .issuer
-        .authenticate_runtime(&secret, &ctx)
-        .unwrap()
-        .authenticate_native(&verifier)
-        .await
-        .unwrap();
-    let read = f
-        .issuer
-        .admit_authenticated_user_memory_read(&caller, &ctx, f.scope())
-        .unwrap();
-    let write = f
-        .issuer
-        .admit_authenticated_user_memory_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            UserMemoryWriteOperation::Memory,
-        )
-        .unwrap();
+    let read = f.native_principal(&ctx).await;
+    let write = read.clone();
     let memory =
         NativeUserMemoryStore::create(ctx.snapshot(), &write, input("native"), write_limits())
             .await
@@ -342,32 +214,6 @@ async fn native_profile_admits_real_crud_and_logout_invalidates_both_grants() {
             .memory,
         memory
     );
-    let result = f
-        .store
-        .mutate(f.store.load(&ctx).unwrap(), &ctx, |doc, ctx| {
-            doc.logout(None, doc.revision(), ctx)
-        })
-        .unwrap();
-    assert_eq!(
-        result,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-    );
-    assert!(
-        NativeUserMemoryStore::get(ctx.snapshot(), &read, memory.id, read_limits())
-            .await
-            .is_err()
-    );
-    assert!(
-        NativeUserMemoryStore::update(
-            ctx.snapshot(),
-            &write,
-            memory.id,
-            update("logout", 1),
-            write_limits()
-        )
-        .await
-        .is_err()
-    );
     assert_eq!(f.server.count("/userinfo"), 0);
     assert_eq!(f.server.count("/token"), 0);
 }
@@ -377,12 +223,12 @@ async fn registered_web_reads_same_corpus_without_local_profile_or_userinfo() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let memory =
         NativeUserMemoryStore::create(ctx.snapshot(), &write, input("web"), write_limits())
             .await
             .unwrap();
-    let verifier_web = f.server.verifier(false, f.provider_revision(&ctx));
+    let verifier_web = f.server.verifier(false, f.provider_revision());
     let flow = WebOAuth::new(
         &verifier_web,
         OAuthLimits {
@@ -409,7 +255,7 @@ async fn registered_web_reads_same_corpus_without_local_profile_or_userinfo() {
         .unwrap();
     let web_read = f
         .issuer
-        .admit_web_user_memory_read(&web, &verifier_web, &ctx, "service", f.scope())
+        .web_principal(web, &verifier_web, "service")
         .unwrap();
     assert_eq!(
         NativeUserMemoryStore::get(ctx.snapshot(), &web_read, memory.id, read_limits())
@@ -425,52 +271,35 @@ async fn registered_web_reads_same_corpus_without_local_profile_or_userinfo() {
 }
 
 #[tokio::test]
-async fn literal_foreign_issuer_subject_and_installation_cannot_adopt_corpus() {
+async fn foreign_subject_cannot_adopt_corpus() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let memory =
         NativeUserMemoryStore::create(ctx.snapshot(), &write, input("isolation"), write_limits())
             .await
             .unwrap();
-    let paths = InstallationPaths::resolve(
-        f.user.brand().clone(),
-        f.installation.owner_root(),
-        None,
-        Some(f.installation.owner_root()),
-    )
-    .unwrap();
-    for (issuer, subject, installation) in [
-        (
-            f.server.origin.clone(),
-            SUBJECT.to_uppercase(),
-            "user-records-fixture",
-        ),
-        (
-            format!("{}/", f.server.origin),
-            SUBJECT.into(),
-            "user-records-fixture",
-        ),
-        (
-            f.server.origin.clone(),
-            SUBJECT.into(),
-            "other-installation",
-        ),
-    ] {
-        let foreign = PublicationScope::user(
-            &paths,
-            InstallationId::new(installation).unwrap(),
-            UserIdentity::new(issuer, subject).unwrap(),
-        )
+    // Another subject of the same issuer owns a different USER namespace.
+    let verifier = f.server.verifier(true, f.provider_revision());
+    let raw = f
+        .server
+        .token(&SUBJECT.to_uppercase(), RESOURCE, now_seconds() + 600);
+    let identity = verifier
+        .verify(&raw, BrokerRequestContext::new(ctx.snapshot()))
+        .await
         .unwrap();
-
-        assert!(
-            f.issuer
-                .admit_incoming_user_memory_read(&proof, &verifier, &ctx, "service", &foreign)
-                .is_err()
-        );
-    }
+    let other = f
+        .issuer
+        .incoming_principal(identity, &verifier, "service")
+        .unwrap();
+    assert_ne!(other.user().unwrap(), read.user().unwrap());
+    assert!(
+        NativeUserMemoryStore::get(ctx.snapshot(), &other, memory.id, read_limits())
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
         NativeUserMemoryStore::get(ctx.snapshot(), &read, memory.id, read_limits())
             .await
@@ -486,7 +315,7 @@ async fn input_guard_and_complete_reads_preserve_no_birth_on_rejection() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let mut limits = write_limits();
     limits.max_input_bytes = NonZeroUsize::new(1).unwrap();
     assert!(
@@ -520,7 +349,7 @@ async fn configured_user_directory_link_preserves_sdk_reads_and_writes() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let memory =
         NativeUserMemoryStore::create(ctx.snapshot(), &write, input("linked-user"), write_limits())
             .await

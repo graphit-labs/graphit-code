@@ -48,11 +48,7 @@ fn apply(
     let policy = &state.policy.native_install.hub;
     input.validate(policy, operation)?;
     let issuer = state.auth.issuer();
-    let caller = issuer
-        .authenticate_runtime(credential, request)
-        .map_err(denied)?;
-    let session = issuer.bootstrap_admin(&caller).map_err(denied)?;
-    let parent = issuer.admin_parent(&caller, &session).map_err(denied)?;
+    let caller = issuer.authenticate_runtime(credential).map_err(denied)?;
     let live = state.auth.installation();
     let before = || -> io::Result<()> {
         request.check()?;
@@ -61,7 +57,7 @@ fn apply(
             Permission::ManageCache,
             Permission::External(ExternalEffect::PublishedFilesystem),
         ] {
-            parent.authorize(permission).map_err(denied)?;
+            authorize(&caller, permission).map_err(denied)?;
         }
 
         request.check()
@@ -116,7 +112,7 @@ pub(in crate::source_server) fn apply_selected(
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let (paths, project_id, version) = selected;
-    if !live.allowed_roots().any(|root| root == paths.root()) || version.scope() != paths.root() {
+    if version.scope() != paths.root() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let identity = ProjectIdentityStore::at(paths)

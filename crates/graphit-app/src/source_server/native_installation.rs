@@ -1,6 +1,6 @@
 //! Explicit global NativeRoot installation on the existing Source request owner.
 use super::*;
-use graphit_auth::{ExternalEffect, Permission, ServiceMode};
+use graphit_auth::{ServiceMode, ServicePurpose};
 use graphit_core::artifact_store::StoreOwner;
 use graphit_hub::registry::HubScope;
 
@@ -91,42 +91,31 @@ async fn execute_selected(
     }
     let issuer = state.auth.issuer();
     let caller = issuer
-        .authenticate_runtime(credential, request)
+        .authenticate_runtime(credential)
         .map_err(|cause| io::Error::new(io::ErrorKind::PermissionDenied, cause))?;
-    // Retain the ordinary HubRead lease after its normal renewal. Capture a distinct
-    // Native installation proof afterwards, so refresh cannot stale that proof.
-    let mut service = issuer
-        .capture_hub_service(&caller, &input.installation.provider)
+    let service = issuer
+        .provider_service(
+            &caller,
+            ServicePurpose::HubRead,
+            &input.installation.provider,
+        )
         .map_err(|cause| io::Error::new(io::ErrorKind::PermissionDenied, cause))?;
-    if service.mode().map_err(io::Error::other)? != ServiceMode::BrokerNative {
+    if service.mode() != ServiceMode::BrokerNative {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let cache = state
+    let verifier = state
         .native_verifiers
         .as_ref()
-        .ok_or(io::ErrorKind::NotConnected)?;
-    let verifier = cache.get(&mut service).map_err(io::Error::other)?;
-    let lease = service
-        .native_credential(&verifier)
-        .await
-        .map_err(|cause| io::Error::new(io::ErrorKind::PermissionDenied, cause))?;
+        .ok_or(io::ErrorKind::NotConnected)?
+        .get(&service)
+        .map_err(io::Error::other)?;
     let native_caller = issuer
-        .authenticate_runtime(credential, request)
-        .map_err(|cause| io::Error::new(io::ErrorKind::PermissionDenied, cause))?
-        .authenticate_native(&verifier)
+        .authenticate_native(&caller, &verifier, request)
         .await
         .map_err(|cause| io::Error::new(io::ErrorKind::PermissionDenied, cause))?;
-    for permission in [
-        Permission::Configure,
-        Permission::ManageCache,
-        Permission::External(ExternalEffect::PublishedFilesystem),
-    ] {
-        native_caller
-            .authorize_native_installation(permission)
-            .map_err(|cause| io::Error::new(io::ErrorKind::PermissionDenied, cause))?;
-    }
     let storage = crate::native_storage_credentials::broker_credentials(
-        &lease,
+        &service,
+        request,
         input.installation.producer,
         &state.native_http,
         state.native_allow_loopback_http,
@@ -136,7 +125,7 @@ async fn execute_selected(
     let input = crate::native_hub_install::InstallInput {
         selection: &input.installation,
         caller: &native_caller,
-        lease: &lease,
+        service: &service,
         storage: &storage,
         installation: &state.policy.installation,
         registry: &state.policy.registry,

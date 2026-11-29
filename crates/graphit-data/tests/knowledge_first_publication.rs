@@ -2,7 +2,6 @@
 use crate::knowledge_reference_fixture as support;
 use arrow_array::{Array, ListArray, RecordBatch, StringArray, StructArray, UInt8Array};
 use futures::TryStreamExt;
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};
 use graphit_core::file_lock::Cancellation;
 use graphit_data::{
     knowledge_document_projection as h, knowledge_document_update::*,
@@ -92,15 +91,7 @@ async fn mixed_first_image_preserves_full16_literal_order_duplicates_and_truthfu
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::with_version(&ctx, version);
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let write = auth.admit_authenticated_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            ProjectWriteOperation::Knowledge,
-        )?;
+        let write = f.principal();
         let docs = [
             page("unknown", &["unknown"]),
             page("empty", &[]),
@@ -162,8 +153,7 @@ async fn mixed_first_image_preserves_full16_literal_order_duplicates_and_truthfu
             assert_eq!(named.version, result.default.version);
         }
         // A fresh independent read, never inferred from the write, validates all fields.
-        let read =
-            auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
+        let read = f.principal();
         let KnowledgeIndexRead::Published { documents, .. } =
             read_native_knowledge_index(ctx.snapshot(), &read, read_limits()).await?
         else {
@@ -241,11 +231,7 @@ async fn empty_first_publication_is_published_and_scans_to_eof() -> Result<(), B
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let write = f.principal();
     let rows = h::prepare(ctx.snapshot(), &[], &[], hlimits())?;
     let first = publish_native_authored_with_reference_updates(
         ctx.snapshot(),
@@ -260,8 +246,7 @@ async fn empty_first_publication_is_published_and_scans_to_eof() -> Result<(), B
             .await?
             .is_empty()
     );
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
+    let read = f.principal();
     assert!(
         matches!(read_native_knowledge_index(ctx.snapshot(),&read,read_limits()).await?,KnowledgeIndexRead::Published{documents,..} if documents.is_empty())
     );
@@ -273,11 +258,7 @@ async fn invalid_exact_maps_tuples_and_individual_identifiers_cannot_birth_corpu
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let write = f.principal();
     let docs = [page("a", &["a", "", "a"]), page("b", &[])];
     let rows = h::prepare(ctx.snapshot(), &docs, &[], hlimits())?;
     for updates in [
@@ -411,32 +392,28 @@ async fn invalid_exact_maps_tuples_and_individual_identifiers_cannot_birth_corpu
     Ok(())
 }
 #[tokio::test]
-async fn wrong_operation_original_and_writer_wait_cancellation_have_no_effect()
+async fn wrong_permission_other_rows_and_writer_wait_cancellation_have_no_effect()
 -> Result<(), Box<dyn Error>> {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
     use graphit_auth::Permission;
     use graphit_core::module_settings::Module;
-    let issuer = f.issuer_permissions(
-        &ctx,
-        &[
-            Permission::Read(Module::Knowledge),
-            Permission::MutateModule(Module::Knowledge),
-            Permission::WriteMemory,
-            Permission::ManageAuthProfiles,
-            Permission::ManageAccessGrants,
-            Permission::Delegate,
-        ],
-    );
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let issuer = f.issuer_permissions(&[
+        Permission::Read(Module::Knowledge),
+        Permission::MutateModule(Module::Knowledge),
+        Permission::WriteMemory,
+        Permission::ManageAuthProfiles,
+        Permission::ManageAccessGrants,
+        Permission::Delegate,
+    ]);
+    let write = issuer.installation_principal().with_project(f.scope())?;
     let rows = h::prepare(ctx.snapshot(), &[page("a", &[])], &[], hlimits())?;
     let updates = [preserve("a")];
-    let wrong =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Memory)?;
+    let wrong = f
+        .issuer_permissions(&[Permission::WriteMemory])
+        .installation_principal()
+        .with_project(f.scope())?;
     assert!(matches!(
         publish_native_authored_with_reference_updates(
             ctx.snapshot(),
@@ -446,21 +423,10 @@ async fn wrong_operation_original_and_writer_wait_cancellation_have_no_effect()
             write_limits()
         )
         .await,
-        Err(KnowledgeIndexError::WrongAdmission)
+        Err(KnowledgeIndexError::Auth(graphit_auth::AuthError::Denied))
     ));
     let other_cancel = Cancellation::default();
     let other = request(&other_cancel);
-    assert!(matches!(
-        publish_native_authored_with_reference_updates(
-            other.snapshot(),
-            &write,
-            &rows,
-            &updates,
-            write_limits()
-        )
-        .await,
-        Err(KnowledgeIndexError::DifferentRequest)
-    ));
     let other_rows = h::prepare(other.snapshot(), &[page("a", &[])], &[], hlimits())?;
     assert!(
         publish_native_authored_with_reference_updates(
@@ -520,59 +486,22 @@ async fn wrong_operation_original_and_writer_wait_cancellation_have_no_effect()
 }
 
 #[tokio::test]
-async fn real_revoked_bearer_is_denied_and_write_alone_can_create() -> Result<(), Box<dyn Error>> {
-    use graphit_auth::{AuthError, Permission};
+async fn write_alone_can_create() -> Result<(), Box<dyn Error>> {
+    use graphit_auth::Permission;
     use graphit_core::module_settings::Module;
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let admin = issuer.bootstrap_admin(&caller)?;
-    let parent = issuer.admin_parent(&caller, &admin)?;
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer.verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let write = auth.admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)?;
     let rows = h::prepare(ctx.snapshot(), &[page("a", &[])], &[], hlimits())?;
-    issuer.revoke(&parent, &bearer)?;
-    let error = publish_native_authored_with_reference_updates(
-        ctx.snapshot(),
-        &write,
-        &rows,
-        &[preserve("a")],
-        write_limits(),
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(
-        error,
-        KnowledgeIndexError::Auth(AuthError::Denied)
-    ));
-    assert!(error.source().is_some());
-    assert!(
-        !f.project
-            .runtime_root()
-            .join("knowledge/index.lance")
-            .exists()
-    );
-    let write_only = f.issuer_permissions(
-        &ctx,
-        &[
-            Permission::MutateModule(Module::Knowledge),
-            Permission::ManageAuthProfiles,
-            Permission::ManageAccessGrants,
-            Permission::Delegate,
-        ],
-    );
-    let caller = write_only.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&write_only);
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
-    assert!(
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)
-            .is_err()
-    );
+    let write_only = f.issuer_permissions(&[
+        Permission::MutateModule(Module::Knowledge),
+        Permission::ManageAuthProfiles,
+        Permission::ManageAccessGrants,
+        Permission::Delegate,
+    ]);
+    let write = write_only
+        .installation_principal()
+        .with_project(f.scope())?;
     let result = publish_native_authored_with_reference_updates(
         ctx.snapshot(),
         &write,
@@ -596,11 +525,7 @@ async fn ordinary_codec_matches_authorized_full18_and_rejects_bad_reference_map(
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let write = f.principal();
     let fields = [page("a", &[]), page("b", &[])];
     let rows = h::prepare(ctx.snapshot(), &fields, &[], hlimits())?;
     let updates = [preserve("a"), replace("b", &[])];
@@ -671,13 +596,7 @@ async fn ordinary_codec_project_b_batch_cannot_publish_under_project_a()
     let ctx = request(&cancel);
     let a = Fixture::new(&ctx);
     let b = Fixture::new(&ctx);
-    let issuer = a.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&a.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, a.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, a.scope(), ProjectWriteOperation::Knowledge)?;
+    let write = a.principal();
     let artifacts = {
         let path = a
             .project
@@ -769,7 +688,6 @@ async fn ordinary_codec_project_b_batch_cannot_publish_under_project_a()
     ));
     let error = publish_native_knowledge_source_stream(
         ctx.snapshot(),
-        &read,
         &write,
         &source,
         input,

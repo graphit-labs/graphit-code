@@ -149,32 +149,16 @@ impl ForegroundAstSources {
                 scope: &captured,
                 version: &selected.version,
             };
-            let runtime_key = self.auth.runtime().check(original).map_err(err)?;
-            let credential =
-                std::str::from_utf8(runtime_key.secret(original).map_err(err)?).map_err(err)?;
-            let caller = self
+            let principal = self
                 .auth
                 .issuer()
-                .authenticate_runtime(credential, &request)
+                .installation_principal()
+                .with_project(project_capture)
                 .map_err(auth_error)?;
-            let authority = ProjectRecordAuthority::new(self.auth.issuer());
-            let scope = ScopeInput {
-                installation: self.auth.installation(),
-                project: Some(project_capture),
-                providers: &[],
-                binding: self.binding,
-                global_version: "",
-            };
-            let read = authority
-                .admit_authenticated_read(&caller, &request, scope, ProjectReadModule::Ast)
-                .map_err(auth_error)?;
-            let write = authority
-                .admit_authenticated_write(&caller, &request, scope, ProjectWriteOperation::Ast)
-                .map_err(auth_error)?;
+            authorize(&principal, Permission::Read(Module::Ast)).map_err(auth_error)?;
+            authorize(&principal, Permission::MutateModule(Module::Ast)).map_err(auth_error)?;
             let recheck = || {
                 request.check()?;
-                read.recheck().map_err(auth_error)?;
-                write.recheck().map_err(auth_error)?;
                 Ok(())
             };
             recheck()?;
@@ -1185,25 +1169,15 @@ where
             ));
         }
         let request = background_embedding_request(&resources.policy, original, cancellation)?;
-        let key = resources
-            .auth
-            .runtime()
-            .check(request.snapshot())
-            .map_err(err)?;
-        let credential =
-            std::str::from_utf8(key.secret(request.snapshot()).map_err(err)?).map_err(err)?;
-        let caller = resources
+        let caller = resources.auth.issuer().installation_principal();
+        let service = resources
             .auth
             .issuer()
-            .authenticate_runtime(credential, &request)
+            .service(&caller, graphit_auth::ServicePurpose::Embedding)
             .map_err(err)?;
-        let mut service = resources
-            .auth
-            .issuer()
-            .capture_service(&caller, graphit_auth::ServicePurpose::Embedding)
-            .map_err(err)?;
-        let output = resources.embed(
-            &mut service,
+        let output = resources.embed_within(
+            request.snapshot(),
+            &service,
             &metadata,
             graphit_daemon::model_service::EmbedOperation {
                 input: EmbedInput::CodeDocument,

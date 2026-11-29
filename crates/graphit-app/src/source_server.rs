@@ -1,11 +1,10 @@
 //! Source MCP transport over the existing authenticated AST composer.
 use axum::{Router, http::request::Parts};
 use graphit_ast::imported_source::{
-    ImportedSourceError, ImportedSourceInput, inspect_imported_source_local,
-    inspect_imported_source_runtime,
+    ImportedSourceError, ImportedSourceInput, inspect_imported_source,
 };
 use graphit_ast::source_handler::SourceHandlerError;
-use graphit_auth::{ProjectSelection, ScopeInput};
+use graphit_auth::ProjectSelection;
 use graphit_core::{
     artifact_store::{PublicationScope, RetainedBytesLimits, SnapshotPolicy, SourceReadLimits},
     file_lock::Cancellation,
@@ -224,6 +223,52 @@ impl NativeSourceJobs {
 }
 
 impl State {
+    /// The native caller: `local` presents the active Local profile's MCP key, otherwise the
+    /// runtime key.
+    fn authenticate(
+        &self,
+        credential: &str,
+        local: bool,
+    ) -> Result<graphit_auth::Principal, graphit_auth::AuthError> {
+        let issuer = self.auth.issuer();
+        if local {
+            issuer.authenticate_local(credential)
+        } else {
+            issuer.authenticate_runtime(credential)
+        }
+    }
+    /// The runtime owner after verifying the active Broker profile's Native login.
+    /// `InvalidData`: no usable active Broker profile; `NotConnected`: no verifier cache;
+    /// `PermissionDenied`: the Native login was not accepted.
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    async fn native_principal(
+        &self,
+        caller: &graphit_auth::Principal,
+        request: &RequestContext<'_>,
+    ) -> io::Result<graphit_auth::Principal> {
+        let issuer = self.auth.issuer();
+        let snapshot = issuer
+            .store()
+            .load()
+            .map_err(|cause| io::Error::new(io::ErrorKind::InvalidData, cause))?;
+        let (provider, _) = snapshot
+            .document()
+            .active()
+            .map_err(|cause| io::Error::new(io::ErrorKind::InvalidData, cause))?;
+        let graphit_auth::profile::ProviderKind::Broker(binding) = &provider.config().kind else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        let verifier = self
+            .native_verifiers
+            .as_ref()
+            .ok_or(io::ErrorKind::NotConnected)?
+            .get_native(binding, provider.revision())
+            .map_err(io::Error::other)?;
+        issuer
+            .authenticate_native(caller, &verifier, request)
+            .await
+            .map_err(|cause| io::Error::new(io::ErrorKind::PermissionDenied, cause))
+    }
     fn semantic_model(
         &self,
     ) -> io::Result<Option<Arc<crate::foreground_memory_jobs::MemoryJobResources>>> {
@@ -256,34 +301,23 @@ impl SourceServer {
         self.0.graph.clone()
     }
 
-    pub(crate) async fn ast_search_web<'a>(
-        &'a self,
-        selection: &(
-            graphit_core::project_paths::ProjectPaths,
-            graphit_core::project_identity::ProjectId,
-            graphit_core::version_context::VersionContext,
-        ),
-        input: serde_json::Value,
-        caller: &'a graphit_auth::broker::oauth::web::AuthenticatedWebCaller<'a>,
-        read: &'a graphit_auth::ProjectReadAdmission<'a>,
-        request: &'a RequestContext<'a>,
-    ) -> io::Result<serde_json::Value> {
-        semantic::execute_web(&self.0, selection, input, caller, read, request).await
+    /// The installation's issuer, to authenticate callers of composed browser routes.
+    pub(crate) fn issuer(&self) -> &graphit_auth::RoleIssuer {
+        self.0.auth.issuer()
     }
 
-    pub(crate) async fn ast_search_native<'a>(
-        &'a self,
+    pub(crate) async fn ast_search(
+        &self,
         selection: &(
             graphit_core::project_paths::ProjectPaths,
             graphit_core::project_identity::ProjectId,
             graphit_core::version_context::VersionContext,
         ),
         input: serde_json::Value,
-        caller: &'a graphit_auth::AuthenticatedCaller<'a>,
-        read: &'a graphit_auth::ProjectReadAdmission<'a>,
-        request: &'a RequestContext<'a>,
+        read: &graphit_auth::Principal,
+        request: &RequestContext<'_>,
     ) -> io::Result<serde_json::Value> {
-        semantic::execute_native(&self.0, selection, input, caller, read, request).await
+        semantic::execute(&self.0, selection, input, read, request).await
     }
 
     pub(crate) fn policy(&self) -> &SourcePolicy {
@@ -587,12 +621,8 @@ impl SourceServer {
         self.0.now.clone()
     }
 
-    /// Capture Now policies and the daemon's existing verifier cache before serving.
-    pub fn attach_now(
-        &mut self,
-        verifiers: Option<Arc<graphit_daemon::broker_verifiers::BrokerVerifierCache>>,
-        config: &graphit_core::config::ConfigSnapshot,
-    ) -> io::Result<()> {
+    /// Capture Now policies before serving.
+    pub fn attach_now(&mut self, config: &graphit_core::config::ConfigSnapshot) -> io::Result<()> {
         let state = Arc::get_mut(&mut self.0)
             .ok_or_else(|| io::Error::other("Now must be captured before serving"))?;
         let snapshot = state.live_projects.snapshot()?;
@@ -601,7 +631,6 @@ impl SourceServer {
             Arc::clone(&snapshot.projects),
             state.policy.clone(),
             config,
-            verifiers,
             state.stop.child_token(),
         )?
         .with_live_projects(Arc::clone(&state.live_projects))?;
@@ -1244,28 +1273,41 @@ async fn read(
                 registry: &state.policy.registry,
                 id,
                 version,
-                installation: state.auth.installation(),
                 fallback: project,
                 requested_relative: Path::new(&input.source.path),
                 selection: &selection,
                 file_policy: &state.policy.file,
                 read_limits: state.policy.read,
                 path_limits: state.policy.path,
-
                 request,
             };
-            if local {
-                inspect_imported_source_local(state.auth.issuer(), credential, input).await
+            let caller = if local {
+                state.auth.issuer().authenticate_local(credential)
             } else {
-                inspect_imported_source_runtime(state.auth.issuer(), credential, input).await
+                state.auth.issuer().authenticate_runtime(credential)
             }
-            .map_err(ReadFailure::Imported)?
+            .map_err(|error| ReadFailure::Imported(ImportedSourceError::Authentication(error)))?;
+            inspect_imported_source(&caller, input, None)
+                .await
+                .map_err(ReadFailure::Imported)?
         }
     };
     if result.selection.source.len() > state.policy.content.max_output_bytes {
         return Err(ReadFailure::OutputLimit);
     }
     Ok(result.selection.source)
+}
+
+/// `caller` in one PROJECT selection, holding `need` there.
+fn project_principal(
+    caller: &graphit_auth::Principal,
+    scope: &PublicationScope,
+    version: &VersionContext,
+    need: graphit_auth::Permission,
+) -> Result<graphit_auth::Principal, graphit_auth::AuthError> {
+    let principal = caller.with_project(ProjectSelection { scope, version })?;
+    graphit_auth::authorize(&principal, need)?;
+    Ok(principal)
 }
 
 fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -2001,7 +2043,7 @@ mod tests {
         .unwrap();
         server.attach_role_tools(config.clone()).unwrap();
         server.attach_tasks(task).unwrap();
-        server.attach_now(None, &config).unwrap();
+        server.attach_now(&config).unwrap();
 
         let bin = fixture.paths.root().join("bin");
         std::fs::create_dir(&bin).unwrap();

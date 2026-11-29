@@ -1,51 +1,16 @@
 use super::*;
-use graphit_auth::Permission;
+use graphit_auth::{AuthError, Permission};
 use graphit_core::module_settings::Module;
 use graphit_hub::native::Role;
 
+const DREAM: [Permission; 2] = [
+    Permission::Read(Module::Memory),
+    Permission::WriteFencedMemory,
+];
+/// A Dream role principal: reads Memory and writes it under the fence.
 macro_rules! dream {
-    ($f:ident,$ctx:ident,$issuer:ident,$authority:ident,$grant:ident,$read:ident,$write:ident) => {
-        dream!(
-            $f,
-            $ctx,
-            $issuer,
-            $authority,
-            $grant,
-            $read,
-            $write,
-            _bearer,
-            _credential,
-            _run,
-            _admin
-        );
-    };
-    ($f:ident,$ctx:ident,$issuer:ident,$authority:ident,$grant:ident,$read:ident,$write:ident,$bearer:ident,$credential:ident,$run:ident,$admin:ident) => {
-        let $issuer = $f.issuer(&$ctx);
-        let ($bearer, $credential, $run, $admin) = $f.issue_role_for(
-            &$issuer,
-            &$ctx,
-            $f.scope(),
-            Role::Dream,
-            &[
-                Permission::Read(Module::Memory),
-                Permission::WriteFencedMemory,
-            ],
-        );
-        let $grant = $issuer
-            .verify(
-                $bearer.expose_for_transport(),
-                &$credential,
-                $f.scope(),
-                &$ctx,
-            )
-            .unwrap();
-        let $authority = ProjectRecordAuthority::new(&$issuer);
-        let $read = $authority
-            .admit_read(&$grant, &$ctx, ProjectReadModule::Memory)
-            .unwrap();
-        let $write = $authority
-            .admit_write(&$grant, &$ctx, ProjectWriteOperation::FencedMemory)
-            .unwrap();
+    ($f:ident,$p:ident) => {
+        let $p = $f.role(&$f.issuer(), Role::Dream, &DREAM);
     };
 }
 fn selected(memory: &Memory, key: &str) -> MemoryFoldMember {
@@ -88,7 +53,7 @@ async fn automatic_fold_one_manifest_derives_attributes_and_archives_every_membe
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    dream!(f, ctx, issuer, authority, grant, read, write);
+    dream!(f, write);
     let mut records = Vec::new();
     for (i, class) in [
         MemoryClass::Fact,
@@ -128,22 +93,16 @@ async fn automatic_fold_one_manifest_derives_attributes_and_archives_every_membe
         .collect::<Vec<_>>()
         .join("\n");
     let before = sdk::pin(&f).await.version();
-    let receipt = NativeMemoryStore::automatic_fold(
-        ctx.snapshot(),
-        &read,
-        &write,
-        proposal.clone(),
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    let receipt =
+        NativeMemoryStore::automatic_fold(ctx.snapshot(), &write, proposal.clone(), write_limits())
+            .await
+            .unwrap();
     assert_eq!(sdk::pin(&f).await.version(), before + 1);
     let mut reordered = proposal.clone();
     reordered.members.reverse();
     assert!(matches!(
         NativeMemoryStore::reobserve_automatic_fold(
             ctx.snapshot(),
-            &read,
             &write,
             reordered,
             write_limits()
@@ -159,7 +118,7 @@ async fn automatic_fold_one_manifest_derives_attributes_and_archives_every_membe
             .iter()
             .all(|m| m.sdk_version == Some(before + 1))
     );
-    let result = NativeMemoryStore::get(ctx.snapshot(), &read, records[0].id, read_limits())
+    let result = NativeMemoryStore::get(ctx.snapshot(), &write, records[0].id, read_limits())
         .await
         .unwrap()
         .unwrap()
@@ -180,7 +139,7 @@ async fn automatic_fold_one_manifest_derives_attributes_and_archives_every_membe
     let (_, outgoing, incoming, coverage, warnings) = super::references::pages(
         NativeMemoryStore::references(
             ctx.snapshot(),
-            &read,
+            &write,
             super::references::query(
                 Some(result.id),
                 Some(super::references::target(&reference())),
@@ -200,7 +159,7 @@ async fn automatic_fold_one_manifest_derives_attributes_and_archives_every_membe
     assert!(coverage.memory_project_source_complete && warnings.is_empty());
     assert_eq!(result.created_by, records[0].created_by);
     assert_eq!(result.created_at, records[0].created_at);
-    let h = NativeMemoryStore::history(ctx.snapshot(), &read, result.id, read_limits())
+    let h = NativeMemoryStore::history(ctx.snapshot(), &write, result.id, read_limits())
         .await
         .unwrap()
         .unwrap();
@@ -210,12 +169,12 @@ async fn automatic_fold_one_manifest_derives_attributes_and_archives_every_membe
     ));
     for old in &records[1..] {
         assert!(
-            NativeMemoryStore::get(ctx.snapshot(), &read, old.id, read_limits())
+            NativeMemoryStore::get(ctx.snapshot(), &write, old.id, read_limits())
                 .await
                 .unwrap()
                 .is_none()
         );
-        let h = NativeMemoryStore::history(ctx.snapshot(), &read, old.id, read_limits())
+        let h = NativeMemoryStore::history(ctx.snapshot(), &write, old.id, read_limits())
             .await
             .unwrap()
             .unwrap();
@@ -231,7 +190,6 @@ async fn automatic_fold_one_manifest_derives_attributes_and_archives_every_membe
     }
     let observed = NativeMemoryStore::reobserve_automatic_fold(
         ctx.snapshot(),
-        &read,
         &write,
         proposal.clone(),
         write_limits(),
@@ -243,15 +201,9 @@ async fn automatic_fold_one_manifest_derives_attributes_and_archives_every_membe
     assert!(observed.survivor.sdk_version.is_none());
     assert!(observed.removed.iter().all(|m| m.sdk_version.is_none()));
     assert_eq!(
-        NativeMemoryStore::automatic_fold(
-            ctx.snapshot(),
-            &read,
-            &write,
-            proposal.clone(),
-            write_limits()
-        )
-        .await
-        .unwrap(),
+        NativeMemoryStore::automatic_fold(ctx.snapshot(), &write, proposal.clone(), write_limits())
+            .await
+            .unwrap(),
         observed
     );
     assert_eq!(sdk::pin(&f).await.version(), before + 1);
@@ -262,7 +214,7 @@ async fn automatic_fold_validates_all_before_commit_and_replays_unchanged_anchor
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    dream!(f, ctx, issuer, authority, grant, read, write);
+    dream!(f, write);
     let a = NativeMemoryStore::fenced_create(ctx.snapshot(), &write, fenced("a"), write_limits())
         .await
         .unwrap();
@@ -285,23 +237,18 @@ async fn automatic_fold_validates_all_before_commit_and_replays_unchanged_anchor
             _ => p.title = Some(" \n".into()),
         }
         assert!(
-            NativeMemoryStore::automatic_fold(ctx.snapshot(), &read, &write, p, write_limits())
+            NativeMemoryStore::automatic_fold(ctx.snapshot(), &write, p, write_limits())
                 .await
                 .is_err()
         );
         assert_eq!(sdk::pin(&f).await.version(), initial);
     }
-    let receipt = NativeMemoryStore::automatic_fold(
-        ctx.snapshot(),
-        &read,
-        &write,
-        proposal.clone(),
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    let receipt =
+        NativeMemoryStore::automatic_fold(ctx.snapshot(), &write, proposal.clone(), write_limits())
+            .await
+            .unwrap();
     assert_eq!(receipt.survivor.after_revision, 2);
-    let current = NativeMemoryStore::get(ctx.snapshot(), &read, a.id, read_limits())
+    let current = NativeMemoryStore::get(ctx.snapshot(), &write, a.id, read_limits())
         .await
         .unwrap()
         .unwrap()
@@ -325,19 +272,13 @@ async fn automatic_fold_validates_all_before_commit_and_replays_unchanged_anchor
     colliding.survivor.idempotency_key = "new-anchor".into();
     colliding.members[0].idempotency_key = "later".into();
     assert!(matches!(
-        NativeMemoryStore::automatic_fold(ctx.snapshot(), &read, &write, colliding, write_limits())
-            .await,
+        NativeMemoryStore::automatic_fold(ctx.snapshot(), &write, colliding, write_limits()).await,
         Err(MemoryStoreError::IdempotencyConflict)
     ));
-    let historic = NativeMemoryStore::automatic_fold(
-        ctx.snapshot(),
-        &read,
-        &write,
-        proposal.clone(),
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    let historic =
+        NativeMemoryStore::automatic_fold(ctx.snapshot(), &write, proposal.clone(), write_limits())
+            .await
+            .unwrap();
     assert_eq!(historic.survivor.after_revision, 2);
     assert!(historic.survivor.sdk_version.is_none());
     assert_eq!(sdk::pin(&f).await.version(), version);
@@ -350,14 +291,8 @@ async fn automatic_fold_validates_all_before_commit_and_replays_unchanged_anchor
             _ => changed.kind = MemoryFoldKind::Conflict,
         }
         assert!(matches!(
-            NativeMemoryStore::automatic_fold(
-                ctx.snapshot(),
-                &read,
-                &write,
-                changed,
-                write_limits()
-            )
-            .await,
+            NativeMemoryStore::automatic_fold(ctx.snapshot(), &write, changed, write_limits())
+                .await,
             Err(MemoryStoreError::IdempotencyConflict)
         ));
         assert_eq!(sdk::pin(&f).await.version(), version);
@@ -369,9 +304,7 @@ async fn automatic_delete_protection_refusal_key_and_concurrent_last_record() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    dream!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, credential, run, admin
-    );
+    dream!(f, write);
     let mut authored = fenced("a");
     authored.attributes.mandatory = false;
     authored.attributes.important = true;
@@ -387,7 +320,6 @@ async fn automatic_delete_protection_refusal_key_and_concurrent_last_record() {
     assert_eq!(
         NativeMemoryStore::automatic_delete(
             ctx.snapshot(),
-            &read,
             &write,
             a.id,
             deletion(&a, "unused"),
@@ -400,7 +332,6 @@ async fn automatic_delete_protection_refusal_key_and_concurrent_last_record() {
     assert!(
         NativeMemoryStore::reobserve_automatic_delete(
             ctx.snapshot(),
-            &read,
             &write,
             a.id,
             deletion(&a, "unused"),
@@ -426,40 +357,9 @@ async fn automatic_delete_protection_refusal_key_and_concurrent_last_record() {
     .unwrap();
     let second_cancel = Cancellation::default();
     let second = request(&second_cancel);
-    let secret =
-        std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let second_bearer = issuer
-        .issue(
-            &parent,
-            &run,
-            &credential,
-            &[
-                Permission::Read(Module::Memory),
-                Permission::WriteFencedMemory,
-            ],
-            &f.scope(),
-        )
-        .unwrap();
-    let second_grant = issuer
-        .verify(
-            second_bearer.expose_for_transport(),
-            &credential,
-            f.scope(),
-            &second,
-        )
-        .unwrap();
-    let second_read = authority
-        .admit_read(&second_grant, &second, ProjectReadModule::Memory)
-        .unwrap();
-    let second_write = authority
-        .admit_write(&second_grant, &second, ProjectWriteOperation::FencedMemory)
-        .unwrap();
     let (x, y) = tokio::join!(
         NativeMemoryStore::automatic_delete(
             ctx.snapshot(),
-            &read,
             &write,
             a.id,
             deletion(&a, "unused"),
@@ -467,8 +367,7 @@ async fn automatic_delete_protection_refusal_key_and_concurrent_last_record() {
         ),
         NativeMemoryStore::automatic_delete(
             second.snapshot(),
-            &second_read,
-            &second_write,
+            &write,
             b.id,
             deletion(&b, "remove-b"),
             write_limits()
@@ -493,7 +392,7 @@ async fn automatic_delete_protection_refusal_key_and_concurrent_last_record() {
         1
     );
     let (_, heads) = published(
-        NativeMemoryStore::observe_heads(ctx.snapshot(), &read, head_limits())
+        NativeMemoryStore::observe_heads(ctx.snapshot(), &write, head_limits())
             .await
             .unwrap(),
     );
@@ -501,7 +400,6 @@ async fn automatic_delete_protection_refusal_key_and_concurrent_last_record() {
     for (memory, key, result) in [(&a, "unused", x), (&b, "remove-b", y)] {
         let historic = NativeMemoryStore::reobserve_automatic_delete(
             ctx.snapshot(),
-            &read,
             &write,
             memory.id,
             deletion(memory, key),
@@ -513,7 +411,6 @@ async fn automatic_delete_protection_refusal_key_and_concurrent_last_record() {
             assert_eq!(historic.unwrap().after_revision, effect.after_revision);
             let retry = NativeMemoryStore::automatic_delete(
                 ctx.snapshot(),
-                &read,
                 &write,
                 memory.id,
                 deletion(memory, key),
@@ -535,11 +432,11 @@ async fn automatic_delete_protection_refusal_key_and_concurrent_last_record() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn automatic_observation_no_birth_wrong_admission_and_cancel() {
+async fn automatic_observation_no_birth_missing_fence_and_cancel() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    dream!(f, ctx, issuer, authority, grant, read, write);
+    dream!(f, write);
     let id = MemoryId::new(std::num::NonZeroU128::new(11).unwrap());
     let unknown = DeleteMemory {
         expected_revision: 1,
@@ -549,7 +446,6 @@ async fn automatic_observation_no_birth_wrong_admission_and_cancel() {
     assert!(
         NativeMemoryStore::reobserve_automatic_delete(
             ctx.snapshot(),
-            &read,
             &write,
             id,
             unknown.clone(),
@@ -566,46 +462,26 @@ async fn automatic_observation_no_birth_wrong_admission_and_cancel() {
         .await
         .unwrap();
     let base = sdk::pin(&f).await.version();
-    let ordinary_issuer = f.issuer(&ctx);
-    let (bearer, credential, _run, _admin) = f.issue(&ordinary_issuer, &ctx);
-    let ordinary_grant = ordinary_issuer
-        .verify(bearer.expose_for_transport(), &credential, f.scope(), &ctx)
-        .unwrap();
-    let ordinary_authority = ProjectRecordAuthority::new(&ordinary_issuer);
-    let ordinary = ordinary_authority
-        .admit_write(&ordinary_grant, &ctx, ProjectWriteOperation::Memory)
-        .unwrap();
+    let ordinary = f.role(
+        &f.issuer(),
+        Role::Scribe,
+        &[Permission::Read(Module::Memory), Permission::WriteMemory],
+    );
     assert!(matches!(
         NativeMemoryStore::automatic_delete(
             ctx.snapshot(),
-            &read,
             &ordinary,
             a.id,
             deletion(&a, "wrong"),
             write_limits()
         )
         .await,
-        Err(MemoryStoreError::WrongAdmission)
+        Err(MemoryStoreError::Auth(AuthError::Denied))
     ));
-    let foreign_cancel = Cancellation::default();
-    let foreign = request(&foreign_cancel);
-    assert!(
-        NativeMemoryStore::automatic_delete(
-            foreign.snapshot(),
-            &read,
-            &write,
-            a.id,
-            deletion(&a, "foreign"),
-            write_limits()
-        )
-        .await
-        .is_err()
-    );
     cancel.cancel();
     assert!(
         NativeMemoryStore::automatic_delete(
             ctx.snapshot(),
-            &read,
             &write,
             a.id,
             deletion(&a, "cancel"),
@@ -622,9 +498,7 @@ async fn automatic_group_rejects_local_corruption_and_missing_other_member_witho
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    dream!(
-        f, ctx, issuer, authority, grant, read, write, bearer, credential, _run, _admin
-    );
+    dream!(f, write);
     let a = NativeMemoryStore::fenced_create(ctx.snapshot(), &write, fenced("a"), write_limits())
         .await
         .unwrap();
@@ -632,18 +506,11 @@ async fn automatic_group_rejects_local_corruption_and_missing_other_member_witho
         .await
         .unwrap();
     let proposal = fold(&a, &b, "corruption");
-    NativeMemoryStore::automatic_fold(
-        ctx.snapshot(),
-        &read,
-        &write,
-        proposal.clone(),
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    NativeMemoryStore::automatic_fold(ctx.snapshot(), &write, proposal.clone(), write_limits())
+        .await
+        .unwrap();
     let healthy = NativeMemoryStore::reobserve_automatic_fold(
         ctx.snapshot(),
-        &read,
         &write,
         proposal.clone(),
         write_limits(),
@@ -655,15 +522,6 @@ async fn automatic_group_rejects_local_corruption_and_missing_other_member_witho
     for damage in 0..8 {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
-        let grant = issuer
-            .verify(bearer.expose_for_transport(), &credential, f.scope(), &ctx)
-            .unwrap();
-        let read = authority
-            .admit_read(&grant, &ctx, ProjectReadModule::Memory)
-            .unwrap();
-        let write = authority
-            .admit_write(&grant, &ctx, ProjectWriteOperation::FencedMemory)
-            .unwrap();
         if damage > 0 {
             // Full overwrite restores deleted members as well as changed rows.
             // The SDK version still advances; no production read repairs data.
@@ -679,7 +537,6 @@ async fn automatic_group_rejects_local_corruption_and_missing_other_member_witho
         assert_eq!(
             NativeMemoryStore::reobserve_automatic_fold(
                 ctx.snapshot(),
-                &read,
                 &write,
                 proposal.clone(),
                 write_limits(),
@@ -704,7 +561,7 @@ async fn automatic_group_rejects_local_corruption_and_missing_other_member_witho
             // Ordinary reads validate their own chain, not unrelated removed members.
             if damage == 0 {
                 assert!(
-                    NativeMemoryStore::get(ctx.snapshot(), &read, a.id, read_limits())
+                    NativeMemoryStore::get(ctx.snapshot(), &write, a.id, read_limits())
                         .await
                         .unwrap()
                         .is_some()
@@ -739,13 +596,13 @@ async fn automatic_group_rejects_local_corruption_and_missing_other_member_witho
             .await;
             if damage <= 4 {
                 assert!(
-                    NativeMemoryStore::get(ctx.snapshot(), &read, a.id, read_limits())
+                    NativeMemoryStore::get(ctx.snapshot(), &write, a.id, read_limits())
                         .await
                         .is_err(),
                     "local get damage {damage}"
                 );
                 assert!(
-                    NativeMemoryStore::history(ctx.snapshot(), &read, a.id, read_limits())
+                    NativeMemoryStore::history(ctx.snapshot(), &write, a.id, read_limits())
                         .await
                         .is_err(),
                     "local history damage {damage}"
@@ -753,7 +610,7 @@ async fn automatic_group_rejects_local_corruption_and_missing_other_member_witho
             } else {
                 // The mutated source binding/other observation can still derive a valid local chain.
                 assert!(
-                    NativeMemoryStore::get(ctx.snapshot(), &read, a.id, read_limits())
+                    NativeMemoryStore::get(ctx.snapshot(), &write, a.id, read_limits())
                         .await
                         .unwrap()
                         .is_some()
@@ -764,7 +621,6 @@ async fn automatic_group_rejects_local_corruption_and_missing_other_member_witho
         assert!(
             NativeMemoryStore::reobserve_automatic_fold(
                 ctx.snapshot(),
-                &read,
                 &write,
                 proposal.clone(),
                 write_limits()
@@ -776,7 +632,6 @@ async fn automatic_group_rejects_local_corruption_and_missing_other_member_witho
         assert!(
             NativeMemoryStore::automatic_fold(
                 ctx.snapshot(),
-                &read,
                 &write,
                 proposal.clone(),
                 write_limits()
@@ -787,8 +642,6 @@ async fn automatic_group_rejects_local_corruption_and_missing_other_member_witho
         );
         assert_eq!(sdk::pin(&f).await.version(), damaged);
         ctx.snapshot().check().unwrap();
-        read.recheck().unwrap();
-        write.recheck().unwrap();
     }
 }
 
@@ -797,9 +650,7 @@ async fn automatic_delete_metadata_eof_rejects_foreign_duplicate_and_malformed()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    dream!(
-        f, ctx, issuer, authority, grant, read, write, bearer, credential, _run, _admin
-    );
+    dream!(f, write);
     let mut authored = fenced("a");
     authored.attributes.mandatory = false;
     let a =
@@ -816,7 +667,7 @@ async fn automatic_delete_metadata_eof_rejects_foreign_duplicate_and_malformed()
         .await
         .unwrap();
     let healthy_heads = published(
-        NativeMemoryStore::observe_heads(ctx.snapshot(), &read, head_limits())
+        NativeMemoryStore::observe_heads(ctx.snapshot(), &write, head_limits())
             .await
             .unwrap(),
     )
@@ -825,15 +676,6 @@ async fn automatic_delete_metadata_eof_rejects_foreign_duplicate_and_malformed()
     for damage in 0..4 {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
-        let grant = issuer
-            .verify(bearer.expose_for_transport(), &credential, f.scope(), &ctx)
-            .unwrap();
-        let read = authority
-            .admit_read(&grant, &ctx, ProjectReadModule::Memory)
-            .unwrap();
-        let write = authority
-            .admit_write(&grant, &ctx, ProjectWriteOperation::FencedMemory)
-            .unwrap();
         if damage > 0 {
             sdk::pin(&f)
                 .await
@@ -846,7 +688,7 @@ async fn automatic_delete_metadata_eof_rejects_foreign_duplicate_and_malformed()
         }
         assert_eq!(
             published(
-                NativeMemoryStore::observe_heads(ctx.snapshot(), &read, head_limits())
+                NativeMemoryStore::observe_heads(ctx.snapshot(), &write, head_limits())
                     .await
                     .unwrap()
             )
@@ -878,7 +720,6 @@ async fn automatic_delete_metadata_eof_rejects_foreign_duplicate_and_malformed()
         assert!(
             NativeMemoryStore::automatic_delete(
                 ctx.snapshot(),
-                &read,
                 &write,
                 a.id,
                 deletion(&a, "guarded"),
@@ -890,14 +731,12 @@ async fn automatic_delete_metadata_eof_rejects_foreign_duplicate_and_malformed()
         );
         assert_eq!(sdk::pin(&f).await.version(), before);
         assert!(
-            NativeMemoryStore::get(ctx.snapshot(), &read, a.id, read_limits())
+            NativeMemoryStore::get(ctx.snapshot(), &write, a.id, read_limits())
                 .await
                 .unwrap()
                 .is_some()
         );
         ctx.snapshot().check().unwrap();
-        read.recheck().unwrap();
-        write.recheck().unwrap();
     }
 }
 
@@ -906,28 +745,10 @@ async fn automatic_named_inheritance_isolation_last_record_and_direct_protected_
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let mut f = Fixture::new(&ctx, "main");
-    let issuer = f.issuer(&ctx);
-    let permissions = [
-        Permission::Read(Module::Memory),
-        Permission::WriteFencedMemory,
-    ];
-    let (bearer, credential, _, admin) =
-        f.issue_role_for(&issuer, &ctx, f.scope(), Role::Dream, &permissions);
-    let secret =
-        std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
+    let issuer = f.issuer();
+    let main = f.role(&issuer, Role::Dream, &DREAM);
     let (a, b, c, proposal) = {
-        let grant = issuer
-            .verify(bearer.expose_for_transport(), &credential, f.scope(), &ctx)
-            .unwrap();
-        let read = authority
-            .admit_read(&grant, &ctx, ProjectReadModule::Memory)
-            .unwrap();
-        let write = authority
-            .admit_write(&grant, &ctx, ProjectWriteOperation::FencedMemory)
-            .unwrap();
+        let write = main.clone();
         let mut authored = fenced("a");
         authored.attributes.mandatory = false;
         let a = NativeMemoryStore::fenced_create(
@@ -953,7 +774,6 @@ async fn automatic_named_inheritance_isolation_last_record_and_direct_protected_
         assert_eq!(
             NativeMemoryStore::automatic_delete(
                 ctx.snapshot(),
-                &read,
                 &write,
                 c.id,
                 deletion(&c, "protected-auto"),
@@ -987,28 +807,13 @@ async fn automatic_named_inheritance_isolation_last_record_and_direct_protected_
     )
     .unwrap();
     f.version = VersionContext::select(&paths, Checkout::NonGit, "feature", None, "").unwrap();
-    let named_run = issuer
-        .start_run(&parent, &f.scope(), Duration::from_secs(3600))
-        .unwrap();
-    let named = issuer
-        .issue(&parent, &named_run, &credential, &permissions, &f.scope())
-        .unwrap();
     {
-        let grant = issuer
-            .verify(named.expose_for_transport(), &credential, f.scope(), &ctx)
-            .unwrap();
-        let read = authority
-            .admit_read(&grant, &ctx, ProjectReadModule::Memory)
-            .unwrap();
-        let write = authority
-            .admit_write(&grant, &ctx, ProjectWriteOperation::FencedMemory)
-            .unwrap();
+        let write = f.role(&issuer, Role::Dream, &DREAM);
         let inherited = sdk::pin(&f).await;
         assert!(inherited.inherited_target().is_some());
         assert!(
             NativeMemoryStore::reobserve_automatic_fold(
                 ctx.snapshot(),
-                &read,
                 &write,
                 proposal.clone(),
                 write_limits()
@@ -1023,14 +828,13 @@ async fn automatic_named_inheritance_isolation_last_record_and_direct_protected_
         );
         let receipt = NativeMemoryStore::automatic_fold(
             ctx.snapshot(),
-            &read,
             &write,
             proposal.clone(),
             write_limits(),
         )
         .await
         .unwrap();
-        let current = NativeMemoryStore::get(ctx.snapshot(), &read, a.id, read_limits())
+        let current = NativeMemoryStore::get(ctx.snapshot(), &write, a.id, read_limits())
             .await
             .unwrap()
             .unwrap()
@@ -1039,7 +843,6 @@ async fn automatic_named_inheritance_isolation_last_record_and_direct_protected_
         assert_eq!(
             NativeMemoryStore::automatic_delete(
                 ctx.snapshot(),
-                &read,
                 &write,
                 a.id,
                 deletion(&current, "last"),
@@ -1054,30 +857,22 @@ async fn automatic_named_inheritance_isolation_last_record_and_direct_protected_
             receipt.survivor.sdk_version.unwrap()
         );
         assert!(
-            NativeMemoryStore::get(ctx.snapshot(), &read, b.id, read_limits())
+            NativeMemoryStore::get(ctx.snapshot(), &write, b.id, read_limits())
                 .await
                 .unwrap()
                 .is_none()
         );
         assert!(
-            NativeMemoryStore::get(ctx.snapshot(), &read, c.id, read_limits())
+            NativeMemoryStore::get(ctx.snapshot(), &write, c.id, read_limits())
                 .await
                 .unwrap()
                 .is_none()
         );
     }
     f.version = VersionContext::select(&paths, Checkout::NonGit, "main", None, "").unwrap();
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &credential, f.scope(), &ctx)
-        .unwrap();
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Memory)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::FencedMemory)
-        .unwrap();
+    let write = main;
     assert_eq!(
-        NativeMemoryStore::get(ctx.snapshot(), &read, a.id, read_limits())
+        NativeMemoryStore::get(ctx.snapshot(), &write, a.id, read_limits())
             .await
             .unwrap()
             .unwrap()
@@ -1086,7 +881,7 @@ async fn automatic_named_inheritance_isolation_last_record_and_direct_protected_
         1
     );
     assert!(
-        NativeMemoryStore::get(ctx.snapshot(), &read, b.id, read_limits())
+        NativeMemoryStore::get(ctx.snapshot(), &write, b.id, read_limits())
             .await
             .unwrap()
             .is_some()
@@ -1094,7 +889,6 @@ async fn automatic_named_inheritance_isolation_last_record_and_direct_protected_
     assert!(
         NativeMemoryStore::reobserve_automatic_fold(
             ctx.snapshot(),
-            &read,
             &write,
             proposal,
             write_limits()
@@ -1106,11 +900,11 @@ async fn automatic_named_inheritance_isolation_last_record_and_direct_protected_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn automatic_authority_other_module_project_actor_deadline_and_fold_no_birth() {
+async fn automatic_authority_other_module_actor_deadline_and_fold_no_birth() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    dream!(f, ctx, issuer, authority, grant, read, write);
+    dream!(f, write);
     let missing_a = MemoryId::new(std::num::NonZeroU128::new(41).unwrap());
     let missing_b = MemoryId::new(std::num::NonZeroU128::new(42).unwrap());
     let absent = FoldMemories {
@@ -1132,7 +926,6 @@ async fn automatic_authority_other_module_project_actor_deadline_and_fold_no_bir
     assert!(
         NativeMemoryStore::reobserve_automatic_fold(
             ctx.snapshot(),
-            &read,
             &write,
             absent.clone(),
             write_limits()
@@ -1142,8 +935,7 @@ async fn automatic_authority_other_module_project_actor_deadline_and_fold_no_bir
         .is_none()
     );
     assert!(matches!(
-        NativeMemoryStore::automatic_fold(ctx.snapshot(), &read, &write, absent, write_limits())
-            .await,
+        NativeMemoryStore::automatic_fold(ctx.snapshot(), &write, absent, write_limits()).await,
         Err(MemoryStoreError::NotFound)
     ));
     assert!(!f.project.runtime_root().join("memory").exists());
@@ -1154,52 +946,31 @@ async fn automatic_authority_other_module_project_actor_deadline_and_fold_no_bir
         .await
         .unwrap();
     let proposal = fold(&a, &b, "actor");
-    NativeMemoryStore::automatic_fold(
-        ctx.snapshot(),
-        &read,
-        &write,
-        proposal.clone(),
-        write_limits(),
-    )
-    .await
-    .unwrap();
+    NativeMemoryStore::automatic_fold(ctx.snapshot(), &write, proposal.clone(), write_limits())
+        .await
+        .unwrap();
     let version = sdk::pin(&f).await.version();
-    let issuer2 = f.issuer(&ctx);
-    let (bearer2, credential2, _, _) = f.issue(&issuer2, &ctx);
-    let grant2 = issuer2
-        .verify(
-            bearer2.expose_for_transport(),
-            &credential2,
-            f.scope(),
-            &ctx,
-        )
-        .unwrap();
-    let authority2 = ProjectRecordAuthority::new(&issuer2);
-    let task_read = authority2
-        .admit_read(&grant2, &ctx, ProjectReadModule::Task)
-        .unwrap();
+    let task = f.role(
+        &f.issuer(),
+        Role::Coordinator,
+        &[Permission::Read(Module::Task), Permission::WriteTask],
+    );
     assert!(matches!(
         NativeMemoryStore::reobserve_automatic_fold(
             ctx.snapshot(),
-            &task_read,
-            &write,
+            &task,
             proposal.clone(),
             write_limits()
         )
         .await,
-        Err(MemoryStoreError::WrongAdmission)
+        Err(MemoryStoreError::Auth(AuthError::Denied))
     ));
-    let actor_read = authority2
-        .admit_read(&grant2, &ctx, ProjectReadModule::Memory)
-        .unwrap();
-    let actor_write = authority2
-        .admit_write(&grant2, &ctx, ProjectWriteOperation::FencedMemory)
-        .unwrap();
+    // Another actor cannot reobserve this Dream run's fold.
+    let other_actor = f.role(&f.issuer(), Role::Dream, &DREAM);
     assert!(
         NativeMemoryStore::reobserve_automatic_fold(
             ctx.snapshot(),
-            &actor_read,
-            &actor_write,
+            &other_actor,
             proposal.clone(),
             write_limits()
         )
@@ -1207,49 +978,13 @@ async fn automatic_authority_other_module_project_actor_deadline_and_fold_no_bir
         .unwrap()
         .is_none()
     );
-    let f2 = Fixture::new_for(&ctx, "main", "01KSH1CRFFG8Z74B5ZS78WW809");
-    dream!(
-        f2,
-        ctx,
-        other_issuer,
-        other_authority,
-        other_grant,
-        other_read,
-        _other_write
-    );
-    assert!(matches!(
-        NativeMemoryStore::reobserve_automatic_fold(
-            ctx.snapshot(),
-            &other_read,
-            &write,
-            proposal.clone(),
-            write_limits()
-        )
-        .await,
-        Err(MemoryStoreError::WrongAdmission)
-    ));
     let timed_cancel = Cancellation::default();
     let timed = request_until(&timed_cancel, Instant::now() + Duration::from_secs(2));
-    let timed_grant = issuer2
-        .verify(
-            bearer2.expose_for_transport(),
-            &credential2,
-            f.scope(),
-            &timed,
-        )
-        .unwrap();
-    let timed_read = authority2
-        .admit_read(&timed_grant, &timed, ProjectReadModule::Memory)
-        .unwrap();
-    let timed_write = authority2
-        .admit_write(&timed_grant, &timed, ProjectWriteOperation::FencedMemory)
-        .unwrap();
     tokio::time::sleep_until(timed.snapshot().deadline().unwrap().into()).await;
     assert!(
         NativeMemoryStore::reobserve_automatic_fold(
             timed.snapshot(),
-            &timed_read,
-            &timed_write,
+            &write,
             proposal,
             write_limits()
         )

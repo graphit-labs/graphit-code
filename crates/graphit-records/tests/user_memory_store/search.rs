@@ -14,7 +14,7 @@ async fn actual_index_fts_archive_and_current_filters_use_user_generations() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     assert_eq!(
         NativeUserMemoryStore::search_lexical(
             ctx.snapshot(),
@@ -134,7 +134,7 @@ async fn lexical_search_validates_only_candidate_histories_on_the_user_pin() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let mut authored = input("candidate");
     authored.body = "uniquecandidatebody".into();
     let wanted = NativeUserMemoryStore::create(ctx.snapshot(), &write, authored, write_limits())

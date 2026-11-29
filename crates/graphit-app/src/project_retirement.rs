@@ -1,7 +1,7 @@
 //! Explicit local checkout retirement after its actual supervisors have joined.
 //! Retained versions and project files are untouched; UI/HTTP routing is separate.
 #![cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-use graphit_auth::{AuthError, AuthenticatedCaller, Obligation, Permission};
+use graphit_auth::{AuthError, Permission};
 use graphit_core::{
     project_identity::ProjectId, project_inventory::GlobalProjectInventory,
     project_paths::InstallationPaths,
@@ -57,17 +57,6 @@ impl Error for CheckoutRetirementError {
     }
 }
 
-fn authorize(caller: &AuthenticatedCaller<'_>) -> Result<(), CheckoutRetirementError> {
-    if caller
-        .authorize(Permission::Configure)
-        .map_err(CheckoutRetirementError::Admission)?
-        != Obligation::Unconditional
-    {
-        return Err(CheckoutRetirementError::Admission(AuthError::Denied));
-    }
-    Ok(())
-}
-
 /// Forget only this explicit historical checkout after all matching owners join.
 ///
 /// Configure must be explicitly allowed for the authenticated Runtime/Local origin.
@@ -89,11 +78,11 @@ pub async fn retire_checkout(
     use CheckoutRetirementError as Failure;
     original.snapshot().check().map_err(Failure::Request)?;
     let caller = match input.credential {
-        CheckoutCredential::Runtime(raw) => service.issuer().authenticate_runtime(raw, original),
-        CheckoutCredential::Local(raw) => service.issuer().authenticate_local(raw, original),
+        CheckoutCredential::Runtime(raw) => service.issuer().authenticate_runtime(raw),
+        CheckoutCredential::Local(raw) => service.issuer().authenticate_local(raw),
     }
     .map_err(Failure::Admission)?;
-    authorize(&caller)?;
+    graphit_auth::authorize(&caller, Permission::Configure).map_err(Failure::Admission)?;
     if input.installation.root() != service.installation().owner_root()
         || input.installation.brand() != service.installation().brand()
     {

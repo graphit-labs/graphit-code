@@ -82,10 +82,10 @@ pub fn prepare(
         .with_arguments(args.as_object().unwrap().clone()))
 }
 
-pub(crate) struct InstallInput<'a, 'r> {
+pub(crate) struct InstallInput<'a> {
     pub selection: &'a Selection,
-    pub caller: &'a graphit_auth::AuthenticatedCaller<'r>,
-    pub lease: &'a graphit_auth::ServiceCredentialLease<'r>,
+    pub caller: &'a graphit_auth::Principal,
+    pub service: &'a graphit_auth::Service,
     pub storage: &'a crate::native_storage_credentials::BrokerStorage,
     pub installation: &'a graphit_core::project_paths::InstallationPaths,
     pub registry: &'a graphit_hub::registry::HubRegistry,
@@ -95,14 +95,14 @@ pub(crate) struct InstallInput<'a, 'r> {
 /// Read an admitted immutable release and register its compact source/display data last.
 /// No payload is downloaded to the local cache; each reader still requires its own admission.
 pub(crate) async fn install(
-    input: InstallInput<'_, '_>,
+    input: InstallInput<'_>,
     original: &RequestContext<'_>,
 ) -> io::Result<serde_json::Value> {
     install_release(input, None, original).await
 }
 
 pub(crate) async fn update(
-    input: InstallInput<'_, '_>,
+    input: InstallInput<'_>,
     previous: &graphit_hub::registry::Installation,
     original: &RequestContext<'_>,
 ) -> io::Result<serde_json::Value> {
@@ -110,11 +110,11 @@ pub(crate) async fn update(
 }
 
 async fn install_release(
-    input: InstallInput<'_, '_>,
+    input: InstallInput<'_>,
     previous: Option<&graphit_hub::registry::Installation>,
     original: &RequestContext<'_>,
 ) -> io::Result<serde_json::Value> {
-    use graphit_auth::{ExternalEffect, Permission, ServiceBindingView, ServicePurpose};
+    use graphit_auth::{ExternalEffect, Permission, ServiceBinding, ServicePurpose, authorize};
     use graphit_hub::{
         InstallationTarget, SourceRef,
         native_root::{NativeRole, NativeRoot, NativeSnapshot},
@@ -129,34 +129,26 @@ async fn install_release(
     use object_store::path::Path;
     use sha2::{Digest, Sha256};
     input.selection.validate(input.policy)?;
+    for permission in [
+        Permission::Configure,
+        Permission::ManageCache,
+        Permission::External(ExternalEffect::PublishedFilesystem),
+    ] {
+        authorize(input.caller, permission)
+            .map_err(|cause| io::Error::new(io::ErrorKind::PermissionDenied, cause))?;
+    }
+    match input.service.binding() {
+        ServiceBinding::Broker {
+            provider,
+            purpose: ServicePurpose::HubRead,
+            ..
+        } if provider == &input.selection.provider => {}
+        _ => return Err(io::ErrorKind::PermissionDenied.into()),
+    }
     let check = || -> io::Result<()> {
         original.check()?;
-        for permission in [
-            Permission::Configure,
-            Permission::ManageCache,
-            Permission::External(ExternalEffect::PublishedFilesystem),
-        ] {
-            input
-                .caller
-                .authorize_native_installation(permission)
-                .map_err(|cause| io::Error::new(io::ErrorKind::PermissionDenied, cause))?;
-        }
-        input.lease.check().map_err(io::Error::other)?;
-        input.storage.check().map_err(io::Error::from)?;
-        if !std::sync::Arc::ptr_eq(
-            input.lease.original().map_err(io::Error::other)?.snapshot(),
-            original.snapshot(),
-        ) {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        match input.lease.binding().map_err(io::Error::other)? {
-            ServiceBindingView::Broker {
-                provider,
-                purpose: ServicePurpose::HubRead,
-                ..
-            } if provider == input.selection.provider => Ok(()),
-            _ => Err(io::ErrorKind::PermissionDenied.into()),
-        }
+        input.service.check().map_err(io::Error::other)?;
+        input.storage.check().map_err(io::Error::from)
     };
     check()?;
     let id = ArtifactId::new(&input.selection.id, input.policy.projection())

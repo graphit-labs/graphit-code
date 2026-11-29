@@ -9,7 +9,7 @@ use super::{
 use crate::task_spec::TaskId;
 use arrow_array::{Float32Array, RecordBatch, StringArray};
 use futures::TryStreamExt;
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::{file_io::SnapshotContext, native_path::NativePath};
 use graphit_data::{lance_branch_store::JsonFtsIndexState, lance_module_store::StoreError};
 use lance_index::scalar::{
@@ -151,7 +151,7 @@ impl Candidates {
 pub(super) async fn bind_pin(
     capture: &mut native::ReadPin,
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    admission: &Principal,
     query: &TaskLexicalQuery,
     semantic: Option<super::embeddings::SemanticBinding>,
 ) -> Result<SearchBinding, TaskStoreError> {
@@ -290,7 +290,7 @@ impl NativeTaskStore {
     /// Same-pin graph and validated SDK candidates precede unique top-k paging.
     pub async fn search_lexical(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
         query: TaskLexicalQuery,
         read_limits: TaskStoreReadLimits,
         max_query_bytes: NonZeroUsize,

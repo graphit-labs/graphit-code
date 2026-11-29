@@ -1,8 +1,5 @@
 use super::*;
-use graphit_auth::{
-    broker::{BrokerModelIdentity, JsonLimits, VerifierLimits},
-    profile::DirectProtocol,
-};
+use graphit_auth::{broker::BrokerModelIdentity, profile::DirectProtocol};
 use graphit_core::file_lock::Cancellation;
 use graphit_http::client::{ClientPolicy, Limits};
 use serde_json::json;
@@ -77,38 +74,14 @@ fn client(origin: &str) -> BoundedClient {
     )
     .unwrap()
 }
-fn verifiers() -> BrokerVerifierCache {
-    BrokerVerifierCache::new(
-        network(),
-        VerifierLimits {
-            token_bytes: 4096,
-            json: JsonLimits {
-                bytes: 10000,
-                nodes: 1000,
-                depth: 16,
-                scalar_bytes: 4096,
-                collection_entries: 100,
-            },
-            max_keys: 8,
-            metadata_ttl: Duration::from_secs(30),
-            key_ttl: Duration::from_secs(30),
-            unknown_key_cooldown: Duration::from_secs(1),
-        },
-        true,
-        None,
-        &[],
-    )
-}
 fn resources<'a>(
     client: &'a BoundedClient,
-    verifiers: &'a BrokerVerifierCache,
     broker: Option<&'a BrokerRerankService>,
     batch: usize,
 ) -> SearchRerankResources<'a> {
     SearchRerankResources {
         local: None,
         http: Some(client),
-        verifiers: Some(verifiers),
         broker,
         limits: NativeRerankLimits::new(100, batch, 10000, 10000, 10000).unwrap(),
         ranking: RankingLimits::new(100, 1, 1).unwrap(),
@@ -146,17 +119,12 @@ async fn direct_scores_keep_every_candidate_and_its_original_retrieval_values() 
     let cancel = Cancellation::default();
     let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
     let auth = AuthFixture::new(&ctx, DirectProtocol::Cohere, &endpoint);
-    let issuer = auth.issuer(&ctx, ServicePurpose::Rerank);
-    let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Rerank)
-        .unwrap();
+    let selection = auth.service(ServicePurpose::Rerank);
     let http = client(&tcp.origin);
-    let cache = verifiers();
-    let selected = resources(&http, &cache, None, 3);
+    let selected = resources(&http, None, 3);
     let ranked = score(
         ctx.snapshot(),
-        &mut selection,
+        &selection,
         &selected,
         "query",
         &["a", "b", "c"],
@@ -197,19 +165,14 @@ async fn broker_uses_resolved_endpoint_its_real_key_and_complete_graphit_batches
     let cancel = Cancellation::default();
     let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
     let auth = AuthFixture::broker(&ctx, &tcp.origin);
-    let issuer = auth.issuer(&ctx, ServicePurpose::Rerank);
-    let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Rerank)
-        .unwrap();
+    let selection = auth.service(ServicePurpose::Rerank);
     let http = client(&tcp.origin);
-    let cache = verifiers();
     let descriptor = descriptor(&endpoint);
     // The descriptor's max_documents=2 limits the request below local batch=100.
-    let selected = resources(&http, &cache, Some(&descriptor), 100);
+    let selected = resources(&http, Some(&descriptor), 100);
     let ranked = score(
         ctx.snapshot(),
-        &mut selection,
+        &selection,
         &selected,
         "query",
         &["a", "b", "c"],
@@ -234,36 +197,24 @@ async fn broker_uses_resolved_endpoint_its_real_key_and_complete_graphit_batches
 }
 
 #[tokio::test]
-async fn foreign_request_wrong_purpose_and_empty_page_have_no_network_effect() {
+async fn wrong_purpose_and_empty_page_have_no_network_effect() {
     let tcp = wire::fixture(vec![]).await;
     let cancel = Cancellation::default();
     let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
-    let foreign = request(&cancel, Instant::now() + Duration::from_secs(30));
     let auth = AuthFixture::new(&ctx, DirectProtocol::Cohere, &tcp.origin);
     let http = client(&tcp.origin);
-    let cache = verifiers();
-    let selected = resources(&http, &cache, None, 1);
-    for purpose in [ServicePurpose::Embedding, ServicePurpose::Rerank] {
-        let issuer = auth.issuer(&ctx, purpose);
-        let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-        let mut selection = issuer.capture_service(&caller, purpose).unwrap();
-        let error = score(foreign.snapshot(), &mut selection, &selected, "q", &["doc"])
-            .await
-            .unwrap_err();
-        assert!(matches!(error.cause, Failure::ForeignRequest));
-        assert_eq!(error.effect(), NetworkEffect::NotSent);
-        if purpose == ServicePurpose::Embedding {
-            let error = score(ctx.snapshot(), &mut selection, &selected, "q", &["doc"])
-                .await
-                .unwrap_err();
-            assert!(matches!(error.cause, Failure::WrongPurpose));
-        } else {
-            let empty = score(ctx.snapshot(), &mut selection, &selected, "q", &[])
-                .await
-                .unwrap();
-            assert!(empty.scores.is_empty() && empty.order.is_empty());
-        }
-    }
+    let selected = resources(&http, None, 1);
+    let embedding = auth.service(ServicePurpose::Embedding);
+    let error = score(ctx.snapshot(), &embedding, &selected, "q", &["doc"])
+        .await
+        .unwrap_err();
+    assert!(matches!(error.cause, Failure::WrongPurpose));
+    assert_eq!(error.effect(), NetworkEffect::NotSent);
+    let rerank = auth.service(ServicePurpose::Rerank);
+    let empty = score(ctx.snapshot(), &rerank, &selected, "q", &[])
+        .await
+        .unwrap();
+    assert!(empty.scores.is_empty() && empty.order.is_empty());
     assert!(tcp.server.await.unwrap().is_empty());
 }
 
@@ -273,8 +224,7 @@ async fn real_input_limit_and_missing_broker_descriptor_fail_before_send() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
     let http = client(&tcp.origin);
-    let cache = verifiers();
-    let mut selected = resources(&http, &cache, None, 1);
+    let mut selected = resources(&http, None, 1);
     selected.limits = NativeRerankLimits::new(1, 1, 100, 10000, 10000).unwrap();
     for broker in [false, true] {
         let auth = if broker {
@@ -282,15 +232,11 @@ async fn real_input_limit_and_missing_broker_descriptor_fail_before_send() {
         } else {
             AuthFixture::new(&ctx, DirectProtocol::Jina, &tcp.origin)
         };
-        let issuer = auth.issuer(&ctx, ServicePurpose::Rerank);
-        let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-        let mut selection = issuer
-            .capture_service(&caller, ServicePurpose::Rerank)
-            .unwrap();
+        let selection = auth.service(ServicePurpose::Rerank);
         if broker {
             selected.broker = None;
         }
-        let error = score(ctx.snapshot(), &mut selection, &selected, "q", &["a", "b"])
+        let error = score(ctx.snapshot(), &selection, &selected, "q", &["a", "b"])
             .await
             .unwrap_err();
         assert_eq!(error.effect(), NetworkEffect::NotSent);
@@ -321,32 +267,21 @@ async fn malformed_later_batch_is_terminal_and_never_returns_partial_scores() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
     let auth = AuthFixture::broker(&ctx, &tcp.origin);
-    let issuer = auth.issuer(&ctx, ServicePurpose::Rerank);
-    let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Rerank)
-        .unwrap();
+    let selection = auth.service(ServicePurpose::Rerank);
     let http = client(&tcp.origin);
-    let cache = verifiers();
     let descriptor = descriptor(&tcp.origin);
-    let selected = resources(&http, &cache, Some(&descriptor), 1);
-    let error = score(
-        ctx.snapshot(),
-        &mut selection,
-        &selected,
-        "q",
-        &["a", "b", "c"],
-    )
-    .await
-    .unwrap_err();
+    let selected = resources(&http, Some(&descriptor), 1);
+    let error = score(ctx.snapshot(), &selection, &selected, "q", &["a", "b", "c"])
+        .await
+        .unwrap_err();
     assert_eq!(error.effect(), NetworkEffect::MayHaveApplied);
     assert!(matches!(error.cause, Failure::Broker(_)));
     assert_eq!(tcp.server.await.unwrap().len(), 2);
 }
 
 #[tokio::test]
-async fn cancellation_and_physical_auth_revocation_discard_observed_response() {
-    for revoke in [false, true] {
+async fn cancellation_discards_observed_response() {
+    {
         let release = Arc::new(Semaphore::new(0));
         let tcp = wire::fixture_with_barriers(
             vec![wire::reply(
@@ -358,41 +293,25 @@ async fn cancellation_and_physical_auth_revocation_discard_observed_response() {
         let cancel = Cancellation::default();
         let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
         let auth = AuthFixture::new(&ctx, DirectProtocol::Cohere, &tcp.origin);
-        let issuer = auth.issuer(&ctx, ServicePurpose::Rerank);
-        let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-        let mut selection = issuer
-            .capture_service(&caller, ServicePurpose::Rerank)
-            .unwrap();
+        let selection = auth.service(ServicePurpose::Rerank);
         let http = client(&tcp.origin);
-        let cache = verifiers();
-        let selected = resources(&http, &cache, None, 1);
+        let selected = resources(&http, None, 1);
         let call = score(
             ctx.snapshot(),
-            &mut selection,
+            &selection,
             &selected,
             "private-query",
             &["document"],
         );
         let interrupt = async {
             tcp.observed.notified().await;
-            if revoke {
-                auth.rotate_key(&ctx);
-            } else {
-                cancel.cancel();
-            }
+            cancel.cancel();
             release.add_permits(1);
         };
         let (result, ()) = tokio::join!(call, interrupt);
         let error = result.unwrap_err();
         assert_eq!(error.effect(), NetworkEffect::MayHaveApplied);
-        assert_eq!(
-            error.code(),
-            if revoke {
-                "authentication_or_permission_denied"
-            } else {
-                "request_cancelled_or_expired"
-            }
-        );
+        assert_eq!(error.code(), "request_cancelled_or_expired");
         assert!(error.source().is_some());
         for secret in ["private-query", MCP_KEY, RERANK_KEY, "127.0.0.1"] {
             assert!(!format!("{error:?} {error}").contains(secret));
@@ -410,20 +329,15 @@ async fn original_cancel_and_deadline_fail_before_network_without_replacement_co
         let auth = AuthFixture::new(&setup, DirectProtocol::Cohere, &tcp.origin);
         let deadline = Instant::now() + Duration::from_secs(1);
         let ctx = request(&cancel, deadline);
-        let issuer = auth.issuer(&ctx, ServicePurpose::Rerank);
-        let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-        let mut selection = issuer
-            .capture_service(&caller, ServicePurpose::Rerank)
-            .unwrap();
+        let selection = auth.service(ServicePurpose::Rerank);
         let http = client(&tcp.origin);
-        let cache = verifiers();
-        let selected = resources(&http, &cache, None, 1);
+        let selected = resources(&http, None, 1);
         if cancel_request {
             cancel.cancel();
         } else {
             tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
         }
-        let error = score(ctx.snapshot(), &mut selection, &selected, "q", &["doc"])
+        let error = score(ctx.snapshot(), &selection, &selected, "q", &["doc"])
             .await
             .unwrap_err();
         let Failure::Request(cause) = &error.cause else {
@@ -475,16 +389,11 @@ async fn broker_rejects_missing_duplicate_or_different_service_and_model_identit
         let cancel = Cancellation::default();
         let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
         let auth = AuthFixture::broker(&ctx, &tcp.origin);
-        let issuer = auth.issuer(&ctx, ServicePurpose::Rerank);
-        let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-        let mut selection = issuer
-            .capture_service(&caller, ServicePurpose::Rerank)
-            .unwrap();
+        let selection = auth.service(ServicePurpose::Rerank);
         let http = client(&tcp.origin);
-        let cache = verifiers();
         let descriptor = descriptor(&tcp.origin);
-        let selected = resources(&http, &cache, Some(&descriptor), 1);
-        let error = score(ctx.snapshot(), &mut selection, &selected, "q", &["a"])
+        let selected = resources(&http, Some(&descriptor), 1);
+        let error = score(ctx.snapshot(), &selection, &selected, "q", &["a"])
             .await
             .unwrap_err();
         assert!(matches!(error.cause, Failure::Broker(_)));

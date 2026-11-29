@@ -1,12 +1,12 @@
-//! USER test writes use a real signed incoming MCP proof and native admission.
+//! USER test writes use a real signed incoming MCP token and its principal.
 use super::*;
 use graphit_auth::{
-    UserMemoryWriteOperation,
-    broker::BrokerRequestContext,
+    Principal,
+    broker::{BrokerRequestContext, BrokerVerifier},
     profile::{AiService, BrokerService, ProviderConfig, ProviderKind, S3Location, S3Source},
-    profile_manager::{NativeProfileManager, ProfileManagerAuthority},
+    profile_manager::NativeProfileManager,
 };
-use graphit_core::{artifact_store::UserIdentity, project_paths::InstallationPaths};
+use graphit_core::artifact_store::UserIdentity;
 use graphit_records::{
     memory_store::{Memory, MemoryStoreWriteLimits},
     user_memory_store::NativeUserMemoryStore,
@@ -23,17 +23,10 @@ pub(crate) fn provider(server: &TaskServer, runtime: &str, endpoint: &str) -> u6
     )
     .unwrap();
     let issuer = server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(runtime, &original).unwrap();
-    let session = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &session).unwrap();
-    let manager = NativeProfileManager::new(issuer);
-    let snapshot = manager
-        .begin(ProfileManagerAuthority::Admin(&parent))
-        .unwrap();
-    let revision = snapshot.revision();
+    let parent = issuer.authenticate_runtime(runtime).unwrap();
+    let manager = NativeProfileManager::new(issuer, &parent, &original).unwrap();
     let publication = manager
         .add_provider(
-            snapshot,
             "seed".into(),
             ProviderConfig {
                 kind: ProviderKind::Broker(BrokerService {
@@ -51,22 +44,38 @@ pub(crate) fn provider(server: &TaskServer, runtime: &str, endpoint: &str) -> u6
                     source: S3Source::BrokerScope,
                 },
             },
-            revision,
             1,
         )
         .unwrap();
     assert_eq!(
         publication,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
+        graphit_auth::store::AuthPublicationEffect::Applied
     );
-    let snapshot = manager
-        .begin(ProfileManagerAuthority::Admin(&parent))
-        .unwrap();
+    let snapshot = manager.snapshot().unwrap();
     snapshot
         .providers()
         .find(|p| p.name() == "seed")
         .unwrap()
         .revision()
+}
+
+/// The Incoming USER principal of a "seed" provider token.
+async fn user(
+    server: &TaskServer,
+    verifier: &BrokerVerifier,
+    token: &str,
+    original: &RequestContext<'_>,
+) -> Principal {
+    let identity = verifier
+        .verify(token, BrokerRequestContext::new(original.snapshot()))
+        .await
+        .unwrap();
+    server
+        .0
+        .auth
+        .issuer()
+        .incoming_principal(identity, verifier, "seed")
+        .unwrap()
 }
 
 pub(crate) async fn seed(
@@ -82,48 +91,7 @@ pub(crate) async fn seed(
         Instant::now() + Duration::from_secs(60),
     )
     .unwrap();
-    let proof = verifier
-        .verify(token, BrokerRequestContext::new(original.snapshot()))
-        .await
-        .unwrap();
-    let issuer = server.0.auth.issuer();
-    let verified = issuer
-        .user_from_incoming(&proof, verifier, &original)
-        .unwrap();
-    let installation = server.0.auth.installation();
-    let graphit_core::artifact_store::StoreOwner::Installation { installation_id } =
-        installation.owner()
-    else {
-        panic!("installation owner")
-    };
-    let paths = InstallationPaths::resolve(
-        installation.brand().clone(),
-        installation.owner_root(),
-        None,
-        Some(installation.owner_root()),
-    )
-    .unwrap();
-    let user = PublicationScope::user(
-        &paths,
-        installation_id.clone(),
-        UserIdentity::new(
-            verified.issuer().unwrap().into(),
-            verified.subject().unwrap().into(),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-
-    let admission = issuer
-        .admit_incoming_user_memory_write(
-            &proof,
-            verifier,
-            &original,
-            "seed",
-            &user,
-            UserMemoryWriteOperation::Memory,
-        )
-        .unwrap();
+    let admission = user(server, verifier, token, &original).await;
     let limits = MemoryStoreWriteLimits {
         read: crate::foreground_memory::limits(&server.0.policy).unwrap(),
         max_input_bytes: std::num::NonZeroUsize::new(server.0.policy.content.max_input_bytes)
@@ -164,48 +132,7 @@ pub(crate) async fn index_for_search(
         Instant::now() + Duration::from_secs(60),
     )
     .unwrap();
-    let proof = verifier
-        .verify(token, BrokerRequestContext::new(original.snapshot()))
-        .await
-        .unwrap();
-    let issuer = server.0.auth.issuer();
-    let verified = issuer
-        .user_from_incoming(&proof, verifier, &original)
-        .unwrap();
-    let installation = server.0.auth.installation();
-    let graphit_core::artifact_store::StoreOwner::Installation { installation_id } =
-        installation.owner()
-    else {
-        panic!("installation owner")
-    };
-    let paths = InstallationPaths::resolve(
-        installation.brand().clone(),
-        installation.owner_root(),
-        None,
-        Some(installation.owner_root()),
-    )
-    .unwrap();
-    let user = PublicationScope::user(
-        &paths,
-        installation_id.clone(),
-        UserIdentity::new(
-            verified.issuer().unwrap().into(),
-            verified.subject().unwrap().into(),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-
-    let admission = issuer
-        .admit_incoming_user_memory_write(
-            &proof,
-            verifier,
-            &original,
-            "seed",
-            &user,
-            UserMemoryWriteOperation::Memory,
-        )
-        .unwrap();
+    let admission = user(server, verifier, token, &original).await;
     let limits = MemoryStoreWriteLimits {
         read: crate::foreground_memory::limits(&server.0.policy).unwrap(),
         max_input_bytes: std::num::NonZeroUsize::new(server.0.policy.content.max_input_bytes)
@@ -214,22 +141,14 @@ pub(crate) async fn index_for_search(
             .unwrap(),
     };
 
-    let read = issuer
-        .admit_incoming_user_memory_read(&proof, verifier, &original, "seed", &user)
+    let read = &admission;
+    let issuer = resources.auth.issuer();
+    let lease = issuer
+        .service(
+            &issuer.installation_principal(),
+            graphit_auth::ServicePurpose::Embedding,
+        )
         .unwrap();
-    let model_key = resources.auth.runtime().check(original.snapshot()).unwrap();
-    let model_raw = std::str::from_utf8(model_key.secret(original.snapshot()).unwrap()).unwrap();
-    let model_caller = resources
-        .auth
-        .issuer()
-        .authenticate_runtime(model_raw, &original)
-        .unwrap();
-    let mut service = resources
-        .auth
-        .issuer()
-        .capture_service(&model_caller, graphit_auth::ServicePurpose::Embedding)
-        .unwrap();
-    let lease = service.local().unwrap();
     let local = resources
         .local
         .as_ref()
@@ -242,19 +161,14 @@ pub(crate) async fn index_for_search(
     )
     .unwrap();
     let graphit_records::user_memory_store::UserMemoryEmbeddingCorpusRead::Published(mut corpus) =
-        NativeUserMemoryStore::capture_embeddings(
-            original.snapshot(),
-            &read,
-            identity,
-            limits.read,
-        )
-        .await
-        .unwrap()
+        NativeUserMemoryStore::capture_embeddings(original.snapshot(), read, identity, limits.read)
+            .await
+            .unwrap()
     else {
         panic!("genuine seeded USER corpus")
     };
     while let Some(documents) = corpus
-        .next_documents(original.snapshot(), &read)
+        .next_documents(original.snapshot(), read)
         .await
         .unwrap()
     {
@@ -274,6 +188,7 @@ pub(crate) async fn index_for_search(
             .client
             .embed(
                 &lease,
+                original.snapshot(),
                 resources.auth.runtime(),
                 &local.expected,
                 graphit_daemon::model_service::EmbedOperation {

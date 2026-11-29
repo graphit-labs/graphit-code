@@ -15,7 +15,6 @@ use graphit_core::{
     file_lock::Cancellation,
 };
 use graphit_daemon::{supervisor::ProjectContext, watcher::ChangeBatch};
-use graphit_hub::NativeBinding;
 use protobuf::Message;
 use rmcp::model::CallToolRequestParams;
 use scip::types::{
@@ -649,7 +648,6 @@ async fn scenario(mode: Docker) -> TestResult {
             base: ConfigSnapshot::new(source.policy().installation.brand(), [])?,
             policy: owner.policy.clone(),
 
-            binding: NativeBinding::KiroV3,
             environment,
         },
         request.snapshot(),
@@ -1176,7 +1174,6 @@ async fn grammar_failure_acknowledgement_preserves_source_and_recovers_without_m
             base: ConfigSnapshot::new(source.policy().installation.brand(), [])?,
             policy: owner.policy.clone(),
 
-            binding: NativeBinding::KiroV3,
             environment: vec![("PATH".into(), empty_path.path().as_os_str().to_owned())],
         },
         request.snapshot(),
@@ -1544,7 +1541,6 @@ async fn native_only_journey(hold_model: bool) -> TestResult {
             base: ConfigSnapshot::new(source.policy().installation.brand(), [])?,
             policy: owner.policy.clone(),
 
-            binding: NativeBinding::KiroV3,
             environment,
         },
         request.snapshot(),
@@ -1953,7 +1949,6 @@ async fn custom_image_journey(real_docker: bool) -> TestResult {
             base: ConfigSnapshot::new(source.policy().installation.brand(), [])?,
             policy: owner.policy.clone(),
 
-            binding: NativeBinding::KiroV3,
             environment,
         },
         request.snapshot(),

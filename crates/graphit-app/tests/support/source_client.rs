@@ -1,16 +1,12 @@
 use arrow_array::{ArrayRef, RecordBatch, StringArray};
 use graphit_app::source_server::{SourcePolicy, SourceServer};
 use graphit_ast::indexed_source::source_schema;
-use graphit_auth::{
-    AdminSessionPolicy, IssuerAuthorityPolicy, IssuerLimits, Permission, ServiceAdmissionLimits,
-    ServiceAuthorityInput, SourceAuthorityPolicy, TtlPolicy, profile::ProfileLimits,
-};
+use graphit_auth::{AuthPolicy, Permission, profile::ProfileLimits};
 use graphit_core::{
     artifact_store::{
         CopyLimits, CopyPolicy, RetainedBytesLimits, RetainedFileSet, SnapshotPolicy,
         SourceReadLimits,
     },
-    auth_document::AuthDocumentLimits,
     brand::Brand,
     config::ConfigSnapshot,
     file_lock::Cancellation,
@@ -46,9 +42,6 @@ pub fn request(cancel: &Cancellation) -> RequestContext<'_> {
 pub fn request_until(cancel: &Cancellation, deadline: Instant) -> RequestContext<'_> {
     RequestContext::new(content(), cancel, deadline).unwrap()
 }
-fn documents() -> AuthDocumentLimits {
-    AuthDocumentLimits::new(65536).unwrap()
-}
 fn profiles() -> ProfileLimits {
     ProfileLimits {
         bytes: 65536,
@@ -65,39 +58,12 @@ fn policy(read: bool) -> StartupPolicy {
     } else {
         vec![]
     };
-    let source = || SourceAuthorityPolicy {
-        ordinary: &permissions,
-        administrative: &[],
-        sessions: AdminSessionPolicy {
-            lifetime: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-        },
-    };
     StartupPolicy {
-        document: documents(),
         profiles: profiles(),
-        authority: IssuerAuthorityPolicy::new(
-            source(),
-            source(),
-            IssuerLimits {
-                max_permissions: 64,
-                max_scope_bytes: 65536,
-                max_parent_bearer_bytes: 1024,
-            },
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 8192,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap(),
-        ttl: TtlPolicy {
-            ttl: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-            refresh_margin: Duration::from_secs(120),
+        authority: AuthPolicy {
+            runtime: permissions.clone(),
+            local: permissions,
+            ..AuthPolicy::default()
         },
     }
 }
@@ -185,7 +151,7 @@ impl Fixture {
             fs::create_dir(&root).unwrap();
             ProjectPaths::at(&root, &paths).unwrap()
         });
-        let auth = Arc::new(DaemonAuth::start(&paths, &trusted, policy(true), &ctx).unwrap());
+        let auth = Arc::new(DaemonAuth::start(&paths, policy(true), &ctx).unwrap());
         let mut projects = Vec::new();
         for (name, project) in ["first", "second"].into_iter().zip(trusted) {
             let root = project.root();

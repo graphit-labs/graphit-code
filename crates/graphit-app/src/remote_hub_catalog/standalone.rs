@@ -1,6 +1,7 @@
 //! Standalone discovery through the captured S3 handle and current shared ACLs.
 use super::*;
 use crate::remote_file_install::storage;
+use graphit_core::file_io::SnapshotContext;
 use graphit_hub::project_metadata::{HubProjectMetadata, project_metadata_key};
 use object_store::{
     ObjectStore,
@@ -9,20 +10,17 @@ use object_store::{
 use std::{sync::Arc, time::Instant};
 
 pub(super) async fn projects(
-    lease: &ServiceCredentialLease<'_>,
-    subject: Option<&VerifiedUserSubject<'_>>,
+    service: &Service,
+    original: &RequestContext<'_>,
+    subject: Option<&BrokerIdentity>,
     input: &client::ProjectsArguments,
     policy: &HubResourcePolicy,
     allow_loopback_http: bool,
     before: &(dyn Fn() -> io::Result<()> + Sync),
 ) -> io::Result<ProjectPage> {
-    let deadline = lease
-        .original()
-        .map_err(io::Error::other)?
-        .snapshot()
-        .required_deadline()?;
+    let deadline = original.snapshot().required_deadline()?;
     let storage = storage::open(
-        lease,
+        service,
         allow_loopback_http,
         deadline,
         deadline.saturating_duration_since(Instant::now()),
@@ -31,18 +29,20 @@ pub(super) async fn projects(
     let store: Arc<dyn ObjectStore> = storage.store.clone();
     let check = || -> io::Result<()> {
         before()?;
-        lease.check().map_err(io::Error::other)?;
+        original.check()?;
+        service.check().map_err(io::Error::other)?;
         if storage.expires_at.is_some_and(|e| Instant::now() >= e) {
             return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        if let Some(subject) = subject {
-            subject.check().map_err(io::Error::other)?;
         }
         Ok(())
     };
     check()?;
-    let grants = access::capture(lease, subject, &store, &storage.prefix, policy, &check).await?;
-    let view = lease.standalone_s3().map_err(io::Error::other)?;
+    let snapshot = original.snapshot();
+    let grants =
+        access::capture(snapshot, subject, &store, &storage.prefix, policy, &check).await?;
+    let view = service
+        .standalone_s3()
+        .ok_or(io::ErrorKind::PermissionDenied)?;
     let scope = binding((
         "standalone",
         &input.provider,
@@ -70,7 +70,8 @@ pub(super) async fn projects(
         if !grants.needs_discovery() && !grants.ids().contains(&after) {
             return Err(restart());
         }
-        let Some(project) = metadata(lease, &store, &storage.prefix, after, policy, &check).await?
+        let Some(project) =
+            metadata(snapshot, &store, &storage.prefix, after, policy, &check).await?
         else {
             return Err(restart());
         };
@@ -84,7 +85,7 @@ pub(super) async fn projects(
         }
     }
     let selection = Selection {
-        lease,
+        original: snapshot,
         subject,
         store: &store,
         prefix: &storage.prefix,
@@ -99,7 +100,9 @@ pub(super) async fn projects(
         if !grants.needs_discovery() && !grants.ids().contains(&id) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        if let Some(project) = metadata(lease, &store, &storage.prefix, id, policy, &check).await? {
+        if let Some(project) =
+            metadata(snapshot, &store, &storage.prefix, id, policy, &check).await?
+        {
             if !grants.allows(project.id, &project.name) {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
@@ -126,7 +129,7 @@ pub(super) async fn projects(
         loop {
             check()?;
             current(
-                lease,
+                snapshot,
                 subject,
                 &store,
                 &storage.prefix,
@@ -144,7 +147,7 @@ pub(super) async fn projects(
                 ..Default::default()
             };
             let page = wait(
-                lease.original().map_err(io::Error::other)?.snapshot(),
+                snapshot,
                 storage.store.list_paginated(Some(&prefix), options),
             )
             .await?;
@@ -190,7 +193,7 @@ pub(super) async fn projects(
     }
     check()?;
     current(
-        lease,
+        snapshot,
         subject,
         &store,
         &storage.prefix,
@@ -200,15 +203,22 @@ pub(super) async fn projects(
     )
     .await?;
     for project in &projects {
-        let current = metadata(lease, &store, &storage.prefix, project.id, policy, &check)
-            .await?
-            .ok_or_else(restart)?;
+        let current = metadata(
+            snapshot,
+            &store,
+            &storage.prefix,
+            project.id,
+            policy,
+            &check,
+        )
+        .await?
+        .ok_or_else(restart)?;
         if current.name != project.name || !grants.allows(current.id, &current.name) {
             return Err(restart());
         }
     }
     current(
-        lease,
+        snapshot,
         subject,
         &store,
         &storage.prefix,
@@ -234,15 +244,15 @@ pub(super) async fn projects(
     })
 }
 async fn current(
-    lease: &ServiceCredentialLease<'_>,
-    subject: Option<&VerifiedUserSubject<'_>>,
+    original: &SnapshotContext,
+    subject: Option<&BrokerIdentity>,
     store: &Arc<dyn ObjectStore>,
     prefix: &str,
     policy: &HubResourcePolicy,
     expected: &access::Access,
     check: &(dyn Fn() -> io::Result<()> + Sync),
 ) -> io::Result<()> {
-    if access::capture(lease, subject, store, prefix, policy, check)
+    if access::capture(original, subject, store, prefix, policy, check)
         .await?
         .revision
         != expected.revision
@@ -252,7 +262,7 @@ async fn current(
     Ok(())
 }
 async fn metadata(
-    lease: &ServiceCredentialLease<'_>,
+    original: &SnapshotContext,
     store: &Arc<dyn ObjectStore>,
     prefix: &str,
     id: ProjectId,
@@ -261,7 +271,7 @@ async fn metadata(
 ) -> io::Result<Option<HubProjectMetadata>> {
     check()?;
     let bytes = access::document(
-        lease,
+        original,
         store,
         prefix,
         &project_metadata_key(id),
@@ -274,9 +284,9 @@ async fn metadata(
         .map(|bytes| HubProjectMetadata::decode(&bytes, id, policy.content().max_input_bytes))
         .transpose()
 }
-struct Selection<'a, 'request> {
-    lease: &'a ServiceCredentialLease<'request>,
-    subject: Option<&'a VerifiedUserSubject<'a>>,
+struct Selection<'a> {
+    original: &'a SnapshotContext,
+    subject: Option<&'a BrokerIdentity>,
     store: &'a Arc<dyn ObjectStore>,
     prefix: &'a str,
     input: &'a client::ProjectsArguments,
@@ -284,10 +294,10 @@ struct Selection<'a, 'request> {
     grants: &'a access::Access,
     check: &'a (dyn Fn() -> io::Result<()> + Sync),
 }
-impl Selection<'_, '_> {
+impl Selection<'_> {
     async fn accept(&self, id: ProjectId, projects: &mut Vec<Project>) -> io::Result<bool> {
         let Self {
-            lease,
+            original,
             subject,
             store,
             prefix,
@@ -297,8 +307,8 @@ impl Selection<'_, '_> {
             check,
         } = self;
         check()?;
-        current(lease, *subject, store, prefix, policy, grants, *check).await?;
-        let Some(project) = metadata(lease, store, prefix, id, policy, *check).await? else {
+        current(original, *subject, store, prefix, policy, grants, *check).await?;
+        let Some(project) = metadata(original, store, prefix, id, policy, *check).await? else {
             return Ok(false);
         };
         if !grants.allows(project.id, &project.name)

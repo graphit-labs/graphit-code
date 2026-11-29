@@ -67,20 +67,12 @@ async fn execute(
     let original =
         RequestContext::new(limits, cancellation, deadline).map_err(|_| Failure::Invalid)?;
     let work = async {
-        let credentials = shared.credentials(entry, original.snapshot()).await?;
-        let access = zeroize::Zeroizing::new(credentials.access_token().to_owned());
-        drop(credentials);
-        let flow = shared.flow(entry.provider)?;
-        let (provider, verifier) = &shared.providers[entry.provider];
-        let context = BrokerRequestContext::new(original.snapshot());
-        let caller = flow
-            .verify_access(&entry.registered, &access, context)
-            .await
-            .map_err(Failure::from)?;
-        caller.check(verifier, context).map_err(Failure::from)?;
+        let principal = shared
+            .principal(entry, routes.tasks.issuer(), original.snapshot())
+            .await?;
         let bytes = live_agent_read::page(
             &routes.tasks,
-            (&caller, verifier, provider),
+            &principal,
             &routes.backend,
             &original,
             live_id,
@@ -172,7 +164,6 @@ fn read_failure(error: crate::live_agent_tools::Error) -> Response {
         }
         E::Read(error) => error.response(),
         E::Live(error) => crate::task_server::browser::live::response(&error),
-        E::Web(_) => (StatusCode::FORBIDDEN, "authentication_or_permission_denied"),
         E::Knowledge(_) => (StatusCode::CONFLICT, "knowledge_read_failed"),
     };
     (status, Json(serde_json::json!({"error":{"code":code}}))).into_response()

@@ -3,7 +3,7 @@
 use crate::{
     knowledge_ask_service::AskAvailability,
     knowledge_live::{ArtifactSelection, ProjectSelection},
-    reference_explorer::{self, Failure, Identity},
+    reference_explorer::{self, Failure},
     task_server::TaskServer,
 };
 use axum::{
@@ -11,14 +11,12 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use graphit_auth::{
-    AuthError, ProjectReadModule, ProjectRecordAuthority, ProjectSelection as AuthProjectSelection,
-    broker::project_access::{
-        BrokerProjectAccess, BrokerProjectCaller, BrokerProjectError, BrokerProjectScope,
-        BrokerRecordRead,
-    },
+    AuthError, Permission, Principal, ProjectSelection as AuthProjectSelection,
+    broker::project_access::{BrokerProjectAccess, BrokerProjectError},
 };
 use graphit_core::{
     artifact_store::{PublicationScope, StoreOwner},
+    module_settings::Module,
     project_identity::ProjectIdentityStore,
 };
 use graphit_hub::{
@@ -97,58 +95,29 @@ fn binding(binding: NativeBinding, ask: Option<&AskAvailability>) -> Binding {
     }
 }
 
-/// Read registry metadata and fresh, separately admitted PROJECT selections.
-/// Encode once while the actual admissions and Source observations are retained.
-pub(crate) async fn read<'a>(
-    tasks: &'a TaskServer,
-    source: Option<&'a crate::source_server::SourceServer>,
-    identity: Identity<'a>,
-    backend: &'a BrokerProjectAccess,
-    original: &'a RequestContext<'a>,
+/// Read registry metadata and the PROJECT selections the Broker grants a Web user.
+pub(crate) async fn read(
+    tasks: &TaskServer,
+    source: Option<&crate::source_server::SourceServer>,
+    principal: &Principal,
+    backend: &BrokerProjectAccess,
+    original: &RequestContext<'_>,
 ) -> Result<Vec<u8>, Box<Response>> {
     let snapshot = tasks
         .record_snapshot()
         .map_err(|error| Box::new(error.into_response()))?;
     let resources = tasks.record_resources(&snapshot);
     resources.check(original).map_err(failure)?;
-    let (caller, verifier, provider) = identity;
-    let hub = resources
-        .auth
-        .issuer()
-        .admit_web_installed_hub_read(
-            caller,
-            verifier,
-            original,
-            provider,
-            resources.auth.installation(),
-        )
+    principal
+        .authorize_imported(Module::Hub)
         .map_err(|error| failure(error.into()))?;
-    let knowledge = match resources.auth.issuer().admit_web_imported_knowledge_read(
-        caller,
-        verifier,
-        original,
-        provider,
-        resources.auth.installation(),
-    ) {
-        Ok(admission) => Some(admission),
-        Err(AuthError::Denied) => None,
-        Err(error) => return Err(failure(error.into())),
+    let imported = |module| match principal.authorize_imported(module) {
+        Ok(()) => Ok(true),
+        Err(AuthError::Denied) => Ok(false),
+        Err(error) => Err(failure(error.into())),
     };
-    let imported_ast = if source.is_some() {
-        match resources.auth.issuer().admit_web_imported_ast_read(
-            caller,
-            verifier,
-            original,
-            provider,
-            resources.auth.installation(),
-        ) {
-            Ok(admission) => Some(admission),
-            Err(AuthError::Denied) => None,
-            Err(error) => return Err(failure(error.into())),
-        }
-    } else {
-        None
-    };
+    let knowledge = imported(Module::Knowledge)?;
+    let imported_ast = source.is_some() && imported(Module::Ast)?;
     let ast_composed = source.is_some();
     let ast_server = source.map(crate::source_server::SourceServer::graph_server);
     let mut captures = Vec::with_capacity(resources.projects.len());
@@ -161,7 +130,6 @@ pub(crate) async fn read<'a>(
             .map_err(|error| failure(Failure::Physical(error)))?;
         captures.push((index, scope));
     }
-    let authority = ProjectRecordAuthority::new(resources.auth.issuer());
     let mut admissions = Vec::new();
     let mut heads = BTreeMap::new();
     let mut metadata = BTreeMap::new();
@@ -173,31 +141,23 @@ pub(crate) async fn read<'a>(
     for (index, scope) in &captures {
         let selected = &resources.projects[*index];
         resources.require_active(selected).map_err(failure)?;
-        for module in [
-            ProjectReadModule::Hub,
-            ProjectReadModule::Knowledge,
-            ProjectReadModule::Ast,
-        ] {
-            if module == ProjectReadModule::Ast && ast_server.is_none() {
+        for module in [Module::Hub, Module::Knowledge, Module::Ast] {
+            if module == Module::Ast && ast_server.is_none() {
                 continue;
             }
-            let admission = match authority
-                .admit_broker_read(BrokerRecordRead {
-                    caller: BrokerProjectCaller::Web(caller),
-                    verifier,
+            let admission = match resources
+                .auth
+                .issuer()
+                .broker_project(
+                    principal,
                     backend,
-                    original,
-                    scope: BrokerProjectScope {
-                        installation: resources.auth.installation(),
-                        project: AuthProjectSelection {
-                            scope,
-                            version: &selected.2,
-                        },
-                        providers: &[],
+                    AuthProjectSelection {
+                        scope,
+                        version: &selected.2,
                     },
-                    provider,
-                    module,
-                })
+                    Permission::Read(module),
+                    original,
+                )
                 .await
             {
                 Ok(admission) => admission,
@@ -206,7 +166,7 @@ pub(crate) async fn read<'a>(
                 ) => continue,
                 Err(error) => return Err(failure(error.into())),
             };
-            let knowledge = module == ProjectReadModule::Knowledge;
+            let knowledge = module == Module::Knowledge;
             if knowledge {
                 let head = graphit_data::knowledge_embeddings::capture_native_knowledge_context(
                     original.snapshot(),
@@ -216,7 +176,7 @@ pub(crate) async fn read<'a>(
                 .map_err(|error| failure(Failure::Physical(std::io::Error::other(error))))?;
                 heads.insert(*index, head);
                 knowledge_projects.insert(*index);
-            } else if module == ProjectReadModule::Ast {
+            } else if module == Module::Ast {
                 let server = ast_server.as_ref().expect("composed AST service");
                 let observed = match server
                     .open_project_search(selected, &admission, original)
@@ -253,7 +213,6 @@ pub(crate) async fn read<'a>(
                 hub_projects.insert(*index);
             }
             if !metadata.contains_key(index) {
-                admission.recheck().map_err(|error| failure(error.into()))?;
                 let identity = ProjectIdentityStore::at(&selected.0)
                     .load()
                     .map_err(|error| failure(Failure::Physical(error)))?
@@ -268,7 +227,6 @@ pub(crate) async fn read<'a>(
                             .map_err(|code| failure(Failure::Invalid(code)))?;
                     }
                 }
-                admission.recheck().map_err(|error| failure(error.into()))?;
                 metadata.insert(*index, (display.name.clone(), display.description.clone()));
             }
             choices
@@ -363,7 +321,7 @@ pub(crate) async fn read<'a>(
         });
     }
     if let Some(policy) = &resources.policy.imported_knowledge {
-        let owner = hub.installation();
+        let owner = principal.installation();
         let StoreOwner::Installation { installation_id } = owner.owner() else {
             return Err(failure(AuthError::Denied.into()));
         };
@@ -371,7 +329,6 @@ pub(crate) async fn read<'a>(
         {
             return Err(failure(AuthError::Denied.into()));
         }
-        hub.recheck().map_err(|error| failure(error.into()))?;
         resources.check(original).map_err(failure)?;
         let document = policy
             .load()
@@ -432,12 +389,12 @@ pub(crate) async fn read<'a>(
                 } else if kind == ArtifactType::Ast {
                     if !ast_composed {
                         Some("live_ast_service_unavailable")
-                    } else if imported_ast.is_none() {
+                    } else if !imported_ast {
                         Some("ast_read_not_admitted")
                     } else {
                         None
                     }
-                } else if knowledge.is_none() {
+                } else if !knowledge {
                     Some("knowledge_read_not_admitted")
                 } else {
                     None
@@ -502,28 +459,20 @@ pub(crate) async fn read<'a>(
     } else {
         catalog.errors.push("hub_registry_unavailable".into());
     }
-    hub.recheck().map_err(|error| failure(error.into()))?;
-    if let Some(admission) = &imported_ast {
-        admission.recheck().map_err(|error| failure(error.into()))?;
-    }
-    if let Some(admission) = &knowledge {
-        admission.recheck().map_err(|error| failure(error.into()))?;
-    }
     for (index, module, admission) in &admissions {
-        admission.recheck().map_err(|error| failure(error.into()))?;
         resources
             .require_active(&resources.projects[*index])
             .map_err(failure)?;
-        if *module == ProjectReadModule::Ast
+        if *module == Module::Ast
             && let Some((capture, _)) = ast_heads.get(index)
         {
             ast_server
                 .as_ref()
                 .expect("composed AST service")
-                .recheck_project_search(capture, admission, original)
+                .recheck_project_search(capture, original)
                 .map_err(|error| failure(Failure::Physical(error)))?;
         }
-        if *module == ProjectReadModule::Knowledge
+        if *module == Module::Knowledge
             && let Some(head) = heads.get(index).and_then(Option::as_ref)
         {
             head.recheck(original.snapshot(), admission)
@@ -538,31 +487,6 @@ pub(crate) async fn read<'a>(
         resources.policy.content.max_output_bytes,
     )
     .map_err(failure)?;
-    hub.recheck().map_err(|error| failure(error.into()))?;
-    if let Some(admission) = &knowledge {
-        admission.recheck().map_err(|error| failure(error.into()))?;
-    }
-    for (index, module, admission) in &admissions {
-        admission.recheck().map_err(|error| failure(error.into()))?;
-        resources
-            .require_active(&resources.projects[*index])
-            .map_err(failure)?;
-        if *module == ProjectReadModule::Ast
-            && let Some((capture, _)) = ast_heads.get(index)
-        {
-            ast_server
-                .as_ref()
-                .expect("composed AST service")
-                .recheck_project_search(capture, admission, original)
-                .map_err(|error| failure(Failure::Physical(error)))?;
-        }
-        if *module == ProjectReadModule::Knowledge
-            && let Some(head) = heads.get(index).and_then(Option::as_ref)
-        {
-            head.recheck(original.snapshot(), admission)
-                .map_err(|error| failure(Failure::Physical(std::io::Error::other(error))))?;
-        }
-    }
     resources.check(original).map_err(failure)?;
     Ok(bytes)
 }

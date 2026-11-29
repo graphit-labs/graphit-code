@@ -1,8 +1,12 @@
 //! Installed text artifacts for Live. Registry metadata never grants storage access.
 use crate::knowledge_live::ArtifactSelection;
-use graphit_auth::{InstalledHubReadAdmission, ProjectReadAdmission};
-use graphit_core::artifact_store::{
-    ArtifactMode, CapturedSourceReader, CopyPolicy, SourceReadLimits, StoreOwner,
+use graphit_auth::{Permission, Principal, authorize};
+use graphit_core::{
+    artifact_store::{
+        ArtifactMode, CapturedSourceReader, CopyPolicy, SourceReadLimits, StoreOwner,
+    },
+    file_io::SnapshotContext,
+    module_settings::Module,
 };
 use graphit_fs::NodeKind;
 use graphit_hub::{
@@ -21,13 +25,7 @@ pub(crate) struct CapturedHubText {
     pub selection: ArtifactSelection,
     pub reader: CapturedSourceReader,
     installation: Installation,
-    selected: TextBinding,
     source_entry: PathBuf,
-}
-
-enum TextBinding {
-    Original,
-    Derived([u8; 32]),
 }
 
 use crate::live_agent_catalog::selection;
@@ -66,18 +64,13 @@ fn selected_installation(
     Ok(installed.clone())
 }
 
+/// `authority` must already hold installed Hub reads; the registry must be its installation's.
 fn check_authority(
-    authority: &InstalledHubReadAdmission<'_>,
+    authority: &Principal,
     registry: &HubRegistry,
+    original: &SnapshotContext,
 ) -> io::Result<()> {
-    let original = authority.request().snapshot();
     original.check()?;
-    authority.recheck().map_err(|cause| {
-        original
-            .check()
-            .err()
-            .unwrap_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, cause))
-    })?;
     let installation = authority.installation();
     let StoreOwner::Installation { installation_id } = installation.owner() else {
         return Err(io::ErrorKind::PermissionDenied.into());
@@ -89,25 +82,23 @@ fn check_authority(
     Ok(())
 }
 
-/// Resolve only installed selection metadata, under its actual installation grant.
+/// Resolve only installed selection metadata.
 pub(crate) fn installed_metadata(
-    authority: &InstalledHubReadAdmission<'_>,
+    authority: &Principal,
     registry: &HubRegistry,
     selected: &ArtifactSelection,
     binding: NativeBinding,
+    original: &SnapshotContext,
 ) -> io::Result<Installation> {
-    check_authority(authority, registry)?;
-    let installed = selected_installation(registry, selected, binding)?;
-    check_authority(authority, registry)?;
-    Ok(installed)
+    check_authority(authority, registry, original)?;
+    selected_installation(registry, selected, binding)
 }
 
 fn check_origin(
-    authority: &InstalledHubReadAdmission<'_>,
-    project: Option<&ProjectReadAdmission<'_>>,
+    project: Option<&Principal>,
     source: &SourceRef,
+    original: &SnapshotContext,
 ) -> io::Result<()> {
-    let original = authority.request().snapshot();
     original.check()?;
     match source.origin() {
         // The actual installed-Hub admission authorizes the exact current
@@ -116,12 +107,8 @@ fn check_origin(
         SourceOrigin::Resources => (),
     }
     let project = project.ok_or(io::ErrorKind::PermissionDenied)?;
-    authority.check_project_source(project).map_err(|cause| {
-        original
-            .check()
-            .err()
-            .unwrap_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, cause))
-    })?;
+    authorize(project, Permission::Read(Module::Hub))
+        .map_err(|cause| io::Error::new(io::ErrorKind::PermissionDenied, cause))?;
     let scope = project
         .project()
         .map_err(|cause| io::Error::new(io::ErrorKind::PermissionDenied, cause))?
@@ -138,17 +125,19 @@ fn check_origin(
 }
 
 pub(crate) fn capture_text(
-    authority: &InstalledHubReadAdmission<'_>,
+    authority: &Principal,
     registry: &HubRegistry,
     policy: &HubResourcePolicy,
     selected: &ArtifactSelection,
     binding: NativeBinding,
-    project: Option<&ProjectReadAdmission<'_>>,
+    project: Option<&Principal>,
+    original: &Arc<SnapshotContext>,
 ) -> io::Result<CapturedHubText> {
-    let installation = installed_metadata(authority, registry, selected, binding)?;
-    check_origin(authority, project, &installation.original_source)?;
+    let installation = installed_metadata(authority, registry, selected, binding, original)?;
+    check_origin(project, &installation.original_source, original)?;
     let source = installation.original_source.directory().as_path();
-    let (selected_binding, source_entry, copy_policy) = match &installation.payload {
+    // A derived payload names the fingerprint its source must still have.
+    let (fingerprint, source_entry, copy_policy) = match &installation.payload {
         InstalledPayload::Original => {
             let planner = ProjectionPlanner::new(
                 graphit_core::native_path::NativePath::new(
@@ -184,7 +173,7 @@ pub(crate) fn capture_text(
                     .to_owned(),
                 _ => return Err(io::ErrorKind::InvalidData.into()),
             };
-            (TextBinding::Original, entry, CopyPolicy::FollowLinks)
+            (None, entry, CopyPolicy::FollowLinks)
         }
         InstalledPayload::Derived(payload) => {
             let input = &payload.original_selection;
@@ -211,11 +200,7 @@ pub(crate) fn capture_text(
                     .ok_or(io::ErrorKind::InvalidData)?;
                 *byte = u8::from_str_radix(pair, 16).map_err(|_| io::ErrorKind::InvalidData)?;
             }
-            (
-                TextBinding::Derived(fingerprint),
-                entry,
-                payload.source_policy,
-            )
+            (Some(fingerprint), entry, payload.source_policy)
         }
     };
     let snapshot = policy.snapshot_policy(copy_policy, [])?;
@@ -229,23 +214,18 @@ pub(crate) fn capture_text(
         NodeKind::Directory,
         &snapshot,
         limits,
-        Arc::clone(authority.request().snapshot()),
+        Arc::clone(original),
     )?;
-    if let TextBinding::Derived(expected) = &selected_binding
-        && reader.fingerprint() != *expected
-    {
+    if fingerprint.is_some_and(|expected| reader.fingerprint() != expected) {
         return Err(io::ErrorKind::InvalidData.into());
     }
     reader.open_file(&source_entry)?;
-    let captured = CapturedHubText {
+    Ok(CapturedHubText {
         selection: selected.clone(),
         reader,
         installation,
-        selected: selected_binding,
         source_entry,
-    };
-    captured.recheck(authority, registry, binding, project)?;
-    Ok(captured)
+    })
 }
 
 impl CapturedHubText {
@@ -263,29 +243,14 @@ impl CapturedHubText {
         })
     }
 
-    /// Recheck the actual grants and current installed source selection.
-    pub(crate) fn recheck(
-        &self,
-        authority: &InstalledHubReadAdmission<'_>,
-        registry: &HubRegistry,
-        binding: NativeBinding,
-        project: Option<&ProjectReadAdmission<'_>>,
-    ) -> io::Result<()> {
-        check_authority(authority, registry)?;
-        check_origin(authority, project, &self.installation.original_source)?;
+    /// The installed source selection is still the one captured.
+    pub(crate) fn recheck(&self, registry: &HubRegistry, binding: NativeBinding) -> io::Result<()> {
         if !selected_installation(registry, &self.selection, binding)?
             .same_source(&self.installation)
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        match &self.selected {
-            TextBinding::Original => (),
-            TextBinding::Derived(expected) if self.reader.fingerprint() != *expected => {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            TextBinding::Derived(_) => (),
-        }
-        check_authority(authority, registry)
+        Ok(())
     }
 }
 

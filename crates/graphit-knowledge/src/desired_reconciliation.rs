@@ -9,11 +9,8 @@ use crate::{
     native_document_mapping::NativeAuthoredMappingError,
     references::ReferenceLimits,
 };
-use graphit_auth::{
-    AuthError, ProjectReadAdmission, ProjectReadModule, ProjectWriteAdmission,
-    ProjectWriteOperation,
-};
-use graphit_core::{config::ConfigSnapshot, file_io::SnapshotContext};
+use graphit_auth::{AuthError, Permission, Principal, authorize};
+use graphit_core::{config::ConfigSnapshot, file_io::SnapshotContext, module_settings::Module};
 use graphit_data::{
     knowledge_document_lifecycle::{
         KnowledgeDocumentLifecycleError, KnowledgeDocumentLifecycleLimits,
@@ -58,9 +55,6 @@ pub enum KnowledgeDesiredReconciliationResult {
 pub enum KnowledgeDesiredReconciliationError {
     Auth(AuthError),
     Request(io::Error),
-    WrongAdmission,
-    DifferentRequest,
-    ScopeMismatch,
     BrandMismatch,
     FileWorker(tokio::task::JoinError),
     Source(Box<DesiredCorpusError>),
@@ -111,71 +105,11 @@ impl From<DesiredCorpusError> for KnowledgeDesiredReconciliationError {
 }
 type Result<T> = std::result::Result<T, KnowledgeDesiredReconciliationError>;
 
-pub(crate) fn check(
-    original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
-) -> Result<()> {
-    check_inner(original, read, write, &|| {})
-}
-
-pub(crate) fn auth_error(
-    original: &SnapshotContext,
-    cause: AuthError,
-) -> KnowledgeDesiredReconciliationError {
-    match crate::desired_corpus::request_after_auth(original, &cause) {
-        Some(request) => KnowledgeDesiredReconciliationError::Request(request),
-        None => KnowledgeDesiredReconciliationError::Auth(cause),
-    }
-}
-
-fn check_inner(
-    original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
-    after_original: &impl Fn(),
-) -> Result<()> {
-    use KnowledgeDesiredReconciliationError as E;
-    if read.module() != ProjectReadModule::Knowledge
-        || write.operation() != ProjectWriteOperation::Knowledge
-    {
-        return Err(E::WrongAdmission);
-    }
-    original.check().map_err(E::Request)?;
-    after_original();
-    if !Arc::ptr_eq(
-        original,
-        read.request()
-            .map_err(|cause| auth_error(original, cause))?
-            .snapshot(),
-    ) || !Arc::ptr_eq(
-        original,
-        write
-            .request()
-            .map_err(|cause| auth_error(original, cause))?
-            .snapshot(),
-    ) {
-        return Err(E::DifferentRequest);
-    }
-    read.recheck()
-        .map_err(|cause| auth_error(original, cause))?;
-    write
-        .recheck()
-        .map_err(|cause| auth_error(original, cause))?;
-    let r = read
-        .project()
-        .map_err(|cause| auth_error(original, cause))?;
-    let w = write
-        .project()
-        .map_err(|cause| auth_error(original, cause))?;
-    if r.scope.owner() != w.scope.owner()
-        || r.scope.runtime_root() != w.scope.runtime_root()
-        || r.version.version() != w.version.version()
-        || r.version.lance_branch() != w.version.lance_branch()
-    {
-        return Err(E::ScopeMismatch);
-    }
-    Ok(())
+/// Live-request check between steps; authority is checked once at the entry point.
+pub(crate) fn check(original: &SnapshotContext) -> Result<()> {
+    original
+        .check()
+        .map_err(KnowledgeDesiredReconciliationError::Request)
 }
 
 /// Publish each selected FILE independently. `changes` contains project-relative
@@ -184,8 +118,7 @@ fn check_inner(
 #[allow(clippy::too_many_arguments)]
 pub async fn reconcile_knowledge_source_changes(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     config: &ConfigSnapshot,
     kind_on_absent: &str,
     changes: Option<&std::collections::BTreeSet<std::path::PathBuf>>,
@@ -193,11 +126,12 @@ pub async fn reconcile_knowledge_source_changes(
     before_file: &(dyn Fn() -> io::Result<()> + Sync),
     limits: KnowledgeDesiredReconciliationLimits,
 ) -> Result<KnowledgeDesiredReconciliationResult> {
-    check(original, read, write)?;
+    use KnowledgeDesiredReconciliationError as E;
+    authorize(principal, Permission::Read(Module::Knowledge)).map_err(E::Auth)?;
+    authorize(principal, Permission::MutateModule(Module::Knowledge)).map_err(E::Auth)?;
+    check(original)?;
     before_file().map_err(KnowledgeDesiredReconciliationError::Request)?;
-    let project = read
-        .project()
-        .map_err(|cause| auth_error(original, cause))?;
+    let project = principal.project().map_err(E::Auth)?;
     if config.brand() != project.scope.brand() {
         return Err(KnowledgeDesiredReconciliationError::BrandMismatch);
     }
@@ -205,7 +139,7 @@ pub async fn reconcile_knowledge_source_changes(
         use graphit_data::knowledge_document_lifecycle::{
             KnowledgeSourceOrigins, read_native_knowledge_source_origins,
         };
-        return match read_native_knowledge_source_origins(original, read, limits.index.read)
+        return match read_native_knowledge_source_origins(original, principal, limits.index.read)
             .await
             .map_err(KnowledgeDesiredReconciliationError::DataLifecycle)?
         {
@@ -218,7 +152,7 @@ pub async fn reconcile_knowledge_source_changes(
                 generation, heads, ..
             } => {
                 for head in heads {
-                    check(original, read, write)?;
+                    check(original)?;
                     before_file().map_err(KnowledgeDesiredReconciliationError::Request)?;
                     on_file(&head.slug);
                 }
@@ -228,22 +162,21 @@ pub async fn reconcile_knowledge_source_changes(
             }
         };
     }
-    check(original, read, write)?;
+    check(original)?;
     before_file().map_err(KnowledgeDesiredReconciliationError::Request)?;
     let selection = crate::desired_corpus::capture_selection_worker(
         original,
-        read,
+        principal,
         config,
         changes,
         limits.capture,
     )
     .await?;
-    check(original, read, write)?;
+    check(original)?;
     before_file().map_err(KnowledgeDesiredReconciliationError::Request)?;
     crate::source_stream::publish_source_changes(
         original,
-        read,
-        write,
+        principal,
         &selection,
         kind_on_absent,
         changes,

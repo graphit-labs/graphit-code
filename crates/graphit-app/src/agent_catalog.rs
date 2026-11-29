@@ -1,6 +1,6 @@
 //! The one agent tool catalogue. Root, Role and Live serve subsets of these entries;
 //! each surface keeps its own handlers and admission.
-use graphit_auth::{Permission, VerifiedRoleGrant};
+use graphit_auth::{Permission, Principal};
 use graphit_core::{
     brand::Brand, module_settings::Module, project_identity::ProjectId,
     project_identity::ProjectIdentityStore, project_paths::ProjectPaths,
@@ -43,8 +43,8 @@ impl Need {
         }
     }
 
-    pub(crate) fn granted(self, grant: &VerifiedRoleGrant<'_>) -> bool {
-        self.allowed(|permission| grant.authorize(permission).is_ok())
+    pub(crate) fn granted(self, principal: &Principal) -> bool {
+        self.allowed(|permission| principal.has(permission))
     }
 
     fn allowed(self, has: impl Fn(Permission) -> bool) -> bool {

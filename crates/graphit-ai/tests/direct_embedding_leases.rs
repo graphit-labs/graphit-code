@@ -6,10 +6,7 @@ use graphit_ai::{
     direct_embedding::{self, DirectEmbeddingError},
     embedding::{EmbeddingError, EmbeddingInput, EmbeddingLimits},
 };
-use graphit_auth::{
-    ServicePurpose, ServiceUseError,
-    profile::{DirectProtocol, ProfileError},
-};
+use graphit_auth::{ServicePurpose, profile::DirectProtocol};
 use graphit_core::file_lock::Cancellation;
 use graphit_http::client::{BoundedClient, ClientPolicy, Limits, NetworkEffect, NetworkError};
 use http::StatusCode;
@@ -149,7 +146,7 @@ async fn finish_fixture(tcp: tcp::Fixture) -> usize {
 }
 
 #[tokio::test]
-async fn real_leases_preserve_batched_vectors_roles_literal_binding_and_service_key() {
+async fn direct_services_preserve_batched_vectors_roles_literal_binding_and_service_key() {
     for protocol in [DirectProtocol::Cohere, DirectProtocol::Voyage] {
         for input in [EmbeddingInput::Query, EmbeddingInput::Document] {
             let vectors = [[0.5, -0.0, 1.0], [0.25, 0.75, 1.0], [0.125, 0.875, 1.0]];
@@ -162,15 +159,11 @@ async fn real_leases_preserve_batched_vectors_roles_literal_binding_and_service_
             let cancel = Cancellation::default();
             let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
             let auth = AuthFixture::embedding(&ctx, protocol, &endpoint);
-            let issuer = auth.issuer(&ctx, ServicePurpose::Embedding);
-            let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-            let mut selection = issuer
-                .capture_service(&caller, ServicePurpose::Embedding)
-                .unwrap();
-            let lease = selection.credential().unwrap();
+            let service = auth.service(ServicePurpose::Embedding);
             let transport = client(&tcp.origin);
             let output = require_send(direct_embedding::embed(
-                &lease,
+                &service,
+                ctx.snapshot(),
                 &["first", "second", "third"],
                 input,
                 &transport,
@@ -240,13 +233,11 @@ async fn incompatible_real_bindings_do_not_send() {
         } else {
             ServicePurpose::Embedding
         };
-        let issuer = auth.issuer(&ctx, purpose);
-        let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-        let mut selection = issuer.capture_service(&caller, purpose).unwrap();
-        let lease = selection.credential().unwrap();
+        let service = auth.service(purpose);
         let result = error(
             direct_embedding::embed(
-                &lease,
+                &service,
+                ctx.snapshot(),
                 &["fixture-private-text"],
                 EmbeddingInput::Query,
                 &client(&tcp.origin),
@@ -262,30 +253,33 @@ async fn incompatible_real_bindings_do_not_send() {
 }
 
 #[tokio::test]
-async fn empty_total_limits_and_late_preflight_do_not_send_and_empty_still_checks_lease() {
+async fn empty_total_limits_and_late_preflight_do_not_send() {
     for protocol in PROTOCOLS {
         let tcp = fixture(vec![]).await;
         let cancel = Cancellation::default();
         let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
         let auth = embedding_fixture(&ctx, protocol, &tcp.origin);
-        let issuer = auth.issuer(&ctx, ServicePurpose::Embedding);
-        let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-        let mut selection = issuer
-            .capture_service(&caller, ServicePurpose::Embedding)
-            .unwrap();
-        let lease = selection.credential().unwrap();
+        let service = auth.service(ServicePurpose::Embedding);
         let transport = client(&tcp.origin);
         assert!(
-            direct_embedding::embed(&lease, &[], EmbeddingInput::Query, &transport, limits(1))
-                .await
-                .unwrap()
-                .is_empty()
+            direct_embedding::embed(
+                &service,
+                ctx.snapshot(),
+                &[],
+                EmbeddingInput::Query,
+                &transport,
+                limits(1)
+            )
+            .await
+            .unwrap()
+            .is_empty()
         );
         let narrow = EmbeddingLimits::new(100, 10000, 16, 1600, 1, 180, 10000).unwrap();
         let escaped = "\\".repeat(100);
         let result = error(
             direct_embedding::embed(
-                &lease,
+                &service,
+                ctx.snapshot(),
                 &["small", &escaped],
                 EmbeddingInput::Document,
                 &transport,
@@ -304,7 +298,8 @@ async fn empty_total_limits_and_late_preflight_do_not_send_and_empty_still_check
         let narrow = EmbeddingLimits::new(100, 10000, 2, 1600, 1, 10000, 10000).unwrap();
         let result = error(
             direct_embedding::embed(
-                &lease,
+                &service,
+                ctx.snapshot(),
                 &["small"],
                 EmbeddingInput::Query,
                 &transport,
@@ -319,91 +314,12 @@ async fn empty_total_limits_and_late_preflight_do_not_send_and_empty_still_check
                 ..
             }
         ));
-        auth.rotate_key(&ctx);
-        for texts in [&[][..], &["fixture-private-text"][..]] {
-            let result = error(
-                direct_embedding::embed(
-                    &lease,
-                    texts,
-                    EmbeddingInput::Query,
-                    &transport,
-                    limits(1),
-                )
-                .await,
-            );
-            assert!(matches!(result, DirectEmbeddingError::Service { .. }));
-            assert_eq!(result.effect(), NetworkEffect::NotSent);
-            assert!(
-                std::error::Error::source(&result)
-                    .unwrap()
-                    .downcast_ref::<ServiceUseError>()
-                    .is_some()
-            );
-            redacted(&result);
-        }
         assert!(tcp.server.await.unwrap().is_empty());
     }
 }
 
 #[tokio::test]
-async fn physical_revocation_after_successful_batch_discards_vectors_and_prevents_next_batch() {
-    for protocol in PROTOCOLS {
-        let first = Arc::new(Semaphore::new(0));
-        let second = Arc::new(Semaphore::new(0));
-        let mut tcp = fixture_with_barriers(
-            vec![
-                reply(rows(protocol, &[[1.0, 0.0, 0.0]])),
-                reply(rows(protocol, &[[0.0, 1.0, 0.0]])),
-            ],
-            vec![first.clone(), second.clone()],
-        )
-        .await;
-        let cancel = Cancellation::default();
-        let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
-        let auth = embedding_fixture(&ctx, protocol, &tcp.origin);
-        let issuer = auth.issuer(&ctx, ServicePurpose::Embedding);
-        let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-        let mut selection = issuer
-            .capture_service(&caller, ServicePurpose::Embedding)
-            .unwrap();
-        let lease = selection.credential().unwrap();
-        let transport = client(&tcp.origin);
-        let call = direct_embedding::embed(
-            &lease,
-            &["first", "second", "must-not-send"],
-            EmbeddingInput::Document,
-            &transport,
-            limits(1),
-        );
-        tokio::pin!(call);
-        await_response_headers(&mut tcp, call.as_mut(), protocol).await;
-        first.add_permits(1);
-        await_response_headers(&mut tcp, call.as_mut(), protocol).await;
-        auth.rotate_key(&ctx);
-        let expected = lease.check().expect_err("rotation must invalidate lease");
-        second.add_permits(1);
-        let result = error(
-            tokio::time::timeout(Duration::from_secs(6), call)
-                .await
-                .expect("revoked embedding must finish"),
-        );
-        match &result {
-            DirectEmbeddingError::Service { source, effect } => {
-                assert_eq!(*effect, NetworkEffect::MayHaveApplied);
-                assert_eq!(
-                    std::mem::discriminant(source),
-                    std::mem::discriminant(&expected)
-                );
-            }
-            _ => panic!("expected typed Auth failure"),
-        }
-        redacted(&result);
-        assert_eq!(finish_fixture(tcp).await, 2);
-    }
-}
-
-#[tokio::test]
-async fn original_context_before_entry_preserves_auth_cause_and_zero_send() {
+async fn original_context_before_entry_preserves_cause_and_zero_send() {
     for cancelled in [true, false] {
         let tcp = fixture(vec![]).await;
         let cancel = Cancellation::default();
@@ -411,12 +327,7 @@ async fn original_context_before_entry_preserves_auth_cause_and_zero_send() {
         let auth = AuthFixture::embedding(&setup, DirectProtocol::Cohere, &tcp.origin);
         let deadline = Instant::now() + Duration::from_secs(1);
         let ctx = request(&cancel, deadline);
-        let issuer = auth.issuer(&ctx, ServicePurpose::Embedding);
-        let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-        let mut selection = issuer
-            .capture_service(&caller, ServicePurpose::Embedding)
-            .unwrap();
-        let lease = selection.credential().unwrap();
+        let service = auth.service(ServicePurpose::Embedding);
         if cancelled {
             cancel.cancel();
         } else {
@@ -424,7 +335,8 @@ async fn original_context_before_entry_preserves_auth_cause_and_zero_send() {
         }
         let result = error(
             direct_embedding::embed(
-                &lease,
+                &service,
+                ctx.snapshot(),
                 &["text"],
                 EmbeddingInput::Query,
                 &client(&tcp.origin),
@@ -432,22 +344,17 @@ async fn original_context_before_entry_preserves_auth_cause_and_zero_send() {
             )
             .await,
         );
+        assert_eq!(result.effect(), NetworkEffect::NotSent);
         match result {
-            DirectEmbeddingError::Service {
-                source: ServiceUseError::Profile(source),
-                effect,
-            } => {
-                assert_eq!(effect, NetworkEffect::NotSent);
-                assert_eq!(
-                    source,
-                    if cancelled {
-                        ProfileError::Cancelled
-                    } else {
-                        ProfileError::Deadline
-                    }
-                );
-            }
-            _ => panic!("expected original context failure from Auth"),
+            DirectEmbeddingError::Context(source) => assert_eq!(
+                source.kind(),
+                if cancelled {
+                    std::io::ErrorKind::Interrupted
+                } else {
+                    std::io::ErrorKind::TimedOut
+                }
+            ),
+            _ => panic!("expected original context failure"),
         }
         assert!(tcp.server.await.unwrap().is_empty());
     }
@@ -494,19 +401,15 @@ async fn check_original_cancel_and_deadline_during_response(protocol: DirectProt
         let cancel = Cancellation::default();
         let setup = request(&cancel, Instant::now() + Duration::from_secs(30));
         let auth = embedding_fixture(&setup, protocol, &tcp.origin);
-        let issuer = auth.issuer(&setup, ServicePurpose::Embedding);
+        let service = auth.service(ServicePurpose::Embedding);
         let ctx = request(
             &cancel,
             Instant::now() + Duration::from_secs(if cancelled { 30 } else { 3 }),
         );
-        let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-        let mut selection = issuer
-            .capture_service(&caller, ServicePurpose::Embedding)
-            .unwrap();
-        let lease = selection.credential().unwrap();
         let transport = client(&tcp.origin);
         let call = direct_embedding::embed(
-            &lease,
+            &service,
+            ctx.snapshot(),
             &["text"],
             EmbeddingInput::Query,
             &transport,
@@ -587,15 +490,11 @@ async fn later_status_codec_shape_and_finite_errors_preserve_typed_cause_without
             let cancel = Cancellation::default();
             let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
             let auth = embedding_fixture(&ctx, protocol, &tcp.origin);
-            let issuer = auth.issuer(&ctx, ServicePurpose::Embedding);
-            let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-            let mut selection = issuer
-                .capture_service(&caller, ServicePurpose::Embedding)
-                .unwrap();
-            let lease = selection.credential().unwrap();
+            let service = auth.service(ServicePurpose::Embedding);
             let result = error(
                 direct_embedding::embed(
-                    &lease,
+                    &service,
+                    ctx.snapshot(),
                     &["first", "fixture-private-text", "must-not-send"],
                     EmbeddingInput::Document,
                     &client(&tcp.origin),
@@ -630,15 +529,11 @@ async fn transport_origin_rejection_retains_not_sent_and_network_cause() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
     let auth = AuthFixture::embedding(&ctx, DirectProtocol::Voyage, &tcp.origin);
-    let issuer = auth.issuer(&ctx, ServicePurpose::Embedding);
-    let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = selection.credential().unwrap();
+    let service = auth.service(ServicePurpose::Embedding);
     let result = error(
         direct_embedding::embed(
-            &lease,
+            &service,
+            ctx.snapshot(),
             &["text"],
             EmbeddingInput::Query,
             &client(&other_origin),
@@ -667,7 +562,7 @@ async fn transport_origin_rejection_retains_not_sent_and_network_cause() {
 }
 
 #[tokio::test]
-async fn openai_compatible_google_leases_preserve_literal_options_routes_and_retrieval_modes() {
+async fn openai_compatible_google_services_preserve_literal_options_routes_and_retrieval_modes() {
     for protocol in [
         DirectProtocol::OpenAi,
         DirectProtocol::OpenAiCompatible,
@@ -720,15 +615,11 @@ async fn openai_compatible_google_leases_preserve_literal_options_routes_and_ret
                         batch_endpoint: google.then_some(batch_endpoint.as_str()),
                     },
                 );
-                let issuer = auth.issuer(&ctx, ServicePurpose::Embedding);
-                let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-                let mut selection = issuer
-                    .capture_service(&caller, ServicePurpose::Embedding)
-                    .unwrap();
-                let lease = selection.credential().unwrap();
+                let service = auth.service(ServicePurpose::Embedding);
                 let transport = client(&tcp.origin);
                 let output = require_send(direct_embedding::embed(
-                    &lease,
+                    &service,
+                    ctx.snapshot(),
                     &["first", "second", "third"],
                     input,
                     &transport,
@@ -829,68 +720,6 @@ async fn openai_compatible_google_leases_preserve_literal_options_routes_and_ret
 }
 
 #[tokio::test]
-async fn changed_captured_openai_dimension_or_google_batch_route_invalidates_lease_before_send() {
-    for protocol in [
-        DirectProtocol::OpenAi,
-        DirectProtocol::GoogleGemini1,
-        DirectProtocol::GoogleGemini2,
-    ] {
-        let tcp = fixture(vec![]).await;
-        let cancel = Cancellation::default();
-        let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
-        let google = protocol != DirectProtocol::OpenAi;
-        let endpoint = if google {
-            format!("{}/v1beta/models/fixture-model:embedContent", tcp.origin)
-        } else {
-            tcp.origin.clone()
-        };
-        let batch = format!(
-            "{}/v1beta/models/fixture-model:batchEmbedContents",
-            tcp.origin
-        );
-        let auth = AuthFixture::embedding_config(
-            &ctx,
-            EmbeddingConfig {
-                protocol,
-                endpoint: &endpoint,
-                model: if google {
-                    "models/fixture-model"
-                } else {
-                    "text-embedding-3-small"
-                },
-                dimensions: 3,
-                request_dimensions: None,
-                batch_endpoint: google.then_some(batch.as_str()),
-            },
-        );
-        let issuer = auth.issuer(&ctx, ServicePurpose::Embedding);
-        let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-        let mut selection = issuer
-            .capture_service(&caller, ServicePurpose::Embedding)
-            .unwrap();
-        let lease = selection.credential().unwrap();
-        auth.change_embedding_options(&ctx);
-        assert!(lease.check().is_err());
-        for texts in [&[][..], &["fixture-private-text"][..]] {
-            let result = error(
-                direct_embedding::embed(
-                    &lease,
-                    texts,
-                    EmbeddingInput::Query,
-                    &client(&tcp.origin),
-                    limits(2),
-                )
-                .await,
-            );
-            assert!(matches!(result, DirectEmbeddingError::Service { .. }));
-            assert_eq!(result.effect(), NetworkEffect::NotSent);
-            redacted(&result);
-        }
-        assert!(tcp.server.await.unwrap().is_empty());
-    }
-}
-
-#[tokio::test]
 async fn service_original_without_deadline_is_causal_not_sent() {
     let tcp = fixture(vec![]).await;
     let cancel = Cancellation::default();
@@ -908,16 +737,12 @@ async fn service_original_without_deadline_is_causal_not_sent() {
         &cancel,
     )
     .unwrap();
-    let issuer = auth.issuer(&ctx, ServicePurpose::Embedding);
-    let caller = issuer.authenticate_local(MCP_KEY, &ctx).unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = selection.credential().unwrap();
-    assert_eq!(lease.original().unwrap().deadline(), None);
+    let service = auth.service(ServicePurpose::Embedding);
+    assert_eq!(ctx.snapshot().deadline(), None);
     let failure = error(
         direct_embedding::embed(
-            &lease,
+            &service,
+            ctx.snapshot(),
             &["fixture-private-text"],
             EmbeddingInput::Query,
             &client(&tcp.origin),

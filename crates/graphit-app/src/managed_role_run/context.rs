@@ -1,7 +1,7 @@
 //! Transient first-prompt context authorized for this run's own recipient.
 use super::{InstallResources, RunRequest};
 use crate::project_hook_context::ProjectMemoryRows;
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, VerifiedRoleGrant};
+use graphit_auth::{Permission, Principal, authorize};
 use graphit_core::module_settings::Module;
 use graphit_hub::policy::RequestContext;
 use graphit_records::memory_store::{MemoryListFilter, MemoryListRead, NativeMemoryStore};
@@ -13,7 +13,7 @@ pub(super) async fn prompt<'a>(
     input: &'a RunRequest,
     original: &RequestContext<'_>,
     recipient: graphit_hub::native::Role,
-    grant: &VerifiedRoleGrant<'_>,
+    grant: &Principal,
 ) -> io::Result<Cow<'a, str>> {
     original.snapshot().check()?;
     let modules = resources
@@ -26,13 +26,10 @@ pub(super) async fn prompt<'a>(
     if recipient == graphit_hub::native::Role::Tracker || !modules.enabled(Module::Memory) {
         return Ok(Cow::Borrowed(&input.prompt));
     }
-    let authority = ProjectRecordAuthority::new(resources.auth.issuer());
-    let admission = authority
-        .admit_read(grant, original, ProjectReadModule::Memory)
-        .map_err(io::Error::other)?;
+    authorize(grant, Permission::Read(Module::Memory)).map_err(io::Error::other)?;
     let (state, memories) = match NativeMemoryStore::list(
         original.snapshot(),
-        &admission,
+        grant,
         MemoryListFilter {
             mandatory: Some(true),
             ..Default::default()
@@ -45,7 +42,7 @@ pub(super) async fn prompt<'a>(
         MemoryListRead::NoCorpus => ("no_corpus", Vec::new()),
         MemoryListRead::Published { memories, .. } => ("published", memories),
     };
-    let capture = admission.project().map_err(io::Error::other)?;
+    let capture = grant.project().map_err(io::Error::other)?;
     let text = crate::role_tool_server::session_hook::compose_memory(
         capture.version.version(),
         state,
@@ -54,7 +51,6 @@ pub(super) async fn prompt<'a>(
         resources.policy.content.max_input_bytes,
         original.snapshot(),
     )?;
-    admission.recheck().map_err(io::Error::other)?;
     original.snapshot().check()?;
     Ok(Cow::Owned(text))
 }

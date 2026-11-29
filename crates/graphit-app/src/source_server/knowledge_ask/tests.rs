@@ -1,7 +1,7 @@
 //! Real Auth/FULL16/Process/HTTP fixtures. No commercial Codex qualification.
 use super::*;
 use futures_util::FutureExt;
-use graphit_auth::{Permission, ProjectWriteOperation};
+use graphit_auth::Permission;
 use graphit_core::module_settings::Module;
 use graphit_data::{knowledge_document_projection as h, knowledge_index::*};
 use rmcp::{
@@ -72,25 +72,16 @@ async fn publish(server: &SourceServer, raw: &str, empty: bool) -> KnowledgeFirs
     let (paths, id, version) = &snapshot.projects[0];
     let live = PublicationScope::project(paths, *id).unwrap();
 
-    let scope = ScopeInput {
-        installation: server.0.auth.installation(),
-        project: Some(ProjectSelection {
-            scope: &live,
-            version,
-        }),
-        providers: &[],
-        binding: NativeBinding::Codex,
-        global_version: "",
-    };
-    let caller = server
+    let admission = server
         .0
         .auth
         .issuer()
-        .authenticate_runtime(raw, &original)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(server.0.auth.issuer());
-    let admission = authority
-        .admit_authenticated_write(&caller, &original, scope, ProjectWriteOperation::Knowledge)
+        .authenticate_runtime(raw)
+        .unwrap()
+        .with_project(ProjectSelection {
+            scope: &live,
+            version,
+        })
         .unwrap();
     let n = |value| NonZeroUsize::new(value).unwrap();
     let pages = [h::AuthoredPageFields {

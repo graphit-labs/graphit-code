@@ -12,38 +12,16 @@ use fixture::*;
 use graphit_core::file_lock::Cancellation;
 
 macro_rules! incoming_fenced {
-    ($f:ident,$ctx:ident,$verifier:ident,$proof:ident,$read:ident,$write:ident) => {
-        let $verifier = $f.server.verifier(true, $f.provider_revision(&$ctx));
-        let raw = $f.server.token(SUBJECT, RESOURCE, now_seconds() + 600);
-        let $proof = $verifier
-            .verify(
-                &raw,
-                graphit_auth::broker::BrokerRequestContext::new($ctx.snapshot()),
-            )
-            .await
-            .unwrap();
-        let $read = $f
-            .issuer
-            .admit_incoming_user_memory_read(&$proof, &$verifier, &$ctx, "service", $f.scope())
-            .unwrap();
-        let $write = $f
-            .issuer
-            .admit_incoming_user_memory_write(
-                &$proof,
-                &$verifier,
-                &$ctx,
-                "service",
-                $f.scope(),
-                graphit_auth::UserMemoryWriteOperation::FencedMemory,
-            )
-            .unwrap();
+    ($f:ident,$ctx:ident,$read:ident,$write:ident) => {
+        let $read = $f.incoming(&$ctx).await;
+        let $write = $read.clone();
     };
 }
 async fn confirmed(fold: bool, output_failure: bool) {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::fenced(&ctx).await;
-    incoming_fenced!(f, ctx, v, p, read, write);
+    incoming_fenced!(f, ctx, read, write);
     let first = NativeUserMemoryStore::fenced_create(
         ctx.snapshot(),
         &write,
@@ -89,13 +67,13 @@ async fn confirmed(fold: bool, output_failure: bool) {
         &write,
         false,
         UserWritePolicy::Fenced,
-        || check_pair(ctx.snapshot(), &read, &write),
+        || check_pair(ctx.snapshot(), &write),
     )
     .await
     .unwrap()
     .unwrap();
     let before = || {
-        check_pair(ctx.snapshot(), &read, &write)?;
+        check_pair(ctx.snapshot(), &write)?;
         capture.check(ctx.snapshot(), &write)
     };
     let a = store::chain(
@@ -202,7 +180,6 @@ async fn confirmed(fold: bool, output_failure: bool) {
     assert!(
         NativeUserMemoryStore::reobserve_automatic_fold(
             ctx.snapshot(),
-            &read,
             &write,
             input.clone(),
             write_limits()
@@ -213,7 +190,7 @@ async fn confirmed(fold: bool, output_failure: bool) {
     drop(capture);
     let fresh_cancel = Cancellation::default();
     let fresh = request(&fresh_cancel);
-    incoming_fenced!(f, fresh, fv, fp, fr, fw);
+    incoming_fenced!(f, fresh, fr, fw);
     let detail = NativeUserMemoryStore::get(fresh.snapshot(), &fr, first.id, read_limits())
         .await
         .unwrap()
@@ -223,7 +200,6 @@ async fn confirmed(fold: bool, output_failure: bool) {
     if fold {
         let observed = NativeUserMemoryStore::reobserve_automatic_fold(
             fresh.snapshot(),
-            &fr,
             &fw,
             input.clone(),
             write_limits(),
@@ -235,15 +211,9 @@ async fn confirmed(fold: bool, output_failure: bool) {
         assert_eq!(observed.removed.len(), 1);
         assert_eq!(observed.removed[0].sdk_version, None);
         assert_eq!(
-            NativeUserMemoryStore::automatic_fold(
-                fresh.snapshot(),
-                &fr,
-                &fw,
-                input,
-                write_limits()
-            )
-            .await
-            .unwrap(),
+            NativeUserMemoryStore::automatic_fold(fresh.snapshot(), &fw, input, write_limits())
+                .await
+                .unwrap(),
             observed
         );
         let archived =

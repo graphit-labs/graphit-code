@@ -753,7 +753,6 @@ async fn real_web_authored_resources_preserve_project_authority_capture_and_life
             NativeBinding::KiroV3,
             &["authored-first", "authored-second"],
             &[],
-            (None, None),
         ),
     )
     .await;

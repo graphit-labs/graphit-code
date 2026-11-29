@@ -19,7 +19,6 @@ async fn cookie_now_ingress_keeps_origin_session_selection_and_local_jwt_boundar
         Brand::default(),
         graphit_hub::NativeBinding::Codex,
         &["project"],
-        &[],
     );
     let key = ConfigKey::new("broker.allow_loopback_http").unwrap();
     let config = ConfigSnapshot::new(
@@ -35,7 +34,7 @@ async fn cookie_now_ingress_keeps_origin_session_selection_and_local_jwt_boundar
         .unwrap()],
     )
     .unwrap();
-    sources.server.attach_now(None, &config).unwrap();
+    sources.server.attach_now(&config).unwrap();
     let f = Fixture::with_graphs(policy(), (sources.server.clone(), sources.raw.clone())).await;
     f.issuer.profile.store(false, Ordering::Release);
     *f.issuer.user_status.lock().unwrap() = StatusCode::SERVICE_UNAVAILABLE;

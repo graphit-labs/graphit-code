@@ -1,6 +1,6 @@
 //! Isolated browser fixtures: native publication and typed Registry metadata in one realm.
 use super::*;
-use graphit_auth::{ProjectWriteOperation, ScopeInput};
+
 use graphit_core::{
     artifact_store::StoreOwner,
     git_checkout::GitCheckout,
@@ -131,24 +131,12 @@ pub(crate) async fn publish(
     let project = PublicationScope::project(paths, *id).unwrap();
 
     let issuer = server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(raw, &original).unwrap();
-    let authority = ProjectRecordAuthority::new(issuer);
-    let admission = authority
-        .admit_authenticated_write(
-            &caller,
-            &original,
-            ScopeInput {
-                installation: server.0.auth.installation(),
-                project: Some(ProjectSelection {
-                    scope: &project,
-                    version,
-                }),
-                providers: &[],
-                binding: server.0.policy.binding,
-                global_version: "",
-            },
-            ProjectWriteOperation::Knowledge,
-        )
+    let caller = issuer.authenticate_runtime(raw).unwrap();
+    let admission = caller
+        .with_project(ProjectSelection {
+            scope: &project,
+            version,
+        })
         .unwrap();
     let content = server.0.policy.content;
     let n = |v| NonZeroUsize::new(v).unwrap();
@@ -211,41 +199,12 @@ pub(crate) async fn update_preserving(
     let project = PublicationScope::project(paths, *id).unwrap();
 
     let issuer = server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(raw, &original).unwrap();
-    let authority = ProjectRecordAuthority::new(issuer);
-    let admission = authority
-        .admit_authenticated_write(
-            &caller,
-            &original,
-            ScopeInput {
-                installation: server.0.auth.installation(),
-                project: Some(ProjectSelection {
-                    scope: &project,
-                    version,
-                }),
-                providers: &[],
-                binding: server.0.policy.binding,
-                global_version: "",
-            },
-            ProjectWriteOperation::Knowledge,
-        )
-        .unwrap();
-    let read = authority
-        .admit_authenticated_read(
-            &caller,
-            &original,
-            ScopeInput {
-                installation: server.0.auth.installation(),
-                project: Some(ProjectSelection {
-                    scope: &project,
-                    version,
-                }),
-                providers: &[],
-                binding: server.0.policy.binding,
-                global_version: "",
-            },
-            graphit_auth::ProjectReadModule::Knowledge,
-        )
+    let caller = issuer.authenticate_runtime(raw).unwrap();
+    let admission = caller
+        .with_project(ProjectSelection {
+            scope: &project,
+            version,
+        })
         .unwrap();
     let content = server.0.policy.content;
     let n = |v| NonZeroUsize::new(v).unwrap();
@@ -277,7 +236,8 @@ pub(crate) async fn update_preserving(
         generation: expected,
         page: graphit_data::knowledge_snapshot::KnowledgeSnapshotPage::Found { document, .. },
     } = index::read_native_knowledge_page(
-        &read,
+        original.snapshot(),
+        &admission,
         pages[0].slug.expect("explicit fixture slug"),
         read_limits,
     )
@@ -296,7 +256,6 @@ pub(crate) async fn update_preserving(
         .collect::<Vec<_>>();
     let result = update_existing_native_knowledge_documents(
         original.snapshot(),
-        &read,
         &admission,
         &expected,
         &prepared,

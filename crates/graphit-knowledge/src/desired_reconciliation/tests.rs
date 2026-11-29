@@ -2,7 +2,7 @@ use super::*;
 use crate::desired_reconciliation_fixture as fixture;
 use fixture::*;
 use graphit_core::file_lock::Cancellation;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[tokio::test]
 async fn relative_file_targets_reconcile_without_source_edits_or_vector_loss()
@@ -16,13 +16,7 @@ async fn relative_file_targets_reconcile_without_source_edits_or_vector_loss()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = graphit_auth::ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let principal = f.principal();
     let body = "---\nreferences: []\n---\n# Source\n[target](z.md#part) [again](./z.md?raw=1) [[literal.md]] [self](#local) [hidden](ignored.md) [url](https://example.test/z.md)\n";
     put(&f, "docs/a.md", body);
     put(&f, "docs/z.md", "---\nid: 'Manual Ω'\n---\n# Target\n");
@@ -34,8 +28,7 @@ async fn relative_file_targets_reconcile_without_source_edits_or_vector_loss()
     let run = || {
         reconcile_knowledge_source_changes(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &config,
             "page",
             None,
@@ -51,7 +44,7 @@ async fn relative_file_targets_reconcile_without_source_edits_or_vector_loss()
         KnowledgeSourceIdentity::from_relative_path(Path::new("docs/ignored.md"), None, n(4096))?;
     let KnowledgeEmbeddingRead::Published(capture) = capture_knowledge_embedding_selection(
         ctx.snapshot(),
-        &read,
+        &principal,
         &BTreeSet::from([source.slug().to_owned()]),
         limits().index.read,
     )
@@ -60,7 +53,7 @@ async fn relative_file_targets_reconcile_without_source_edits_or_vector_loss()
         panic!("published selected Source");
     };
     let mut docs = Vec::new();
-    while let Some(batch) = capture.next_documents(ctx.snapshot(), &read).await? {
+    while let Some(batch) = capture.next_documents(ctx.snapshot(), &principal).await? {
         docs.extend(batch);
     }
     assert_eq!(docs.len(), 1);
@@ -84,7 +77,7 @@ async fn relative_file_targets_reconcile_without_source_edits_or_vector_loss()
     let fingerprint = input.input_fingerprint();
     publish_knowledge_embeddings(
         ctx.snapshot(),
-        &write,
+        &principal,
         &capture,
         &identity,
         &[KnowledgeEmbeddingRow {
@@ -143,7 +136,7 @@ async fn relative_file_targets_reconcile_without_source_edits_or_vector_loss()
     );
     let KnowledgeEmbeddingRead::Published(current) = capture_knowledge_embedding_selection(
         ctx.snapshot(),
-        &read,
+        &principal,
         &BTreeSet::from([source.slug().to_owned()]),
         limits().index.read,
     )
@@ -152,7 +145,7 @@ async fn relative_file_targets_reconcile_without_source_edits_or_vector_loss()
         panic!();
     };
     let mut docs = Vec::new();
-    while let Some(batch) = current.next_documents(ctx.snapshot(), &read).await? {
+    while let Some(batch) = current.next_documents(ctx.snapshot(), &principal).await? {
         docs.extend(batch);
     }
     let projected =
@@ -172,7 +165,7 @@ async fn relative_file_targets_reconcile_without_source_edits_or_vector_loss()
     let KnowledgeReferencesRead::Published { read: refs, .. } =
         read_native_knowledge_reference_query(
             ctx.snapshot(),
-            &read,
+            &principal,
             KnowledgeReferenceQuery {
                 outgoing: Some(source.slug()),
                 incoming: None,
@@ -209,13 +202,7 @@ async fn relative_link_identity_reads_only_frontmatter_and_preserves_failed_tail
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = graphit_auth::ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let principal = f.principal();
     put(
         &f,
         "docs/a.md",
@@ -230,8 +217,7 @@ async fn relative_link_identity_reads_only_frontmatter_and_preserves_failed_tail
     put(&f, "docs/z.md", target);
     let error = reconcile_knowledge_source_changes(
         ctx.snapshot(),
-        &read,
-        &write,
+        &principal,
         &config(&[("knowledge.include_readme", serde_json::json!(false))]),
         "page",
         None,
@@ -249,7 +235,7 @@ async fn relative_link_identity_reads_only_frontmatter_and_preserves_failed_tail
         std::collections::BTreeSet::from([std::path::PathBuf::from("docs/z.md")])
     );
     let KnowledgeIndexRead::Published { documents, .. } =
-        read_native_knowledge_index(ctx.snapshot(), &read, limits().index.read).await?
+        read_native_knowledge_index(ctx.snapshot(), &principal, limits().index.read).await?
     else {
         panic!();
     };
@@ -264,21 +250,14 @@ async fn relative_link_frontmatter_cap_is_not_reported_as_corrupt_utf8()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = graphit_auth::ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let principal = f.principal();
     put(&f, "docs/a.md", "[target](z.md)\n");
     put(&f, "docs/z.md", "---\nid: 'aaaaaaΩ'\n---\n");
     let mut bounds = limits();
     bounds.preparation.parser.max_frontmatter_bytes = n(16);
     let error = reconcile_knowledge_source_changes(
         ctx.snapshot(),
-        &read,
-        &write,
+        &principal,
         &config(&[("knowledge.include_readme", serde_json::json!(false))]),
         "page",
         None,
@@ -307,8 +286,7 @@ async fn relative_link_frontmatter_cap_is_not_reported_as_corrupt_utf8()
     put(&f, "docs/z.md", target);
     let error = reconcile_knowledge_source_changes(
         ctx.snapshot(),
-        &read,
-        &write,
+        &principal,
         &config(&[("knowledge.include_readme", serde_json::json!(false))]),
         "page",
         None,
@@ -337,13 +315,7 @@ async fn relative_targets_are_persisted_across_progressive_file_publications()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = graphit_auth::ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let principal = f.principal();
     for index in 0..24 {
         put(
             &f,
@@ -366,8 +338,7 @@ async fn relative_targets_are_persisted_across_progressive_file_publications()
     };
     reconcile_knowledge_source_changes(
         ctx.snapshot(),
-        &read,
-        &write,
+        &principal,
         &config(&[("knowledge.include_readme", serde_json::json!(false))]),
         "page",
         None,
@@ -380,7 +351,7 @@ async fn relative_targets_are_persisted_across_progressive_file_publications()
     assert_eq!(observed.len(), 24);
     use graphit_data::knowledge_index::{KnowledgeIndexRead, read_native_knowledge_index};
     let KnowledgeIndexRead::Published { documents, .. } =
-        read_native_knowledge_index(ctx.snapshot(), &read, limits().index.read).await?
+        read_native_knowledge_index(ctx.snapshot(), &principal, limits().index.read).await?
     else {
         panic!("progressive documents must be published");
     };
@@ -415,13 +386,7 @@ async fn progressive_files_remain_searchable_after_cancelled_tail_and_resume_onl
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = graphit_auth::ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let principal = f.principal();
     put(
         &f,
         "docs/a.md",
@@ -431,8 +396,7 @@ async fn progressive_files_remain_searchable_after_cancelled_tail_and_resume_onl
     let config = config(&[("knowledge.include_readme", serde_json::json!(false))]);
     let error = reconcile_knowledge_source_changes(
         ctx.snapshot(),
-        &read,
-        &write,
+        &principal,
         &config,
         "page",
         None,
@@ -467,21 +431,11 @@ async fn progressive_files_remain_searchable_after_cancelled_tail_and_resume_onl
         .clone();
     let live = Cancellation::default();
     let observe = request(&live);
-    let issuer = f.issuer(&observe);
-    let caller = issuer.authenticate_runtime(&f.secret(), &observe)?;
-    let auth = graphit_auth::ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &observe, f.scope(), ProjectReadModule::Knowledge)?;
-    let write = auth.admit_authenticated_write(
-        &caller,
-        &observe,
-        f.scope(),
-        ProjectWriteOperation::Knowledge,
-    )?;
+    let principal = f.principal();
     let KnowledgeIndexRead::Published {
         generation,
         documents,
-    } = read_native_knowledge_index(observe.snapshot(), &read, limits().index.read).await?
+    } = read_native_knowledge_index(observe.snapshot(), &principal, limits().index.read).await?
     else {
         panic!("FILE A is already published");
     };
@@ -490,13 +444,14 @@ async fn progressive_files_remain_searchable_after_cancelled_tail_and_resume_onl
     assert_eq!(documents[0].slug, "a");
     let a = documents[0].clone();
     let KnowledgeSearchRead::Published(capture) =
-        capture_native_knowledge_search(observe.snapshot(), &read, limits().index.read).await?
+        capture_native_knowledge_search(observe.snapshot(), &principal, limits().index.read)
+            .await?
     else {
         panic!("FTS is available before corpus EOF");
     };
     let page = query_native_knowledge_search(
         observe.snapshot(),
-        &read,
+        &principal,
         &capture,
         KnowledgeLexicalQuery {
             text: "Visiblealpha",
@@ -518,8 +473,7 @@ async fn progressive_files_remain_searchable_after_cancelled_tail_and_resume_onl
     let delta = BTreeSet::from([std::path::PathBuf::from("docs/z.md")]);
     let changed = reconcile_knowledge_source_changes(
         observe.snapshot(),
-        &read,
-        &write,
+        &principal,
         &config,
         "page",
         Some(&delta),
@@ -535,7 +489,7 @@ async fn progressive_files_remain_searchable_after_cancelled_tail_and_resume_onl
         )
     ));
     let KnowledgeIndexRead::Published { documents, .. } =
-        read_native_knowledge_index(observe.snapshot(), &read, limits().index.read).await?
+        read_native_knowledge_index(observe.snapshot(), &principal, limits().index.read).await?
     else {
         panic!("the delta remains published");
     };
@@ -559,8 +513,7 @@ async fn progressive_files_remain_searchable_after_cancelled_tail_and_resume_onl
     ]);
     reconcile_knowledge_source_changes(
         observe.snapshot(),
-        &read,
-        &write,
+        &principal,
         &config,
         "page",
         Some(&rename),
@@ -570,7 +523,7 @@ async fn progressive_files_remain_searchable_after_cancelled_tail_and_resume_onl
     )
     .await?;
     let KnowledgeIndexRead::Published { documents, .. } =
-        read_native_knowledge_index(observe.snapshot(), &read, limits().index.read).await?
+        read_native_knowledge_index(observe.snapshot(), &principal, limits().index.read).await?
     else {
         panic!("renamed FILE remains readable");
     };
@@ -587,80 +540,6 @@ async fn progressive_files_remain_searchable_after_cancelled_tail_and_resume_onl
     assert_eq!(z.body, old_z.body);
     Ok(())
 }
-
-#[tokio::test]
-async fn original_auth_request_race_preserves_cancel_deadline_and_denied_causes()
--> std::result::Result<(), Box<dyn Error>> {
-    #[derive(Clone, Copy, Debug)]
-    enum Guard {
-        Cancel,
-        Deadline,
-        Revoke,
-    }
-    for guard in [Guard::Cancel, Guard::Deadline, Guard::Revoke] {
-        let cancel = Cancellation::default();
-        let deadline = Instant::now()
-            + Duration::from_secs(if matches!(guard, Guard::Deadline) {
-                2
-            } else {
-                180
-            });
-        let ctx = request_deadline(&cancel, deadline);
-        let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-        let admin = issuer.bootstrap_admin(&caller)?;
-        let parent = issuer.admin_parent(&caller, &admin)?;
-        let (bearer, reference) = f.issue(&issuer, &parent);
-        let grant = issuer.verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)?;
-        let auth = graphit_auth::ProjectRecordAuthority::new(&issuer);
-        let read = auth.admit_read(&grant, &ctx, ProjectReadModule::Knowledge)?;
-        let write = auth.admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)?;
-        assert!(matches!(
-            auth_error(ctx.snapshot(), graphit_auth::AuthError::Request),
-            KnowledgeDesiredReconciliationError::Auth(graphit_auth::AuthError::Request)
-        ));
-        let reached = std::cell::Cell::new(false);
-        let error = check_inner(ctx.snapshot(), &read, &write, &|| {
-            // Genuine Original check already succeeded; change the real caller
-            // state before its next Auth accessor, not a mocked Auth result.
-            reached.set(true);
-            match guard {
-                Guard::Cancel => cancel.cancel(),
-                Guard::Deadline => std::thread::sleep(
-                    deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1),
-                ),
-                Guard::Revoke => issuer.revoke(&parent, &bearer).unwrap(),
-            }
-        })
-        .unwrap_err();
-        assert!(reached.get());
-        match guard {
-            Guard::Cancel => assert!(
-                matches!(error,KnowledgeDesiredReconciliationError::Request(ref io) if io.kind()==io::ErrorKind::Interrupted),
-                "{error:?}"
-            ),
-            Guard::Deadline => assert!(
-                matches!(error,KnowledgeDesiredReconciliationError::Request(ref io) if io.kind()==io::ErrorKind::TimedOut),
-                "{error:?}"
-            ),
-            Guard::Revoke => assert!(
-                matches!(
-                    error,
-                    KnowledgeDesiredReconciliationError::Auth(graphit_auth::AuthError::Denied)
-                ),
-                "{error:?}"
-            ),
-        }
-        assert!(matches!(
-            auth_error(ctx.snapshot(), graphit_auth::AuthError::Denied),
-            KnowledgeDesiredReconciliationError::Auth(graphit_auth::AuthError::Denied)
-        ));
-        assert_no_birth(&f);
-    }
-    Ok(())
-}
-
 #[tokio::test]
 async fn full_capture_opens_each_file_only_when_its_publication_starts()
 -> std::result::Result<(), Box<dyn Error>> {
@@ -668,28 +547,13 @@ async fn full_capture_opens_each_file_only_when_its_publication_starts()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let authority = graphit_auth::ProjectRecordAuthority::new(&issuer);
-    let read = authority.admit_authenticated_read(
-        &caller,
-        &ctx,
-        f.scope(),
-        ProjectReadModule::Knowledge,
-    )?;
-    let write = authority.admit_authenticated_write(
-        &caller,
-        &ctx,
-        f.scope(),
-        ProjectWriteOperation::Knowledge,
-    )?;
+    let principal = f.principal();
     put(&f, "docs/a.md", "---\nid: a\n---\n# Available first\n");
     put(&f, "docs/z.md", "---\nid: z\n---\n# Old tail\n");
     let current_tail = "---\nid: z\n---\n# Changed before its turn\nFresh tail content\n";
     reconcile_knowledge_source_changes(
         ctx.snapshot(),
-        &read,
-        &write,
+        &principal,
         &config(&[("knowledge.include_readme", serde_json::json!(false))]),
         "page",
         None,
@@ -705,7 +569,7 @@ async fn full_capture_opens_each_file_only_when_its_publication_starts()
     )
     .await?;
     let KnowledgeIndexRead::Published { documents, .. } =
-        read_native_knowledge_index(ctx.snapshot(), &read, limits().index.read).await?
+        read_native_knowledge_index(ctx.snapshot(), &principal, limits().index.read).await?
     else {
         panic!("both independently captured FILEs must be published");
     };
@@ -728,21 +592,7 @@ async fn background_yield_before_preparation_skips_capture_and_terminal_takes_pr
     let background = Cancellation::default();
     let ctx = request(&cancellation);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let authority = graphit_auth::ProjectRecordAuthority::new(&issuer);
-    let read = authority.admit_authenticated_read(
-        &caller,
-        &ctx,
-        f.scope(),
-        ProjectReadModule::Knowledge,
-    )?;
-    let write = authority.admit_authenticated_write(
-        &caller,
-        &ctx,
-        f.scope(),
-        ProjectWriteOperation::Knowledge,
-    )?;
+    let principal = f.principal();
     put(&f, "docs/a.md", "---\nid: a\n---\n# Not admitted\n");
     let config = config(&[("knowledge.include_readme", serde_json::json!(false))]);
     assert!(
@@ -766,8 +616,7 @@ async fn background_yield_before_preparation_skips_capture_and_terminal_takes_pr
     for changes in [None, Some(&empty)] {
         let error = reconcile_knowledge_source_changes(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &config,
             "page",
             changes,
@@ -791,8 +640,7 @@ async fn background_yield_before_preparation_skips_capture_and_terminal_takes_pr
     cancellation.cancel();
     let error = reconcile_knowledge_source_changes(
         ctx.snapshot(),
-        &read,
-        &write,
+        &principal,
         &config,
         "page",
         None,
@@ -823,28 +671,13 @@ async fn background_yield_preserves_committed_prefix_and_pending_tail()
     let background = Cancellation::default();
     let ctx = request(&cancellation);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let authority = graphit_auth::ProjectRecordAuthority::new(&issuer);
-    let read = authority.admit_authenticated_read(
-        &caller,
-        &ctx,
-        f.scope(),
-        ProjectReadModule::Knowledge,
-    )?;
-    let write = authority.admit_authenticated_write(
-        &caller,
-        &ctx,
-        f.scope(),
-        ProjectWriteOperation::Knowledge,
-    )?;
+    let principal = f.principal();
     put(&f, "docs/a.md", "---\nid: a\n---\n# Available first\n");
     put(&f, "docs/z.md", "---\nid: z\n---\n# Pending\n");
     let config = config(&[("knowledge.include_readme", serde_json::json!(false))]);
     let error = reconcile_knowledge_source_changes(
         ctx.snapshot(),
-        &read,
-        &write,
+        &principal,
         &config,
         "page",
         None,
@@ -884,7 +717,7 @@ async fn background_yield_preserves_committed_prefix_and_pending_tail()
     );
     ctx.check()?;
     let KnowledgeIndexRead::Published { documents, .. } =
-        read_native_knowledge_index(ctx.snapshot(), &read, limits().index.read).await?
+        read_native_knowledge_index(ctx.snapshot(), &principal, limits().index.read).await?
     else {
         panic!("foreground yield must leave A readable");
     };
@@ -893,8 +726,7 @@ async fn background_yield_preserves_committed_prefix_and_pending_tail()
     put(&f, "docs/z.md", "---\nid: z\n---\n# Foreground change\n");
     reconcile_knowledge_source_changes(
         ctx.snapshot(),
-        &read,
-        &write,
+        &principal,
         &config,
         "page",
         Some(&pending_paths),
@@ -906,7 +738,7 @@ async fn background_yield_preserves_committed_prefix_and_pending_tail()
     let KnowledgeIndexRead::Published {
         generation: before_resume,
         documents,
-    } = read_native_knowledge_index(ctx.snapshot(), &read, limits().index.read).await?
+    } = read_native_knowledge_index(ctx.snapshot(), &principal, limits().index.read).await?
     else {
         panic!("foreground delta must publish without revisiting A");
     };
@@ -920,8 +752,7 @@ async fn background_yield_preserves_committed_prefix_and_pending_tail()
     let empty = std::collections::BTreeSet::new();
     let error = reconcile_knowledge_source_changes(
         ctx.snapshot(),
-        &read,
-        &write,
+        &principal,
         &config,
         "page",
         Some(&empty),
@@ -956,7 +787,7 @@ async fn background_yield_preserves_committed_prefix_and_pending_tail()
     let KnowledgeIndexRead::Published {
         generation: after_resume,
         documents: unchanged,
-    } = read_native_knowledge_index(ctx.snapshot(), &read, limits().index.read).await?
+    } = read_native_knowledge_index(ctx.snapshot(), &principal, limits().index.read).await?
     else {
         panic!("metadata yield must preserve the durable corpus");
     };
@@ -965,8 +796,7 @@ async fn background_yield_preserves_committed_prefix_and_pending_tail()
     let resumed = std::sync::Mutex::new(Vec::new());
     reconcile_knowledge_source_changes(
         ctx.snapshot(),
-        &read,
-        &write,
+        &principal,
         &config,
         "page",
         Some(&empty),
@@ -1024,26 +854,12 @@ async fn first_publication_race_reopens_branch_and_preserves_concurrent_files()
             put(&f, "docs/b.md", "---\nid: b\n---\n# B\nCompeting FILE.\n");
         }
         std::fs::create_dir(f.project.owner_root().join("empty"))?;
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-        let authority = graphit_auth::ProjectRecordAuthority::new(&issuer);
         let version = f.named_version(if case.starts_with("branch") {
             "feature"
         } else {
             ""
         });
-        let read = authority.admit_authenticated_read(
-            &caller,
-            &ctx,
-            f.scope_for(&version),
-            ProjectReadModule::Knowledge,
-        )?;
-        let write = authority.admit_authenticated_write(
-            &caller,
-            &ctx,
-            f.scope_for(&version),
-            ProjectWriteOperation::Knowledge,
-        )?;
+        let principal = f.principal_for(&version);
         let config = config(&[
             ("knowledge.include_readme", serde_json::json!(false)),
             (
@@ -1053,7 +869,7 @@ async fn first_publication_race_reopens_branch_and_preserves_concurrent_files()
         ]);
         let selection = crate::desired_corpus::capture_selection_worker(
             ctx.snapshot(),
-            &read,
+            &principal,
             &config,
             None,
             limits().capture,
@@ -1067,27 +883,7 @@ async fn first_publication_race_reopens_branch_and_preserves_concurrent_files()
                 started.await.map_err(|error| error.to_string())?;
                 let cancel = Cancellation::default();
                 let ctx = request(&cancel);
-                let issuer = winner_fixture.issuer(&ctx);
-                let caller = issuer
-                    .authenticate_runtime(&winner_fixture.secret(), &ctx)
-                    .map_err(|e| e.to_string())?;
-                let auth = graphit_auth::ProjectRecordAuthority::new(&issuer);
-                let read = auth
-                    .admit_authenticated_read(
-                        &caller,
-                        &ctx,
-                        winner_fixture.scope(),
-                        ProjectReadModule::Knowledge,
-                    )
-                    .map_err(|e| e.to_string())?;
-                let write = auth
-                    .admit_authenticated_write(
-                        &caller,
-                        &ctx,
-                        winner_fixture.scope(),
-                        ProjectWriteOperation::Knowledge,
-                    )
-                    .map_err(|e| e.to_string())?;
+                let principal = winner_fixture.principal();
                 if case == "branch-missing" {
                     put(
                         &winner_fixture,
@@ -1102,8 +898,7 @@ async fn first_publication_race_reopens_branch_and_preserves_concurrent_files()
                 })]);
                 reconcile_knowledge_source_changes(
                     ctx.snapshot(),
-                    &read,
-                    &write,
+                    &principal,
                     &fixture::config(&[("knowledge.include_readme", serde_json::json!(false))]),
                     if case == "same-file" {
                         "page"
@@ -1120,7 +915,7 @@ async fn first_publication_race_reopens_branch_and_preserves_concurrent_files()
                 let KnowledgeIndexRead::Published {
                     generation,
                     documents,
-                } = read_native_knowledge_index(ctx.snapshot(), &read, limits().index.read)
+                } = read_native_knowledge_index(ctx.snapshot(), &principal, limits().index.read)
                     .await
                     .map_err(|e| e.to_string())?
                 else {
@@ -1175,8 +970,7 @@ async fn first_publication_race_reopens_branch_and_preserves_concurrent_files()
                     .collect();
                 update_existing_native_knowledge_documents(
                     ctx.snapshot(),
-                    &read,
-                    &write,
+                    &principal,
                     &generation,
                     &rows,
                     &references,
@@ -1221,8 +1015,7 @@ async fn first_publication_race_reopens_branch_and_preserves_concurrent_files()
         };
         let result = crate::source_stream::publish_source_changes(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &selection,
             "page",
             None,
@@ -1233,14 +1026,14 @@ async fn first_publication_race_reopens_branch_and_preserves_concurrent_files()
         .await;
         winner.await??;
         let current =
-            read_native_knowledge_source_origins(ctx.snapshot(), &read, limits().index.read)
+            read_native_knowledge_source_origins(ctx.snapshot(), &principal, limits().index.read)
                 .await?;
         assert!(matches!(
             current,
             graphit_data::knowledge_document_lifecycle::KnowledgeSourceOrigins::Published { .. }
         ));
         let KnowledgeIndexRead::Published { documents, .. } =
-            read_native_knowledge_index(ctx.snapshot(), &read, limits().index.read).await?
+            read_native_knowledge_index(ctx.snapshot(), &principal, limits().index.read).await?
         else {
             panic!("published competitor");
         };
@@ -1265,12 +1058,7 @@ async fn first_publication_race_reopens_branch_and_preserves_concurrent_files()
             if case == "branch-missing" {
                 assert_eq!(documents[0].slug, "a");
             }
-            let default = authority.admit_authenticated_read(
-                &caller,
-                &ctx,
-                f.scope(),
-                ProjectReadModule::Knowledge,
-            )?;
+            let default = f.principal();
             let KnowledgeIndexRead::Published { documents, .. } =
                 read_native_knowledge_index(ctx.snapshot(), &default, limits().index.read).await?
             else {
@@ -1343,13 +1131,7 @@ async fn guide_navigation_only_delta_preserves_certified_vectors_in_the_source_c
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = graphit_auth::ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let principal = f.principal();
     let baseline = "---\ntitle: Guide\n---\n# Guide\n\nStable prose.\n";
     put(&f, "docs/guide.md", baseline);
     let config = config(&[("knowledge.include_readme", serde_json::json!(false))]);
@@ -1359,8 +1141,7 @@ async fn guide_navigation_only_delta_preserves_certified_vectors_in_the_source_c
     let run = |incremental: bool| {
         reconcile_knowledge_source_changes(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &config,
             "page",
             incremental.then_some(&changes),
@@ -1375,7 +1156,7 @@ async fn guide_navigation_only_delta_preserves_certified_vectors_in_the_source_c
     let selection = BTreeSet::from([source.slug().to_owned()]);
     let KnowledgeEmbeddingRead::Published(capture) = capture_knowledge_embedding_selection(
         ctx.snapshot(),
-        &read,
+        &principal,
         &selection,
         limits().index.read,
     )
@@ -1384,12 +1165,12 @@ async fn guide_navigation_only_delta_preserves_certified_vectors_in_the_source_c
         panic!("published source");
     };
     let documents = capture
-        .next_documents(ctx.snapshot(), &read)
+        .next_documents(ctx.snapshot(), &principal)
         .await?
         .unwrap();
     assert!(
         capture
-            .next_documents(ctx.snapshot(), &read)
+            .next_documents(ctx.snapshot(), &principal)
             .await?
             .is_none()
     );
@@ -1403,7 +1184,7 @@ async fn guide_navigation_only_delta_preserves_certified_vectors_in_the_source_c
     let fingerprint = projected.input_fingerprint();
     publish_knowledge_embeddings(
         ctx.snapshot(),
-        &write,
+        &principal,
         &capture,
         &identity,
         &[KnowledgeEmbeddingRow {
@@ -1453,7 +1234,7 @@ async fn guide_navigation_only_delta_preserves_certified_vectors_in_the_source_c
         }
         let KnowledgeEmbeddingRead::Published(current) = capture_knowledge_embedding_selection(
             ctx.snapshot(),
-            &read,
+            &principal,
             &selection,
             limits().index.read,
         )
@@ -1462,12 +1243,12 @@ async fn guide_navigation_only_delta_preserves_certified_vectors_in_the_source_c
             panic!("published");
         };
         let docs = current
-            .next_documents(ctx.snapshot(), &read)
+            .next_documents(ctx.snapshot(), &principal)
             .await?
             .unwrap();
         assert!(
             current
-                .next_documents(ctx.snapshot(), &read)
+                .next_documents(ctx.snapshot(), &principal)
                 .await?
                 .is_none()
         );
@@ -1508,17 +1289,7 @@ async fn semantic_publication_between_source_files_keeps_guide_tail_and_current_
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Arc::new(Fixture::new(&ctx));
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-        let auth = graphit_auth::ProjectRecordAuthority::new(&issuer);
-        let read =
-            auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-        let write = auth.admit_authenticated_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            ProjectWriteOperation::Knowledge,
-        )?;
+        let principal = f.principal();
         let start_body = "---\nid: start\n---\n# Start\nStable guide prose.\n";
         let index_body = "---\nid: index\n---\n# Index\nStable indexing prose.\n";
         put(
@@ -1531,8 +1302,7 @@ async fn semantic_publication_between_source_files_keeps_guide_tail_and_current_
         let config = config(&[("knowledge.include_readme", serde_json::json!(false))]);
         reconcile_knowledge_source_changes(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &config,
             "page",
             None,
@@ -1549,7 +1319,7 @@ async fn semantic_publication_between_source_files_keeps_guide_tail_and_current_
         let guides = BTreeSet::from(["start".to_owned(), "index".to_owned()]);
         let KnowledgeEmbeddingRead::Published(capture) = capture_knowledge_embedding_selection(
             ctx.snapshot(),
-            &read,
+            &principal,
             &guides,
             limits().index.read,
         )
@@ -1558,7 +1328,7 @@ async fn semantic_publication_between_source_files_keeps_guide_tail_and_current_
             panic!("guides published")
         };
         let mut docs = Vec::new();
-        while let Some(batch) = capture.next_documents(ctx.snapshot(), &read).await? {
+        while let Some(batch) = capture.next_documents(ctx.snapshot(), &principal).await? {
             docs.extend(batch);
         }
         let projected = docs
@@ -1580,7 +1350,7 @@ async fn semantic_publication_between_source_files_keeps_guide_tail_and_current_
             .collect();
         publish_knowledge_embeddings(
             ctx.snapshot(),
-            &write,
+            &principal,
             &capture,
             &identity,
             &rows,
@@ -1606,26 +1376,12 @@ async fn semantic_publication_between_source_files_keeps_guide_tail_and_current_
                 started.await?;
                 let cancel = Cancellation::default();
                 let ctx = request(&cancel);
-                let issuer = winner_fixture.issuer(&ctx);
-                let caller = issuer.authenticate_runtime(&winner_fixture.secret(), &ctx)?;
-                let auth = graphit_auth::ProjectRecordAuthority::new(&issuer);
-                let read = auth.admit_authenticated_read(
-                    &caller,
-                    &ctx,
-                    winner_fixture.scope(),
-                    ProjectReadModule::Knowledge,
-                )?;
-                let write = auth.admit_authenticated_write(
-                    &caller,
-                    &ctx,
-                    winner_fixture.scope(),
-                    ProjectWriteOperation::Knowledge,
-                )?;
+                let principal = winner_fixture.principal();
                 let selected = BTreeSet::from(["a".to_owned()]);
                 let KnowledgeEmbeddingRead::Published(capture) =
                     capture_knowledge_embedding_selection(
                         ctx.snapshot(),
-                        &read,
+                        &principal,
                         &selected,
                         limits().index.read,
                     )
@@ -1634,12 +1390,12 @@ async fn semantic_publication_between_source_files_keeps_guide_tail_and_current_
                     panic!("first FILE committed before inference")
                 };
                 let docs = capture
-                    .next_documents(ctx.snapshot(), &read)
+                    .next_documents(ctx.snapshot(), &principal)
                     .await?
                     .unwrap();
                 assert!(
                     capture
-                        .next_documents(ctx.snapshot(), &read)
+                        .next_documents(ctx.snapshot(), &principal)
                         .await?
                         .is_none()
                 );
@@ -1651,7 +1407,7 @@ async fn semantic_publication_between_source_files_keeps_guide_tail_and_current_
                 )?;
                 publish_knowledge_embeddings(
                     ctx.snapshot(),
-                    &write,
+                    &principal,
                     &capture,
                     &identity,
                     &[KnowledgeEmbeddingRow {
@@ -1694,8 +1450,7 @@ async fn semantic_publication_between_source_files_keeps_guide_tail_and_current_
         ]);
         let result = reconcile_knowledge_source_changes(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &config,
             "page",
             (mode != "full").then_some(&changes),
@@ -1768,17 +1523,7 @@ async fn unchanged_file_keeps_source_recovery_key_before_pending_tail_yields()
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Arc::new(Fixture::new(&ctx));
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-        let auth = graphit_auth::ProjectRecordAuthority::new(&issuer);
-        let read =
-            auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-        let write = auth.admit_authenticated_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            ProjectWriteOperation::Knowledge,
-        )?;
+        let principal = f.principal();
         for slug in ["a", "b", "c"] {
             put(
                 &f,
@@ -1789,8 +1534,7 @@ async fn unchanged_file_keeps_source_recovery_key_before_pending_tail_yields()
         let config = config(&[("knowledge.include_readme", serde_json::json!(false))]);
         let baseline = reconcile_knowledge_source_changes(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &config,
             "page",
             None,
@@ -1819,26 +1563,12 @@ async fn unchanged_file_keeps_source_recovery_key_before_pending_tail_yields()
                     use graphit_data::knowledge_embeddings::*;
                     let cancel = Cancellation::default();
                     let ctx = request(&cancel);
-                    let issuer = winner_fixture.issuer(&ctx);
-                    let caller = issuer.authenticate_runtime(&winner_fixture.secret(), &ctx)?;
-                    let auth = graphit_auth::ProjectRecordAuthority::new(&issuer);
-                    let read = auth.admit_authenticated_read(
-                        &caller,
-                        &ctx,
-                        winner_fixture.scope(),
-                        ProjectReadModule::Knowledge,
-                    )?;
-                    let write = auth.admit_authenticated_write(
-                        &caller,
-                        &ctx,
-                        winner_fixture.scope(),
-                        ProjectWriteOperation::Knowledge,
-                    )?;
+                    let principal = winner_fixture.principal();
                     let selected = BTreeSet::from(["a".to_owned()]);
                     let KnowledgeEmbeddingRead::Published(capture) =
                         capture_knowledge_embedding_selection(
                             ctx.snapshot(),
-                            &read,
+                            &principal,
                             &selected,
                             limits().index.read,
                         )
@@ -1847,12 +1577,12 @@ async fn unchanged_file_keeps_source_recovery_key_before_pending_tail_yields()
                         panic!("A Source commit precedes semantic publication")
                     };
                     let docs = capture
-                        .next_documents(ctx.snapshot(), &read)
+                        .next_documents(ctx.snapshot(), &principal)
                         .await?
                         .unwrap();
                     assert!(
                         capture
-                            .next_documents(ctx.snapshot(), &read)
+                            .next_documents(ctx.snapshot(), &principal)
                             .await?
                             .is_none()
                     );
@@ -1869,7 +1599,7 @@ async fn unchanged_file_keeps_source_recovery_key_before_pending_tail_yields()
                     )?;
                     publish_knowledge_embeddings(
                         ctx.snapshot(),
-                        &write,
+                        &principal,
                         &capture,
                         &identity,
                         &[KnowledgeEmbeddingRow {
@@ -1896,8 +1626,7 @@ async fn unchanged_file_keeps_source_recovery_key_before_pending_tail_yields()
         let yield_after_noop = Cancellation::default();
         let error = reconcile_knowledge_source_changes(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &config,
             "page",
             None,
@@ -1958,7 +1687,8 @@ async fn unchanged_file_keeps_source_recovery_key_before_pending_tail_yields()
         let KnowledgeIndexPageRead::Published {
             generation: actual,
             page: KnowledgeSnapshotPage::Found { document, .. },
-        } = read_native_knowledge_page(&read, "a", limits().index.read).await?
+        } = read_native_knowledge_page(ctx.snapshot(), &principal, "a", limits().index.read)
+            .await?
         else {
             panic!("committed A remains readable")
         };
@@ -2000,13 +1730,7 @@ async fn same_origin_slug_change_keeps_compatible_embedding_without_inference()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = graphit_auth::ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let principal = f.principal();
     let body = "# Stable source\n\nLiteral model input.\n";
     put(&f, "docs/a.md", body);
     let config = config(&[("knowledge.include_readme", serde_json::json!(false))]);
@@ -2015,8 +1739,7 @@ async fn same_origin_slug_change_keeps_compatible_embedding_without_inference()
     let run = || {
         reconcile_knowledge_source_changes(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &config,
             "page",
             None,
@@ -2045,7 +1768,7 @@ async fn same_origin_slug_change_keeps_compatible_embedding_without_inference()
     let selected = BTreeSet::from([legacy.to_owned()]);
     let KnowledgeEmbeddingRead::Published(capture) = capture_knowledge_embedding_selection(
         ctx.snapshot(),
-        &read,
+        &principal,
         &selected,
         limits().index.read,
     )
@@ -2054,12 +1777,12 @@ async fn same_origin_slug_change_keeps_compatible_embedding_without_inference()
         panic!("published")
     };
     let docs = capture
-        .next_documents(ctx.snapshot(), &read)
+        .next_documents(ctx.snapshot(), &principal)
         .await?
         .unwrap();
     assert!(
         capture
-            .next_documents(ctx.snapshot(), &read)
+            .next_documents(ctx.snapshot(), &principal)
             .await?
             .is_none()
     );
@@ -2073,7 +1796,7 @@ async fn same_origin_slug_change_keeps_compatible_embedding_without_inference()
     let fingerprint = projected.input_fingerprint();
     publish_knowledge_embeddings(
         ctx.snapshot(),
-        &write,
+        &principal,
         &capture,
         &identity,
         &[KnowledgeEmbeddingRow {
@@ -2127,7 +1850,7 @@ async fn same_origin_slug_change_keeps_compatible_embedding_without_inference()
     let selected = BTreeSet::from([automatic.slug().to_owned()]);
     let KnowledgeEmbeddingRead::Published(current) = capture_knowledge_embedding_selection(
         ctx.snapshot(),
-        &read,
+        &principal,
         &selected,
         limits().index.read,
     )
@@ -2136,12 +1859,12 @@ async fn same_origin_slug_change_keeps_compatible_embedding_without_inference()
         panic!("published")
     };
     let docs = current
-        .next_documents(ctx.snapshot(), &read)
+        .next_documents(ctx.snapshot(), &principal)
         .await?
         .unwrap();
     assert!(
         current
-            .next_documents(ctx.snapshot(), &read)
+            .next_documents(ctx.snapshot(), &principal)
             .await?
             .is_none()
     );

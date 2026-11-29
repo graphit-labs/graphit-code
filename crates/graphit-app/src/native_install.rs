@@ -1,7 +1,8 @@
 //! Authenticated installation of native corpora into the installation's global cache.
 use graphit_auth::{
-    AuthError, AuthenticatedCaller, ExternalEffect, Permission, ServiceUseError,
+    AuthError, ExternalEffect, Permission, Principal, RoleIssuer, ServiceUseError, authorize,
     broker::{BrokerPolicy, BrokerVerifier, JsonLimits, VerifierLimits},
+    profile::{ProfileError, ProviderKind},
 };
 use graphit_core::{
     artifact_store::{CapturedSourceReader, CopyPolicy, SourceReadLimits, StoreOwner},
@@ -118,11 +119,6 @@ pub enum InstallCause {
     Io(io::Error),
     Authority(AuthError),
     Authentication(ServiceUseError),
-    /// Auth erased the request detail; retain it together with the same Original's observation.
-    AuthenticationRequest {
-        cause: ServiceUseError,
-        observation: io::Error,
-    },
     Projection(ProjectionError),
     Package(PackageError),
     Graph(graphit_data::DataReadError),
@@ -139,7 +135,6 @@ impl std::error::Error for InstallCause {
             Self::Io(e) => e,
             Self::Authority(e) => e,
             Self::Authentication(e) => e,
-            Self::AuthenticationRequest { cause, .. } => cause,
             Self::Projection(e) => e,
             Self::Package(e) => e,
             Self::Graph(e) => e,
@@ -156,13 +151,23 @@ pub struct InstallResources<'a> {
     pub graph_policy: LocalGraphPolicy,
 }
 
+/// A verifier for the active Broker profile's provider.
 fn verifier(
-    caller: &AuthenticatedCaller<'_>,
+    issuer: &RoleIssuer,
     policy: &HubResourcePolicy,
 ) -> Result<BrokerVerifier, InstallCause> {
-    let (service, revision) = caller
-        .native_provider()
-        .map_err(InstallCause::Authentication)?;
+    let snapshot = issuer
+        .store()
+        .load()
+        .map_err(|error| InstallCause::Authentication(error.into()))?;
+    let (provider, _) = snapshot
+        .document()
+        .active()
+        .map_err(|error| InstallCause::Authentication(error.into()))?;
+    let ProviderKind::Broker(service) = &provider.config().kind else {
+        return Err(InstallCause::Authentication(ServiceUseError::WrongMode));
+    };
+    let revision = provider.revision();
     let c = policy.content();
     BrokerVerifier::new(
         BrokerPolicy {
@@ -205,29 +210,16 @@ fn verifier(
     )
     .map_err(|e| InstallCause::Io(io::Error::other(e)))
 }
-fn barrier(
-    caller: &AuthenticatedCaller<'_>,
-    original: &RequestContext<'_>,
-) -> Result<(), InstallCause> {
+fn barrier(caller: &Principal, original: &RequestContext<'_>) -> Result<(), InstallCause> {
     original.snapshot().check().map_err(InstallCause::Io)?;
     for permission in [
         Permission::Configure,
         Permission::ManageCache,
         Permission::External(ExternalEffect::PublishedFilesystem),
     ] {
-        caller
-            .authorize_native_installation(permission)
-            .map_err(|cause| {
-                if matches!(&cause, ServiceUseError::Auth(AuthError::Request))
-                    && let Err(observation) = original.snapshot().check()
-                {
-                    InstallCause::AuthenticationRequest { cause, observation }
-                } else {
-                    InstallCause::Authentication(cause)
-                }
-            })?;
+        authorize(caller, permission).map_err(InstallCause::Authority)?;
     }
-    original.snapshot().check().map_err(InstallCause::Io)
+    Ok(())
 }
 fn read_limits(policy: &HubResourcePolicy) -> io::Result<SourceReadLimits> {
     SourceReadLimits::new(
@@ -323,30 +315,17 @@ async fn open_lance(
 fn category(cause: &InstallCause, phase: InstallPhase) -> FailureCategory {
     match cause {
         InstallCause::Authentication(
-            ServiceUseError::Profile(graphit_auth::profile::ProfileError::Cancelled)
-            | ServiceUseError::Broker(graphit_auth::broker::BrokerError::Cancelled)
-            | ServiceUseError::Store(graphit_auth::store::AuthStoreError::Core(
-                graphit_core::auth_document::AuthDocumentError::Cancelled,
-            ))
-            | ServiceUseError::Store(graphit_auth::store::AuthStoreError::Profile(
-                graphit_auth::profile::ProfileError::Cancelled,
-            )),
+            ServiceUseError::Profile(ProfileError::Cancelled)
+            | ServiceUseError::Broker(graphit_auth::broker::BrokerError::Cancelled),
         ) => return FailureCategory::Cancelled,
         InstallCause::Authentication(
-            ServiceUseError::Profile(graphit_auth::profile::ProfileError::Deadline)
-            | ServiceUseError::Broker(graphit_auth::broker::BrokerError::Deadline)
-            | ServiceUseError::Store(graphit_auth::store::AuthStoreError::Core(
-                graphit_core::auth_document::AuthDocumentError::Deadline,
-            ))
-            | ServiceUseError::Store(graphit_auth::store::AuthStoreError::Profile(
-                graphit_auth::profile::ProfileError::Deadline,
-            )),
+            ServiceUseError::Profile(ProfileError::Deadline)
+            | ServiceUseError::Broker(graphit_auth::broker::BrokerError::Deadline),
         ) => return FailureCategory::Deadline,
         _ => {}
     }
     let io_kind = match cause {
         InstallCause::Io(e) => Some(e.kind()),
-        InstallCause::AuthenticationRequest { observation, .. } => Some(observation.kind()),
         InstallCause::Package(PackageError::Io(e)) => Some(e.kind()),
         InstallCause::Graph(graphit_data::DataReadError::Source(e)) => Some(e.kind()),
         _ => None,
@@ -358,9 +337,9 @@ fn category(cause: &InstallCause, phase: InstallPhase) -> FailureCategory {
         _ => {}
     }
     match cause {
-        InstallCause::Authority(_)
-        | InstallCause::Authentication(_)
-        | InstallCause::AuthenticationRequest { .. } => FailureCategory::Authentication,
+        InstallCause::Authority(_) | InstallCause::Authentication(_) => {
+            FailureCategory::Authentication
+        }
         InstallCause::Package(_) => FailureCategory::Package,
         InstallCause::Graph(_) => FailureCategory::Graph,
         InstallCause::Lance(_) => FailureCategory::Lance,
@@ -406,14 +385,13 @@ pub async fn execute_install(
             .map_err(InstallCause::Projection)?;
         validate_resources(&resources, original).map_err(InstallCause::Io)?;
         phase = InstallPhase::Authentication;
-        let caller = resources
-            .auth
-            .issuer()
-            .authenticate_runtime(credential, original)
+        let issuer = resources.auth.issuer();
+        let caller = issuer
+            .authenticate_runtime(credential)
             .map_err(InstallCause::Authority)?;
-        let verifier = verifier(&caller, resources.policy)?;
-        let caller = caller
-            .authenticate_native(&verifier)
+        let verifier = verifier(issuer, resources.policy)?;
+        let caller = issuer
+            .authenticate_native(&caller, &verifier, original)
             .await
             .map_err(InstallCause::Authentication)?;
         barrier(&caller, original)?;

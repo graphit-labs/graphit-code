@@ -9,10 +9,8 @@ async fn device_cli_publishes_optional_account_and_logout_without_secret_events(
     let oauth = NativeOAuth::new(&verifier, oauth_limits()).unwrap();
     let cancel = Cancellation::default();
     let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
-    let caller = caller(&f, &ctx);
-    let session = f.auth.issuer().bootstrap_admin(&caller).unwrap();
-    let parent = f.auth.issuer().admin_parent(&caller, &session).unwrap();
-    let manager = NativeProfileManager::new(f.auth.issuer());
+    let caller = caller(&f);
+    let manager = NativeProfileManager::new(f.auth.issuer(), &caller, &ctx).unwrap();
     let mut input = login_args();
     input.device = true;
     let announced = std::cell::RefCell::new(String::new());
@@ -20,7 +18,6 @@ async fn device_cli_publishes_optional_account_and_logout_without_secret_events(
         crate::auth_cli::device::login(
             &input,
             &manager,
-            ProfileManagerAuthority::Admin(&parent),
             &oauth,
             |prompt| {
                 let event = crate::admin_auth::Event::DeviceAuthorization {
@@ -50,42 +47,33 @@ async fn device_cli_publishes_optional_account_and_logout_without_secret_events(
     assert_eq!(b.state.rotation.load(Ordering::SeqCst), 1);
 }
 #[tokio::test]
-async fn device_cli_rejects_local_flags_and_revision_before_request() {
-    for variant in 0..2 {
-        let f = Fixture::new(true);
-        let b = Broker::new().await;
-        seed(&f, &b);
-        let verifier = b.verifier(&f);
-        let oauth = NativeOAuth::new(&verifier, oauth_limits()).unwrap();
-        let cancel = Cancellation::default();
-        let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
-        let caller = caller(&f, &ctx);
-        let session = f.auth.issuer().bootstrap_admin(&caller).unwrap();
-        let parent = f.auth.issuer().admin_parent(&caller, &session).unwrap();
-        let manager = NativeProfileManager::new(f.auth.issuer());
-        let mut input = login_args();
-        input.device = true;
-        if variant == 0 {
-            input.username = Some("untrusted".into());
-        } else {
-            input.expected_revision = Some(u64::MAX);
-        }
-        let before = f.bytes();
-        assert!(
-            crate::auth_cli::device::login(
-                &input,
-                &manager,
-                ProfileManagerAuthority::Admin(&parent),
-                &oauth,
-                |_| panic!("unexpected prompt"),
-                now
-            )
-            .await
-            .is_err()
-        );
-        assert_eq!(f.bytes(), before);
-        assert_eq!(b.state.rotation.load(Ordering::SeqCst), 0);
-    }
+async fn device_cli_rejects_local_flags_before_request() {
+    let f = Fixture::new(true);
+    let b = Broker::new().await;
+    seed(&f, &b);
+    let verifier = b.verifier(&f);
+    let oauth = NativeOAuth::new(&verifier, oauth_limits()).unwrap();
+    let cancel = Cancellation::default();
+    let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
+    let caller = caller(&f);
+    let manager = NativeProfileManager::new(f.auth.issuer(), &caller, &ctx).unwrap();
+    let mut input = login_args();
+    input.device = true;
+    input.username = Some("untrusted".into());
+    let before = f.bytes();
+    assert!(
+        crate::auth_cli::device::login(
+            &input,
+            &manager,
+            &oauth,
+            |_| panic!("unexpected prompt"),
+            now
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(f.bytes(), before);
+    assert_eq!(b.state.rotation.load(Ordering::SeqCst), 0);
 }
 #[tokio::test]
 async fn device_cli_announcement_failure_and_cancel_do_not_publish() {
@@ -97,17 +85,14 @@ async fn device_cli_announcement_failure_and_cancel_do_not_publish() {
         let oauth = NativeOAuth::new(&verifier, oauth_limits()).unwrap();
         let cancel = Cancellation::default();
         let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
-        let caller = caller(&f, &ctx);
-        let session = f.auth.issuer().bootstrap_admin(&caller).unwrap();
-        let parent = f.auth.issuer().admin_parent(&caller, &session).unwrap();
-        let manager = NativeProfileManager::new(f.auth.issuer());
+        let caller = caller(&f);
+        let manager = NativeProfileManager::new(f.auth.issuer(), &caller, &ctx).unwrap();
         let mut input = login_args();
         input.device = true;
         let before = f.bytes();
         let result = crate::auth_cli::device::login(
             &input,
             &manager,
-            ProfileManagerAuthority::Admin(&parent),
             &oauth,
             |_| {
                 if announce_failure {

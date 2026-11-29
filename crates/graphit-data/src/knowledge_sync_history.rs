@@ -10,7 +10,7 @@ use crate::{
     lance_module_store::StoreError,
 };
 use arrow_array::{RecordBatch, StringArray, UInt8Array};
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::{AuthError, Principal};
 use graphit_core::{artifact_store::StoreOwner, file_io::SnapshotContext};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -201,11 +201,11 @@ async fn guarded<T>(
 /// and malformed properties are errors, never a fabricated empty page or EOF.
 pub async fn read_native_knowledge_sync_history(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     query: KnowledgeSyncHistoryQuery,
     limits: KnowledgeIndexReadLimits,
 ) -> Result<KnowledgeSyncHistoryRead, KnowledgeSyncHistoryError> {
-    index::check_read(original, admission)?;
+    let project = index::check_read_project(original, principal)?;
     original
         .required_deadline()
         .map_err(KnowledgeIndexError::Request)?;
@@ -215,12 +215,11 @@ pub async fn read_native_knowledge_sync_history(
         .map(serde_json::from_str)
         .transpose()
         .map_err(|_| KnowledgeSyncHistoryError::InvalidCursor)?;
-    let project = admission.project().map_err(KnowledgeIndexError::from)?;
     let scope = project.scope;
     let corpus = index::local_corpus(scope)?;
     let corpus_binding: [u8; 32] = Sha256::digest(corpus.uri.as_bytes()).into();
     let StoreOwner::Project { project_id } = scope.owner() else {
-        return Err(KnowledgeIndexError::WrongAdmission.into());
+        return Err(KnowledgeIndexError::Auth(AuthError::Denied).into());
     };
     let project_id = project_id.to_string();
     let selection = project.version.version().to_owned();
@@ -244,7 +243,7 @@ pub async fn read_native_knowledge_sync_history(
     if !graphit_core::local_files::directory_exists(&corpus.path)
         .map_err(KnowledgeIndexError::from)?
     {
-        index::check_read(original, admission)?;
+        original.check().map_err(KnowledgeIndexError::from)?;
         return if previous.is_some() {
             Err(KnowledgeSyncHistoryError::HistoryChanged)
         } else {
@@ -252,7 +251,7 @@ pub async fn read_native_knowledge_sync_history(
         };
     };
     let before = || {
-        index::check_read(original, admission)?;
+        original.check().map_err(KnowledgeIndexError::from)?;
 
         Ok(())
     };

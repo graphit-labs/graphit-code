@@ -32,8 +32,6 @@ pub enum ProviderCommand {
         kind: ProviderType,
         #[command(flatten)]
         fields: ProviderFields,
-        #[arg(long)]
-        expected_revision: Option<u64>,
     },
     Update {
         name: String,
@@ -41,8 +39,6 @@ pub enum ProviderCommand {
         kind: Option<ProviderType>,
         #[command(flatten)]
         fields: ProviderFields,
-        #[arg(long)]
-        expected_revision: Option<u64>,
     },
     Remove {
         name: String,
@@ -50,8 +46,6 @@ pub enum ProviderCommand {
         cascade: bool,
         #[arg(long, required = true)]
         yes: bool,
-        #[arg(long)]
-        expected_revision: Option<u64>,
     },
 }
 #[derive(Args, Serialize, Deserialize)]
@@ -62,27 +56,16 @@ pub struct AccountArguments {
 #[derive(Subcommand, Serialize, Deserialize)]
 pub enum AccountCommand {
     List,
-    Show {
-        profile: Option<String>,
-    },
-    Use {
-        profile: String,
-        #[arg(long)]
-        expected_revision: Option<u64>,
-    },
+    Show { profile: Option<String> },
+    Use { profile: String },
 }
 #[derive(Args, Serialize, Deserialize)]
 pub struct LogoutArguments {
     #[arg(long)]
     pub profile: Option<String>,
-    #[arg(long)]
-    pub expected_revision: Option<u64>,
 }
 #[derive(Args, Serialize, Deserialize)]
-pub struct RefreshArguments {
-    #[arg(long)]
-    pub expected_revision: Option<u64>,
-}
+pub struct RefreshArguments {}
 #[derive(Args, Serialize, Deserialize)]
 pub struct LoginArguments {
     /// Authorize with a public user code instead of a loopback callback.
@@ -128,8 +111,6 @@ pub struct LoginArguments {
     pub s3_expires_at: Option<i64>,
     #[arg(long)]
     pub aws_profile: Option<String>,
-    #[arg(long)]
-    pub expected_revision: Option<u64>,
 }
 fn secret(value: &str) -> Result<SecretString, String> {
     if value.is_empty() {

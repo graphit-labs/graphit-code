@@ -3,17 +3,14 @@ use graphit_app::project_retirement::{
     CheckoutCredential, CheckoutRetirementError, CheckoutRetirementInput, retire_checkout,
 };
 use graphit_auth::{
-    AdminSessionPolicy, IssuerAuthorityPolicy, IssuerLimits, Permission, ServiceAdmissionLimits,
-    ServiceAuthorityInput, SourceAuthorityPolicy, TtlPolicy,
+    AuthPolicy, Permission,
     profile::{
-        AiService, LocalCredentials, ProfileCredentials, ProfileData, ProfileExpectation,
-        ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
+        AiService, LocalCredentials, ProfileCredentials, ProfileData, ProviderConfig, ProviderKind,
+        S3Location, S3Source, Secret,
     },
-    store::AuthStore,
 };
 use graphit_core::{
     artifact_store::PublicationScope,
-    auth_document::{AuthDocumentLimits, AuthDocumentStore, publication::AuthPublicationEffect},
     brand::Brand,
     file_lock::Cancellation,
     git_checkout::GitCheckout,
@@ -61,48 +58,18 @@ fn profiles() -> graphit_auth::profile::ProfileLimits {
         profiles: 16,
     }
 }
-fn documents() -> AuthDocumentLimits {
-    AuthDocumentLimits::new(65536).unwrap()
-}
 fn policy(configure: bool) -> StartupPolicy {
     let permissions = if configure {
         vec![Permission::Configure]
     } else {
         vec![]
     };
-    let origin = || SourceAuthorityPolicy {
-        ordinary: &permissions,
-        administrative: &[],
-        sessions: AdminSessionPolicy {
-            lifetime: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-        },
-    };
     StartupPolicy {
-        document: documents(),
         profiles: profiles(),
-        authority: IssuerAuthorityPolicy::new(
-            origin(),
-            origin(),
-            IssuerLimits {
-                max_permissions: 64,
-                max_scope_bytes: 65536,
-                max_parent_bearer_bytes: 4096,
-            },
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 8192,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap(),
-        ttl: TtlPolicy {
-            ttl: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-            refresh_margin: Duration::from_secs(120),
+        authority: AuthPolicy {
+            runtime: permissions.to_vec(),
+            local: permissions.to_vec(),
+            ..AuthPolicy::default()
         },
     }
 }
@@ -186,7 +153,7 @@ impl Fixture {
         );
         projects.push(ProjectPaths::at(&second, &paths).unwrap());
         ids.push(ids[0]);
-        let auth = DaemonAuth::start(&paths, &projects, policy(configure), &ctx).unwrap();
+        let auth = DaemonAuth::start(&paths, policy(configure), &ctx).unwrap();
         let raw = {
             let key = auth.runtime().check(ctx.snapshot()).unwrap();
             String::from_utf8(key.secret(ctx.snapshot()).unwrap().to_vec()).unwrap()
@@ -372,7 +339,7 @@ async fn missing_physical_checkout_is_removed_by_exact_history_without_recreatio
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         if local {
-            publish_local(&f.auth, &f.paths, &ctx);
+            publish_local(&f.auth, &f.paths);
         }
         fs::remove_dir_all(f.projects[0].root()).unwrap();
         let mut registry = ProjectSupervisors::default();
@@ -613,7 +580,7 @@ async fn fresh_request_uses_logical_paths_and_foreign_installation_is_rejected()
     assert!(f.registered(&ctx, 2));
 }
 
-fn publish_local(auth: &DaemonAuth, paths: &InstallationPaths, ctx: &RequestContext<'_>) {
+fn publish_local(auth: &DaemonAuth, paths: &InstallationPaths) {
     let id = InstallationIdentityStore::new(paths)
         .unwrap()
         .load()
@@ -622,15 +589,10 @@ fn publish_local(auth: &DaemonAuth, paths: &InstallationPaths, ctx: &RequestCont
         .unwrap()
         .clone();
     let scope = PublicationScope::installation(paths, id, [paths.root().to_owned()]).unwrap();
-    let store = AuthStore::new(
-        AuthDocumentStore::new(paths.root().to_owned(), documents(), ctx.snapshot()).unwrap(),
-        profiles(),
-        ctx,
-    )
-    .unwrap();
-    let before = store.load(ctx).unwrap();
-    let result = store
-        .mutate(before, ctx, |doc, ctx| {
+    let result = auth
+        .issuer()
+        .store()
+        .mutate(|doc| {
             doc.add_provider(
                 "local".into(),
                 ProviderConfig {
@@ -648,15 +610,8 @@ fn publish_local(auth: &DaemonAuth, paths: &InstallationPaths, ctx: &RequestCont
                         source: S3Source::LocalCredentials,
                     },
                 },
-                doc.revision(),
                 1,
-                ctx,
             )?;
-            let expected = ProfileExpectation {
-                document_revision: doc.revision(),
-                provider_revision: doc.provider("local").unwrap().revision(),
-                profile_revision: None,
-            };
             doc.replace_profile_data(
                 ProfileData {
                     name: "actual-local".into(),
@@ -673,15 +628,13 @@ fn publish_local(auth: &DaemonAuth, paths: &InstallationPaths, ctx: &RequestCont
                         s3: None,
                     }),
                 },
-                expected,
                 1,
-                ctx,
             )?;
-            doc.activate("actual-local", doc.revision(), ctx)?;
+            doc.activate("actual-local")?;
             Ok(())
         })
         .unwrap();
-    assert_eq!(result, AuthPublicationEffect::Applied);
+    assert_eq!(result, graphit_auth::store::AuthPublicationEffect::Applied);
     assert_eq!(auth.installation().owner(), scope.owner());
     assert_eq!(auth.installation().owner_root(), scope.owner_root());
     assert_eq!(auth.installation().brand(), scope.brand());
@@ -692,7 +645,7 @@ async fn actual_local_profile_uses_configure_without_runtime_credential_conversi
     let f = Fixture::new(true);
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
-    publish_local(&f.auth, &f.paths, &ctx);
+    publish_local(&f.auth, &f.paths);
     let mut registry = ProjectSupervisors::default();
     let mut input = f.input();
     input.credential = CheckoutCredential::Local("test-local-key");

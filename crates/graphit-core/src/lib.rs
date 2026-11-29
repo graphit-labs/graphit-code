@@ -3,7 +3,6 @@
 //! Shared, native-library-free contracts for Graphit's Rust implementation.
 
 pub mod artifact_store;
-pub mod auth_document;
 pub mod brand;
 pub mod config;
 pub mod file_io;

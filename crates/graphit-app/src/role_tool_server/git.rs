@@ -1,16 +1,13 @@
 //! Readonly Git SDK consumer under the run's actual InspectGit authority.
 use super::{SelectedProject, State, catalog::Operation, error, parse, require_active};
-use crate::task_server::request::{Credential, Origin};
+use crate::task_server::request::Credential;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gix::status::{Item, index_worktree, tree_index::TrackRenames};
-use graphit_auth::{Permission, ProjectSelection, ScopeInput, VerifiedRoleGrant};
+use graphit_auth::{Permission, ProjectSelection, authorize};
 use graphit_core::{
     artifact_store::PublicationScope, file_io::SnapshotContext, file_lock::Cancellation,
 };
-use graphit_hub::{
-    native::{ContentLimits, RoleCredentialReference},
-    policy::RequestContext,
-};
+use graphit_hub::{native::ContentLimits, policy::RequestContext};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -97,34 +94,16 @@ fn execute(
     let (paths, id, version) = &selected;
     let project =
         PublicationScope::project(paths, *id).map_err(|_| error("project_capture_failed"))?;
-
-    let Origin::Role(reference) = &credential.origin else {
-        return Err(error("role_credential_required"));
-    };
-    let reference = RoleCredentialReference::decode(
-        reference.as_bytes(),
-        state.task.content.max_input_bytes,
-        state.task.role_reference,
-        &original,
-    )
-    .map_err(|_| error("invalid_role_reference"))?;
-    let scope = ScopeInput {
-        installation: state.auth.installation(),
-        project: Some(ProjectSelection {
+    let grant = super::role_principal(
+        state,
+        &credential,
+        ProjectSelection {
             scope: &project,
             version,
-        }),
-        providers: &[],
-        binding: credential.role_binding.unwrap_or(state.task.binding),
-        global_version: "",
-    };
-    let grant = state
-        .auth
-        .issuer()
-        .verify(&credential.bearer, &reference, scope, &original)
-        .map_err(|_| error("authentication_or_permission_denied"))?;
-    grant
-        .authorize(Permission::InspectGit)
+        },
+    )
+    .map_err(|_| error("authentication_or_permission_denied"))?;
+    authorize(&grant, Permission::InspectGit)
         .map_err(|_| error("authentication_or_permission_denied"))?;
     #[cfg(test)]
     {
@@ -135,9 +114,6 @@ fn execute(
         }
     }
     original.snapshot().check().map_err(failure)?;
-    grant
-        .authorize(Permission::InspectGit)
-        .map_err(|_| error("authentication_or_permission_denied"))?;
     require_active(state, &selected)?;
     let comparison = match operation {
         Operation::GitStatus => {
@@ -148,7 +124,6 @@ fn execute(
         _ => return Err(error("unknown_tool")),
     };
     let read = Reader {
-        grant: &grant,
         original: Arc::clone(original.snapshot()),
         interrupt,
         limits: state.task.content,
@@ -164,9 +139,6 @@ fn execute(
             let mut entries = Vec::new();
             for item in &changes {
                 read.check().map_err(failure)?;
-                grant
-                    .authorize(Permission::InspectGit)
-                    .map_err(|_| error("authentication_or_permission_denied"))?;
                 let (phase, path, kind) = status_fact(item);
                 if path.len() > read.limits.max_scalar_bytes {
                     return Err(failure(io::ErrorKind::InvalidInput.into()));
@@ -205,9 +177,6 @@ fn execute(
         }
     }
     read.check().map_err(failure)?;
-    grant
-        .authorize(Permission::InspectGit)
-        .map_err(|_| error("authentication_or_permission_denied"))?;
     require_active(state, &selected)?;
     Ok(result)
 }
@@ -264,19 +233,14 @@ fn sanitize(repo: &mut gix::Repository) -> io::Result<()> {
     Ok(())
 }
 #[derive(Clone)]
-struct Reader<'a> {
-    grant: &'a VerifiedRoleGrant<'a>,
+struct Reader {
     original: Arc<SnapshotContext>,
     interrupt: Arc<AtomicBool>,
     limits: ContentLimits,
 }
-impl Reader<'_> {
+impl Reader {
     fn check(&self) -> io::Result<()> {
-        self.original.check()?;
-        self.grant
-            .authorize(Permission::InspectGit)
-            .map(|_| ())
-            .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))
+        self.original.check()
     }
     fn check_worktree(&self, repo: &gix::Repository) -> io::Result<()> {
         self.check()?;
@@ -296,7 +260,7 @@ impl Reader<'_> {
     }
 }
 struct Collect<'a> {
-    read: &'a Reader<'a>,
+    read: &'a Reader,
     items: Vec<Item>,
     first: Option<io::Error>,
 }
@@ -327,12 +291,12 @@ impl<'index> gix::status::plumbing::index_as_worktree_with_renames::VisitEntry<'
     }
 }
 #[derive(Clone)]
-struct Submodules<'a> {
+struct Submodules {
     repo: gix::ThreadSafeRepository,
-    read: Reader<'a>,
+    read: Reader,
     depth: usize,
 }
-impl gix::status::plumbing::index_as_worktree::traits::SubmoduleStatus for Submodules<'_> {
+impl gix::status::plumbing::index_as_worktree::traits::SubmoduleStatus for Submodules {
     type Output = gix::submodule::Status;
     fn status(
         &mut self,
@@ -388,7 +352,7 @@ impl gix::status::plumbing::index_as_worktree::traits::SubmoduleStatus for Submo
         Ok(status.is_dirty().and_then(|dirty| dirty.then_some(status)))
     }
 }
-fn scan(repo: &gix::Repository, read: &Reader<'_>, depth: usize) -> io::Result<Vec<Item>> {
+fn scan(repo: &gix::Repository, read: &Reader, depth: usize) -> io::Result<Vec<Item>> {
     read.check()?;
     if depth > read.limits.max_depth {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -560,7 +524,7 @@ fn entry_kinds(item: &Item) -> (Option<&'static str>, Option<&'static str>) {
         _ => (None, None),
     }
 }
-fn encode(bytes: &[u8], read: &Reader<'_>) -> io::Result<String> {
+fn encode(bytes: &[u8], read: &Reader) -> io::Result<String> {
     read.check()?;
     let size = base64::encoded_len(bytes.len(), true).ok_or(io::ErrorKind::InvalidInput)?;
     if size > read.limits.max_output_bytes {
@@ -575,7 +539,7 @@ fn encode(bytes: &[u8], read: &Reader<'_>) -> io::Result<String> {
     Ok(output)
 }
 struct Writer<'a, W> {
-    read: &'a Reader<'a>,
+    read: &'a Reader,
     bytes: W,
     written: usize,
     first: Option<io::Error>,
@@ -608,7 +572,7 @@ impl<W: Write> Write for Writer<'_, W> {
         self.read.check()
     }
 }
-fn render(value: &impl Serialize, read: &Reader<'_>) -> io::Result<Value> {
+fn render(value: &impl Serialize, read: &Reader) -> io::Result<Value> {
     let mut writer = Writer {
         read,
         bytes: io::sink(),
@@ -644,7 +608,7 @@ struct DiffOutput<'a> {
     comparison: Comparison,
     patches: &'a [Patch],
 }
-fn diff(repo: &gix::Repository, read: &Reader<'_>, comparison: Comparison) -> io::Result<Value> {
+fn diff(repo: &gix::Repository, read: &Reader, comparison: Comparison) -> io::Result<Value> {
     read.check()?;
     let index = repo.index_or_empty().map_err(sdk)?;
     if index
@@ -787,7 +751,7 @@ fn diff(repo: &gix::Repository, read: &Reader<'_>, comparison: Comparison) -> io
 #[allow(clippy::too_many_arguments)]
 fn patch(
     repo: &gix::Repository,
-    read: &Reader<'_>,
+    read: &Reader,
     path: &gix::bstr::BStr,
     old: gix::hash::ObjectId,
     old_mode: gix::objs::tree::EntryKind,

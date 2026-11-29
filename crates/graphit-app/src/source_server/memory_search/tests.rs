@@ -4,7 +4,7 @@ use crate::foreground_source::foreground_memory_jobs_tests::{
     model_fixture, model_peer::ModelPeer,
 };
 use graphit_auth::{
-    Permission, ProjectWriteOperation, ServiceOrigin, ServiceRuleInput,
+    Permission,
     profile::{LocalDevice, LocalExecution},
 };
 use graphit_core::{
@@ -23,37 +23,6 @@ use rmcp::{
 };
 use std::{collections::HashMap, num::NonZeroU64};
 use tokio::net::TcpStream;
-
-#[test]
-fn nested_store_interruption_preserves_memory_mcp_error_codes() {
-    use graphit_auth::{ServiceUseError, store::AuthStoreError};
-    use graphit_core::auth_document::AuthDocumentError;
-    for (cause, interrupted) in [
-        (AuthDocumentError::Cancelled, true),
-        (AuthDocumentError::Deadline, true),
-        (AuthDocumentError::Denied, false),
-        (AuthDocumentError::Conflict, false),
-    ] {
-        for model in [false, true] {
-            let service = ServiceUseError::Store(AuthStoreError::Core(cause));
-            let error = if model {
-                SearchError::Model(EmbeddingServiceError::Service(service))
-            } else {
-                SearchError::Service(service)
-            };
-            let response = error.response();
-            assert_eq!(response.is_error, Some(true));
-            let expected = if interrupted {
-                "request_cancelled_or_expired"
-            } else if model {
-                "model_failed"
-            } else {
-                "service_denied"
-            };
-            assert_eq!(response.structured_content.unwrap()["code"], expected);
-        }
-    }
-}
 
 type SourceFixture = super::super::test_fixture::Fixture;
 
@@ -87,27 +56,12 @@ pub(in crate::source_server) struct Fixture {
     _bundle: model_fixture::Fixture,
 }
 impl Fixture {
-    pub(in crate::source_server) async fn new(local_embedding: bool) -> Self {
-        let execution = LocalExecution {
-            device: LocalDevice::Cpu,
-            device_id: 0,
-        };
-        let rules: Vec<_> = [ServiceOrigin::Runtime, ServiceOrigin::Local]
-            .into_iter()
-            .filter(|origin| local_embedding || *origin == ServiceOrigin::Runtime)
-            .map(|origin| ServiceRuleInput::Local {
-                origin,
-                provider: "cpu",
-                purpose: ServicePurpose::Embedding,
-                execution,
-            })
-            .collect();
-        let mut source = super::super::test_fixture::fixture_with_projects_and_rules(
+    pub(in crate::source_server) async fn new() -> Self {
+        let mut source = super::super::test_fixture::fixture_with_projects(
             &[Permission::Read(Module::Memory), Permission::WriteMemory],
             Brand::default(),
             NativeBinding::KiroV3,
             &["first-memory", "second-memory"],
-            &rules,
         );
         local_profile(&source);
         let mut bundle = model_fixture::Fixture::metadata(model_api::TaskKind::Embedding);
@@ -178,54 +132,13 @@ impl Fixture {
 }
 
 fn local_profile(source: &SourceFixture) {
-    use graphit_auth::{
-        profile::{
-            AiService, LocalCredentials, ProfileCredentials, ProfileData, ProfileExpectation,
-            ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
-        },
-        store::AuthStore,
+    use graphit_auth::profile::{
+        AiService, LocalCredentials, ProfileCredentials, ProfileData, ProviderConfig, ProviderKind,
+        S3Location, S3Source, Secret,
     };
-    use graphit_core::auth_document::{AuthDocumentLimits, AuthDocumentStore};
-    let cancel = Cancellation::default();
-    let request = RequestContext::new(
-        source.server.0.policy.content,
-        &cancel,
-        Instant::now() + Duration::from_secs(30),
-    )
-    .unwrap();
-    let installation = source.auth.installation();
-    let graphit_core::artifact_store::StoreOwner::Installation { installation_id } =
-        installation.owner()
-    else {
-        panic!("actual installation")
-    };
-    let scope = PublicationScope::installation(
-        &source.paths,
-        installation_id.clone(),
-        installation.allowed_roots().map(ToOwned::to_owned),
-    )
-    .unwrap();
-    let store = AuthStore::new(
-        AuthDocumentStore::new(
-            scope.owner_root().to_owned(),
-            AuthDocumentLimits::new(1048576).unwrap(),
-            request.snapshot(),
-        )
-        .unwrap(),
-        ProfileLimits {
-            bytes: 1048576,
-            nodes: 65536,
-            scalar_bytes: 65536,
-            collection_entries: 1024,
-            providers: 16,
-            profiles: 16,
-        },
-        &request,
-    )
-    .unwrap();
-    let observed = store.load(&request).unwrap();
+    let store = source.auth.issuer().store();
     store
-        .mutate(observed, &request, |doc, request| {
+        .mutate(|doc| {
             doc.add_provider(
                 "cpu".into(),
                 ProviderConfig {
@@ -246,15 +159,8 @@ fn local_profile(source: &SourceFixture) {
                         source: S3Source::LocalCredentials,
                     },
                 },
-                doc.revision(),
                 1,
-                request,
             )?;
-            let expected = ProfileExpectation {
-                document_revision: doc.revision(),
-                provider_revision: doc.provider("cpu").unwrap().revision(),
-                profile_revision: None,
-            };
             doc.replace_profile_data(
                 ProfileData {
                     name: "local".into(),
@@ -273,18 +179,16 @@ fn local_profile(source: &SourceFixture) {
                         s3: None,
                     }),
                 },
-                expected,
                 1,
-                request,
             )?;
-            doc.activate("local", doc.revision(), request)?;
+            doc.activate("local")?;
             Ok(())
         })
         .unwrap();
 }
 
 macro_rules! admissions {
-    ($source:ident,$index:expr,$cancel:ident,$request:ident,$issuer:ident,$caller:ident,$authority:ident,$read:ident,$write:ident) => {
+    ($source:ident,$index:expr,$cancel:ident,$request:ident,$issuer:ident,$read:ident,$write:ident) => {
         let $cancel = Cancellation::default();
         let $request = RequestContext::new(
             $source.server.0.policy.content,
@@ -293,29 +197,17 @@ macro_rules! admissions {
         )
         .unwrap();
         let $issuer = $source.auth.issuer();
-        let $caller = $issuer
-            .authenticate_runtime(&$source.raw, &$request)
-            .unwrap();
         let (paths, id, version) = &$source.projects[$index];
         let live = PublicationScope::project(paths, *id).unwrap();
-
-        let scope = ScopeInput {
-            installation: $source.auth.installation(),
-            project: Some(ProjectSelection {
+        let $write = $issuer
+            .authenticate_runtime(&$source.raw)
+            .unwrap()
+            .with_project(ProjectSelection {
                 scope: &live,
                 version,
-            }),
-            providers: &[],
-            binding: $source.server.0.policy.binding,
-            global_version: "",
-        };
-        let $authority = ProjectRecordAuthority::new($issuer);
-        let $read = $authority
-            .admit_authenticated_read(&$caller, &$request, scope, ProjectReadModule::Memory)
+            })
             .unwrap();
-        let $write = $authority
-            .admit_authenticated_write(&$caller, &$request, scope, ProjectWriteOperation::Memory)
-            .unwrap();
+        let $read = &$write;
     };
 }
 
@@ -345,9 +237,7 @@ pub(in crate::source_server) async fn create(
     key: &str,
     body: &str,
 ) -> Memory {
-    admissions!(
-        source, index, cancel, request, _issuer, _caller, _authority, _read, write
-    );
+    admissions!(source, index, cancel, request, _issuer, _read, write);
     NativeMemoryStore::create(
         request.snapshot(),
         &write,
@@ -363,9 +253,7 @@ async fn update(
     memory: &Memory,
     change: UpdateMemory,
 ) -> Memory {
-    admissions!(
-        source, index, cancel, request, _issuer, _caller, _authority, _read, write
-    );
+    admissions!(source, index, cancel, request, _issuer, _read, write);
     NativeMemoryStore::update(
         request.snapshot(),
         &write,
@@ -389,13 +277,8 @@ fn change(_memory: &Memory, _key: &str, body: &str) -> UpdateMemory {
 }
 async fn embed(f: &Fixture, index: usize) {
     let source = &f.source;
-    admissions!(
-        source, index, cancel, request, issuer, caller, _authority, read, write
-    );
-    let mut service = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = service.local().unwrap();
+    admissions!(source, index, cancel, request, issuer, _read, write);
+    let service = issuer.service(&write, ServicePurpose::Embedding).unwrap();
     let model = MemoryEmbeddingModel::new(
         request.snapshot(),
         crate::foreground_memory_jobs::MemoryJobResources::memory_identity(
@@ -410,7 +293,6 @@ async fn embed(f: &Fixture, index: usize) {
     .unwrap();
     model
         .index(
-            &read,
             &write,
             read_limits(&source.server.0).unwrap(),
             write_limits(source),
@@ -422,7 +304,8 @@ async fn embed(f: &Fixture, index: usize) {
                     .unwrap()
                     .client
                     .embed(
-                        &lease,
+                        &service,
+                        request.snapshot(),
                         source.auth.runtime(),
                         &f.resources.local.as_ref().unwrap().expected,
                         operation,
@@ -437,9 +320,7 @@ async fn embed(f: &Fixture, index: usize) {
 }
 async fn incompatible_header_with_real_rpc_vectors(f: &Fixture, index: usize) {
     let source = &f.source;
-    admissions!(
-        source, index, cancel, request, issuer, caller, _authority, read, write
-    );
+    admissions!(source, index, cancel, request, issuer, read, write);
     // Only the SDK identity header is deliberately incompatible. Vectors come from the actual model RPC.
     let identity = MemoryEmbeddingIdentity::new(
         [0xa5; 32],
@@ -461,7 +342,7 @@ async fn incompatible_header_with_real_rpc_vectors(f: &Fixture, index: usize) {
     .unwrap();
     let MemoryEmbeddingCorpusRead::Published(mut corpus) = NativeMemoryStore::capture_embeddings(
         request.snapshot(),
-        &read,
+        read,
         identity,
         read_limits(&source.server.0).unwrap(),
     )
@@ -469,13 +350,10 @@ async fn incompatible_header_with_real_rpc_vectors(f: &Fixture, index: usize) {
     .unwrap() else {
         panic!("actual corpus")
     };
-    let mut service = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = service.local().unwrap();
+    let service = issuer.service(&write, ServicePurpose::Embedding).unwrap();
     let mut attachments = Vec::new();
     while let Some(documents) = corpus
-        .next_documents(request.snapshot(), &read)
+        .next_documents(request.snapshot(), read)
         .await
         .unwrap()
     {
@@ -496,7 +374,8 @@ async fn incompatible_header_with_real_rpc_vectors(f: &Fixture, index: usize) {
             .unwrap()
             .client
             .embed(
-                &lease,
+                &service,
+                request.snapshot(),
                 source.auth.runtime(),
                 &f.resources.local.as_ref().unwrap().expected,
                 graphit_daemon::model_service::EmbedOperation {
@@ -531,9 +410,7 @@ async fn incompatible_header_with_real_rpc_vectors(f: &Fixture, index: usize) {
     .unwrap();
 }
 async fn physical_empty(source: &SourceFixture, index: usize) {
-    admissions!(
-        source, index, cancel, request, _issuer, _caller, _authority, _read, write
-    );
+    admissions!(source, index, cancel, request, _issuer, _read, write);
     let mut limits = write_limits(source);
     limits.max_row_bytes = NonZeroUsize::MIN;
     assert!(matches!(
@@ -609,7 +486,7 @@ async fn query(
 
 #[tokio::test]
 async fn actual_memory_modes_http_rpc_preserve_archive_channels_filters_and_unavailable() {
-    let f = Fixture::new(true).await;
+    let f = Fixture::new().await;
     let first = create(&f.source, 0, "archive-first", "Nebula").await;
     let other = create(&f.source, 0, "semantic-only", "unrelated").await;
     let mut changed = change(&first, "archive-second", "current unrelated body");
@@ -750,9 +627,7 @@ async fn actual_memory_modes_http_rpc_preserve_archive_channels_filters_and_unav
     embed(&f, 0).await;
     {
         let source = &f.source;
-        admissions!(
-            source, 0, cancel, request, _issuer, _caller, _authority, _read, write
-        );
+        admissions!(source, 0, cancel, request, _issuer, _read, write);
         NativeMemoryStore::delete(request.snapshot(), &write, third.id, write_limits(source))
             .await
             .unwrap();
@@ -850,7 +725,7 @@ async fn actual_memory_no_model_fts_and_closed_model_absence_empty_are_distinct(
     runtime.cancel().await.unwrap();
     denied.server.shutdown().await.unwrap();
     serving.await.unwrap().unwrap();
-    let mut f = Fixture::new(true).await;
+    let mut f = Fixture::new().await;
     physical_empty(&f.source, 1).await;
     f.model.shutdown().await.unwrap();
     assert!(
@@ -928,31 +803,6 @@ async fn actual_memory_fts_resolves_retained_version_without_crossing_project_id
     let main = create(&source, 0, "main-only", "MainOnlyMarker").await;
     let (runtime, serving) = client(&source.server, &source.raw, false).await;
     let current_root = NativePath::new(source.projects[0].0.root().to_owned()).unwrap();
-    let selected_but_untrusted = query(
-        &runtime,
-        json!({"text":"FeatureOnlyMarker","top_k":4,
-            "project_dir":current_root,"project_version":"feature/worktree"}),
-        true,
-    )
-    .await;
-    assert_eq!(selected_but_untrusted["error"]["code"], "access_denied");
-    let registration = RequestContext::new(
-        source.server.0.policy.content,
-        &cancel,
-        Instant::now() + source.server.0.policy.timeout,
-    )
-    .unwrap();
-    let caller = source
-        .auth
-        .issuer()
-        .authenticate_runtime(&source.raw, &registration)
-        .unwrap();
-    let scope = PublicationScope::project(&source.projects[2].0, id).unwrap();
-
-    source
-        .auth
-        .trust_project_root(&caller, &registration, &scope)
-        .unwrap();
     let feature = create(&source, 2, "feature-only", "FeatureOnlyMarker").await;
     assert_ne!(main.id, feature.id);
     let found = query(
@@ -1008,7 +858,7 @@ async fn actual_memory_fts_resolves_retained_version_without_crossing_project_id
 
 #[tokio::test]
 async fn actual_memory_closed_wire_separate_service_and_permission() {
-    let f = Fixture::new(false).await;
+    let f = Fixture::new().await;
     let (runtime, serving) = client(&f.source.server, &f.source.raw, false).await;
     for value in [
         json!({"text":"","top_k":1}),
@@ -1036,15 +886,6 @@ async fn actual_memory_closed_wire_separate_service_and_permission() {
         query(&local, json!({"text":"x","top_k":1}), false).await["kind"],
         "no_corpus"
     );
-    assert_eq!(
-        query(
-            &local,
-            json!({"text":"x","top_k":1,"mode":"semantic"}),
-            true
-        )
-        .await["error"]["code"],
-        "service_denied"
-    );
     let (bad, bad_serving) = client(&f.source.server, "invalid-runtime-bearer", false).await;
     assert_eq!(
         query(&bad, json!({"text":"x","top_k":1}), true).await["error"]["code"],
@@ -1062,7 +903,7 @@ async fn actual_memory_closed_wire_separate_service_and_permission() {
 
 #[tokio::test]
 async fn actual_memory_deadline_and_cancel_join() {
-    let mut f = Fixture::new(false).await;
+    let mut f = Fixture::new().await;
     Arc::get_mut(&mut f.source.server.0).unwrap().policy.timeout = Duration::from_millis(500);
     let (runtime, serving) = client(&f.source.server, &f.source.raw, false).await;
     // The registry protects retained handles, not semantic computation.

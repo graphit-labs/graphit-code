@@ -2,15 +2,10 @@
 use super::*;
 use crate::native_install_http::auth_fixture as native_support;
 use graphit_auth::{
-    CredentialSource, ExternalEffect, Permission, ProjectWriteOperation, RemoteServiceBindingInput,
-    ServiceOrigin, ServicePurpose, ServiceRuleInput, ServiceUseError, UserMemoryWriteOperation,
-    profile::*,
-    store::{AuthStore, AuthStoreError},
+    ExternalEffect, Permission, Principal, profile::*, store::AuthPublicationEffect,
 };
-use graphit_core::{
-    artifact_store::{StoreOwner, UserIdentity},
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
-};
+use graphit_core::artifact_store::{StoreOwner, UserIdentity};
+use graphit_daemon::auth_startup::DaemonAuth;
 use graphit_daemon::broker_verifiers::BrokerVerifierCache;
 use graphit_records::{
     memory_attributes::{MemoryAttributes, MemoryClass},
@@ -24,32 +19,14 @@ use std::num::NonZeroUsize;
 
 type SourceFixture = super::super::super::test_fixture::Fixture;
 
-fn configured_native(
-    permissions: &[Permission],
-    providers: &[(&str, &native_support::Broker)],
-) -> SourceFixture {
+fn configured_native(permissions: &[Permission]) -> SourceFixture {
     let mut permissions = permissions.to_vec();
     permissions.push(Permission::External(ExternalEffect::RemoteRequest));
-    let rules: Vec<_> = providers
-        .iter()
-        .map(|&(provider, broker)| ServiceRuleInput::Remote {
-            origin: ServiceOrigin::Runtime,
-            binding: RemoteServiceBindingInput::Broker {
-                provider,
-                purpose: ServicePurpose::RecordStorage,
-                endpoint: &broker.origin,
-                resource: None,
-            },
-            credential: CredentialSource::NativeAccess,
-            incoming: None,
-        })
-        .collect();
-    let source = super::super::super::test_fixture::fixture_with_projects_and_rules(
+    let source = super::super::super::test_fixture::fixture_with_projects(
         &permissions,
         Brand::default(),
         NativeBinding::KiroV3,
         &["project"],
-        &rules,
     );
     source
         .auth
@@ -89,28 +66,24 @@ fn memory(key: &str, body: &str, mandatory: bool) -> CreateMemory {
         references: None,
     }
 }
-fn capture_user(
+/// The runtime owner verified through the active Broker profile's Native login.
+async fn native_user(
     source: &SourceFixture,
-    caller: &graphit_auth::AuthenticatedCaller<'_>,
-) -> PublicationScope {
-    let subject = source
-        .auth
-        .issuer()
-        .user_from_authenticated(caller)
-        .unwrap();
-    let StoreOwner::Installation { installation_id } = source.auth.installation().owner() else {
-        unreachable!()
+    cache: &BrokerVerifierCache,
+    request: &RequestContext<'_>,
+) -> Principal {
+    let issuer = source.auth.issuer();
+    let caller = issuer.authenticate_runtime(&source.raw).unwrap();
+    let snapshot = issuer.store().load().unwrap();
+    let (provider, _) = snapshot.document().active().unwrap();
+    let ProviderKind::Broker(binding) = &provider.config().kind else {
+        panic!("active Broker profile")
     };
-    PublicationScope::user(
-        &source.paths,
-        installation_id.clone(),
-        UserIdentity::new(
-            subject.issuer().unwrap().to_owned(),
-            subject.subject().unwrap().to_owned(),
-        )
-        .unwrap(),
-    )
-    .unwrap()
+    let verifier = cache.get_native(binding, provider.revision()).unwrap();
+    issuer
+        .authenticate_native(&caller, &verifier, request)
+        .await
+        .unwrap()
 }
 async fn seed_user(
     source: &SourceFixture,
@@ -118,57 +91,23 @@ async fn seed_user(
     request: &RequestContext<'_>,
     input: CreateMemory,
 ) -> Memory {
-    let caller = source
-        .auth
-        .issuer()
-        .authenticate_runtime(&source.raw, request)
-        .unwrap();
-    let (binding, revision) = caller.native_provider().unwrap();
-    let verifier = cache.get_native(&binding, revision).unwrap();
-    let caller = caller.authenticate_native(&verifier).await.unwrap();
-    let live = capture_user(source, &caller);
-
-    let write = source
-        .auth
-        .issuer()
-        .admit_authenticated_user_memory_write(
-            &caller,
-            request,
-            &live,
-            UserMemoryWriteOperation::Memory,
-        )
-        .unwrap();
+    let write = native_user(source, cache, request).await;
     NativeUserMemoryStore::create(request.snapshot(), &write, input, write_limits(source))
         .await
         .unwrap()
 }
 async fn seed_project(source: &SourceFixture, request: &RequestContext<'_>) {
-    let policy = &source.server.0.policy;
     let (paths, id, version) = &source.projects[0];
     let live = PublicationScope::project(paths, *id).unwrap();
-
-    let caller = source
+    let admission = source
         .auth
         .issuer()
-        .authenticate_runtime(&source.raw, request)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(source.auth.issuer());
-    let admission = authority
-        .admit_authenticated_write(
-            &caller,
-            request,
-            ScopeInput {
-                installation: source.auth.installation(),
-                project: Some(ProjectSelection {
-                    scope: &live,
-                    version,
-                }),
-                providers: &[],
-                binding: policy.binding,
-                global_version: "",
-            },
-            ProjectWriteOperation::Memory,
-        )
+        .authenticate_runtime(&source.raw)
+        .unwrap()
+        .with_project(ProjectSelection {
+            scope: &live,
+            version,
+        })
         .unwrap();
     NativeMemoryStore::create(
         request.snapshot(),
@@ -185,26 +124,7 @@ async fn delete_user(
     request: &RequestContext<'_>,
     current: &Memory,
 ) {
-    let caller = source
-        .auth
-        .issuer()
-        .authenticate_runtime(&source.raw, request)
-        .unwrap();
-    let (binding, revision) = caller.native_provider().unwrap();
-    let verifier = cache.get_native(&binding, revision).unwrap();
-    let caller = caller.authenticate_native(&verifier).await.unwrap();
-    let live = capture_user(source, &caller);
-
-    let write = source
-        .auth
-        .issuer()
-        .admit_authenticated_user_memory_write(
-            &caller,
-            request,
-            &live,
-            UserMemoryWriteOperation::Memory,
-        )
-        .unwrap();
+    let write = native_user(source, cache, request).await;
     NativeUserMemoryStore::delete(request.snapshot(), &write, current.id, write_limits(source))
         .await
         .unwrap();
@@ -214,21 +134,7 @@ async fn user_list(
     cache: &BrokerVerifierCache,
     request: &RequestContext<'_>,
 ) -> UserMemoryListRead {
-    let caller = source
-        .auth
-        .issuer()
-        .authenticate_runtime(&source.raw, request)
-        .unwrap();
-    let (binding, revision) = caller.native_provider().unwrap();
-    let verifier = cache.get_native(&binding, revision).unwrap();
-    let caller = caller.authenticate_native(&verifier).await.unwrap();
-    let live = capture_user(source, &caller);
-
-    let read = source
-        .auth
-        .issuer()
-        .admit_authenticated_user_memory_read(&caller, request, &live)
-        .unwrap();
+    let read = native_user(source, cache, request).await;
     NativeUserMemoryStore::list(
         request.snapshot(),
         &read,
@@ -248,26 +154,7 @@ async fn update_body(
     current: &Memory,
     body: &str,
 ) -> Memory {
-    let caller = source
-        .auth
-        .issuer()
-        .authenticate_runtime(&source.raw, request)
-        .unwrap();
-    let (binding, revision) = caller.native_provider().unwrap();
-    let verifier = cache.get_native(&binding, revision).unwrap();
-    let caller = caller.authenticate_native(&verifier).await.unwrap();
-    let live = capture_user(source, &caller);
-
-    let write = source
-        .auth
-        .issuer()
-        .admit_authenticated_user_memory_write(
-            &caller,
-            request,
-            &live,
-            UserMemoryWriteOperation::Memory,
-        )
-        .unwrap();
+    let write = native_user(source, cache, request).await;
     NativeUserMemoryStore::update(
         request.snapshot(),
         &write,
@@ -310,41 +197,11 @@ fn assert_no_context(result: &CallToolResult) {
         }
     }
 }
-fn native_store(source: &SourceFixture, request: &RequestContext<'_>) -> AuthStore {
-    let StoreOwner::Installation { installation_id } = source.auth.installation().owner() else {
-        unreachable!()
-    };
-    let live = PublicationScope::installation(
-        &source.paths,
-        installation_id.clone(),
-        source
-            .auth
-            .installation()
-            .allowed_roots()
-            .map(ToOwned::to_owned),
-    )
-    .unwrap();
-    AuthStore::new(
-        AuthDocumentStore::new(
-            live.owner_root().to_owned(),
-            AuthDocumentLimits::new(1048576).unwrap(),
-            request.snapshot(),
-        )
-        .unwrap(),
-        ProfileLimits {
-            bytes: 1048576,
-            nodes: 65536,
-            scalar_bytes: 65536,
-            collection_entries: 1024,
-            providers: 16,
-            profiles: 16,
-        },
-        request,
-    )
-    .unwrap()
+fn native_store(source: &SourceFixture, _request: &RequestContext<'_>) -> Arc<DaemonAuth> {
+    Arc::clone(&source.auth)
 }
 fn native_profile(
-    store: &AuthStore,
+    store: &DaemonAuth,
     broker: &native_support::Broker,
     key: &str,
     audience: &str,
@@ -370,12 +227,15 @@ fn native_profile(
                 access_token: Secret::new(broker.token(expiry, audience).into()),
                 refresh_token: None,
                 id_token: Secret::new("historical-fixture-id-token".into()),
-                expires_at: expiry.try_into().unwrap(),
+                expires_at: (expiry * 1_000_000).try_into().unwrap(),
             },
         },
     };
+    let _ = request;
     let result = store
-        .mutate(store.load(request).unwrap(), request, |doc, request| {
+        .issuer()
+        .store()
+        .mutate(|doc| {
             if doc.provider(key).is_none() {
                 doc.add_provider(
                     key.into(),
@@ -391,27 +251,17 @@ fn native_profile(
                             source: S3Source::BrokerScope,
                         },
                     },
-                    doc.revision(),
                     1,
-                    request,
                 )?;
             }
-            let expected = ProfileExpectation {
-                document_revision: doc.revision(),
-                provider_revision: doc.provider(key).unwrap().revision(),
-                profile_revision: doc.profile(key).map(|profile| profile.revision()),
-            };
             let updated = doc
                 .profile(key)
                 .map_or(1, |profile| profile.updated_at() + 1);
-            doc.replace_profile_data(data, expected, updated, request)?;
-            doc.activate(key, doc.revision(), request)
+            doc.replace_profile_data(data, updated)?;
+            doc.activate(key)
         })
         .unwrap();
-    assert_eq!(
-        result,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-    );
+    assert_eq!(result, AuthPublicationEffect::Applied);
 }
 fn cache(source: &SourceFixture) -> Arc<BrokerVerifierCache> {
     Arc::new(BrokerVerifierCache::new(
@@ -437,15 +287,12 @@ fn cache(source: &SourceFixture) -> Arc<BrokerVerifierCache> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_user_mandatory_context_is_current_complete_and_readonly_over_mcp_cli() {
     let broker = native_support::Broker::start().await;
-    let mut source = configured_native(
-        &[
-            Permission::Read(Module::Memory),
-            Permission::WriteMemory,
-            Permission::ReadUser,
-            Permission::MutateUser,
-        ],
-        &[("native", &broker)],
-    );
+    let mut source = configured_native(&[
+        Permission::Read(Module::Memory),
+        Permission::WriteMemory,
+        Permission::ReadUser,
+        Permission::MutateUser,
+    ]);
     let cancel = Cancellation::default();
     let original = request_context(&source, &cancel);
     let store = native_store(&source, &original);
@@ -603,7 +450,7 @@ async fn native_user_permissions_and_signed_tokens_fail_whole_context() {
         if mode != "no_read_memory" {
             permissions.push(Permission::Read(Module::Memory));
         }
-        let mut source = configured_native(&permissions, &[("native", &broker)]);
+        let mut source = configured_native(&permissions);
         let cancel = Cancellation::default();
         let original = request_context(&source, &cancel);
         let store = native_store(&source, &original);
@@ -735,10 +582,7 @@ async fn native_user_identity_and_installation_changes_never_forward_previous_co
         Permission::ReadUser,
         Permission::MutateUser,
     ];
-    let mut source = configured_native(
-        &permissions,
-        &[("identity-a", &first), ("identity-b", &second)],
-    );
+    let mut source = configured_native(&permissions);
     let cancel = Cancellation::default();
     let original = request_context(&source, &cancel);
     let store = native_store(&source, &original);
@@ -804,7 +648,7 @@ async fn native_user_identity_and_installation_changes_never_forward_previous_co
     connection.cancel().await.unwrap();
     source.server.shutdown().await.unwrap();
     serving.await.unwrap().unwrap();
-    let mut other = configured_native(&permissions, &[("identity-a", &first)]);
+    let mut other = configured_native(&permissions);
     let other_original = request_context(&other, &cancel);
     let other_store = native_store(&other, &other_original);
     native_profile(
@@ -834,9 +678,12 @@ async fn native_user_identity_and_installation_changes_never_forward_previous_co
     second.shutdown().await;
 }
 
-fn local_profile(store: &AuthStore, request: &RequestContext<'_>) {
+fn local_profile(store: &DaemonAuth, request: &RequestContext<'_>) {
+    let _ = request;
     let result = store
-        .mutate(store.load(request).unwrap(), request, |doc, request| {
+        .issuer()
+        .store()
+        .mutate(|doc| {
             doc.add_provider(
                 "local-service".into(),
                 ProviderConfig {
@@ -854,15 +701,8 @@ fn local_profile(store: &AuthStore, request: &RequestContext<'_>) {
                         source: S3Source::LocalCredentials,
                     },
                 },
-                doc.revision(),
                 1,
-                request,
             )?;
-            let expected = ProfileExpectation {
-                document_revision: doc.revision(),
-                provider_revision: doc.provider("local-service").unwrap().revision(),
-                profile_revision: None,
-            };
             doc.replace_profile_data(
                 ProfileData {
                     name: "own-local".into(),
@@ -879,32 +719,24 @@ fn local_profile(store: &AuthStore, request: &RequestContext<'_>) {
                         s3: None,
                     }),
                 },
-                expected,
                 1,
-                request,
             )?;
-            doc.activate("own-local", doc.revision(), request)
+            doc.activate("own-local")
         })
         .unwrap();
-    assert_eq!(
-        result,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-    );
+    assert_eq!(result, AuthPublicationEffect::Applied);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_user_local_origin_and_local_mode_never_load_previous_native_user() {
     let broker = native_support::Broker::start().await;
     for local_origin in [false, true] {
-        let mut source = configured_native(
-            &[
-                Permission::Read(Module::Memory),
-                Permission::WriteMemory,
-                Permission::ReadUser,
-                Permission::MutateUser,
-            ],
-            &[("native", &broker)],
-        );
+        let mut source = configured_native(&[
+            Permission::Read(Module::Memory),
+            Permission::WriteMemory,
+            Permission::ReadUser,
+            Permission::MutateUser,
+        ]);
         let cancel = Cancellation::default();
         let original = request_context(&source, &cancel);
         let store = native_store(&source, &original);
@@ -937,7 +769,7 @@ async fn native_user_local_origin_and_local_mode_never_load_previous_native_user
             source
                 .auth
                 .issuer()
-                .authenticate_local(&source.raw, &original)
+                .authenticate_local(&source.raw)
                 .unwrap();
         }
         let (connection, serving) = client_origin(&source, origin).await;
@@ -979,15 +811,12 @@ async fn execute_start(source: &SourceFixture, cancel: &Cancellation) -> Result<
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_user_escaped_cap_and_incomplete_corpus_fail_without_partial_context() {
     let broker = native_support::Broker::start().await;
-    let mut source = configured_native(
-        &[
-            Permission::Read(Module::Memory),
-            Permission::WriteMemory,
-            Permission::ReadUser,
-            Permission::MutateUser,
-        ],
-        &[("native", &broker)],
-    );
+    let mut source = configured_native(&[
+        Permission::Read(Module::Memory),
+        Permission::WriteMemory,
+        Permission::ReadUser,
+        Permission::MutateUser,
+    ]);
     let cancel = Cancellation::default();
     let original = request_context(&source, &cancel);
     let store = native_store(&source, &original);
@@ -1063,15 +892,8 @@ async fn native_user_escaped_cap_and_incomplete_corpus_fail_without_partial_cont
     assert!(!error.contains("private-user-body"));
     assert!(!error.contains("PROJECT Memory state:"));
     assert_eq!(user_list(&source, &cache, &original).await, before);
-    let caller = source
-        .auth
-        .issuer()
-        .authenticate_runtime(&source.raw, &original)
-        .unwrap();
-    let (binding, revision) = caller.native_provider().unwrap();
-    let verifier = cache.get_native(&binding, revision).unwrap();
-    let caller = caller.authenticate_native(&verifier).await.unwrap();
-    let live = capture_user(&source, &caller);
+    let caller = native_user(&source, &cache, &original).await;
+    let live = caller.user().unwrap().clone();
     let corpus = live.runtime_root().join("memory/index.lance");
     assert!(corpus.is_dir());
     let data_files = std::fs::read_dir(corpus.join("data"))
@@ -1132,168 +954,54 @@ async fn private_user_projection_is_denied_to_delegate_before_project_reads() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn selected_native_profile_missing_stale_and_invalid_are_not_absence() {
-    let broker = native_support::Broker::start().await;
-    for mode in ["missing", "stale", "invalid"] {
-        let source = configured(
-            &[Permission::Read(Module::Memory), Permission::ReadUser],
-            json!({"memory":true,"task":false}),
-        );
-        let cancel = Cancellation::default();
-        let original = request_context(&source, &cancel);
-        let store = native_store(&source, &original);
-        native_profile(
-            &store,
-            &broker,
-            "native",
-            "broker-api",
-            native_support::now() + 600,
-            &original,
-        );
-        let caller = source
-            .auth
-            .issuer()
-            .authenticate_runtime(&source.raw, &original)
-            .unwrap();
-        let auth_file = source.auth.installation().owner_root().join("auth.json");
-        assert!(auth_file.starts_with(source.temp.path()));
-        let mut document: Value =
-            serde_json::from_slice(&std::fs::read(&auth_file).unwrap()).unwrap();
-        match mode {
-            "missing" => document["active_profile"] = json!("missing-native-profile"),
-            "stale" => {
-                document["document_revision"] =
-                    json!(document["document_revision"].as_u64().unwrap() + 1);
-                document["providers"][0]["revision"] =
-                    json!(document["providers"][0]["revision"].as_u64().unwrap() + 1);
-            }
-            "invalid" => {}
-            _ => unreachable!(),
-        }
-        // Corrupt only this synthetic installation's real document, preserving private file mode.
-        let bytes = if mode == "invalid" {
-            b"{".to_vec()
-        } else {
-            serde_json::to_vec(&document).unwrap()
-        };
-        std::fs::write(&auth_file, bytes).unwrap();
-        let error = caller.native_provider().unwrap_err();
-        // Decode failures originate in AuthStore::load; active selection errors originate in Profile.
-        assert!(
-            matches!(
-                (&error, mode),
-                (ServiceUseError::Profile(ProfileError::Missing), "missing")
-                    | (ServiceUseError::Profile(ProfileError::Stale), "stale")
-                    | (
-                        ServiceUseError::Store(AuthStoreError::Profile(
-                            ProfileError::InvalidDocument
-                        )),
-                        "invalid"
-                    )
-            ),
-            "mode {mode}, actual native provider error: {error:?}"
-        );
-        let (connection, serving) = client(&source).await;
-        let result = connection
-            .call_tool(request(json!({"engine":"kiro","event":"SessionStart"})))
-            .await
-            .unwrap();
-        assert_no_context(&result);
-        assert!(
-            result.content[0]
-                .as_text()
-                .unwrap()
-                .text
-                .contains("Session hook USER Native profile unavailable")
-        );
-        connection.cancel().await.unwrap();
-        source.server.shutdown().await.unwrap();
-        serving.await.unwrap().unwrap();
-    }
-    assert_eq!(broker.requests(), [0; 3]);
+async fn native_inflight_recipient_eof_preserves_pulse_and_join() {
+    use rmcp::model::{CallToolRequest, ClientRequest};
+    let (started, entered) = tokio::sync::oneshot::channel();
+    let (release, waiting) = tokio::sync::oneshot::channel();
+    let broker = native_support::Broker::start_with_discovery_gate(Some((started, waiting))).await;
+    let mut source = configured(
+        &[Permission::Read(Module::Memory), Permission::ReadUser],
+        json!({"memory":true,"task":false}),
+    );
+    let cancel = Cancellation::default();
+    let original = request_context(&source, &cancel);
+    let store = native_store(&source, &original);
+    native_profile(
+        &store,
+        &broker,
+        "native",
+        "broker-api",
+        native_support::now() + 600,
+        &original,
+    );
+    let native_cache = cache(&source);
+    source.server.attach_native_verifiers(native_cache).unwrap();
+    let (_activity, receiver) = attach_activity(&mut source);
+    let before = *receiver.borrow();
+    let (connection, serving) = client(&source).await;
+    let pending = connection
+        .send_cancellable_request(
+            ClientRequest::CallToolRequest(CallToolRequest::new(request(
+                json!({"engine":"kiro","event":"UserPromptSubmit"}),
+            ))),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), entered)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(broker.requests(), [1, 0, 0]);
+    let accepted = *receiver.borrow();
+    assert!(accepted > before);
+    // The recipient closes while the real verifier awaits discovery.
+    connection.cancel().await.unwrap();
+    drop(pending);
+    let _ = release.send(());
+    source.server.shutdown().await.unwrap();
+    serving.await.unwrap().unwrap();
+    assert!(source.server.0.jobs.lock().await.tasks.is_empty());
+    assert_eq!(*receiver.borrow(), accepted);
     broker.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_inflight_profile_change_and_recipient_eof_preserve_failure_pulse_and_join() {
-    use rmcp::model::{CallToolRequest, ClientRequest, ServerResult};
-    for mode in ["profile_change", "recipient_eof"] {
-        let (started, entered) = tokio::sync::oneshot::channel();
-        let (release, waiting) = tokio::sync::oneshot::channel();
-        let broker =
-            native_support::Broker::start_with_discovery_gate(Some((started, waiting))).await;
-        let mut source = configured(
-            &[Permission::Read(Module::Memory), Permission::ReadUser],
-            json!({"memory":true,"task":false}),
-        );
-        let cancel = Cancellation::default();
-        let original = request_context(&source, &cancel);
-        let store = native_store(&source, &original);
-        native_profile(
-            &store,
-            &broker,
-            "native",
-            "broker-api",
-            native_support::now() + 600,
-            &original,
-        );
-        let native_cache = cache(&source);
-        source.server.attach_native_verifiers(native_cache).unwrap();
-        let (_activity, receiver) = attach_activity(&mut source);
-        let before = *receiver.borrow();
-        let (connection, serving) = client(&source).await;
-        let pending = connection
-            .send_cancellable_request(
-                ClientRequest::CallToolRequest(CallToolRequest::new(request(
-                    json!({"engine":"kiro","event":"UserPromptSubmit"}),
-                ))),
-                Default::default(),
-            )
-            .await
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), entered)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(broker.requests(), [1, 0, 0]);
-        let accepted = *receiver.borrow();
-        assert!(accepted > before);
-        if mode == "profile_change" {
-            local_profile(&store, &original);
-            let caller = source
-                .auth
-                .issuer()
-                .authenticate_runtime(&source.raw, &original)
-                .unwrap();
-            assert!(matches!(
-                caller.native_provider(),
-                Err(ServiceUseError::WrongMode)
-            ));
-            release.send(()).unwrap();
-            let ServerResult::CallToolResult(result) = pending.await_response().await.unwrap()
-            else {
-                panic!("native hook response")
-            };
-            assert_no_context(&result);
-            assert!(
-                result.content[0]
-                    .as_text()
-                    .unwrap()
-                    .text
-                    .contains("Session hook USER Native authentication failed")
-            );
-            assert_eq!(*receiver.borrow(), accepted);
-            connection.cancel().await.unwrap();
-        } else {
-            // The recipient closes while the real verifier awaits discovery.
-            connection.cancel().await.unwrap();
-            drop(pending);
-            let _ = release.send(());
-        }
-        source.server.shutdown().await.unwrap();
-        serving.await.unwrap().unwrap();
-        assert!(source.server.0.jobs.lock().await.tasks.is_empty());
-        assert_eq!(*receiver.borrow(), accepted);
-        broker.shutdown().await;
-    }
 }

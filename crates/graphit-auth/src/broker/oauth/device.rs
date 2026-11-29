@@ -75,7 +75,7 @@ impl PendingDeviceLogin<'_> {
 pub struct FinalDeviceTokens<'a> {
     source: &'a NativeOAuth<'a>,
     tokens: BasicTokenResponse,
-    identity: VerifiedNativeLogin<'a>,
+    identity: VerifiedNativeLogin,
     utc: SystemTime,
     mono: Instant,
     seconds: i64,
@@ -89,9 +89,6 @@ impl FinalDeviceTokens<'_> {
         if !std::ptr::eq(self.source, service) {
             return Err(NativeError::remote(NativeErrorKind::InvalidPolicy));
         }
-        self.identity
-            .check(service.client.verifier, context)
-            .map_err(|e| NativeError::remote(NativeErrorKind::Broker(e)))?;
         service
             .client
             .verifier
@@ -101,7 +98,7 @@ impl FinalDeviceTokens<'_> {
     pub fn identity(
         &self,
         context: BrokerRequestContext<'_>,
-    ) -> Result<&VerifiedNativeLogin<'_>, NativeError> {
+    ) -> Result<&VerifiedNativeLogin, NativeError> {
         self.check(self.source, context)?;
         Ok(&self.identity)
     }

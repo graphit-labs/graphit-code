@@ -11,7 +11,7 @@ use crate::{
 };
 use arrow_array::{Array, Float32Array, StringArray, UInt8Array};
 use futures::{Future, TryStreamExt};
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::{file_io::SnapshotContext, project_identity::ProjectId};
 use lance::dataset::scanner::Scanner;
 use lance_index::scalar::{FullTextSearchQuery, inverted::SCORE_COL};
@@ -191,11 +191,7 @@ pub enum KnowledgeSearchRead {
 impl KnowledgeSearchCapture {
     /// Revalidate authority and this retained Source pin after external awaits.
     /// This neither consumes documents nor captures a newer generation.
-    pub fn recheck(
-        &self,
-        original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
-    ) -> Result<()> {
+    pub fn recheck(&self, original: &Arc<SnapshotContext>, read: &Principal) -> Result<()> {
         self.source.check(original, read)
     }
 
@@ -207,7 +203,7 @@ impl KnowledgeSearchCapture {
     pub fn validate_export_destination(
         &self,
         original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
+        read: &Principal,
         destination: &std::path::Path,
     ) -> Result<()> {
         self.source
@@ -220,7 +216,7 @@ impl KnowledgeSearchCapture {
     pub async fn next_documents(
         &self,
         original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
+        read: &Principal,
     ) -> Result<Option<Vec<crate::knowledge_index::KnowledgeDocument>>> {
         self.source.next_documents(original, read).await
     }
@@ -229,7 +225,7 @@ impl KnowledgeSearchCapture {
     pub async fn read_selected_documents(
         &self,
         original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
+        read: &Principal,
         slugs: &[&str],
     ) -> Result<KnowledgeSelectedDocuments> {
         let source = &self.source;
@@ -242,7 +238,7 @@ impl KnowledgeSearchCapture {
             Some(source.project(read)?),
             slugs,
             source.limits,
-            || source.check(original, read),
+            || Ok(original.check().map_err(KnowledgeIndexError::from)?),
         )
         .await
     }
@@ -355,7 +351,7 @@ pub(crate) async fn read_selected_validated(
 
 pub async fn capture_native_knowledge_search(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
     limits: KnowledgeIndexReadLimits,
 ) -> Result<KnowledgeSearchRead> {
     Ok(
@@ -369,7 +365,7 @@ pub async fn capture_native_knowledge_search(
 }
 pub async fn query_native_knowledge_search(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
     capture: &KnowledgeSearchCapture,
     query: KnowledgeLexicalQuery<'_>,
     limits: KnowledgeSearchLimits,
@@ -393,7 +389,7 @@ pub async fn query_native_knowledge_search(
         limits,
         None,
         None,
-        || source.check(original, read),
+        || Ok(original.check().map_err(KnowledgeIndexError::from)?),
         preview,
     )
     .await

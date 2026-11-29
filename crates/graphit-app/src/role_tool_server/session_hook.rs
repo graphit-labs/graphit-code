@@ -4,7 +4,7 @@ use crate::{
     project_hook_context::ProjectMemoryRows,
     session_hook_entry::{Engine, Event, binding_event},
 };
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, VerifiedRoleGrant};
+use graphit_auth::{Permission, Principal, authorize};
 use graphit_core::{
     config::{ConfigSnapshot, ConfigSource, ConfigStore},
     file_io::SnapshotContext,
@@ -120,12 +120,12 @@ struct Input {
 pub(super) async fn read(
     state: &State,
     paths: &ProjectPaths,
-    recipient: Role,
-    grant: &VerifiedRoleGrant<'_>,
+    grant: &Principal,
     input: Option<Value>,
     original: &RequestContext<'_>,
 ) -> ToolResult {
     let input: Input = parse(input)?;
+    let recipient = super::role_of(grant).ok_or_else(|| error("invalid_hook_recipient"))?;
     let (binding, event) = binding_event(input.engine, input.event);
     if binding != NativeBinding::KiroV3
         || state.task.binding != binding
@@ -137,9 +137,6 @@ pub(super) async fn read(
         .snapshot()
         .check()
         .map_err(|_| error("request_cancelled_or_expired"))?;
-    grant
-        .actor()
-        .map_err(|_| error("authentication_or_permission_denied"))?;
     let base = &state.policy.config;
     let layers = [
         ConfigSource::Command,
@@ -165,9 +162,6 @@ pub(super) async fn read(
         .snapshot()
         .check()
         .map_err(|_| error("request_cancelled_or_expired"))?;
-    grant
-        .actor()
-        .map_err(|_| error("authentication_or_permission_denied"))?;
     let limits = OutputLimits {
         max_context_bytes: state.policy.source.content.max_output_bytes,
         max_output_bytes: state.policy.source.content.max_output_bytes,
@@ -180,13 +174,12 @@ pub(super) async fn read(
     {
         None
     } else {
-        let authority = ProjectRecordAuthority::new(state.auth.issuer());
-        let admission = authority
-            .admit_read(grant, original, ProjectReadModule::Memory)
+        authorize(grant, Permission::Read(Module::Memory))
             .map_err(|_| error("authentication_or_permission_denied"))?;
+        let admission = grant;
         let (memory_state, memories) = match NativeMemoryStore::list(
             original.snapshot(),
-            &admission,
+            admission,
             MemoryListFilter {
                 mandatory: Some(true),
                 ..Default::default()
@@ -228,9 +221,6 @@ pub(super) async fn read(
             }
             _ => error("hook_context_failed"),
         })?;
-        admission
-            .recheck()
-            .map_err(|_| error("authentication_or_permission_denied"))?;
         Some(text)
     };
     let message = text
@@ -239,9 +229,6 @@ pub(super) async fn read(
     let bytes = encode(binding, event, message, &output)
         .map_err(|_| error("hook_output_failed"))?
         .into_bytes();
-    grant
-        .actor()
-        .map_err(|_| error("authentication_or_permission_denied"))?;
     original
         .snapshot()
         .check()

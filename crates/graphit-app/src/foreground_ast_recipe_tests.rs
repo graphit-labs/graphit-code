@@ -99,7 +99,6 @@ async fn unchanged_file_keeps_source_and_vectors_and_foreign_recipe_is_rejected(
             base: ConfigSnapshot::new(source.policy().installation.brand(), [])?,
             policy: owner.policy.clone(),
 
-            binding: NativeBinding::KiroV3,
             environment: vec![("PATH".into(), no_docker.path().as_os_str().to_owned())],
         },
         original.snapshot(),

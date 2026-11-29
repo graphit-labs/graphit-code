@@ -71,7 +71,7 @@ impl<'a> CapturedImportedKnowledge<'a> {
         self.check_access().map_err(E::Reader)?;
         let mut first_failure = None;
         let result = capture_knowledge_embedding_snapshots_guarded(
-            self.admission.request().snapshot(),
+            self.original,
             self.snapshot.clone(),
             None,
             limits,
@@ -95,11 +95,9 @@ impl CapturedImportedKnowledgeSource<'_, '_> {
     }
     pub fn recheck(&self) -> Result<()> {
         let mut first_failure = None;
-        let result = self
-            .capture
-            .recheck_guarded(self.reader.admission.request().snapshot(), || {
-                guard(self.reader, &mut first_failure)
-            });
+        let result = self.capture.recheck_guarded(self.reader.original, || {
+            guard(self.reader, &mut first_failure)
+        });
         if let Some(error) = first_failure {
             return Err(E::Reader(error));
         }
@@ -114,11 +112,9 @@ impl CapturedImportedKnowledgeSource<'_, '_> {
         let mut first_failure = None;
         let result = self
             .capture
-            .read_selected_documents_guarded(
-                self.reader.admission.request().snapshot(),
-                slugs,
-                || guard(self.reader, &mut first_failure),
-            )
+            .read_selected_documents_guarded(self.reader.original, slugs, || {
+                guard(self.reader, &mut first_failure)
+            })
             .await;
         if let Some(error) = first_failure {
             return Err(E::Reader(error));
@@ -134,7 +130,7 @@ impl CapturedImportedKnowledgeSource<'_, '_> {
         let mut first_failure = None;
         let result = self
             .capture
-            .next_documents_guarded(self.reader.admission.request().snapshot(), || {
+            .next_documents_guarded(self.reader.original, || {
                 guard(self.reader, &mut first_failure)
             })
             .await;
@@ -167,7 +163,7 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
             graphit_fs::NodeKind::Directory,
             policy,
             limits,
-            Arc::clone(reader.admission.request().snapshot()),
+            Arc::clone(reader.original),
         )
         .map_err(ImportedKnowledgeReadError::Io)
         .map_err(ImportedKnowledgeSemanticError::Reader)?;

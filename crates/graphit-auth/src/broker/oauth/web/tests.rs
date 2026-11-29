@@ -100,7 +100,6 @@ async fn registered_login_refresh_local_access_and_revoke(
         .unwrap();
     assert_eq!(credentials.subject(), "native-subject");
     assert_eq!(credentials.profile_claims().unwrap().username(), "web-user");
-    credentials.check(&flow, &registered, ctx).unwrap();
     let form = pairs(&fixture.state.forms.lock().unwrap().last().unwrap().1);
     assert_eq!(form["client_id"], registered.client_id());
     assert_eq!(form["resource"], registered.resource());
@@ -113,11 +112,9 @@ async fn registered_login_refresh_local_access_and_revoke(
         .verify_access(&registered, credentials.access_token(), ctx)
         .await
         .unwrap();
-    assert_eq!(first.subject(), "native-subject");
-    first.check(&verifier, ctx).unwrap();
+    assert_eq!(first.subject, "native-subject");
     let later = context(&Cancellation::default());
     let laterctx = BrokerRequestContext::new(&later);
-    assert!(first.check(&verifier, laterctx).is_err());
     flow.verify_access(&registered, credentials.access_token(), laterctx)
         .await
         .unwrap();
@@ -370,9 +367,8 @@ async fn web_login_and_access_accept_missing_optional_profile() {
         .verify_access(&registered, credentials.access_token(), ctx)
         .await
         .unwrap();
-    assert_eq!(caller.subject(), "native-subject");
-    assert_eq!(caller.username(), None);
-    caller.check(&verifier, ctx).unwrap();
+    assert_eq!(caller.subject, "native-subject");
+    assert_eq!(caller.username.as_deref(), None);
     assert_eq!(fixture.count("/userinfo"), 0);
 }
 

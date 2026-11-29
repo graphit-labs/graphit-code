@@ -7,8 +7,6 @@ mod auth;
 mod fixture;
 #[path = "support/gemma_model.rs"]
 mod gemma_model;
-#[path = "support/read_hook.rs"]
-mod read_hook;
 #[path = "support/model_rpc.rs"]
 mod rpc;
 use fixture::*;
@@ -227,23 +225,13 @@ async fn actual_auth_and_runtime_owner_drive_real_rpc_embedding_rerank_shutdown(
     let service = service(snapshot_parent.clone());
     service.install(config, context(&cancel)).unwrap();
     let embedding_ctx = service_request(&cancel);
-    let issuer = f.issuer(&embedding_ctx, ServicePurpose::Embedding, auth::cpu());
-    let borrow = f.runtime.check(embedding_ctx.snapshot()).unwrap();
-    let caller = issuer
-        .authenticate_runtime(
-            std::str::from_utf8(borrow.secret(embedding_ctx.snapshot()).unwrap()).unwrap(),
-            &embedding_ctx,
-        )
-        .unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = selection.local().unwrap();
+    let lease = f.service(ServicePurpose::Embedding).unwrap();
     let (address, _, task) = rpc::server(service.clone(), secret(&f, &embedding_ctx), rpc_limits());
     let client = ModelServiceClient::new(rpc_limits()).unwrap();
     let out = client
         .embed(
             &lease,
+            embedding_ctx.snapshot(),
             &f.runtime,
             &expected,
             graphit_daemon::model_service::EmbedOperation {
@@ -258,31 +246,17 @@ async fn actual_auth_and_runtime_owner_drive_real_rpc_embedding_rerank_shutdown(
     assert_normalized(&out);
     assert!(embedding_ctx.snapshot().deadline().is_none());
     embedding_ctx.check().unwrap();
-    assert!(Arc::ptr_eq(
-        embedding_ctx.snapshot(),
-        lease.original().unwrap().snapshot()
-    ));
     let _ = task.await.unwrap();
     let native = Fixture::actual(TaskKind::Rerank);
     let config = native.config_with_original(&["r"], ctx.snapshot());
     let expected = ExpectedModel::new(&config, "r", "service").unwrap();
     service.install(config, context(&cancel)).unwrap();
-    let issuer = f.issuer(&ctx, ServicePurpose::Rerank, auth::cpu());
-    let borrow = f.runtime.check(ctx.snapshot()).unwrap();
-    let caller = issuer
-        .authenticate_runtime(
-            std::str::from_utf8(borrow.secret(ctx.snapshot()).unwrap()).unwrap(),
-            &ctx,
-        )
-        .unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Rerank)
-        .unwrap();
-    let lease = selection.local().unwrap();
+    let lease = f.service(ServicePurpose::Rerank).unwrap();
     let (address, _, task) = rpc::server(service.clone(), secret(&f, &ctx), rpc_limits());
     let out = client
         .rerank(
             &lease,
+            ctx.snapshot(),
             &f.runtime,
             &expected,
             "a".into(),
@@ -300,89 +274,6 @@ async fn actual_auth_and_runtime_owner_drive_real_rpc_embedding_rerank_shutdown(
         .await
         .unwrap();
     let _ = task.await.unwrap();
-}
-
-#[tokio::test]
-async fn stale_local_lease_denies_before_connection_and_while_waiting() {
-    let started = Instant::now();
-    let cancel = Cancellation::default();
-    let ctx = auth::request(&cancel, Instant::now() + Duration::from_secs(30));
-    let f = auth::AuthFixture::new(
-        &ctx,
-        AiService::Local(auth::cpu()),
-        AiService::Disabled,
-        true,
-    );
-    let native = Fixture::metadata(TaskKind::Embedding);
-    let config = native.config(&["a"]);
-    let expected = ExpectedModel::new(&config, "a", "service").unwrap();
-    let issuer = f.issuer(&ctx, ServicePurpose::Embedding, auth::cpu());
-    let borrow = f.runtime.check(ctx.snapshot()).unwrap();
-    let caller = issuer
-        .authenticate_runtime(
-            std::str::from_utf8(borrow.secret(ctx.snapshot()).unwrap()).unwrap(),
-            &ctx,
-        )
-        .unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = selection.local().unwrap();
-    let client = ModelServiceClient::new(rpc_limits()).unwrap();
-    let (entered, phase) = tokio::sync::oneshot::channel();
-    let (release, wait) = tokio::sync::oneshot::channel();
-    let connect = async {
-        entered.send(()).unwrap();
-        wait.await.unwrap();
-        Ok::<_, std::io::Error>(tokio::io::duplex(1024).0)
-    };
-    let call = client.embed(
-        &lease,
-        &f.runtime,
-        &expected,
-        graphit_daemon::model_service::EmbedOperation {
-            input: EmbedInput::Query,
-            texts: vec!["a".into()],
-            deadline: ctx.snapshot().deadline().expect("finite fixture Original"),
-        },
-        connect,
-    );
-    tokio::pin!(call);
-    tokio::select! {out=&mut call=>panic!("should await connect: {out:?}"),out=phase=>out.unwrap()}
-    f.revoke_service(&ctx);
-    release.send(()).unwrap();
-    let error = call.await.unwrap_err();
-    assert_eq!(
-        error.kind(),
-        ModelErrorKind::Authentication,
-        "elapsed={:?} error={error:?}",
-        started.elapsed()
-    );
-    assert!(std::error::Error::source(&error).is_some());
-    let polled = std::sync::atomic::AtomicBool::new(false);
-    let connect = async {
-        polled.store(true, std::sync::atomic::Ordering::SeqCst);
-        Ok::<_, std::io::Error>(tokio::io::duplex(1024).0)
-    };
-    assert_eq!(
-        client
-            .embed(
-                &lease,
-                &f.runtime,
-                &expected,
-                graphit_daemon::model_service::EmbedOperation {
-                    input: EmbedInput::Query,
-                    texts: vec!["a".into()],
-                    deadline: ctx.snapshot().deadline().expect("finite fixture Original"),
-                },
-                connect
-            )
-            .await
-            .unwrap_err()
-            .kind(),
-        ModelErrorKind::Authentication
-    );
-    assert!(!polled.load(std::sync::atomic::Ordering::SeqCst));
 }
 
 #[tokio::test]
@@ -491,23 +382,13 @@ async fn wrong_runtime_secret_rejected_before_configuration_and_native() {
     // Both preflights reject before a model is loaded. Use the real Auth/IPC producers.
     let native = Fixture::metadata(TaskKind::Embedding);
     let expected = ExpectedModel::new(&native.config(&["a"]), "a", "service").unwrap();
-    let issuer = f.issuer(&ctx, ServicePurpose::Embedding, auth::cpu());
-    let borrow = f.runtime.check(ctx.snapshot()).unwrap();
-    let caller = issuer
-        .authenticate_runtime(
-            std::str::from_utf8(borrow.secret(ctx.snapshot()).unwrap()).unwrap(),
-            &ctx,
-        )
-        .unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = selection.local().unwrap();
+    let lease = f.service(ServicePurpose::Embedding).unwrap();
     let client = ModelServiceClient::new(rpc_limits()).unwrap();
     let polled = std::sync::atomic::AtomicBool::new(false);
     let local = client
         .embed(
             &lease,
+            ctx.snapshot(),
             &f.runtime,
             &expected,
             EmbedOperation {
@@ -535,6 +416,7 @@ async fn wrong_runtime_secret_rejected_before_configuration_and_native() {
     let remote = client
         .embed(
             &lease,
+            ctx.snapshot(),
             &f.runtime,
             &expected,
             EmbedOperation {
@@ -548,10 +430,6 @@ async fn wrong_runtime_secret_rejected_before_configuration_and_native() {
         .unwrap_err();
     assert_eq!(remote.kind(), ModelErrorKind::Limit);
     assert!(format!("{remote:?}").contains("RemoteLimit(InputLimit)"));
-    assert!(Arc::ptr_eq(
-        lease.original().unwrap().snapshot(),
-        ctx.snapshot()
-    ));
     ctx.check().unwrap();
     let _ = task.await.unwrap();
 }
@@ -583,82 +461,6 @@ async fn invalid_recipe_and_input_limits_return_no_output_before_native() {
 }
 
 #[tokio::test]
-#[ignore = "requires pinned real GGUF artifacts; isolated native bootstrap"]
-async fn actual_auth_revocation_after_compute_before_delivery_suppresses_output() {
-    let (_snapshot_root, snapshot_parent) = fixture::snapshot_parent();
-    let _sdk = graphit_ai::native_embedding::NativeSdkRoot::new().unwrap();
-    let cancel = Cancellation::default();
-    let ctx = auth::request(&cancel, Instant::now() + Duration::from_secs(180));
-    let f = auth::AuthFixture::new(
-        &ctx,
-        AiService::Local(auth::cpu()),
-        AiService::Disabled,
-        true,
-    );
-    let fixture = Fixture::actual(TaskKind::Embedding);
-    let config = fixture.config_with_original(&["a"], ctx.snapshot());
-    let id = config.config_id("a").unwrap();
-    let expected = ExpectedModel::new(&config, "a", "service").unwrap();
-    let service = service(snapshot_parent.clone());
-    service.install(config, context(&cancel)).unwrap();
-    let issuer = f.issuer(&ctx, ServicePurpose::Embedding, auth::cpu());
-    let borrow = f.runtime.check(ctx.snapshot()).unwrap();
-    let caller = issuer
-        .authenticate_runtime(
-            std::str::from_utf8(borrow.secret(ctx.snapshot()).unwrap()).unwrap(),
-            &ctx,
-        )
-        .unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = selection.local().unwrap();
-    let (address, _, task) = rpc::server(service.clone(), secret(&f, &ctx), rpc_limits());
-    let invoked = std::sync::atomic::AtomicBool::new(false);
-    let connect = async {
-        Ok::<_, std::io::Error>(read_hook::ReadHook {
-            stream: TcpStream::connect(address).await?,
-            hook: Some(|| {
-                f.revoke_service(&ctx);
-                invoked.store(true, std::sync::atomic::Ordering::SeqCst);
-            }),
-        })
-    };
-    let error = ModelServiceClient::new(rpc_limits())
-        .unwrap()
-        .embed(
-            &lease,
-            &f.runtime,
-            &expected,
-            graphit_daemon::model_service::EmbedOperation {
-                input: EmbedInput::Query,
-                texts: vec!["a".into()],
-                deadline: ctx.snapshot().deadline().expect("finite fixture Original"),
-            },
-            connect,
-        )
-        .await
-        .unwrap_err();
-    assert!(invoked.load(std::sync::atomic::Ordering::SeqCst));
-    assert_eq!(error.kind(), ModelErrorKind::Authentication);
-    let _ = task.await.unwrap();
-    // The original wire response required real native compute. Its model remains
-    // usable independently, while the revoked caller receives no output.
-    let out = service
-        .embed(
-            "a",
-            id,
-            EmbedInput::Query,
-            vec!["a".into()],
-            context(&cancel),
-        )
-        .await
-        .unwrap();
-    assert_normalized(&out);
-    service.shutdown(context(&cancel)).await.unwrap();
-}
-
-#[tokio::test]
 async fn actual_local_no_active_disabled_purpose_execution_and_device_id_are_preserved() {
     use graphit_auth::{
         ServiceUseError,
@@ -671,15 +473,7 @@ async fn actual_local_no_active_disabled_purpose_execution_and_device_id_are_pre
         (true, AiService::Disabled),
     ] {
         let f = auth::AuthFixture::new(&ctx, embedding, AiService::Disabled, activate);
-        let issuer = f.issuer(&ctx, ServicePurpose::Embedding, auth::cpu());
-        let borrow = f.runtime.check(ctx.snapshot()).unwrap();
-        let caller = issuer
-            .authenticate_runtime(
-                std::str::from_utf8(borrow.secret(ctx.snapshot()).unwrap()).unwrap(),
-                &ctx,
-            )
-            .unwrap();
-        let result = issuer.capture_service(&caller, ServicePurpose::Embedding);
+        let result = f.service(ServicePurpose::Embedding);
         if activate {
             assert!(matches!(result, Err(ServiceUseError::Disabled)));
         } else {
@@ -721,16 +515,7 @@ async fn actual_local_no_active_disabled_purpose_execution_and_device_id_are_pre
             AiService::Local(execution),
             true,
         );
-        let issuer = f.issuer(&ctx, purpose, execution);
-        let borrow = f.runtime.check(ctx.snapshot()).unwrap();
-        let caller = issuer
-            .authenticate_runtime(
-                std::str::from_utf8(borrow.secret(ctx.snapshot()).unwrap()).unwrap(),
-                &ctx,
-            )
-            .unwrap();
-        let mut selection = issuer.capture_service(&caller, purpose).unwrap();
-        let lease = selection.local().unwrap();
+        let lease = f.service(purpose).unwrap();
         let polled = std::sync::atomic::AtomicBool::new(false);
         let connect = async {
             polled.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -741,6 +526,7 @@ async fn actual_local_no_active_disabled_purpose_execution_and_device_id_are_pre
                 .unwrap()
                 .embed(
                     &lease,
+                    ctx.snapshot(),
                     &f.runtime,
                     &expected,
                     graphit_daemon::model_service::EmbedOperation {
@@ -903,18 +689,7 @@ async fn original_cancellation_and_deadline_preserve_typed_cause_during_connect_
                         Duration::from_secs(30)
                     },
             );
-            let issuer = f.issuer(&ctx, ServicePurpose::Embedding, auth::cpu());
-            let borrow = f.runtime.check(ctx.snapshot()).unwrap();
-            let caller = issuer
-                .authenticate_runtime(
-                    std::str::from_utf8(borrow.secret(ctx.snapshot()).unwrap()).unwrap(),
-                    &ctx,
-                )
-                .unwrap();
-            let mut selection = issuer
-                .capture_service(&caller, ServicePurpose::Embedding)
-                .unwrap();
-            let lease = selection.local().unwrap();
+            let lease = f.service(ServicePurpose::Embedding).unwrap();
             let client = ModelServiceClient::new(rpc_limits()).unwrap();
             let (ready, phase) = tokio::sync::oneshot::channel();
             let (stream, mut peer) = tokio::io::duplex(65536);
@@ -928,6 +703,7 @@ async fn original_cancellation_and_deadline_preserve_typed_cause_during_connect_
             };
             let call = client.embed(
                 &lease,
+                ctx.snapshot(),
                 &f.runtime,
                 &expected,
                 graphit_daemon::model_service::EmbedOperation {
@@ -965,7 +741,7 @@ async fn original_cancellation_and_deadline_preserve_typed_cause_during_connect_
             assert!(
                 std::error::Error::source(&error)
                     .unwrap()
-                    .downcast_ref::<graphit_auth::ServiceUseError>()
+                    .downcast_ref::<std::io::Error>()
                     .is_some()
             );
         }
@@ -985,10 +761,8 @@ async fn interruption_before_first_client_poll_preserves_context_error_without_c
     let fixture = Fixture::metadata(TaskKind::Embedding);
     let config = fixture.config(&["a"]);
     let expected = ExpectedModel::new(&config, "a", "service").unwrap();
-    // Issuer construction and key I/O are setup; the tested Original starts below.
-    let issuer = f.issuer(&setup, ServicePurpose::Embedding, auth::cpu());
-    let borrow = f.runtime.check(setup.snapshot()).unwrap();
-    let runtime_secret = Zeroizing::new(*borrow.secret(setup.snapshot()).unwrap());
+    // Service selection is setup; the tested Original starts below.
+    let lease = f.service(ServicePurpose::Embedding).unwrap();
     for expire in [false, true] {
         let cancel = Cancellation::default();
         let now = Instant::now();
@@ -996,17 +770,6 @@ async fn interruption_before_first_client_poll_preserves_context_error_without_c
         let clock = Arc::new(std::sync::Mutex::new(now));
         let ctx = auth::request(&cancel, deadline);
         ctx.snapshot().set_test_clock(Arc::clone(&clock)).unwrap();
-        let caller = issuer
-            .authenticate_runtime(std::str::from_utf8(runtime_secret.as_ref()).unwrap(), &ctx)
-            .unwrap();
-        let mut selection = issuer
-            .capture_service(&caller, ServicePurpose::Embedding)
-            .unwrap();
-        let lease = selection.local().unwrap();
-        assert!(Arc::ptr_eq(
-            ctx.snapshot(),
-            lease.original().unwrap().snapshot()
-        ));
         assert_eq!(ctx.snapshot().deadline(), Some(deadline));
         ctx.check().unwrap();
         if expire {
@@ -1032,6 +795,7 @@ async fn interruption_before_first_client_poll_preserves_context_error_without_c
             .unwrap()
             .embed(
                 &lease,
+                ctx.snapshot(),
                 &f.runtime,
                 &expected,
                 graphit_daemon::model_service::EmbedOperation {
@@ -1055,7 +819,7 @@ async fn interruption_before_first_client_poll_preserves_context_error_without_c
         assert!(
             std::error::Error::source(&error)
                 .unwrap()
-                .downcast_ref::<graphit_auth::ServiceUseError>()
+                .downcast_ref::<std::io::Error>()
                 .is_some()
         );
     }
@@ -1077,23 +841,13 @@ async fn embedding_operation_expiry_preserves_service_original_and_next_rpc() {
     let expected = ExpectedModel::new(&config, "a", "service").unwrap();
     let signal = Cancellation::default();
     let ctx = service_request(&signal);
-    let issuer = f.issuer(&ctx, ServicePurpose::Embedding, auth::cpu());
-    let borrow = f.runtime.check(ctx.snapshot()).unwrap();
-    let caller = issuer
-        .authenticate_runtime(
-            std::str::from_utf8(borrow.secret(ctx.snapshot()).unwrap()).unwrap(),
-            &ctx,
-        )
-        .unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = selection.local().unwrap();
+    let lease = f.service(ServicePurpose::Embedding).unwrap();
     let client = ModelServiceClient::new(rpc_limits()).unwrap();
     let polled = AtomicBool::new(false);
     let expired = client
         .embed(
             &lease,
+            ctx.snapshot(),
             &f.runtime,
             &expected,
             EmbedOperation {
@@ -1112,13 +866,10 @@ async fn embedding_operation_expiry_preserves_service_original_and_next_rpc() {
     assert!(!polled.load(Ordering::SeqCst));
     assert!(ctx.snapshot().deadline().is_none());
     ctx.check().unwrap();
-    assert!(Arc::ptr_eq(
-        ctx.snapshot(),
-        lease.original().unwrap().snapshot()
-    ));
     let connected = client
         .embed(
             &lease,
+            ctx.snapshot(),
             &f.runtime,
             &expected,
             EmbedOperation {
@@ -1147,10 +898,6 @@ async fn embedding_operation_expiry_preserves_service_original_and_next_rpc() {
     );
     assert!(ctx.snapshot().deadline().is_none());
     ctx.check().unwrap();
-    assert!(Arc::ptr_eq(
-        ctx.snapshot(),
-        lease.original().unwrap().snapshot()
-    ));
 }
 
 #[tokio::test]
@@ -1172,18 +919,7 @@ async fn embedding_operation_service_original_cancel_and_rpc_deadline_close_conn
         for rpc_wait in [false, true] {
             let signal = Cancellation::default();
             let ctx = service_request(&signal);
-            let issuer = f.issuer(&ctx, ServicePurpose::Embedding, auth::cpu());
-            let borrow = f.runtime.check(ctx.snapshot()).unwrap();
-            let caller = issuer
-                .authenticate_runtime(
-                    std::str::from_utf8(borrow.secret(ctx.snapshot()).unwrap()).unwrap(),
-                    &ctx,
-                )
-                .unwrap();
-            let mut selection = issuer
-                .capture_service(&caller, ServicePurpose::Embedding)
-                .unwrap();
-            let lease = selection.local().unwrap();
+            let lease = f.service(ServicePurpose::Embedding).unwrap();
             let (ready, phase) = tokio::sync::oneshot::channel();
             let (stream, mut peer) = tokio::io::duplex(65536);
             let connect = async {
@@ -1201,6 +937,7 @@ async fn embedding_operation_service_original_cancel_and_rpc_deadline_close_conn
             let operation_deadline = operation_started + Duration::from_secs(5);
             let call = client.embed(
                 &lease,
+                ctx.snapshot(),
                 &f.runtime,
                 &expected,
                 EmbedOperation {
@@ -1248,15 +985,11 @@ async fn embedding_operation_service_original_cancel_and_rpc_deadline_close_conn
                     "DeadlineLocalOperation"
                 );
                 ctx.check().unwrap();
-                assert!(Arc::ptr_eq(
-                    ctx.snapshot(),
-                    lease.original().unwrap().snapshot()
-                ));
             } else {
                 assert!(
                     std::error::Error::source(&error)
                         .unwrap()
-                        .downcast_ref::<graphit_auth::ServiceUseError>()
+                        .downcast_ref::<std::io::Error>()
                         .is_some()
                 );
             }
@@ -1291,16 +1024,7 @@ async fn service_context_is_rejected_before_finite_model_rpc_connections() {
         let fixture = Fixture::metadata(TaskKind::Rerank);
         let config = fixture.config(&[slot]);
         let expected = ExpectedModel::new(&config, slot, "service").unwrap();
-        let issuer = f.issuer(&ctx, purpose, auth::cpu());
-        let borrow = f.runtime.check(ctx.snapshot()).unwrap();
-        let caller = issuer
-            .authenticate_runtime(
-                std::str::from_utf8(borrow.secret(ctx.snapshot()).unwrap()).unwrap(),
-                &ctx,
-            )
-            .unwrap();
-        let mut selection = issuer.capture_service(&caller, purpose).unwrap();
-        let lease = selection.local().unwrap();
+        let lease = f.service(purpose).unwrap();
         let polled = AtomicBool::new(false);
         let connect = async {
             polled.store(true, Ordering::SeqCst);
@@ -1309,6 +1033,7 @@ async fn service_context_is_rejected_before_finite_model_rpc_connections() {
         let error = client
             .rerank(
                 &lease,
+                ctx.snapshot(),
                 &f.runtime,
                 &expected,
                 "q".into(),
@@ -1390,24 +1115,14 @@ async fn actual_gemma_service_rpc_single_query_768() {
         )
     };
     service.install(config, inference()).unwrap();
-    let issuer = f.issuer(&ctx, ServicePurpose::Embedding, auth::cpu());
-    let key = f.runtime.check(ctx.snapshot()).unwrap();
-    let caller = issuer
-        .authenticate_runtime(
-            std::str::from_utf8(key.secret(ctx.snapshot()).unwrap()).unwrap(),
-            &ctx,
-        )
-        .unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = selection.local().unwrap();
+    let lease = f.service(ServicePurpose::Embedding).unwrap();
     let limits = RpcLimits::new(131072, 32, 65536, 24576).unwrap();
     let client = ModelServiceClient::new(limits).unwrap();
     let (address, _, task) = rpc::server(service.clone(), secret(&f, &ctx), limits);
     let output = client
         .embed(
             &lease,
+            ctx.snapshot(),
             &f.runtime,
             &expected,
             EmbedOperation {
@@ -1494,18 +1209,7 @@ async fn actual_gemma_service_rpc_four_roles_and_retirement() {
     ] {
         let bad =
             auth::AuthFixture::new(&ctx, AiService::Local(execution), AiService::Disabled, true);
-        let issuer = bad.issuer(&ctx, ServicePurpose::Embedding, execution);
-        let key = bad.runtime.check(ctx.snapshot()).unwrap();
-        let caller = issuer
-            .authenticate_runtime(
-                std::str::from_utf8(key.secret(ctx.snapshot()).unwrap()).unwrap(),
-                &ctx,
-            )
-            .unwrap();
-        let mut selection = issuer
-            .capture_service(&caller, ServicePurpose::Embedding)
-            .unwrap();
-        let lease = selection.local().unwrap();
+        let lease = bad.service(ServicePurpose::Embedding).unwrap();
         let polled = std::sync::atomic::AtomicBool::new(false);
         let connect = async {
             polled.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1516,6 +1220,7 @@ async fn actual_gemma_service_rpc_four_roles_and_retirement() {
                 .unwrap()
                 .embed(
                     &lease,
+                    ctx.snapshot(),
                     &bad.runtime,
                     &expected,
                     graphit_daemon::model_service::EmbedOperation {
@@ -1549,18 +1254,7 @@ async fn actual_gemma_service_rpc_four_roles_and_retirement() {
         )
     };
     service.install(config, inference()).unwrap();
-    let issuer = f.issuer(&ctx, ServicePurpose::Embedding, auth::cpu());
-    let key = f.runtime.check(ctx.snapshot()).unwrap();
-    let caller = issuer
-        .authenticate_runtime(
-            std::str::from_utf8(key.secret(ctx.snapshot()).unwrap()).unwrap(),
-            &ctx,
-        )
-        .unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = selection.local().unwrap();
+    let lease = f.service(ServicePurpose::Embedding).unwrap();
     let client =
         ModelServiceClient::new(RpcLimits::new(131072, 32, 65536, 24576).unwrap()).unwrap();
     for input in [
@@ -1577,6 +1271,7 @@ async fn actual_gemma_service_rpc_four_roles_and_retirement() {
         let output = client
             .embed(
                 &lease,
+                ctx.snapshot(),
                 &f.runtime,
                 &expected,
                 graphit_daemon::model_service::EmbedOperation {
@@ -1595,73 +1290,6 @@ async fn actual_gemma_service_rpc_four_roles_and_retirement() {
         assert!((norm - 1.).abs() < 1e-4);
         task.await.unwrap().unwrap();
     }
-    f.revoke_service(&ctx);
-    let polled = std::sync::atomic::AtomicBool::new(false);
-    let connect = async {
-        polled.store(true, std::sync::atomic::Ordering::SeqCst);
-        Ok::<_, std::io::Error>(tokio::io::duplex(1024).0)
-    };
-    assert_eq!(
-        client
-            .embed(
-                &lease,
-                &f.runtime,
-                &expected,
-                graphit_daemon::model_service::EmbedOperation {
-                    input: EmbedInput::Query,
-                    texts: vec!["old binding".into()],
-                    deadline: ctx.snapshot().deadline().expect("finite fixture Original"),
-                },
-                connect
-            )
-            .await
-            .unwrap_err()
-            .kind(),
-        ModelErrorKind::Authentication
-    );
-    assert!(!polled.load(std::sync::atomic::Ordering::SeqCst));
-    // Revocation disabled the provider and staled its profile. A new issuer
-    // alone cannot restore authority: explicitly enable the service and rebind
-    // the profile through the normal public Auth operations before recapturing.
-    let restored = f
-        .store
-        .mutate(f.store.load(&ctx).unwrap(), &ctx, |doc, ctx| {
-            let provider = doc.provider("service").unwrap();
-            let mut config = provider.config().clone();
-            config.embedding = AiService::Local(auth::cpu());
-            let now = provider.updated_at() + 1;
-            doc.update_provider(
-                "service",
-                config,
-                doc.revision(),
-                provider.revision(),
-                now,
-                ctx,
-            )?;
-            let profile = doc.profile("fixture").unwrap();
-            let expected = graphit_auth::profile::ProfileExpectation {
-                document_revision: doc.revision(),
-                provider_revision: doc.provider("service").unwrap().revision(),
-                profile_revision: Some(profile.revision()),
-            };
-            doc.replace_profile_data(auth::profile("fixture"), expected, now + 1, ctx)
-        })
-        .unwrap();
-    assert_eq!(
-        restored,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-    );
-    let renewed_issuer = f.issuer(&ctx, ServicePurpose::Embedding, auth::cpu());
-    let renewed_caller = renewed_issuer
-        .authenticate_runtime(
-            std::str::from_utf8(key.secret(ctx.snapshot()).unwrap()).unwrap(),
-            &ctx,
-        )
-        .unwrap();
-    let mut renewed_selection = renewed_issuer
-        .capture_service(&renewed_caller, ServicePurpose::Embedding)
-        .unwrap();
-    let renewed_lease = renewed_selection.local().unwrap();
     let (address, _, task) = rpc::server(
         service.clone(),
         secret(&f, &ctx),
@@ -1669,7 +1297,8 @@ async fn actual_gemma_service_rpc_four_roles_and_retirement() {
     );
     let output = client
         .embed(
-            &renewed_lease,
+            &lease,
+            ctx.snapshot(),
             &f.runtime,
             &b,
             graphit_daemon::model_service::EmbedOperation {

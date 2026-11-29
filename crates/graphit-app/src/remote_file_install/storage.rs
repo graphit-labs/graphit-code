@@ -1,7 +1,8 @@
-//! Standalone S3 transport from the captured Auth lease; no project authorization.
+//! Standalone S3 transport from the selected Auth service; no project authorization.
 use aws_credential_types::provider::ProvideCredentials;
-use graphit_auth::{S3CredentialView, ServiceCredentialLease};
+use graphit_auth::{S3Credential, Service};
 use object_store::aws::{AmazonS3, AmazonS3Builder, S3CopyIfNotExists};
+use secrecy::ExposeSecret;
 use std::{
     io,
     sync::Arc,
@@ -16,13 +17,16 @@ pub(crate) struct StandaloneStorage {
 }
 
 pub(crate) async fn open(
-    lease: &ServiceCredentialLease<'_>,
+    service: &Service,
     allow_loopback_http: bool,
     deadline: Instant,
     request_timeout: Duration,
 ) -> io::Result<StandaloneStorage> {
-    let view = lease.standalone_s3().map_err(io::Error::other)?;
-    let location = view.location;
+    service.check().map_err(io::Error::other)?;
+    let view = service
+        .standalone_s3()
+        .ok_or(io::ErrorKind::PermissionDenied)?;
+    let location = &view.location;
     let bucket = location.bucket.as_deref().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -53,41 +57,34 @@ pub(crate) async fn open(
     }
     let mut expires_at = None;
     let mut resolved_region = location.region.clone();
-    builder = match view.credential {
-        S3CredentialView::Local(credentials) => {
-            let access = credentials
-                .access_key_id
-                .as_ref()
-                .ok_or(io::ErrorKind::PermissionDenied)?;
-            let secret = credentials
-                .secret_access_key
-                .as_ref()
-                .ok_or(io::ErrorKind::PermissionDenied)?;
+    builder = match &view.credential {
+        S3Credential::Keys {
+            access_key_id,
+            secret_access_key,
+            session_token,
+        } => {
             builder = builder
                 .with_region(explicit_region()?)
-                .with_access_key_id(access.expose())
-                .with_secret_access_key(secret.expose());
-            if let Some(token) = &credentials.session_token {
-                builder = builder.with_token(token.expose());
+                .with_access_key_id(access_key_id.expose_secret())
+                .with_secret_access_key(secret_access_key.expose_secret());
+            if let Some(token) = session_token {
+                builder = builder.with_token(token.expose_secret());
             }
             builder
         }
-        S3CredentialView::Anonymous => builder
+        S3Credential::Anonymous => builder
             .with_region(explicit_region()?)
             .with_skip_signature(true),
-        S3CredentialView::AwsChain { profile } => {
+        S3Credential::AwsChain { profile } => {
             let mut loader = aws_config::defaults(aws_config::BehaviorVersion::latest());
             if let Some(profile) = profile {
                 loader = loader.profile_name(profile);
             }
-            let original = lease.original().map_err(io::Error::other)?;
             let config = tokio::select! {
                 biased;
-                () = original.cancellation().cancelled() => return Err(io::ErrorKind::Interrupted.into()),
                 () = tokio::time::sleep_until(deadline.into()) => return Err(io::ErrorKind::TimedOut.into()),
                 config = loader.load() => config,
             };
-            lease.check().map_err(io::Error::other)?;
             let region = location
                 .region
                 .as_deref()
@@ -108,7 +105,6 @@ pub(crate) async fn open(
             // A request owns one resolution. Object GETs use the mature static S3 provider.
             let credentials = tokio::select! {
                 biased;
-                () = original.cancellation().cancelled() => return Err(io::ErrorKind::Interrupted.into()),
                 () = tokio::time::sleep_until(deadline.into()) => return Err(io::ErrorKind::TimedOut.into()),
                 credentials = provider.provide_credentials() => credentials.map_err(io::Error::other)?,
             };
@@ -134,7 +130,6 @@ pub(crate) async fn open(
         }
     };
     let store = builder.build().map_err(io::Error::other)?;
-    lease.check().map_err(io::Error::other)?;
     Ok(StandaloneStorage {
         store: Arc::new(store),
         prefix: super::storage_prefix(location.prefix.as_deref().unwrap_or_default())?.to_owned(),

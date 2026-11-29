@@ -98,7 +98,6 @@ async fn full_and_nn_backlog_release_native_owner_between_files() -> TestResult 
             base: ConfigSnapshot::new(source.policy().installation.brand(), [])?,
             policy: owner.policy.clone(),
 
-            binding: NativeBinding::KiroV3,
             environment: vec![("PATH".into(), no_docker.path().as_os_str().to_owned())],
         },
         original.snapshot(),

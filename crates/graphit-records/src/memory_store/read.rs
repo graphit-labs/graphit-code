@@ -1,6 +1,6 @@
 use super::{native, rows, *};
 use futures::TryStreamExt;
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::{file_io::SnapshotContext, project_identity::ProjectId};
 use graphit_data::{lance_branch_store::BranchSnapshot, lance_module_store::StoreError};
 use std::{collections::HashSet, sync::Arc};
@@ -121,7 +121,7 @@ impl NativeMemoryStore {
     /// Validate the complete chain from one pin and return only a live current record.
     pub async fn get(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
         id: MemoryId,
         limits: MemoryStoreReadLimits,
     ) -> Result<Option<MemoryDetail>, MemoryStoreError> {
@@ -149,7 +149,7 @@ impl NativeMemoryStore {
     /// Return the complete four-column current set, sorted by canonical ID.
     pub async fn observe_heads(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
         limits: MemoryHeadReadLimits,
     ) -> Result<MemoryHeadRead, MemoryStoreError> {
         let Some(capture) = native::read_pin(original, admission).await? else {

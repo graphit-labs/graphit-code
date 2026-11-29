@@ -37,7 +37,7 @@ impl FileTransport<'_, '_> {
             crate::native_publication::metadata_limits(policy.content(), policy.projection());
         let store: Arc<dyn ObjectStore> = self.store.clone();
         let Some(bytes) = access::document(
-            self.lease,
+            self.original.snapshot(),
             &store,
             &self.prefix,
             &relative,
@@ -51,7 +51,7 @@ impl FileTransport<'_, '_> {
         else {
             return Ok(None);
         };
-        let original = self.lease.original().map_err(io::Error::other)?;
+        let original = self.original;
         let manifest =
             RemoteArtifactManifest::decode(&bytes, limits, original).map_err(|error| {
                 io::Error::new(
@@ -87,10 +87,10 @@ impl FileTransport<'_, '_> {
         }
         before()?;
         let revision = self.authorize(policy).await?;
-        let location = match self.lease.binding().map_err(io::Error::other)? {
-            ServiceBindingView::Broker {
+        let provider_revision = &self.service.provider_revision();
+        let location = match self.service.binding() {
+            ServiceBinding::Broker {
                 provider,
-                provider_revision,
                 endpoint,
                 resource,
                 ..
@@ -112,12 +112,11 @@ impl FileTransport<'_, '_> {
                     &revision,
                 ))?
             }
-            ServiceBindingView::StandaloneS3 {
-                provider,
-                profile,
-                provider_revision,
-            } => {
-                let view = self.lease.standalone_s3().map_err(io::Error::other)?;
+            ServiceBinding::StandaloneS3 { provider, profile } => {
+                let view = self
+                    .service
+                    .standalone_s3()
+                    .ok_or(io::ErrorKind::PermissionDenied)?;
                 remote_hub_catalog::binding((
                     "standalone",
                     provider,
@@ -221,7 +220,7 @@ impl FileTransport<'_, '_> {
                     ..Default::default()
                 };
                 let page = wait(
-                    self.lease.original().map_err(io::Error::other)?.snapshot(),
+                    self.original.snapshot(),
                     self.store.list_paginated(Some(&prefix), options),
                 )
                 .await?;

@@ -7,7 +7,7 @@ use super::{
 use futures::future::poll_fn;
 use graphit_ai::{local_execution::LocalDeviceRegistration, model_manifest::ModelTask};
 use graphit_auth::{
-    LocalServiceLease, ServiceBindingView, ServicePurpose, ServiceUseError,
+    Service, ServiceBinding, ServicePurpose, ServiceUseError,
     profile::{LocalExecution, ProfileError},
 };
 use graphit_core::{artifact_store::SnapshotContext, runtime_key::RuntimeKeyOwner};
@@ -106,71 +106,74 @@ impl ExpectedModel {
     }
 }
 fn service_error(e: ServiceUseError) -> ModelServiceError {
-    use graphit_auth::store::AuthStoreError;
-    use graphit_core::auth_document::AuthDocumentError;
     let kind = match &e {
-        ServiceUseError::Profile(ProfileError::Cancelled)
-        | ServiceUseError::Store(AuthStoreError::Profile(ProfileError::Cancelled))
-        | ServiceUseError::Store(AuthStoreError::Core(AuthDocumentError::Cancelled)) => {
-            ModelErrorKind::Cancelled
-        }
-        ServiceUseError::Profile(ProfileError::Deadline)
-        | ServiceUseError::Store(AuthStoreError::Profile(ProfileError::Deadline))
-        | ServiceUseError::Store(AuthStoreError::Core(AuthDocumentError::Deadline)) => {
-            ModelErrorKind::Deadline
-        }
+        ServiceUseError::Profile(ProfileError::Cancelled) => ModelErrorKind::Cancelled,
+        ServiceUseError::Profile(ProfileError::Deadline) => ModelErrorKind::Deadline,
         _ => ModelErrorKind::Authentication,
     };
     ModelServiceError::caused(kind, e)
 }
 fn check(
-    lease: &LocalServiceLease<'_>,
+    service: &Service,
+    original: &SnapshotContext,
     runtime: &RuntimeKeyOwner,
     expected: &ExpectedModel,
     purpose: ServicePurpose,
     operation_deadline: Instant,
 ) -> ModelResult<()> {
-    lease.check().map_err(service_error)?;
-    let ServiceBindingView::Local {
+    service.check().map_err(service_error)?;
+    let ServiceBinding::Local {
         provider,
         purpose: active,
         execution,
-    } = lease.binding().map_err(service_error)?
+    } = service.binding()
     else {
         return Err(service_error(ServiceUseError::WrongMode));
     };
-    if provider != expected.auth_provider || active != purpose {
+    if *provider != expected.auth_provider || *active != purpose {
         return Err(service_error(ServiceUseError::WrongMode));
     }
-    if execution != expected.device {
+    if *execution != expected.device {
         return Err(service_error(ServiceUseError::WrongMode));
     }
-    let original = lease.original().map_err(service_error)?;
-    original.snapshot().check().map_err(ModelServiceError::io)?;
+    original.check().map_err(ModelServiceError::io)?;
     if tokio::time::Instant::now().into_std() >= operation_deadline {
         return Err(ModelServiceError::operation_deadline());
     }
-    let key = runtime
-        .check(original.snapshot())
-        .map_err(ModelServiceError::from)?;
-    key.secret(original.snapshot())
-        .map_err(ModelServiceError::from)?;
+    let key = runtime.check(original).map_err(ModelServiceError::from)?;
+    key.secret(original).map_err(ModelServiceError::from)?;
     if tokio::time::Instant::now().into_std() >= operation_deadline {
         return Err(ModelServiceError::operation_deadline());
     }
     Ok(())
 }
 async fn observe<F: Future>(
-    lease: &LocalServiceLease<'_>,
+    service: &Service,
+    original: &SnapshotContext,
     runtime: &RuntimeKeyOwner,
     expected: &ExpectedModel,
     purpose: ServicePurpose,
     operation_deadline: Instant,
     future: F,
 ) -> ModelResult<F::Output> {
-    check(lease, runtime, expected, purpose, operation_deadline)?;
-    let original = lease.original().map_err(service_error)?;
-    let gate = || check(lease, runtime, expected, purpose, operation_deadline);
+    check(
+        service,
+        original,
+        runtime,
+        expected,
+        purpose,
+        operation_deadline,
+    )?;
+    let gate = || {
+        check(
+            service,
+            original,
+            runtime,
+            expected,
+            purpose,
+            operation_deadline,
+        )
+    };
     tokio::pin!(future);
     let polled = poll_fn(|cx| {
         if let Err(e) = gate() {
@@ -230,7 +233,8 @@ impl ModelServiceClient {
 
     pub async fn embed<S, F>(
         &self,
-        lease: &LocalServiceLease<'_>,
+        service: &Service,
+        original: &SnapshotContext,
         runtime: &RuntimeKeyOwner,
         expected: &ExpectedModel,
         mut operation: EmbedOperation,
@@ -240,23 +244,24 @@ impl ModelServiceClient {
         S: AsyncRead + AsyncWrite + Unpin,
         F: Future<Output = io::Result<S>>,
     {
-        let original = lease.original().map_err(service_error)?;
-        if let Some(deadline) = original.snapshot().deadline() {
+        if let Some(deadline) = original.deadline() {
             operation.deadline = operation.deadline.min(deadline);
         }
         observe(
-            lease,
+            service,
+            original,
             runtime,
             expected,
             ServicePurpose::Embedding,
             operation.deadline,
-            self.embed_checked(lease, runtime, expected, operation, connect),
+            self.embed_checked(service, original, runtime, expected, operation, connect),
         )
         .await?
     }
     async fn embed_checked<S, F>(
         &self,
-        lease: &LocalServiceLease<'_>,
+        service: &Service,
+        original: &SnapshotContext,
         runtime: &RuntimeKeyOwner,
         expected: &ExpectedModel,
         operation: EmbedOperation,
@@ -275,7 +280,8 @@ impl ModelServiceClient {
             return Err(ModelServiceError::new(ModelErrorKind::Selection));
         }
         check(
-            lease,
+            service,
+            original,
             runtime,
             expected,
             ServicePurpose::Embedding,
@@ -285,7 +291,8 @@ impl ModelServiceClient {
             .input(None, &texts)
             .map_err(ModelServiceError::local_input_limit)?;
         let stream = observe(
-            lease,
+            service,
+            original,
             runtime,
             expected,
             ServicePurpose::Embedding,
@@ -295,20 +302,16 @@ impl ModelServiceClient {
         .await?
         .map_err(|e| ModelServiceError::caused(ModelErrorKind::Transport, e))?;
         check(
-            lease,
+            service,
+            original,
             runtime,
             expected,
             ServicePurpose::Embedding,
             deadline,
         )?;
-        let original = lease.original().map_err(service_error)?;
-        let borrow = runtime
-            .check(original.snapshot())
-            .map_err(ModelServiceError::from)?;
+        let borrow = runtime.check(original).map_err(ModelServiceError::from)?;
         let credential = RuntimeCredential::from_secret(
-            borrow
-                .secret(original.snapshot())
-                .map_err(ModelServiceError::from)?,
+            borrow.secret(original).map_err(ModelServiceError::from)?,
         )?;
         let transport = client_transport(stream, self.limits)?;
         let tarpc::client::NewClient { client, dispatch } =
@@ -336,7 +339,8 @@ impl ModelServiceClient {
             }
         };
         let output = observe(
-            lease,
+            service,
+            original,
             runtime,
             expected,
             ServicePurpose::Embedding,
@@ -357,11 +361,10 @@ impl ModelServiceClient {
             &output.revision,
             output.device,
         )?;
-        borrow
-            .secret(original.snapshot())
-            .map_err(ModelServiceError::from)?;
+        borrow.secret(original).map_err(ModelServiceError::from)?;
         check(
-            lease,
+            service,
+            original,
             runtime,
             expected,
             ServicePurpose::Embedding,
@@ -371,7 +374,8 @@ impl ModelServiceClient {
     }
     pub async fn rerank<S, F>(
         &self,
-        lease: &LocalServiceLease<'_>,
+        service: &Service,
+        original: &SnapshotContext,
         runtime: &RuntimeKeyOwner,
         expected: &ExpectedModel,
         query: String,
@@ -382,25 +386,26 @@ impl ModelServiceClient {
         S: AsyncRead + AsyncWrite + Unpin,
         F: Future<Output = io::Result<S>>,
     {
-        let deadline = lease
-            .original()
-            .map_err(service_error)?
-            .snapshot()
+        let deadline = original
             .required_deadline()
             .map_err(ModelServiceError::io)?;
         observe(
-            lease,
+            service,
+            original,
             runtime,
             expected,
             ServicePurpose::Rerank,
             deadline,
-            self.rerank_checked(lease, runtime, expected, query, documents, connect),
+            self.rerank_checked(
+                service, original, runtime, expected, query, documents, connect,
+            ),
         )
         .await?
     }
     async fn rerank_checked<S, F>(
         &self,
-        lease: &LocalServiceLease<'_>,
+        service: &Service,
+        original: &SnapshotContext,
         runtime: &RuntimeKeyOwner,
         expected: &ExpectedModel,
         query: String,
@@ -411,19 +416,24 @@ impl ModelServiceClient {
         S: AsyncRead + AsyncWrite + Unpin,
         F: Future<Output = io::Result<S>>,
     {
-        let deadline = lease
-            .original()
-            .map_err(service_error)?
-            .snapshot()
+        let deadline = original
             .required_deadline()
             .map_err(ModelServiceError::io)?;
         if expected.task != ModelTask::Rerank {
             return Err(ModelServiceError::new(ModelErrorKind::Selection));
         }
-        check(lease, runtime, expected, ServicePurpose::Rerank, deadline)?;
+        check(
+            service,
+            original,
+            runtime,
+            expected,
+            ServicePurpose::Rerank,
+            deadline,
+        )?;
         self.limits.input(Some(&query), &documents)?;
         let stream = observe(
-            lease,
+            service,
+            original,
             runtime,
             expected,
             ServicePurpose::Rerank,
@@ -432,15 +442,17 @@ impl ModelServiceClient {
         )
         .await?
         .map_err(|e| ModelServiceError::caused(ModelErrorKind::Transport, e))?;
-        check(lease, runtime, expected, ServicePurpose::Rerank, deadline)?;
-        let original = lease.original().map_err(service_error)?;
-        let borrow = runtime
-            .check(original.snapshot())
-            .map_err(ModelServiceError::from)?;
+        check(
+            service,
+            original,
+            runtime,
+            expected,
+            ServicePurpose::Rerank,
+            deadline,
+        )?;
+        let borrow = runtime.check(original).map_err(ModelServiceError::from)?;
         let credential = RuntimeCredential::from_secret(
-            borrow
-                .secret(original.snapshot())
-                .map_err(ModelServiceError::from)?,
+            borrow.secret(original).map_err(ModelServiceError::from)?,
         )?;
         let tarpc::client::NewClient { client, dispatch } =
             ModelRpcClient::new(client_config(), client_transport(stream, self.limits)?);
@@ -467,7 +479,8 @@ impl ModelServiceClient {
             }
         };
         let output = observe(
-            lease,
+            service,
+            original,
             runtime,
             expected,
             ServicePurpose::Rerank,
@@ -483,10 +496,15 @@ impl ModelServiceClient {
             &output.revision,
             output.device,
         )?;
-        borrow
-            .secret(original.snapshot())
-            .map_err(ModelServiceError::from)?;
-        check(lease, runtime, expected, ServicePurpose::Rerank, deadline)?;
+        borrow.secret(original).map_err(ModelServiceError::from)?;
+        check(
+            service,
+            original,
+            runtime,
+            expected,
+            ServicePurpose::Rerank,
+            deadline,
+        )?;
         Ok(output)
     }
     /// Refresh the canonical source, requiring every caller-captured slot identity.
@@ -614,47 +632,20 @@ async fn snapshot_wait<F: Future>(original: &SnapshotContext, future: F) -> Mode
 #[cfg(test)]
 mod service_error_tests {
     use super::*;
-    use graphit_auth::store::AuthStoreError;
-    use graphit_core::auth_document::AuthDocumentError;
     use std::error::Error;
 
     #[test]
-    fn nested_store_interruption_preserves_kind_and_typed_cause() {
-        for (store, kind) in [
-            (
-                AuthStoreError::Core(AuthDocumentError::Cancelled),
-                ModelErrorKind::Cancelled,
-            ),
-            (
-                AuthStoreError::Core(AuthDocumentError::Deadline),
-                ModelErrorKind::Deadline,
-            ),
-            (
-                AuthStoreError::Profile(ProfileError::Cancelled),
-                ModelErrorKind::Cancelled,
-            ),
-            (
-                AuthStoreError::Profile(ProfileError::Deadline),
-                ModelErrorKind::Deadline,
-            ),
-            (
-                AuthStoreError::Core(AuthDocumentError::Denied),
-                ModelErrorKind::Authentication,
-            ),
-            (
-                AuthStoreError::Core(AuthDocumentError::Conflict),
-                ModelErrorKind::Authentication,
-            ),
-            (
-                AuthStoreError::Profile(ProfileError::Stale),
-                ModelErrorKind::Authentication,
-            ),
+    fn profile_interruption_preserves_kind_and_typed_cause() {
+        for (profile, kind) in [
+            (ProfileError::Cancelled, ModelErrorKind::Cancelled),
+            (ProfileError::Deadline, ModelErrorKind::Deadline),
+            (ProfileError::Stale, ModelErrorKind::Authentication),
         ] {
-            let error = service_error(ServiceUseError::Store(store));
+            let error = service_error(ServiceUseError::Profile(profile));
             assert_eq!(error.kind(), kind);
             assert!(matches!(
                 error.source().and_then(|source| source.downcast_ref::<ServiceUseError>()),
-                Some(ServiceUseError::Store(actual)) if *actual == store
+                Some(ServiceUseError::Profile(actual)) if *actual == profile
             ));
         }
         for cause in [

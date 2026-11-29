@@ -9,8 +9,7 @@ use axum::{
     routing::post,
 };
 use graphit_ast::imported_graph::{
-    ImportedGraph, ImportedGraphError, ImportedGraphInput, open_imported_graph_local,
-    open_imported_graph_runtime,
+    ImportedGraph, ImportedGraphError, ImportedGraphInput, open_imported_graph,
 };
 use graphit_core::{file_lock::Cancellation, tcp_listener::BoundListener};
 use graphit_daemon::auth_startup::DaemonAuth;
@@ -94,17 +93,16 @@ impl GraphServer {
             graphit_core::project_identity::ProjectId,
             graphit_core::version_context::VersionContext,
         ),
-        read: &graphit_auth::ProjectReadAdmission<'_>,
+        principal: &graphit_auth::Principal,
         original: &graphit_hub::policy::RequestContext<'_>,
     ) -> io::Result<crate::project_graph::PreparedRead> {
-        read.recheck().map_err(io::Error::other)?;
-        let project = read.project().map_err(io::Error::other)?;
-        if read.module() != graphit_auth::ProjectReadModule::Ast
-            || !Arc::ptr_eq(
-                read.request().map_err(io::Error::other)?.snapshot(),
-                original.snapshot(),
-            )
-            || project.scope.owner_root() != selected.0.root()
+        graphit_auth::authorize(
+            principal,
+            graphit_auth::Permission::Read(graphit_core::module_settings::Module::Ast),
+        )
+        .map_err(io::Error::other)?;
+        let project = principal.project().map_err(io::Error::other)?;
+        if project.scope.owner_root() != selected.0.root()
             || !matches!(project.scope.owner(),graphit_core::artifact_store::StoreOwner::Project{project_id} if *project_id==selected.1)
             || project.version != &selected.2
         {
@@ -117,7 +115,7 @@ impl GraphServer {
             Arc::clone(original.snapshot()),
         )
         .map_err(io::Error::other)?;
-        self.recheck_project_search(&capture, read, original)?;
+        self.recheck_project_search(&capture, original)?;
         Ok(capture)
     }
     /// Search captures only its Lance corpus; Source and graph publication may advance independently.
@@ -129,7 +127,7 @@ impl GraphServer {
             graphit_core::project_identity::ProjectId,
             graphit_core::version_context::VersionContext,
         ),
-        read: &graphit_auth::ProjectReadAdmission<'_>,
+        principal: &graphit_auth::Principal,
         original: &graphit_hub::policy::RequestContext<'_>,
     ) -> io::Result<
         Option<(
@@ -140,7 +138,7 @@ impl GraphServer {
         use graphit_ast::native_nn_index_locator::{
             NativeNnIndexPresence, open_local_native_nn_index,
         };
-        let capture = self.capture_project_read(selected, read, original)?;
+        let capture = self.capture_project_read(selected, principal, original)?;
         let corpus = match open_local_native_nn_index(
             self.0.auth.installation(),
             capture.project(),
@@ -160,17 +158,15 @@ impl GraphServer {
             snapshot,
             Arc::clone(original.snapshot()),
         )?;
-        self.recheck_project_search(&capture, read, original)?;
+        self.recheck_project_search(&capture, original)?;
         Ok(Some((capture, search)))
     }
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     pub(crate) fn recheck_project_search(
         &self,
         capture: &crate::project_graph::PreparedRead,
-        read: &graphit_auth::ProjectReadAdmission<'_>,
         original: &graphit_hub::policy::RequestContext<'_>,
     ) -> io::Result<()> {
-        read.recheck().map_err(io::Error::other)?;
         let access = self.0.project.as_ref().ok_or(io::ErrorKind::NotConnected)?;
         capture
             .check(&self.0.policy, &access.config, &access.live)
@@ -196,45 +192,28 @@ impl GraphServer {
     ) -> Result<graphit_ast::source_inspection::SourceInspection, crate::project_graph::ReadError>
     {
         use crate::project_graph::{PreparedRead, ReadError};
-        use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ScopeInput};
         let state = &self.0;
         let access = state.project.as_ref().ok_or(ReadError::Inactive)?;
         request.snapshot().check()?;
         let caller = if local {
-            state.auth.issuer().authenticate_local(credential, request)
+            state.auth.issuer().authenticate_local(credential)
         } else {
-            state
-                .auth
-                .issuer()
-                .authenticate_runtime(credential, request)
+            state.auth.issuer().authenticate_runtime(credential)
         }
         .map_err(ReadError::Authentication)?;
-        caller
-            .authorize(graphit_auth::Permission::Read(
-                graphit_core::module_settings::Module::Ast,
-            ))
-            .map_err(ReadError::Authentication)?;
+        graphit_auth::authorize(
+            &caller,
+            graphit_auth::Permission::Read(graphit_core::module_settings::Module::Ast),
+        )
+        .map_err(ReadError::Authentication)?;
         let capture =
             PreparedRead::capture(&access.live, selected, Arc::clone(request.snapshot()))?;
         if source.has_entity() {
             capture.check(&state.policy, &access.config, &access.live)?;
         }
-        let authority = ProjectRecordAuthority::new(state.auth.issuer());
-        let admission = authority
-            .admit_authenticated_read(
-                &caller,
-                request,
-                ScopeInput {
-                    installation: state.auth.installation(),
-                    project: Some(capture.project()),
-                    providers: &[],
-                    binding: state.policy.binding,
-                    global_version: "",
-                },
-                ProjectReadModule::Ast,
-            )
+        caller
+            .with_project(capture.project())
             .map_err(ReadError::Authentication)?;
-        admission.recheck().map_err(ReadError::Authentication)?;
         let result = capture
             .inspect_source(
                 &state.policy,
@@ -245,7 +224,6 @@ impl GraphServer {
                 source,
             )
             .await;
-        admission.recheck().map_err(ReadError::Authentication)?;
         if source.has_entity() {
             capture.check(&state.policy, &access.config, &access.live)?;
         } else {
@@ -1307,16 +1285,16 @@ fn read(
         struct Empty {}
         serde_json::from_slice::<Empty>(body).map_err(|_| ReadFailure::BadInput)?;
         let caller = if local {
-            state.auth.issuer().authenticate_local(raw, &request)
+            state.auth.issuer().authenticate_local(raw)
         } else {
-            state.auth.issuer().authenticate_runtime(raw, &request)
+            state.auth.issuer().authenticate_runtime(raw)
         }
         .map_err(|e| ReadFailure::Imported(ImportedGraphError::Authentication(e)))?;
-        caller
-            .authorize(graphit_auth::Permission::Read(
-                graphit_core::module_settings::Module::Ast,
-            ))
-            .map_err(|e| ReadFailure::Imported(ImportedGraphError::Authentication(e)))?;
+        graphit_auth::authorize(
+            &caller,
+            graphit_auth::Permission::Read(graphit_core::module_settings::Module::Ast),
+        )
+        .map_err(|e| ReadFailure::Imported(ImportedGraphError::Authentication(e)))?;
         let imports = graphit_ast::imported_graph::installed_ast_contexts(
             &state.policy.registry,
             state.auth.installation(),
@@ -1329,11 +1307,6 @@ fn read(
             &serde_json::json!({"imports":imports}),
             state.policy.content.max_output_bytes,
         )?;
-        caller
-            .authorize(graphit_auth::Permission::Read(
-                graphit_core::module_settings::Module::Ast,
-            ))
-            .map_err(|e| ReadFailure::Imported(ImportedGraphError::Authentication(e)))?;
         request
             .snapshot()
             .check()
@@ -1397,7 +1370,6 @@ fn read(
         registry: &state.policy.registry,
         id: &id,
         version: &version,
-        installation: state.auth.installation(),
         file_policy: &state.policy.file,
         read_limits: state.policy.read,
         graph_policy: state.policy.native_install.graph,
@@ -1405,10 +1377,12 @@ fn read(
     };
     let open_started = Instant::now();
     let graph = if local {
-        open_imported_graph_local(state.auth.issuer(), raw, input)
+        state.auth.issuer().authenticate_local(raw)
     } else {
-        open_imported_graph_runtime(state.auth.issuer(), raw, input)
-    };
+        state.auth.issuer().authenticate_runtime(raw)
+    }
+    .map_err(ImportedGraphError::Authentication)
+    .and_then(|caller| open_imported_graph(&caller, input));
     tracing::debug!(target: "graphit_app::graph_server::timing",
         phase = "installed_admit_capture", elapsed_ms = open_started.elapsed().as_secs_f64() * 1000.0,
         succeeded = graph.is_ok());

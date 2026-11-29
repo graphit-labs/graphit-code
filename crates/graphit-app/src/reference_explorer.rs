@@ -15,19 +15,13 @@ use crate::{
     },
 };
 use graphit_auth::{
-    AuthError, ProjectReadModule, ProjectRecordAuthority, ProjectSelection,
-    broker::{
-        BrokerVerifier,
-        oauth::web::AuthenticatedWebCaller,
-        project_access::{
-            BrokerProjectAccess, BrokerProjectCaller, BrokerProjectError, BrokerProjectScope,
-            BrokerRecordRead,
-        },
-    },
+    AuthError, Permission, Principal, ProjectSelection,
+    broker::project_access::{BrokerProjectAccess, BrokerProjectError},
 };
 use graphit_core::{
     artifact_store::{PublicationScope, StoreOwner},
     file_io::SnapshotContext,
+    module_settings::Module,
     native_path::NativePath,
     project_identity::ProjectId,
     project_paths::ProjectPaths,
@@ -170,8 +164,6 @@ impl<'a> Resources<'a> {
         Ok(())
     }
 }
-pub(crate) type Identity<'a> = (&'a AuthenticatedWebCaller<'a>, &'a BrokerVerifier, &'a str);
-
 #[derive(Debug)]
 pub(crate) enum Failure {
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -344,11 +336,7 @@ impl Failure {
                     ),
                 }
             }
-            Self::Auth(AuthError::Request) => (S::REQUEST_TIMEOUT, "request_cancelled_or_expired"),
-            Self::Auth(AuthError::State | AuthError::Io) => {
-                (S::INTERNAL_SERVER_ERROR, "authentication_store_failure")
-            }
-            Self::Auth(_) => (S::FORBIDDEN, "authentication_or_permission_denied"),
+            Self::Auth(e) => Self::auth_response(e),
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             Self::Imported(e) => Self::imported_response(e),
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -369,9 +357,6 @@ impl Failure {
                 BrokerProjectError::Denied => (S::FORBIDDEN, "project_access_denied"),
                 BrokerProjectError::Authority(e) => Self::auth_response(e),
                 BrokerProjectError::Authentication(_) => (S::UNAUTHORIZED, "invalid_web_identity"),
-                BrokerProjectError::Store(_) => {
-                    (S::INTERNAL_SERVER_ERROR, "authentication_store_failure")
-                }
                 _ => (S::BAD_GATEWAY, "project_backend_failure"),
             },
             Self::Physical(e) => Self::io_response(e),
@@ -406,9 +391,7 @@ impl Failure {
         use axum::http::StatusCode as S;
         match e {
             AuthError::Request => (S::REQUEST_TIMEOUT, "request_cancelled_or_expired"),
-            AuthError::State | AuthError::Io => {
-                (S::INTERNAL_SERVER_ERROR, "authentication_store_failure")
-            }
+            AuthError::Unavailable => (S::INTERNAL_SERVER_ERROR, "authentication_store_failure"),
             _ => (S::FORBIDDEN, "authentication_or_permission_denied"),
         }
     }
@@ -630,7 +613,7 @@ struct Contexts {
 pub(crate) async fn read<'a>(
     resources: Resources<'a>,
     arguments: Arguments,
-    identity: Identity<'a>,
+    principal: &'a Principal,
     original: &'a RequestContext<'a>,
     model: impl FnOnce() -> io::Result<Option<Arc<crate::foreground_memory_jobs::MemoryJobResources>>>,
 ) -> Result<Vec<u8>, Failure> {
@@ -663,14 +646,8 @@ pub(crate) async fn read<'a>(
         .imported_knowledge
         .as_ref()
         .ok_or(Failure::Unavailable)?;
-    let (caller, verifier, provider) = identity;
-    let admission = resources.auth.issuer().admit_web_imported_knowledge_read(
-        caller,
-        verifier,
-        original,
-        provider,
-        resources.auth.installation(),
-    )?;
+    principal.authorize_imported(Module::Knowledge)?;
+    let admission = principal;
     let scope = admission.installation();
     let StoreOwner::Installation { installation_id } = scope.owner() else {
         return Err(ImportedKnowledgeReadError::InvalidRegistryScope.into());
@@ -684,17 +661,18 @@ pub(crate) async fn read<'a>(
     }
     if let Some((id, version)) = &selected
         && let Some(selection) = crate::remote_native_mount::Selection::capture(
-            crate::remote_native_mount::ReadAdmission::Knowledge(&admission),
+            admission,
+            ArtifactType::Knowledge,
+            original,
             policy,
             id,
             version,
         )?
     {
         let bytes = remote::read(
-            &resources, &admission, selection, &input, original, model, &rerank,
+            &resources, admission, selection, &input, original, model, &rerank,
         )
         .await?;
-        admission.recheck()?;
         resources.check(original)?;
         return Ok(bytes);
     }
@@ -705,7 +683,8 @@ pub(crate) async fn read<'a>(
             };
             let (id, version) = selected.ok_or(Failure::Invalid("invalid_arguments"))?;
             let opened = open_imported_knowledge(
-                &admission,
+                original.snapshot(),
+                admission,
                 ImportedKnowledgeInput {
                     registry: policy,
                     id: &id,
@@ -729,7 +708,8 @@ pub(crate) async fn read<'a>(
                 .map_err(Failure::Invalid)?;
             let (id, version) = selected.ok_or(Failure::Invalid("invalid_arguments"))?;
             let opened = open_imported_knowledge(
-                &admission,
+                original.snapshot(),
+                admission,
                 ImportedKnowledgeInput {
                     registry: policy,
                     id: &id,
@@ -764,8 +744,9 @@ pub(crate) async fn read<'a>(
                             input.search.metric,
                         ))?;
                         foreground_knowledge::imported_search::query(
+                            original.snapshot(),
                             reader,
-                            &admission,
+                            admission,
                             resources.as_deref(),
                             crate::knowledge_semantic::KnowledgeSemanticSearchOptions {
                                 page: input.search.native(&binding),
@@ -779,7 +760,14 @@ pub(crate) async fn read<'a>(
                     };
                     Some(
                         rerank
-                            .copied(&admission, reader, &input.search, limits.read, outcome)
+                            .copied(
+                                original.snapshot(),
+                                admission,
+                                reader,
+                                &input.search,
+                                limits.read,
+                                outcome,
+                            )
                             .await?,
                     )
                 }
@@ -806,7 +794,6 @@ pub(crate) async fn read<'a>(
             bytes
         }
         Query::Contexts => {
-            admission.recheck()?;
             let document = policy
                 .load()
                 .map_err(ImportedKnowledgeReadError::Registry)?;
@@ -845,7 +832,6 @@ pub(crate) async fn read<'a>(
                     });
                 }
             }
-            admission.recheck()?;
             encode(
                 &Contexts { contexts },
                 original.snapshot(),
@@ -859,7 +845,8 @@ pub(crate) async fn read<'a>(
             };
             let (id, version) = selected.ok_or(Failure::Invalid("invalid_arguments"))?;
             let opened = open_imported_knowledge(
-                &admission,
+                original.snapshot(),
+                admission,
                 ImportedKnowledgeInput {
                     registry: policy,
                     id: &id,
@@ -928,18 +915,17 @@ pub(crate) async fn read<'a>(
             }
         }
     };
-    admission.recheck()?;
     resources.check(original)?;
     Ok(bytes)
 }
 
 /// Fixed route module: a request cannot substitute a broader module or grant.
-pub(crate) async fn contexts<'a>(
-    resources: Resources<'a>,
-    module: ProjectReadModule,
-    identity: Identity<'a>,
-    backend: &'a BrokerProjectAccess,
-    original: &'a RequestContext<'a>,
+pub(crate) async fn contexts(
+    resources: Resources<'_>,
+    module: Module,
+    principal: &Principal,
+    backend: &BrokerProjectAccess,
+    original: &RequestContext<'_>,
 ) -> Result<Vec<u8>, Failure> {
     resources.check(original)?;
     let operational_current = resources.current;
@@ -954,9 +940,6 @@ pub(crate) async fn contexts<'a>(
 
         captures.push((index, scope));
     }
-    let (caller, verifier, provider) = identity;
-    let authority = ProjectRecordAuthority::new(resources.auth.issuer());
-    let mut admissions = Vec::new();
     let mut contexts = Vec::new();
     let mut admitted_indices = Vec::new();
     let mut current = None;
@@ -964,23 +947,19 @@ pub(crate) async fn contexts<'a>(
         let selected = &resources.projects[*index];
         resources.require_active(selected)?;
         let (paths, id, version) = selected;
-        let admission = match authority
-            .admit_broker_read(BrokerRecordRead {
-                caller: BrokerProjectCaller::Web(caller),
-                verifier,
+        match resources
+            .auth
+            .issuer()
+            .broker_project(
+                principal,
                 backend,
+                ProjectSelection { scope, version },
+                Permission::Read(module),
                 original,
-                scope: BrokerProjectScope {
-                    installation: resources.auth.installation(),
-                    project: ProjectSelection { scope, version },
-                    providers: &[],
-                },
-                provider,
-                module,
-            })
+            )
             .await
         {
-            Ok(admission) => admission,
+            Ok(_) => {}
             Err(BrokerProjectError::Denied | BrokerProjectError::Authority(AuthError::Denied)) => {
                 continue;
             }
@@ -989,7 +968,6 @@ pub(crate) async fn contexts<'a>(
         if contexts.len() == resources.policy.content.max_collection_entries {
             return Err(Failure::Invalid("response_limit"));
         }
-        admissions.push(admission);
         admitted_indices.push(*index);
         if Some(*index) == operational_current {
             current = Some(contexts.len());
@@ -1005,9 +983,6 @@ pub(crate) async fn contexts<'a>(
         contexts: &'a [codec::AdmittedSelection],
         current: Option<&'a codec::AdmittedSelection>,
         projects: Vec<crate::live_project_selections::ProjectName>,
-    }
-    for admission in &admissions {
-        admission.recheck()?;
     }
     for index in &admitted_indices {
         resources.require_active(&resources.projects[*index])?;
@@ -1028,12 +1003,6 @@ pub(crate) async fn contexts<'a>(
         resources.stop,
         resources.policy.content.max_output_bytes,
     )?;
-    for admission in &admissions {
-        admission.recheck()?;
-    }
-    for index in &admitted_indices {
-        resources.require_active(&resources.projects[*index])?;
-    }
     resources.check(original)?;
     Ok(bytes)
 }

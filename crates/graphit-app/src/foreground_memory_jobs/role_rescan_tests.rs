@@ -1,5 +1,5 @@
 use super::*;
-use graphit_auth::{IssuerLimits, Permission, RoleDefinition};
+use graphit_auth::{Permission, ProjectSelection, RoleDefinition};
 use graphit_core::{module_settings::Module, native_path::NativePath};
 use graphit_hub::native::{Role, RoleCredentialReference};
 use rmcp::{
@@ -32,30 +32,14 @@ async fn role_client(
     selected: usize,
     role: Role,
     permissions: &[Permission],
-) -> (
-    Client,
-    graphit_auth::AdminSessionHandle,
-    graphit_auth::RunHandle,
-) {
+) -> (Client, graphit_auth::RunId) {
     let cancel = Cancellation::default();
     let original = foreground
         .policy
         .request_context(Instant::now(), &cancel)
         .unwrap();
     let issuer = foreground.auth.issuer();
-    let runtime = foreground
-        .auth
-        .runtime()
-        .check(original.snapshot())
-        .unwrap();
-    let caller = issuer
-        .authenticate_runtime(
-            std::str::from_utf8(runtime.secret(original.snapshot()).unwrap()).unwrap(),
-            &original,
-        )
-        .unwrap();
-    let session = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &session).unwrap();
+    let caller = issuer.installation_principal();
     let (paths, id, version) = &foreground.projects.as_ref().unwrap()[selected];
     let definition = RoleDefinition::tool_owned(
         role,
@@ -63,34 +47,23 @@ async fn role_client(
         NativeBinding::KiroV3,
         permissions,
         [37; 32],
-        IssuerLimits {
-            max_permissions: 64,
-            max_scope_bytes: 65536,
-            max_parent_bearer_bytes: 4096,
-        },
     )
     .unwrap();
-    let reference: RoleCredentialReference = issuer
-        .configure_tool_owned_definition(&parent, definition)
-        .unwrap();
+    let reference: RoleCredentialReference = definition.reference().clone();
     let project = PublicationScope::project(paths, *id).unwrap();
-
-    let scope = ScopeInput {
-        installation: foreground.auth.installation(),
-        project: Some(ProjectSelection {
-            scope: &project,
-            version,
-        }),
-        providers: &[],
-        binding: NativeBinding::KiroV3,
-        global_version: "",
-    };
-    let run = issuer
-        .start_run(&parent, &scope, Duration::from_secs(300))
+    let issued = issuer
+        .issue_role(
+            &caller,
+            &definition,
+            ProjectSelection {
+                scope: &project,
+                version,
+            },
+            permissions,
+            Duration::from_secs(300),
+        )
         .unwrap();
-    let bearer = issuer
-        .issue(&parent, &run, &reference, permissions, &scope)
-        .unwrap();
+    let (run, bearer) = (issued.run, issued.bearer);
     let mut headers = std::collections::HashMap::new();
     let mut authorization =
         axum::http::HeaderValue::from_str(&format!("Bearer {}", bearer.expose_for_transport()))
@@ -128,7 +101,7 @@ async fn role_client(
         )
         .await
         .unwrap();
-    (client, session, run)
+    (client, run)
 }
 
 async fn call(client: &Client, name: &'static str, input: Value, failure: bool) -> Value {
@@ -336,7 +309,7 @@ async fn memory_crud_and_unselected_watcher_leave_ast_publications_untouched() {
     .unwrap();
     assert_eq!(foreground.supervisors.supervised().count(), 1);
     let (uri, serving) = serve_foreground(&mut foreground).await;
-    let (writer, _session, _run) = role_client(
+    let (writer, _run) = role_client(
         &foreground,
         &uri,
         0,
@@ -409,9 +382,9 @@ async fn role_http_mutations_reach_real_main_model_on_two_projects_and_park_inde
     let resources = foreground.memory_job_resources.upgrade().unwrap();
     let (uri, serving) = serve_foreground(&mut foreground).await;
     let perms = [Permission::Read(Module::Memory), Permission::WriteMemory];
-    let (a, _admin_a, _run_a) = role_client(&foreground, &uri, 0, Role::Scribe, &perms).await;
-    let (b, _admin_b, _run_b) = role_client(&foreground, &uri, 1, Role::Scribe, &perms).await;
-    let (reader, _admin_reader, _run_reader) = role_client(
+    let (a, _run_a) = role_client(&foreground, &uri, 0, Role::Scribe, &perms).await;
+    let (b, _run_b) = role_client(&foreground, &uri, 1, Role::Scribe, &perms).await;
+    let (reader, _run_reader) = role_client(
         &foreground,
         &uri,
         0,
@@ -553,7 +526,7 @@ async fn role_http_no_model_keeps_actual_crud_without_a_memory_owner() {
         .policy
         .request_context(Instant::now(), &cancel)
         .unwrap();
-    fixture.remove_provider(&request);
+    fixture.remove_provider(None);
     let mut foreground = ForegroundSource::start_and_publish(
         &fixture.installation,
         &fixture.inputs(),
@@ -573,7 +546,7 @@ async fn role_http_no_model_keeps_actual_crud_without_a_memory_owner() {
         "structural project watchers stay active without a model"
     );
     let (uri, serving) = serve_foreground(&mut foreground).await;
-    let (client, _admin, _run) = role_client(
+    let (client, _run) = role_client(
         &foreground,
         &uri,
         0,
