@@ -33,6 +33,10 @@ use graphit_hub::{
     policy::{HubResourcePolicy, RequestContext, ResourceSetting},
 };
 use std::{error::Error as _, io, num::NonZeroUsize, sync::Arc, time::Duration};
+
+/// How often a publisher sends its current Now observation again. Liveness itself is
+/// WebSocket ping/pong, so this only bounds how stale a subscriber's view can be.
+const NOW_PUBLISH_CADENCE: Duration = Duration::from_secs(15);
 use tokio::{sync::oneshot, task::JoinSet};
 
 type Projects = Vec<(ProjectPaths, ProjectId, VersionContext)>;
@@ -114,6 +118,7 @@ impl ForegroundNow {
                 wire: NowPublisherLimits {
                     command_bytes: positive(content.max_input_bytes)?,
                     control_bytes: positive(transport)?,
+                    cadence: NOW_PUBLISH_CADENCE,
                 },
                 allow_loopback_http,
             }),

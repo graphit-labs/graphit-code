@@ -18,7 +18,8 @@ pub(crate) struct BrokerStorage {
     pub(crate) region: String,
     pub(crate) endpoint: Option<String>,
     pub(crate) prefix: String,
-    pub(crate) authorization_revision: String,
+    /// The Broker's authorization revision; Hub catalog cursor scopes bind to it.
+    pub(crate) revision: u64,
     pub(crate) copy_if_not_exists: S3CopyIfNotExists,
     conditional_delete: bool,
     expires_at: Instant,
@@ -109,20 +110,6 @@ impl From<StorageCredentialsError> for io::Error {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum CopyIfNotExists {
-    Multipart,
-    IfNoneMatch,
-}
-impl CopyIfNotExists {
-    fn from_string<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::deserialize(serde::de::value::StringDeserializer::<D::Error>::new(
-            String::deserialize(deserializer)?,
-        ))
-    }
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CredentialsResponse {
     access_key_id: String,
@@ -131,22 +118,13 @@ struct CredentialsResponse {
     expires_at: String,
     bucket: String,
     region: String,
-    endpoint: String,
+    endpoint: Option<String>,
+    prefix: String,
     conditional_delete: bool,
-    #[serde(deserialize_with = "CopyIfNotExists::from_string")]
-    copy_if_not_exists: CopyIfNotExists,
-    prefixes: [String; 1],
-    authorization_revision: String,
-    scope: String,
-    project_id: String,
-    module: String,
-    #[serde(default, deserialize_with = "installation_id")]
-    installation_id: Option<String>,
-}
-fn installation_id<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<String>, D::Error> {
-    String::deserialize(deserializer).map(Some)
+    /// True when the store itself refuses an overwriting copy (`If-None-Match: *`);
+    /// false when the client copies with a multipart upload.
+    copy_if_not_exists: bool,
+    revision: u64,
 }
 #[derive(Clone, Copy)]
 pub(crate) enum StorageScope<'a> {
@@ -159,22 +137,6 @@ pub(crate) enum StorageScope<'a> {
     },
 }
 impl StorageScope<'_> {
-    fn matches(self, response: &CredentialsResponse) -> bool {
-        match self {
-            Self::Project { project_id, module } => {
-                response.scope == "project"
-                    && response.project_id == project_id.to_string()
-                    && response.module == module
-                    && response.installation_id.is_none()
-            }
-            Self::User { installation_id } => {
-                response.scope == "user"
-                    && response.project_id.is_empty()
-                    && response.module == "memory"
-                    && response.installation_id.as_deref() == Some(installation_id)
-            }
-        }
-    }
     fn request(self) -> serde_json::Value {
         match self {
             Self::Project { project_id, module } => {
@@ -228,38 +190,14 @@ fn prefix(value: &str) -> Result<&str, StorageCredentialsError> {
     }
     Ok(prefix)
 }
-#[cfg(test)]
 fn parse_response(
     bytes: &[u8],
-    producer: ProjectId,
-    allow_loopback_http: bool,
-) -> Result<BrokerStorage, StorageCredentialsError> {
-    parse_scoped_response(
-        bytes,
-        StorageScope::Project {
-            project_id: producer,
-            module: "hub",
-        },
-        allow_loopback_http,
-        Duration::from_secs(30),
-    )
-}
-fn parse_scoped_response(
-    bytes: &[u8],
-    scope: StorageScope<'_>,
     allow_loopback_http: bool,
     request_timeout: Duration,
 ) -> Result<BrokerStorage, StorageCredentialsError> {
     let response: CredentialsResponse =
         serde_json::from_slice(bytes).map_err(|_| invalid("malformed response"))?;
-    if !scope.matches(&response) {
-        return Err(invalid("response scope or producer differs"));
-    }
-    if response
-        .authorization_revision
-        .parse::<u64>()
-        .ok()
-        .is_none_or(|r| r == 0)
+    if response.revision == 0
         || [
             &response.access_key_id,
             &response.secret_access_key,
@@ -280,18 +218,15 @@ fn parse_scoped_response(
     let expires_at = Instant::now()
         .checked_add(remaining)
         .ok_or_else(|| invalid("expiry is out of range"))?;
-    let prefix = prefix(&response.prefixes[0])?.to_owned();
-    let endpoint = if response.endpoint.is_empty() {
-        None
+    let prefix = prefix(&response.prefix)?.to_owned();
+    if let Some(endpoint) = &response.endpoint {
+        origin(endpoint, allow_loopback_http)?;
+    }
+    let endpoint = response.endpoint.clone();
+    let copy_if_not_exists = if response.copy_if_not_exists {
+        S3CopyIfNotExists::Header("if-none-match".into(), "*".into())
     } else {
-        origin(&response.endpoint, allow_loopback_http)?;
-        Some(response.endpoint.clone())
-    };
-    let copy_if_not_exists = match &response.copy_if_not_exists {
-        CopyIfNotExists::Multipart => S3CopyIfNotExists::Multipart,
-        CopyIfNotExists::IfNoneMatch => {
-            S3CopyIfNotExists::Header("if-none-match".into(), "*".into())
-        }
+        S3CopyIfNotExists::Multipart
     };
     let mut builder = AmazonS3Builder::new()
         .with_client_options(object_store::ClientOptions::new().with_timeout(request_timeout))
@@ -317,7 +252,7 @@ fn parse_scoped_response(
         region: response.region.clone(),
         endpoint,
         prefix,
-        authorization_revision: response.authorization_revision.clone(),
+        revision: response.revision,
         copy_if_not_exists,
         conditional_delete: response.conditional_delete,
         expires_at,
@@ -428,7 +363,7 @@ pub(crate) async fn broker_credentials_for(
             bytes.extend_from_slice(&chunk);
         }
         service.check()?;
-        let storage = parse_scoped_response(&bytes, scope, allow_loopback_http, request_timeout)?;
+        let storage = parse_response(&bytes, allow_loopback_http, request_timeout)?;
         service.check()?;
         storage.check()?;
         Ok(storage)
@@ -450,20 +385,27 @@ mod tests {
     fn producer() -> ProjectId {
         "01KSH1CRFFG8Z74B5ZS78WW808".parse().unwrap()
     }
+    /// The contract's golden credentials response.
     fn response() -> Value {
         json!({
             "access_key_id":"issued-key", "secret_access_key":"issued-secret", "session_token":"issued-session",
             "expires_at": chrono::DateTime::<chrono::Utc>::from(SystemTime::now()+Duration::from_secs(600)).to_rfc3339(),
             "bucket":"native-bucket", "region":"us-east-1", "endpoint":"http://127.0.0.1:9000",
-            "conditional_delete":true, "copy_if_not_exists":"multipart",
-            "prefixes":["tenant/ação%2F/hub/"], "authorization_revision":"7", "scope":"project", "project_id":producer(), "module":"hub"
+            "prefix":"tenant/ação%2F/hub/", "conditional_delete":true, "copy_if_not_exists":false,
+            "revision":7
         })
     }
+    fn parse_bytes(
+        bytes: &[u8],
+        allow_http: bool,
+    ) -> Result<BrokerStorage, StorageCredentialsError> {
+        parse_response(bytes, allow_http, Duration::from_secs(30))
+    }
     fn parse(value: &Value, allow_http: bool) -> Result<BrokerStorage, StorageCredentialsError> {
-        parse_response(&serde_json::to_vec(value).unwrap(), producer(), allow_http)
+        parse_bytes(&serde_json::to_vec(value).unwrap(), allow_http)
     }
     #[test]
-    fn record_scopes_use_exact_project_and_user_contracts() {
+    fn record_scopes_use_exact_project_and_user_requests() {
         for module in ["memory", "task"] {
             let scope = StorageScope::Project {
                 project_id: producer(),
@@ -473,16 +415,6 @@ mod tests {
                 scope.request(),
                 json!({"scope":"project","project_id":producer(),"module":module})
             );
-            let mut value = response();
-            value["module"] = json!(module);
-            parse_scoped_response(
-                &serde_json::to_vec(&value).unwrap(),
-                scope,
-                true,
-                Duration::from_secs(30),
-            )
-            .unwrap();
-            assert!(parse(&value, true).is_err());
         }
         let scope = StorageScope::User {
             installation_id: "installation-A",
@@ -491,36 +423,6 @@ mod tests {
             scope.request(),
             json!({"scope":"user","module":"memory","installation_id":"installation-A"})
         );
-        let mut value = response();
-        value["scope"] = json!("user");
-        value["project_id"] = json!("");
-        value["module"] = json!("memory");
-        value["installation_id"] = json!("installation-A");
-        parse_scoped_response(
-            &serde_json::to_vec(&value).unwrap(),
-            scope,
-            true,
-            Duration::from_secs(30),
-        )
-        .unwrap();
-        for (field, replacement) in [
-            ("installation_id", json!("installation-B")),
-            ("installation_id", Value::Null),
-            ("project_id", json!(producer())),
-            ("module", json!("task")),
-        ] {
-            let mut bad = value.clone();
-            bad[field] = replacement;
-            assert!(
-                parse_scoped_response(
-                    &serde_json::to_vec(&bad).unwrap(),
-                    scope,
-                    true,
-                    Duration::from_secs(30)
-                )
-                .is_err()
-            );
-        }
     }
     #[test]
     fn project_response_preserves_topology_and_issued_expiry_without_network() {
@@ -529,11 +431,11 @@ mod tests {
         assert_eq!(storage.region, "us-east-1");
         assert_eq!(storage.endpoint.as_deref(), Some("http://127.0.0.1:9000"));
         assert_eq!(storage.prefix, "tenant/ação%2F/hub");
-        assert_eq!(storage.authorization_revision, "7");
+        assert_eq!(storage.revision, 7);
         storage.check().unwrap();
         let _store = Arc::clone(&storage.store);
         let mut default_aws = response();
-        default_aws["endpoint"] = json!("");
+        default_aws["endpoint"] = Value::Null;
         assert!(parse(&default_aws, false).unwrap().endpoint.is_none());
         // Building the maintained client is not a claim of IAM or successful object IO.
     }
@@ -573,7 +475,7 @@ mod tests {
         let mut duplicate = serde_json::to_string(&response()).unwrap();
         duplicate.insert_str(1, "\"conditional_delete\":false,");
         assert!(matches!(
-            parse_response(duplicate.as_bytes(), producer(), true),
+            parse_bytes(duplicate.as_bytes(), true),
             Err(StorageCredentialsError::InvalidResponse(
                 "malformed response"
             ))
@@ -583,11 +485,9 @@ mod tests {
     fn project_response_rejects_ambiguous_scope_topology_secrets_and_expiry() {
         let value = response();
         for (field, replacement) in [
-            ("scope", json!("user")),
-            ("module", json!("memory")),
-            ("project_id", json!("01ARZ3NDEKTSV4RRFFQ69G5FAV")),
-            ("authorization_revision", json!("0")),
-            ("authorization_revision", json!("not-a-revision")),
+            ("revision", json!(0)),
+            ("revision", json!("7")),
+            ("prefixes", json!(["tenant/hub/"])),
             ("access_key_id", json!("")),
             ("secret_access_key", json!("")),
             ("session_token", json!("")),
@@ -597,15 +497,16 @@ mod tests {
             ("endpoint", json!("https://storage.example/path")),
             ("endpoint", json!("https://user:password@storage.example")),
             ("endpoint", json!("https://storage.example?secret=x")),
-            ("prefixes", json!([])),
-            ("prefixes", json!(["one", "two"])),
-            ("prefixes", json!(["/foreign"])),
-            ("prefixes", json!(["a//b"])),
-            ("prefixes", json!(["a/../b"])),
-            ("prefixes", json!(["a//"])),
+            ("endpoint", json!("")),
+            ("prefix", json!("")),
+            ("prefix", json!(["one"])),
+            ("prefix", json!("/foreign")),
+            ("prefix", json!("a//b")),
+            ("prefix", json!("a/../b")),
+            ("prefix", json!("a//")),
             ("expires_at", json!("not-a-date")),
             ("expires_at", json!("2000-01-01T00:00:00Z")),
-            ("installation_id", Value::Null),
+            ("project_id", json!(producer())),
             ("unknown", json!(true)),
         ] {
             let mut invalid = value.clone();
@@ -620,64 +521,37 @@ mod tests {
             Err(StorageCredentialsError::Expired)
         ));
         let mut text = serde_json::to_string(&value).unwrap();
-        text.insert_str(1, "\"scope\":\"project\",");
-        assert!(parse_response(text.as_bytes(), producer(), true).is_err());
+        text.insert_str(1, "\"revision\":8,");
+        assert!(parse_bytes(text.as_bytes(), true).is_err());
     }
 
     #[test]
-    fn project_response_accepts_only_the_two_issued_copy_strategies() {
-        for strategy in ["multipart", "if_none_match"] {
+    fn project_response_maps_the_copy_capability_to_a_strategy() {
+        for (refuses, expected) in [
+            (false, S3CopyIfNotExists::Multipart),
+            (
+                true,
+                S3CopyIfNotExists::Header("if-none-match".into(), "*".into()),
+            ),
+        ] {
             let mut value = response();
-            value["copy_if_not_exists"] = json!(strategy);
-            let decoded: CredentialsResponse = serde_json::from_value(value.clone()).unwrap();
-            assert!(matches!(
-                (strategy, &decoded.copy_if_not_exists),
-                ("multipart", CopyIfNotExists::Multipart)
-                    | ("if_none_match", CopyIfNotExists::IfNoneMatch)
-            ));
-            parse(&value, true).unwrap().check().unwrap();
+            value["copy_if_not_exists"] = json!(refuses);
+            let storage = parse(&value, true).unwrap();
+            assert_eq!(
+                format!("{:?}", storage.copy_if_not_exists),
+                format!("{expected:?}")
+            );
         }
-    }
-    #[test]
-    fn project_response_requires_an_unambiguous_copy_strategy_string() {
         let mut missing = response();
         missing
             .as_object_mut()
             .unwrap()
             .remove("copy_if_not_exists");
-        assert!(matches!(
-            parse(&missing, true),
-            Err(StorageCredentialsError::InvalidResponse(
-                "malformed response"
-            ))
-        ));
-        for invalid in [
-            Value::Null,
-            json!(true),
-            json!(0),
-            json!([]),
-            json!({}),
-            json!({"multipart":null}),
-            json!("unknown"),
-            json!("Multipart"),
-            json!("if-none-match"),
-        ] {
+        assert!(parse(&missing, true).is_err());
+        for invalid in [Value::Null, json!("multipart"), json!(0)] {
             let mut value = response();
             value["copy_if_not_exists"] = invalid;
-            assert!(matches!(
-                parse(&value, true),
-                Err(StorageCredentialsError::InvalidResponse(
-                    "malformed response"
-                ))
-            ));
+            assert!(parse(&value, true).is_err());
         }
-        let mut duplicate = serde_json::to_string(&response()).unwrap();
-        duplicate.insert_str(1, "\"copy_if_not_exists\":\"if_none_match\",");
-        assert!(matches!(
-            parse_response(duplicate.as_bytes(), producer(), true),
-            Err(StorageCredentialsError::InvalidResponse(
-                "malformed response"
-            ))
-        ));
     }
 }

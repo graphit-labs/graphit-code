@@ -4,7 +4,7 @@ pub mod oauth;
 pub mod project_access;
 mod purpose;
 mod services;
-pub use services::{BrokerEmbeddingService, BrokerModelIdentity, BrokerRerankService};
+pub use services::{BrokerEmbeddingService, BrokerRerankService};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use graphit_core::file_io::SnapshotContext;
@@ -56,6 +56,22 @@ impl From<NetworkError> for BrokerError {
             _ => Self::Transport,
         }
     }
+}
+
+/// The `code` of a Broker error body, `{"error":{"code":…,"message":…}}`.
+/// Clients decide on this code only; the HTTP status merely mirrors its kind.
+pub fn error_code(body: &[u8]) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Body {
+        error: Error,
+    }
+    #[derive(serde::Deserialize)]
+    struct Error {
+        code: String,
+    }
+    serde_json::from_slice::<Body>(body)
+        .ok()
+        .map(|body| body.error.code)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -185,10 +201,10 @@ impl BrokerMetadata {
     pub fn jwks_uri(&self) -> &str {
         &self.jwks_uri
     }
-    /// Public discovery selects STSv3 only; the authenticated credentials response
-    /// supplies the current topology and authorization revision.
-    pub fn s3_enabled(&self) -> Result<bool, BrokerError> {
-        self.services.s3_enabled(|path| self.service_endpoint(path))
+    /// Whether the Broker issues storage credentials. The authenticated credentials
+    /// response supplies the current topology and authorization revision.
+    pub fn storage_enabled(&self) -> bool {
+        self.services.storage()
     }
     /// Resolve only the selected embedding descriptor from cached discovery.
     /// Discovery observations do not confer authentication or PROJECT access.
@@ -736,50 +752,14 @@ impl BrokerVerifier {
         &self,
         context: BrokerRequestContext<'_>,
     ) -> Result<BrokerMetadata, BrokerError> {
-        let broker_url = self.discovery_url("/.well-known/graphit-broker")?;
-        let empty = HeaderMap::new();
-        let broker = self.get(&broker_url, &empty, context).await?;
-        let error = BrokerError::InvalidMetadata;
-        if required_string(&broker, "version", error)? != "1"
-            || required_string(&broker, "issuer", error)? != self.endpoint
-        {
-            return Err(error);
-        }
-        let auth = broker.get("authentication").ok_or(error)?;
-        if required_string(auth, "type", error)? != "oidc"
-            || required_string(auth, "issuer", error)? != self.endpoint
-        {
-            return Err(error);
-        }
-        let client_id = required_string(auth, "client_id", error)?.to_owned();
-        let scopes = string_list(auth, "scopes", error)?;
-        let audiences = string_list(auth, "audiences", error)?;
-        let resources = if auth.get("mcp_resources").is_some() {
-            string_list(auth, "mcp_resources", error)?
-        } else {
-            Vec::new()
-        };
-        let audience = required_string(auth, "access_token_audience", error)?;
-        let redirect_path = required_string(auth, "redirect_uri_path", error)?;
-        if !scopes.iter().any(|v| v == "openid")
-            || !audiences.iter().any(|v| v == audience)
-            || self
-                .resource
-                .as_ref()
-                .is_some_and(|resource| !resources.iter().any(|v| v == resource))
-            || !redirect_path.starts_with('/')
-            || redirect_path.contains(['?', '#'])
-        {
-            return Err(error);
-        }
-        let redirect_path = redirect_path.to_owned();
-        let access_token_audience = audience.to_owned();
         let standard_url = self.discovery_url("/.well-known/openid-configuration")?;
-        let standard = self.get(&standard_url, &empty, context).await?;
+        let standard = self.get(&standard_url, &HeaderMap::new(), context).await?;
+        let error = BrokerError::InvalidMetadata;
         if required_string(&standard, "issuer", error)? != self.endpoint {
             return Err(error);
         }
         for (field, required) in [
+            ("scopes_supported", "openid"),
             ("grant_types_supported", "authorization_code"),
             ("grant_types_supported", "refresh_token"),
             ("code_challenge_methods_supported", "S256"),
@@ -793,13 +773,28 @@ impl BrokerVerifier {
                 return Err(error);
             }
         }
+        // The `graphit` extension member carries the client settings and services.
+        let graphit = standard.get("graphit").ok_or(error)?;
+        let client_id = required_string(graphit, "client_id", error)?.to_owned();
+        let access_token_audience = required_string(graphit, "audience", error)?.to_owned();
+        let redirect_path = required_string(graphit, "redirect_path", error)?.to_owned();
+        let resources = string_list(graphit, "resources", error)?;
+        if self
+            .resource
+            .as_ref()
+            .is_some_and(|resource| !resources.iter().any(|v| v == resource))
+            || !redirect_path.starts_with('/')
+            || redirect_path.contains(['?', '#'])
+        {
+            return Err(error);
+        }
         Ok(BrokerMetadata {
-            services: services::BrokerServices::read(&broker)?,
+            services: services::BrokerServices::read(graphit.get("services").ok_or(error)?)?,
             url_bytes: self.url_bytes,
             issuer: self.endpoint.clone(),
             client_id,
             access_token_audience,
-            scopes,
+            scopes: string_list(&standard, "scopes_supported", error)?,
             redirect_path,
             authorization_endpoint: self.endpoint_url(required_string(
                 &standard,

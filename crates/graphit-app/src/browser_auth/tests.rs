@@ -59,7 +59,6 @@ struct Issuer {
     project_write_grant: AtomicBool,
     denied_modules: StdMutex<Vec<String>>,
     denied_projects: StdMutex<Vec<Value>>,
-    project_module: StdMutex<Option<String>>,
     project_calls: AtomicUsize,
     project_denials: StdMutex<Vec<Value>>,
     keys_calls: AtomicUsize,
@@ -213,7 +212,6 @@ impl Fixture {
             project_write_grant: AtomicBool::new(true),
             denied_modules: StdMutex::new(Vec::new()),
             denied_projects: StdMutex::new(Vec::new()),
-            project_module: StdMutex::new(None),
             project_calls: AtomicUsize::new(0),
             project_denials: StdMutex::new(Vec::new()),
             keys_calls: AtomicUsize::new(0),
@@ -223,7 +221,6 @@ impl Fixture {
             access_override: StdMutex::new(None),
         });
         let router = Router::new()
-            .route("/.well-known/graphit-broker", get(broker_metadata))
             .route("/.well-known/openid-configuration", get(oidc_metadata))
             .route("/keys", get(keys))
             .route("/authorize", get(authorize))
@@ -521,13 +518,8 @@ fn cookie_header(response: &reqwest::Response) -> String {
     assert!(header.contains("HttpOnly") && header.contains("SameSite=Lax"));
     header.split(';').next().unwrap().to_owned()
 }
-async fn broker_metadata(FixtureState(s): FixtureState<Arc<Issuer>>) -> Json<Value> {
-    Json(
-        json!({"version":"1","issuer":s.origin,"authentication":{"type":"oidc","issuer":s.origin,"client_id":"native-client","scopes":["openid","profile"],"redirect_uri_path":"/callback","audiences":["broker-api"],"access_token_audience":"broker-api","mcp_resources":["https://mcp.example/user-memory"]}}),
-    )
-}
 async fn oidc_metadata(FixtureState(s): FixtureState<Arc<Issuer>>) -> Json<Value> {
-    let mut metadata = json!({"issuer":s.origin,"authorization_endpoint":format!("{}/authorize",s.origin),"registration_endpoint":format!("{}/register",s.origin),"token_endpoint":format!("{}/token",s.origin),"revocation_endpoint":format!("{}/revoke",s.origin),"jwks_uri":format!("{}/keys",s.origin),"userinfo_endpoint":format!("{}/userinfo",s.origin),"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"id_token_signing_alg_values_supported":["EdDSA"]});
+    let mut metadata = json!({"issuer":s.origin,"scopes_supported":["openid","profile"],"graphit":{"client_id":"native-client","audience":"broker-api","redirect_path":"/callback","resources":["https://mcp.example/user-memory"],"services":{"storage":false}},"authorization_endpoint":format!("{}/authorize",s.origin),"registration_endpoint":format!("{}/register",s.origin),"token_endpoint":format!("{}/token",s.origin),"revocation_endpoint":format!("{}/revoke",s.origin),"jwks_uri":format!("{}/keys",s.origin),"userinfo_endpoint":format!("{}/userinfo",s.origin),"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"id_token_signing_alg_values_supported":["EdDSA"]});
     if !s.profile.load(Ordering::Acquire) {
         metadata
             .as_object_mut()
@@ -605,14 +597,12 @@ async fn project_access(
             .contains(&value["project_id"])
     {
         s.project_denials.lock().unwrap().push(value);
-        return (StatusCode::FORBIDDEN, Json(json!({})));
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":{"code":"forbidden","message":"denied"}})),
+        );
     }
-    (
-        StatusCode::OK,
-        Json(
-            json!({"subject":{"issuer":s.origin,"subject":"web-subject"},"authorization_revision":1,"project_id":value["project_id"],"module":s.project_module.lock().unwrap().as_deref().unwrap_or(value["module"].as_str().unwrap()),"action":value["action"]}),
-        ),
-    )
+    (StatusCode::NO_CONTENT, Json(Value::Null))
 }
 async fn register(Json(value): Json<Value>) -> (StatusCode, Json<Value>) {
     // These fixtures use a local HTTP callback, which OIDC registers as native.

@@ -1,5 +1,5 @@
 //! Fresh PROJECT authorization, separate from locally verified Broker identity.
-use super::{BrokerError, BrokerRequestContext, JsonLimits, json};
+use super::BrokerError;
 use crate::{AuthError, BrokerIdentity};
 use graphit_core::{module_settings::Module, project_identity::ProjectId};
 use graphit_http::client::{
@@ -8,7 +8,7 @@ use graphit_http::client::{
 use graphit_hub::policy::RequestContext;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use secrecy::zeroize::Zeroizing;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 /// The endpoint is configured independently of the OAuth issuer and resource.
 pub struct ProjectAccessPolicy<'a> {
@@ -19,7 +19,6 @@ pub struct ProjectAccessPolicy<'a> {
 pub struct BrokerProjectAccess {
     endpoint: String,
     client: BoundedClient,
-    json: JsonLimits,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,19 +65,6 @@ struct AccessRequest<'a> {
     module: &'a str,
     action: &'static str,
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Subject {
-    issuer: String,
-    subject: String,
-}
-#[derive(Deserialize)]
-struct AccessResponse {
-    subject: Subject,
-    project_id: ProjectId,
-    module: String,
-    action: String,
-}
 fn module_name(module: Module) -> Option<&'static str> {
     Some(match module {
         Module::Task => "task",
@@ -93,9 +79,7 @@ impl BrokerProjectAccess {
     pub fn new(
         policy: ProjectAccessPolicy<'_>,
         limits: Limits,
-        json: JsonLimits,
     ) -> Result<Self, BrokerProjectError> {
-        json.validate()?;
         let endpoint = super::checked_url(policy.endpoint, limits.url_bytes)?;
         let origin = super::checked_url(policy.network.origin, limits.url_bytes)?;
         if endpoint.origin() != origin.origin()
@@ -108,7 +92,6 @@ impl BrokerProjectAccess {
         Ok(Self {
             endpoint: policy.endpoint.into(),
             client: BoundedClient::new(policy.network, limits)?,
-            json,
         })
     }
 
@@ -153,33 +136,13 @@ impl BrokerProjectAccess {
                 NetworkRequestContext::with_deadline(original.deadline(), original.cancellation()),
             )
             .await?;
+        // A grant is 204 with no body; a denial carries the `forbidden` code.
         match response.status() {
-            StatusCode::OK => {}
-            StatusCode::FORBIDDEN => return Err(BrokerProjectError::Denied),
-            status => return Err(BrokerProjectError::Http(status)),
+            StatusCode::NO_CONTENT => Ok(()),
+            _ if super::error_code(response.body()).as_deref() == Some("forbidden") => {
+                Err(BrokerProjectError::Denied)
+            }
+            status => Err(BrokerProjectError::Http(status)),
         }
-        let parsed = json::parse(
-            response.body(),
-            self.json,
-            BrokerRequestContext::new(original.snapshot()),
-        )?;
-        if !parsed.is_object()
-            || !parsed
-                .get("subject")
-                .is_some_and(|subject| subject.is_object())
-        {
-            return Err(BrokerProjectError::InvalidResponse);
-        }
-        let reply: AccessResponse =
-            serde_json::from_value(parsed).map_err(|_| BrokerProjectError::InvalidResponse)?;
-        if reply.subject.issuer != caller.issuer
-            || reply.subject.subject != caller.subject
-            || reply.project_id != project_id
-            || reply.module != module
-            || reply.action != action
-        {
-            return Err(BrokerProjectError::InvalidResponse);
-        }
-        Ok(())
     }
 }

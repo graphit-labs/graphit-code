@@ -322,7 +322,6 @@ enum PublisherObservation {
 
 async fn inventory_response(
     State(broker): State<InventoryDeadlineBroker>,
-    axum::extract::Path(instance): axum::extract::Path<String>,
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
@@ -333,14 +332,11 @@ async fn inventory_response(
     );
     broker.registrations.fetch_add(1, Ordering::SeqCst);
     if broker.healthy.load(Ordering::SeqCst) {
-        axum::Json(json!({
-            "instance_id": instance, "change": "updated", "created_at": 0, "updated_at": 0
-        }))
-        .into_response()
+        StatusCode::NO_CONTENT.into_response()
     } else {
         (
-            StatusCode::GATEWAY_TIMEOUT,
-            axum::Json(json!({"error":{"code":"deadline"}})),
+            StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(json!({"error":{"code":"deadline","message":"deadline"}})),
         )
             .into_response()
     }
@@ -365,7 +361,7 @@ async fn publisher_socket(
         let connections = if target { &broker.target_connections } else { &broker.sibling_connections };
         let connection = connections.fetch_add(1, Ordering::SeqCst) + 1;
         if socket.send(Message::Text(
-            json!({"type":"welcome","heartbeat_timeout_ns":"4000000000"}).to_string().into()
+            json!({"type":"welcome"}).to_string().into()
         )).await.is_err() { return; }
         // A Pong after Welcome is observed only after the real publisher has
         // completed startup and entered its next() loop.
@@ -585,19 +581,12 @@ async fn inventory_deadline_after_ready_isolates_publisher_and_explicit_admissio
 
 #[test]
 fn inventory_deadline_classification_preserves_other_terminal_causes() {
-    use graphit_daemon::broker_inventory::{
-        InventoryPublicationRemoteCode, OwnInventoryPublicationFailure,
-    };
+    use graphit_daemon::broker_inventory::OwnInventoryPublicationFailure;
     use graphit_http::client::NetworkEffect;
-    for (status, code) in [
-        (403, InventoryPublicationRemoteCode::Forbidden),
-        (401, InventoryPublicationRemoteCode::Unauthenticated),
-        (503, InventoryPublicationRemoteCode::OutcomeUncertain),
-    ] {
+    for code in ["forbidden", "unauthenticated", "outcome_uncertain"] {
         assert_eq!(
             inventory_deadline_effect(&io::Error::other(OwnInventoryPublicationFailure::Remote {
-                status,
-                code,
+                code: code.into(),
                 effect: NetworkEffect::MayHaveApplied
             })),
             None
@@ -608,7 +597,7 @@ fn inventory_deadline_classification_preserves_other_terminal_causes() {
     }
     assert_eq!(
         inventory_deadline_effect(&io::Error::other(
-            "Remote { status: 504, code: Deadline, effect: MayHaveApplied }"
+            "Remote { code: \"deadline\", effect: MayHaveApplied }"
         )),
         None
     );
@@ -625,8 +614,8 @@ async fn inventory_deadline_at_bootstrap_keeps_failure_and_cleanup_owner() -> Re
     owner.shutdown().await?;
     let remote = Router::new().fallback(|| async {
         (
-            StatusCode::GATEWAY_TIMEOUT,
-            axum::Json(json!({"error":{"code":"deadline"}})),
+            StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(json!({"error":{"code":"deadline","message":"deadline"}})),
         )
     });
     let remote_stop = CancellationToken::new();

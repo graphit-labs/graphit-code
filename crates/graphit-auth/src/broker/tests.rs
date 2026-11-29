@@ -17,7 +17,6 @@ use tokio::{
 mod native;
 
 struct State {
-    broker: Mutex<Value>,
     standard: Mutex<Value>,
     keys: Mutex<Value>,
     userinfo: Mutex<Value>,
@@ -48,11 +47,9 @@ impl Fixture {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let state = Arc::new(State {
-            broker: Mutex::new(
-                json!({"version":"1","issuer":origin,"authentication":{"type":"oidc","issuer":origin,"client_id":"graphit-cli","scopes":["openid","profile"],"redirect_uri_path":"/callback","audiences":["broker-api"],"access_token_audience":"broker-api","mcp_resources":[resource]}}),
-            ),
             standard: Mutex::new(
-                json!({"issuer":origin,"authorization_endpoint":format!("{origin}/authorize"),"token_endpoint":format!("{origin}/token"),"jwks_uri":format!("{origin}/keys"),"userinfo_endpoint":format!("{origin}/userinfo"),"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"id_token_signing_alg_values_supported":["EdDSA"]}),
+                json!({"issuer":origin,"authorization_endpoint":format!("{origin}/authorize"),"token_endpoint":format!("{origin}/token"),"jwks_uri":format!("{origin}/keys"),"userinfo_endpoint":format!("{origin}/userinfo"),"scopes_supported":["openid","profile"],"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"id_token_signing_alg_values_supported":["EdDSA"],
+                    "graphit":{"client_id":"graphit-cli","audience":"broker-api","redirect_path":"/callback","resources":[resource],"services":{"storage":false}}}),
             ),
             keys: Mutex::new(key_set(pair, kid)),
             userinfo: Mutex::new(json!({"sub":"stable-subject"})),
@@ -101,11 +98,6 @@ impl Fixture {
                             .unwrap_or_default();
                     }
                     let (status, body, delay) = match path {
-                        "/.well-known/graphit-broker" => (
-                            200,
-                            state.broker.lock().unwrap().to_string(),
-                            Duration::ZERO,
-                        ),
                         "/.well-known/openid-configuration" => (
                             200,
                             state.standard.lock().unwrap().to_string(),
@@ -420,7 +412,7 @@ async fn metadata_and_public_key_failures_cannot_birth_identity() {
         assert_eq!(fixture.count("/keys"), 0);
     }
     let fixture = Fixture::new(&key, "one").await;
-    fixture.state.broker.lock().unwrap()["authentication"]["mcp_resources"] =
+    fixture.state.standard.lock().unwrap()["graphit"]["resources"] =
         json!(["https://other.example/mcp"]);
     assert!(
         fixture
@@ -429,7 +421,8 @@ async fn metadata_and_public_key_failures_cannot_birth_identity() {
             .await
             .is_err()
     );
-    assert_eq!(fixture.count("/.well-known/openid-configuration"), 0);
+    assert_eq!(fixture.count("/.well-known/openid-configuration"), 1);
+    assert_eq!(fixture.count("/keys"), 0);
     for bad in [
         json!({"kid":"one","d":"private"}),
         json!({"kid":"one","kty":"OKP","crv":"Ed25519","x":"short"}),
@@ -584,7 +577,7 @@ async fn cache_ttls_do_not_cache_authorized_users() {
             .is_ok()
     );
     assert_eq!(fixture.count("/keys"), 2);
-    assert_eq!(fixture.count("/.well-known/graphit-broker"), 1);
+    assert_eq!(fixture.count("/.well-known/openid-configuration"), 1);
     {
         let mut cache = verifier.cache.lock().unwrap();
         Arc::get_mut(cache.entry.as_mut().unwrap())
@@ -597,7 +590,7 @@ async fn cache_ttls_do_not_cache_authorized_users() {
             .await
             .is_ok()
     );
-    assert_eq!(fixture.count("/.well-known/graphit-broker"), 2);
+    assert_eq!(fixture.count("/.well-known/openid-configuration"), 2);
     assert_eq!(fixture.count("/keys"), 3);
     assert_eq!(fixture.count("/userinfo"), 0);
 }
@@ -659,7 +652,7 @@ async fn rotation_reloads_once_for_new_and_reused_kid() {
             .is_ok()
     );
     assert_eq!(fixture.count("/keys"), 3);
-    assert_eq!(fixture.count("/.well-known/graphit-broker"), 1);
+    assert_eq!(fixture.count("/.well-known/openid-configuration"), 1);
     assert_eq!(fixture.count("/userinfo"), 0);
 }
 

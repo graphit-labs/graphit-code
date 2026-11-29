@@ -272,7 +272,7 @@ async fn journey(mode: u8) {
         }
         RequestError::DeadlineOverflow => panic!("captured deadline must stay finite"),
     }
-    assert_eq!(broker.requests(), [0, 0, 0]);
+    assert_eq!(broker.requests(), [0, 0]);
     assert_eq!(f.registry.load().unwrap().entries().count(), 0);
     assert!(f.auth.runtime().check(ctx.snapshot()).is_ok());
     tokio::time::timeout(Duration::from_secs(5), owner.shutdown())

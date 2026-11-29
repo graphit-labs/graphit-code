@@ -132,7 +132,6 @@ impl Broker {
             native_refresh: native_refresh::RefreshState::default(),
         });
         let router = Router::new()
-            .route("/.well-known/graphit-broker", axum::routing::get(discovery))
             .route(
                 "/.well-known/openid-configuration",
                 axum::routing::get(openid),
@@ -170,21 +169,13 @@ impl Broker {
         transports::signed(&self.state, claims)
     }
 }
-async fn discovery(AxumState(state): AxumState<Arc<BrokerState>>) -> Json<Value> {
-    let mut value = json!({"version":"1","issuer":state.origin,
-        "authentication":{"type":"oidc","issuer":state.origin,"client_id":"graphit-cli",
-            "scopes":["openid","profile"],"redirect_uri_path":"/callback",
-            "audiences":["broker-api"],"access_token_audience":"broker-api",
-            "mcp_resources":[format!("{}/v1",state.origin)]},
-        "services":{"s3_credentials":{"protocol":"graphit-s3-credentials-v3","path":"/v1/s3/credentials"}}});
-    if !state.storage_enabled.load(Ordering::SeqCst) {
-        value.as_object_mut().unwrap().remove("services");
-    }
-    Json(value)
-}
 async fn openid(AxumState(state): AxumState<Arc<BrokerState>>) -> Json<Value> {
     Json(
-        json!({"issuer":state.origin,"authorization_endpoint":format!("{}/authorize",state.origin),
+        json!({"issuer":state.origin,"scopes_supported":["openid","profile"],
+        "graphit":{"client_id":"graphit-cli","audience":"broker-api","redirect_path":"/callback",
+            "resources":[format!("{}/v1",state.origin)],
+            "services":{"storage":state.storage_enabled.load(Ordering::SeqCst)}},
+        "authorization_endpoint":format!("{}/authorize",state.origin),
         "registration_endpoint":format!("{}/register",state.origin),
         "token_endpoint":format!("{}/token",state.origin),"jwks_uri":format!("{}/keys",state.origin),
         "userinfo_endpoint":format!("{}/userinfo",state.origin),
@@ -264,14 +255,10 @@ async fn sts(
         "secret_access_key":state.s3.secret_access_key,"session_token":state.s3.session_token,
         "expires_at":chrono::DateTime::<chrono::Utc>::from(expires).to_rfc3339(),
         "bucket":state.s3.bucket,"region":state.s3.region,"endpoint":*state.s3_endpoint.lock().unwrap(),
-        "conditional_delete":true,"copy_if_not_exists":"multipart",
-        "prefixes":[format!("{}/{scope}/{namespace}/{module}/",state.prefix)],
-        "authorization_revision":"1","scope":scope,"project_id":input["project_id"].as_str().unwrap_or(""),"module":module});
-    if scope == "user" {
-        output["installation_id"] = input["installation_id"].clone();
-    }
+        "conditional_delete":true,"copy_if_not_exists":false,
+        "prefix":format!("{}/{scope}/{namespace}/{module}/",state.prefix),"revision":1});
     if state.invalid_response.load(Ordering::SeqCst) {
-        output["module"] = json!("wrong-module");
+        output["revision"] = json!(0);
     }
     (status, Json(output))
 }

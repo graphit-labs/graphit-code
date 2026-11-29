@@ -31,7 +31,7 @@ use tokio::task::JoinHandle;
 pub struct Broker {
     pub origin: String,
     key: Ed25519KeyPair,
-    pub counts: Arc<[AtomicUsize; 3]>,
+    pub counts: Arc<[AtomicUsize; 2]>,
     #[allow(
         dead_code,
         reason = "Configured only by the Source executable consumer of this shared fixture"
@@ -63,122 +63,62 @@ impl Broker {
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let metadata = json!({"version":"1","issuer":origin,"authentication":{"type":"oidc","issuer":origin,
-            "client_id":"graphit-cli","scopes":["openid","profile"],"redirect_uri_path":"/callback",
-            "audiences":["broker-api"],"access_token_audience":"broker-api","mcp_resources":["https://fixture.invalid/mcp"]}});
-        let oidc = json!({"issuer":origin,"authorization_endpoint":format!("{origin}/authorize"),
+        let oidc = json!({"issuer":origin,"scopes_supported":["openid","profile"],
+            "graphit":{"client_id":"graphit-cli","audience":"broker-api","redirect_path":"/callback",
+                "resources":["https://fixture.invalid/mcp"],"services":{"storage":false}},"authorization_endpoint":format!("{origin}/authorize"),
             "registration_endpoint":format!("{origin}/register"),"token_endpoint":format!("{origin}/token"),
             "jwks_uri":format!("{origin}/keys"),"userinfo_endpoint":format!("{origin}/userinfo"),
             "grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],
             "token_endpoint_auth_methods_supported":["none"],"id_token_signing_alg_values_supported":["EdDSA"]});
         let keys = json!({"keys":[{"kty":"OKP","crv":"Ed25519","x":URL_SAFE_NO_PAD.encode(key.public_key().as_ref()),
             "kid":"actual","alg":"EdDSA","use":"sig","key_ops":["verify"]}]});
-        let counts = Arc::new([
-            AtomicUsize::new(0),
-            AtomicUsize::new(0),
-            AtomicUsize::new(0),
-        ]);
+        let counts = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
         let discovery_gate = Arc::new(tokio::sync::Mutex::new(discovery_gate));
         let instructions = Arc::new(std::sync::Mutex::new((404, json!({}))));
         let instruction_requests = Arc::new(AtomicUsize::new(0));
         let router = axum::Router::new();
-        let router = [
-            ("/.well-known/graphit-broker", metadata),
-            ("/.well-known/openid-configuration", oidc),
-            ("/keys", keys),
-        ]
-        .into_iter()
-        .enumerate()
-        .fold(router, |router, (i, (path, body))| {
-            let count = Arc::clone(&counts);
-            let discovery_gate = Arc::clone(&discovery_gate);
-            router.route(
-                path,
-                axum::routing::get(move || {
-                    let body = body.clone();
-                    let count = Arc::clone(&count);
-                    let discovery_gate = Arc::clone(&discovery_gate);
-                    async move {
-                        count[i].fetch_add(1, Ordering::SeqCst);
-                        if i == 0 {
-                            let gate = discovery_gate.lock().await.take();
-                            if let Some((started, release)) = gate {
-                                let _ = started.send(());
-                                let _ = release.await;
+        let router = [("/.well-known/openid-configuration", oidc), ("/keys", keys)]
+            .into_iter()
+            .enumerate()
+            .fold(router, |router, (i, (path, body))| {
+                let count = Arc::clone(&counts);
+                let discovery_gate = Arc::clone(&discovery_gate);
+                router.route(
+                    path,
+                    axum::routing::get(move || {
+                        let body = body.clone();
+                        let count = Arc::clone(&count);
+                        let discovery_gate = Arc::clone(&discovery_gate);
+                        async move {
+                            count[i].fetch_add(1, Ordering::SeqCst);
+                            if i == 0 {
+                                let gate = discovery_gate.lock().await.take();
+                                if let Some((started, release)) = gate {
+                                    let _ = started.send(());
+                                    let _ = release.await;
+                                }
                             }
+                            axum::Json(body)
                         }
-                        axum::Json(body)
-                    }
-                }),
-            )
-        });
+                    }),
+                )
+            });
         // The fixture receives the actual guarded inventory publication used by startup.
         // Native verification remains in the production Auth/BoundedClient path.
-        let inventories = Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::<
-            String,
-            (serde_json::Value, i64, i64),
-        >::new()));
         let router = router.route(
             "/v1/instances/{instance_id}/inventory",
             axum::routing::put(
-                move |axum::extract::Path(instance_id): axum::extract::Path<String>,
-                      headers: axum::http::HeaderMap,
-                      axum::Json(body): axum::Json<serde_json::Value>| {
-                    let inventories = Arc::clone(&inventories);
-                    async move {
-                        assert!(
-                            headers
-                                .get(axum::http::header::AUTHORIZATION)
-                                .and_then(|header| header.to_str().ok())
-                                .is_some_and(
-                                    |header| header.starts_with("Bearer ") && header.len() > 7
-                                )
-                        );
-                        assert_eq!(body.as_object().unwrap().len(), 1);
-                        assert!(body["projects"].is_array());
-                        let observed = i64::try_from(
-                            SystemTime::now()
-                                .duration_since(UNIX_EPOCH)
-                                .unwrap()
-                                .as_micros(),
-                        )
-                        .unwrap();
-                        let mut inventories = inventories.lock().await;
-                        let (status, change, created_at, updated_at) =
-                            match inventories.get_mut(&instance_id) {
-                                Some((projects, created_at, updated_at)) => {
-                                    let change = if *projects == body["projects"] {
-                                        "unchanged"
-                                    } else {
-                                        *projects = body["projects"].clone();
-                                        *updated_at = observed;
-                                        "updated"
-                                    };
-                                    (axum::http::StatusCode::OK, change, *created_at, *updated_at)
-                                }
-                                None => {
-                                    inventories.insert(
-                                        instance_id.clone(),
-                                        (body["projects"].clone(), observed, observed),
-                                    );
-                                    (
-                                        axum::http::StatusCode::CREATED,
-                                        "created",
-                                        observed,
-                                        observed,
-                                    )
-                                }
-                            };
-                        (
-                            status,
-                            axum::Json(json!({
-                                "instance_id": instance_id,
-                                "change": change,
-                                "created_at": created_at,
-                                "updated_at": updated_at,
-                            })),
-                        )
-                    }
+                move |headers: axum::http::HeaderMap,
+                      axum::Json(body): axum::Json<serde_json::Value>| async move {
+                    assert!(
+                        headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|header| header.to_str().ok())
+                            .is_some_and(|header| header.starts_with("Bearer ") && header.len() > 7)
+                    );
+                    assert_eq!(body.as_object().unwrap().len(), 1);
+                    assert!(body["projects"].is_array());
+                    axum::http::StatusCode::NO_CONTENT
                 },
             ),
         );
@@ -239,7 +179,7 @@ impl Broker {
         let _ = self.stop.send(());
         self.task.await.unwrap();
     }
-    pub fn requests(&self) -> [usize; 3] {
+    pub fn requests(&self) -> [usize; 2] {
         std::array::from_fn(|i| self.counts[i].load(Ordering::SeqCst))
     }
     #[allow(

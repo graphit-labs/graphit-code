@@ -359,7 +359,6 @@ impl ForegroundTasks {
                         },
                     },
                     captured.network,
-                    captured.verifier.json,
                 )
                 .map_err(io::Error::other)?,
             );

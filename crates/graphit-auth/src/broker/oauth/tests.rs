@@ -18,7 +18,6 @@ use tokio::{
 };
 
 pub(crate) struct State {
-    broker: Mutex<Value>,
     standard: Mutex<Value>,
     pub(crate) keys: Mutex<Value>,
     token: Mutex<String>,
@@ -53,16 +52,15 @@ impl Fixture {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let resource = "https://workspace.example/mcp";
         let state = Arc::new(State {
-            broker: Mutex::new(json!({"version":"1","issuer":origin,"authentication":{
-                "type":"oidc","issuer":origin,"client_id":"native-client","scopes":["openid","profile"],
-                "redirect_uri_path":"/callback","audiences":["native-api"],"access_token_audience":"native-api",
-                "mcp_resources":[resource]}})),
             standard: Mutex::new(
                 json!({"issuer":origin,"authorization_endpoint":format!("{origin}/authorize"),
                 "registration_endpoint":format!("{origin}/register"),"token_endpoint":format!("{origin}/token"),"revocation_endpoint":format!("{origin}/revoke"),
                 "jwks_uri":format!("{origin}/keys"),"userinfo_endpoint":format!("{origin}/userinfo"),
+                "scopes_supported":["openid","profile"],
                 "grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],
-                "token_endpoint_auth_methods_supported":["none"],"id_token_signing_alg_values_supported":["EdDSA"]}),
+                "token_endpoint_auth_methods_supported":["none"],"id_token_signing_alg_values_supported":["EdDSA"],
+                "graphit":{"client_id":"native-client","audience":"native-api","redirect_path":"/callback",
+                    "resources":[resource],"services":{"storage":false}}}),
             ),
             keys: Mutex::new(key_set(key, "one")),
             token: Mutex::new("{}".into()),
@@ -73,7 +71,7 @@ impl Fixture {
             registration: Mutex::new(json!({"client_id":"web-client"})),
             userinfo: Mutex::new(json!({"sub":"native-subject"})),
             userinfo_status: Mutex::new(200),
-            project_response: Mutex::new((403, "{}".into())),
+            project_response: Mutex::new((403, r#"{"error":{"code":"forbidden","message":"denied"}}"#.into())),
             status: Mutex::new(200),
             delay: Mutex::new(Duration::ZERO),
             token_gate: Mutex::new(None),
@@ -150,11 +148,6 @@ impl Fixture {
                         "/device/authorize" => (
                             200,
                             state.device_response.lock().unwrap().clone(),
-                            Duration::ZERO,
-                        ),
-                        "/.well-known/graphit-broker" => (
-                            200,
-                            state.broker.lock().unwrap().to_string(),
                             Duration::ZERO,
                         ),
                         "/.well-known/openid-configuration" => (
@@ -1191,7 +1184,7 @@ async fn verifier_expected_subject_exact_and_plus_one_admission_precedes_remote_
     let error = flow.refresh("old", &over, ctx).await.err().unwrap();
     assert_eq!(error.effect(), RemoteEffect::NotSent);
     assert_eq!(error.kind(), NativeErrorKind::Broker(BrokerError::Limit));
-    assert_eq!(fixture.count("/.well-known/graphit-broker"), 0);
+    assert_eq!(fixture.count("/.well-known/openid-configuration"), 0);
     assert_eq!(fixture.count("/token"), 0);
     let exact = "s".repeat(cap);
     fixture.response(&key, None, Some("new"), verifier.clock.now());

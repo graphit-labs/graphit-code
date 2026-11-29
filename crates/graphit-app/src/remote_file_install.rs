@@ -152,7 +152,7 @@ impl<'a, 'request> FileTransport<'a, 'request> {
         self.check()?;
         if let Some(broker) = &self.broker {
             return if producer == self.producer {
-                Ok(broker.authorization_revision.clone())
+                Ok(broker.revision.to_string())
             } else {
                 Err(io::ErrorKind::PermissionDenied.into())
             };

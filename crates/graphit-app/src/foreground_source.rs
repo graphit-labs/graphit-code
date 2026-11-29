@@ -167,18 +167,14 @@ fn io_error(error: impl std::error::Error + Send + Sync + 'static) -> io::Error 
 }
 
 fn inventory_deadline_effect(error: &io::Error) -> Option<graphit_http::client::NetworkEffect> {
-    use graphit_daemon::broker_inventory::{
-        InventoryPublicationRemoteCode, OwnInventoryPublicationFailure,
-    };
+    use graphit_daemon::broker_inventory::OwnInventoryPublicationFailure;
     match error
         .get_ref()?
         .downcast_ref::<OwnInventoryPublicationFailure>()?
     {
-        OwnInventoryPublicationFailure::Remote {
-            code: InventoryPublicationRemoteCode::Deadline,
-            effect,
-            ..
-        } => Some(*effect),
+        OwnInventoryPublicationFailure::Remote { code, effect } if code == "deadline" => {
+            Some(*effect)
+        }
         _ => None,
     }
 }

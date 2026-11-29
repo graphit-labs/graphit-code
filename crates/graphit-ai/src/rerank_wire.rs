@@ -6,7 +6,6 @@ use crate::{
         check_admission, validate_results,
     },
 };
-use graphit_auth::broker::BrokerModelIdentity;
 use graphit_http::client::{
     BoundedClient, GuardedNetworkError, NetworkEffect, NetworkRequest, NetworkRequestContext,
 };
@@ -19,16 +18,15 @@ use serde::{
 use std::{cell::Cell, fmt, mem::size_of};
 
 #[derive(Clone, Copy)]
-pub(crate) enum Envelope<'a> {
+pub(crate) enum Envelope {
     Results,
     Data,
-    Graphit(&'a BrokerModelIdentity),
 }
 
-pub(crate) struct WireBatch<'a> {
+pub(crate) struct WireBatch {
     pub(crate) body: Zeroizing<Vec<u8>>,
     pub(crate) expected_count: usize,
-    pub(crate) envelope: Envelope<'a>,
+    pub(crate) envelope: Envelope,
 }
 
 pub(crate) fn encode_request<T: Serialize>(
@@ -50,7 +48,7 @@ pub(crate) fn encode_request<T: Serialize>(
 pub(crate) struct BatchScorer<'a> {
     pub(crate) client: &'a BoundedClient,
     pub(crate) endpoint: &'a str,
-    pub(crate) envelope: Envelope<'a>,
+    pub(crate) envelope: Envelope,
     pub(crate) batch: usize,
     pub(crate) limits: NativeRerankLimits,
 }
@@ -131,7 +129,7 @@ pub(crate) struct CallAdmission<'a, G> {
 pub(crate) async fn request_scores<G, E>(
     client: &BoundedClient,
     endpoint: &str,
-    batch: WireBatch<'_>,
+    batch: WireBatch,
     // A bearer-key error surfaces only once a batch is about to be sent.
     headers: Result<&HeaderMap, NativeRerankError>,
     limits: NativeRerankLimits,
@@ -271,7 +269,7 @@ fn configured_headers(
 #[derive(Clone, Copy)]
 struct DecodeState<'a> {
     count: usize,
-    envelope: Envelope<'a>,
+    envelope: Envelope,
     context: InferenceContext<'a>,
     failure: &'a Cell<Option<NativeRerankError>>,
 }
@@ -291,7 +289,6 @@ enum Field {
     Data,
     Index,
     RelevanceScore,
-    Graphit,
     #[serde(other)]
     Other,
 }
@@ -300,7 +297,7 @@ fn decode(
     count: usize,
     limits: NativeRerankLimits,
     context: InferenceContext<'_>,
-    envelope: Envelope<'_>,
+    envelope: Envelope,
 ) -> Result<Vec<f64>, NativeRerankError> {
     let failure = Cell::new(None);
     let state = DecodeState {
@@ -331,12 +328,11 @@ impl<'de> Visitor<'de> for ResponseSeed<'_> {
     }
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
         let mut rows = None;
-        let mut identity_seen = false;
         while let Some(field) = map.next_key::<Field>()? {
             self.0.check()?;
             if field
                 == match self.0.envelope {
-                    Envelope::Results | Envelope::Graphit(_) => Field::Results,
+                    Envelope::Results => Field::Results,
                     Envelope::Data => Field::Data,
                 }
             {
@@ -344,77 +340,12 @@ impl<'de> Visitor<'de> for ResponseSeed<'_> {
                     return Err(self.0.fail(NativeRerankError::Shape));
                 }
                 rows = Some(map.next_value_seed(RowsSeed(self.0))?);
-            } else if field == Field::Graphit && matches!(self.0.envelope, Envelope::Graphit(_)) {
-                if identity_seen {
-                    return Err(self.0.fail(NativeRerankError::Shape));
-                }
-                map.next_value_seed(IdentitySeed(self.0))?;
-                identity_seen = true;
             } else {
                 map.next_value::<IgnoredAny>()?;
             }
         }
         self.0.check()?;
-        if matches!(self.0.envelope, Envelope::Graphit(_)) && !identity_seen {
-            return Err(self.0.fail(NativeRerankError::Shape));
-        }
         rows.ok_or_else(|| self.0.fail(NativeRerankError::Shape))
-    }
-}
-#[derive(Deserialize)]
-#[serde(field_identifier, rename_all = "snake_case")]
-enum IdentityField {
-    Revision,
-    Model,
-    ModelRevision,
-    Recipe,
-    #[serde(other)]
-    Other,
-}
-struct IdentitySeed<'a>(DecodeState<'a>);
-impl<'de> DeserializeSeed<'de> for IdentitySeed<'_> {
-    type Value = ();
-    fn deserialize<D: de::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-        self.0.check()?;
-        d.deserialize_map(self)
-    }
-}
-impl<'de> Visitor<'de> for IdentitySeed<'_> {
-    type Value = ();
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("the captured Graphit service and model identity")
-    }
-    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
-        let Envelope::Graphit(expected) = self.0.envelope else {
-            return Err(self.0.fail(NativeRerankError::Shape));
-        };
-        let mut seen = 0u8;
-        while let Some(field) = map.next_key::<IdentityField>()? {
-            self.0.check()?;
-            let (bit, wanted) = match field {
-                IdentityField::Revision => (1, expected.service_revision.as_str()),
-                IdentityField::Model => (2, expected.model.as_str()),
-                IdentityField::ModelRevision => (4, expected.model_revision.as_str()),
-                IdentityField::Recipe => (8, expected.recipe.as_str()),
-                IdentityField::Other => {
-                    map.next_value::<IgnoredAny>()?;
-                    continue;
-                }
-            };
-            if seen & bit != 0 {
-                return Err(self.0.fail(NativeRerankError::Shape));
-            }
-            let observed = map.next_value::<String>()?;
-            if observed != wanted {
-                return Err(self.0.fail(NativeRerankError::Shape));
-            }
-            seen |= bit;
-        }
-        self.0.check()?;
-        if seen != 15 {
-            return Err(self.0.fail(NativeRerankError::Shape));
-        }
-        Ok(())
     }
 }
 struct RowsSeed<'a>(DecodeState<'a>);
@@ -522,7 +453,7 @@ mod guarded_tests {
     fn policy() -> NativeRerankLimits {
         NativeRerankLimits::new(10, 1, 4096, 4096, 4096).unwrap()
     }
-    fn batch(context: InferenceContext<'_>) -> WireBatch<'_> {
+    fn batch(context: InferenceContext<'_>) -> WireBatch {
         WireBatch {
             body: encode_request(
                 &json!({"model":"fixture-model","query":"query","documents":["document"]}),

@@ -102,7 +102,6 @@ async fn pending_observation_keeps_ticks_and_original_time_then_completes_or_dro
         )
         .await
         .unwrap();
-    let published_at = Instant::now();
     socket
         .send(Message::Text(serde_json::to_string(&first).unwrap()))
         .await
@@ -110,21 +109,16 @@ async fn pending_observation_keeps_ticks_and_original_time_then_completes_or_dro
     assert_eq!(received.recv().await.unwrap()["generated_at"], first_time);
     control
         .send(axum::extract::ws::Message::Text(
-            r#"{"type":"welcome","heartbeat_timeout_ns":"4000000000"}"#.into(),
+            r#"{"type":"welcome"}"#.into(),
         ))
         .unwrap();
     let WebSocketRead::Message(Message::Text(welcome)) = socket.receive().await.unwrap() else {
         panic!("actual controlled Welcome expected");
     };
-    let Control::Welcome {
-        heartbeat_timeout_ns,
-    } = decode(&welcome, NonZeroUsize::new(65536).unwrap()).unwrap()
-    else {
-        panic!("actual controlled Welcome expected");
-    };
-    let (cadence, first_tick) = negotiated_schedule(&heartbeat_timeout_ns, published_at).unwrap();
-    assert_eq!(cadence, Duration::from_secs(2));
-    assert_eq!(first_tick, published_at + cadence);
+    assert!(matches!(
+        decode(&welcome, NonZeroUsize::new(65536).unwrap()).unwrap(),
+        Control::Welcome {}
+    ));
     let starts = Arc::new(AtomicUsize::new(0));
     let drops = Arc::new(AtomicUsize::new(0));
     let (complete, completion) = oneshot::channel();

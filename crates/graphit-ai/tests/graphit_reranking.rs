@@ -5,7 +5,7 @@ use graphit_ai::{
     http_rerank::{HttpReranker, RerankApi},
     native_rerank::{GuardedRerankError, NativeRerankError, NativeRerankLimits},
 };
-use graphit_auth::broker::{BrokerModelIdentity, BrokerRerankService};
+use graphit_auth::broker::BrokerRerankService;
 use graphit_core::file_lock::Cancellation;
 use graphit_http::client::{BoundedClient, ClientPolicy, Limits, NetworkEffect};
 use http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -101,31 +101,23 @@ async fn existing_adapters_borrow_custom_headers_and_allow_no_key() {
 fn descriptor(endpoint: &str) -> BrokerRerankService {
     BrokerRerankService {
         endpoint: endpoint.to_owned(),
-        identity: BrokerModelIdentity {
-            service_revision: "fixture-service-v3".into(),
-            model: "fixture-model".into(),
-            model_revision: "fixture-model-v7".into(),
-            recipe: "fixture-recipe-v1".into(),
-        },
+        model: "fixture-model".into(),
         max_documents: 2,
     }
 }
-fn identity() -> serde_json::Value {
-    json!({"revision":"fixture-service-v3","model":"fixture-model",
-        "model_revision":"fixture-model-v7","recipe":"fixture-recipe-v1"})
-}
+/// The contract's rerank response: results and the model, with no identity echo.
 fn graphit_reply(mut value: serde_json::Value) -> Reply {
-    value["graphit"] = identity();
+    value["model"] = json!("fixture-model");
     reply(value)
 }
 fn with_identity(body: &str) -> String {
     assert!(body.starts_with('{'));
-    format!("{{\"graphit\":{},{}", identity(), &body[1..])
+    format!("{{\"model\":\"fixture-model\",{}", &body[1..])
 }
 
 #[tokio::test]
 async fn graphit_wire_has_no_model_and_remaps_complete_batches() {
-    let tcp = fixture(vec![graphit_reply(json!({"results":[{"index":1,"relevance_score":0.3},{"index":0,"relevance_score":0.9}],"graphit":{"revision":"fixture"}})),
+    let tcp = fixture(vec![graphit_reply(json!({"results":[{"index":1,"relevance_score":0.3},{"index":0,"relevance_score":0.9}]})),
         graphit_reply(json!({"results":[{"index":0,"relevance_score":-0.2}]}))]).await;
     let client = client(&tcp.origin);
     let selected = descriptor(&tcp.origin);
@@ -301,62 +293,4 @@ async fn graphit_preflight_and_controlled_content_type_fail_before_network() {
         }
     ));
     assert!(tcp.server.await.unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn graphit_requires_the_captured_service_and_model_identity_in_every_batch() {
-    let valid = json!({"results":[{"index":0,"relevance_score":0.9}],"graphit":identity()});
-    let mut invalid = Vec::new();
-    for field in ["revision", "model", "model_revision", "recipe"] {
-        let mut different = valid.clone();
-        different["graphit"][field] = json!("another-observation");
-        invalid.push(different.to_string());
-        let mut missing = valid.clone();
-        missing["graphit"].as_object_mut().unwrap().remove(field);
-        invalid.push(missing.to_string());
-    }
-    invalid.push(json!({"results":valid["results"]}).to_string());
-    invalid.push(valid.to_string().replace(
-        "\"revision\":\"fixture-service-v3\"",
-        "\"revision\":\"fixture-service-v3\",\"revision\":\"fixture-service-v3\"",
-    ));
-    invalid.push(format!(
-        "{{\"graphit\":{},\"graphit\":{},\"results\":{}}}",
-        identity(),
-        identity(),
-        valid["results"],
-    ));
-    for body in invalid {
-        let tcp = fixture(vec![
-            graphit_reply(valid.clone()),
-            Reply {
-                status: 200,
-                body,
-                delay: Duration::ZERO,
-            },
-        ])
-        .await;
-        let client = client(&tcp.origin);
-        let selected = descriptor(&tcp.origin);
-        let adapter = GraphitReranker::new(&client, &selected, limits(1)).unwrap();
-        let cancel = Cancellation::default();
-        let error = adapter
-            .score_guarded(
-                "query",
-                &["first", "second", "unsent"],
-                &HeaderMap::new(),
-                context(&cancel),
-                &mut || Ok::<(), Infallible>(()),
-            )
-            .await
-            .unwrap_err();
-        assert!(matches!(
-            error,
-            GuardedRerankError::Rerank {
-                source: NativeRerankError::Shape | NativeRerankError::Encoding,
-                effect: NetworkEffect::MayHaveApplied,
-            }
-        ));
-        assert_eq!(tcp.server.await.unwrap().len(), 2);
-    }
 }

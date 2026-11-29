@@ -103,32 +103,26 @@ pub(super) async fn project_access(
     Json(input): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
     let bearer = headers[header::AUTHORIZATION].to_str().unwrap();
-    let subject = {
+    {
         let identities = state.web.lock().unwrap();
-        if !identities.issued.is_empty() && bearer == format!("Bearer {}", identities.issued) {
-            "web-subject"
-        } else {
+        if identities.issued.is_empty() || bearer != format!("Bearer {}", identities.issued) {
             assert!(
                 !identities.incoming_issued.is_empty()
                     && bearer == format!("Bearer {}", identities.incoming_issued)
             );
             state.incoming_project_calls.fetch_add(1, Ordering::SeqCst);
-            "incoming-subject"
         }
-    };
+    }
     assert_eq!(input.as_object().unwrap().len(), 3);
     assert!(matches!(input["module"].as_str(), Some("memory" | "task")));
     assert!(matches!(input["action"].as_str(), Some("read" | "write")));
     if !state.project_grant.load(Ordering::SeqCst) {
-        return (StatusCode::FORBIDDEN, Json(json!({})));
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":{"code":"forbidden","message":"denied"}})),
+        );
     }
-    (
-        StatusCode::OK,
-        Json(
-            json!({"subject":{"issuer":state.origin,"subject":subject},"authorization_revision":1,
-        "project_id":input["project_id"],"module":input["module"],"action":input["action"]}),
-        ),
-    )
+    (StatusCode::NO_CONTENT, Json(Value::Null))
 }
 
 struct Host {
@@ -346,13 +340,6 @@ fn project_backend(broker: &Broker) -> BrokerProjectAccess {
             },
         },
         network(),
-        JsonLimits {
-            bytes: 32768,
-            nodes: 256,
-            depth: 16,
-            scalar_bytes: 8192,
-            collection_entries: 64,
-        },
     )
     .unwrap()
 }

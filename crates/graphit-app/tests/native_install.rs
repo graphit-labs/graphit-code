@@ -230,7 +230,7 @@ fn actual_signed_native_ast_knowledge_and_imported_source() {
             &install(&f, &req, &ctx).await,
             FailureCategory::Authentication,
         );
-        assert_eq!(broker.requests(), [0, 0, 0]);
+        assert_eq!(broker.requests(), [0, 0]);
         f.profile(&broker, auth::now() + 600, "broker-api", false, &ctx);
         f.registry
             .writer(ctx.remaining().unwrap().unwrap(), ctx.cancellation())
@@ -239,7 +239,7 @@ fn actual_signed_native_ast_knowledge_and_imported_source() {
             .unwrap();
         let first = install(&f, &req, &ctx).await;
         assert!(first.outcome.succeeded(), "{first:?}");
-        assert_eq!(broker.requests(), [1, 1, 1]);
+        assert_eq!(broker.requests(), [1, 1]);
         assert_eq!(first.outcome.kind, Some(PackageKind::Ast));
         let corpus = first
             .outcome

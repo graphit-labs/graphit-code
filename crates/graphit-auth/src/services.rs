@@ -21,7 +21,6 @@ pub enum ServicePurpose {
     Embedding,
     Rerank,
     RecordStorage,
-    InventoryRead,
     InventoryPublish,
     HubRead,
     HubWrite,
@@ -33,7 +32,7 @@ impl ServicePurpose {
         matches!(self, Self::Embedding | Self::Rerank)
     }
     fn inventory(self) -> bool {
-        matches!(self, Self::InventoryRead | Self::InventoryPublish)
+        self == Self::InventoryPublish
     }
 }
 

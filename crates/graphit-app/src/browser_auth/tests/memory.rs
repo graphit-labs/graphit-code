@@ -569,20 +569,12 @@ async fn fresh_memory_project_grant_is_separate_from_task_jwt_and_browser_origin
     let selection = memory_fixture::selection(&tasks, 0);
     let f = Fixture::with_tasks(policy(), Some((tasks, raw))).await;
     let cookie = f.login().await;
-    *f.issuer.project_module.lock().unwrap() = Some("task".into());
-    assert_eq!(
-        read(&f, &cookie, "list", body(&selection, json!({})))
-            .await
-            .status(),
-        StatusCode::BAD_GATEWAY
-    );
     assert_eq!(
         f.task_read(&cookie, "session-heads", json!({}))
             .await
             .status(),
         StatusCode::OK
     );
-    *f.issuer.project_module.lock().unwrap() = None;
     f.issuer.project_grant.store(false, Ordering::Release);
     assert_eq!(
         read(&f, &cookie, "list", body(&selection, json!({})))

@@ -1,6 +1,7 @@
 //! Standalone discovery through the captured S3 handle and current shared ACLs.
 use super::*;
 use crate::remote_file_install::storage;
+use graphit_auth::BrokerIdentity;
 use graphit_core::file_io::SnapshotContext;
 use graphit_hub::project_metadata::{HubProjectMetadata, project_metadata_key};
 use object_store::{

@@ -180,7 +180,7 @@ impl RecordStorageResolver {
                 ))
                 .await
                 .map_err(io::Error::other)?;
-            if !metadata.s3_enabled().map_err(io::Error::other)? {
+            if !metadata.storage_enabled() {
                 return Ok(None);
             }
         }

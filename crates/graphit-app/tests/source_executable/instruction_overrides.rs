@@ -93,7 +93,7 @@ async fn compiled_broker_instructions_sync_specific_general_precedence_errors_an
     let broker = memory_index_auth::Broker::start().await;
     broker.instruction_reply(
         200,
-        json!({"version":1,"templates":{ENTRY:"Broker first {{ brand }}."}}),
+        json!({"templates":{ENTRY:"Broker first {{ brand }}."}}),
     );
     activate_memory_index_native_profile(&f, &broker)?;
     let daemon = f.daemon(&["--project-version", "main"]).await?;
@@ -131,7 +131,7 @@ async fn compiled_broker_instructions_sync_specific_general_precedence_errors_an
         fs::remove_file(global)?;
         assert_eq!(skill(&f).await?, first);
 
-        broker.instruction_reply(200, json!({"version":1,"templates":{ENTRY:"Broker updated {{ brand }}."}}));
+        broker.instruction_reply(200, json!({"templates":{ENTRY:"Broker updated {{ brand }}."}}));
         cli(&f, &["skills", "sync", "--agent", "codex"]).await?;
         assert_eq!(skill(&f).await?, updated);
         assert!(installed(&f)?.contains(&updated));
@@ -164,11 +164,11 @@ async fn compiled_broker_instructions_sync_specific_general_precedence_errors_an
         assert_eq!(installed(&f)?, valid_installed);
         assert_eq!(skill(&f).await?, updated);
 
-        broker.instruction_reply(200, json!({"version":1,"templates":{}}));
+        broker.instruction_reply(200, json!({"templates":{}}));
         cli(&f, &["skills", "sync", "--agent", "codex"]).await?;
         assert_eq!(skill(&f).await?, default);
         assert!(!installed(&f)?.contains("Broker updated"));
-        broker.instruction_reply(200, json!({"version":1,"templates":{ENTRY:"Broker updated {{ brand }}."}}));
+        broker.instruction_reply(200, json!({"templates":{ENTRY:"Broker updated {{ brand }}."}}));
         cli(&f, &["skills", "sync", "--agent", "codex"]).await?;
         assert_eq!(skill(&f).await?, updated);
         let restored_cache = fs::read(&cache)?;

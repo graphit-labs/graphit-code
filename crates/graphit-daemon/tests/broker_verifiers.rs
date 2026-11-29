@@ -221,14 +221,11 @@ impl Server {
         .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let metadata = json!({"version":"1","issuer":origin,"authentication":{
-            "type":"oidc","issuer":origin,"client_id":"graphit-cli", "scopes":["openid","profile"],
-            "redirect_uri_path":"/callback", "audiences":["broker-api"],
-            "access_token_audience":"broker-api","mcp_resources":[RESOURCE]}})
-        .to_string();
         let discovery = json!({"issuer":origin,"authorization_endpoint":format!("{origin}/authorize"),
             "token_endpoint":format!("{origin}/token"),"jwks_uri":format!("{origin}/keys"),
-            "userinfo_endpoint":format!("{origin}/userinfo"),
+            "userinfo_endpoint":format!("{origin}/userinfo"),"scopes_supported":["openid","profile"],
+            "graphit":{"client_id":"graphit-cli","audience":"broker-api","redirect_path":"/callback",
+                "resources":[RESOURCE],"services":{"storage":false}},
             "grant_types_supported":["authorization_code","refresh_token"],
             "code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],
             "id_token_signing_alg_values_supported":["EdDSA"]}).to_string();
@@ -245,7 +242,7 @@ impl Server {
                     accepted = listener.accept() => {
                         let Ok((mut socket, _)) = accepted else { break };
                         let counts = Arc::clone(&counted);
-                        let metadata = metadata.clone(); let discovery = discovery.clone();
+                        let discovery = discovery.clone();
                         let keys = keys.clone();
                         sockets.spawn(async move {
                             let mut input = Vec::new(); let mut buffer = [0; 1024];
@@ -258,7 +255,6 @@ impl Server {
                             let path = request.split_whitespace().nth(1).unwrap();
                             *counts.lock().unwrap().entry(path.to_owned()).or_default() += 1;
                             let (status, body) = match path {
-                                "/.well-known/graphit-broker" => (200, metadata),
                                 "/.well-known/openid-configuration" => (200, discovery),
                                 "/keys" => (200, keys),
                                 _ => (503, "{}".into()),
@@ -309,7 +305,7 @@ async fn presence_and_inventory_share_real_native_verifier_and_warm_keys() {
     let raw = server.token(false);
     f.publish("a", &server.origin, None, &raw);
     let presence = f.service(ServicePurpose::PresenceRead);
-    let inventory = f.service(ServicePurpose::InventoryRead);
+    let inventory = f.service(ServicePurpose::InventoryPublish);
     assert_eq!(presence.credential(), Some(raw.as_str()));
     assert_eq!(inventory.credential(), Some(raw.as_str()));
     let cache = cache(true);
@@ -327,7 +323,6 @@ async fn presence_and_inventory_share_real_native_verifier_and_warm_keys() {
         .authenticate_native(&f.owner(), &warm, &ctx)
         .await
         .unwrap();
-    assert_eq!(server.count("/.well-known/graphit-broker"), 1);
     assert_eq!(server.count("/.well-known/openid-configuration"), 1);
     assert_eq!(server.count("/keys"), 1);
     assert_eq!(server.count("/userinfo"), 0);
@@ -344,7 +339,7 @@ async fn provider_revision_and_resource_replace_the_verifier_per_provider() {
     let cache = cache(true);
     f.publish("a", &server.origin, None, &server.token(false));
     let mut old = cache
-        .get(&f.service(ServicePurpose::InventoryRead))
+        .get(&f.service(ServicePurpose::InventoryPublish))
         .unwrap();
     for (resource, raw) in [
         (None, server.token(false)),
@@ -360,7 +355,7 @@ async fn provider_revision_and_resource_replace_the_verifier_per_provider() {
                 .is_err()
         );
         let new = cache
-            .get(&f.service(ServicePurpose::InventoryRead))
+            .get(&f.service(ServicePurpose::InventoryPublish))
             .unwrap();
         assert!(!Arc::ptr_eq(&old, &new));
         f.auth
@@ -375,7 +370,7 @@ async fn provider_revision_and_resource_replace_the_verifier_per_provider() {
     }
     f.publish("b", &server.origin, Some(RESOURCE), &server.token(true));
     let other_provider = cache
-        .get(&f.service(ServicePurpose::InventoryRead))
+        .get(&f.service(ServicePurpose::InventoryPublish))
         .unwrap();
     assert!(!Arc::ptr_eq(&old, &other_provider));
     f.auth

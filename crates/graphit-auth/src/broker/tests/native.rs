@@ -2,10 +2,9 @@ use super::*;
 
 fn access(fixture: &Fixture) -> Value {
     let mut claims = fixture.claims();
-    claims["client_id"] =
-        fixture.state.broker.lock().unwrap()["authentication"]["client_id"].clone();
+    claims["client_id"] = fixture.state.standard.lock().unwrap()["graphit"]["client_id"].clone();
     claims["aud"] = json!([
-        fixture.state.broker.lock().unwrap()["authentication"]["access_token_audience"],
+        fixture.state.standard.lock().unwrap()["graphit"]["audience"],
         fixture.resource
     ]);
     claims
@@ -16,7 +15,7 @@ fn id(fixture: &Fixture) -> Value {
     values.remove("token_use");
     values.remove("client_id");
     values.remove("jti");
-    claims["aud"] = fixture.state.broker.lock().unwrap()["authentication"]["client_id"].clone();
+    claims["aud"] = fixture.state.standard.lock().unwrap()["graphit"]["client_id"].clone();
     claims["nonce"] = json!("nonce-fixture");
     claims["exp"] = json!(claims["iat"].as_u64().unwrap() + 900);
     claims
@@ -243,21 +242,13 @@ async fn expiry_during_native_discovery_cannot_create_retained_proof_after_utc_r
 #[tokio::test]
 async fn api_only_variable_metadata_login_refresh_and_mcp_denial() {
     let key = pair();
-    for omit in [false, true] {
+    {
         let fixture = Fixture::new(&key, "one").await;
         {
-            let mut metadata = fixture.state.broker.lock().unwrap();
-            metadata["authentication"]["client_id"] = json!("native-deployment-client");
-            metadata["authentication"]["access_token_audience"] = json!("native-deployment-api");
-            metadata["authentication"]["audiences"] = json!(["native-deployment-api"]);
-            if omit {
-                metadata["authentication"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("mcp_resources");
-            } else {
-                metadata["authentication"]["mcp_resources"] = json!([]);
-            }
+            let mut metadata = fixture.state.standard.lock().unwrap();
+            metadata["graphit"]["client_id"] = json!("native-deployment-client");
+            metadata["graphit"]["audience"] = json!("native-deployment-api");
+            metadata["graphit"]["resources"] = json!([]);
         }
         let verifier = fixture.verifier_resource(None, limits());
         let c = Cancellation::default();
@@ -307,7 +298,6 @@ async fn api_only_variable_metadata_login_refresh_and_mcp_denial() {
             deny(verifier.verify(&raw_access, ctx).await),
             BrokerError::InvalidPolicy
         );
-        assert_eq!(fixture.count("/.well-known/graphit-broker"), 1);
         assert_eq!(fixture.count("/.well-known/openid-configuration"), 1);
         assert_eq!(fixture.count("/keys"), 1);
         assert_eq!(fixture.count("/userinfo"), 0);
@@ -471,7 +461,7 @@ async fn api_only_metadata_and_native_input_boundaries_fail_without_authority() 
     let c = Cancellation::default();
     for malformed in [Value::Null, json!("not an array"), json!(["dup", "dup"])] {
         let fixture = Fixture::new(&key, "one").await;
-        fixture.state.broker.lock().unwrap()["authentication"]["mcp_resources"] = malformed;
+        fixture.state.standard.lock().unwrap()["graphit"]["resources"] = malformed;
         let verifier = fixture.verifier_resource(None, limits());
         let original = context(&c);
         assert_eq!(

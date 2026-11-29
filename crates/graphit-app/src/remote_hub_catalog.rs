@@ -5,7 +5,7 @@ mod standalone;
 use crate::remote_file_install::client::Transport;
 use crate::remote_file_install::{access, wait};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use graphit_auth::{BrokerIdentity, Principal, Service, ServiceBinding, ServicePurpose};
+use graphit_auth::{Principal, Service, ServiceBinding, ServicePurpose};
 use graphit_core::project_identity::ProjectId;
 use graphit_hub::policy::{HubResourcePolicy, RequestContext};
 use serde::{Deserialize, Serialize};
@@ -132,7 +132,6 @@ pub(crate) async fn projects(
     input.validate(policy)?;
     before()?;
     service.check().map_err(io::Error::other)?;
-    let subject = principal.identity();
     match (input.transport, service.binding()) {
         (
             Transport::Broker,
@@ -144,7 +143,6 @@ pub(crate) async fn projects(
             broker(
                 service,
                 original,
-                subject,
                 input,
                 policy,
                 http,
@@ -157,7 +155,7 @@ pub(crate) async fn projects(
             standalone::projects(
                 service,
                 original,
-                subject,
+                principal.identity(),
                 input,
                 policy,
                 allow_loopback_http,
@@ -170,16 +168,12 @@ pub(crate) async fn projects(
 }
 #[derive(Deserialize)]
 struct BrokerPage {
-    v: u8,
-    subject: String,
     projects: Vec<Project>,
     next_cursor: Option<String>,
 }
-#[allow(clippy::too_many_arguments)]
 async fn broker(
     service: &Service,
     original: &RequestContext<'_>,
-    subject: Option<&BrokerIdentity>,
     input: &client::ProjectsArguments,
     policy: &HubResourcePolicy,
     http: &reqwest::Client,
@@ -283,18 +277,8 @@ async fn broker(
         }
         let page: BrokerPage = serde_json::from_slice(&bytes)
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-        if page.v != 1
-            || page.projects.len() > input.limit
-            || page.subject.is_empty()
-            || page.subject.len() > policy.content().max_scalar_bytes
-            || page.subject.chars().any(char::is_control)
-        {
+        if page.projects.len() > input.limit {
             return Err(io::ErrorKind::InvalidData.into());
-        }
-        if let Some(subject) = subject
-            && page.subject != format!("{}|{}", subject.issuer, subject.subject)
-        {
-            return Err(io::ErrorKind::PermissionDenied.into());
         }
         let mut ids = BTreeSet::new();
         for project in &page.projects {

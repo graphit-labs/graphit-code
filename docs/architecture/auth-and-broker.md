@@ -24,8 +24,11 @@ revisions are still bumped and shown, but no command takes an expected revision.
 
 ## Broker
 
-1. **Discovery** — `GET <endpoint>/.well-known/graphit-broker` (issuer, client id, scopes, MCP
-   resources and a `services` map), then the issuer's OpenID configuration.
+1. **Discovery** — `GET <endpoint>/.well-known/openid-configuration`. Besides the standard
+   members (scopes come from `scopes_supported`), its `graphit` member carries the client id,
+   API audience, redirect path, MCP resources and a `services` map: `storage` (a boolean),
+   and `embeddings` (`model`, `space_id`, `dimensions`, `max_batch`, `max_input_bytes`) and
+   `rerank` (`model`, `max_documents`) when configured. Service routes are fixed paths.
 2. **Login** — Authorization Code with PKCE through a loopback redirect (the CLI opens the
    browser), or the device flow (`--device`). The web UI uses a separate server-side flow.
 3. **Verification** — access tokens are JWTs verified locally against the Broker's JWKS.
@@ -33,11 +36,25 @@ revisions are still bumped and shown, but no command takes an expected revision.
 
 | Service | Use |
 |---|---|
-| `embeddings`, `rerank` | hosted embedding and rerank |
-| `s3_credentials` | short-lived S3 credentials per project or per user memory |
-| project access (`/v1/project/access/authorize`) | per-project authorization |
-| presence (WebSocket) | the Now live activity view |
-| inventory | this installation's project inventory |
+| embeddings (`/v1/embeddings`), rerank (`/v1/rerank`) | hosted embedding and rerank, plain OpenAI/Cohere-style bodies |
+| storage (`/v1/s3/credentials`) | short-lived S3 credentials per project or per user memory |
+| project access (`/v1/project/access/authorize`) | per-project authorization: 204 grants, 403 `forbidden` denies |
+| presence (`/v1/realtime` WebSocket) | the Now live activity view |
+| inventory (`PUT /v1/instances/<id>/inventory`) | publishes this installation's project inventory; 204 confirms |
+| agent instructions (`/v1/agent-instructions`) | the deployment's instruction templates, `{templates}` |
+
+**Embedding space.** `space_id` is the lowercase hex SHA-256 the client already uses as its
+vector id (`crates/graphit-app/src/embedding_metadata.rs`, over the model, model revision, recipe
+and dimensions), so vectors indexed before it existed stay valid. Every embeddings response
+carries `x-graphit-space-id`; a value other than discovery's fails the batch with `SpaceChanged`
+(a model swap in the middle of indexing).
+
+**Errors.** Non-OAuth routes answer `{"error":{"code","message"}}`; the status only mirrors the
+kind (401, 403, 404, 409, 400, 503, 500). Clients decide on `code`.
+
+**Presence liveness** is WebSocket ping/pong only. `welcome` is `{"type":"welcome"}`; the
+Broker pings, and the client answers while it reads. A publisher re-sends its observation on
+its own fixed cadence.
 
 The Broker authorizes; it does not proxy record data. Clients open S3 datasets directly with the
 credentials it issues.
@@ -50,10 +67,14 @@ exchanges, and the JSON shape is the contract. graphit-code's view lives next to
 - Now snapshot data relayed by presence: `crates/graphit-daemon/src/broker_wire.rs`
   (`NowSnapshotData` with its task, session, memory and Knowledge sections). Decoding rejects
   unknown fields and sections whose availability, counts and error disagree.
-- Presence envelopes (`subscribe`, `welcome`, `snapshot`, `error`):
+- Presence envelopes (`subscribe`, `publish`, `welcome`, `snapshot`, `error`):
   `crates/graphit-daemon/src/now_subscription.rs` and `now_publisher.rs`.
-- Inventory (`GET`/`PUT /v1/instances/<id>/inventory`): `crates/graphit-daemon/src/broker_inventory.rs`.
-- Discovery, JWKS, OAuth, project access and S3 credentials: `crates/graphit-auth/src/broker*`.
+- Inventory (`PUT /v1/instances/<id>/inventory`): `crates/graphit-daemon/src/broker_inventory.rs`.
+- Discovery, JWKS, OAuth and project access: `crates/graphit-auth/src/broker*`.
+- Embeddings and rerank: `crates/graphit-ai/src/graphit_embedding.rs` and `graphit_rerank.rs`.
+- S3 credentials: `crates/graphit-app/src/native_storage_credentials.rs`; Hub catalog:
+  `crates/graphit-app/src/remote_hub_catalog.rs`; instruction templates:
+  `crates/graphit-app/src/instruction_overrides.rs` (a cache of an older shape counts as none).
 
 Tests exercise these clients against in-process fakes of the endpoints above, not against a
 running Broker.

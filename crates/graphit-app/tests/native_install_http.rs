@@ -194,7 +194,7 @@ fn actual_source_listener_native_install_and_protected_negatives() {
         let outcome: InstallOutcome = response.json().await.unwrap();
         assert!(outcome.succeeded(), "{outcome:?}");
         assert!(outcome.destination.unwrap().join("graph.icebug").is_dir());
-        assert_eq!(broker.requests(), [1, 1, 1]);
+        assert_eq!(broker.requests(), [1, 1]);
         let before = f.registry.load().unwrap();
         let denied = request(req.input.clone(), "http/denied");
         let response = client
@@ -245,7 +245,7 @@ fn actual_source_listener_native_install_and_protected_negatives() {
             FailureCategory::InvalidInput
         );
         assert_eq!(f.registry.load().unwrap(), before);
-        assert_eq!(broker.requests(), [1, 1, 1]);
+        assert_eq!(broker.requests(), [1, 1]);
         assert!(f.auth.runtime().check(ctx.snapshot()).is_ok());
         server.shutdown().await.unwrap();
         task.await.unwrap().unwrap();
@@ -315,7 +315,7 @@ fn actual_body_output_bounds_and_global_config_keep_published_effects() {
             .await
             .unwrap();
         assert_eq!(response.status(), 413);
-        assert_eq!(broker.requests(), [0, 0, 0]);
+        assert_eq!(broker.requests(), [0, 0]);
         let id = format!("large/{}/{}", "a".repeat(120), "b".repeat(120));
         let req = request(input, &id);
         let response = post(&client, &url, &runtime, &req).await;
@@ -453,7 +453,7 @@ fn actual_active_installer_registry_wait_observes_owner_stop_after_publication()
         assert!(f.auth.runtime().check(ctx.snapshot()).is_ok());
         drop(held);
         assert_eq!(f.registry.load().unwrap().entries().count(), 0);
-        assert_eq!(broker.requests(), [1, 1, 1]);
+        assert_eq!(broker.requests(), [1, 1]);
         f.remove(&ctx);
         broker.shutdown().await;
     });

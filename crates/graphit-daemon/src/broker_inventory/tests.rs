@@ -3,139 +3,6 @@ use serde_json::{Value, json};
 
 const INSTANCE: &str = "fixture-installation";
 const PROJECT: &str = "01M1YEAE1WYMWG9KJKV1XQC4T4";
-fn valid_wire() -> Value {
-    json!({"instance_id":INSTANCE,"projects":[{"project_id":PROJECT,"versions":["main","feature/topic","versão"]}],"created_at":1234567,"updated_at":0})
-}
-fn decode(value: &Value) -> Result<OwnInventory, ()> {
-    decode_inventory(
-        &serde_json::to_vec(value).unwrap(),
-        &InstallationId::new(INSTANCE).unwrap(),
-    )
-}
-#[test]
-fn broker_inventory_decodes_exact_labels_microseconds_and_empty() {
-    let wire = valid_wire();
-    let result = decode(&wire).unwrap();
-    assert_eq!(result.instance_id.as_str(), INSTANCE);
-    assert_eq!(result.projects[0].project_id.to_string(), PROJECT);
-    assert_eq!(
-        result.projects[0].versions,
-        ["main", "feature/topic", "versão"]
-    );
-    assert_eq!((result.created_at, result.updated_at), (1234567, 0));
-    let mut empty = wire;
-    empty["projects"] = json!([]);
-    assert!(decode(&empty).unwrap().projects.is_empty());
-}
-#[test]
-fn broker_inventory_rejects_invalid_wire_without_normalizing() {
-    let mut cases = Vec::new();
-    for id in [
-        " fixture-installation",
-        "fixture-installation ",
-        "other",
-        "",
-        "bad/id",
-    ] {
-        let mut v = valid_wire();
-        v["instance_id"] = json!(id);
-        cases.push(v);
-    }
-    for id in [
-        "00000000000000000000000000",
-        "01m1yeae1wymwg9kjkv1xqc4t4",
-        "bad",
-    ] {
-        let mut v = valid_wire();
-        v["projects"][0]["project_id"] = json!(id);
-        cases.push(v);
-    }
-    for labels in [
-        json!([]),
-        json!([""]),
-        json!([" main"]),
-        json!(["main "]),
-        json!(["line\nfeed"]),
-        json!(["main", "main"]),
-        json!([null]),
-    ] {
-        let mut v = valid_wire();
-        v["projects"][0]["versions"] = labels;
-        cases.push(v);
-    }
-    let mut duplicate = valid_wire();
-    duplicate["projects"] = json!([
-        duplicate["projects"][0].clone(),
-        duplicate["projects"][0].clone()
-    ]);
-    cases.push(duplicate);
-    for field in ["created_at", "updated_at"] {
-        for timestamp in [
-            json!(-1),
-            json!(1.5),
-            json!("123"),
-            json!(null),
-            json!(u64::MAX),
-        ] {
-            let mut v = valid_wire();
-            v[field] = timestamp;
-            cases.push(v);
-        }
-    }
-    for field in ["instance_id", "projects", "created_at", "updated_at"] {
-        let mut v = valid_wire();
-        v.as_object_mut().unwrap().remove(field);
-        cases.push(v);
-    }
-    let mut v = valid_wire();
-    v["owner"] = json!("private");
-    cases.push(v);
-    let mut v = valid_wire();
-    v["projects"][0]["extra"] = json!(true);
-    cases.push(v);
-    for (index, v) in cases.iter().enumerate() {
-        assert!(decode(v).is_err(), "case {index}");
-    }
-    let raw = serde_json::to_string(&valid_wire()).unwrap();
-    let duplicate = raw.replacen("{", "{\"instance_id\":\"fixture-installation\",", 1);
-    for bytes in [duplicate, format!("{raw} {{}}"), format!("{raw} trailing")] {
-        assert!(
-            decode_inventory(bytes.as_bytes(), &InstallationId::new(INSTANCE).unwrap()).is_err()
-        );
-    }
-}
-#[test]
-fn broker_inventory_remote_codes_are_closed_and_status_bound() {
-    let pairs = [
-        (401, "unauthenticated"),
-        (403, "forbidden"),
-        (400, "invalid_inventory"),
-        (409, "owner_conflict"),
-        (404, "not_found"),
-        (503, "authentication_unavailable"),
-        (503, "authorization_unavailable"),
-        (503, "invalid_policy"),
-        (503, "inventory_unavailable"),
-        (503, "closed"),
-        (503, "outcome_uncertain"),
-        (504, "deadline"),
-        (405, "method_not_allowed"),
-    ];
-    for (status, code) in pairs {
-        let bytes = serde_json::to_vec(&json!({"error":{"code":code}})).unwrap();
-        assert!(decode_remote(&bytes, status).is_ok());
-        assert!(decode_remote(&bytes, 200).is_err());
-    }
-    for wire in [
-        r#"{"error":{"code":"unknown"}}"#,
-        r#"{"error":{"code":"not_found","detail":"private"}}"#,
-        r#"{"error":{"code":"not_found"},"extra":true}"#,
-        r#"{"error":{"code":"not_found","code":"not_found"}}"#,
-        r#"{"error":{"code":"not_found"}} {}"#,
-    ] {
-        assert!(decode_remote(wire.as_bytes(), 404).is_err());
-    }
-}
 #[test]
 fn broker_inventory_url_preserves_prefix_and_escapes() {
     let id = InstallationId::new(INSTANCE).unwrap();
@@ -348,13 +215,6 @@ async fn native_inventory_needs_refresh_before_any_request() {
     let owner = auth.issuer().installation_principal();
     let client = network(endpoint, 65536);
     assert!(matches!(
-        read_own_inventory(&client, &auth, &owner, &original).await,
-        Err(OwnInventoryReadFailure::Admission {
-            source: InventoryAdmissionFailure::Auth(ServiceUseError::NeedsRefresh),
-            effect: NetworkEffect::NotSent,
-        })
-    ));
-    assert!(matches!(
         publish_maintained_inventory(&client, &auth, &owner, &original, 65536).await,
         Err(OwnInventoryPublicationFailure::Admission {
             source: InventoryAdmissionFailure::Auth(ServiceUseError::NeedsRefresh),
@@ -367,30 +227,11 @@ fn runtime_key(auth: &DaemonAuth, original: &RequestContext<'_>) -> String {
     let checked = auth.runtime().check(original.snapshot()).unwrap();
     String::from_utf8(checked.secret(original.snapshot()).unwrap().to_vec()).unwrap()
 }
-fn remote_failure(
-    result: Result<OwnInventory, OwnInventoryReadFailure>,
-    status: u16,
-    code: InventoryRemoteCode,
-) {
-    match result {
-        Err(OwnInventoryReadFailure::Remote {
-            status: actual,
-            code: actual_code,
-            effect,
-        }) => {
-            assert_eq!(actual, status);
-            assert_eq!(actual_code, code);
-            assert_eq!(effect, NetworkEffect::MayHaveApplied)
-        }
-        _ => panic!("expected finite Broker failure"),
-    }
-}
-
-/// The Broker inventory endpoint as graphit-code sees it: one document per instance,
-/// read with GET and replaced with PUT. `failure` makes both answer with a remote error.
+/// The Broker inventory endpoint as graphit-code sees it: PUT replaces the instance's
+/// document and answers 204. `failure` makes it answer with a remote error instead.
 #[derive(Default)]
 struct FakeInventory {
-    document: Option<Value>,
+    projects: Option<Value>,
     failure: Option<(u16, &'static str)>,
 }
 async fn fake_inventory_broker(
@@ -401,76 +242,56 @@ async fn fake_inventory_broker(
         Json, Router,
         extract::State,
         http::{HeaderMap, StatusCode, header},
-        response::{IntoResponse, Response},
-        routing::get,
+        response::IntoResponse,
+        routing::put,
     };
     type Shared = Arc<StdMutex<FakeInventory>>;
-    /// The remote error the fake answers with, if any.
-    fn refused(state: &Shared, headers: &HeaderMap, key: &str) -> Option<Response> {
-        let failure = state.lock().unwrap().failure;
-        let bearer = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok());
-        let failure = failure
-            .or((bearer != Some(&format!("Bearer {key}"))).then_some((401, "unauthenticated")));
-        failure.map(|(status, code)| {
-            (
-                StatusCode::from_u16(status).unwrap(),
-                [(header::WWW_AUTHENTICATE, "Bearer")],
-                Json(json!({"error":{"code":code}})),
-            )
-                .into_response()
-        })
-    }
     let state: Shared = Arc::default();
     let path = format!("/v1/instances/{}/inventory", id.as_str());
-    let instance = id.as_str().to_owned();
-    let router = Router::new()
-        .route(
-            &path,
-            get(move |State(state): State<Shared>, headers: HeaderMap| async move {
-                if let Some(response) = refused(&state, &headers, key) {
-                    return response;
-                }
-                match state.lock().unwrap().document.clone() {
-                    Some(document) => Json(document).into_response(),
-                    None => (
-                        StatusCode::NOT_FOUND,
-                        Json(json!({"error":{"code":"not_found"}})),
-                    )
-                        .into_response(),
-                }
-            })
-            .put(
-                move |State(state): State<Shared>, headers: HeaderMap, Json(body): Json<Value>| async move {
-                    if let Some(response) = refused(&state, &headers, key) {
-                        return response;
-                    }
-                    let mut state = state.lock().unwrap();
-                    let document = json!({"instance_id":instance,"projects":body["projects"],"created_at":1,"updated_at":2});
-                    let (status, change) = match &state.document {
-                        None => (StatusCode::CREATED, "created"),
-                        Some(previous) if *previous == document => (StatusCode::OK, "unchanged"),
-                        Some(_) => (StatusCode::OK, "updated"),
-                    };
-                    state.document = Some(document);
-                    (
-                        status,
-                        Json(json!({"instance_id":instance,"change":change,"created_at":1,"updated_at":2})),
-                    )
-                        .into_response()
-                },
-            ),
-        )
-        .with_state(state.clone());
+    let router =
+        Router::new()
+            .route(
+                &path,
+                put(
+                    move |State(state): State<Shared>,
+                          headers: HeaderMap,
+                          Json(body): Json<Value>| async move {
+                        let mut state = state.lock().unwrap();
+                        let bearer = headers
+                            .get(header::AUTHORIZATION)
+                            .and_then(|value| value.to_str().ok());
+                        let failure = state.failure.or((bearer != Some(&format!("Bearer {key}")))
+                            .then_some((401, "unauthenticated")));
+                        if let Some((status, code)) = failure {
+                            return (
+                                StatusCode::from_u16(status).unwrap(),
+                                Json(json!({"error":{"code":code,"message":"refused"}})),
+                            )
+                                .into_response();
+                        }
+                        state.projects = Some(body["projects"].clone());
+                        StatusCode::NO_CONTENT.into_response()
+                    },
+                ),
+            )
+            .with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     (endpoint, state)
 }
+fn remote_code(result: Result<(), OwnInventoryPublicationFailure>) -> String {
+    match result {
+        Err(OwnInventoryPublicationFailure::Remote { code, effect }) => {
+            assert_eq!(effect, NetworkEffect::MayHaveApplied);
+            code
+        }
+        other => panic!("expected a Broker error code, got {other:?}"),
+    }
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn local_inventory_reads_publishes_and_maps_remote_failures_through_a_fake_broker() {
+async fn local_inventory_publishes_and_reports_remote_codes_through_a_fake_broker() {
     let cancel = Cancellation::default();
     let original = request_until(&cancel, Instant::now() + Duration::from_secs(60));
     let temp = TemporaryInstallation::new(&original);
@@ -493,174 +314,41 @@ async fn local_inventory_reads_publishes_and_maps_remote_failures_through_a_fake
     let caller = auth.issuer().authenticate_runtime(&key).unwrap();
     let client = network(&endpoint, 65536);
 
-    remote_failure(
-        read_own_inventory(&client, &auth, &caller, &original).await,
-        404,
-        InventoryRemoteCode::NotFound,
-    );
-    let published = publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
+    publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
         .await
         .unwrap();
-    assert_eq!(published.instance_id, id);
-    assert_eq!(published.change, OwnInventoryChange::Created);
-    let again = publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
-        .await
-        .unwrap();
-    assert_eq!(again.change, OwnInventoryChange::Unchanged);
-    let snapshot = read_own_inventory(&client, &auth, &caller, &original)
-        .await
-        .unwrap();
-    assert_eq!(snapshot.instance_id, id);
-    assert!(snapshot.projects.is_empty());
-    assert_eq!((snapshot.created_at, snapshot.updated_at), (1, 2));
-
-    let small = network(&endpoint, 1);
-    assert!(matches!(
-        read_own_inventory(&small, &auth, &caller, &original).await,
-        Err(OwnInventoryReadFailure::Network {
-            source: NetworkError::Limit,
-            effect: NetworkEffect::MayHaveApplied
-        })
-    ));
-    for (status, wire, code) in [
-        (403, "forbidden", InventoryRemoteCode::Forbidden),
-        (401, "unauthenticated", InventoryRemoteCode::Unauthenticated),
-        (409, "owner_conflict", InventoryRemoteCode::OwnerConflict),
+    assert_eq!(broker.lock().unwrap().projects, Some(json!([])));
+    // Codes decide, whatever the status; the contract's statuses are only the kinds.
+    for (status, code) in [
+        (403, "forbidden"),
+        (409, "owner_conflict"),
+        (503, "deadline"),
+        (400, "invalid_inventory"),
     ] {
-        broker.lock().unwrap().failure = Some((status, wire));
-        remote_failure(
-            read_own_inventory(&client, &auth, &caller, &original).await,
-            status,
-            code,
+        broker.lock().unwrap().failure = Some((status, code));
+        assert_eq!(
+            remote_code(
+                publish_maintained_inventory(&client, &auth, &caller, &original, 65536).await
+            ),
+            code
         );
     }
-    broker.lock().unwrap().failure = Some((403, "forbidden"));
-    assert!(matches!(
-        publish_maintained_inventory(&client, &auth, &caller, &original, 65536).await,
-        Err(OwnInventoryPublicationFailure::Remote {
-            status: 403,
-            code: InventoryPublicationRemoteCode::Forbidden,
-            effect: NetworkEffect::MayHaveApplied,
-        })
-    ));
     broker.lock().unwrap().failure = None;
     profile(&auth, &endpoint, "another-key", "fixture", "access");
-    remote_failure(
-        read_own_inventory(&client, &auth, &caller, &original).await,
-        401,
-        InventoryRemoteCode::Unauthenticated,
+    assert_eq!(
+        remote_code(publish_maintained_inventory(&client, &auth, &caller, &original, 65536).await),
+        "unauthenticated"
     );
     cancel.cancel();
     assert!(matches!(
-        read_own_inventory(&client, &auth, &caller, &original).await,
-        Err(OwnInventoryReadFailure::Admission {
+        publish_maintained_inventory(&client, &auth, &caller, &original, 65536).await,
+        Err(OwnInventoryPublicationFailure::Admission {
             source: InventoryAdmissionFailure::Scope(ref error),
             effect: NetworkEffect::NotSent,
         }) if error.kind() == io::ErrorKind::Interrupted
     ));
 }
 
-#[test]
-fn broker_inventory_publication_rejects_status_shape_and_timestamp_mismatches() {
-    let id = InstallationId::new(INSTANCE).unwrap();
-    let valid =
-        json!({"instance_id":INSTANCE,"change":"created","created_at":1234567,"updated_at":0});
-    for (status, change) in [(201, "created"), (200, "updated"), (200, "unchanged")] {
-        let mut wire = valid.clone();
-        wire["change"] = json!(change);
-        assert!(decode_publication(&serde_json::to_vec(&wire).unwrap(), &id, status).is_ok());
-        assert!(
-            decode_publication(
-                &serde_json::to_vec(&wire).unwrap(),
-                &id,
-                if status == 201 { 200 } else { 201 }
-            )
-            .is_err()
-        );
-    }
-    let mut cases = Vec::new();
-    for value in [
-        json!("other"),
-        json!(" fixture-installation"),
-        json!("fixture-installation "),
-        json!(""),
-    ] {
-        let mut wire = valid.clone();
-        wire["instance_id"] = value;
-        cases.push(wire);
-    }
-    for field in ["created_at", "updated_at"] {
-        for value in [
-            json!(-1),
-            json!(1.5),
-            json!("1"),
-            Value::Null,
-            json!(18446744073709551615u64),
-        ] {
-            let mut wire = valid.clone();
-            wire[field] = value;
-            cases.push(wire);
-        }
-    }
-    for field in ["instance_id", "change", "created_at", "updated_at"] {
-        let mut wire = valid.clone();
-        wire.as_object_mut().unwrap().remove(field);
-        cases.push(wire);
-    }
-    for change in ["unknown", "Created", ""] {
-        let mut wire = valid.clone();
-        wire["change"] = json!(change);
-        cases.push(wire);
-    }
-    let mut extra = valid.clone();
-    extra["projects"] = json!([]);
-    cases.push(extra);
-    for (index, wire) in cases.iter().enumerate() {
-        assert!(
-            decode_publication(&serde_json::to_vec(wire).unwrap(), &id, 201).is_err(),
-            "invalid case {index}"
-        );
-    }
-    for raw in [
-        r#"{"instance_id":"fixture-installation","change":"created","change":"created","created_at":1,"updated_at":1}"#,
-        r#"{"instance_id":"fixture-installation","change":"created","created_at":1,"updated_at":1} {}"#,
-    ] {
-        assert!(decode_publication(raw.as_bytes(), &id, 201).is_err());
-    }
-}
-#[test]
-fn broker_inventory_publication_codes_are_finite_and_match_put_status() {
-    for (status, code) in [
-        (400, "invalid_json"),
-        (400, "invalid_inventory"),
-        (400, "body_too_large"),
-        (401, "unauthenticated"),
-        (403, "forbidden"),
-        (409, "owner_conflict"),
-        (404, "not_found"),
-        (503, "authentication_unavailable"),
-        (503, "authorization_unavailable"),
-        (503, "invalid_policy"),
-        (503, "registration_unavailable"),
-        (503, "closed"),
-        (503, "outcome_uncertain"),
-        (504, "deadline"),
-        (405, "method_not_allowed"),
-    ] {
-        let wire = serde_json::to_vec(&json!({"error":{"code":code}})).unwrap();
-        assert!(decode_publication_remote(&wire, status).is_ok());
-        assert!(decode_publication_remote(&wire, 200).is_err());
-    }
-    for raw in [
-        r#"{"error":{"code":"inventory_unavailable"}}"#,
-        r#"{"error":{"code":"unknown"}}"#,
-        r#"{"error":{"code":"forbidden","private":"data"}}"#,
-        r#"{"error":{"code":"forbidden","code":"forbidden"}}"#,
-        r#"{"error":{"code":"forbidden"}} {}"#,
-    ] {
-        assert!(decode_publication_remote(raw.as_bytes(), 503).is_err());
-    }
-}
 #[test]
 fn broker_inventory_publication_encoding_uses_actual_client_bound_and_preserves_labels() {
     let cancellation = Cancellation::default();

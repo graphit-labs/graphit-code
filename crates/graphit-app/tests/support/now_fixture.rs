@@ -108,7 +108,7 @@ impl ProtocolServer {
                         };
                         let first: Value = serde_json::from_str(&first).unwrap();
                         assert_eq!(first["op"], "subscribe");
-                        socket.send(Message::Text(json!({"type":"welcome","heartbeat_timeout_ns":"4000000000"}).to_string().into())).await.unwrap();
+                        socket.send(Message::Text(json!({"type":"welcome"}).to_string().into())).await.unwrap();
                         let project = first["project_id"].clone();
                         let section = json!({"availability":"available","items":[],"total":0,"has_more":false,"error":null});
                         let now = json!({"project_id":project,"generated_at":"9007199254740993001","sections":{"tasks":section,"sessions":section,"memories":section,"knowledge":section}});

@@ -379,7 +379,7 @@ impl BoundedWebSocket<'_> {
         Ok(())
     }
 
-    /// A consumer can wake for its negotiated heartbeat without replacing Original.
+    /// A consumer can wake for its own timer without replacing Original.
     /// Pending SDK read state survives Wakeup. Error, EOF, Close or future Drop ends it.
     pub async fn receive_until(
         &mut self,
@@ -388,7 +388,7 @@ impl BoundedWebSocket<'_> {
         self.receive_with_wakeup(Some(wakeup)).await
     }
 
-    /// Reads under Original cancellation and its optional deadline, without a heartbeat timer.
+    /// Reads under Original cancellation and its optional deadline, without a timer.
     pub async fn receive(&mut self) -> Result<WebSocketRead, WebSocketError> {
         self.receive_with_wakeup(None).await
     }
