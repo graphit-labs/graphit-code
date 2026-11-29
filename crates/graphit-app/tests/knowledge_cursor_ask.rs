@@ -666,6 +666,13 @@ fn cursor_http_cancel_drop_deadline_and_dropped_shutdown_waiter_join_child() {
                 .await
                 .unwrap()
                 .unwrap();
+            // The child is parked at the gate only once its byte has arrived.
+            let mut parked = [0];
+            tokio::time::timeout(Duration::from_secs(10), socket.read_exact(&mut parked))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&parked, b"w");
             let SdkHarness {
                 proxy,
                 joined,
@@ -725,10 +732,7 @@ fn cursor_http_cancel_drop_deadline_and_dropped_shutdown_waiter_join_child() {
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(
-                bytes, b"w",
-                "child exited without receiving fixture release"
-            );
+            assert!(bytes.is_empty(), "child wrote past its gate");
         }
     });
 }
