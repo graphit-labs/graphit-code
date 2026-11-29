@@ -2397,6 +2397,8 @@ async fn git_inspection_whole_response_bounds_and_owned_cancel_join() {
     let value: Value = typed_value(&result);
     assert_eq!(value["io_kind"], "InvalidInput");
     assert!(value.get("patches").is_none());
+    // A finished job drops its State clone after sending the result; join it first.
+    while server.0.jobs.lock().await.join_next().await.is_some() {}
     Arc::get_mut(&mut server.0)
         .unwrap()
         .task
@@ -3706,6 +3708,8 @@ async fn role_hook_v3_authentication_scope_modules_absence_errors_and_bounds() {
     );
     let issuer = server.0.auth.issuer();
     issuer.close_run(run).unwrap();
+    // A finished job drops its State clone after sending the result; join it first.
+    while server.0.jobs.lock().await.join_next().await.is_some() {}
     Arc::get_mut(&mut server.0)
         .unwrap()
         .policy

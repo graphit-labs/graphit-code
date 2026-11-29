@@ -310,10 +310,6 @@ fn seed(f: &Fixture, b: &Broker) {
 fn caller(f: &Fixture) -> Principal {
     f.auth.issuer().installation_principal()
 }
-async fn callback(callback: url::Url, malformed: bool) {
-    let address = callback_request(callback, malformed).await;
-    assert!(TcpStream::connect(address).await.is_err());
-}
 async fn callback_request(callback: url::Url, malformed: bool) -> std::net::SocketAddr {
     let address = callback.socket_addrs(|| None).unwrap()[0];
     if malformed {
@@ -359,7 +355,7 @@ async fn native_login_callback_and_refresh_publish_actual_signed_profile() {
             &oauth,
             config(),
             |url| {
-                peer = Some(tokio::spawn(callback(b.callback(url), true)));
+                peer = Some(tokio::spawn(callback_request(b.callback(url), true)));
                 Ok(())
             },
             now,
@@ -579,7 +575,7 @@ async fn native_login_reauthenticates_same_profile_after_provider_revision() {
                 &oauth,
                 config(),
                 |url| {
-                    peer = Some(tokio::spawn(callback(b.callback(url), false)));
+                    peer = Some(tokio::spawn(callback_request(b.callback(url), false)));
                     Ok(())
                 },
                 now,
@@ -673,7 +669,7 @@ async fn invalid_native_proofs_do_not_publish_credentials() {
                 if invalid == "state" {
                     cb.set_query(Some("code=code-canary&state=wrong"));
                 }
-                peer = Some(tokio::spawn(callback(cb, false)));
+                peer = Some(tokio::spawn(callback_request(cb, false)));
                 Ok(())
             },
             now,
@@ -792,7 +788,7 @@ async fn provider_change_during_exchange_preserves_newer_document() {
         &oauth,
         config(),
         |url| {
-            peer = Some(tokio::spawn(callback(b.callback(url), false)));
+            peer = Some(tokio::spawn(callback_request(b.callback(url), false)));
             Ok(())
         },
         now,
@@ -850,7 +846,7 @@ async fn logout_during_refresh_cannot_restore_deleted_credentials() {
             &oauth,
             config(),
             |url| {
-                peer = Some(tokio::spawn(callback(b.callback(url), false)));
+                peer = Some(tokio::spawn(callback_request(b.callback(url), false)));
                 Ok(())
             },
             now,

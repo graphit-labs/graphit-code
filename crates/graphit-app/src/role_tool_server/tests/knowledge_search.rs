@@ -713,6 +713,7 @@ async fn knowledge_search_cancel_deadline_and_owned_shutdown() {
         let (_temp, mut server, raw) = fixture();
         publish_first(&server, &raw, &rows()).await;
         if deadline {
+            while server.0.jobs.lock().await.join_next().await.is_some() {}
             Arc::get_mut(&mut server.0).unwrap().task.timeout = Duration::from_secs(5);
         }
         let (_run, reference, bearer) = credential(
