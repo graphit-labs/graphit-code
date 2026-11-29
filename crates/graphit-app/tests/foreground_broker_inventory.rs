@@ -3,8 +3,6 @@
 use crate::finite_cli::FiniteOutput;
 use graphit_app::foreground_source::{ForegroundFailure, ForegroundSource};
 use graphit_auth::{
-    ServiceUseError,
-    broker::BrokerError,
     profile::{
         AiService, BrokerService, LocalCredentials, OidcTokens, ProfileCredentials, ProfileData,
         ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
@@ -21,7 +19,7 @@ use graphit_core::{
     project_paths::{InstallationPaths, ProjectPaths},
 };
 use graphit_daemon::{
-    broker_inventory::{InventoryAdmissionFailure, OwnInventoryPublicationFailure},
+    broker_inventory::{InventoryPublicationRemoteCode, OwnInventoryPublicationFailure},
     maintained_inventory::MaintainedProjectVersions,
     project_bootstrap::ProjectBootstrapInput,
 };
@@ -34,9 +32,13 @@ use secrecy::SecretString;
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, BufRead, Read, Write},
     net::TcpListener,
     process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -377,14 +379,72 @@ async fn malformed_auth_and_untrusted_http_fail_before_remote_publication() {
     f.cleaned();
 }
 
+/// A loopback Broker that rejects every request with an authenticated-challenge 401 and
+/// records each request line and bearer, until `stop` is set.
+fn rejecting_broker(
+    listener: TcpListener,
+    stop: Arc<AtomicBool>,
+) -> std::thread::JoinHandle<Vec<(String, Option<String>)>> {
+    std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        while !stop.load(Ordering::Acquire) {
+            let mut stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                Err(error) => panic!("fixture Broker accept failed: {error}"),
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let mut reader = io::BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            let (mut length, mut bearer) = (0, None);
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let line = line.trim_end();
+                if line.is_empty() {
+                    break;
+                }
+                let (name, value) = line.split_once(':').unwrap();
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = value.trim().parse().unwrap();
+                } else if name.eq_ignore_ascii_case("authorization") {
+                    bearer = Some(value.trim().to_owned());
+                }
+            }
+            io::copy(&mut (&mut reader).take(length), &mut io::sink()).unwrap();
+            let body = br#"{"error":{"code":"unauthenticated"}}"#;
+            write!(
+                stream,
+                "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\n\
+                 Content-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            stream.write_all(body).unwrap();
+            seen.push((request.trim_end().to_owned(), bearer));
+        }
+        seen
+    })
+}
+
 #[tokio::test]
-async fn unverified_native_retains_cleanup_owner() {
+async fn rejected_native_publication_retains_cleanup_owner() {
     let f = Fixture::new();
     let cancel = Cancellation::default();
     let original = f.request(&cancel);
     let broker = TcpListener::bind("127.0.0.1:0").unwrap();
     broker.set_nonblocking(true).unwrap();
     let endpoint = format!("http://{}", broker.local_addr().unwrap());
+    let stop = Arc::new(AtomicBool::new(false));
+    let server = rejecting_broker(broker, Arc::clone(&stop));
     let kind = ProviderKind::Broker(BrokerService {
         endpoint: endpoint.clone(),
         mcp_resource: None,
@@ -392,11 +452,11 @@ async fn unverified_native_retains_cleanup_owner() {
     });
     let credentials = ProfileCredentials::Broker {
         issuer: endpoint,
-        subject: "stored-untrusted-assertion".into(),
+        subject: "stored-subject".into(),
         tokens: OidcTokens {
-            access_token: Secret::new(SecretString::from("unverified-stored-access")),
+            access_token: Secret::new(SecretString::from("stored-native-access")),
             refresh_token: None,
-            id_token: Secret::new(SecretString::from("unverified-stored-id")),
+            id_token: Secret::new(SecretString::from("stored-native-id")),
             expires_at: i64::try_from(
                 (SystemTime::now() + Duration::from_secs(600))
                     .duration_since(UNIX_EPOCH)
@@ -407,29 +467,38 @@ async fn unverified_native_retains_cleanup_owner() {
         },
         s3_disabled: true,
     };
-    // The unexpired stored Native token must still pass JWT preflight.
+    // auth.json is trusted as written at login; the Broker, not the daemon, judges the token.
     f.profile(kind, credentials, "fixture-user", &original);
     let mut failure = f.start("", &original).await.err().unwrap();
     assert!(matches!(
         publication(&failure),
-        OwnInventoryPublicationFailure::Admission {
-            source: InventoryAdmissionFailure::Auth(ServiceUseError::Broker(
-                BrokerError::InvalidToken
-            )),
-            ..
+        OwnInventoryPublicationFailure::Remote {
+            status: 401,
+            code: InventoryPublicationRemoteCode::Unauthenticated,
+            effect: NetworkEffect::MayHaveApplied,
         }
     ));
-    assert_eq!(publication(&failure).effect(), NetworkEffect::NotSent);
     assert!(!f.core(&original).is_empty());
     failure.owner.take().unwrap().shutdown().await.unwrap();
     f.cleaned();
     let mut again = f.start("", &original).await.err().unwrap();
+    assert!(matches!(
+        publication(&again),
+        OwnInventoryPublicationFailure::Remote { status: 401, .. }
+    ));
     again.owner.take().unwrap().shutdown().await.unwrap();
     f.cleaned();
-    assert_eq!(
-        broker.accept().unwrap_err().kind(),
-        io::ErrorKind::WouldBlock
-    );
+    stop.store(true, Ordering::Release);
+    let publications: Vec<_> = server
+        .join()
+        .unwrap()
+        .into_iter()
+        .filter(|(request, _)| request.starts_with("PUT ") && request.contains("/inventory "))
+        .collect();
+    assert_eq!(publications.len(), 2, "{publications:?}");
+    for (_, bearer) in publications {
+        assert_eq!(bearer.as_deref(), Some("Bearer stored-native-access"));
+    }
 }
 
 #[tokio::test]
