@@ -7,7 +7,7 @@ pub mod graphit_embedding;
 pub mod graphit_rerank;
 pub mod http_embedding;
 pub mod http_rerank;
-// Provider entry points kept at their historical paths for graphit-broker.
+// Provider entry points kept at their historical paths.
 pub mod cohere_embedding {
     pub use crate::{embedding::EmbeddingInput as CohereInput, http_embedding::CohereEmbeddings};
 }

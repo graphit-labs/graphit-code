@@ -12,7 +12,6 @@ async fn live_mcp_cpu_search_preserves_project_and_imported_semantic_generations
         policy(),
         Some((tasks.clone(), raw)),
         None,
-        None,
         issuer,
         issuer_service,
     )

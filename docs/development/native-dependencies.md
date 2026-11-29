@@ -1,7 +1,7 @@
 # Native dependencies
 
-Graphit links four native code bases. None is forked or patched: the only `[patch]` in the root
-`Cargo.toml` redirects `graphit-code` git URLs to this workspace for joint Broker tests.
+Graphit links four native code bases. None is forked or patched, and the workspace has no
+`[patch]` section or git dependency on Graphit Broker or graphit-scip.
 
 | Dependency | Source | Built by | Used in |
 |---|---|---|---|

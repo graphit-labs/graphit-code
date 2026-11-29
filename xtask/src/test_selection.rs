@@ -171,33 +171,22 @@ mod tests {
     #[test]
     fn native_qualifications_keep_their_exact_integrated_paths_and_opt_in_flags() {
         use super::super::FastTest;
-        for (test, filter) in [
-            (
-                FastTest::NativeHubPublication,
-                "source_executable::native_publication::compiled_hub_publish_native_uses_broker_sts_and_preserves_versions",
-            ),
-            (
-                FastTest::AstGenericMainNativeNn,
-                "ast_generic_nn_executable::generic_main_native_nn",
-            ),
-        ] {
-            let arguments = test.arguments();
-            assert_eq!(
-                &arguments[..7],
-                [
-                    "test",
-                    "--locked",
-                    "-p",
-                    "graphit-app",
-                    "--test",
-                    "integration",
-                    filter
-                ]
-            );
-            assert!(arguments.contains(&"--ignored"));
-            assert!(arguments.contains(&"--exact"));
-            assert!(!arguments.contains(&"--lib"));
-        }
+        let arguments = FastTest::AstGenericMainNativeNn.arguments();
+        assert_eq!(
+            &arguments[..7],
+            [
+                "test",
+                "--locked",
+                "-p",
+                "graphit-app",
+                "--test",
+                "integration",
+                "ast_generic_nn_executable::generic_main_native_nn"
+            ]
+        );
+        assert!(arguments.contains(&"--ignored"));
+        assert!(arguments.contains(&"--exact"));
+        assert!(!arguments.contains(&"--lib"));
         let source = select_fast_tests(&["graphit-data/lance_source_stream".into()]).unwrap();
         assert_eq!(source.len(), 1);
         assert_eq!(

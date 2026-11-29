@@ -193,15 +193,9 @@ async fn native_web_search_fts_semantic_hybrid_share_sdk_generation_with_model_p
     // Startup captures the loopback policy before record storage constructs its verifier.
     // The Browser fixture still registers its own current provider through the usual path.
     crate::task_server::tests::browser_provider(&tasks, &raw, &issuer.origin, true);
-    let f = Fixture::configured_with_issuer(
-        policy(),
-        Some((tasks, raw)),
-        None,
-        None,
-        issuer,
-        issuer_service,
-    )
-    .await;
+    let f =
+        Fixture::configured_with_issuer(policy(), Some((tasks, raw)), None, issuer, issuer_service)
+            .await;
     let cookie = f.login().await;
     let userinfo = f.issuer.userinfo.load(Ordering::SeqCst);
     *f.issuer.user_status.lock().unwrap() = StatusCode::SERVICE_UNAVAILABLE;

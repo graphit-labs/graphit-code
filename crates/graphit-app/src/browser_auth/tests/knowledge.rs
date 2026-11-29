@@ -929,7 +929,6 @@ async fn imported_knowledge_cpu_web_preserves_corpus_cursor_and_independent_auth
         policy(),
         Some((tasks.clone(), raw.clone())),
         None,
-        None,
         issuer,
         issuer_service,
     )

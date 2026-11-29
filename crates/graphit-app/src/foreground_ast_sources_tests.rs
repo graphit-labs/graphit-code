@@ -1633,8 +1633,5 @@ async fn foreground_antlr_db2_oracle_graph_search_nn_incremental_and_reuse()
     Ok(())
 }
 
-#[path = "foreground_scip_tests.rs"]
-mod scip_tests;
-
 #[path = "foreground_oracle_target_rules_tests.rs"]
 mod oracle_target_rules;

@@ -57,65 +57,65 @@ impl<'a, W: Write> Renderer<'a, W> {
                 Safe(instance.instance_id()),
                 Safe(instance.version())
             ))?;
-            let sections = instance.now().sections();
+            let sections = &instance.now().sections;
             macro_rules! section {
                 ($label:literal,$section:expr) => {{
                     let section = $section;
                     screen.line(format_args!(
                         "  {}  {:?}  total {}{}{}",
                         $label,
-                        section.availability(),
+                        section.availability,
                         section
-                            .total()
+                            .total
                             .map(|n| n.to_string())
                             .as_deref()
                             .unwrap_or("unavailable"),
-                        if section.has_more() == Some(true) {
+                        if section.has_more == Some(true) {
                             " (more)"
                         } else {
                             ""
                         },
                         section
-                            .error()
+                            .error
                             .map(|e| format!("  {e:?}"))
                             .as_deref()
                             .unwrap_or("")
                     ))?;
                 }};
             }
-            section!("Tasks", sections.tasks());
-            for item in sections.tasks().items() {
+            section!("Tasks", &sections.tasks);
+            for item in &sections.tasks.items {
                 screen.line(format_args!(
                     "    {}  {}  owner {}",
-                    Safe(item.id()),
-                    Safe(item.title()),
-                    Safe(item.owner())
+                    Safe(&item.id),
+                    Safe(&item.title),
+                    Safe(&item.owner)
                 ))?;
             }
-            section!("Sessions", sections.sessions());
-            for item in sections.sessions().items() {
+            section!("Sessions", &sections.sessions);
+            for item in &sections.sessions.items {
                 screen.line(format_args!(
                     "    {}  {}  {}/{} completed",
-                    Safe(item.id()),
-                    Safe(item.title()),
-                    item.completed_tasks(),
-                    item.total_tasks()
+                    Safe(&item.id),
+                    Safe(&item.title),
+                    item.completed_tasks,
+                    item.total_tasks
                 ))?;
             }
-            section!("Memories", sections.memories());
-            for item in sections.memories().items() {
+            section!("Memories", &sections.memories);
+            for item in &sections.memories.items {
                 screen.line(format_args!(
                     "    {}  {}",
-                    Safe(item.id()),
-                    Safe(item.title())
+                    Safe(&item.id),
+                    Safe(&item.title)
                 ))?;
             }
-            section!("Knowledge", sections.knowledge());
-            for item in sections.knowledge().items() {
+            section!("Knowledge", &sections.knowledge);
+            for item in &sections.knowledge.items {
                 screen.line(format_args!(
                     "    {}  {}",
-                    Safe(item.slug()),
-                    Safe(item.title())
+                    Safe(&item.slug),
+                    Safe(&item.title)
                 ))?;
             }
             screen.line(format_args!(""))?;

@@ -1155,7 +1155,6 @@ async fn web_live_ast_catalog_prepare_ready_send_uses_actual_main_mcp_eight_tool
     let mut f = Fixture::configured_with_issuer(
         policy(),
         Some((tasks.clone(), raw.clone())),
-        None,
         Some((sources.clone(), raw)),
         issuer,
         first,

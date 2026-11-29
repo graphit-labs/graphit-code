@@ -167,23 +167,14 @@ use graphit_auth::{
     store::AuthPublicationEffect,
 };
 use graphit_core::{
-    brand::Brand,
-    file_lock::Cancellation,
-    git_checkout::GitCheckout,
-    installation_identity::InstallationIdentityStore,
-    project_identity::{ProjectIdentityStore, ProjectMetadata},
-    project_inventory::{GlobalProjectInventory, ProjectInventoryObservation},
-    project_paths::{InstallationPaths, ProjectPaths},
-    version_context::{Checkout, VersionContext},
+    brand::Brand, file_lock::Cancellation, installation_identity::InstallationIdentityStore,
+    project_paths::InstallationPaths,
 };
 use graphit_http::client::{ClientPolicy, Limits};
 use graphit_hub::native::ContentLimits;
 use secrecy::SecretString;
 use std::{
-    io::{BufRead, BufReader, Read, Write},
-    process::{Child, ChildStdin, Command, Stdio},
-    sync::mpsc::{self, Receiver},
-    thread::{self, JoinHandle},
+    sync::{Arc, Mutex as StdMutex},
     time::{Duration, Instant},
 };
 
@@ -239,7 +230,7 @@ fn network_with_request_bound(
     .unwrap()
 }
 struct TemporaryInstallation {
-    directory: tempfile::TempDir,
+    _directory: tempfile::TempDir,
     paths: InstallationPaths,
 }
 impl TemporaryInstallation {
@@ -250,33 +241,10 @@ impl TemporaryInstallation {
             InstallationPaths::resolve(Brand::default(), directory.path(), None, Some(&owner))
                 .unwrap();
         graphit_fs::create_private_directory(paths.root()).unwrap();
-        Self { directory, paths }
-    }
-    fn projects(
-        &self,
-        original: &RequestContext<'_>,
-    ) -> (Vec<ProjectPaths>, Vec<MaintainedProjectVersions>) {
-        let mut paths = Vec::new();
-        let mut projects = Vec::new();
-        for (name, label) in [("first", ""), ("second", "feature/topic")] {
-            let root = self.directory.path().join(name);
-            std::fs::create_dir(&root).unwrap();
-            let project = ProjectPaths::at(root, &self.paths).unwrap();
-            let identity = ProjectIdentityStore::at(&project)
-                .writer(Duration::from_secs(5), original.cancellation())
-                .unwrap()
-                .ensure(&ProjectMetadata::new(name).unwrap())
-                .unwrap();
-            let version =
-                VersionContext::select(&project, Checkout::NonGit, label, None, "").unwrap();
-            projects.push(MaintainedProjectVersions {
-                project_id: identity.id(),
-                versions: vec![version.version().to_owned()],
-            });
-            paths.push(project);
+        Self {
+            _directory: directory,
+            paths,
         }
-        projects.sort_by_key(|p| p.project_id.to_string());
-        (paths, projects)
     }
 }
 fn profile(auth: &DaemonAuth, endpoint: &str, key: &str, username: &str, name: &str) {
@@ -395,445 +363,9 @@ async fn native_inventory_needs_refresh_before_any_request() {
     ));
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Ready {
-    event: String,
-    endpoint: String,
-    instance_id: String,
-    projects: Vec<ReadyProject>,
-    audience: String,
-    read_scopes: Vec<String>,
-    publish_scopes: Vec<String>,
-    access_bearer: String,
-    service_bearer: String,
-    subject: String,
-    username: String,
-    service_subject: String,
-    service_username: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReadyProject {
-    project_id: ProjectId,
-    versions: Vec<String>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Ack {
-    event: String,
-    command: String,
-    ok: bool,
-}
-/// Only the public process IPC; no stderr, Ready or credentials reach diagnostics.
-struct BrokerProcess {
-    child: Child,
-    input: Option<ChildStdin>,
-    output: Receiver<Result<String, ()>>,
-    stdout: Option<JoinHandle<()>>,
-    stderr: Option<JoinHandle<()>>,
-    deadline: Instant,
-}
-impl BrokerProcess {
-    fn start(
-        id: &InstallationId,
-        projects: &[MaintainedProjectVersions],
-        deadline: Instant,
-    ) -> Result<Self, &'static str> {
-        let projects: Vec<Value> = projects
-            .iter()
-            .map(|p| json!({"project_id":p.project_id,"versions":p.versions}))
-            .collect();
-        Self::spawn(
-            "GRAPHIT_BROKER_INVENTORY_FIXTURE_BIN",
-            &json!({"command":"start","instance_id":id.as_str(),"projects":projects}),
-            deadline,
-        )
-    }
-    fn spawn(binary_input: &str, start: &Value, deadline: Instant) -> Result<Self, &'static str> {
-        let binary = std::env::var_os(binary_input).ok_or("fixture executable input missing")?;
-        let mut child = Command::new(binary)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|_| "fixture executable could not start")?;
-        let input = child.stdin.take().ok_or("fixture stdin missing")?;
-        let stdout = child.stdout.take().ok_or("fixture stdout missing")?;
-        let stderr = child.stderr.take().ok_or("fixture stderr missing")?;
-        let (send, output) = mpsc::channel();
-        let stdout = thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            loop {
-                let mut line = String::new();
-                match reader.read_line(&mut line) {
-                    Ok(0) | Err(_) => {
-                        let _ = send.send(Err(()));
-                        break;
-                    }
-                    Ok(_) => {
-                        if send.send(Ok(line)).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        });
-        let stderr = thread::spawn(move || {
-            let mut source = stderr;
-            let mut bytes = [0u8; 4096];
-            while let Ok(n) = source.read(&mut bytes) {
-                if n == 0 {
-                    break;
-                }
-                bytes.fill(0)
-            }
-        });
-        let mut process = Self {
-            child,
-            input: Some(input),
-            output,
-            stdout: Some(stdout),
-            stderr: Some(stderr),
-            deadline,
-        };
-        process.send(start)?;
-        Ok(process)
-    }
-    fn send(&mut self, value: &Value) -> Result<(), &'static str> {
-        let input = self.input.as_mut().ok_or("fixture input closed")?;
-        serde_json::to_writer(&mut *input, value).map_err(|_| "fixture command write failed")?;
-        input
-            .write_all(b"\n")
-            .and_then(|()| input.flush())
-            .map_err(|_| "fixture command flush failed")
-    }
-    fn receive<T: serde::de::DeserializeOwned>(&self) -> Result<T, &'static str> {
-        let remaining = self
-            .deadline
-            .checked_duration_since(Instant::now())
-            .ok_or("fixture Original deadline expired")?;
-        let raw = self
-            .output
-            .recv_timeout(remaining)
-            .map_err(|_| "fixture response outcome uncertain")?
-            .map_err(|_| "fixture response stream closed")?;
-        serde_json::from_str(&raw).map_err(|_| "fixture response malformed")
-    }
-    fn command(&mut self, command: &str) -> Result<(), &'static str> {
-        self.command_value(command, &json!({"command":command}))
-    }
-    fn command_value(&mut self, command: &str, value: &Value) -> Result<(), &'static str> {
-        self.send(value)?;
-        let ack: Ack = self.receive()?;
-        if ack.event != "ack" || ack.command != command || !ack.ok {
-            return Err("fixture acknowledgement mismatch");
-        };
-        Ok(())
-    }
-    fn finish(mut self, shutdown: bool) -> Result<(), &'static str> {
-        let ack = if shutdown {
-            self.command("shutdown")
-        } else {
-            Ok(())
-        };
-        self.input.take();
-        let status = self.child.wait().map_err(|_| "fixture reap failed")?;
-        self.join();
-        ack?;
-        if !status.success() {
-            return Err("fixture process failed");
-        };
-        Ok(())
-    }
-    fn join(&mut self) {
-        if let Some(thread) = self.stdout.take() {
-            let _ = thread.join();
-        }
-        if let Some(thread) = self.stderr.take() {
-            let _ = thread.join();
-        }
-    }
-}
-impl Drop for BrokerProcess {
-    fn drop(&mut self) {
-        self.input.take();
-        let _ = self.child.wait();
-        self.join();
-    }
-}
 fn runtime_key(auth: &DaemonAuth, original: &RequestContext<'_>) -> String {
     let checked = auth.runtime().check(original.snapshot()).unwrap();
     String::from_utf8(checked.secret(original.snapshot()).unwrap().to_vec()).unwrap()
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NativeReady {
-    event: String,
-    endpoint: String,
-    issuer: String,
-    inventory_endpoint: String,
-    instance_id: String,
-    api_audience: String,
-    resource: String,
-    client_id: String,
-    subject: String,
-    scope: String,
-    redirect_uri_path: String,
-    expires_at: u64,
-    access_bearer: String,
-    read_required_scopes: Vec<String>,
-    publish_required_scopes: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NativeStats {
-    event: String,
-    broker_metadata_requests: u64,
-    oidc_metadata_requests: u64,
-    jwks_requests: u64,
-    token_requests: u64,
-    userinfo_requests: u64,
-    put_success_responses: u64,
-    put_response_losses: u64,
-}
-
-#[tokio::test]
-#[ignore = "requires public prebuilt Native Broker fixture and native container runtime"]
-async fn broker_inventory_native_access_process_journeys() {
-    let cancel = Cancellation::default();
-    let deadline = Instant::now() + Duration::from_secs(600);
-    let original = request_until(&cancel, deadline);
-    let temp = TemporaryInstallation::new(&original);
-    let (paths, projects) = temp.projects(&original);
-    maintain_project(&temp, &paths[0], "main", &[], &original);
-    maintain_project(&temp, &paths[1], "feature/topic", &[], &original);
-    let facts = core_projects(&temp, &original);
-    assert_eq!(facts, projects);
-    let id = InstallationIdentityStore::new(&temp.paths)
-        .unwrap()
-        .ensure(Duration::from_secs(5), original.cancellation())
-        .unwrap()
-        .unit_id()
-        .clone();
-    let wire_projects: Vec<Value> = facts
-        .iter()
-        .map(|p| json!({"project_id":p.project_id,"versions":p.versions}))
-        .collect();
-    let start = json!({
-        "command":"start",
-        "api_audience":"graphit-code-native-inventory-fixture",
-        "resource":"https://resource.example.test/runtime/inventory",
-        "client_id":"graphit-code-runtime-fixture",
-        "subject":"runtime-native-fixture",
-        "scope":"openid presence:read presence:publish",
-        "redirect_uri_path":"/callback",
-        "access_ttl_seconds":600,
-        "instance_id":id.as_str(),
-        "projects":wire_projects,
-        "seed_inventory":false,
-        "grant_project_ids":["*"],
-        "read_required_scopes":["presence:read"],
-        "publish_required_scopes":["presence:publish"],
-        "token_bytes":65536,
-        "grants_json_bytes":65536,
-        "inventory_json_bytes":65536,
-        "body_bytes":65536,
-        "request_timeout_ms":30000,
-    });
-    let mut broker = BrokerProcess::spawn(
-        "GRAPHIT_BROKER_NATIVE_INVENTORY_FIXTURE_BIN",
-        &start,
-        deadline,
-    )
-    .expect("public Native fixture setup failed");
-    let ready: NativeReady = broker
-        .receive()
-        .expect("public Native fixture readiness failed");
-    assert_eq!(ready.event, "ready");
-    assert_eq!(ready.instance_id, id.as_str());
-    assert_eq!(ready.endpoint, ready.issuer);
-    assert_eq!(ready.endpoint, ready.inventory_endpoint);
-    assert_eq!(ready.api_audience, "graphit-code-native-inventory-fixture");
-    assert_eq!(
-        ready.resource,
-        "https://resource.example.test/runtime/inventory"
-    );
-    assert_eq!(ready.client_id, "graphit-code-runtime-fixture");
-    assert_eq!(ready.subject, "runtime-native-fixture");
-    assert_eq!(ready.scope, "openid presence:read presence:publish");
-    assert_eq!(ready.redirect_uri_path, "/callback");
-    assert_eq!(ready.read_required_scopes, ["presence:read"]);
-    assert_eq!(ready.publish_required_scopes, ["presence:publish"]);
-    let expiry = i64::try_from(ready.expires_at).expect("fixture expiry exceeds profile bound");
-    let auth = DaemonAuth::start(&temp.paths, startup(), &original).unwrap();
-    install_profile(
-        &auth,
-        ProviderKind::Broker(BrokerService {
-            endpoint: ready.endpoint.clone(),
-            mcp_resource: Some(ready.resource.clone()),
-            allow_anonymous: false,
-        }),
-        ProfileData {
-            name: "native".into(),
-            provider: "inventory".into(),
-            username: "fixture".into(),
-            organization: None,
-            teams: vec![],
-            credentials: ProfileCredentials::Broker {
-                issuer: ready.issuer.clone(),
-                subject: ready.subject.clone(),
-                tokens: OidcTokens {
-                    access_token: Secret::new(SecretString::from(ready.access_bearer)),
-                    refresh_token: None,
-                    // Historical untrusted profile data; this journey verifies access only.
-                    id_token: Secret::new(SecretString::from("fixture-stored-untrusted-id-data")),
-                    expires_at: expiry,
-                },
-                s3_disabled: true,
-            },
-        },
-    );
-    let key = runtime_key(&auth, &original);
-    let caller = auth.issuer().authenticate_runtime(&key).unwrap();
-    let client = network(&ready.endpoint, 65536);
-    remote_failure(
-        read_own_inventory(&client, &auth, &caller, &original).await,
-        404,
-        InventoryRemoteCode::NotFound,
-    );
-    let created = publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
-        .await
-        .unwrap();
-    assert_eq!(created.change, OwnInventoryChange::Created);
-    assert_eq!(
-        read_own_inventory(&client, &auth, &caller, &original)
-            .await
-            .unwrap()
-            .projects,
-        facts,
-    );
-    assert_eq!(
-        publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
-            .await
-            .unwrap()
-            .change,
-        OwnInventoryChange::Unchanged,
-    );
-    broker.command("deny_read").unwrap();
-    remote_failure(
-        read_own_inventory(&client, &auth, &caller, &original).await,
-        403,
-        InventoryRemoteCode::Forbidden,
-    );
-    broker.command("allow_read").unwrap();
-    assert!(
-        read_own_inventory(&client, &auth, &caller, &original)
-            .await
-            .is_ok()
-    );
-    broker.command("deny_publish").unwrap();
-    publication_remote(
-        publish_maintained_inventory(&client, &auth, &caller, &original, 65536).await,
-        403,
-        InventoryPublicationRemoteCode::Forbidden,
-    );
-    broker.command("allow_publish").unwrap();
-    clear_core_fixture(&temp, &paths, &original);
-    assert_eq!(
-        publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
-            .await
-            .unwrap()
-            .change,
-        OwnInventoryChange::Updated,
-    );
-    broker.command("delete_inventory").unwrap();
-    broker.command("lose_next_successful_put_response").unwrap();
-    let uncertain = publish_maintained_inventory(&client, &auth, &caller, &original, 65536).await;
-    assert!(matches!(
-        uncertain,
-        Err(OwnInventoryPublicationFailure::Network {
-            effect: NetworkEffect::MayHaveApplied,
-            ..
-        }),
-    ));
-    // A new admitted GET observes the real committed row after transport delivery failed.
-    assert!(
-        read_own_inventory(&client, &auth, &caller, &original)
-            .await
-            .unwrap()
-            .projects
-            .is_empty()
-    );
-    assert_eq!(
-        publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
-            .await
-            .unwrap()
-            .change,
-        OwnInventoryChange::Unchanged,
-    );
-    broker
-        .command_value(
-            "replace_with_foreign_owner",
-            &json!({"command":"replace_with_foreign_owner","subject":"fixture-foreign-owner"}),
-        )
-        .unwrap();
-    publication_remote(
-        publish_maintained_inventory(&client, &auth, &caller, &original, 65536).await,
-        409,
-        InventoryPublicationRemoteCode::OwnerConflict,
-    );
-    let expired_at = Instant::now() + Duration::from_secs(2);
-    let expired = request_until(&cancel, expired_at);
-    let expired_caller = auth.issuer().authenticate_runtime(&key).unwrap();
-    tokio::time::sleep_until(tokio::time::Instant::from_std(expired_at)).await;
-    assert!(matches!(
-        read_own_inventory(&client, &auth, &expired_caller, &expired).await,
-        Err(OwnInventoryReadFailure::Admission {
-            source: InventoryAdmissionFailure::Scope(ref error),
-            effect: NetworkEffect::NotSent,
-        }) if error.kind() == io::ErrorKind::TimedOut,
-    ));
-    assert!(matches!(
-        publish_maintained_inventory(&client, &auth, &expired_caller, &expired, 65536).await,
-        Err(OwnInventoryPublicationFailure::Admission {
-            source: InventoryAdmissionFailure::Scope(ref error),
-            effect: NetworkEffect::NotSent,
-        }) if error.kind() == io::ErrorKind::TimedOut,
-    ));
-    broker.send(&json!({"command":"stats"})).unwrap();
-    let stats: NativeStats = broker.receive().unwrap();
-    assert_eq!(stats.event, "stats");
-    assert!(stats.broker_metadata_requests > 0);
-    assert!(stats.oidc_metadata_requests > 0);
-    assert!(stats.jwks_requests > 0);
-    assert_eq!(stats.token_requests, 0);
-    assert_eq!(stats.userinfo_requests, 0);
-    assert!(stats.put_success_responses >= 5);
-    assert_eq!(stats.put_response_losses, 1);
-    cancel.cancel();
-    assert!(matches!(
-        read_own_inventory(&client, &auth, &caller, &original).await,
-        Err(OwnInventoryReadFailure::Admission {
-            source: InventoryAdmissionFailure::Scope(ref error),
-            effect: NetworkEffect::NotSent,
-        }) if error.kind() == io::ErrorKind::Interrupted,
-    ));
-    assert!(matches!(
-        publish_maintained_inventory(&client, &auth, &caller, &original, 65536).await,
-        Err(OwnInventoryPublicationFailure::Admission {
-            source: InventoryAdmissionFailure::Scope(ref error),
-            effect: NetworkEffect::NotSent,
-        }) if error.kind() == io::ErrorKind::Interrupted,
-    ));
-    drop(expired_caller);
-    drop(caller);
-    drop(auth);
-    broker
-        .finish(true)
-        .expect("public Native fixture cleanup failed");
 }
 fn remote_failure(
     result: Result<OwnInventory, OwnInventoryReadFailure>,
@@ -853,154 +385,179 @@ fn remote_failure(
         _ => panic!("expected finite Broker failure"),
     }
 }
-#[tokio::test]
-#[ignore = "requires public prebuilt Broker fixture executable and native container runtime"]
-async fn broker_inventory_native_process_journeys() {
-    for empty in [false, true] {
-        let cancel = Cancellation::default();
-        let deadline = Instant::now() + Duration::from_secs(600);
-        let original = request_until(&cancel, deadline);
-        let temp = TemporaryInstallation::new(&original);
-        let id = InstallationIdentityStore::new(&temp.paths)
-            .unwrap()
-            .ensure(Duration::from_secs(5), original.cancellation())
-            .unwrap()
-            .unit_id()
-            .clone();
-        let (_, mut projects) = temp.projects(&original);
-        if empty {
-            projects.clear()
-        }
-        let mut broker =
-            BrokerProcess::start(&id, &projects, deadline).expect("public fixture setup failed");
-        let ready: Ready = broker.receive().expect("public fixture readiness failed");
-        assert_eq!(ready.event, "ready");
-        assert_eq!(ready.instance_id, id.as_str());
-        assert_eq!(ready.projects.len(), projects.len());
-        for (actual, expected) in ready.projects.iter().zip(&projects) {
-            assert_eq!(actual.project_id, expected.project_id);
-            assert_eq!(actual.versions, expected.versions)
-        }
-        assert!(
-            !ready.audience.is_empty()
-                && !ready.read_scopes.is_empty()
-                && !ready.publish_scopes.is_empty()
-        );
-        assert!(
-            ready.subject != ready.service_subject,
-            "fixture identities must differ"
-        );
-        let auth = DaemonAuth::start(&temp.paths, startup(), &original).unwrap();
-        let StoreOwner::Installation { installation_id } = auth.installation().owner() else {
-            panic!("captured installation missing")
-        };
-        assert_eq!(installation_id, &id);
-        profile(
-            &auth,
-            &ready.endpoint,
-            &ready.access_bearer,
-            &ready.username,
-            "access",
-        );
-        let key = runtime_key(&auth, &original);
-        let caller = auth.issuer().authenticate_runtime(&key).unwrap();
-        let client = network(&ready.endpoint, 65536);
-        let snapshot = read_own_inventory(&client, &auth, &caller, &original)
-            .await
-            .unwrap();
-        assert_eq!(snapshot.instance_id, id);
-        assert_eq!(snapshot.projects, projects);
-        assert!(snapshot.created_at >= 0 && snapshot.updated_at >= 0);
-        let local = auth
-            .issuer()
-            .authenticate_local("runtime-inventory-local-key")
-            .unwrap();
-        let local_snapshot = read_own_inventory(&client, &auth, &local, &original)
-            .await
-            .unwrap();
-        assert_eq!(local_snapshot.instance_id, id);
-        assert_eq!(local_snapshot.projects, projects);
-        drop(local);
-        let other_origin = network("http://127.0.0.1:1", 65536);
-        assert!(matches!(
-            read_own_inventory(&other_origin, &auth, &caller, &original).await,
-            Err(OwnInventoryReadFailure::Network {
-                source: NetworkError::Origin,
-                effect: NetworkEffect::NotSent
-            })
-        ));
-        let small = network(&ready.endpoint, 1);
-        assert!(matches!(
-            read_own_inventory(&small, &auth, &caller, &original).await,
-            Err(OwnInventoryReadFailure::Network {
-                source: NetworkError::Limit,
-                effect: NetworkEffect::MayHaveApplied
-            })
-        ));
-        broker.command("deny_read").unwrap();
-        remote_failure(
-            read_own_inventory(&client, &auth, &caller, &original).await,
-            403,
-            InventoryRemoteCode::Forbidden,
-        );
-        broker.command("allow_read").unwrap();
-        assert!(
-            read_own_inventory(&client, &auth, &caller, &original)
-                .await
-                .is_ok()
-        );
-        broker.command("revoke_access").unwrap();
-        remote_failure(
-            read_own_inventory(&client, &auth, &caller, &original).await,
-            401,
-            InventoryRemoteCode::Unauthenticated,
-        );
-        broker.command("restore_access").unwrap();
-        assert!(
-            read_own_inventory(&client, &auth, &caller, &original)
-                .await
-                .is_ok()
-        );
-        profile(
-            &auth,
-            &ready.endpoint,
-            &ready.service_bearer,
-            &ready.service_username,
-            "service",
-        );
-        remote_failure(
-            read_own_inventory(&client, &auth, &caller, &original).await,
-            409,
-            InventoryRemoteCode::OwnerConflict,
-        );
-        broker.command("delete_inventory").unwrap();
-        remote_failure(
-            read_own_inventory(&client, &auth, &caller, &original).await,
-            404,
-            InventoryRemoteCode::NotFound,
-        );
-        let expiry = Instant::now() + Duration::from_secs(2);
-        let expired = request_until(&cancel, expiry);
-        let expired_caller = auth.issuer().authenticate_runtime(&key).unwrap();
-        tokio::time::sleep_until(tokio::time::Instant::from_std(expiry)).await;
-        assert!(
-            matches!(read_own_inventory(&client,&auth,&expired_caller,&expired).await,Err(OwnInventoryReadFailure::Admission {source:InventoryAdmissionFailure::Scope(ref error),effect:NetworkEffect::NotSent}) if error.kind()==io::ErrorKind::TimedOut)
-        );
-        drop(expired_caller);
-        cancel.cancel();
-        assert!(matches!(
-            read_own_inventory(&client, &auth, &caller, &original).await,
-            Err(OwnInventoryReadFailure::Admission {
-                source: InventoryAdmissionFailure::Scope(ref error),
-                effect: NetworkEffect::NotSent,
-            }) if error.kind() == io::ErrorKind::Interrupted
-        ));
-        drop(caller);
-        drop(auth);
-        broker
-            .finish(!empty)
-            .expect("public fixture cleanup failed");
+
+/// The Broker inventory endpoint as graphit-code sees it: one document per instance,
+/// read with GET and replaced with PUT. `failure` makes both answer with a remote error.
+#[derive(Default)]
+struct FakeInventory {
+    document: Option<Value>,
+    failure: Option<(u16, &'static str)>,
+}
+async fn fake_inventory_broker(
+    id: &InstallationId,
+    key: &'static str,
+) -> (String, Arc<StdMutex<FakeInventory>>) {
+    use axum::{
+        Json, Router,
+        extract::State,
+        http::{HeaderMap, StatusCode, header},
+        response::{IntoResponse, Response},
+        routing::get,
+    };
+    type Shared = Arc<StdMutex<FakeInventory>>;
+    /// The remote error the fake answers with, if any.
+    fn refused(state: &Shared, headers: &HeaderMap, key: &str) -> Option<Response> {
+        let failure = state.lock().unwrap().failure;
+        let bearer = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok());
+        let failure = failure
+            .or((bearer != Some(&format!("Bearer {key}"))).then_some((401, "unauthenticated")));
+        failure.map(|(status, code)| {
+            (
+                StatusCode::from_u16(status).unwrap(),
+                [(header::WWW_AUTHENTICATE, "Bearer")],
+                Json(json!({"error":{"code":code}})),
+            )
+                .into_response()
+        })
     }
+    let state: Shared = Arc::default();
+    let path = format!("/v1/instances/{}/inventory", id.as_str());
+    let instance = id.as_str().to_owned();
+    let router = Router::new()
+        .route(
+            &path,
+            get(move |State(state): State<Shared>, headers: HeaderMap| async move {
+                if let Some(response) = refused(&state, &headers, key) {
+                    return response;
+                }
+                match state.lock().unwrap().document.clone() {
+                    Some(document) => Json(document).into_response(),
+                    None => (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({"error":{"code":"not_found"}})),
+                    )
+                        .into_response(),
+                }
+            })
+            .put(
+                move |State(state): State<Shared>, headers: HeaderMap, Json(body): Json<Value>| async move {
+                    if let Some(response) = refused(&state, &headers, key) {
+                        return response;
+                    }
+                    let mut state = state.lock().unwrap();
+                    let document = json!({"instance_id":instance,"projects":body["projects"],"created_at":1,"updated_at":2});
+                    let (status, change) = match &state.document {
+                        None => (StatusCode::CREATED, "created"),
+                        Some(previous) if *previous == document => (StatusCode::OK, "unchanged"),
+                        Some(_) => (StatusCode::OK, "updated"),
+                    };
+                    state.document = Some(document);
+                    (
+                        status,
+                        Json(json!({"instance_id":instance,"change":change,"created_at":1,"updated_at":2})),
+                    )
+                        .into_response()
+                },
+            ),
+        )
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (endpoint, state)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_inventory_reads_publishes_and_maps_remote_failures_through_a_fake_broker() {
+    let cancel = Cancellation::default();
+    let original = request_until(&cancel, Instant::now() + Duration::from_secs(60));
+    let temp = TemporaryInstallation::new(&original);
+    let id = InstallationIdentityStore::new(&temp.paths)
+        .unwrap()
+        .ensure(Duration::from_secs(5), original.cancellation())
+        .unwrap()
+        .unit_id()
+        .clone();
+    let auth = DaemonAuth::start(&temp.paths, startup(), &original).unwrap();
+    let (endpoint, broker) = fake_inventory_broker(&id, "inventory-broker-key").await;
+    profile(
+        &auth,
+        &endpoint,
+        "inventory-broker-key",
+        "fixture",
+        "access",
+    );
+    let key = runtime_key(&auth, &original);
+    let caller = auth.issuer().authenticate_runtime(&key).unwrap();
+    let client = network(&endpoint, 65536);
+
+    remote_failure(
+        read_own_inventory(&client, &auth, &caller, &original).await,
+        404,
+        InventoryRemoteCode::NotFound,
+    );
+    let published = publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
+        .await
+        .unwrap();
+    assert_eq!(published.instance_id, id);
+    assert_eq!(published.change, OwnInventoryChange::Created);
+    let again = publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
+        .await
+        .unwrap();
+    assert_eq!(again.change, OwnInventoryChange::Unchanged);
+    let snapshot = read_own_inventory(&client, &auth, &caller, &original)
+        .await
+        .unwrap();
+    assert_eq!(snapshot.instance_id, id);
+    assert!(snapshot.projects.is_empty());
+    assert_eq!((snapshot.created_at, snapshot.updated_at), (1, 2));
+
+    let small = network(&endpoint, 1);
+    assert!(matches!(
+        read_own_inventory(&small, &auth, &caller, &original).await,
+        Err(OwnInventoryReadFailure::Network {
+            source: NetworkError::Limit,
+            effect: NetworkEffect::MayHaveApplied
+        })
+    ));
+    for (status, wire, code) in [
+        (403, "forbidden", InventoryRemoteCode::Forbidden),
+        (401, "unauthenticated", InventoryRemoteCode::Unauthenticated),
+        (409, "owner_conflict", InventoryRemoteCode::OwnerConflict),
+    ] {
+        broker.lock().unwrap().failure = Some((status, wire));
+        remote_failure(
+            read_own_inventory(&client, &auth, &caller, &original).await,
+            status,
+            code,
+        );
+    }
+    broker.lock().unwrap().failure = Some((403, "forbidden"));
+    assert!(matches!(
+        publish_maintained_inventory(&client, &auth, &caller, &original, 65536).await,
+        Err(OwnInventoryPublicationFailure::Remote {
+            status: 403,
+            code: InventoryPublicationRemoteCode::Forbidden,
+            effect: NetworkEffect::MayHaveApplied,
+        })
+    ));
+    broker.lock().unwrap().failure = None;
+    profile(&auth, &endpoint, "another-key", "fixture", "access");
+    remote_failure(
+        read_own_inventory(&client, &auth, &caller, &original).await,
+        401,
+        InventoryRemoteCode::Unauthenticated,
+    );
+    cancel.cancel();
+    assert!(matches!(
+        read_own_inventory(&client, &auth, &caller, &original).await,
+        Err(OwnInventoryReadFailure::Admission {
+            source: InventoryAdmissionFailure::Scope(ref error),
+            effect: NetworkEffect::NotSent,
+        }) if error.kind() == io::ErrorKind::Interrupted
+    ));
 }
 
 #[test]
@@ -1131,359 +688,4 @@ fn broker_inventory_publication_encoding_uses_actual_client_bound_and_preserves_
             .io_error_kind(),
         Some(io::ErrorKind::Interrupted)
     );
-}
-fn inventory_capture(
-    project: &ProjectPaths,
-    selected: &str,
-    original: &RequestContext<'_>,
-) -> ProjectInventoryObservation {
-    let checkout = GitCheckout::inspect(
-        project.root(),
-        Duration::from_secs(5),
-        original.cancellation(),
-    )
-    .unwrap();
-    let selection =
-        VersionContext::select(project, checkout.as_checkout(), selected, None, "").unwrap();
-    ProjectInventoryObservation::observe(
-        project,
-        ProjectIdentityStore::at(project)
-            .load()
-            .unwrap()
-            .unwrap()
-            .id(),
-        &checkout,
-        &selection,
-        original.snapshot(),
-    )
-    .unwrap()
-}
-fn maintain_project(
-    temp: &TemporaryInstallation,
-    project: &ProjectPaths,
-    selected: &str,
-    retained: &[&str],
-    original: &RequestContext<'_>,
-) {
-    let capture = inventory_capture(project, selected, original);
-    let store = GlobalProjectInventory::at(&temp.paths, 65536).unwrap();
-    let mut writer = store.writer(original.snapshot()).unwrap();
-    writer.register_checkout(&capture).unwrap();
-    for version in retained {
-        writer.retain_version(&capture, version).unwrap();
-    }
-}
-fn core_projects(
-    temp: &TemporaryInstallation,
-    original: &RequestContext<'_>,
-) -> Vec<MaintainedProjectVersions> {
-    let inventory = GlobalProjectInventory::at(&temp.paths, 65536)
-        .unwrap()
-        .load(original.snapshot())
-        .unwrap();
-    inventory
-        .projects()
-        .map(|project| MaintainedProjectVersions {
-            project_id: project.identity().id(),
-            versions: project.versions().map(str::to_owned).collect(),
-        })
-        .collect()
-}
-fn clear_core_fixture(
-    temp: &TemporaryInstallation,
-    paths: &[ProjectPaths],
-    original: &RequestContext<'_>,
-) {
-    let projects = core_projects(temp, original);
-    let store = GlobalProjectInventory::at(&temp.paths, 65536).unwrap();
-    let mut writer = store.writer(original.snapshot()).unwrap();
-    for path in paths {
-        let id = ProjectIdentityStore::at(path).load().unwrap().unwrap().id();
-        writer.remove_checkout(id, path.root()).unwrap();
-    }
-    for project in projects {
-        for version in project.versions {
-            writer.remove_version(project.project_id, &version).unwrap();
-        }
-    }
-}
-fn publication_remote(
-    result: Result<OwnInventoryPublication, OwnInventoryPublicationFailure>,
-    status: u16,
-    code: InventoryPublicationRemoteCode,
-) {
-    match result {
-        Err(OwnInventoryPublicationFailure::Remote {
-            status: actual,
-            code: actual_code,
-            effect,
-        }) => {
-            assert_eq!(actual, status);
-            assert_eq!(actual_code, code);
-            assert_eq!(effect, NetworkEffect::MayHaveApplied);
-        }
-        _ => panic!("expected finite publication failure"),
-    }
-}
-#[tokio::test]
-#[ignore = "requires public prebuilt Broker fixture executable and native container runtime"]
-async fn broker_inventory_native_publication_journeys() {
-    for empty in [false, true] {
-        let cancel = Cancellation::default();
-        let deadline = Instant::now() + Duration::from_secs(600);
-        let original = request_until(&cancel, deadline);
-        let temp = TemporaryInstallation::new(&original);
-        let id = InstallationIdentityStore::new(&temp.paths)
-            .unwrap()
-            .ensure(Duration::from_secs(5), original.cancellation())
-            .unwrap()
-            .unit_id()
-            .clone();
-        let (paths, _) = temp.projects(&original);
-        if !empty {
-            maintain_project(&temp, &paths[0], "", &[], &original);
-            maintain_project(&temp, &paths[1], "feature/topic", &[], &original);
-        }
-        let projects = core_projects(&temp, &original);
-        let mut broker =
-            BrokerProcess::start(&id, &projects, deadline).expect("public fixture setup failed");
-        let ready: Ready = broker.receive().expect("public fixture readiness failed");
-        assert_eq!(ready.event, "ready");
-        assert_eq!(ready.instance_id, id.as_str());
-        assert!(
-            ready.subject != ready.service_subject,
-            "fixture identities must differ"
-        );
-        let auth = DaemonAuth::start(&temp.paths, startup(), &original).unwrap();
-        profile(
-            &auth,
-            &ready.endpoint,
-            &ready.access_bearer,
-            &ready.username,
-            "access",
-        );
-        let key = runtime_key(&auth, &original);
-        let caller = auth.issuer().authenticate_runtime(&key).unwrap();
-        let client = network(&ready.endpoint, 65536);
-        broker.command("delete_inventory").unwrap();
-        let first = publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
-            .await
-            .unwrap();
-        assert_eq!(first.instance_id, id);
-        assert_eq!(first.change, OwnInventoryChange::Created);
-        let second = publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
-            .await
-            .unwrap();
-        assert_eq!(second.change, OwnInventoryChange::Unchanged);
-        assert_eq!(
-            (second.created_at, second.updated_at),
-            (first.created_at, first.updated_at)
-        );
-        let local = auth
-            .issuer()
-            .authenticate_local("runtime-inventory-local-key")
-            .unwrap();
-        let local_result = publish_maintained_inventory(&client, &auth, &local, &original, 65536)
-            .await
-            .unwrap();
-        assert_eq!(local_result.change, OwnInventoryChange::Unchanged);
-        drop(local);
-        let snapshot = read_own_inventory(&client, &auth, &caller, &original)
-            .await
-            .unwrap();
-        assert_eq!(snapshot.projects, projects);
-        let tiny = network_with_request_bound(&ready.endpoint, 65536, 1);
-        assert!(
-            matches!(publish_maintained_inventory(&tiny,&auth,&caller,&original,65536).await,
-            Err(OwnInventoryPublicationFailure::Encoding{ref source,effect:NetworkEffect::NotSent}) if source.io_error_kind()==Some(io::ErrorKind::FileTooLarge))
-        );
-        let after = read_own_inventory(&client, &auth, &caller, &original)
-            .await
-            .unwrap();
-        assert_eq!(after, snapshot);
-        if !empty {
-            assert!(matches!(
-                publish_maintained_inventory(&client, &auth, &caller, &original, 1).await,
-                Err(OwnInventoryPublicationFailure::Snapshot {
-                    effect: NetworkEffect::NotSent,
-                    ..
-                })
-            ));
-            maintain_project(&temp, &paths[0], "", &["versão"], &original);
-            let changed = publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
-                .await
-                .unwrap();
-            assert_eq!(changed.change, OwnInventoryChange::Updated);
-            assert_eq!(changed.created_at, first.created_at);
-            assert_eq!(
-                read_own_inventory(&client, &auth, &caller, &original)
-                    .await
-                    .unwrap()
-                    .projects,
-                core_projects(&temp, &original)
-            );
-            let historical_id = ProjectIdentityStore::at(&paths[0])
-                .load()
-                .unwrap()
-                .unwrap()
-                .id();
-            let facts = core_projects(&temp, &original);
-            let moved_checkout = temp.directory.path().join("historical-checkout");
-            std::fs::rename(paths[0].root(), &moved_checkout).unwrap();
-            assert_eq!(
-                read_maintained_inventory(&auth, original.snapshot(), 65536)
-                    .unwrap()
-                    .projects,
-                facts
-            );
-            let local = auth
-                .issuer()
-                .authenticate_local("runtime-inventory-local-key")
-                .unwrap();
-            for publisher in [&caller, &local] {
-                assert_eq!(
-                    publish_maintained_inventory(&client, &auth, publisher, &original, 65536)
-                        .await
-                        .unwrap()
-                        .change,
-                    OwnInventoryChange::Unchanged
-                );
-                assert_eq!(
-                    read_own_inventory(&client, &auth, publisher, &original)
-                        .await
-                        .unwrap()
-                        .projects,
-                    facts
-                );
-            }
-            let store = GlobalProjectInventory::at(&temp.paths, 65536).unwrap();
-            assert!(
-                store
-                    .writer(original.snapshot())
-                    .unwrap()
-                    .remove_checkout(historical_id, paths[0].root())
-                    .unwrap()
-            );
-            let metadata = store.load(original.snapshot()).unwrap();
-            let entry = metadata.get(historical_id).unwrap();
-            assert_eq!(entry.checkouts().len(), 0);
-            assert!(
-                entry.versions().any(|version| version == "versão"),
-                "checkout retirement preserves maintained versions"
-            );
-            for publisher in [&caller, &local] {
-                assert_eq!(
-                    publish_maintained_inventory(&client, &auth, publisher, &original, 65536)
-                        .await
-                        .unwrap()
-                        .change,
-                    OwnInventoryChange::Unchanged
-                );
-                assert_eq!(
-                    read_own_inventory(&client, &auth, publisher, &original)
-                        .await
-                        .unwrap()
-                        .projects,
-                    facts
-                );
-            }
-            drop(local);
-            assert!(!paths[0].root().exists());
-            assert!(paths[1].root().exists());
-            std::fs::rename(&moved_checkout, paths[0].root()).unwrap();
-            clear_core_fixture(&temp, &paths, &original);
-            let cleared = publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
-                .await
-                .unwrap();
-            assert_eq!(cleared.change, OwnInventoryChange::Updated);
-            assert_eq!(cleared.created_at, first.created_at);
-            assert!(
-                read_own_inventory(&client, &auth, &caller, &original)
-                    .await
-                    .unwrap()
-                    .projects
-                    .is_empty()
-            );
-        }
-        let small_response = network(&ready.endpoint, 1);
-        assert!(matches!(
-            publish_maintained_inventory(&small_response, &auth, &caller, &original, 65536).await,
-            Err(OwnInventoryPublicationFailure::Network {
-                source: NetworkError::Limit,
-                effect: NetworkEffect::MayHaveApplied
-            })
-        ));
-        let other_origin = network("http://127.0.0.1:1", 65536);
-        assert!(matches!(
-            publish_maintained_inventory(&other_origin, &auth, &caller, &original, 65536).await,
-            Err(OwnInventoryPublicationFailure::Network {
-                source: NetworkError::Origin,
-                effect: NetworkEffect::NotSent
-            })
-        ));
-        broker.command("revoke_access").unwrap();
-        publication_remote(
-            publish_maintained_inventory(&client, &auth, &caller, &original, 65536).await,
-            401,
-            InventoryPublicationRemoteCode::Unauthenticated,
-        );
-        broker.command("restore_access").unwrap();
-        assert_eq!(
-            publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
-                .await
-                .unwrap()
-                .change,
-            OwnInventoryChange::Unchanged
-        );
-        profile(
-            &auth,
-            &ready.endpoint,
-            &ready.service_bearer,
-            &ready.service_username,
-            "service",
-        );
-        publication_remote(
-            publish_maintained_inventory(&client, &auth, &caller, &original, 65536).await,
-            409,
-            InventoryPublicationRemoteCode::OwnerConflict,
-        );
-        profile(
-            &auth,
-            &ready.endpoint,
-            &ready.access_bearer,
-            &ready.username,
-            "restored-access",
-        );
-        let moved = temp.directory.path().join("moved-installation");
-        std::fs::rename(temp.paths.root(), &moved).unwrap();
-        let physical =
-            publish_maintained_inventory(&client, &auth, &caller, &original, 65536).await;
-        std::fs::rename(&moved, temp.paths.root()).unwrap();
-        assert!(matches!(
-            physical,
-            Err(OwnInventoryPublicationFailure::Snapshot {
-                effect: NetworkEffect::NotSent,
-                ..
-            })
-        ));
-        let expiry = Instant::now() + Duration::from_secs(2);
-        let expired = request_until(&cancel, expiry);
-        let expired_caller = auth.issuer().authenticate_runtime(&key).unwrap();
-        tokio::time::sleep_until(expiry.into()).await;
-        assert!(
-            matches!(publish_maintained_inventory(&client,&auth,&expired_caller,&expired,65536).await,
-            Err(OwnInventoryPublicationFailure::Admission{source:InventoryAdmissionFailure::Scope(ref error),effect:NetworkEffect::NotSent}) if error.kind()==io::ErrorKind::TimedOut)
-        );
-        drop(expired_caller);
-        cancel.cancel();
-        assert!(
-            matches!(publish_maintained_inventory(&client,&auth,&caller,&original,65536).await,
-            Err(OwnInventoryPublicationFailure::Admission{source:InventoryAdmissionFailure::Scope(ref error),effect:NetworkEffect::NotSent}) if error.kind()==io::ErrorKind::Interrupted)
-        );
-        drop(caller);
-        drop(auth);
-        broker
-            .finish(!empty)
-            .expect("public fixture cleanup failed");
-    }
 }

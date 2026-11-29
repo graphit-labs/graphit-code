@@ -66,8 +66,6 @@ mod daemon_service_entry;
 mod embedding_service;
 mod foreground_ast_semantic;
 mod foreground_broker_inventory;
-#[cfg(feature = "postgres-qualification")]
-mod foreground_now;
 mod foreground_source;
 mod foreground_tasks;
 mod git_hooks_executable;

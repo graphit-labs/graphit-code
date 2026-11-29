@@ -849,7 +849,6 @@ async fn cookie_imported_ast_search_and_source_use_exported_same_copy_without_au
     let f = Fixture::configured_with_issuer(
         policy(),
         None,
-        None,
         Some((sources.clone(), raw)),
         issuer,
         first,

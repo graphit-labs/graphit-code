@@ -32,7 +32,6 @@ async fn live_mcp_ast_reads_keep_independent_grants_and_join_real_cxx_on_every_s
     let fixture = Fixture::configured_with_issuer(
         policy(),
         Some((tasks.clone(), raw.clone())),
-        None,
         Some((sources.clone(), raw)),
         issuer,
         issuer_service,

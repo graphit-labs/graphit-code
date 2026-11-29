@@ -21,6 +21,11 @@
 - Tests own their temporary global directories, loopback listeners and process hosts; there is
   no shared global state or suite-wide lock. Agent CLIs and external services are replaced by
   fixture processes and local HTTP peers.
+- Tests are self-contained: they never build, download or start code from Graphit Broker or
+  graphit-scip. The Broker is replaced by small in-process axum fakes that serve the endpoints a
+  test calls (for example discovery, JWKS, project access, inventory, presence, S3 credentials and
+  embeddings). SCIP indexers are replaced by a fake `docker` script; the argv tests pin the image
+  contract. Broker-side behaviour is tested in the Broker repository.
 
 ## Running
 
@@ -32,7 +37,7 @@
 | `cargo xtask gate` | `check` + clippy + `tests` |
 
 Labels have the form `<package>/<selector>`, e.g. `graphit-app/git_hooks_executable`,
-`graphit-app/native-hub-publication`, `graphit-data/lance_module_creation`. Unknown or duplicate
+`graphit-app/ast-generic-main-native-nn`, `graphit-data/lance_module_creation`. Unknown or duplicate
 labels are rejected.
 
 `cargo xtask` sets `RUST_MIN_STACK=8388608` for tests. `cargo xtask tests` needs
@@ -42,10 +47,10 @@ UI: `make ui-test` (Vitest, jsdom) and `make ui-lint`. Packaging scripts:
 `make native-test` (`scripts/test-native-packaging.mjs`) and
 `node scripts/test-package-platform-runtime.mjs`.
 
-## Real-model and Broker tests
+## Real-model tests
 
-Tests that need real model weights, a model-server binary or Broker storage are `#[ignore]`d and
-read their inputs from the environment:
+Tests that need real model weights or a model-server binary are `#[ignore]`d and read their inputs
+from the environment:
 
 | Variable | Meaning |
 |---|---|
@@ -53,10 +58,9 @@ read their inputs from the environment:
 | `GRAPHIT_BGE_RERANKER_V2_M3_MODEL` | path to `bge-reranker-v2-m3-F16.gguf` |
 | `GRAPHIT_BGE_RERANKER_REFERENCE` | F32 reference scores for the rerank comparison test |
 | `GRAPHIT_TEST_MODEL_SERVER` | path to a built `graphit-model-server` |
-| `GRAPHIT_BROKER_HUB_STORAGE_FIXTURE_BIN` | the Broker `hub_storage_fixture` example binary (S3 fixture) |
 
-`cargo xtask qualify` (Linux only) requires the four model/fixture variables and runs the AST
-generic NN, BGE rerank, role Hub file and native file installation journeys with `--ignored`.
+`cargo xtask qualify` (Linux only) requires the model variables and runs the AST generic NN and
+BGE rerank journeys with `--ignored`.
 Example single test:
 
 ```sh
@@ -65,8 +69,8 @@ cargo xtask cargo test --locked -p graphit-ai --lib \
   gguf_rerank::tests::actual_v2_m3_f16_cpu_pairs -- --ignored --exact --nocapture
 ```
 
-The release workflow downloads the pinned model files (checked by size and SHA-256), builds the
-Broker fixture at the revision in `Cargo.lock` and runs `qualify` on Linux.
+The release workflow downloads the pinned model files (checked by size and SHA-256) and runs
+`qualify` on Linux.
 
 ## Browser and end-to-end scripts
 

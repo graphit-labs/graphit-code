@@ -15,8 +15,6 @@ use graphit_hub::policy::{HubResourcePolicy, RequestContext};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{self, Write};
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) mod stream_observer;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -130,7 +128,6 @@ async fn spool(
     maximum: u64,
     original: &RequestContext<'_>,
     check: &impl Fn() -> io::Result<()>,
-    #[cfg(test)] _identity: Option<&Query>,
 ) -> io::Result<tempfile::TempDir> {
     let mut field: Field<'_> = guarded(original, check, async {
         multipart
@@ -147,10 +144,6 @@ async fn spool(
         .prefix("hub-received-package-")
         .tempdir()?;
     let mut file = graphit_fs::create_private_file(&owner.path().join("payload.zip"))?;
-    #[cfg(all(test, target_os = "linux"))]
-    if let Some(identity) = _identity {
-        stream_observer::observe(identity, owner.path());
-    }
     let mut length = 0u64;
     while let Some(chunk) = guarded(original, check, async {
         field.chunk().await.map_err(multipart_error)
@@ -282,8 +275,6 @@ impl SourceServer {
             policy.copy().total_file_bytes_limit(),
             original,
             &before,
-            #[cfg(test)]
-            Some(&input),
         )
         .await?;
         before()?;
@@ -574,7 +565,7 @@ mod tests {
         metadata(&mut multipart, 8192, &policy, &original)
             .await
             .unwrap();
-        let owner = spool(&mut multipart, 11, &original, &|| original.check(), None)
+        let owner = spool(&mut multipart, 11, &original, &|| original.check())
             .await
             .unwrap();
         let path = owner.path().to_owned();
@@ -618,7 +609,6 @@ mod tests {
                 if extra { 8192 } else { 2 },
                 &original,
                 &|| original.check(),
-                None,
             )
             .await
             .unwrap_err();
@@ -644,7 +634,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            spool(&mut multipart, 8192, &original, &|| original.check(), None)
+            spool(&mut multipart, 8192, &original, &|| original.check())
                 .await
                 .is_err()
         );
@@ -687,7 +677,7 @@ mod tests {
                 .await
                 .unwrap();
             let valid = || original.check();
-            let operation = spool(&mut multipart, 8192, &original, &valid, None);
+            let operation = spool(&mut multipart, 8192, &original, &valid);
             tokio::pin!(operation);
             if !deadline {
                 assert!(futures_util::poll!(&mut operation).is_pending());

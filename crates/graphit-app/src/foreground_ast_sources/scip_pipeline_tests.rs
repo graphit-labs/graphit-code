@@ -1,4 +1,4 @@
-//! Source consumer journeys with controlled process fixtures and an opt-in real Docker container.
+//! Source consumer journeys with controlled process fixtures.
 use super::{ForegroundSource, foreground_memory_jobs_tests as support};
 use crate::{
     foreground_ast_sources::{ForegroundAstSourceConfig, ForegroundAstSources},
@@ -1781,86 +1781,10 @@ async fn native_only_journey(hold_model: bool) -> TestResult {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn custom_image_routes_full_and_delta_without_profile_and_retires_changed_producer()
 -> TestResult {
-    custom_image_journey(false).await
+    custom_image_journey().await
 }
 
-/// Requires only the local stock image and Docker. No registry access or accounts.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires Linux Docker and local ghcr.io/graphit-labs/graphit-scip-rust:v1"]
-async fn real_docker_custom_image_full_delta_source_and_mount_contract() -> TestResult {
-    custom_image_journey(true).await
-}
-
-struct RealDockerImages([String; 2]);
-impl Drop for RealDockerImages {
-    fn drop(&mut self) {
-        let _ = std::process::Command::new("docker")
-            .args(["image", "rm"])
-            .args(&self.0)
-            .output();
-    }
-}
-
-fn build_real_docker_images(directory: &Path, images: [String; 2]) -> TestResult<RealDockerImages> {
-    // Declare cleanup before building, including partial build/tag failures.
-    let owned = RealDockerImages(images);
-    fs::write(
-        directory.join("Dockerfile"),
-        "FROM ghcr.io/graphit-labs/graphit-scip-rust:v1\nCOPY compiler.scip /opt/graphit-fixture/index.scip\nCOPY compiler-delta.scip /opt/graphit-fixture/delta.scip\nCOPY graphit-scip-run /usr/local/bin/graphit-scip-run\nRUN chmod 755 /usr/local/bin/graphit-scip-run\n",
-    )?;
-    fs::write(
-        directory.join("graphit-scip-run"),
-        r#"#!/bin/sh
-set -eu
-[ "$PWD" = /workspace ]
-[ -r /workspace/code.rs ] && [ -r /workspace/unknown.exm ]
-if touch /source/.compiler-must-not-write 2>/dev/null; then
-  echo '/source was writable' >&2
-  exit 71
-fi
-printf 'workspace-writable\n' > /workspace/.compiler-overlay-only
-printf 'readonly-source writable-workspace writable-output\n' > /output/contract.txt
-printf 'invoked\n' >> /cache/project/real-contract
-[ ! -e /workspace/.compiler-fixture-fail ] || exit 42
-if [ -e /workspace/.compiler-fixture-delta ]; then
-  cp /opt/graphit-fixture/delta.scip /output/index.scip
-else
-  cp /opt/graphit-fixture/index.scip /output/index.scip
-fi
-[ -s /output/index.scip ]
-"#,
-    )?;
-    let result = std::process::Command::new("docker")
-        .args([
-            "build",
-            "--pull=false",
-            "--network=none",
-            "--tag",
-            &owned.0[0],
-        ])
-        .arg(directory)
-        .output()?;
-    if !result.status.success() {
-        return Err(std::io::Error::other(format!(
-            "local SCIP fixture build failed: {}",
-            String::from_utf8_lossy(&result.stderr)
-        ))
-        .into());
-    }
-    let result = std::process::Command::new("docker")
-        .args(["image", "tag", &owned.0[0], &owned.0[1]])
-        .output()?;
-    if !result.status.success() {
-        return Err(std::io::Error::other(format!(
-            "local SCIP fixture tag failed: {}",
-            String::from_utf8_lossy(&result.stderr)
-        ))
-        .into());
-    }
-    Ok(owned)
-}
-
-async fn custom_image_journey(real_docker: bool) -> TestResult {
+async fn custom_image_journey() -> TestResult {
     let (fixture, owner, tasks, credential, _) = support::browser_syntax_fixture().await;
     assert!(owner.memory_jobs.is_none());
     assert!(
@@ -1871,18 +1795,10 @@ async fn custom_image_journey(real_docker: bool) -> TestResult {
     let source = owner.server.as_ref().unwrap().clone();
     let cancellation = Cancellation::default();
     let settings = ConfigStore::project(&selected.0)?;
-    let image_name = format!(
-        "graphit-scip-contract-{}",
-        selected.1.to_string().to_ascii_lowercase()
-    );
-    let images = if real_docker {
-        [format!("{image_name}:one"), format!("{image_name}:two")]
-    } else {
-        [
-            "example.test/custom-parser:one".into(),
-            "example.test/custom-parser:two".into(),
-        ]
-    };
+    let images = [
+        "example.test/custom-parser:one",
+        "example.test/custom-parser:two",
+    ];
     for (key, value) in [
         ("modules.ast", json!(true)),
         ("modules.embedding", json!(false)),
@@ -1901,43 +1817,17 @@ async fn custom_image_journey(real_docker: bool) -> TestResult {
     fs::write(selected.0.root().join("code.rs"), RUST)?;
     fs::write(selected.0.root().join("unknown.exm"), RUST)?;
     let docker = tempfile::tempdir()?;
-    let mut environment = if real_docker {
-        std::env::vars_os().collect()
-    } else {
-        docker_environment(docker.path(), Docker::Compiler)?
-    };
-    if real_docker {
-        environment.retain(|(key, _)| key != "GRAPHIT_AST_SCIP_PULL_POLICY");
-        environment.push(("GRAPHIT_AST_SCIP_PULL_POLICY".into(), "never".into()));
-    } else {
-        fs::remove_file(docker.path().join("release-compiler"))?;
-    }
+    let environment = docker_environment(docker.path(), Docker::Compiler)?;
+    fs::remove_file(docker.path().join("release-compiler"))?;
     let mut index = Index::parse_from_bytes(&compiler_index()?)?;
     let mut custom_document = index.documents[0].clone();
     custom_document.relative_path = "unknown.exm".into();
     index.documents.push(custom_document);
     fs::write(docker.path().join("compiler.scip"), index.write_to_bytes()?)?;
-    if real_docker {
-        let mut delta = index.clone();
-        for document in &mut delta.documents {
-            if document.relative_path == "unknown.exm" {
-                document.text = format!("{RUST}// incremental δ\n");
-            }
-        }
-        fs::write(
-            docker.path().join("compiler-delta.scip"),
-            delta.write_to_bytes()?,
-        )?;
-    }
-    let _real_images = if real_docker {
-        Some(build_real_docker_images(docker.path(), images.clone())?)
-    } else {
-        let executable = docker.path().join("docker");
-        let script = fs::read_to_string(&executable)?;
-        fs::write(&executable, script.replace("  if [ \"$SCIP_TEST_MODE\" = failed ]; then exit 42; fi",
-        "  for arg in \"$@\"; do [ \"$arg\" = example.test/custom-parser:two ] && exit 42; done\n  if [ \"$SCIP_TEST_MODE\" = failed ]; then exit 42; fi"))?;
-        None
-    };
+    let executable = docker.path().join("docker");
+    let script = fs::read_to_string(&executable)?;
+    fs::write(&executable, script.replace("  if [ \"$SCIP_TEST_MODE\" = failed ]; then exit 42; fi",
+    "  for arg in \"$@\"; do [ \"$arg\" = example.test/custom-parser:two ] && exit 42; done\n  if [ \"$SCIP_TEST_MODE\" = failed ]; then exit 42; fi"))?;
     let request = owner
         .policy
         .request_context(Instant::now(), &cancellation)?;
@@ -1981,97 +1871,38 @@ async fn custom_image_journey(real_docker: bool) -> TestResult {
         assert_ne!(response.is_error, Some(true), "{response:?}");
         Ok(response.structured_content.unwrap())
     };
-    let (mcp_client, mcp_server) = if real_docker {
-        use rmcp::service::{ClientLifecycleMode, ClientServiceExt};
-        use rmcp::transport::{
-            StreamableHttpClientTransport,
-            streamable_http_client::StreamableHttpClientTransportConfig,
-        };
-        let listener = graphit_core::tcp_listener::reserve(
-            graphit_core::tcp_listener::Options {
-                address: std::net::Ipv4Addr::LOCALHOST.into(),
-                ports: graphit_core::tcp_listener::PortSelection::Ephemeral,
-                timeout: Duration::from_secs(5),
-            },
-            &cancellation,
-        )?;
-        let uri = format!("http://{}/handlers", listener.address());
-        let serving = source.clone();
-        let server =
-            tokio::spawn(
-                async move { crate::source_server::Handlers::serve(&serving, listener).await },
-            );
-        let client = tokio::time::timeout(
-            Duration::from_secs(30),
-            ().serve_with_lifecycle(
-                StreamableHttpClientTransport::with_client(
-                    reqwest::Client::builder()
-                        .no_proxy()
-                        .connect_timeout(Duration::from_secs(5))
-                        .read_timeout(Duration::from_secs(30))
-                        .build()?,
-                    StreamableHttpClientTransportConfig::with_uri(uri).custom_headers(
-                        headers
-                            .iter()
-                            .map(|(key, value)| (key.clone(), value.clone()))
-                            .collect(),
-                    ),
-                ),
-                ClientLifecycleMode::Discover {
-                    preferred_versions: vec![rmcp::model::ProtocolVersion::LATEST],
-                },
-            ),
-        )
-        .await??;
-        (Some(client), Some(server))
-    } else {
-        (None, None)
-    };
     let outcome = std::panic::AssertUnwindSafe(async {
         let context = ProjectContext {
             id: selected.1,
             version: selected.2.clone(),
         };
-        ast.index_productive(&selected.0, &context, ChangeBatch { rescan:true, ..Default::default() },
-            None, None, false, &cancellation, &cancellation, &cancellation).await?;
-        if real_docker {
-            let image_hash = hex::encode(Sha256::digest(images[0].as_bytes()));
-            let version_hash = hex::encode(Sha256::digest(selected.2.version().as_bytes()));
-            let state = source.policy().installation.global_path(&[
-                "cache",
-                "scip",
-                "images",
-                &image_hash,
-                "projects",
-                &selected.1.to_string(),
-                &version_hash,
-            ])?;
-            assert_eq!(
-                fs::read_to_string(state.join("real-contract"))?
-                    .lines()
-                    .count(),
-                1,
-                "one real container indexes both mapped extensions"
-            );
-            assert!(!selected.0.root().join(".compiler-must-not-write").exists());
-            assert!(
-                !selected.0.root().join(".compiler-overlay-only").exists(),
-                "writable workspace overlay must not modify the checkout"
-            );
-        } else {
-            let argv = fs::read_to_string(docker.path().join("argv"))?;
-            assert_eq!(
-                argv.lines()
-                    .filter(|line| *line == "example.test/custom-parser:one")
-                    .count(),
-                1,
-                "extensions sharing an image run together exactly once"
-            );
-            assert!(
-                !argv.contains("graphit-scip-rust:"),
-                "custom route overrides the stock family"
-            );
-        }
+        ast.index_productive(
+            &selected.0,
+            &context,
+            ChangeBatch {
+                rescan: true,
+                ..Default::default()
+            },
+            None,
+            None,
+            false,
+            &cancellation,
+            &cancellation,
+            &cancellation,
+        )
+        .await?;
+        let argv = fs::read_to_string(docker.path().join("argv"))?;
+        assert_eq!(
+            argv.lines()
+                .filter(|line| *line == "example.test/custom-parser:one")
+                .count(),
+            1,
+            "extensions sharing an image run together exactly once"
+        );
+        assert!(
+            !argv.contains("graphit-scip-rust:"),
+            "custom route overrides the stock family"
+        );
         let rows =
             query("MATCH(n:AstFileObservation) RETURN DISTINCT n.path ORDER BY n.path").await?;
         let rows = serde_json::to_string(&rows)?;
@@ -2082,32 +1913,6 @@ async fn custom_image_journey(real_docker: bool) -> TestResult {
             )?
             .contains(COMPILER_ALPHA)
         );
-        if real_docker {
-            let delta = format!("{RUST}// incremental δ\n");
-            fs::write(selected.0.root().join("unknown.exm"), &delta)?;
-            fs::write(selected.0.root().join(".compiler-fixture-delta"), "delta")?;
-            ast.index_productive(&selected.0, &context, ChangeBatch {
-                paths:BTreeSet::from([selected.0.root().join("unknown.exm")]), ..Default::default()
-            }, None, Some(BTreeSet::new()), false, &cancellation, &cancellation, &cancellation).await?;
-            assert!(serde_json::to_string(&query("MATCH(n) WHERE n.path='unknown.exm' RETURN n.scip_symbols_json").await?)?.contains(COMPILER_ALPHA));
-        }
-        if real_docker {
-            fs::write(
-                selected.0.root().join(".compiler-fixture-fail"),
-                "fixture failure",
-            )?;
-        }
-        if let Some(client) = &mcp_client {
-            for path in ["code.rs", "unknown.exm"] {
-                let text = tokio::time::timeout(Duration::from_secs(30), client.call_tool(CallToolRequestParams::new("graphit_ast_source").with_arguments(
-                    json!({"project_dir":NativePath::new(selected.0.root().to_owned())?,
-                        "project_version":selected.2.version(),"path":path}).as_object().unwrap().clone()))).await??;
-                assert_ne!(text.is_error, Some(true), "{text:?}");
-                let expected = if path == "unknown.exm" { format!("{RUST}// incremental δ\n") } else { RUST.to_owned() };
-                assert_eq!(text.content[0].as_text().ok_or("Source text content missing")?.text, expected,
-                    "MCP Source uses original captured text after full/delta, including the extension without a profile");
-            }
-        }
         // Reuse the exact same Source. A changed Docker association must bypass
         // Raw's unchanged shortcut even without an explicit controls_changed flag.
         settings.set(
@@ -2116,10 +1921,25 @@ async fn custom_image_journey(real_docker: bool) -> TestResult {
             Duration::from_secs(5),
             &cancellation,
         )?;
-        let result = ast.index_productive(&selected.0, &context, ChangeBatch {
-            paths:BTreeSet::from([selected.0.root().join("code.rs"), selected.0.root().join("unknown.exm")]),
-            ..Default::default()
-        }, None, Some(BTreeSet::new()), false, &cancellation, &cancellation, &cancellation).await;
+        let result = ast
+            .index_productive(
+                &selected.0,
+                &context,
+                ChangeBatch {
+                    paths: BTreeSet::from([
+                        selected.0.root().join("code.rs"),
+                        selected.0.root().join("unknown.exm"),
+                    ]),
+                    ..Default::default()
+                },
+                None,
+                Some(BTreeSet::new()),
+                false,
+                &cancellation,
+                &cancellation,
+                &cancellation,
+            )
+            .await;
         assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::Unsupported);
         let fallback =
             query("MATCH(n:Function) WHERE n.name='alpha' RETURN n.scip_symbols_json").await?;
@@ -2133,34 +1953,18 @@ async fn custom_image_journey(real_docker: bool) -> TestResult {
             missing["rows"][0][0]["value"], "0",
             "profile-free old producer is not served as current"
         );
-        if !real_docker {
-            assert!(
-                fs::read_to_string(docker.path().join("argv"))?
-                    .contains("example.test/custom-parser:two")
-            );
-        }
+        assert!(
+            fs::read_to_string(docker.path().join("argv"))?
+                .contains("example.test/custom-parser:two")
+        );
         Ok::<(), Box<dyn std::error::Error>>(())
     })
     .catch_unwind()
     .await;
-    let client_cleanup = match mcp_client {
-        Some(client) => client
-            .cancel()
-            .await
-            .map(|_| ())
-            .map_err(std::io::Error::other),
-        None => Ok(()),
-    };
     let compiler_cleanup = ast.shutdown().await;
     let task_cleanup = tasks.shutdown().await;
     let source_cleanup = owner.shutdown().await;
-    let server_cleanup = match mcp_server {
-        Some(server) => server.await.map_err(std::io::Error::other)?,
-        None => Ok(()),
-    };
     drop(fixture);
-    client_cleanup?;
-    server_cleanup?;
     compiler_cleanup?;
     task_cleanup?;
     source_cleanup?;

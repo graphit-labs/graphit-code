@@ -211,7 +211,7 @@ enum Request<'a> {
     },
 }
 
-/// Fixed-dialect constructors; `graphit-broker` builds embedding clients through these names.
+/// Fixed-dialect constructors for each embedding API.
 macro_rules! dialect {
     ($name:ident, $api:expr) => {
         pub struct $name<'a>(HttpEmbeddings<'a>);

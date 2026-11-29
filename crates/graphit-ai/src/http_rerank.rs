@@ -149,7 +149,7 @@ struct Request<'a> {
     return_documents: Option<bool>,
 }
 
-/// Fixed-dialect constructors; `graphit-broker` builds rerankers through these names.
+/// Fixed-dialect constructors for each rerank API.
 macro_rules! dialect {
     ($name:ident, $api:expr) => {
         pub struct $name<'a>(HttpReranker<'a>);

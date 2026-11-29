@@ -11,8 +11,6 @@ mod test_selection;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FastTest {
-    NativeHubPublication,
-    RoleHubFile,
     AstGenericMainNativeNn,
     Integration {
         package: &'static str,
@@ -33,31 +31,6 @@ enum FastTest {
 impl FastTest {
     fn arguments(&self) -> Vec<&'static str> {
         match *self {
-            Self::RoleHubFile => vec![
-                "test",
-                "--locked",
-                "-p",
-                "graphit-app",
-                "--lib",
-                "role_tool_server::tests::hub::role_hub_file_metadata_uses_current_role_service_and_real_broker_project_grant",
-                "--",
-                "--ignored",
-                "--exact",
-                "--nocapture",
-            ],
-            Self::NativeHubPublication => vec![
-                "test",
-                "--locked",
-                "-p",
-                "graphit-app",
-                "--test",
-                "integration",
-                "source_executable::native_publication::compiled_hub_publish_native_uses_broker_sts_and_preserves_versions",
-                "--",
-                "--ignored",
-                "--exact",
-                "--nocapture",
-            ],
             Self::AstGenericMainNativeNn => vec![
                 "test",
                 "--locked",
@@ -91,8 +64,6 @@ impl FastTest {
 
     fn label(&self) -> String {
         match *self {
-            Self::NativeHubPublication => "graphit-app/native-hub-publication".into(),
-            Self::RoleHubFile => "graphit-app/role-hub-file".into(),
             Self::AstGenericMainNativeNn => "graphit-app/ast-generic-main-native-nn".into(),
             Self::Integration {
                 package,
@@ -190,8 +161,6 @@ const REGISTERED_TESTS: &[FastTest] = &[
         filter: Some("git_hooks_executable::"),
     },
     FastTest::AstGenericMainNativeNn,
-    FastTest::NativeHubPublication,
-    FastTest::RoleHubFile,
     POSTGRESQL_SEMANTIC_TEST,
     SOURCE_PUBLICATION_ORDER_TEST,
     GIT_INSPECTION_TEST,
@@ -845,7 +814,7 @@ fn test_stages(mut run: impl FnMut(&[&str]) -> Result<(), String>) -> Result<(),
 
 fn qualify(root: &Path) -> Result<(), String> {
     if !cfg!(target_os = "linux") {
-        return Err("native model and S3 qualification requires Linux".into());
+        return Err("native model qualification requires Linux".into());
     }
     let reranker = "GRAPHIT_BGE_RERANKER_V2_M3_MODEL";
     native_nn_resource(reranker, env::var_os(reranker))?;
@@ -864,22 +833,6 @@ fn qualify(root: &Path) -> Result<(), String> {
             "--test-threads=1",
             "native_ast_fts_local_bge_rerank_without_embedding_preserves_the_published_page",
             "knowledge_foreground_actual_local_bge_rerank_uses_control_without_local_embedding",
-        ],
-    )?;
-    execute_test(root, FastTest::RoleHubFile)?;
-    execute(
-        root,
-        &[
-            "test",
-            "--locked",
-            "--offline",
-            "-p",
-            "graphit-app",
-            "--test",
-            "integration",
-            "source_executable::native_publication::file_installation",
-            "--",
-            "--ignored",
         ],
     )
 }
@@ -904,16 +857,6 @@ fn execute_test(root: &Path, test: FastTest) -> Result<(), String> {
         }
         for name in ["GRAPHIT_TEST_MODEL_SERVER", "GRAPHIT_EMBEDDINGGEMMA2_MODEL"] {
             native_nn_resource(name, env::var_os(name))?;
-        }
-    }
-    if matches!(test, FastTest::RoleHubFile) {
-        let path = env::var_os("GRAPHIT_BROKER_HUB_STORAGE_FIXTURE_BIN")
-            .map(PathBuf::from)
-            .ok_or(
-                "GRAPHIT_BROKER_HUB_STORAGE_FIXTURE_BIN must name the owned Broker storage fixture",
-            )?;
-        if !path.is_absolute() || !path.is_file() {
-            return Err("GRAPHIT_BROKER_HUB_STORAGE_FIXTURE_BIN must name an existing absolute Broker storage fixture".into());
         }
     }
     let mut arguments = test.arguments();

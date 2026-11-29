@@ -15,8 +15,6 @@ use std::{
     path::Path,
 };
 pub(crate) mod inputs;
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) mod pause;
 use inputs::Query;
 
 #[derive(Debug)]
@@ -204,8 +202,6 @@ fn capture(
         original.snapshot(),
     )
     .map_err(|e| missing(e, true))?;
-    #[cfg(all(test, target_os = "linux"))]
-    pause::observed(producer, original)?;
     Ok(reader)
 }
 fn wire_path(path: &Path, maximum: usize) -> io::Result<String> {

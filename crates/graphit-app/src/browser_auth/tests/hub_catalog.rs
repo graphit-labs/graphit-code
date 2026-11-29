@@ -33,7 +33,6 @@ async fn setup(
     let fixture = Fixture::configured(
         browser_policy,
         Some((tasks, raw)),
-        None,
         Some((source.server.clone(), source.raw.clone())),
     )
     .await;
@@ -354,7 +353,6 @@ async fn installed_native_browser_probe_signed_oauth_assets_and_inventory() {
     let mut fixture = Fixture::configured_host(
         p,
         Some((tasks, raw)),
-        None,
         Some((source.server.clone(), source.raw.clone())),
         issuer,
         first,

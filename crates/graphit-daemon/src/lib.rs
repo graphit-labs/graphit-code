@@ -3,6 +3,7 @@
 pub mod auth_startup;
 pub mod broker_inventory;
 pub mod broker_verifiers;
+pub mod broker_wire;
 pub mod control;
 pub mod dream;
 pub mod inventory;

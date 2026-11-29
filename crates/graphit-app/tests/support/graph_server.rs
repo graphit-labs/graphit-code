@@ -56,20 +56,6 @@ fn source_client() -> reqwest::Client {
         .unwrap()
 }
 
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) fn gate_next_native_job(
-    graph: &GraphServer,
-) -> (
-    std::sync::mpsc::Receiver<Cancellation>,
-    std::sync::mpsc::Sender<()>,
-) {
-    let (started, observed) = std::sync::mpsc::channel();
-    let (release, waiting) = std::sync::mpsc::channel();
-    let previous = graph.0.gate.lock().unwrap().replace((started, waiting));
-    assert!(previous.is_none(), "one native job gate at a time");
-    (observed, release)
-}
-
 fn fixture(read_permission: bool) -> (source_fixture::Fixture, GraphServer) {
     let permissions = if read_permission {
         vec![Permission::Read(Module::Ast)]

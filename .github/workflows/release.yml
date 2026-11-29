@@ -11,7 +11,7 @@ on:
         default: all
         options: [all, linux-amd64, darwin-arm64, windows-amd64]
       native_integrations:
-        description: Qualify Linux GGUF inference and Broker/S3 integration
+        description: Qualify Linux GGUF inference
         type: boolean
         default: false
 
@@ -356,54 +356,6 @@ jobs:
           if-no-files-found: error
           include-hidden-files: true
           overwrite: true
-      - name: Resolve the Broker fixture revision
-        id: broker-fixture
-        if: runner.os == 'Linux' && (github.event_name != 'workflow_dispatch' || inputs.native_integrations)
-        run: |
-          python3 - <<'PY'
-          import os
-          import re
-          import tomllib
-
-          with open("Cargo.lock", "rb") as lock:
-              source, = [package["source"] for package in tomllib.load(lock)["package"]
-                         if package["name"] == "broker-now-wire"]
-          match = re.fullmatch(r"git\+https://github\.com/graphit-labs/graphit-broker\.git\?rev=([0-9a-f]{40})#\1", source)
-          if match is None:
-              raise SystemExit("Expected broker-now-wire locked to an exact Broker revision")
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"revision={match.group(1)}", file=output)
-          PY
-      - name: Checkout Broker for S3 qualification
-        if: runner.os == 'Linux' && (github.event_name != 'workflow_dispatch' || inputs.native_integrations)
-        uses: actions/checkout@v4
-        with:
-          repository: graphit-labs/graphit-broker
-          ref: ${{ steps.broker-fixture.outputs.revision }}
-          path: graphit-broker
-          persist-credentials: false
-      - name: Set up compiler for external S3 test tools
-        if: runner.os == 'Linux' && (github.event_name != 'workflow_dispatch' || inputs.native_integrations)
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.25.9'
-          cache: false
-      - name: Prepare pinned S3 test tools
-        if: runner.os == 'Linux' && (github.event_name != 'workflow_dispatch' || inputs.native_integrations)
-        shell: bash
-        run: |
-          tools="$RUNNER_TEMP/broker-s3-test-tools"
-          GOBIN="$tools" sh ../graphit-broker/scripts/prepare-s3-test-tools.sh
-          echo "$tools" >> "$GITHUB_PATH"
-      - name: Build owned Broker Hub storage fixture
-        if: runner.os == 'Linux' && (github.event_name != 'workflow_dispatch' || inputs.native_integrations)
-        shell: bash
-        run: |
-          cargo build --locked --manifest-path ../graphit-broker/Cargo.toml -p broker-presence --example hub_storage_fixture --target-dir target
-          fixture_bin="$PWD/target/debug/examples/hub_storage_fixture"
-          test -f "$fixture_bin"
-          test -x "$fixture_bin"
-          echo "GRAPHIT_BROKER_HUB_STORAGE_FIXTURE_BIN=$fixture_bin" >> "$GITHUB_ENV"
       - name: Build model-server executable for Linux contract tests
         if: runner.os == 'Linux' && (github.event_name != 'workflow_dispatch' || inputs.native_integrations)
         shell: bash
@@ -439,7 +391,7 @@ jobs:
           printf '%s  %s\n' "$RERANK_MODEL_SHA256" "$model_file" | sha256sum --check
           test "$(wc -c < "$model_file")" -eq "$RERANK_MODEL_BYTES"
           echo "GRAPHIT_BGE_RERANKER_V2_M3_MODEL=$model_file" >> "$GITHUB_ENV"
-      - name: Qualify native model and S3 integrations
+      - name: Qualify native model integrations
         if: runner.os == 'Linux' && (github.event_name != 'workflow_dispatch' || inputs.native_integrations)
         run: cargo xtask qualify
       - name: Install complete local package on Unix

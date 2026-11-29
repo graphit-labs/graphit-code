@@ -42,6 +42,22 @@ revisions are still bumped and shown, but no command takes an expected revision.
 The Broker authorizes; it does not proxy record data. Clients open S3 datasets directly with the
 credentials it issues.
 
+### Client view of the wire
+
+graphit-code shares no code with the Broker. Each side keeps its own structs for the JSON it
+exchanges, and the JSON shape is the contract. graphit-code's view lives next to its clients:
+
+- Now snapshot data relayed by presence: `crates/graphit-daemon/src/broker_wire.rs`
+  (`NowSnapshotData` with its task, session, memory and Knowledge sections). Decoding rejects
+  unknown fields and sections whose availability, counts and error disagree.
+- Presence envelopes (`subscribe`, `welcome`, `snapshot`, `error`):
+  `crates/graphit-daemon/src/now_subscription.rs` and `now_publisher.rs`.
+- Inventory (`GET`/`PUT /v1/instances/<id>/inventory`): `crates/graphit-daemon/src/broker_inventory.rs`.
+- Discovery, JWKS, OAuth, project access and S3 credentials: `crates/graphit-auth/src/broker*`.
+
+Tests exercise these clients against in-process fakes of the endpoints above, not against a
+running Broker.
+
 ## Request authentication
 
 Every programmatic request to the daemon carries `Authorization: Bearer <token>` and one

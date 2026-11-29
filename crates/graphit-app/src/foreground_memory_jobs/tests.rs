@@ -2294,38 +2294,6 @@ pub(crate) async fn knowledge_cpu_search_fixture(
     .await
 }
 
-pub(crate) async fn knowledge_native_search_fixture(
-    imported: bool,
-    browser: Option<&str>,
-) -> (
-    Fixture,
-    ForegroundSource,
-    crate::task_server::TaskServer,
-    SourceServer,
-    String,
-    (ProjectPaths, ProjectId, VersionContext),
-) {
-    knowledge_cpu_search_fixture_configured(imported, browser, false, false, true).await
-}
-
-/// Drive the returned ForegroundSource::run during reranking: that owner holds
-/// the real LocalModel command receiver.
-pub(crate) async fn knowledge_cpu_search_fixture_with_rerank(
-    imported: bool,
-    browser: Option<&str>,
-    knowledge_conversations: bool,
-) -> (
-    Fixture,
-    ForegroundSource,
-    crate::task_server::TaskServer,
-    SourceServer,
-    String,
-    (ProjectPaths, ProjectId, VersionContext),
-) {
-    knowledge_cpu_search_fixture_configured(imported, browser, knowledge_conversations, true, true)
-        .await
-}
-
 async fn knowledge_cpu_search_fixture_configured(
     imported: bool,
     browser: Option<&str>,

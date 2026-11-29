@@ -35,8 +35,6 @@ mod live_page;
 mod now;
 #[cfg(target_os = "linux")]
 mod record_references;
-#[cfg(target_os = "linux")]
-pub(crate) mod remote_native_web;
 mod workspace;
 
 struct Issuer {
@@ -69,7 +67,6 @@ struct Issuer {
     project_started: tokio::sync::Notify,
     release_project: tokio::sync::Notify,
     access_override: StdMutex<Option<String>>,
-    extra_keys: StdMutex<Vec<Value>>,
 }
 impl Issuer {
     fn jwt(&self, value: Value) -> String {
@@ -122,7 +119,6 @@ pub(super) struct Fixture {
     stop: CancellationToken,
     servers: Vec<tokio::task::JoinHandle<()>>,
     tasks: Option<(crate::task_server::TaskServer, String)>,
-    public_project: Option<task::PublicProject>,
     #[cfg(target_os = "linux")]
     graphs: Option<crate::graph_server::GraphServer>,
 }
@@ -163,7 +159,6 @@ impl Fixture {
         Self::configured(
             policy,
             tasks,
-            None,
             #[cfg(target_os = "linux")]
             None,
         )
@@ -174,19 +169,17 @@ impl Fixture {
         policy: BrowserPolicy,
         graphs: (crate::source_server::SourceServer, String),
     ) -> Self {
-        Self::configured(policy, None, None, Some(graphs)).await
+        Self::configured(policy, None, Some(graphs)).await
     }
     async fn configured(
         policy: BrowserPolicy,
         tasks: Option<(crate::task_server::TaskServer, String)>,
-        public: Option<&std::ffi::OsStr>,
         #[cfg(target_os = "linux")] graphs: Option<(crate::source_server::SourceServer, String)>,
     ) -> Self {
         let (issuer, first) = Self::start_issuer().await;
         Self::configured_with_issuer(
             policy,
             tasks,
-            public,
             #[cfg(target_os = "linux")]
             graphs,
             issuer,
@@ -228,7 +221,6 @@ impl Fixture {
             project_started: tokio::sync::Notify::new(),
             release_project: tokio::sync::Notify::new(),
             access_override: StdMutex::new(None),
-            extra_keys: StdMutex::new(Vec::new()),
         });
         let router = Router::new()
             .route("/.well-known/graphit-broker", get(broker_metadata))
@@ -249,7 +241,6 @@ impl Fixture {
     async fn configured_with_issuer(
         policy: BrowserPolicy,
         tasks: Option<(crate::task_server::TaskServer, String)>,
-        public: Option<&std::ffi::OsStr>,
         #[cfg(target_os = "linux")] graphs: Option<(crate::source_server::SourceServer, String)>,
         issuer: Arc<Issuer>,
         first: tokio::task::JoinHandle<()>,
@@ -257,7 +248,6 @@ impl Fixture {
         Self::configured_host(
             policy,
             tasks,
-            public,
             #[cfg(target_os = "linux")]
             graphs,
             issuer,
@@ -272,37 +262,17 @@ impl Fixture {
         tasks: (crate::task_server::TaskServer, String),
     ) -> Self {
         let (issuer, first) = Self::start_issuer().await;
-        Self::configured_host(policy, Some(tasks), None, None, issuer, first, true).await
+        Self::configured_host(policy, Some(tasks), None, issuer, first, true).await
     }
     async fn configured_host(
         policy: BrowserPolicy,
         tasks: Option<(crate::task_server::TaskServer, String)>,
-        public: Option<&std::ffi::OsStr>,
         #[cfg(target_os = "linux")] graphs: Option<(crate::source_server::SourceServer, String)>,
         issuer: Arc<Issuer>,
         first: tokio::task::JoinHandle<()>,
         live_browser: bool,
     ) -> Self {
-        let (public_project, project_endpoint) = if let Some(binary) = public {
-            let selection =
-                crate::task_server::tests::browser_selection(&tasks.as_ref().unwrap().0);
-            let (process, ready) =
-                task::PublicProject::start(binary, &issuer.origin, selection["project_id"].clone())
-                    .await;
-            *issuer.access_override.lock().unwrap() =
-                Some(ready["access_bearer"].as_str().unwrap().to_owned());
-            *issuer.extra_keys.lock().unwrap() =
-                ready["trusted_jwks"]["keys"].as_array().unwrap().clone();
-            (
-                Some(process),
-                ready["authorize_endpoint"].as_str().unwrap().to_owned(),
-            )
-        } else {
-            (
-                None,
-                format!("{}/v1/project/access/authorize", issuer.origin),
-            )
-        };
+        let project_endpoint = format!("{}/v1/project/access/authorize", issuer.origin);
         // Configure the Broker provider in every distinct installation the routes use.
         let mut revisions = Vec::new();
         #[cfg(target_os = "linux")]
@@ -466,7 +436,6 @@ impl Fixture {
             stop,
             servers: vec![first, second],
             tasks,
-            public_project,
             #[cfg(target_os = "linux")]
             graphs: graphs.map(|(server, _)| server.graph_server()),
         }
@@ -592,8 +561,9 @@ async fn authorize(
 }
 async fn keys(FixtureState(s): FixtureState<Arc<Issuer>>) -> Json<Value> {
     s.keys_calls.fetch_add(1, Ordering::SeqCst);
-    let mut keys = s.extra_keys.lock().unwrap().clone();
-    keys.push(json!({"kty":"OKP","crv":"Ed25519","x":URL_SAFE_NO_PAD.encode(s.key.public_key().as_ref()),"kid":"one","alg":"EdDSA","use":"sig","key_ops":["verify"]}));
+    let keys = vec![
+        json!({"kty":"OKP","crv":"Ed25519","x":URL_SAFE_NO_PAD.encode(s.key.public_key().as_ref()),"kid":"one","alg":"EdDSA","use":"sig","key_ops":["verify"]}),
+    ];
     Json(json!({"keys":keys}))
 }
 async fn project_access(

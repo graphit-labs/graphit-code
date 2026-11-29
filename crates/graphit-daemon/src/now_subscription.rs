@@ -1,7 +1,7 @@
 //! Admitted Now subscription over the real captured WebSocket transport.
 //! Remote snapshots are DATA; they never grant local or PROJECT authority.
 
-use broker_now_wire::NowSnapshotData;
+use crate::broker_wire::NowSnapshotData;
 use graphit_auth::{Service, ServiceBinding, ServicePurpose, ServiceUseError};
 use graphit_core::project_identity::ProjectId;
 use graphit_http::{
@@ -597,7 +597,8 @@ fn checked_snapshot(
     for instance in &instances {
         let key = (instance.instance_id.as_str(), instance.version.as_str());
         if previous.is_some_and(|previous| previous >= key)
-            || instance.now.project_id() != project_text
+            || instance.now.project_id != project_text
+            || !instance.now.valid()
             || instance_filter.is_some_and(|filter| filter != instance.instance_id)
             || version_filter.is_some_and(|filter| filter != instance.version)
         {
@@ -884,7 +885,7 @@ mod tests {
         assert_eq!(actual.instances()[0].instance_id(), "native");
         assert_eq!(actual.instances()[0].version(), "branch/ação");
         assert_eq!(
-            actual.instances()[0].now().generated_at(),
+            actual.instances()[0].now().generated_at,
             "9007199254740993001"
         );
         assert_eq!(serde_json::to_value(&actual).unwrap(), value);
