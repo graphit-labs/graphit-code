@@ -7,7 +7,7 @@ use arrow_array::{RecordBatch, StringArray, UInt8Array};
 use fixture::*;
 use graphit_core::{file_lock::Cancellation, project_identity::ProjectId};
 use graphit_data::{knowledge_index::*, knowledge_reference_query::*, knowledge_references::*};
-use graphit_hub::{ArtifactId, ArtifactType, ConcreteVersion, SourceRef};
+use graphit_hub::{ArtifactId, ConcreteVersion};
 use graphit_knowledge::{
     imported_knowledge::*, imported_reference_query::*,
     native_reference_query::KnowledgeLogicalTarget,
@@ -557,33 +557,6 @@ fn cursor_selection_alias_and_data_fields_are_checked_without_new_authority() {
             .await,
             Ok(ImportedKnowledgeOpen::RegistryAbsent)
         ));
-        let mut entry = f.entry();
-        entry.installations[0].original_source = SourceRef::hub_cache(
-            &f.paths,
-            "01KSH1CRFFG8Z74B5ZS78WW809".parse().unwrap(),
-            ArtifactType::Knowledge,
-            f.id.clone(),
-            None,
-            f.artifact_version.clone(),
-            f.registry_limits_projection(),
-        )
-        .unwrap();
-        {
-            let mut writer = f
-                .registry
-                .writer(
-                    ctx.remaining().unwrap().expect("finite fixture deadline"),
-                    ctx.cancellation(),
-                )
-                .unwrap();
-            writer.put_metadata(entry).unwrap();
-        }
-        assert!(matches!(
-            reader.references(q, limits()).await,
-            Err(ImportedKnowledgeReferenceError::Reader(
-                ImportedKnowledgeReadError::SourceSelectionChanged
-            ))
-        ));
     });
 }
 
@@ -734,14 +707,9 @@ fn late_sdk_state_removed_and_duplicate_reject_the_whole_page() {
 }
 
 #[test]
-fn actual_registry_and_original_failures_keep_typed_first_cause() {
+fn original_failures_keep_typed_first_cause() {
     native_test(async {
-        for action in [
-            "registry-before",
-            "registry-flight",
-            "cancel-flight",
-            "deadline",
-        ] {
+        for action in ["cancel-flight", "deadline"] {
             let server = Server::new().await;
             let cancel = Cancellation::default();
             let initial = context(&cancel);
@@ -762,17 +730,6 @@ fn actual_registry_and_original_failures_keep_typed_first_cause() {
             let reader = open(ctx.snapshot(), &read, &f, None).await;
             let keys = server.count("/keys");
             let result = match action {
-                "registry-before" => {
-                    f.remove_registration(&ctx);
-                    reader.references(query(Some("a"), None), limits()).await
-                }
-                "registry-flight" => {
-                    let (result, ()) =
-                        tokio::join!(reader.references(query(Some("a"), None), limits()), async {
-                            f.remove_registration(&ctx)
-                        });
-                    result
-                }
                 "cancel-flight" => {
                     let (result, ()) =
                         tokio::join!(reader.references(query(Some("a"), None), limits()), async {
@@ -790,25 +747,17 @@ fn actual_registry_and_original_failures_keep_typed_first_cause() {
                 }
             };
             let error = result.unwrap_err();
-            if !action.starts_with("registry") {
-                assert!(error.source().is_some());
-            }
-            match action {
-                "registry-before" | "registry-flight" => assert!(matches!(
+            assert!(error.source().is_some());
+            assert!(
+                matches!(
                     error,
-                    ImportedKnowledgeReferenceError::Reader(
-                        ImportedKnowledgeReadError::SourceSelectionChanged
-                    )
-                )),
-                _ => assert!(matches!(
-                    error,
-                    ImportedKnowledgeReferenceError::Reader(ImportedKnowledgeReadError::Auth(
-                        graphit_auth::AuthError::Request
-                    )) | ImportedKnowledgeReferenceError::Query(
-                        KnowledgeReferenceQueryError::Data(KnowledgeIndexError::Request(_))
-                    )
-                )),
-            }
+                    ImportedKnowledgeReferenceError::Request(_)
+                        | ImportedKnowledgeReferenceError::Query(
+                            KnowledgeReferenceQueryError::Data(KnowledgeIndexError::Request(_))
+                        )
+                ),
+                "{error:?}"
+            );
             assert_eq!(server.count("/keys"), keys);
             assert_eq!(server.count("/userinfo"), 0);
             assert_eq!(server.count("/token"), 0);
@@ -908,80 +857,43 @@ fn long_utf8_content_and_raw_edges_preserve_admitted_query_boundaries() {
 }
 
 #[test]
-fn actual_sdk_read_failure_and_full_source_tuple_change_are_not_partial_results() {
+fn actual_sdk_read_failure_is_not_a_partial_result() {
     native_test(async {
-        for fault in ["sdk", "source-tuple"] {
-            let server = Server::new().await;
-            let cancel = Cancellation::default();
-            let ctx = context(&cancel);
-            let f = Fixture::new(&ctx);
-            let revision = f.provider(&server);
-            f.seed(
-                &ctx,
-                &[page("a", &["a"])],
-                Some(&[fields("a", KnowledgeDocumentState::Active, &[])]),
-            )
-            .await;
-            authorize!(server, f, ctx, revision, read);
-            let reader = open(ctx.snapshot(), &read, &f, None).await;
-            let result = if fault == "sdk" {
-                let root = f.source.directory().as_path().join("index.lance");
-                let data: Vec<_> = image(&root)
-                    .into_keys()
-                    .filter(|p| {
-                        p.starts_with("data") && p.extension().is_some_and(|e| e == "lance")
-                    })
-                    .collect();
-                assert!(!data.is_empty(), "real SDK data files required");
-                for path in data {
-                    std::fs::remove_file(root.join(path)).unwrap();
-                }
-                reader.references(query(Some("a"), None), limits()).await
-            } else {
-                let (result, ()) =
-                    tokio::join!(reader.references(query(Some("a"), None), limits()), async {
-                        let mut entry = f.entry();
-                        entry.installations[0].original_source = SourceRef::hub_cache(
-                            &f.paths,
-                            "01KSH1CRFFG8Z74B5ZS78WW809".parse().unwrap(),
-                            ArtifactType::Knowledge,
-                            f.id.clone(),
-                            None,
-                            f.artifact_version.clone(),
-                            f.registry_limits_projection(),
-                        )
-                        .unwrap();
-                        let mut writer = f
-                            .registry
-                            .writer(
-                                ctx.remaining().unwrap().expect("finite fixture deadline"),
-                                ctx.cancellation(),
-                            )
-                            .unwrap();
-                        writer.put_metadata(entry).unwrap();
-                    });
-                result
-            };
-            let error = result.unwrap_err();
-            if fault == "sdk" {
-                assert!(
-                    matches!(
-                        &error,
-                        ImportedKnowledgeReferenceError::Query(KnowledgeReferenceQueryError::Data(
-                            KnowledgeIndexError::Store(_)
-                        ))
-                    ),
-                    "{error:?}"
-                );
-                assert!(error.source().unwrap().source().unwrap().source().is_some());
-            } else {
-                assert!(matches!(
-                    error,
-                    ImportedKnowledgeReferenceError::Reader(
-                        ImportedKnowledgeReadError::SourceSelectionChanged
-                    )
-                ));
-            }
+        let server = Server::new().await;
+        let cancel = Cancellation::default();
+        let ctx = context(&cancel);
+        let f = Fixture::new(&ctx);
+        let revision = f.provider(&server);
+        f.seed(
+            &ctx,
+            &[page("a", &["a"])],
+            Some(&[fields("a", KnowledgeDocumentState::Active, &[])]),
+        )
+        .await;
+        authorize!(server, f, ctx, revision, read);
+        let reader = open(ctx.snapshot(), &read, &f, None).await;
+        let root = f.source.directory().as_path().join("index.lance");
+        let data: Vec<_> = image(&root)
+            .into_keys()
+            .filter(|p| p.starts_with("data") && p.extension().is_some_and(|e| e == "lance"))
+            .collect();
+        assert!(!data.is_empty(), "real SDK data files required");
+        for path in data {
+            std::fs::remove_file(root.join(path)).unwrap();
         }
+        let error = reader
+            .references(query(Some("a"), None), limits())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ImportedKnowledgeReferenceError::Query(KnowledgeReferenceQueryError::Data(
+                    KnowledgeIndexError::Store(_)
+                ))
+            ),
+            "{error:?}"
+        );
+        assert!(error.source().unwrap().source().unwrap().source().is_some());
     });
 }

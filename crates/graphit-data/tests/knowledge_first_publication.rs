@@ -392,8 +392,8 @@ async fn invalid_exact_maps_tuples_and_individual_identifiers_cannot_birth_corpu
     Ok(())
 }
 #[tokio::test]
-async fn wrong_permission_other_rows_and_writer_wait_cancellation_have_no_effect()
--> Result<(), Box<dyn Error>> {
+async fn wrong_permission_and_writer_wait_cancellation_have_no_effect() -> Result<(), Box<dyn Error>>
+{
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
@@ -425,20 +425,6 @@ async fn wrong_permission_other_rows_and_writer_wait_cancellation_have_no_effect
         .await,
         Err(KnowledgeIndexError::Auth(graphit_auth::AuthError::Denied))
     ));
-    let other_cancel = Cancellation::default();
-    let other = request(&other_cancel);
-    let other_rows = h::prepare(other.snapshot(), &[page("a", &[])], &[], hlimits())?;
-    assert!(
-        publish_native_authored_with_reference_updates(
-            ctx.snapshot(),
-            &write,
-            &other_rows,
-            &updates,
-            write_limits()
-        )
-        .await
-        .is_err()
-    );
     let limits = write_limits();
     let artifacts = {
         let path = f

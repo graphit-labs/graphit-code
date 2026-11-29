@@ -230,12 +230,7 @@ pub async fn export_imported_text_authenticated<'a>(
         .await
         .map_err(KnowledgeTextExportError::Imported)?;
     let generation = capture.source_generation().clone();
-    let recheck = || {
-        check_access(original)?;
-        capture
-            .recheck()
-            .map_err(KnowledgeTextExportError::Imported)
-    };
+    let recheck = || check_access(original);
     recheck()?;
     let mut stage = None;
     while let Some(documents) = capture
@@ -269,9 +264,9 @@ fn check_external(principal: &Principal) -> Result<(), AuthError> {
     )
 }
 
-fn stage_document<'a>(
-    stage: &mut Option<MarkdownExportStage<'a>>,
-    original: &'a SnapshotContext,
+fn stage_document(
+    stage: &mut Option<MarkdownExportStage>,
+    original: &SnapshotContext,
     request: &KnowledgeTextExportRequest<'_>,
     policy: &KnowledgeTextExportPolicy,
     document: KnowledgeDocument,
@@ -297,7 +292,7 @@ fn stage_document<'a>(
 }
 
 fn finish_text(
-    stage: Option<MarkdownExportStage<'_>>,
+    stage: Option<MarkdownExportStage>,
     original: &RequestContext<'_>,
     request: KnowledgeTextExportRequest<'_>,
     generation: KnowledgeGeneration,

@@ -451,15 +451,6 @@ fn imported_single_corpus_recipe_rank_cursor_namespace_and_retained_pin() {
             capture.source_generation(),
             "advancing NN does not invalidate the retained documentary snapshot"
         );
-        f.remove_registration(&ctx);
-        assert!(matches!(
-            capture
-                .source_search(page_query(None), search_limits(), preview_limits())
-                .await,
-            Err(ImportedKnowledgeSemanticError::Reader(
-                ImportedKnowledgeReadError::SourceSelectionChanged
-            ))
-        ));
     });
 }
 
@@ -536,9 +527,7 @@ fn imported_empty_removed_and_missing_nn_keep_real_eof_without_identity_claims()
                 capture
                     .source_search(page_query(None), search_limits(), preview_limits())
                     .await,
-                Err(ImportedKnowledgeSemanticError::Reader(
-                    ImportedKnowledgeReadError::Auth(_)
-                ))
+                Err(ImportedKnowledgeSemanticError::Query(_))
             ));
         }
     });
@@ -676,14 +665,6 @@ fn imported_dropped_input_read_and_registry_change_preserve_terminal_causes() {
             ))
         ));
         assert!(capture.search_readiness(&id, &[]).is_err());
-        let current = reader.capture_semantic(page_limits()).await.unwrap();
-        f.remove_registration(&ctx);
-        assert!(matches!(
-            current.next_inputs(&id).await,
-            Err(ImportedKnowledgeSemanticError::Reader(
-                ImportedKnowledgeReadError::SourceSelectionChanged
-            ))
-        ));
         assert_eq!(server.count("/userinfo"), 0);
     });
 }
@@ -817,20 +798,10 @@ fn imported_source_export_ignores_invalid_vector_values_and_keeps_terminal_guard
                 KnowledgeEmbeddingError::InvalidInput("invalid document cursor")
             ))
         ));
-        f.remove_registration(&ctx);
-        assert!(matches!(
-            capture.next_documents().await,
-            Err(ImportedKnowledgeSourceError::Reader(
-                ImportedKnowledgeReadError::SourceSelectionChanged
-            ))
-        ));
         assert_eq!(server.count("/userinfo"), 0);
         cancel.cancel();
-        assert!(matches!(
-            reader.validate_export_destination(&outside),
-            Err(ImportedKnowledgeReadError::Auth(_))
-        ));
-        let Err(ImportedKnowledgeSourceError::Embedding(error)) = capture.recheck() else {
+        let Err(ImportedKnowledgeSourceError::Embedding(error)) = capture.next_documents().await
+        else {
             panic!("Original cancellation must retain its Data cause");
         };
         let mut cause: &(dyn std::error::Error + 'static) = &error;
@@ -903,7 +874,7 @@ fn imported_export_distinguishes_new_files_retained_pins_and_changed_content() {
                 std::fs::write(manifest, b"changed manifest").unwrap();
             }
             let consumed = || -> std::io::Result<()> {
-                let source = physical.reader().map_err(std::io::Error::other)?;
+                let source = physical.reader();
                 for node in source
                     .nodes()
                     .filter(|node| node.kind() == graphit_fs::NodeKind::File)
@@ -914,16 +885,14 @@ fn imported_export_distinguishes_new_files_retained_pins_and_changed_content() {
                 Ok(())
             };
             if change == "extra" {
-                physical.recheck().await.unwrap();
                 consumed().unwrap();
             } else {
                 if change == "head" {
                     // The logical pin remains usable, while this SDK commit can
                     // update files already included in the physical snapshot.
-                    physical.recheck().await.unwrap();
                     assert_eq!(physical.generation(), &reader.observation().generation);
                 }
-                let source = physical.reader().unwrap();
+                let source = physical.reader();
                 assert!(
                     source
                         .nodes()

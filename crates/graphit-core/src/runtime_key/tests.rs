@@ -38,7 +38,7 @@ fn real_owner_has_private_random_secret() {
 }
 
 #[test]
-fn removal_invalidates_borrows_and_allows_restart() {
+fn removal_invalidates_the_key_and_allows_restart() {
     let (_temp, root) = fixture();
     let request = original();
     let owner = RuntimeKeyOwner::start(root.clone(), &request).unwrap();
@@ -48,7 +48,6 @@ fn removal_invalidates_borrows_and_allows_restart() {
         old.secret(&request).unwrap().as_slice()
     );
     assert_eq!(owner.remove(&request), Ok(RuntimeKeyEffect::Applied));
-    assert_eq!(old.recheck(&request), Err(RuntimeKeyError::Conflict));
     assert_eq!(failure(owner.check(&request)), RuntimeKeyError::Conflict);
     assert!(!root.join("daemon/mcp.key").exists());
     assert!(read_runtime_key(&root).unwrap().is_none());

@@ -1,9 +1,7 @@
 use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
 use graphit_knowledge::{
-    document_communities::{
-        DocumentCommunities, DocumentCommunityError as E, classify_document_communities,
-    },
-    references::{PageReferences, ReferenceError, ReferenceGraph, ReferenceLimits},
+    document_communities::{DocumentCommunities, classify_document_communities},
+    references::{PageReferences, ReferenceGraph, ReferenceLimits},
 };
 use std::{
     error::Error,
@@ -168,23 +166,10 @@ fn report_owns_its_metadata_after_input_and_graph_are_dropped() {
 }
 
 #[test]
-fn request_identity_cancellation_and_deadline_keep_real_causes() {
+fn cancellation_and_deadline_keep_real_causes() {
     let cancel = Cancellation::default();
     let ctx = SnapshotContext::new(Instant::now() + Duration::from_secs(30), cancel.clone());
     let graph = ReferenceGraph::build(&ctx, &[], limits()).unwrap();
-    let foreign = original();
-    let error = classify_document_communities(&foreign, &graph).unwrap_err();
-    assert!(matches!(
-        error,
-        E::References(ReferenceError::DifferentRequest)
-    ));
-    assert!(
-        error
-            .source()
-            .unwrap()
-            .downcast_ref::<ReferenceError>()
-            .is_some()
-    );
     let expired = SnapshotContext::new(
         Instant::now() - Duration::from_secs(1),
         Cancellation::default(),

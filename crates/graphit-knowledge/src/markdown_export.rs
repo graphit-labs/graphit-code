@@ -74,17 +74,16 @@ struct Page {
 }
 /// One document at a time is rendered to a private file. Only navigation metadata
 /// remains in memory. `finish` is called by the consumer after its validated EOF.
-pub struct MarkdownExportStage<'original> {
-    original: &'original SnapshotContext,
+pub struct MarkdownExportStage {
     staging: TempDir,
     pages: BTreeMap<String, Page>,
     modes: MarkdownExportModes,
     limits: MarkdownExportLimits,
     format: KnowledgeTextExportFormat,
 }
-impl<'original> MarkdownExportStage<'original> {
+impl MarkdownExportStage {
     pub fn new_in(
-        original: &'original SnapshotContext,
+        original: &SnapshotContext,
         parent: &Path,
         modes: MarkdownExportModes,
         limits: MarkdownExportLimits,
@@ -99,7 +98,6 @@ impl<'original> MarkdownExportStage<'original> {
         graphit_fs::create_private_directory(&staging.path().join("payload/pages"))
             .map_err(MarkdownExportError::Payload)?;
         Ok(Self {
-            original,
             staging,
             pages: BTreeMap::new(),
             modes,
@@ -110,17 +108,8 @@ impl<'original> MarkdownExportStage<'original> {
     pub fn is_empty(&self) -> bool {
         self.pages.is_empty()
     }
-    fn recheck(&self, original: &SnapshotContext) -> Result<()> {
-        check(self.original)?;
-        if !self.original.same_request(original) {
-            return Err(MarkdownExportError::References(
-                ReferenceError::DifferentRequest,
-            ));
-        }
-        check(original)
-    }
     pub fn push(&mut self, original: &SnapshotContext, d: KnowledgeDocument) -> Result<()> {
-        self.recheck(original)?;
+        check(original)?;
         self.format.validate_document(&d)?;
         let guide = crate::navigation::declared_navigation(original, &d)
             .map_err(MarkdownExportError::Parse)?;
@@ -189,7 +178,7 @@ impl<'original> MarkdownExportStage<'original> {
             check(original)?;
             raw.flush().map_err(MarkdownExportError::Payload)?;
         }
-        self.recheck(original)?;
+        check(original)?;
         self.pages.insert(
             d.slug,
             Page {
@@ -204,7 +193,7 @@ impl<'original> MarkdownExportStage<'original> {
         Ok(())
     }
     pub fn finish(self, original: &SnapshotContext) -> Result<MarkdownExportPlan> {
-        self.recheck(original)?;
+        check(original)?;
         if self.pages.is_empty() {
             return Err(MarkdownExportError::NoDocuments);
         }
@@ -256,7 +245,7 @@ impl<'original> MarkdownExportStage<'original> {
         writer.finish()?;
         set_mode(&index, self.modes.file)?;
         for (document, (slug, page)) in self.pages.iter().enumerate() {
-            self.recheck(original)?;
+            check(original)?;
             let path = output.join("pages").join(filename(slug));
             let mut reader = File::open(self.staging.path().join("records").join(filename(slug)))
                 .map_err(MarkdownExportError::Payload)?;
@@ -299,7 +288,7 @@ impl<'original> MarkdownExportStage<'original> {
         }
         set_mode(&output.join("pages"), self.modes.directory)?;
         set_mode(&output, self.modes.directory)?;
-        self.recheck(original)?;
+        check(original)?;
         let payload = SourceSnapshot::capture_generated(&output, NodeKind::Directory, original)
             .map_err(MarkdownExportError::Payload)?;
         check(original)?;

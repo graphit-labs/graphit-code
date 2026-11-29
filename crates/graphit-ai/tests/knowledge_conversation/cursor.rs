@@ -91,7 +91,7 @@ fn cursor_native_continuity_cold_reopen_keeps_exact_private_identity_and_request
     turn.commit(&next).unwrap();
 }
 #[test]
-fn cursor_continuity_rejects_invalid_requests_originals_and_sticky_mismatch() {
+fn cursor_continuity_rejects_invalid_requests_and_sticky_mismatch() {
     let f = Fixture::new();
     let current = original(Duration::from_secs(20));
     let store = f.store("A", &current, limits());
@@ -118,11 +118,6 @@ fn cursor_continuity_rejects_invalid_requests_originals_and_sticky_mismatch() {
         );
         assert_eq!(request.args, before);
     }
-    let different = original(Duration::from_secs(20));
-    assert_eq!(
-        kind(turn.configure_cursor_request(&mut cursor_command(), &different)),
-        ConversationErrorKind::Request
-    );
     assert_eq!(
         kind(turn.observe_engine_session(ConversationEngine::Cursor, "", &current)),
         ConversationErrorKind::InvalidInput

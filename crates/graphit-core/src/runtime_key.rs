@@ -59,40 +59,24 @@ pub enum RuntimeKeyEffect {
     Applied,
 }
 
-struct KeyState {
-    generation: u64,
-    present: bool,
-}
 pub struct RuntimeKeyOwner {
     root: PathBuf,
     key_path: PathBuf,
     secret: Zeroizing<[u8; KEY]>,
-    state: RwLock<KeyState>,
+    present: RwLock<bool>,
 }
 
-/// A borrow of the process secret, bound to its owner generation.
+/// A borrow of the process secret, taken while the key was present.
 pub struct RuntimeKeyBorrow<'a> {
     owner: &'a RuntimeKeyOwner,
-    generation: u64,
 }
 impl RuntimeKeyBorrow<'_> {
     pub fn root(&self) -> &Path {
         self.owner.root()
     }
-    pub fn recheck(&self, original: &SnapshotContext) -> Result<(), RuntimeKeyError> {
-        original.check()?;
-        let state = self.owner.state.read().map_err(|_| RuntimeKeyError::Io)?;
-        if !state.present || self.generation != state.generation {
-            return Err(RuntimeKeyError::Conflict);
-        }
-        Ok(())
-    }
     pub fn secret(&self, original: &SnapshotContext) -> Result<&[u8; KEY], RuntimeKeyError> {
-        self.recheck(original)?;
+        original.check()?;
         Ok(&self.owner.secret)
-    }
-    pub fn generation(&self) -> u64 {
-        self.generation
     }
 }
 
@@ -113,10 +97,7 @@ impl RuntimeKeyOwner {
             root,
             key_path,
             secret,
-            state: RwLock::new(KeyState {
-                generation: 1,
-                present: true,
-            }),
+            present: RwLock::new(true),
         })
     }
     pub fn root(&self) -> &Path {
@@ -124,7 +105,7 @@ impl RuntimeKeyOwner {
     }
     /// Constant-time comparison of a presented key with the live key.
     pub fn matches(&self, presented: &[u8]) -> bool {
-        let present = self.state.read().is_ok_and(|state| state.present);
+        let present = self.present.read().is_ok_and(|present| *present);
         let same_length = presented.len() == self.secret.len();
         let difference = self
             .secret
@@ -138,19 +119,15 @@ impl RuntimeKeyOwner {
         original: &SnapshotContext,
     ) -> Result<RuntimeKeyBorrow<'_>, RuntimeKeyError> {
         original.check()?;
-        let state = self.state.read().map_err(|_| RuntimeKeyError::Io)?;
-        if !state.present {
+        if !*self.present.read().map_err(|_| RuntimeKeyError::Io)? {
             return Err(RuntimeKeyError::Conflict);
         }
-        Ok(RuntimeKeyBorrow {
-            owner: self,
-            generation: state.generation,
-        })
+        Ok(RuntimeKeyBorrow { owner: self })
     }
     pub fn remove(&self, original: &SnapshotContext) -> Result<RuntimeKeyEffect, RuntimeKeyError> {
         original.check()?;
-        let mut state = self.state.write().map_err(|_| RuntimeKeyError::Io)?;
-        if !state.present {
+        let mut present = self.present.write().map_err(|_| RuntimeKeyError::Io)?;
+        if !*present {
             return Err(RuntimeKeyError::Conflict);
         }
         match fs::remove_file(&self.key_path) {
@@ -158,8 +135,7 @@ impl RuntimeKeyOwner {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        state.present = false;
-        state.generation += 1;
+        *present = false;
         Ok(RuntimeKeyEffect::Applied)
     }
 }

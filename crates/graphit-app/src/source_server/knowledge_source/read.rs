@@ -139,9 +139,7 @@ pub(super) async fn execute(
                     .map_err(imported_error)?;
                 let result =
                     KnowledgeSourceRead::from_page(page, &input.selectors).map_err(source_error)?;
-                let payload = encode(state, result)?;
-                reader.recheck().map_err(imported_error)?;
-                payload
+                encode(state, result)?
             }
         };
         request.check().map_err(io_failure)?;

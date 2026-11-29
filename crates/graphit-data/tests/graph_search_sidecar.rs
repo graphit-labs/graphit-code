@@ -100,16 +100,11 @@ async fn code_bm25_sidecar_publishes_nullable_body_and_retains_pin() -> TestResu
     Ok(())
 }
 #[tokio::test]
-async fn sidecar_rejects_other_original_and_keeps_explicit_empty_dataset() -> TestResult {
+async fn sidecar_keeps_explicit_empty_dataset() -> TestResult {
     let original = original();
     let output = IcebugWriter::new(Arc::clone(&original))?
         .push_file([node()], std::iter::empty::<GraphEdge>())?
         .finish()?;
-    let other = GraphSearchSpool::new(schema(), self::original())?;
-    assert_eq!(
-        other.finish(&output, &["name"]).await.err().unwrap().kind(),
-        std::io::ErrorKind::InvalidInput
-    );
     let spool = GraphSearchSpool::new(schema(), Arc::clone(&original))?;
     let snapshot = spool.finish(&output, &["name", "content"]).await?;
     assert_eq!(snapshot.version(), 1);

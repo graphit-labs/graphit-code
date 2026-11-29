@@ -1173,11 +1173,6 @@ pub(crate) async fn read<'a>(
     if let Some(selected) = selected {
         resources.require_active(selected)?;
     }
-    for reader in &imported_readers {
-        if let ImportedKnowledgeOpen::Published(reader) = reader {
-            reader.recheck()?;
-        }
-    }
     let bytes = explorer::encode(
         &Response {
             selection: selection.as_ref(),
@@ -1190,11 +1185,6 @@ pub(crate) async fn read<'a>(
         resources.stop,
         resources.policy.content.max_output_bytes,
     )?;
-    for reader in &imported_readers {
-        if let ImportedKnowledgeOpen::Published(reader) = reader {
-            reader.recheck()?;
-        }
-    }
     if let Some(selected) = selected {
         resources.require_active(selected)?;
     }

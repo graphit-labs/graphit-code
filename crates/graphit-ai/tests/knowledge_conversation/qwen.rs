@@ -88,7 +88,7 @@ fn qwen_native_continuity_cold_reopen_keeps_exact_private_identity_and_request()
     turn.commit(&next).unwrap();
 }
 #[test]
-fn qwen_continuity_rejects_invalid_requests_originals_and_sticky_mismatch() {
+fn qwen_continuity_rejects_invalid_requests_and_sticky_mismatch() {
     let f = Fixture::new();
     let current = original(Duration::from_secs(20));
     let store = f.store("A", &current, limits());
@@ -112,11 +112,6 @@ fn qwen_continuity_rejects_invalid_requests_originals_and_sticky_mismatch() {
         assert!(turn.configure_qwen_request(&mut request, &current).is_err());
         assert_eq!(request.args, before);
     }
-    let different = original(Duration::from_secs(20));
-    assert_eq!(
-        kind(turn.configure_qwen_request(&mut qwen_command(), &different)),
-        ConversationErrorKind::Request
-    );
     assert_eq!(
         kind(turn.observe_engine_session(ConversationEngine::Qwen, "", &current)),
         ConversationErrorKind::InvalidInput

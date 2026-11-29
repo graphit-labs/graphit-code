@@ -428,36 +428,6 @@ fn expired_original_deadline_is_not_renewed_by_a_new_context() {
 }
 
 #[test]
-fn equal_deadline_and_signal_are_not_identity() {
-    let ctx = std::sync::Arc::new(context());
-    let impostor = SnapshotContext::new(
-        ctx.deadline().expect("finite fixture deadline"),
-        ctx.cancellation().clone(),
-    );
-    let pages = [page("a", "A", &[])];
-    let graph = ReferenceGraph::build(&ctx, &pages, limits()).unwrap();
-    assert!(matches!(
-        error(graph.stats(&impostor)),
-        ReferenceError::DifferentRequest
-    ));
-    assert!(matches!(
-        error(graph.orphans(&impostor, cap(10))),
-        ReferenceError::DifferentRequest
-    ));
-    assert!(matches!(
-        error(graph.broken_links(&impostor, cap(10))),
-        ReferenceError::DifferentRequest
-    ));
-    assert!(matches!(
-        error(graph.neighbors(&impostor, "a", Direction::Inbound, 1, cap(10))),
-        ReferenceError::DifferentRequest
-    ));
-    let same = std::sync::Arc::clone(&ctx);
-    assert_eq!(graph.stats(&same).unwrap().pages, 1);
-    assert_eq!(graph.orphans(&ctx, cap(10)).unwrap(), ["a"]);
-}
-
-#[test]
 fn empty_corpus_is_valid_producer_input_and_self_only_page_is_orphan() {
     let ctx = context();
     let empty = ReferenceGraph::build(&ctx, &[], limits()).unwrap();

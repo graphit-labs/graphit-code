@@ -249,11 +249,11 @@ fn input<'d, 's>(
         stale_after: None,
     }
 }
-fn prepare<'d, 's, 'r>(
-    ctx: &'r Arc<SnapshotContext>,
+fn prepare<'d, 's>(
+    ctx: &Arc<SnapshotContext>,
     inputs: &[AuthoredDocumentInput<'d, 's>],
     caps: NativeAuthoredMappingLimits,
-) -> Result<PreparedAuthoredMapping<'d, 's, 'r>, NativeAuthoredMappingError> {
+) -> Result<PreparedAuthoredMapping<'d, 's>, NativeAuthoredMappingError> {
     prepare_native_authored_mapping(
         ctx,
         inputs,
@@ -264,7 +264,7 @@ fn prepare<'d, 's, 'r>(
     )
 }
 fn views<'a>(
-    mapped: &'a PreparedAuthoredMapping<'_, '_, '_>,
+    mapped: &'a PreparedAuthoredMapping<'_, '_>,
     ctx: &Arc<SnapshotContext>,
 ) -> Vec<Vec<&'a str>> {
     mapped
@@ -880,29 +880,15 @@ fn views_keep_their_operation_context_and_compiled_data_supports_a_new_operation
             Err(NativeAuthoredMappingError::InvalidTargetViews)
         ));
     }
-    let foreign = request();
-    assert!(matches!(
-        mapped.documents(&foreign),
-        Err(NativeAuthoredMappingError::DifferentRequest)
-    ));
     let target_views = views(&mapped, &fixture.request);
-    assert!(matches!(
-        mapped.authored_fields(&foreign, &target_views),
-        Err(NativeAuthoredMappingError::DifferentRequest)
-    ));
-    let independent = prepare(
-        &foreign,
-        &[input(&compiled, "a", "docs/a")],
-        mapping_limits(),
-    )
-    .unwrap();
-    assert_eq!(independent.documents(&foreign).unwrap().len(), 1);
+    let independent = request();
+    assert_eq!(mapped.documents(&independent).unwrap().len(), 1);
     fixture.request.cancellation().cancel();
-    assert_eq!(independent.documents(&foreign).unwrap().len(), 1);
+    assert_eq!(mapped.documents(&independent).unwrap().len(), 1);
     for error in [
-        mapped.documents(&foreign).err().unwrap(),
+        mapped.documents(&fixture.request).err().unwrap(),
         mapped
-            .authored_fields(&foreign, &target_views)
+            .authored_fields(&fixture.request, &target_views)
             .err()
             .unwrap(),
         prepare(
@@ -932,19 +918,14 @@ fn views_keep_their_operation_context_and_compiled_data_supports_a_new_operation
 }
 
 #[test]
-fn empty_plans_still_validate_original_foreign_cancelled_and_expired_requests() {
+fn empty_plans_still_validate_cancelled_and_expired_requests() {
     let ctx = request();
     let mapped = prepare(&ctx, &[], mapping_limits()).unwrap();
     assert!(mapped.documents(&ctx).unwrap().is_empty());
     assert!(mapped.authored_fields(&ctx, &[]).unwrap().is_empty());
-    let foreign = request();
-    assert!(matches!(
-        mapped.documents(&foreign),
-        Err(NativeAuthoredMappingError::DifferentRequest)
-    ));
     ctx.cancellation().cancel();
     assert!(
-        matches!(mapped.documents(&foreign), Err(NativeAuthoredMappingError::Request(e)) if e.kind() == io::ErrorKind::Interrupted)
+        matches!(mapped.documents(&ctx), Err(NativeAuthoredMappingError::Request(e)) if e.kind() == io::ErrorKind::Interrupted)
     );
     assert!(
         matches!(prepare(&ctx, &[], mapping_limits()), Err(NativeAuthoredMappingError::Request(e)) if e.kind() == io::ErrorKind::Interrupted)
@@ -966,47 +947,4 @@ fn empty_plans_still_validate_original_foreign_cancelled_and_expired_requests() 
             .kind(),
         io::ErrorKind::TimedOut
     );
-}
-
-#[test]
-fn expired_nonempty_mapping_getters_do_not_use_a_fresh_context() {
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let fixture = Fixture::with_name(b"# H\n", Path::new("document.md"), deadline);
-    let reader = capture(&fixture, &fixture.request, fixture.document_bytes).unwrap();
-    let compiled = compile(&fixture, &reader, limits()).unwrap();
-    let mapped = prepare(
-        &fixture.request,
-        &[input(&compiled, "a", "docs/a")],
-        mapping_limits(),
-    )
-    .unwrap();
-    let target_views = views(&mapped, &fixture.request);
-    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-    let foreign = request();
-    for error in [
-        mapped.documents(&foreign).err().unwrap(),
-        mapped
-            .authored_fields(&foreign, &target_views)
-            .err()
-            .unwrap(),
-        prepare(
-            &fixture.request,
-            &[input(&compiled, "a", "docs/a")],
-            mapping_limits(),
-        )
-        .unwrap_err(),
-    ] {
-        assert!(
-            matches!(&error, NativeAuthoredMappingError::Request(e) if e.kind() == io::ErrorKind::TimedOut)
-        );
-        assert_eq!(
-            error
-                .source()
-                .unwrap()
-                .downcast_ref::<io::Error>()
-                .unwrap()
-                .kind(),
-            io::ErrorKind::TimedOut
-        );
-    }
 }

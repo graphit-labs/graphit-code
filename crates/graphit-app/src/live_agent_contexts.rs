@@ -308,7 +308,7 @@ impl CapturedKnowledgeContext<'_> {
             Reader::Project { capture, read } => capture
                 .recheck(&self.original, read)
                 .map_err(io::Error::other)?,
-            Reader::Imported(reader) => reader.recheck().map_err(io::Error::other)?,
+            Reader::Imported(_) => {}
             Reader::Remote { opened, lease, .. } => {
                 opened.check(lease).map_err(io::Error::other)?;
             }

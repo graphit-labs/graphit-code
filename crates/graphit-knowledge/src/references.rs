@@ -59,7 +59,6 @@ pub enum ReferenceError {
     DuplicatePage,
     UnknownPage,
     InvalidDepth,
-    DifferentRequest,
     Request(io::Error),
 }
 
@@ -71,7 +70,6 @@ impl fmt::Display for ReferenceError {
             Self::DuplicatePage => f.write_str("duplicate page identifier"),
             Self::UnknownPage => f.write_str("page is not present in the corpus"),
             Self::InvalidDepth => f.write_str("reference depth must be between 1 and 3"),
-            Self::DifferentRequest => f.write_str("reference graph belongs to another request"),
             Self::Request(error) => write!(f, "reference request: {error}"),
         }
     }
@@ -172,7 +170,7 @@ impl<'context, 'data> ReferenceGraph<'context, 'data> {
 
     /// Cached statistics still require a live original request.
     pub fn stats(&self, context: &SnapshotContext) -> Result<ReferenceStats, ReferenceError> {
-        self.check(context)?;
+        context.check()?;
         self.context.check()?;
         Ok(self.stats)
     }
@@ -183,7 +181,7 @@ impl<'context, 'data> ReferenceGraph<'context, 'data> {
         context: &SnapshotContext,
         max_results: NonZeroUsize,
     ) -> Result<Vec<&'data str>, ReferenceError> {
-        self.check(context)?;
+        context.check()?;
         let mut result = Vec::new();
         for &slug in self.titles.keys() {
             self.context.check()?;
@@ -201,7 +199,7 @@ impl<'context, 'data> ReferenceGraph<'context, 'data> {
         context: &SnapshotContext,
         max_results: NonZeroUsize,
     ) -> Result<Vec<BrokenLink<'data>>, ReferenceError> {
-        self.check(context)?;
+        context.check()?;
         let mut result = Vec::new();
         for (&source, targets) in &self.outbound {
             for &target in targets {
@@ -226,7 +224,7 @@ impl<'context, 'data> ReferenceGraph<'context, 'data> {
         impl Iterator<Item = Result<ReferenceHit<'data>, ReferenceError>> + 'view,
         ReferenceError,
     > {
-        self.check(context)?;
+        context.check()?;
         identifier(slug, self.limits)?;
         let (&origin, _) = self
             .titles
@@ -260,7 +258,7 @@ impl<'context, 'data> ReferenceGraph<'context, 'data> {
         depth: u8,
         max_results: NonZeroUsize,
     ) -> Result<Vec<ReferenceHit<'data>>, ReferenceError> {
-        self.check(context)?;
+        context.check()?;
         identifier(slug, self.limits)?;
         if !(1..=3).contains(&depth) {
             return Err(ReferenceError::InvalidDepth);
@@ -313,19 +311,11 @@ impl<'context, 'data> ReferenceGraph<'context, 'data> {
         Ok(result)
     }
 
-    fn check(&self, context: &SnapshotContext) -> Result<(), ReferenceError> {
-        self.context.check()?;
-        if !self.context.same_request(context) {
-            return Err(ReferenceError::DifferentRequest);
-        }
-        Ok(())
-    }
-
     pub(crate) fn community_titles(
         &self,
         context: &SnapshotContext,
     ) -> Result<&BTreeMap<&'data str, &'data str>, ReferenceError> {
-        self.check(context)?;
+        context.check()?;
         Ok(&self.titles)
     }
 
@@ -333,7 +323,7 @@ impl<'context, 'data> ReferenceGraph<'context, 'data> {
         &self,
         context: &SnapshotContext,
     ) -> Result<&BTreeMap<&'data str, BTreeSet<&'data str>>, ReferenceError> {
-        self.check(context)?;
+        context.check()?;
         Ok(&self.outbound)
     }
 }

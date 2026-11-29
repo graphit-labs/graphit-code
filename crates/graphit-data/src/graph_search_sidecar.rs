@@ -86,9 +86,6 @@ impl GraphSearchSpool {
         columns: &[&str],
     ) -> io::Result<ModuleSnapshot> {
         self.original.check()?;
-        if !Arc::ptr_eq(output.original(), &self.original) {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
         self.writer.finish().map_err(io::Error::other)?;
         let mut file = self.writer.into_inner().map_err(io::Error::other)?;
         std::io::Write::flush(&mut file)?;

@@ -250,7 +250,6 @@ async fn observe_mcp_knowledge(
         let ImportedKnowledgeOpen::Published(reader) = opened else {
             panic!("published imported fixture");
         };
-        reader.recheck().unwrap();
         selection.project_id = Some(reader.observation().producer.to_string());
         true
     }

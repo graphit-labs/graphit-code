@@ -2,7 +2,6 @@
 #[path = "support/imported_knowledge_fixture.rs"]
 mod fixture;
 use fixture::*;
-use graphit_auth::AuthError;
 use graphit_core::file_lock::Cancellation;
 use graphit_data::{
     knowledge_index::*, knowledge_references::*, knowledge_snapshot::KnowledgeSnapshotPage,
@@ -374,46 +373,6 @@ fn registry_absence_is_distinct_from_required_child_errors_and_empty_publication
     });
 }
 #[test]
-fn registry_change_after_open_and_during_scan_never_returns_a_healthy_prefix() {
-    native_test(async {
-        for in_flight in [false, true] {
-            let server = Server::new().await;
-            let cancel = Cancellation::default();
-            let ctx = context(&cancel);
-            let f = Fixture::new(&ctx);
-            let revision = f.provider(&server);
-            f.seed(&ctx, &[page("picked", &[]), page("other", &[])], None)
-                .await;
-            let verifier = server.verifier(revision);
-            let read = f.web_principal(&server, &verifier, &ctx).await;
-            let ImportedKnowledgeOpen::Published(reader) =
-                open_imported_knowledge(ctx.snapshot(), &read, input(&f, None), limits())
-                    .await
-                    .unwrap()
-            else {
-                panic!()
-            };
-            let result = if in_flight {
-                let (result, ()) = tokio::join!(reader.page("picked", page_limits()), async {
-                    f.remove_registration(&ctx)
-                });
-                result
-            } else {
-                f.remove_registration(&ctx);
-                reader.page("picked", page_limits()).await
-            };
-            assert!(matches!(
-                result,
-                Err(ImportedKnowledgeReadError::SourceSelectionChanged)
-            ));
-            assert!(matches!(
-                reader.heads(heads_limits()).await,
-                Err(ImportedKnowledgeReadError::SourceSelectionChanged)
-            ));
-        }
-    });
-}
-#[test]
 fn exact_selection_alias_and_content_limits_reject_before_partial_delivery() {
     native_test(async {
         let server = Server::new().await;
@@ -496,7 +455,7 @@ fn exact_selection_alias_and_content_limits_reject_before_partial_delivery() {
     });
 }
 #[test]
-fn cancelled_original_and_expired_original_remain_auth_causes() {
+fn cancelled_and_expired_original_fail_reads_as_request_errors() {
     native_test(async {
         for (expire, in_flight) in [(false, false), (true, false), (false, true)] {
             let server = Server::new().await;
@@ -534,32 +493,18 @@ fn cancelled_original_and_expired_original_remain_auth_causes() {
                 reader.page("picked", page_limits()).await
             };
             let error = result.expect_err("cancelled read must fail as a whole");
-            if in_flight {
-                // Data checks the same Original before invoking the external Auth
-                // guard; whichever check observes cancellation first retains its cause.
-                assert!(
-                    matches!(
-                        &error,
-                        ImportedKnowledgeReadError::Auth(AuthError::Request)
-                            | ImportedKnowledgeReadError::Data(KnowledgeIndexError::Request(_))
-                    ),
-                    "{error:?}"
-                );
-                if let ImportedKnowledgeReadError::Data(KnowledgeIndexError::Request(cause)) =
-                    &error
-                {
-                    assert_eq!(cause.kind(), std::io::ErrorKind::Interrupted);
-                }
-                eprintln!("in-flight cancellation retained cause: {error:?}");
-            } else {
-                assert!(matches!(
-                    error,
-                    ImportedKnowledgeReadError::Auth(AuthError::Request)
-                ));
-            }
+            assert!(
+                matches!(
+                    &error,
+                    ImportedKnowledgeReadError::Data(KnowledgeIndexError::Request(_))
+                ),
+                "{error:?}"
+            );
             assert!(matches!(
                 reader.heads(heads_limits()).await,
-                Err(ImportedKnowledgeReadError::Auth(AuthError::Request))
+                Err(ImportedKnowledgeReadError::Data(
+                    KnowledgeIndexError::Request(_)
+                ))
             ));
         }
     });
@@ -806,7 +751,7 @@ fn lexical_search_keeps_payload_namespace_and_imported_selection_bound_to_its_pi
         cancel.cancel();
         assert!(matches!(
             reader.search(query, search_limits, preview_limits).await,
-            Err(ImportedKnowledgeSearchError::Reader(_))
+            Err(ImportedKnowledgeSearchError::Query(_))
         ));
     });
 }

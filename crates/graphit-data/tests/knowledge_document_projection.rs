@@ -350,23 +350,11 @@ fn corpus_and_text_limits_reject_oversized_inputs_at_exact_boundaries() {
 }
 
 #[test]
-fn cancellation_expiry_and_foreign_request_never_refresh_the_owner() {
+fn cancellation_and_expiry_are_request_errors() {
     let context = request();
     let documents = [page("a", "docs/a.md", &[])];
     let observations = [observation("docs/a.md")];
     let projection = prepare(&context, &documents, &observations, limits()).unwrap();
-    let foreign = SnapshotContext::new(
-        Instant::now() + Duration::from_secs(600),
-        Cancellation::default(),
-    );
-    assert!(matches!(
-        projection.rows(&foreign),
-        Err(KnowledgeDocumentProjectionError::DifferentRequest)
-    ));
-    assert!(matches!(
-        projection.supplied_context(&foreign),
-        Err(KnowledgeDocumentProjectionError::DifferentRequest)
-    ));
     assert_eq!(projection.rows(&context).unwrap().len(), 2);
     assert!(std::ptr::eq(
         projection.supplied_context(&context).unwrap(),
@@ -374,7 +362,7 @@ fn cancellation_expiry_and_foreign_request_never_refresh_the_owner() {
     ));
     context.cancellation().cancel();
     assert_request_error(
-        projection.rows(&foreign).err().unwrap(),
+        projection.rows(&context).err().unwrap(),
         io::ErrorKind::Interrupted,
     );
     assert_request_error(

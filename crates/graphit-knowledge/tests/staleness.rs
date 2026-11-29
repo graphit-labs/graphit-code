@@ -698,22 +698,6 @@ fn original_cancelled_request_is_checked_before_foreign_context_or_bad_input() {
 }
 
 #[test]
-fn foreign_request_cannot_replace_original_identity() {
-    let ctx = context();
-    let graph = graph(&ctx, &[refs("a", &[])]);
-    let foreign = context();
-    assert!(matches!(
-        error(assess(&foreign, &graph, &[page("a")], &[], now(), limits())),
-        StalenessError::References(ReferenceError::DifferentRequest)
-    ));
-    assert!(
-        assess(&ctx, &graph, &[page("a")], &[], now(), limits())
-            .unwrap()
-            .is_empty()
-    );
-}
-
-#[test]
 fn original_deadline_cannot_be_refreshed_after_graph_capture() {
     let ctx = SnapshotContext::new(
         Instant::now() + Duration::from_secs(1),

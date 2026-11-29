@@ -56,7 +56,6 @@ pub(super) async fn read(
                 resources.stop,
                 resources.policy.content.max_output_bytes,
             )?;
-            reader.recheck()?;
             Ok(bytes)
         }
     }

@@ -52,7 +52,6 @@ pub struct NativeAuthoredMappingLimits {
 #[derive(Debug)]
 pub enum NativeAuthoredMappingError {
     Request(io::Error),
-    DifferentRequest,
     InvalidOrigin { document: usize },
     DuplicateOrigin { first: usize, second: usize },
     InvalidTarget { document: usize },
@@ -70,7 +69,6 @@ impl fmt::Display for NativeAuthoredMappingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Request(e) => write!(f, "native mapping request: {e}"),
-            Self::DifferentRequest => f.write_str("mapping belongs to another request"),
             Self::InvalidOrigin { document } => {
                 write!(f, "invalid logical origin at document {document}")
             }
@@ -128,34 +126,23 @@ impl MappedAuthoredDocument<'_, '_> {
     }
 }
 
-/// Borrows compiled documents and the original request; owns only ordinary mapping data.
-pub struct PreparedAuthoredMapping<'document, 'source, 'request> {
-    request: &'request Arc<SnapshotContext>,
+/// Borrows compiled documents; owns only ordinary mapping data.
+pub struct PreparedAuthoredMapping<'document, 'source> {
     documents: Vec<MappedAuthoredDocument<'document, 'source>>,
 }
-impl fmt::Debug for PreparedAuthoredMapping<'_, '_, '_> {
+impl fmt::Debug for PreparedAuthoredMapping<'_, '_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PreparedAuthoredMapping")
             .field("documents", &self.documents.len())
             .finish_non_exhaustive()
     }
 }
-impl<'document, 'source> PreparedAuthoredMapping<'document, 'source, '_> {
-    fn check(&self, request: &Arc<SnapshotContext>) -> Result<(), NativeAuthoredMappingError> {
-        self.request.check()?;
-        if !self.request.same_request(request) {
-            return Err(NativeAuthoredMappingError::DifferentRequest);
-        }
-        request.check()?;
-        self.request.check()?;
-        Ok(())
-    }
-
+impl<'document, 'source> PreparedAuthoredMapping<'document, 'source> {
     pub fn documents(
         &self,
         request: &Arc<SnapshotContext>,
     ) -> Result<&[MappedAuthoredDocument<'document, 'source>], NativeAuthoredMappingError> {
-        self.check(request)?;
+        request.check()?;
         Ok(&self.documents)
     }
 
@@ -171,7 +158,7 @@ impl<'document, 'source> PreparedAuthoredMapping<'document, 'source, '_> {
     /// use std::{error::Error, sync::Arc};
     /// fn count_headers(
     ///     request: &Arc<SnapshotContext>,
-    ///     mapped: &PreparedAuthoredMapping<'_, '_, '_>,
+    ///     mapped: &PreparedAuthoredMapping<'_, '_>,
     ///     current: &[CompilationObservationFields<'_>],
     ///     limits: KnowledgeDocumentProjectionLimits,
     /// ) -> Result<usize, Box<dyn Error>> {
@@ -190,7 +177,7 @@ impl<'document, 'source> PreparedAuthoredMapping<'document, 'source, '_> {
         request: &Arc<SnapshotContext>,
         target_views: &'view [Vec<&'view str>],
     ) -> Result<Vec<AuthoredPageFields<'view>>, NativeAuthoredMappingError> {
-        self.check(request)?;
+        request.check()?;
         if target_views.len() != self.documents.len() {
             return Err(NativeAuthoredMappingError::InvalidTargetViews);
         }
@@ -238,20 +225,20 @@ impl<'document, 'source> PreparedAuthoredMapping<'document, 'source, '_> {
                 resolved_wiki_targets: targets,
             });
         }
-        self.check(request)?;
+        request.check()?;
         Ok(fields)
     }
 }
 
 /// Reuses the existing parser, fingerprint and reference kernel. Performs no filesystem I/O.
-pub fn prepare_native_authored_mapping<'document, 'source, 'request>(
-    request: &'request Arc<SnapshotContext>,
+pub fn prepare_native_authored_mapping<'document, 'source>(
+    request: &Arc<SnapshotContext>,
     inputs: &[AuthoredDocumentInput<'document, 'source>],
     parser_limits: DocumentParseLimits,
     mapping_limits: NativeAuthoredMappingLimits,
     fingerprint_limits: CompilationFingerprintLimits,
     reference_limits: ReferenceLimits,
-) -> Result<PreparedAuthoredMapping<'document, 'source, 'request>, NativeAuthoredMappingError> {
+) -> Result<PreparedAuthoredMapping<'document, 'source>, NativeAuthoredMappingError> {
     prepare_native_authored_mapping_with_targets(
         request,
         inputs,
@@ -265,15 +252,15 @@ pub fn prepare_native_authored_mapping<'document, 'source, 'request>(
 
 // The stream supplies identities from independently captured selected FILEs.
 // These are ordinary data; no source path or slug grants filesystem authority.
-pub(crate) fn prepare_native_authored_mapping_with_targets<'document, 'source, 'request>(
-    request: &'request Arc<SnapshotContext>,
+pub(crate) fn prepare_native_authored_mapping_with_targets<'document, 'source>(
+    request: &Arc<SnapshotContext>,
     inputs: &[AuthoredDocumentInput<'document, 'source>],
     parser_limits: DocumentParseLimits,
     mapping_limits: NativeAuthoredMappingLimits,
     fingerprint_limits: CompilationFingerprintLimits,
     reference_limits: ReferenceLimits,
     targets_by_path: &BTreeMap<PathBuf, String>,
-) -> Result<PreparedAuthoredMapping<'document, 'source, 'request>, NativeAuthoredMappingError> {
+) -> Result<PreparedAuthoredMapping<'document, 'source>, NativeAuthoredMappingError> {
     request.check()?;
     let mut origins = BTreeMap::new();
     for (index, input) in inputs.iter().enumerate() {
@@ -431,7 +418,7 @@ pub(crate) fn prepare_native_authored_mapping_with_targets<'document, 'source, '
     ReferenceGraph::build(request, &pages, reference_limits)
         .map_err(NativeAuthoredMappingError::References)?;
     request.check()?;
-    Ok(PreparedAuthoredMapping { request, documents })
+    Ok(PreparedAuthoredMapping { documents })
 }
 
 fn relative_origin(

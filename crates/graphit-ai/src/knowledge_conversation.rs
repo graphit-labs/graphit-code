@@ -171,10 +171,7 @@ fn request(e: io::Error) -> ConversationError {
 fn artifact(e: graphit_core::artifact_store::ArtifactError) -> ConversationError {
     ConversationError::caused(ConversationErrorKind::Store, e)
 }
-fn original(expected: &SnapshotContext, current: &Arc<SnapshotContext>) -> Result<()> {
-    if !expected.same_request(current) {
-        return Err(ConversationError::new(ConversationErrorKind::Request));
-    }
+fn live(current: &SnapshotContext) -> Result<()> {
     current.check().map_err(request)
 }
 fn path(scope: &PublicationScope, id: &str) -> Result<PathBuf> {
@@ -264,7 +261,6 @@ fn encode(record: &Record, limits: ConversationLimits) -> Result<Vec<u8>> {
 /// current USER admissions and retain the original request.
 pub struct KnowledgeConversationStore {
     store: ArtifactStore,
-    original: Arc<SnapshotContext>,
     limits: ConversationLimits,
 }
 impl KnowledgeConversationStore {
@@ -279,20 +275,15 @@ impl KnowledgeConversationStore {
         }
         Ok(Self {
             store: ArtifactStore::new(scope, limits.artifacts),
-            original: current,
             limits,
         })
-    }
-    fn check(&self, current: &Arc<SnapshotContext>) -> Result<()> {
-        original(&self.original, current)?;
-        Ok(())
     }
     fn turn_writer(
         &self,
         id: &str,
         current: &Arc<SnapshotContext>,
     ) -> Result<(ArtifactWriter, FileLock)> {
-        self.check(current)?;
+        live(current)?;
         let writer = self.store.writer_with_context(current).map_err(artifact)?;
         let lock_path = path(self.store.scope(), id)?.with_extension("lock");
         writer
@@ -307,7 +298,7 @@ impl KnowledgeConversationStore {
             io::ErrorKind::Interrupted | io::ErrorKind::TimedOut => request(error),
             _ => ConversationError::caused(ConversationErrorKind::Store, error),
         })?;
-        self.check(current)?;
+        live(current)?;
         Ok((writer, guard))
     }
     fn key(&self, id: &str) -> Result<ArtifactKey> {
@@ -320,13 +311,13 @@ impl KnowledgeConversationStore {
         Ok(key)
     }
     fn load(&self, current: &Arc<SnapshotContext>) -> Result<Option<ArtifactSnapshot>> {
-        self.check(current)?;
+        live(current)?;
         let observed = self.store.load().map_err(artifact);
-        self.check(current)?;
+        live(current)?;
         observed
     }
     fn read_entry(&self, entry: &ArtifactEntry, current: &Arc<SnapshotContext>) -> Result<Record> {
-        self.check(current)?;
+        live(current)?;
         let key = self.key(entry.key().id())?;
         let destination = path(self.store.scope(), key.id())?;
         if entry.key() != &key
@@ -340,7 +331,7 @@ impl KnowledgeConversationStore {
         let mut file = std::fs::File::open(&destination).map_err(request)?;
         let mut block = [0u8; 16 * 1024];
         loop {
-            self.check(current)?;
+            live(current)?;
             let count = file.read(&mut block).map_err(request)?;
             if count == 0 {
                 break;
@@ -355,7 +346,7 @@ impl KnowledgeConversationStore {
                 .map_err(|error| ConversationError::caused(ConversationErrorKind::Limit, error))?;
             bytes.extend_from_slice(&block[..count]);
         }
-        self.check(current)?;
+        live(current)?;
         let record: Record = serde_json::from_slice(&bytes)
             .map_err(|e| ConversationError::caused(ConversationErrorKind::InvalidRecord, e))?;
         if record.version != 1 || record.conversation_id != key.id() {
@@ -363,7 +354,7 @@ impl KnowledgeConversationStore {
         }
         binding(&record.binding, self.limits)?;
         text(&record.native_id, self.limits, true)?;
-        self.check(current)?;
+        live(current)?;
         Ok(record)
     }
     pub fn read(&self, id: &str, current: &Arc<SnapshotContext>) -> Result<PublicConversation> {
@@ -393,7 +384,7 @@ impl KnowledgeConversationStore {
             }
         }
         output.sort_by(|a, b| a.conversation_id.cmp(&b.conversation_id));
-        self.check(current)?;
+        live(current)?;
         Ok(output)
     }
     /// Reserve a new Graphit selector before any native execution, without a
@@ -415,7 +406,7 @@ impl KnowledgeConversationStore {
             },
             self.limits,
         )?;
-        self.check(current)?;
+        live(current)?;
         let (writer, turn_guard) = self.turn_writer(id, current)?;
         let snapshot = writer.load().map_err(artifact)?;
         if snapshot
@@ -430,12 +421,11 @@ impl KnowledgeConversationStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(request(error)),
         }
-        self.check(current)?;
+        live(current)?;
         Ok(ConversationTurn {
             writer,
             _turn_guard: turn_guard,
             store: self.store.clone(),
-            original: Arc::clone(current),
             limits: self.limits,
             key,
             binding: metadata,
@@ -452,7 +442,7 @@ impl KnowledgeConversationStore {
     ) -> Result<ConversationTurn> {
         let key = self.key(id)?;
         binding(metadata, self.limits)?;
-        self.check(current)?;
+        live(current)?;
         let (writer, turn_guard) = self.turn_writer(id, current)?;
         let snapshot = writer.load().map_err(artifact)?;
         let record = self.read_entry(find(snapshot.as_ref(), &key)?, current)?;
@@ -465,7 +455,6 @@ impl KnowledgeConversationStore {
             writer,
             _turn_guard: turn_guard,
             store: self.store.clone(),
-            original: Arc::clone(current),
             limits: self.limits,
             key,
             binding: record.binding,
@@ -483,7 +472,7 @@ impl KnowledgeConversationStore {
         current: &Arc<SnapshotContext>,
     ) -> Result<ConversationTurn> {
         current.required_deadline().map_err(request)?;
-        self.check(current)?;
+        live(current)?;
         let key = self.key(id)?;
         for field in [target.model, target.project_id, target.project_version] {
             text(field, self.limits, true)?;
@@ -514,7 +503,6 @@ impl KnowledgeConversationStore {
             writer,
             _turn_guard: turn_guard,
             store: self.store.clone(),
-            original: Arc::clone(current),
             limits: self.limits,
             key,
             binding: record.binding,
@@ -525,12 +513,12 @@ impl KnowledgeConversationStore {
     }
     pub fn delete(&self, id: &str, current: &Arc<SnapshotContext>) -> Result<()> {
         let key = self.key(id)?;
-        self.check(current)?;
+        live(current)?;
         let (mut writer, _turn_guard) = self.turn_writer(id, current)?;
         let snapshot = writer.load().map_err(artifact)?;
         self.read_entry(find(snapshot.as_ref(), &key)?, current)?;
         writer.remove(&key).map_err(artifact)?;
-        self.check(current)
+        live(current)
     }
 }
 
@@ -541,7 +529,6 @@ pub struct ConversationTurn {
     writer: ArtifactWriter,
     _turn_guard: FileLock,
     store: ArtifactStore,
-    original: Arc<SnapshotContext>,
     limits: ConversationLimits,
     key: ArtifactKey,
     binding: ConversationBinding,
@@ -611,7 +598,7 @@ impl ConversationTurn {
         cwd: &Path,
         current: &Arc<SnapshotContext>,
     ) -> Result<Option<&str>> {
-        original(&self.original, current)?;
+        live(current)?;
         current.required_deadline().map_err(request)?;
         self.bound(engine)?;
         if program != self.binding.program || model != self.binding.model || self.session_failed {
@@ -672,7 +659,7 @@ impl ConversationTurn {
         command: &mut graphit_process::Request,
         current: &Arc<SnapshotContext>,
     ) -> Result<()> {
-        original(&self.original, current)?;
+        live(current)?;
         self.bound(ConversationEngine::Codex)?;
         if command.program != self.binding.program || command.stdin.is_some() {
             return Err(binding_changed());
@@ -708,7 +695,7 @@ impl ConversationTurn {
         resume: &str,
         current: &Arc<SnapshotContext>,
     ) -> Result<()> {
-        original(&self.original, current)?;
+        live(current)?;
         self.bound(engine)?;
         if command.program != self.binding.program
             || command.stdin.is_some() != (prompt == Prompt::Stdin)
@@ -861,7 +848,7 @@ impl ConversationTurn {
     ) -> Result<crate::cli_kiro::KiroSessionStart> {
         use crate::cli_kiro::KiroSessionStart;
         use agent_client_protocol::schema::v1::{LoadSessionRequest, NewSessionRequest};
-        original(&self.original, current)?;
+        live(current)?;
         current.required_deadline().map_err(request)?;
         self.bound(ConversationEngine::KiroV3)?;
         if program != self.binding.program {
@@ -887,7 +874,7 @@ impl ConversationTurn {
         program: &Path,
         current: &Arc<SnapshotContext>,
     ) -> Result<agent_client_protocol::schema::v1::DeleteSessionRequest> {
-        original(&self.original, current)?;
+        live(current)?;
         current.required_deadline().map_err(request)?;
         self.bound(ConversationEngine::KiroV3)?;
         if self.binding.provider != "kiro" || self.binding.program != program || self.session_failed
@@ -911,7 +898,7 @@ impl ConversationTurn {
     ) -> Result<()> {
         self.bound(engine)?;
         if engine == ConversationEngine::Grok {
-            original(&self.original, current)?;
+            live(current)?;
             if !is_uuid(id) {
                 self.session_failed = true;
                 return Err(ConversationError::new(ConversationErrorKind::InvalidInput));
@@ -943,7 +930,7 @@ impl ConversationTurn {
         self.observe_engine_session(ConversationEngine::KiroV3, &id.0, current)
     }
     fn observe_session(&mut self, id: &str, current: &Arc<SnapshotContext>) -> Result<()> {
-        original(&self.original, current)?;
+        live(current)?;
         if self.session_failed {
             return Err(ConversationError::new(ConversationErrorKind::NativeSession));
         }
@@ -965,7 +952,7 @@ impl ConversationTurn {
     /// Remove the registered Graphit copy while retaining this writer.
     /// The caller first proves SDK deletion, authorization and actual native child cleanup.
     pub fn delete_kiro_record(&mut self, current: &Arc<SnapshotContext>) -> Result<()> {
-        original(&self.original, current)?;
+        live(current)?;
         current.required_deadline().map_err(request)?;
         if self.expected.is_none()
             || !matches!(self.binding.engine, ConversationEngine::KiroV3)
@@ -975,12 +962,12 @@ impl ConversationTurn {
             return Err(ConversationError::new(ConversationErrorKind::NativeSession));
         }
         self.writer.remove(&self.key).map_err(artifact)?;
-        original(&self.original, current)
+        live(current)
     }
     /// Commit observed binding; an error leaves the owned guard with the caller.
     /// This operation cannot establish that Process cleanup is terminal.
     pub fn commit(&mut self, current: &Arc<SnapshotContext>) -> Result<PublicConversation> {
-        original(&self.original, current)?;
+        live(current)?;
         if self.session_failed {
             return Err(ConversationError::new(ConversationErrorKind::NativeSession));
         }
@@ -1012,7 +999,7 @@ impl ConversationTurn {
                 ArtifactMode::Copy(CopyPolicy::FollowLinks),
             )
             .map_err(artifact)?;
-        original(&self.original, current)?;
+        live(current)?;
         Ok(record.public())
     }
 }

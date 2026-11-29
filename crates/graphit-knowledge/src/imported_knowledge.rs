@@ -67,7 +67,6 @@ pub enum ImportedKnowledgeReadError {
     InvalidRegistryScope,
     UnsupportedBinding,
     InvalidLocator,
-    SourceSelectionChanged,
 }
 
 #[derive(Debug)]
@@ -103,7 +102,6 @@ impl fmt::Display for ImportedKnowledgeReadError {
             }
             Self::UnsupportedBinding => "imported Knowledge binding is not local Native Original",
             Self::InvalidLocator => "imported Knowledge locator is invalid",
-            Self::SourceSelectionChanged => "imported Knowledge selection changed",
         })
     }
 }
@@ -117,10 +115,9 @@ impl Error for ImportedKnowledgeReadError {
         }
     }
 }
-/// Retains a private SDK pin, the request and the caller's principal.
+/// Retains a private SDK pin and the request; the registry entry is read once at open.
 pub struct CapturedImportedKnowledge<'a> {
     original: &'a Arc<SnapshotContext>,
-    principal: &'a Principal,
     input: ImportedKnowledgeInput<'a>,
     installation: Installation,
     root: PathBuf,
@@ -180,22 +177,12 @@ fn check_binding(
     }
     Ok(())
 }
-fn current(
-    principal: &Principal,
-    input: ImportedKnowledgeInput<'_>,
-    expected: &Installation,
-) -> Result<(), ImportedKnowledgeReadError> {
-    if select(principal, input)?.as_ref() != Some(expected) {
-        return Err(ImportedKnowledgeReadError::SourceSelectionChanged);
-    }
-    Ok(())
-}
 /// Open the current default SDK generation of an exact registered artifact version.
 /// ConcreteVersion is never a Lance branch or dataset version. A required corpus
 /// that is missing or corrupt is an error, not an unpublished registry outcome.
 pub async fn open_imported_knowledge<'a>(
     original: &'a Arc<SnapshotContext>,
-    principal: &'a Principal,
+    principal: &Principal,
     input: ImportedKnowledgeInput<'a>,
     limits: ImportedKnowledgeReadLimits,
 ) -> Result<ImportedKnowledgeOpen<'a>, ImportedKnowledgeReadError> {
@@ -217,7 +204,6 @@ pub async fn open_imported_knowledge<'a>(
         .directory()
         .as_path()
         .to_owned();
-    current(principal, input, &installation)?;
     let path = root.join("index.lance");
     let uri = local_locator(&path)?;
     let pin = graphit_data::lance_branch_store::BranchSnapshot::capture_observed(&uri, None, None)
@@ -236,7 +222,6 @@ pub async fn open_imported_knowledge<'a>(
     };
     let reader = CapturedImportedKnowledge {
         original,
-        principal,
         input,
         observation: ImportedKnowledgeObservation {
             producer: installation.original_source.producer(),
@@ -250,7 +235,6 @@ pub async fn open_imported_knowledge<'a>(
         snapshot,
         pin,
     };
-    reader.check_access()?;
     Ok(ImportedKnowledgeOpen::Published(Box::new(reader)))
 }
 fn live(original: &SnapshotContext) -> Result<(), ImportedKnowledgeReadError> {
@@ -275,7 +259,6 @@ impl<'a> CapturedImportedKnowledge<'a> {
     ) -> Result<graphit_data::knowledge_search::KnowledgeSearchPage, ImportedKnowledgeSearchError>
     {
         use ImportedKnowledgeSearchError as E;
-        self.check_access().map_err(E::Reader)?;
         // The registry tuple is part of the continuation's ordinary binding.
         let selection = crate::imported_reference_query::selection_binding(
             self.original,
@@ -303,22 +286,13 @@ impl<'a> CapturedImportedKnowledge<'a> {
             caller_binding: &binding,
             ..query
         };
-        let mut first_failure = None;
-        let result = graphit_data::knowledge_snapshot::search_knowledge_snapshot_guarded(
+        graphit_data::knowledge_snapshot::search_knowledge_snapshot_guarded(
             self.original,
             &self.snapshot,
             &self.observation.generation,
             query,
             limits,
-            || match self.check_access() {
-                Ok(()) => Ok(()),
-                Err(error) => {
-                    if first_failure.is_none() {
-                        first_failure = Some(error);
-                    }
-                    Err(KnowledgeIndexError::InvalidField("external_guard"))
-                }
-            },
+            || Ok(()),
             |body, summary, remaining| {
                 crate::search::render_preview(
                     self.original,
@@ -329,13 +303,8 @@ impl<'a> CapturedImportedKnowledge<'a> {
                 )
             },
         )
-        .await;
-        if let Some(error) = first_failure {
-            return Err(E::Reader(error));
-        }
-        let page = result.map_err(E::Query)?;
-        self.check_access().map_err(E::Reader)?;
-        Ok(page)
+        .await
+        .map_err(E::Query)
     }
     /// Read references on the retained pin.
     pub async fn references(
@@ -349,11 +318,9 @@ impl<'a> CapturedImportedKnowledge<'a> {
         use crate::imported_reference_query::{
             ImportedKnowledgeReferenceError as E, selection_binding, wrap_read,
         };
-        self.check_access().map_err(E::Reader)?;
         let original = self.original;
         let binding = selection_binding(original, &self.installation, self.input)?;
         let query = query.data_query(&binding)?;
-        let mut first_failure = None;
         let result =
             graphit_data::knowledge_reference_query::read_knowledge_reference_snapshot_guarded(
                 original,
@@ -361,60 +328,23 @@ impl<'a> CapturedImportedKnowledge<'a> {
                 &self.observation.generation,
                 query,
                 limits,
-                || match self.check_access() {
-                    Ok(()) => Ok(()),
-                    Err(error) => {
-                        if first_failure.is_none() {
-                            first_failure = Some(error);
-                        }
-                        Err(KnowledgeIndexError::InvalidField("external_guard"))
-                    }
-                },
+                || Ok(()),
             )
             .await;
-        if let Some(error) = first_failure {
-            return Err(E::Reader(error));
-        }
-        let read = wrap_read(result.map_err(E::Query)?, binding);
-        self.check_access().map_err(E::Reader)?;
-        Ok(read)
-    }
-    /// Check that the request is live and the selected registry entry still installed.
-    pub fn recheck(&self) -> Result<(), ImportedKnowledgeReadError> {
-        self.check_access()
+        Ok(wrap_read(result.map_err(E::Query)?, binding))
     }
 
     pub fn observation(&self) -> &ImportedKnowledgeObservation<'a> {
         &self.observation
-    }
-    fn check_access(&self) -> Result<(), ImportedKnowledgeReadError> {
-        live(self.original)?;
-        current(self.principal, self.input, &self.installation)
     }
     pub async fn page(
         &self,
         slug: &str,
         limits: KnowledgeIndexReadLimits,
     ) -> Result<KnowledgeSnapshotPage, ImportedKnowledgeReadError> {
-        self.check_access()?;
-        let mut failure = None;
-        let result =
-            read_knowledge_snapshot_guarded(self.original, &self.snapshot, slug, limits, || {
-                match self.check_access() {
-                    Ok(()) => Ok(()),
-                    Err(error) => {
-                        failure = Some(error);
-                        Err(KnowledgeIndexError::InvalidField("external_guard"))
-                    }
-                }
-            })
-            .await;
-        if let Some(error) = failure {
-            return Err(error);
-        }
-        let page = result.map_err(ImportedKnowledgeReadError::Data)?;
-        self.check_access()?;
-        Ok(page)
+        read_knowledge_snapshot_guarded(self.original, &self.snapshot, slug, limits, || Ok(()))
+            .await
+            .map_err(ImportedKnowledgeReadError::Data)
     }
 
     /// Resolve an authored Markdown source on this already admitted artifact pin.
@@ -424,29 +354,15 @@ impl<'a> CapturedImportedKnowledge<'a> {
         limits: KnowledgeHeadReadLimits,
     ) -> Result<Option<graphit_data::knowledge_index::KnowledgeHead>, ImportedKnowledgeReadError>
     {
-        self.check_access()?;
-        let mut failure = None;
-        let result =
-            graphit_data::knowledge_snapshot::read_knowledge_head_by_slug_snapshot_guarded(
-                self.original,
-                &self.snapshot,
-                slug,
-                limits,
-                || match self.check_access() {
-                    Ok(()) => Ok(()),
-                    Err(error) => {
-                        failure = Some(error);
-                        Err(KnowledgeIndexError::InvalidField("external_guard"))
-                    }
-                },
-            )
-            .await;
-        if let Some(error) = failure {
-            return Err(error);
-        }
-        let head = result.map_err(ImportedKnowledgeReadError::Data)?;
-        self.check_access()?;
-        Ok(head)
+        graphit_data::knowledge_snapshot::read_knowledge_head_by_slug_snapshot_guarded(
+            self.original,
+            &self.snapshot,
+            slug,
+            limits,
+            || Ok(()),
+        )
+        .await
+        .map_err(ImportedKnowledgeReadError::Data)
     }
 
     /// Resolve an authored Markdown source on this already admitted artifact pin.
@@ -456,52 +372,24 @@ impl<'a> CapturedImportedKnowledge<'a> {
         limits: KnowledgeHeadReadLimits,
     ) -> Result<Option<graphit_data::knowledge_index::KnowledgeHead>, ImportedKnowledgeReadError>
     {
-        self.check_access()?;
-        let mut failure = None;
-        let result =
-            graphit_data::knowledge_snapshot::read_knowledge_head_by_source_path_snapshot_guarded(
-                self.original,
-                &self.snapshot,
-                source_path,
-                limits,
-                || match self.check_access() {
-                    Ok(()) => Ok(()),
-                    Err(error) => {
-                        failure = Some(error);
-                        Err(KnowledgeIndexError::InvalidField("external_guard"))
-                    }
-                },
-            )
-            .await;
-        if let Some(error) = failure {
-            return Err(error);
-        }
-        let head = result.map_err(ImportedKnowledgeReadError::Data)?;
-        self.check_access()?;
-        Ok(head)
+        graphit_data::knowledge_snapshot::read_knowledge_head_by_source_path_snapshot_guarded(
+            self.original,
+            &self.snapshot,
+            source_path,
+            limits,
+            || Ok(()),
+        )
+        .await
+        .map_err(ImportedKnowledgeReadError::Data)
     }
     pub async fn heads(
         &self,
         limits: KnowledgeHeadReadLimits,
     ) -> Result<KnowledgeHeadRead, ImportedKnowledgeReadError> {
-        self.check_access()?;
-        let mut failure = None;
-        let result =
-            read_knowledge_heads_snapshot_guarded(self.original, &self.snapshot, limits, || {
-                match self.check_access() {
-                    Ok(()) => Ok(()),
-                    Err(error) => {
-                        failure = Some(error);
-                        Err(KnowledgeIndexError::InvalidField("external_guard"))
-                    }
-                }
-            })
-            .await;
-        if let Some(error) = failure {
-            return Err(error);
-        }
-        let heads = result.map_err(ImportedKnowledgeReadError::Data)?;
-        self.check_access()?;
+        let heads =
+            read_knowledge_heads_snapshot_guarded(self.original, &self.snapshot, limits, || Ok(()))
+                .await
+                .map_err(ImportedKnowledgeReadError::Data)?;
         Ok(KnowledgeHeadRead::Published {
             generation: self.observation.generation.clone(),
             heads,

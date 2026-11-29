@@ -50,43 +50,24 @@ pub struct CapturedImportedKnowledgeSemantic<'r, 'a> {
     capture: KnowledgeEmbeddingSnapshotCapture,
 }
 
-fn external_failure(
-    result: std::result::Result<(), ImportedKnowledgeReadError>,
-    first: &mut Option<ImportedKnowledgeReadError>,
-) -> std::result::Result<(), KnowledgeEmbeddingError> {
-    result.map_err(|error| {
-        if first.is_none() {
-            *first = Some(error);
-        }
-        KnowledgeIndexError::InvalidField("external_guard").into()
-    })
-}
 impl<'a> CapturedImportedKnowledge<'a> {
     /// Observe the optional vector extension on this reader's retained Source pin.
     pub async fn capture_semantic(
         &self,
         limits: KnowledgeIndexReadLimits,
     ) -> Result<CapturedImportedKnowledgeSemantic<'_, 'a>> {
-        self.check_access().map_err(E::Reader)?;
-        let original = self.original;
-        let check = || self.check_access();
         let semantic = native_knowledge_embedding_dimensions(self.snapshot.schema())
             .map_err(E::Embedding)?
             .map(|_| self.pin.clone());
-        let mut first_failure = None;
-        let result = capture_knowledge_embedding_snapshots_guarded(
-            original,
+        let capture = capture_knowledge_embedding_snapshots_guarded(
+            self.original,
             self.snapshot.clone(),
             semantic,
             limits,
-            || external_failure(check(), &mut first_failure),
+            || Ok(()),
         )
-        .await;
-        if let Some(error) = first_failure {
-            return Err(E::Reader(error));
-        }
-        let capture = result.map_err(E::Embedding)?;
-        check().map_err(E::Reader)?;
+        .await
+        .map_err(E::Embedding)?;
         Ok(CapturedImportedKnowledgeSemantic {
             reader: self,
             capture,
@@ -97,19 +78,6 @@ impl<'a> CapturedImportedKnowledge<'a> {
 impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
     pub(super) fn imported_reader(&self) -> &'r CapturedImportedKnowledge<'a> {
         self.reader
-    }
-    pub(super) fn recheck_pins(&self) -> Result<()> {
-        let mut first_failure = None;
-        let result = self.capture.recheck_guarded(self.reader.original, || {
-            external_failure(self.recheck(), &mut first_failure)
-        });
-        if let Some(error) = first_failure {
-            return Err(E::Reader(error));
-        }
-        result.map_err(E::Embedding)
-    }
-    pub fn recheck(&self) -> std::result::Result<(), ImportedKnowledgeReadError> {
-        self.reader.check_access()
     }
     pub fn source_generation(&self) -> &KnowledgeGeneration {
         self.capture.source_generation()
@@ -122,36 +90,19 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
         &self,
         slugs: &[&str],
     ) -> Result<search::KnowledgeSelectedDocuments> {
-        self.recheck_pins()?;
-        let mut first_failure = None;
-        let result = self
-            .capture
-            .read_selected_documents_guarded(self.reader.original, slugs, || {
-                external_failure(self.recheck(), &mut first_failure)
-            })
-            .await;
-        if let Some(error) = first_failure {
-            return Err(E::Reader(error));
-        }
-        self.recheck_pins()?;
-        result.map_err(E::Query)
+        self.capture
+            .read_selected_documents_guarded(self.reader.original, slugs, || Ok(()))
+            .await
+            .map_err(E::Query)
     }
 
     /// Read documents from this capture without requiring a model identity.
     /// Some(empty) is a Removed batch; only None completes the actual Data cursor.
     pub async fn next_documents(&self) -> Result<Option<Vec<KnowledgeDocument>>> {
-        self.recheck().map_err(E::Reader)?;
-        let mut first_failure = None;
-        let result = self
-            .capture
-            .next_documents_guarded(self.reader.original, || {
-                external_failure(self.recheck(), &mut first_failure)
-            })
-            .await;
-        if let Some(error) = first_failure {
-            return Err(E::Reader(error));
-        }
-        result.map_err(E::Embedding)
+        self.capture
+            .next_documents_guarded(self.reader.original, || Ok(()))
+            .await
+            .map_err(E::Embedding)
     }
     /// Stream recipe inputs, discarding each document's body and temporary text.
     /// This consumes the same cursor as next_documents.
@@ -160,7 +111,6 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
         identity: &KnowledgeEmbeddingIdentity,
     ) -> Result<Option<Vec<ImportedKnowledgeEmbeddingInput>>> {
         use crate::embedding_projection as projection;
-        self.recheck().map_err(E::Reader)?;
         if identity.projection_recipe() != projection::KNOWLEDGE_DOCUMENT_EMBEDDING_RECIPE {
             return Err(E::Projection(
                 projection::KnowledgeEmbeddingProjectionError::InvalidRecipe,
@@ -171,7 +121,6 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
         };
         let mut inputs = Vec::with_capacity(documents.len());
         for document in documents {
-            self.recheck().map_err(E::Reader)?;
             let text = projection::document_text(self.reader.original, &document)
                 .map_err(E::Projection)?;
             let input_fingerprint =
@@ -181,7 +130,6 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
                 input_fingerprint,
             });
         }
-        self.recheck().map_err(E::Reader)?;
         Ok(Some(inputs))
     }
     pub fn search_readiness(
@@ -189,17 +137,9 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
         identity: &KnowledgeEmbeddingIdentity,
         current_inputs: &[KnowledgeEmbeddingInput<'_>],
     ) -> Result<KnowledgeEmbeddingSearchReadiness> {
-        let mut first_failure = None;
-        let result = self.capture.search_readiness_guarded(
-            self.reader.original,
-            identity,
-            current_inputs,
-            || external_failure(self.recheck(), &mut first_failure),
-        );
-        if let Some(error) = first_failure {
-            return Err(E::Reader(error));
-        }
-        result.map_err(E::Embedding)
+        self.capture
+            .search_readiness_guarded(self.reader.original, identity, current_inputs, || Ok(()))
+            .map_err(E::Embedding)
     }
     fn binding(
         &self,
@@ -238,7 +178,6 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
         limits: search::KnowledgeSearchLimits,
         preview_limits: crate::preview::MarkdownPreviewLimits,
     ) -> Result<search::KnowledgeVectorSearchPage> {
-        self.recheck().map_err(E::Reader)?;
         let binding = self.binding(query.page.caller_binding, limits, preview_limits)?;
         let query = search::KnowledgeVectorSearchQuery {
             page: search::KnowledgeLexicalQuery {
@@ -247,15 +186,14 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
             },
             ..query
         };
-        let mut first_failure = None;
-        let result = query_knowledge_vector_snapshots_guarded(
+        query_knowledge_vector_snapshots_guarded(
             self.reader.original,
             &self.capture,
             identity,
             current_inputs,
             query,
             limits,
-            || external_failure(self.recheck(), &mut first_failure),
+            || Ok(()),
             |body, summary, remaining| {
                 crate::search::render_preview(
                     self.reader.original,
@@ -266,11 +204,8 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
                 )
             },
         )
-        .await;
-        if let Some(error) = first_failure {
-            return Err(E::Reader(error));
-        }
-        result.map_err(E::Query)
+        .await
+        .map_err(E::Query)
     }
     pub async fn source_search(
         &self,
@@ -278,19 +213,17 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
         limits: search::KnowledgeSearchLimits,
         preview_limits: crate::preview::MarkdownPreviewLimits,
     ) -> Result<search::KnowledgeSearchPage> {
-        self.recheck().map_err(E::Reader)?;
         let binding = self.binding(query.caller_binding, limits, preview_limits)?;
         let query = search::KnowledgeLexicalQuery {
             caller_binding: &binding,
             ..query
         };
-        let mut first_failure = None;
-        let result = query_knowledge_embedding_snapshot_source_search_guarded(
+        query_knowledge_embedding_snapshot_source_search_guarded(
             self.reader.original,
             &self.capture,
             query,
             limits,
-            || external_failure(self.recheck(), &mut first_failure),
+            || Ok(()),
             |body, summary, remaining| {
                 crate::search::render_preview(
                     self.reader.original,
@@ -301,10 +234,7 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
                 )
             },
         )
-        .await;
-        if let Some(error) = first_failure {
-            return Err(E::Reader(error));
-        }
-        result.map_err(E::Query)
+        .await
+        .map_err(E::Query)
     }
 }

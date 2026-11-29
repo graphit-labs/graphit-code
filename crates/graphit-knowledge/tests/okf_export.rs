@@ -99,10 +99,7 @@ fn modes() -> MarkdownExportModes {
         file: PayloadMode::from_permissions(&file.metadata().unwrap().permissions()).unwrap(),
     }
 }
-fn finish(
-    stage: MarkdownExportStage<'_>,
-    original: &SnapshotContext,
-) -> Result<MarkdownExportPlan, E> {
+fn finish(stage: MarkdownExportStage, original: &SnapshotContext) -> Result<MarkdownExportPlan, E> {
     stage.finish(original)
 }
 fn export(
@@ -548,18 +545,6 @@ fn cancellation_deadline_and_request_identity_keep_real_io_causes_and_cleanup() 
                 .err()
                 .unwrap();
         assert!(matches!(error, E::Request(ref e) if e.kind() == io::ErrorKind::TimedOut));
-        assert_clean(parent.path());
-
-        let original = context();
-        let foreign = context();
-        let mut stage =
-            MarkdownExportStage::new_in(&original, parent.path(), modes, limits(), format.clone())
-                .unwrap();
-        assert!(matches!(
-            stage.push(&foreign, document("a")),
-            Err(E::References(ReferenceError::DifferentRequest))
-        ));
-        drop(stage);
         assert_clean(parent.path());
 
         let cancellation = Cancellation::default();

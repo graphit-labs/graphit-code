@@ -86,15 +86,6 @@ fn operation_failure(error: io::Error, format: Format) -> CallToolResult {
                 "fingerprint":hex::encode(applied.fingerprint)},
             "cause":operation_code(&error),"cleanup":cleanup_status(&applied.cleanup)}));
     }
-    if let Some(applied) = error
-        .get_ref()
-        .and_then(|cause| cause.downcast_ref::<ImportedNativePublishedFailure>())
-    {
-        return crate::mcp_output::typed_error(json!({"status":"error","format":format,
-            "code":"knowledge_export_published_before_completion_failed",
-            "output":applied.output,"published":applied.generation,
-            "cause":operation_code(&applied.cause)}));
-    }
     if let Some(cause) = error
         .get_ref()
         .and_then(|cause| cause.downcast_ref::<KnowledgeTextExportError>())
@@ -219,25 +210,6 @@ fn export_error(
         kind
     };
     io::Error::new(kind, cause)
-}
-
-#[derive(Debug)]
-struct ImportedNativePublishedFailure {
-    output: NativePath,
-    generation: crate::knowledge_package_export::KnowledgePackageGeneration,
-    cause: io::Error,
-}
-
-impl std::fmt::Display for ImportedNativePublishedFailure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Knowledge package published before imported capture recheck failed")
-    }
-}
-
-impl std::error::Error for ImportedNativePublishedFailure {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.cause)
-    }
 }
 
 fn check_external(caller: &Principal, request: &RequestContext<'_>) -> io::Result<()> {
@@ -411,9 +383,7 @@ async fn export_imported_native(
         )
         .await
         .map_err(|cause| export_error(cause, request))?;
-    let captured = physical
-        .reader()
-        .map_err(|cause| export_error(cause, request))?;
+    let captured = physical.reader();
     let root = captured.source_path(request.snapshot())?;
     let name = destination
         .as_path()
@@ -430,11 +400,6 @@ async fn export_imported_native(
             "package destination is inside installed Knowledge payload",
         ));
     }
-    physical
-        .recheck()
-        .await
-        .map_err(|cause| export_error(cause, request))?;
-    check_external(caller, request)?;
     native_package::export(
         captured,
         PackageKind::Knowledge,
@@ -442,27 +407,8 @@ async fn export_imported_native(
         request.snapshot(),
     )
     .map_err(|cause| export_error(cause, request))?;
-    // Publication is known before any asynchronous final guard can fail.
     let generation =
         crate::knowledge_package_export::KnowledgePackageGeneration::from(physical.generation());
-    let current = async {
-        physical
-            .recheck()
-            .await
-            .map_err(|cause| export_error(cause, request))?;
-        check_external(caller, request)
-    }
-    .await;
-    if let Err(cause) = current {
-        return Err(io::Error::new(
-            cause.kind(),
-            ImportedNativePublishedFailure {
-                output: destination,
-                generation,
-                cause,
-            },
-        ));
-    }
     Ok(
         json!({"status":"exported","format":Format::Native,"output":destination,"generation":generation}),
     )

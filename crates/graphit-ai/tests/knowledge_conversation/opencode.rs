@@ -83,7 +83,7 @@ fn opencode_create_and_cold_reopen_use_exact_private_session_binding() {
     );
 }
 #[test]
-fn opencode_config_rejects_wrong_original_selection_and_sticky_native_mismatch() {
+fn opencode_config_rejects_wrong_selection_and_sticky_native_mismatch() {
     let f = Fixture::new();
     let current = original(Duration::from_secs(20));
     let metadata = opencode_binding();
@@ -91,16 +91,6 @@ fn opencode_config_rejects_wrong_original_selection_and_sticky_native_mismatch()
     let mut turn = store
         .begin_create("opencode-selected", metadata.clone(), &current)
         .unwrap();
-    let other = original(Duration::from_secs(20));
-    assert_eq!(
-        kind(turn.configure_opencode_session(
-            &metadata.program,
-            &metadata.model,
-            Path::new("/project"),
-            &other
-        )),
-        ConversationErrorKind::Request
-    );
     assert!(
         turn.configure_opencode_session(
             Path::new("/other"),

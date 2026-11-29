@@ -142,7 +142,7 @@ fn kiro_delete_locator_reopens_private_id_and_removes_under_same_real_writer() {
     );
 }
 #[test]
-fn kiro_delete_target_other_user_and_original_negatives_preserve_private_binding() {
+fn kiro_delete_target_other_user_negatives_preserve_private_binding() {
     let f = Fixture::new();
     let current = original(Duration::from_secs(20));
     let store = f.store("A", &current, limits());
@@ -170,11 +170,6 @@ fn kiro_delete_target_other_user_and_original_negatives_preserve_private_binding
         )),
         ConversationErrorKind::Missing
     );
-    let foreign = original(Duration::from_secs(20));
-    assert_eq!(
-        kind(store.begin_kiro_delete("clear-selected", kiro_target(&metadata), &foreign)),
-        ConversationErrorKind::Request
-    );
     let unbounded = Arc::new(SnapshotContext::service(Cancellation::default()));
     let service = f.store("A", &unbounded, limits());
     assert_eq!(
@@ -184,10 +179,6 @@ fn kiro_delete_target_other_user_and_original_negatives_preserve_private_binding
     let held = store
         .begin_kiro_delete("clear-selected", kiro_target(&metadata), &current)
         .unwrap();
-    assert_eq!(
-        kind(held.configure_kiro_delete(&metadata.program, &foreign)),
-        ConversationErrorKind::Request
-    );
     assert_eq!(
         kind(held.configure_kiro_delete(&PathBuf::from("/other/program"), &current)),
         ConversationErrorKind::BindingChanged
@@ -279,7 +270,7 @@ fn command() -> Request {
     }
 }
 #[test]
-fn cold_reads_do_not_birth_and_reconstructed_original_is_rejected() {
+fn cold_reads_do_not_birth() {
     let f = Fixture::new();
     let current = original(Duration::from_secs(10));
     let store = f.store("A", &current, limits());
@@ -288,11 +279,6 @@ fn cold_reads_do_not_birth_and_reconstructed_original_is_rejected() {
         kind(store.read("absent", &current)),
         ConversationErrorKind::Missing
     );
-    let different = Arc::new(SnapshotContext::new(
-        current.required_deadline().unwrap(),
-        current.cancellation().clone(),
-    ));
-    assert_eq!(kind(store.list(&different)), ConversationErrorKind::Request);
     assert!(!f.scope("A").user_root().unwrap().exists());
 }
 #[test]
@@ -543,13 +529,13 @@ fn kiro_session_mismatch_remains_failed_and_never_publishes_replacement() {
 }
 
 #[test]
-fn kiro_builder_rejects_foreign_original_program_cwd_and_expired_context() {
+fn kiro_builder_rejects_program_cwd_and_expired_context() {
     let f = Fixture::new();
     let current = original(Duration::from_secs(20));
     let store = f.store("A", &current, limits());
     let mut metadata = binding();
     metadata.engine = ConversationEngine::KiroV3;
-    let mut turn = store
+    let turn = store
         .begin_create("new", metadata.clone(), &current)
         .unwrap();
     let cwd = f._temp.path();
@@ -569,19 +555,6 @@ fn kiro_builder_rejects_foreign_original_program_cwd_and_expired_context() {
     assert_eq!(
         kind(turn.configure_kiro_session(&metadata.program, &long_cwd, &current)),
         ConversationErrorKind::Limit
-    );
-    let foreign = Arc::new(SnapshotContext::new(
-        current.required_deadline().unwrap(),
-        current.cancellation().clone(),
-    ));
-    assert_eq!(
-        kind(turn.configure_kiro_session(&metadata.program, cwd, &foreign)),
-        ConversationErrorKind::Request
-    );
-    let session = agent_client_protocol::schema::v1::SessionId::new("actual-session");
-    assert_eq!(
-        kind(turn.observe_kiro_session(&session, &foreign)),
-        ConversationErrorKind::Request
     );
     let unpublished = f.record_path("A", "new");
     current.cancellation().cancel();
@@ -1001,7 +974,7 @@ fn claude_native_continuity_cold_reopen_keeps_exact_private_identity_and_request
     turn.commit(&next).unwrap();
 }
 #[test]
-fn claude_continuity_rejects_invalid_requests_originals_and_sticky_mismatch() {
+fn claude_continuity_rejects_invalid_requests_and_sticky_mismatch() {
     let f = Fixture::new();
     let current = original(Duration::from_secs(20));
     let store = f.store("A", &current, limits());
@@ -1028,11 +1001,6 @@ fn claude_continuity_rejects_invalid_requests_originals_and_sticky_mismatch() {
         );
         assert_eq!(request.args, before);
     }
-    let different = original(Duration::from_secs(20));
-    assert_eq!(
-        kind(turn.configure_claude_request(&mut claude_command(), &different)),
-        ConversationErrorKind::Request
-    );
     assert_eq!(
         kind(turn.observe_engine_session(ConversationEngine::Claude, "", &current)),
         ConversationErrorKind::InvalidInput

@@ -165,7 +165,6 @@ pub enum KnowledgeDocumentProjectionError {
     InvalidRecipe,
     InvalidPolicy,
     InvalidPath,
-    DifferentRequest,
     LimitExceeded {
         kind: ProjectionLimit,
     },
@@ -184,7 +183,6 @@ impl fmt::Display for KnowledgeDocumentProjectionError {
             Self::InvalidRecipe => formatter.write_str("unsupported or incomplete authored recipe"),
             Self::InvalidPolicy => formatter.write_str("invalid authored age policy"),
             Self::InvalidPath => formatter.write_str("empty source or observation path"),
-            Self::DifferentRequest => formatter.write_str("different projection request"),
             Self::LimitExceeded { kind } => {
                 write!(formatter, "projection limit exceeded: {kind:?}")
             }
@@ -232,12 +230,7 @@ impl<'data, 'context> PreparedKnowledgeDocumentRows<'data, 'context> {
         Ok(self.context)
     }
     fn check(&self, context: &SnapshotContext) -> Result<(), KnowledgeDocumentProjectionError> {
-        self.context.check()?;
-        if !self.context.same_request(context) {
-            return Err(KnowledgeDocumentProjectionError::DifferentRequest);
-        }
-        context.check()?;
-        Ok(())
+        Ok(context.check()?)
     }
 }
 

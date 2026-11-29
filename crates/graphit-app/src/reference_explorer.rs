@@ -322,9 +322,6 @@ impl Failure {
                         ImportedKnowledgeReadError::Auth(e) => Self::auth_response(e),
                         ImportedKnowledgeReadError::Data(e) => Self::knowledge_response(e),
                         ImportedKnowledgeReadError::Registry(e) => Self::io_response(e),
-                        ImportedKnowledgeReadError::SourceSelectionChanged => {
-                            (S::CONFLICT, "import_selection_changed")
-                        }
                         _ => (S::BAD_REQUEST, "invalid_import_selection"),
                     },
                     E::Query(e) => Self::references_response(e),
@@ -381,9 +378,6 @@ impl Failure {
             ImportedKnowledgeReadError::Auth(e) => Self::auth_response(e),
             ImportedKnowledgeReadError::Data(e) => Self::knowledge_response(e),
             ImportedKnowledgeReadError::Registry(e) => Self::io_response(e),
-            ImportedKnowledgeReadError::SourceSelectionChanged => {
-                (S::CONFLICT, "import_selection_changed")
-            }
             _ => (S::BAD_REQUEST, "invalid_import_selection"),
         }
     }
@@ -772,7 +766,7 @@ pub(crate) async fn read<'a>(
                     )
                 }
             };
-            let bytes = encode(
+            encode(
                 &ReferenceBinding {
                     selection: None,
                     source: &input.source,
@@ -787,11 +781,7 @@ pub(crate) async fn read<'a>(
                 original.snapshot(),
                 resources.stop,
                 resources.policy.content.max_output_bytes,
-            )?;
-            if let ImportedKnowledgeOpen::Published(reader) = &opened {
-                reader.recheck()?;
-            }
-            bytes
+            )?
         }
         Query::Contexts => {
             let document = policy
@@ -896,7 +886,7 @@ pub(crate) async fn read<'a>(
                         }),
                         _ => None,
                     };
-                    let bytes = encode(
+                    encode(
                         &foreground_knowledge::PageBinding::new(
                             None,
                             &input.source,
@@ -908,9 +898,7 @@ pub(crate) async fn read<'a>(
                         original.snapshot(),
                         resources.stop,
                         resources.policy.content.max_output_bytes,
-                    )?;
-                    reader.recheck()?;
-                    bytes
+                    )?
                 }
             }
         }

@@ -83,7 +83,7 @@ fn copilot_create_and_cold_reopen_use_exact_private_session_binding() {
     );
 }
 #[test]
-fn copilot_config_rejects_wrong_original_selection_and_sticky_native_mismatch() {
+fn copilot_config_rejects_wrong_selection_and_sticky_native_mismatch() {
     let f = Fixture::new();
     let current = original(Duration::from_secs(20));
     let metadata = copilot_binding();
@@ -91,16 +91,6 @@ fn copilot_config_rejects_wrong_original_selection_and_sticky_native_mismatch() 
     let mut turn = store
         .begin_create("copilot-selected", metadata.clone(), &current)
         .unwrap();
-    let other = original(Duration::from_secs(20));
-    assert_eq!(
-        kind(turn.configure_copilot_session(
-            &metadata.program,
-            &metadata.model,
-            Path::new("/project"),
-            &other
-        )),
-        ConversationErrorKind::Request
-    );
     assert!(
         turn.configure_copilot_session(
             Path::new("/other"),

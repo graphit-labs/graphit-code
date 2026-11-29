@@ -390,9 +390,6 @@ async fn execute(
             state.policy.content.max_output_bytes,
         )?;
         let payload = serde_json::from_slice(&bytes)?;
-        if let ImportedKnowledgeOpen::Published(reader) = &opened {
-            reader.recheck()?;
-        }
         original.check()?;
         return Ok(payload);
     }

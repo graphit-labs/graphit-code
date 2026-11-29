@@ -467,24 +467,6 @@ impl Fixture {
             .unwrap();
         writer.put_metadata(self.entry()).unwrap();
     }
-    pub fn remove_registration(&self, ctx: &RequestContext<'_>) {
-        let mut writer = self
-            .registry
-            .writer(
-                ctx.remaining().unwrap().expect("finite fixture deadline"),
-                ctx.cancellation(),
-            )
-            .unwrap();
-        assert!(
-            writer
-                .remove_metadata_version(
-                    ArtifactType::Knowledge,
-                    self.id.as_str(),
-                    &self.artifact_version
-                )
-                .unwrap()
-        );
-    }
     pub async fn seed(
         &self,
         ctx: &RequestContext<'_>,

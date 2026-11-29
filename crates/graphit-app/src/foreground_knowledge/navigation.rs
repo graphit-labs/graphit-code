@@ -92,7 +92,6 @@ pub(crate) async fn imported(
     document: &KnowledgeDocument,
     limits: KnowledgeIndexReadLimits,
 ) -> Result<DocumentNavigation, ImportedKnowledgeReadError> {
-    reader.recheck()?;
     let mut navigation = prepare(original, document).map_err(ImportedKnowledgeReadError::Data)?;
     for link in navigation
         .previous
@@ -123,7 +122,6 @@ pub(crate) async fn imported(
     original
         .check()
         .map_err(|error| ImportedKnowledgeReadError::Data(KnowledgeIndexError::Request(error)))?;
-    reader.recheck()?;
     Ok(navigation)
 }
 

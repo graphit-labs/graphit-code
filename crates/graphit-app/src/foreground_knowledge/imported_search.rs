@@ -27,7 +27,6 @@ pub(crate) async fn query(
     options: KnowledgeSemanticSearchOptions<'_>,
 ) -> Result<SearchOutcome, KnowledgeSemanticError> {
     original.check()?;
-    reader.recheck()?;
     let capture = reader.capture_semantic(options.limits.read).await?;
     let Some(resources) = resources else {
         if options.mode == KnowledgeVectorSearchMode::Semantic && options.page.cursor.is_some() {
@@ -48,7 +47,6 @@ pub(crate) async fn query(
         } else {
             None
         };
-        capture.recheck()?;
         return Ok(SearchOutcome::WithoutModel(Some(WithoutModelPage {
             generation: capture.source_generation().clone(),
             semantic_generation: capture.semantic_generation(),
@@ -61,7 +59,6 @@ pub(crate) async fn query(
         .issuer()
         .service(admission, ServicePurpose::Embedding)?;
     let metadata = crate::embedding_service::metadata(&service, &resources.execution()).await;
-    capture.recheck()?;
     let metadata = metadata?;
     let dimensions =
         std::num::NonZeroU32::new(u32::try_from(metadata.dimensions).map_err(|_| {
@@ -86,7 +83,6 @@ pub(crate) async fn query(
         .collect();
     let readiness = capture.search_readiness(&identity, &inputs)?;
     let output = if readiness == KnowledgeEmbeddingSearchReadiness::Ready {
-        capture.recheck()?;
         let result = resources
             .embed_within(
                 original,
@@ -99,7 +95,6 @@ pub(crate) async fn query(
                 },
             )
             .await;
-        capture.recheck()?;
         Some(result?)
     } else {
         None
@@ -118,7 +113,6 @@ pub(crate) async fn query(
             options.preview,
         )
         .await?;
-    capture.recheck()?;
     Ok(SearchOutcome::Vector(Some(page)))
 }
 
@@ -246,7 +240,6 @@ impl ImportedRerankContext<'_> {
                 original, admission, &config, input, generation, &slugs, &selected,
             )
             .await;
-        capture.recheck().map_err(imported_source)?;
         let scores = result?;
         Ok(SearchOutcome::Reranked(Box::new(outcome), scores))
     }

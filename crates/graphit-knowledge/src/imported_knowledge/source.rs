@@ -1,4 +1,4 @@
-//! Source-only document cursors and guarded physical export of Imported Knowledge.
+//! Source-only document cursors and physical export of Imported Knowledge.
 use super::*;
 use graphit_core::artifact_store::{CapturedSourceReader, SnapshotPolicy, SourceReadLimits};
 use graphit_data::{
@@ -37,52 +37,32 @@ pub struct CapturedImportedKnowledgeSource<'r, 'a> {
     reader: &'r CapturedImportedKnowledge<'a>,
     capture: KnowledgeEmbeddingSnapshotCapture,
 }
-fn guard(
-    reader: &CapturedImportedKnowledge<'_>,
-    first_failure: &mut Option<ImportedKnowledgeReadError>,
-) -> std::result::Result<(), KnowledgeEmbeddingError> {
-    if let Err(error) = reader.check_access() {
-        if first_failure.is_none() {
-            *first_failure = Some(error);
-        }
-        return Err(KnowledgeEmbeddingError::InvalidInput("external_guard"));
-    }
-    Ok(())
-}
 impl<'a> CapturedImportedKnowledge<'a> {
     /// Validate a destination outside this readonly Imported payload before staging.
     pub fn validate_export_destination(
         &self,
         destination: &Path,
     ) -> std::result::Result<(), ImportedKnowledgeReadError> {
-        self.check_access()?;
         graphit_data::knowledge_search::validate_knowledge_export_destination_path(
             &self.root,
             destination,
         )
-        .map_err(ImportedKnowledgeReadError::Io)?;
-        self.check_access()
+        .map_err(ImportedKnowledgeReadError::Io)
     }
     /// Retain this exact Source pin without opening NN or decoding Pair metadata.
     pub async fn capture_source(
         &self,
         limits: KnowledgeIndexReadLimits,
     ) -> Result<CapturedImportedKnowledgeSource<'_, 'a>> {
-        self.check_access().map_err(E::Reader)?;
-        let mut first_failure = None;
-        let result = capture_knowledge_embedding_snapshots_guarded(
+        let capture = capture_knowledge_embedding_snapshots_guarded(
             self.original,
             self.snapshot.clone(),
             None,
             limits,
-            || guard(self, &mut first_failure),
+            || Ok(()),
         )
-        .await;
-        if let Some(error) = first_failure {
-            return Err(E::Reader(error));
-        }
-        let capture = result.map_err(E::Embedding)?;
-        self.check_access().map_err(E::Reader)?;
+        .await
+        .map_err(E::Embedding)?;
         Ok(CapturedImportedKnowledgeSource {
             reader: self,
             capture,
@@ -93,61 +73,34 @@ impl CapturedImportedKnowledgeSource<'_, '_> {
     pub fn source_generation(&self) -> &KnowledgeGeneration {
         self.capture.source_generation()
     }
-    pub fn recheck(&self) -> Result<()> {
-        let mut first_failure = None;
-        let result = self.capture.recheck_guarded(self.reader.original, || {
-            guard(self.reader, &mut first_failure)
-        });
-        if let Some(error) = first_failure {
-            return Err(E::Reader(error));
-        }
-        result.map_err(E::Embedding)
-    }
     /// Read selected bodies from this exact retained Source pin.
     pub async fn read_selected_documents(
         &self,
         slugs: &[&str],
     ) -> Result<graphit_data::knowledge_search::KnowledgeSelectedDocuments> {
-        self.recheck()?;
-        let mut first_failure = None;
-        let result = self
-            .capture
-            .read_selected_documents_guarded(self.reader.original, slugs, || {
-                guard(self.reader, &mut first_failure)
-            })
-            .await;
-        if let Some(error) = first_failure {
-            return Err(E::Reader(error));
-        }
-        self.recheck()?;
-        result.map_err(E::Query)
+        self.capture
+            .read_selected_documents_guarded(self.reader.original, slugs, || Ok(()))
+            .await
+            .map_err(E::Query)
     }
 
     /// Some(empty) is a Removed batch; only None completes this cursor.
     /// An abandoned or failed read cannot be resumed as a healthy EOF.
     pub async fn next_documents(&self) -> Result<Option<Vec<KnowledgeDocument>>> {
-        self.recheck()?;
-        let mut first_failure = None;
-        let result = self
-            .capture
-            .next_documents_guarded(self.reader.original, || {
-                guard(self.reader, &mut first_failure)
-            })
-            .await;
-        if let Some(error) = first_failure {
-            return Err(E::Reader(error));
-        }
-        result.map_err(E::Embedding)
+        self.capture
+            .next_documents_guarded(self.reader.original, || Ok(()))
+            .await
+            .map_err(E::Embedding)
     }
 }
 
-/// Keeps physical content, the single pin and real Imported authority alive.
+/// Keeps physical content and the single SDK pin alive together.
 pub struct ImportedKnowledgePhysicalSource<'s, 'r, 'a> {
     semantic: &'s CapturedImportedKnowledgeSemantic<'r, 'a>,
     source: CapturedSourceReader,
 }
 impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
-    /// Capture physical content under the retained SDK snapshot and Imported authority.
+    /// Capture physical content under the retained SDK snapshot.
     pub async fn capture_physical_source(
         &self,
         policy: &SnapshotPolicy,
@@ -156,7 +109,6 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
         ImportedKnowledgePhysicalSource<'_, 'r, 'a>,
         ImportedKnowledgeSemanticError,
     > {
-        self.recheck_pins()?;
         let reader = self.imported_reader();
         let source = CapturedSourceReader::capture(
             &reader.root,
@@ -167,26 +119,15 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
         )
         .map_err(ImportedKnowledgeReadError::Io)
         .map_err(ImportedKnowledgeSemanticError::Reader)?;
-        let captured = ImportedKnowledgePhysicalSource {
+        Ok(ImportedKnowledgePhysicalSource {
             semantic: self,
             source,
-        };
-        captured.recheck().await?;
-        Ok(captured)
+        })
     }
 }
 impl ImportedKnowledgePhysicalSource<'_, '_, '_> {
-    /// Check the retained SDK pins and real authority around transport work.
-    pub async fn recheck(&self) -> std::result::Result<(), ImportedKnowledgeSemanticError> {
-        self.semantic.recheck_pins()
-    }
-    pub fn reader(
-        &self,
-    ) -> std::result::Result<&CapturedSourceReader, ImportedKnowledgeSemanticError> {
-        self.semantic
-            .recheck()
-            .map_err(ImportedKnowledgeSemanticError::Reader)?;
-        Ok(&self.source)
+    pub fn reader(&self) -> &CapturedSourceReader {
+        &self.source
     }
     pub fn generation(&self) -> &graphit_data::knowledge_index::KnowledgeGeneration {
         self.semantic.source_generation()
