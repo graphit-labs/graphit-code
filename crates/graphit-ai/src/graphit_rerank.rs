@@ -23,14 +23,7 @@ impl<'a> GraphitReranker<'a> {
         let endpoint = &descriptor.endpoint;
         if endpoint.trim().is_empty()
             || descriptor.max_documents == 0
-            || [
-                &descriptor.identity.service_revision,
-                &descriptor.identity.model,
-                &descriptor.identity.model_revision,
-                &descriptor.identity.recipe,
-            ]
-            .into_iter()
-            .any(|value| value.is_empty())
+            || descriptor.model.is_empty()
         {
             return Err(NativeRerankError::Policy);
         }
@@ -58,7 +51,7 @@ impl<'a> GraphitReranker<'a> {
         BatchScorer {
             client: self.client,
             endpoint: &self.descriptor.endpoint,
-            envelope: Envelope::Graphit(&self.descriptor.identity),
+            envelope: Envelope::Results,
             batch: self.limits.max_batch.min(self.descriptor.max_documents),
             limits: self.limits,
         }

@@ -328,7 +328,7 @@ async fn verified_user_index_through_project_selected_proxy_preserves_subject_an
             .unwrap()
             .unwrap()
     ));
-    assert_eq!(broker.requests(), [0, 0, 0]);
+    assert_eq!(broker.requests(), [0, 0]);
     let caller = issuer
         .authenticate_native(&caller, &verifier, &request)
         .await
@@ -339,7 +339,7 @@ async fn verified_user_index_through_project_selected_proxy_preserves_subject_an
     assert_eq!(payload(&absent)["lexical"]["state"], "no_corpus");
     assert!(payload(&absent).get("project").is_none());
     let warm = broker.requests();
-    assert_eq!(warm, [1, 1, 1]);
+    assert_eq!(warm, [1, 1]);
     assert_eq!(caller.identity().unwrap().subject, "native-fixture-sub");
     let write = &caller;
     let limits = write_limits(&source.server.0).unwrap_or_else(|error| panic!("{}", error.0));

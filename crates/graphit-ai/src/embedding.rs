@@ -24,6 +24,8 @@ pub enum EmbeddingError {
     Limit,
     Codec,
     Shape,
+    /// The response names another vector space than discovery did.
+    SpaceChanged,
     NonFinite,
     Allocation,
 }

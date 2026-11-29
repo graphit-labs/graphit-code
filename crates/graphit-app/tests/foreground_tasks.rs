@@ -517,7 +517,6 @@ impl Broker {
         });
         let router = Router::new()
             .route("/authorize", get(hosting::authorize))
-            .route("/.well-known/graphit-broker", get(broker_metadata))
             .route("/.well-known/openid-configuration", get(oidc))
             .route("/keys", get(keys))
             .route("/register", post(register))
@@ -546,19 +545,14 @@ impl Drop for Broker {
         self.server.abort();
     }
 }
-async fn broker_metadata(State(s): State<Arc<Issuer>>) -> Json<Value> {
+async fn oidc(State(s): State<Arc<Issuer>>) -> Json<Value> {
     let resources: Vec<&str> = if s.record_sources {
         vec![hosting::USER_RESOURCE]
     } else {
         vec![]
     };
     Json(
-        json!({"version":"1","issuer":s.origin,"authentication":{"type":"oidc","issuer":s.origin,"client_id":"native-client","scopes":["openid","profile"],"redirect_uri_path":"/callback","audiences":["broker-api"],"access_token_audience":"broker-api","mcp_resources":resources}}),
-    )
-}
-async fn oidc(State(s): State<Arc<Issuer>>) -> Json<Value> {
-    Json(
-        json!({"issuer":s.origin,"authorization_endpoint":format!("{}/authorize",s.origin),"registration_endpoint":format!("{}/register",s.origin),"token_endpoint":format!("{}/token",s.origin),"jwks_uri":format!("{}/keys",s.origin),"userinfo_endpoint":format!("{}/userinfo",s.origin),"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"id_token_signing_alg_values_supported":["EdDSA"]}),
+        json!({"issuer":s.origin,"scopes_supported":["openid","profile"],"graphit":{"client_id":"native-client","audience":"broker-api","redirect_path":"/callback","resources":resources,"services":{"storage":false}},"authorization_endpoint":format!("{}/authorize",s.origin),"registration_endpoint":format!("{}/register",s.origin),"token_endpoint":format!("{}/token",s.origin),"jwks_uri":format!("{}/keys",s.origin),"userinfo_endpoint":format!("{}/userinfo",s.origin),"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"id_token_signing_alg_values_supported":["EdDSA"]}),
     )
 }
 async fn keys(State(s): State<Arc<Issuer>>) -> Json<Value> {
@@ -667,14 +661,12 @@ async fn access(
         _ => unreachable!(),
     };
     if !allowed {
-        return (StatusCode::FORBIDDEN, Json(json!({})));
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":{"code":"forbidden","message":"denied"}})),
+        );
     }
-    (
-        StatusCode::OK,
-        Json(
-            json!({"subject":{"issuer":s.origin,"subject":"web-subject"},"authorization_revision":1,"project_id":v["project_id"],"module":module,"action":action}),
-        ),
-    )
+    (StatusCode::NO_CONTENT, Json(Value::Null))
 }
 fn client() -> reqwest::Client {
     reqwest::Client::builder()

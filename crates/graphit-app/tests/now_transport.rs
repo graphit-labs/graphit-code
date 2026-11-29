@@ -201,7 +201,7 @@ async fn malformed_utf8_json_envelope_and_oversize_are_terminal_not_skipped() {
     for broken in [
         vec![0xff, b'\n'],
         b"not-json\n".to_vec(),
-        b"{\"type\":\"welcome\",\"heartbeat_timeout_ns\":\"1000000000\"}\n".to_vec(),
+        b"{\"type\":\"welcome\"}\n".to_vec(),
         vec![b'x'; 129],
     ] {
         let f = fixture();

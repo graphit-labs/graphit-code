@@ -116,10 +116,8 @@ impl Fixture {
                             .into_response();
                     }
                     assert_eq!(headers.get("content-type").unwrap(), "application/json");
-                    let mut previous = received.lock().unwrap();
-                    let created = previous.is_none();
-                    *previous = Some(body);
-                    (if created { axum::http::StatusCode::CREATED } else { axum::http::StatusCode::OK }, axum::Json(json!({"instance_id":instance,"change":if created { "created" } else { "unchanged" },"created_at":1,"updated_at":1}))).into_response()
+                    *received.lock().unwrap() = Some(body);
+                    axum::http::StatusCode::NO_CONTENT.into_response()
                 }
             },
         );
@@ -148,7 +146,7 @@ impl Fixture {
                     if first["op"] == "publish" {
                         validate_publish(&first, &instance, &allowed_project, &version);
                         published.fetch_add(1, Ordering::SeqCst);
-                        socket.send(Message::Text(json!({"type":"welcome","heartbeat_timeout_ns":"4000000000"}).to_string().into())).await.unwrap();
+                        socket.send(Message::Text(json!({"type":"welcome"}).to_string().into())).await.unwrap();
                         publisher_ready.notify_one();
                         while let Some(Ok(next)) = socket.recv().await {
                             match next {
@@ -173,7 +171,7 @@ impl Fixture {
                     assert_eq!(first["version"], "feature/β");
                     assert_eq!(first["instance_id"], "a");
                     let project = &first["project_id"];
-                    socket.send(Message::Text(json!({"type":"welcome","heartbeat_timeout_ns":"4000000000"}).to_string().into())).await.unwrap();
+                    socket.send(Message::Text(json!({"type":"welcome"}).to_string().into())).await.unwrap();
                     let empty_section = json!({"availability":"available","items":[],"total":0,"has_more":false,"error":null});
                     let knowledge = json!({"availability":"available","items":(0..20).map(|i|json!({"slug":format!("guide-{i:02}"),"title":title,"updated_at":"9007199254740993001"})).collect::<Vec<_>>(),"total":9007199254740991_u64,"has_more":true,"error":null});
                     let now = json!({"project_id":project,"generated_at":"9007199254740993001","sections":{"tasks":empty_section,"sessions":empty_section,"memories":empty_section,"knowledge":knowledge}});

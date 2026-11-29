@@ -38,11 +38,13 @@ pub struct NowPublisherInput<'op> {
     pub heads: ProjectNowLimits,
 }
 
-/// Actual escaped command bytes and whole inbound control bytes, not RSS quotas.
+/// Actual escaped command bytes and whole inbound control bytes, not RSS quotas,
+/// and how often the current observation is published again.
 #[derive(Clone, Copy)]
 pub struct NowPublisherLimits {
     pub command_bytes: NonZeroUsize,
     pub control_bytes: NonZeroUsize,
+    pub cadence: Duration,
 }
 
 /// Retain an actual private cause without printing paths, credentials or payloads.
@@ -144,7 +146,7 @@ struct Publish<'a> {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Control {
-    Welcome { heartbeat_timeout_ns: String },
+    Welcome {},
     Error { code: NowRemoteCode },
 }
 struct ObjectControl(Control);
@@ -178,7 +180,6 @@ pub struct NowPublisher<'op, 'r> {
     project_id: ProjectId,
     version: &'op str,
     socket: Option<BoundedWebSocket<'op>>,
-    cadence: Duration,
     next_publication: Instant,
     observed: NowLocal,
     pending: Option<PendingObservation<'op>>,
@@ -191,6 +192,7 @@ fn admitted(service: &Service, original: &RequestContext<'_>) -> Result<(), NowP
 }
 
 /// Compose the principal's PROJECT Now, send the first publish, then await welcome.
+/// Liveness is WebSocket ping/pong: reading answers the Broker's pings.
 /// `service` is the principal's PresencePublish service; the caller retains it.
 pub async fn start_now_publisher<'op, 'r>(
     client: &WebSocketClient,
@@ -267,16 +269,14 @@ pub async fn start_now_publisher<'op, 'r>(
     let sent = socket.send(Message::Text(text)).await;
     admitted(service, original)?;
     sent?;
-    let (cadence, next_publication) = loop {
+    loop {
         admitted(service, original)?;
         let received = socket.receive().await;
         admitted(service, original)?;
         match received? {
             WebSocketRead::Message(Message::Text(text)) => {
                 match decode(&text, limits.control_bytes)? {
-                    Control::Welcome {
-                        heartbeat_timeout_ns,
-                    } => break negotiated_schedule(&heartbeat_timeout_ns, published_at)?,
+                    Control::Welcome {} => break,
                     Control::Error { code } => return Err(notice(code)),
                 }
             }
@@ -285,7 +285,10 @@ pub async fn start_now_publisher<'op, 'r>(
             WebSocketRead::Closed => return Err(NowPublisherError::Closed(1000)),
             _ => return Err(NowPublisherError::InvalidProtocol),
         }
-    };
+    }
+    let next_publication = published_at
+        .checked_add(limits.cadence)
+        .ok_or(NowPublisherError::InvalidProtocol)?;
     admitted(service, original)?;
     Ok(NowPublisher {
         service,
@@ -296,7 +299,6 @@ pub async fn start_now_publisher<'op, 'r>(
         project_id,
         version,
         socket: Some(socket),
-        cadence,
         next_publication,
         observed,
         pending: None,
@@ -345,7 +347,7 @@ impl NowPublisher<'_, '_> {
                     admitted(self.service, self.original)?;
                     sent?;
                     self.next_publication = Instant::now()
-                        .checked_add(self.cadence)
+                        .checked_add(self.limits.cadence)
                         .ok_or(NowPublisherError::InvalidProtocol)?;
                     self.pending = pending;
                     self.socket = Some(socket);
@@ -432,29 +434,6 @@ fn decode(text: &str, cap: NonZeroUsize) -> Result<Control, NowPublisherError> {
     serde_json::from_str::<ObjectControl>(text)
         .map(|v| v.0)
         .map_err(Into::into)
-}
-fn negotiated_schedule(
-    text: &str,
-    published_at: Instant,
-) -> Result<(Duration, Instant), NowPublisherError> {
-    if text.is_empty() || text.starts_with('0') || !text.bytes().all(|c| c.is_ascii_digit()) {
-        return Err(NowPublisherError::InvalidProtocol);
-    }
-    let timeout = text
-        .parse::<u128>()
-        .map_err(|_| NowPublisherError::InvalidProtocol)?;
-    u64::try_from(timeout / 1_000_000_000).map_err(|_| NowPublisherError::InvalidProtocol)?;
-    let half = timeout / 2;
-    if half == 0 || half >= timeout {
-        return Err(NowPublisherError::InvalidProtocol);
-    }
-    let seconds =
-        u64::try_from(half / 1_000_000_000).map_err(|_| NowPublisherError::InvalidProtocol)?;
-    let cadence = Duration::new(seconds, (half % 1_000_000_000) as u32);
-    let next = published_at
-        .checked_add(cadence)
-        .ok_or(NowPublisherError::InvalidProtocol)?;
-    Ok((cadence, next))
 }
 fn notice(code: NowRemoteCode) -> NowPublisherError {
     if code == NowRemoteCode::Backpressure {
@@ -562,10 +541,9 @@ mod tests {
     fn control_is_object_only_exact_and_maps_all_real_notices() {
         let cap = n(65536);
         for raw in [
-            r#"["welcome","2000"]"#,
-            r#"{"type":"welcome","heartbeat_timeout_ns":"2000","extra":1}"#,
-            r#"{"type":"welcome","type":"welcome","heartbeat_timeout_ns":"2000"}"#,
-            r#"{"type":"welcome","heartbeat_timeout_ns":2000}"#,
+            r#"["welcome"]"#,
+            r#"{"type":"welcome","heartbeat_timeout_ns":"2000"}"#,
+            r#"{"type":"welcome","type":"welcome"}"#,
             r#"{"type":"snapshot","project_id":"ignored","instances":[]}"#,
             r#"{"type":"error","code":"invented"}"#,
         ] {
@@ -606,7 +584,7 @@ mod tests {
                 );
             }
         }
-        let raw = r#"{"type":"welcome","heartbeat_timeout_ns":"2000"}"#;
+        let raw = r#"{"type":"welcome"}"#;
         assert!(decode(raw, n(raw.len())).is_ok());
         assert!(matches!(
             decode(raw, n(raw.len() - 1)),
@@ -616,40 +594,6 @@ mod tests {
             closed(CloseCode::Again),
             NowPublisherError::RecoveryRequired(NowRecoveryCause::Close(1013))
         ));
-    }
-
-    #[test]
-    fn cadence_preserves_decimal_precision_and_rejects_nonrepresentable_timeouts() {
-        assert_eq!(
-            negotiated_schedule("9007199254740993001", Instant::now())
-                .unwrap()
-                .0,
-            Duration::new(4_503_599_627, 370_496_500)
-        );
-        assert_eq!(
-            negotiated_schedule("3", Instant::now()).unwrap().0,
-            Duration::from_nanos(1)
-        );
-        for bad in [
-            "",
-            "0",
-            "1",
-            "01",
-            "-2",
-            "+2",
-            "2.0",
-            "2e3",
-            "340282366920938463463374607431768211455",
-            "18446744073709551616000000000",
-        ] {
-            assert!(
-                matches!(
-                    negotiated_schedule(bad, Instant::now()),
-                    Err(NowPublisherError::InvalidProtocol)
-                ),
-                "{bad}"
-            );
-        }
     }
 
     #[test]

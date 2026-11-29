@@ -564,7 +564,7 @@ async fn native_user_gates_skip_invalid_native_and_absence_is_explicit() {
         )
         .unwrap();
         assert!(!scope.runtime_root().exists());
-        assert_eq!(broker.requests(), [0; 3]);
+        assert_eq!(broker.requests(), [0; 2]);
         connection.cancel().await.unwrap();
         source.server.shutdown().await.unwrap();
         serving.await.unwrap().unwrap();
@@ -992,7 +992,7 @@ async fn native_inflight_recipient_eof_preserves_pulse_and_join() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(broker.requests(), [1, 0, 0]);
+    assert_eq!(broker.requests(), [1, 0]);
     let accepted = *receiver.borrow();
     assert!(accepted > before);
     // The recipient closes while the real verifier awaits discovery.

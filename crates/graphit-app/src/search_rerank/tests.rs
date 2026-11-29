@@ -1,5 +1,5 @@
 use super::*;
-use graphit_auth::{broker::BrokerModelIdentity, profile::DirectProtocol};
+use graphit_auth::profile::DirectProtocol;
 use graphit_core::file_lock::Cancellation;
 use graphit_http::client::{ClientPolicy, Limits};
 use serde_json::json;
@@ -91,20 +91,12 @@ fn resources<'a>(
 fn descriptor(endpoint: &str) -> BrokerRerankService {
     BrokerRerankService {
         endpoint: endpoint.to_owned(),
-        identity: BrokerModelIdentity {
-            service_revision: "service-v3".into(),
-            model: "fixture-cross-encoder".into(),
-            model_revision: "model-v7".into(),
-            recipe: "fixture-query-document-v1".into(),
-        },
+        model: "fixture-cross-encoder".into(),
         max_documents: 2,
     }
 }
 fn broker_response(results: serde_json::Value) -> serde_json::Value {
-    json!({"results":results,"graphit":{
-        "revision":"service-v3","model":"fixture-cross-encoder",
-        "model_revision":"model-v7","recipe":"fixture-query-document-v1"
-    }})
+    json!({"results":results,"model":"fixture-cross-encoder"})
 }
 
 #[tokio::test]
@@ -353,51 +345,5 @@ async fn original_cancel_and_deadline_fail_before_network_without_replacement_co
         );
         assert_eq!(error.effect(), NetworkEffect::NotSent);
         assert!(tcp.server.await.unwrap().is_empty());
-    }
-}
-
-#[tokio::test]
-async fn broker_rejects_missing_duplicate_or_different_service_and_model_identity() {
-    let rows = json!([{"index":0,"relevance_score":0.9}]);
-    let valid = broker_response(rows.clone());
-    let mut bodies = Vec::new();
-    for field in ["revision", "model", "model_revision", "recipe"] {
-        let mut changed = valid.clone();
-        changed["graphit"][field] = json!("different-captured-identity");
-        bodies.push(changed.to_string());
-        let mut missing = valid.clone();
-        missing["graphit"].as_object_mut().unwrap().remove(field);
-        bodies.push(missing.to_string());
-    }
-    bodies.push(json!({"results":rows}).to_string());
-    bodies.push(valid.to_string().replace(
-        "\"revision\":\"service-v3\"",
-        "\"revision\":\"service-v3\",\"revision\":\"service-v3\"",
-    ));
-    let identity = valid["graphit"].to_string();
-    bodies.push(format!(
-        "{{\"graphit\":{identity},\"graphit\":{identity},\"results\":{}}}",
-        valid["results"],
-    ));
-    for body in bodies {
-        let tcp = wire::fixture(vec![wire::Reply {
-            status: 200,
-            body,
-            delay: Duration::ZERO,
-        }])
-        .await;
-        let cancel = Cancellation::default();
-        let ctx = request(&cancel, Instant::now() + Duration::from_secs(30));
-        let auth = AuthFixture::broker(&ctx, &tcp.origin);
-        let selection = auth.service(ServicePurpose::Rerank);
-        let http = client(&tcp.origin);
-        let descriptor = descriptor(&tcp.origin);
-        let selected = resources(&http, Some(&descriptor), 1);
-        let error = score(ctx.snapshot(), &selection, &selected, "q", &["a"])
-            .await
-            .unwrap_err();
-        assert!(matches!(error.cause, Failure::Broker(_)));
-        assert_eq!(error.effect(), NetworkEffect::MayHaveApplied);
-        assert_eq!(tcp.server.await.unwrap().len(), 1);
     }
 }

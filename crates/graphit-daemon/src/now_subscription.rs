@@ -22,7 +22,6 @@ use std::{
     fmt,
     io::{self, Write},
     num::NonZeroUsize,
-    time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
 
@@ -256,9 +255,7 @@ impl<'de> Deserialize<'de> for RemoteNowInstance {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Incoming {
-    Welcome {
-        heartbeat_timeout_ns: String,
-    },
+    Welcome {},
     Snapshot {
         project_id: ProjectId,
         instances: Vec<RemoteNowInstance>,
@@ -278,19 +275,12 @@ struct Subscribe<'a> {
     version: Option<&'a str>,
 }
 
-#[derive(Serialize)]
-struct Heartbeat {
-    op: &'static str,
-}
-
 /// Borrows the caller-owned service. It spawns no task and caches no old view.
 pub struct NowSubscription<'op, 'r> {
     service: &'op Service,
     original: &'op RequestContext<'r>,
     config: NowSubscriptionConfig<'op>,
     socket: Option<BoundedWebSocket<'op>>,
-    heartbeat: Duration,
-    next_heartbeat: Instant,
 }
 
 fn admitted(service: &Service, original: &RequestContext<'_>) -> Result<(), NowSubscriptionError> {
@@ -378,16 +368,14 @@ async fn start_authorized<'op, 'r>(
     admitted(service, original)?;
     sent?;
     // The server cannot send welcome until the first subscribe was admitted.
-    let heartbeat = loop {
+    loop {
         admitted(service, original)?;
         let message = socket.receive().await;
         admitted(service, original)?;
         match message? {
             WebSocketRead::Message(Message::Text(text)) => {
                 match decode(&text, config.snapshot_bytes)? {
-                    Incoming::Welcome {
-                        heartbeat_timeout_ns,
-                    } => break cadence(&heartbeat_timeout_ns)?,
+                    Incoming::Welcome {} => break,
                     Incoming::Error { code } => return Err(notice(code)),
                     _ => return Err(NowSubscriptionError::InvalidProtocol),
                 }
@@ -397,18 +385,13 @@ async fn start_authorized<'op, 'r>(
             WebSocketRead::Closed => return Err(NowSubscriptionError::Closed(1000)),
             _ => return Err(NowSubscriptionError::InvalidProtocol),
         }
-    };
-    let next_heartbeat = Instant::now()
-        .checked_add(heartbeat)
-        .ok_or(NowSubscriptionError::InvalidProtocol)?;
+    }
     admitted(service, original)?;
     Ok(NowSubscription {
         service,
         original,
         config,
         socket: Some(socket),
-        heartbeat,
-        next_heartbeat,
     })
 }
 
@@ -445,6 +428,7 @@ pub fn decode_now_snapshot(
 impl NowSubscription<'_, '_> {
     /// Each result replaces the whole view. Every error withdraws the old view and
     /// ends this owner; callers must remove their previous displayed snapshot.
+    /// Liveness is WebSocket ping/pong: reading answers the Broker's pings.
     pub async fn next(&mut self) -> Result<RemoteNowSnapshot, NowSubscriptionError> {
         let mut socket = self
             .socket
@@ -452,23 +436,9 @@ impl NowSubscription<'_, '_> {
             .ok_or(NowSubscriptionError::Closed(1000))?;
         loop {
             admitted(self.service, self.original)?;
-            let received = socket.receive_until(self.next_heartbeat).await;
+            let received = socket.receive().await;
             admitted(self.service, self.original)?;
             match received? {
-                WebSocketRead::Wakeup => {
-                    let heartbeat = encode_command(
-                        &Heartbeat { op: "heartbeat" },
-                        self.original,
-                        self.config.command_bytes,
-                    )?;
-                    admitted(self.service, self.original)?;
-                    let sent = socket.send(Message::Text(heartbeat)).await;
-                    admitted(self.service, self.original)?;
-                    sent?;
-                    self.next_heartbeat = Instant::now()
-                        .checked_add(self.heartbeat)
-                        .ok_or(NowSubscriptionError::InvalidProtocol)?;
-                }
                 WebSocketRead::Message(Message::Text(text)) => {
                     match decode(&text, self.config.snapshot_bytes)? {
                         Incoming::Snapshot {
@@ -565,23 +535,6 @@ fn valid_instance(text: &str) -> bool {
 fn valid_version(text: &str) -> bool {
     !text.trim().is_empty() && text.chars().all(|c| !c.is_control())
 }
-fn cadence(text: &str) -> Result<Duration, NowSubscriptionError> {
-    if text.is_empty() || text.starts_with('0') || !text.bytes().all(|c| c.is_ascii_digit()) {
-        return Err(NowSubscriptionError::InvalidProtocol);
-    }
-    let timeout = text
-        .parse::<u128>()
-        .map_err(|_| NowSubscriptionError::InvalidProtocol)?;
-    let half = timeout / 2;
-    if half == 0 || half >= timeout {
-        return Err(NowSubscriptionError::InvalidProtocol);
-    }
-    let seconds =
-        u64::try_from(half / 1_000_000_000).map_err(|_| NowSubscriptionError::InvalidProtocol)?;
-    // Verify that the whole advertised duration is representable as well.
-    u64::try_from(timeout / 1_000_000_000).map_err(|_| NowSubscriptionError::InvalidProtocol)?;
-    Ok(Duration::new(seconds, (half % 1_000_000_000) as u32))
-}
 fn checked_snapshot(
     project_id: ProjectId,
     instances: Vec<RemoteNowInstance>,
@@ -677,6 +630,7 @@ mod tests {
     use super::*;
     use graphit_core::file_lock::Cancellation;
     use graphit_hub::native::ContentLimits;
+    use std::time::{Duration, Instant};
 
     fn n(value: usize) -> NonZeroUsize {
         NonZeroUsize::new(value).unwrap()
@@ -742,35 +696,11 @@ mod tests {
     }
 
     #[test]
-    fn welcome_cadence_is_exact_checked_half_without_a_new_interval_or_ttl() {
-        assert_eq!(cadence("3").unwrap(), Duration::from_nanos(1));
-        assert_eq!(
-            cadence("600000001").unwrap(),
-            Duration::from_nanos(300000000)
-        );
-        for invalid in [
-            "",
-            "0",
-            "1",
-            "01",
-            "-1",
-            "+2",
-            "2.0",
-            "2e9",
-            " 2",
-            "340282366920938463463374607431768211456",
-        ] {
-            assert!(cadence(invalid).is_err(), "{invalid}");
-        }
-        assert!(cadence(&format!("{}000000000", u128::from(u64::MAX) + 1)).is_err());
-    }
-
-    #[test]
     fn private_envelopes_reject_nonobjects_duplicates_unknowns_and_invented_codes() {
         for text in [
-            r#"["welcome","600"]"#,
-            r#"{"type":"welcome","heartbeat_timeout_ns":"600","type":"welcome"}"#,
-            r#"{"type":"welcome","heartbeat_timeout_ns":"600","extra":1}"#,
+            r#"["welcome"]"#,
+            r#"{"type":"welcome","type":"welcome"}"#,
+            r#"{"type":"welcome","heartbeat_timeout_ns":"600"}"#,
             r#"{"type":"error","code":"unavailable"}"#,
             r#"{"type":"error","code":"closed","code":"closed"}"#,
             r#"{"type":"snapshot","project_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","instances":[["native","main",{}]]}"#,
@@ -909,7 +839,7 @@ mod tests {
         for bytes in [
             &b"[]"[..],
             &b"PRIVATE_MALFORMED_JSON"[..],
-            &br#"{"type":"welcome","heartbeat_timeout_ns":"600"}"#[..],
+            &br#"{"type":"welcome"}"#[..],
             &br#"{"type":"error","code":"forbidden"}"#[..],
             &br#"{"type":"snapshot","type":"snapshot","project_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","instances":[]}"#[..],
             &br#"{"type":"snapshot","project_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","instances":[],"extra":"PRIVATE_DATA"}"#[..],

@@ -714,12 +714,10 @@ async fn synced_broker_skill_is_below_local_rules_and_deactivation_restores_defa
                             "Bearer fixture-token"
                         );
                         match phase {
-                            0 => axum::Json(
-                                json!({"version":1,"templates":{NAME:"Broker {{ brand }}."}}),
-                            )
-                            .into_response(),
+                            0 => axum::Json(json!({"templates":{NAME:"Broker {{ brand }}."}}))
+                                .into_response(),
                             1 => axum::http::StatusCode::UNAUTHORIZED.into_response(),
-                            _ => axum::Json(json!({"version":1,"templates":{}})).into_response(),
+                            _ => axum::Json(json!({"templates":{}})).into_response(),
                         }
                     }
                 }),

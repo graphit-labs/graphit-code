@@ -28,13 +28,6 @@ pub(super) fn backend(endpoint: &str) -> BrokerProjectAccess {
             max_certificates: 2,
             max_certificate_bytes: 8192,
         },
-        JsonLimits {
-            bytes: 32768,
-            nodes: 256,
-            depth: 16,
-            scalar_bytes: 8192,
-            collection_entries: 64,
-        },
     )
     .unwrap()
 }

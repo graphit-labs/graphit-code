@@ -133,8 +133,7 @@ impl Server {
         .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let metadata=json!({"version":"1","issuer":origin,"authentication":{"type":"oidc","issuer":origin,"client_id":"graphit-cli","scopes":["openid","profile"],"redirect_uri_path":"/callback","audiences":["broker-api"],"access_token_audience":"broker-api","mcp_resources":["https://mcp.example/graphit"]}}).to_string();
-        let standard=json!({"issuer":origin,"authorization_endpoint":format!("{origin}/authorize"),"registration_endpoint":format!("{origin}/register"),"token_endpoint":format!("{origin}/token"),"jwks_uri":format!("{origin}/keys"),"userinfo_endpoint":format!("{origin}/userinfo"),"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"id_token_signing_alg_values_supported":["EdDSA"]}).to_string();
+        let standard=json!({"issuer":origin,"scopes_supported":["openid","profile"],"graphit":{"client_id":"graphit-cli","audience":"broker-api","redirect_path":"/callback","resources":["https://mcp.example/graphit"],"services":{"storage":false}},"authorization_endpoint":format!("{origin}/authorize"),"registration_endpoint":format!("{origin}/register"),"token_endpoint":format!("{origin}/token"),"jwks_uri":format!("{origin}/keys"),"userinfo_endpoint":format!("{origin}/userinfo"),"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"id_token_signing_alg_values_supported":["EdDSA"]}).to_string();
         let keys=json!({"keys":[{"kty":"OKP","crv":"Ed25519","x":URL_SAFE_NO_PAD.encode(key.public_key().as_ref()),"kid":"actual","alg":"EdDSA","use":"sig","key_ops":["verify"]}]}).to_string();
         let counts = Arc::new(Mutex::new(BTreeMap::<String, usize>::new()));
         let seen = Arc::clone(&counts);
@@ -144,7 +143,7 @@ impl Server {
                 tokio::select! {
                     accepted=listener.accept()=>{
                         let Ok((mut socket,_))=accepted else {break};
-                        let counts=Arc::clone(&seen);let metadata=metadata.clone();let standard=standard.clone();let keys=keys.clone();
+                        let counts=Arc::clone(&seen);let standard=standard.clone();let keys=keys.clone();
                         sockets.spawn(async move {
                             let mut input=Vec::new();let mut buffer=[0u8;1024];
                             while !input.windows(4).any(|b|b==b"\r\n\r\n") {
@@ -155,7 +154,6 @@ impl Server {
                             let Some(path)=request.lines().next().and_then(|l|l.split_whitespace().nth(1)) else {return};
                             *counts.lock().unwrap().entry(path.into()).or_default()+=1;
                             let (status,body)=match path {
-                                "/.well-known/graphit-broker"=>(200,metadata),
                                 "/.well-known/openid-configuration"=>(200,standard),
                                 "/keys"=>(200,keys),
                                 "/register"=>(201,json!({"client_id":"web-client"}).to_string()),

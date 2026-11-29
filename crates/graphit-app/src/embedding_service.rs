@@ -590,6 +590,7 @@ fn embedding_kind(error: EmbeddingError) -> ModelErrorKind {
         EmbeddingError::Codec | EmbeddingError::Shape | EmbeddingError::NonFinite => {
             ModelErrorKind::Output
         }
+        EmbeddingError::SpaceChanged => ModelErrorKind::ConfigChanged,
     }
 }
 

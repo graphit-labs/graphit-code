@@ -308,7 +308,6 @@ impl Broker {
             calls_changed: tokio::sync::Notify::new(),
         });
         let router = Router::new()
-            .route("/.well-known/graphit-broker", get(metadata))
             .route("/.well-known/openid-configuration", get(oidc))
             .route("/keys", get(keys))
             .route("/v1/project/access/authorize", post(access))
@@ -328,14 +327,9 @@ impl Broker {
         self.task.await.unwrap()
     }
 }
-async fn metadata(State(s): State<Arc<BrokerState>>) -> Json<Value> {
-    Json(
-        json!({"version":"1","issuer":s.origin,"authentication":{"type":"oidc","issuer":s.origin,"client_id":"graphit-cli","scopes":["openid","profile"],"redirect_uri_path":"/callback","audiences":["broker-api"],"access_token_audience":"broker-api","mcp_resources":[RESOURCE]}}),
-    )
-}
 async fn oidc(State(s): State<Arc<BrokerState>>) -> Json<Value> {
     Json(
-        json!({"issuer":s.origin,"authorization_endpoint":format!("{}/authorize",s.origin),"registration_endpoint":format!("{}/register",s.origin),"token_endpoint":format!("{}/token",s.origin),"jwks_uri":format!("{}/keys",s.origin),"userinfo_endpoint":format!("{}/userinfo",s.origin),"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"id_token_signing_alg_values_supported":["EdDSA"]}),
+        json!({"issuer":s.origin,"scopes_supported":["openid","profile"],"graphit":{"client_id":"graphit-cli","audience":"broker-api","redirect_path":"/callback","resources":[RESOURCE],"services":{"storage":false}},"authorization_endpoint":format!("{}/authorize",s.origin),"registration_endpoint":format!("{}/register",s.origin),"token_endpoint":format!("{}/token",s.origin),"jwks_uri":format!("{}/keys",s.origin),"userinfo_endpoint":format!("{}/userinfo",s.origin),"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"id_token_signing_alg_values_supported":["EdDSA"]}),
     )
 }
 async fn keys(State(s): State<Arc<BrokerState>>) -> Json<Value> {
@@ -350,28 +344,21 @@ async fn access(
 ) -> (StatusCode, Json<Value>) {
     assert_eq!(v["module"], "knowledge");
     assert_eq!(v["action"], "read");
-    let raw = headers[header::AUTHORIZATION]
-        .to_str()
-        .unwrap()
-        .strip_prefix("Bearer ")
-        .unwrap();
-    let claims: Value = serde_json::from_slice(
-        &URL_SAFE_NO_PAD
-            .decode(raw.split('.').nth(1).unwrap())
-            .unwrap(),
-    )
-    .unwrap();
+    assert!(
+        headers[header::AUTHORIZATION]
+            .to_str()
+            .unwrap()
+            .starts_with("Bearer ")
+    );
     s.calls.fetch_add(1, Ordering::SeqCst);
     s.calls_changed.notify_waiters();
     if !s.allowed.load(Ordering::SeqCst) {
-        return (StatusCode::FORBIDDEN, Json(json!({})));
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":{"code":"forbidden","message":"denied"}})),
+        );
     }
-    (
-        StatusCode::OK,
-        Json(
-            json!({"subject":{"issuer":s.origin,"subject":claims["sub"]},"authorization_revision":1,"project_id":v["project_id"],"module":"knowledge","action":"read"}),
-        ),
-    )
+    (StatusCode::NO_CONTENT, Json(Value::Null))
 }
 fn seed_policy() -> StartupPolicy {
     let permissions: Vec<_> = [
@@ -1505,7 +1492,6 @@ fn incoming_partial_permissions(binding: NativeBinding) {
                             },
                         },
                         network,
-                        json,
                     )
                     .unwrap(),
                 );

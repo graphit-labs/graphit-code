@@ -1,4 +1,4 @@
-//! Read and publish the captured installation's historical inventory with real Auth and HTTP gates.
+//! Publish the captured installation's historical inventory with real Auth and HTTP gates.
 //! This SDK does not grant Broker access or describe live presence.
 #![cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 
@@ -7,9 +7,7 @@ use crate::{
     maintained_inventory::{MaintainedProjectVersions, read_maintained_inventory},
 };
 use graphit_auth::{Principal, Service, ServiceBinding, ServicePurpose, ServiceUseError};
-use graphit_core::{
-    artifact_store::StoreOwner, installation_identity::InstallationId, project_identity::ProjectId,
-};
+use graphit_core::{artifact_store::StoreOwner, installation_identity::InstallationId};
 use graphit_http::client::{
     BoundedClient, GuardedNetworkError, NetworkEffect, NetworkError, NetworkRequest,
     NetworkRequestContext,
@@ -17,20 +15,11 @@ use graphit_http::client::{
 use graphit_hub::policy::RequestContext;
 use http::{HeaderMap, HeaderValue, Method, header};
 use serde::{
-    Deserialize, Serialize, Serializer,
+    Serialize, Serializer,
     ser::{SerializeSeq, SerializeStruct},
 };
-use std::{collections::HashSet, error::Error, fmt, io};
+use std::{error::Error, fmt, io};
 use url::Url;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OwnInventory {
-    pub instance_id: InstallationId,
-    pub projects: Vec<MaintainedProjectVersions>,
-    /// Nonnegative UTC epoch microseconds supplied by the Broker.
-    pub created_at: i64,
-    pub updated_at: i64,
-}
 
 /// Real admission causes remain available without appearing in diagnostics.
 pub enum InventoryAdmissionFailure {
@@ -62,123 +51,6 @@ impl Error for InventoryAdmissionFailure {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InventoryRemoteCode {
-    Unauthenticated,
-    Forbidden,
-    InvalidInventory,
-    OwnerConflict,
-    NotFound,
-    AuthenticationUnavailable,
-    AuthorizationUnavailable,
-    InvalidPolicy,
-    InventoryUnavailable,
-    Closed,
-    OutcomeUncertain,
-    Deadline,
-    MethodNotAllowed,
-}
-impl InventoryRemoteCode {
-    fn matches_status(self, status: u16) -> bool {
-        use InventoryRemoteCode::*;
-        matches!(
-            (status, self),
-            (401, Unauthenticated)
-                | (403, Forbidden)
-                | (400, InvalidInventory)
-                | (409, OwnerConflict)
-                | (404, NotFound)
-                | (
-                    503,
-                    AuthenticationUnavailable
-                        | AuthorizationUnavailable
-                        | InvalidPolicy
-                        | InventoryUnavailable
-                        | Closed
-                        | OutcomeUncertain
-                )
-                | (504, Deadline)
-                | (405, MethodNotAllowed)
-        )
-    }
-}
-
-pub enum OwnInventoryReadFailure {
-    Admission {
-        source: InventoryAdmissionFailure,
-        effect: NetworkEffect,
-    },
-    Network {
-        source: NetworkError,
-        effect: NetworkEffect,
-    },
-    InvalidResponse {
-        effect: NetworkEffect,
-    },
-    /// NotFound also describes a missing route; it never establishes an empty inventory.
-    Remote {
-        status: u16,
-        code: InventoryRemoteCode,
-        effect: NetworkEffect,
-    },
-}
-impl OwnInventoryReadFailure {
-    pub fn effect(&self) -> NetworkEffect {
-        match self {
-            Self::Admission { effect, .. }
-            | Self::Network { effect, .. }
-            | Self::InvalidResponse { effect }
-            | Self::Remote { effect, .. } => *effect,
-        }
-    }
-    fn admission(source: InventoryAdmissionFailure, effect: NetworkEffect) -> Self {
-        Self::Admission { source, effect }
-    }
-}
-impl fmt::Debug for OwnInventoryReadFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Admission { effect, .. } => {
-                f.debug_struct("Admission").field("effect", effect).finish()
-            }
-            Self::Network { source, effect } => f
-                .debug_struct("Network")
-                .field("source", source)
-                .field("effect", effect)
-                .finish(),
-            Self::InvalidResponse { effect } => f
-                .debug_struct("InvalidResponse")
-                .field("effect", effect)
-                .finish(),
-            Self::Remote {
-                status,
-                code,
-                effect,
-            } => f
-                .debug_struct("Remote")
-                .field("status", status)
-                .field("code", code)
-                .field("effect", effect)
-                .finish(),
-        }
-    }
-}
-impl fmt::Display for OwnInventoryReadFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
-    }
-}
-impl Error for OwnInventoryReadFailure {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Admission { source, .. } => Some(source),
-            Self::Network { source, .. } => Some(source),
-            _ => None,
-        }
-    }
-}
-
 fn recheck(
     service: &Service,
     original: &RequestContext<'_>,
@@ -189,17 +61,14 @@ fn recheck(
         .check()
         .map_err(InventoryAdmissionFailure::Scope)
 }
-/// The Broker inventory endpoint and bearer of an inventory service.
-fn inventory_target(
-    service: &Service,
-    purpose: ServicePurpose,
-) -> Result<(&str, &str), InventoryAdmissionFailure> {
+/// The Broker inventory endpoint and bearer of the InventoryPublish service.
+fn inventory_target(service: &Service) -> Result<(&str, &str), InventoryAdmissionFailure> {
     match service.binding() {
         ServiceBinding::BrokerInventory {
-            purpose: bound,
+            purpose: ServicePurpose::InventoryPublish,
             endpoint,
             ..
-        } if *bound == purpose => Ok((
+        } => Ok((
             endpoint,
             service
                 .credential()
@@ -215,224 +84,6 @@ fn inventory_url(endpoint: &str, id: &InstallationId) -> Result<Url, ()> {
         .pop_if_empty()
         .extend(["v1", "instances", id.as_str(), "inventory"]);
     Ok(url)
-}
-
-/// Read with `principal`'s inventory service. Bounds and origin policy are supplied by the
-/// existing BoundedClient. No request is retried.
-pub async fn read_own_inventory(
-    client: &BoundedClient,
-    service: &DaemonAuth,
-    principal: &Principal,
-    original: &RequestContext<'_>,
-) -> Result<OwnInventory, OwnInventoryReadFailure> {
-    let not_sent = |e| OwnInventoryReadFailure::admission(e, NetworkEffect::NotSent);
-    original
-        .snapshot()
-        .check()
-        .map_err(|e| not_sent(InventoryAdmissionFailure::Scope(e)))?;
-    let StoreOwner::Installation { installation_id } = service.installation().owner() else {
-        return Err(not_sent(InventoryAdmissionFailure::UnexpectedBinding));
-    };
-    let selected = service
-        .issuer()
-        .service(principal, ServicePurpose::InventoryRead)
-        .map_err(|e| not_sent(InventoryAdmissionFailure::Auth(e)))?;
-    let mut gate = || recheck(&selected, original);
-    gate().map_err(not_sent)?;
-    let (endpoint, credential) =
-        inventory_target(&selected, ServicePurpose::InventoryRead).map_err(not_sent)?;
-    let url = inventory_url(endpoint, installation_id)
-        .map_err(|_| not_sent(InventoryAdmissionFailure::UnexpectedBinding))?;
-    let mut bearer = HeaderValue::from_str(&format!("Bearer {credential}")).map_err(|_| {
-        OwnInventoryReadFailure::Network {
-            source: NetworkError::Encoding,
-            effect: NetworkEffect::NotSent,
-        }
-    })?;
-    bearer.set_sensitive(true);
-    let mut headers = HeaderMap::new();
-    headers.insert(header::AUTHORIZATION, bearer);
-    let response = client
-        .execute_guarded(
-            NetworkRequest {
-                method: Method::GET,
-                url: url.as_str(),
-                headers: &headers,
-                body: &[],
-            },
-            NetworkRequestContext::with_deadline(original.deadline(), original.cancellation()),
-            &mut gate,
-        )
-        .await
-        .map_err(|e| match e {
-            GuardedNetworkError::Network { source, effect } => {
-                OwnInventoryReadFailure::Network { source, effect }
-            }
-            GuardedNetworkError::Admission { source, effect } => {
-                OwnInventoryReadFailure::Admission { source, effect }
-            }
-        })?;
-    let effect = NetworkEffect::MayHaveApplied;
-    gate().map_err(|e| OwnInventoryReadFailure::admission(e, effect))?;
-    let result = if response.status().as_u16() == 200 {
-        decode_inventory(response.body(), installation_id)
-            .map_err(|_| OwnInventoryReadFailure::InvalidResponse { effect })
-    } else {
-        let status = response.status().as_u16();
-        let challenge_valid = status != 401
-            || response
-                .headers()
-                .get(header::WWW_AUTHENTICATE)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.split_whitespace().next())
-                .is_some_and(|v| v.eq_ignore_ascii_case("Bearer"));
-        match decode_remote(response.body(), status) {
-            Ok(code) if challenge_valid => Err(OwnInventoryReadFailure::Remote {
-                status,
-                code,
-                effect,
-            }),
-            _ => Err(OwnInventoryReadFailure::InvalidResponse { effect }),
-        }
-    };
-    gate().map_err(|e| OwnInventoryReadFailure::admission(e, effect))?;
-    result
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WireInventory {
-    instance_id: String,
-    projects: Vec<WireProject>,
-    created_at: i64,
-    updated_at: i64,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WireProject {
-    project_id: ProjectId,
-    versions: Vec<String>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WireError {
-    error: WireErrorCode,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WireErrorCode {
-    code: InventoryRemoteCode,
-}
-fn decode_inventory(bytes: &[u8], expected: &InstallationId) -> Result<OwnInventory, ()> {
-    let wire: WireInventory = serde_json::from_slice(bytes).map_err(|_| ())?;
-    let instance_id = InstallationId::new(&wire.instance_id).map_err(|_| ())?;
-    if instance_id.as_str() != wire.instance_id
-        || &instance_id != expected
-        || wire.created_at < 0
-        || wire.updated_at < 0
-    {
-        return Err(());
-    }
-    let mut projects = Vec::new();
-    projects.try_reserve(wire.projects.len()).map_err(|_| ())?;
-    let mut ids = HashSet::new();
-    ids.try_reserve(wire.projects.len()).map_err(|_| ())?;
-    for p in wire.projects {
-        if !ids.insert(p.project_id) || p.versions.is_empty() {
-            return Err(());
-        }
-        let mut versions = HashSet::new();
-        versions.try_reserve(p.versions.len()).map_err(|_| ())?;
-        for version in &p.versions {
-            if version.is_empty()
-                || version.trim() != version
-                || version.chars().any(char::is_control)
-                || !versions.insert(version.as_str())
-            {
-                return Err(());
-            }
-        }
-        projects.push(MaintainedProjectVersions {
-            project_id: p.project_id,
-            versions: p.versions,
-        });
-    }
-    Ok(OwnInventory {
-        instance_id,
-        projects,
-        created_at: wire.created_at,
-        updated_at: wire.updated_at,
-    })
-}
-fn decode_remote(bytes: &[u8], status: u16) -> Result<InventoryRemoteCode, ()> {
-    let wire: WireError = serde_json::from_slice(bytes).map_err(|_| ())?;
-    wire.error
-        .code
-        .matches_status(status)
-        .then_some(wire.error.code)
-        .ok_or(())
-}
-
-/// A confirmed change reported by the Broker, not a local prediction of a remote write.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OwnInventoryChange {
-    Created,
-    Updated,
-    Unchanged,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct OwnInventoryPublication {
-    pub instance_id: InstallationId,
-    pub change: OwnInventoryChange,
-    /// Nonnegative UTC epoch microseconds supplied by the Broker.
-    pub created_at: i64,
-    pub updated_at: i64,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InventoryPublicationRemoteCode {
-    InvalidJson,
-    InvalidInventory,
-    BodyTooLarge,
-    Unauthenticated,
-    Forbidden,
-    OwnerConflict,
-    NotFound,
-    AuthenticationUnavailable,
-    AuthorizationUnavailable,
-    InvalidPolicy,
-    RegistrationUnavailable,
-    Closed,
-    OutcomeUncertain,
-    Deadline,
-    MethodNotAllowed,
-}
-impl InventoryPublicationRemoteCode {
-    fn matches_status(self, status: u16) -> bool {
-        use InventoryPublicationRemoteCode::*;
-        matches!(
-            (status, self),
-            (400, InvalidJson | InvalidInventory | BodyTooLarge)
-                | (401, Unauthenticated)
-                | (403, Forbidden)
-                | (409, OwnerConflict)
-                | (404, NotFound)
-                | (
-                    503,
-                    AuthenticationUnavailable
-                        | AuthorizationUnavailable
-                        | InvalidPolicy
-                        | RegistrationUnavailable
-                        | Closed
-                        | OutcomeUncertain
-                )
-                | (504, Deadline)
-                | (405, MethodNotAllowed)
-        )
-    }
 }
 
 /// Failures preserve real causes and the possibility of a write after native send.
@@ -456,9 +107,9 @@ pub enum OwnInventoryPublicationFailure {
     InvalidResponse {
         effect: NetworkEffect,
     },
+    /// The Broker's error `code`; clients decide on the code, never the status.
     Remote {
-        status: u16,
-        code: InventoryPublicationRemoteCode,
+        code: String,
         effect: NetworkEffect,
     },
 }
@@ -498,13 +149,8 @@ impl fmt::Debug for OwnInventoryPublicationFailure {
                 .debug_struct("InvalidResponse")
                 .field("effect", effect)
                 .finish(),
-            Self::Remote {
-                status,
-                code,
-                effect,
-            } => f
+            Self::Remote { code, effect } => f
                 .debug_struct("Remote")
-                .field("status", status)
                 .field("code", code)
                 .field("effect", effect)
                 .finish(),
@@ -605,15 +251,16 @@ fn encode_inventory(
 }
 
 /// Publish all historical Core inventory with `principal`'s InventoryPublish service.
-/// `max_document_bytes` is the existing Core reader bound. Encoding uses this client's own
-/// request body limit; no request is retried or interpreted as rolled back after native send.
+/// The Broker confirms with 204. `max_document_bytes` is the existing Core reader bound.
+/// Encoding uses this client's own request body limit; no request is retried or
+/// interpreted as rolled back after native send.
 pub async fn publish_maintained_inventory(
     client: &BoundedClient,
     service: &DaemonAuth,
     principal: &Principal,
     original: &RequestContext<'_>,
     max_document_bytes: usize,
-) -> Result<OwnInventoryPublication, OwnInventoryPublicationFailure> {
+) -> Result<(), OwnInventoryPublicationFailure> {
     let not_sent = NetworkEffect::NotSent;
     let admission = |e| OwnInventoryPublicationFailure::admission(e, not_sent);
     original
@@ -644,8 +291,7 @@ pub async fn publish_maintained_inventory(
         source,
         effect: not_sent,
     })?;
-    let (endpoint, credential) =
-        inventory_target(&selected, ServicePurpose::InventoryPublish).map_err(admission)?;
+    let (endpoint, credential) = inventory_target(&selected).map_err(admission)?;
     let url = inventory_url(endpoint, installation_id)
         .map_err(|_| admission(InventoryAdmissionFailure::UnexpectedBinding))?;
     let mut bearer = HeaderValue::from_str(&format!("Bearer {credential}")).map_err(|_| {
@@ -683,88 +329,16 @@ pub async fn publish_maintained_inventory(
         })?;
     let effect = NetworkEffect::MayHaveApplied;
     gate().map_err(|e| OwnInventoryPublicationFailure::admission(e, effect))?;
-    let status = response.status().as_u16();
-    let result = if matches!(status, 200 | 201) {
-        decode_publication(response.body(), installation_id, status)
-            .map_err(|_| OwnInventoryPublicationFailure::InvalidResponse { effect })
+    let result = if response.status().as_u16() == 204 {
+        Ok(())
     } else {
-        let challenge_valid = status != 401
-            || response
-                .headers()
-                .get(header::WWW_AUTHENTICATE)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.split_whitespace().next())
-                .is_some_and(|v| v.eq_ignore_ascii_case("Bearer"));
-        match decode_publication_remote(response.body(), status) {
-            Ok(code) if challenge_valid => Err(OwnInventoryPublicationFailure::Remote {
-                status,
-                code,
-                effect,
-            }),
-            _ => Err(OwnInventoryPublicationFailure::InvalidResponse { effect }),
-        }
+        Err(match graphit_auth::broker::error_code(response.body()) {
+            Some(code) => OwnInventoryPublicationFailure::Remote { code, effect },
+            None => OwnInventoryPublicationFailure::InvalidResponse { effect },
+        })
     };
     gate().map_err(|e| OwnInventoryPublicationFailure::admission(e, effect))?;
     result
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WirePublication {
-    instance_id: String,
-    change: OwnInventoryChange,
-    created_at: i64,
-    updated_at: i64,
-}
-fn decode_publication(
-    bytes: &[u8],
-    expected: &InstallationId,
-    status: u16,
-) -> Result<OwnInventoryPublication, ()> {
-    let wire: WirePublication = serde_json::from_slice(bytes).map_err(|_| ())?;
-    let instance_id = InstallationId::new(&wire.instance_id).map_err(|_| ())?;
-    if instance_id.as_str() != wire.instance_id
-        || &instance_id != expected
-        || wire.created_at < 0
-        || wire.updated_at < 0
-        || !matches!(
-            (status, wire.change),
-            (201, OwnInventoryChange::Created)
-                | (
-                    200,
-                    OwnInventoryChange::Updated | OwnInventoryChange::Unchanged
-                )
-        )
-    {
-        return Err(());
-    }
-    Ok(OwnInventoryPublication {
-        instance_id,
-        change: wire.change,
-        created_at: wire.created_at,
-        updated_at: wire.updated_at,
-    })
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WirePublicationError {
-    error: WirePublicationErrorCode,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WirePublicationErrorCode {
-    code: InventoryPublicationRemoteCode,
-}
-fn decode_publication_remote(
-    bytes: &[u8],
-    status: u16,
-) -> Result<InventoryPublicationRemoteCode, ()> {
-    let wire: WirePublicationError = serde_json::from_slice(bytes).map_err(|_| ())?;
-    wire.error
-        .code
-        .matches_status(status)
-        .then_some(wire.error.code)
-        .ok_or(())
 }
 
 #[cfg(all(test, target_os = "linux"))]

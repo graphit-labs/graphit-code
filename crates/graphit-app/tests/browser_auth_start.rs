@@ -62,29 +62,27 @@ impl Fixture {
         )
         .unwrap();
         let keys = json!({"keys":[{"kty":"OKP","crv":"Ed25519","kid":"one","alg":"EdDSA","use":"sig","key_ops":["verify"],"x":URL_SAFE_NO_PAD.encode(key.public_key().as_ref())}]});
-        let metadata = if matches!(mode, Mode::InvalidDiscovery) {
-            json!({"version":"1","issuer":PRIVATE})
-        } else {
-            json!({"version":"1","issuer":issuer,"authentication":{"type":"oidc","issuer":issuer,"client_id":"native-client","scopes":["openid","profile"],"redirect_uri_path":"/callback","audiences":["native-api"],"access_token_audience":"native-api","mcp_resources":[]}})
-        };
         let authorize = if matches!(mode, Mode::InvalidAuthorization) {
             format!("{issuer}/authorize?state={PRIVATE}")
         } else {
             format!("{issuer}/authorize")
         };
-        let oidc = json!({"issuer":issuer,"authorization_endpoint":authorize,"token_endpoint":format!("{issuer}/token"),"registration_endpoint":format!("{issuer}/register"),"jwks_uri":format!("{issuer}/keys"),"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"id_token_signing_alg_values_supported":["EdDSA"]});
+        let oidc = if matches!(mode, Mode::InvalidDiscovery) {
+            json!({"issuer":PRIVATE})
+        } else {
+            json!({"issuer":issuer,"authorization_endpoint":authorize,"token_endpoint":format!("{issuer}/token"),"registration_endpoint":format!("{issuer}/register"),"jwks_uri":format!("{issuer}/keys"),"scopes_supported":["openid","profile"],"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"id_token_signing_alg_values_supported":["EdDSA"],"graphit":{"client_id":"native-client","audience":"native-api","redirect_path":"/callback","resources":[],"services":{"storage":false}}})
+        };
         let arrived = Arc::clone(&entered);
         let cancelled = server_stop.clone();
         let router = Router::new()
-            .route("/.well-known/graphit-broker", get(move || {
-                let metadata = metadata.clone(); let arrived = Arc::clone(&arrived); let cancelled = cancelled.clone();
+            .route("/.well-known/openid-configuration", get(move || {
+                let oidc = oidc.clone(); let arrived = Arc::clone(&arrived); let cancelled = cancelled.clone();
                 async move {
                     arrived.notify_one();
                     if matches!(mode, Mode::HeldDiscovery) { cancelled.cancelled().await; }
-                    Json(metadata)
+                    Json(oidc)
                 }
             }))
-            .route("/.well-known/openid-configuration", get(move || { let oidc=oidc.clone(); async move { Json(oidc) } }))
             .route("/keys", get(move || { let keys=keys.clone(); async move { Json(keys) } }))
             .route("/register", post(move |Json(input): Json<Value>| async move {
                 if matches!(mode, Mode::RejectedRegistration) {

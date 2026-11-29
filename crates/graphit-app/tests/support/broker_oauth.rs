@@ -63,13 +63,8 @@ fn signed(key: &Ed25519KeyPair, claims: Value) -> String {
         URL_SAFE_NO_PAD.encode(key.sign(input.as_bytes()).as_ref())
     )
 }
-async fn metadata(AxumState(s): AxumState<Arc<State>>) -> Json<Value> {
-    Json(
-        json!({"version":"1","issuer":s.origin,"authentication":{"type":"oidc","issuer":s.origin,"client_id":"native-client","scopes":["openid","profile"],"redirect_uri_path":"/callback","audiences":["native-api"],"access_token_audience":"native-api","mcp_resources":[]}}),
-    )
-}
 async fn discovery(AxumState(s): AxumState<Arc<State>>) -> Json<Value> {
-    let mut document = json!({"issuer":s.origin,"authorization_endpoint":format!("{}/authorize",s.origin),"token_endpoint":format!("{}/token",s.origin),"jwks_uri":format!("{}/keys",s.origin),"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"id_token_signing_alg_values_supported":["EdDSA"]});
+    let mut document = json!({"issuer":s.origin,"scopes_supported":["openid","profile"],"graphit":{"client_id":"native-client","audience":"native-api","redirect_path":"/callback","resources":[],"services":{"storage":false}},"authorization_endpoint":format!("{}/authorize",s.origin),"token_endpoint":format!("{}/token",s.origin),"jwks_uri":format!("{}/keys",s.origin),"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"id_token_signing_alg_values_supported":["EdDSA"]});
     if s.device.load(Ordering::SeqCst) {
         document["device_authorization_endpoint"] = format!("{}/device/authorize", s.origin).into();
         document["grant_types_supported"]
@@ -214,7 +209,6 @@ impl Broker {
             release: Notify::new(),
         });
         let router = axum::Router::new()
-            .route("/.well-known/graphit-broker", get(metadata))
             .route("/.well-known/openid-configuration", get(discovery))
             .route("/keys", get(keys))
             .route("/token", post(token))

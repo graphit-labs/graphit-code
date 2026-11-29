@@ -216,6 +216,7 @@ fn remote_error_classification_preserves_deadline_cancellation_and_admission() {
     }
 }
 
+const SPACE: &str = "9764a330bf9106bd5ac7911874dad4430bd01fbdc24914a76757ff61bf9abae3";
 #[tokio::test]
 async fn broker_dispatcher_discovers_once_and_embeds_documents_and_query_without_a_local_model() {
     let tcp = wire::fixture_with_origin(|origin| {
@@ -225,33 +226,24 @@ async fn broker_dispatcher_discovers_once_and_embeds_documents_and_query_without
         let key = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
         let jwks = json!({"keys":[{"kty":"OKP","crv":"Ed25519","kid":"fixture-key",
             "alg":"EdDSA","use":"sig","key_ops":["verify"],"x":URL_SAFE_NO_PAD.encode(key.public_key().as_ref())}]});
-        let broker = json!({"version":"1","issuer":origin,
-            "authentication":{"type":"oidc","issuer":origin,"client_id":"fixture-client",
-                "scopes":["openid"],"audiences":["fixture-api"],"access_token_audience":"fixture-api",
-                "redirect_uri_path":"/callback"},
-            "services":{
-                "embeddings":{"protocol":"graphit-embeddings-v1","path":"/discovered/embeddings",
-                    "revision":"service-r7","model":"fixture-remote-embedding","model_revision":"weights-r2",
-                    "recipe":"retrieval-r3","dimensions":3,"max_batch":1,"max_input_bytes":4096},
-                "rerank":{"protocol":"intentionally-invalid-unused-service"}
-            }});
         let oidc = json!({"issuer":origin,
             "authorization_endpoint":format!("{origin}/authorize"),"token_endpoint":format!("{origin}/token"),
-            "jwks_uri":format!("{origin}/jwks"),"grant_types_supported":["authorization_code","refresh_token"],
+            "jwks_uri":format!("{origin}/jwks"),"scopes_supported":["openid"],
+            "grant_types_supported":["authorization_code","refresh_token"],
             "code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],
-            "id_token_signing_alg_values_supported":["EdDSA"]});
+            "id_token_signing_alg_values_supported":["EdDSA"],
+            "graphit":{"client_id":"fixture-client","audience":"fixture-api","redirect_path":"/callback",
+                "resources":[],"services":{"storage":false,
+                    "embeddings":{"model":"fixture-remote-embedding","space_id":SPACE,"dimensions":3,
+                        "max_batch":1,"max_input_bytes":4096},
+                    "rerank":{"model":"intentionally-invalid-unused-service"}}}});
         let response = |vector| wire::reply(json!({"object":"list",
             "data":[{"object":"embedding","index":0,"embedding":vector}],
-            "graphit":{"revision":"service-r7","model":"fixture-remote-embedding",
-                "model_revision":"weights-r2","recipe":"retrieval-r3","dimensions":3},
-            "usage":{"input_tokens":1}}));
-        let headers = vec![
-            ("x-graphit-embedding-revision".into(),"service-r7".into()),
-            ("x-graphit-embedding-dimensions".into(),"3".into()),
-        ];
-        (vec![wire::reply(broker), wire::reply(oidc), wire::reply(jwks), response([1.,0.,0.]),
+            "model":"fixture-remote-embedding","usage":{"input_tokens":1}}));
+        let headers = vec![("x-graphit-space-id".into(),SPACE.into())];
+        (vec![wire::reply(oidc), wire::reply(jwks), response([1.,0.,0.]),
             response([0.,1.,0.]), response([0.,0.,1.])],
-         vec![Vec::new(),Vec::new(),Vec::new(),headers.clone(),headers.clone(),headers])
+         vec![Vec::new(),Vec::new(),headers.clone(),headers.clone(),headers])
     }).await;
     let cancel = Cancellation::default();
     let request = auth::request(&cancel, Instant::now() + Duration::from_secs(30));
@@ -263,7 +255,7 @@ async fn broker_dispatcher_discovers_once_and_embeds_documents_and_query_without
     let execution = resources(&http, &brokers);
     let expected = metadata(&selection, &execution).await.unwrap();
     assert_eq!(expected.model, "fixture-remote-embedding");
-    assert_eq!(expected.revision, "weights-r2");
+    assert_eq!(expected.revision, SPACE);
     assert_eq!(expected.dimensions, 3);
     let deadline = request.snapshot().required_deadline().unwrap();
     let documents = embed(
@@ -298,26 +290,17 @@ async fn broker_dispatcher_discovers_once_and_embeds_documents_and_query_without
     let requests = tcp.server.await.unwrap();
     assert_eq!(
         requests.len(),
-        6,
+        5,
         "metadata and JWKS must be reused without another discovery or rerank request"
     );
     assert!(
         requests[0]
             .head
-            .starts_with("GET /.well-known/graphit-broker HTTP/1.1")
-    );
-    assert!(
-        requests[1]
-            .head
             .starts_with("GET /.well-known/openid-configuration HTTP/1.1")
     );
-    assert!(requests[2].head.starts_with("GET /jwks HTTP/1.1"));
-    for (index, request) in requests[3..].iter().enumerate() {
-        assert!(
-            request
-                .head
-                .starts_with("POST /discovered/embeddings HTTP/1.1")
-        );
+    assert!(requests[1].head.starts_with("GET /jwks HTTP/1.1"));
+    for (index, request) in requests[2..].iter().enumerate() {
+        assert!(request.head.starts_with("POST /v1/embeddings HTTP/1.1"));
         assert!(request.head.contains("Bearer private-fixture-broker-key"));
         assert!(!request.head.contains(auth::MCP_KEY));
         assert!(!request.head.contains(auth::EMBEDDING_KEY));
@@ -332,7 +315,7 @@ async fn broker_dispatcher_discovers_once_and_embeds_documents_and_query_without
             }
         );
     }
-    assert_eq!(requests[3].body["input"], json!(["função um"]));
-    assert_eq!(requests[4].body["input"], json!(["literal dois"]));
-    assert_eq!(requests[5].body["input"], json!(["consulta literal"]));
+    assert_eq!(requests[2].body["input"], json!(["função um"]));
+    assert_eq!(requests[3].body["input"], json!(["literal dois"]));
+    assert_eq!(requests[4].body["input"], json!(["consulta literal"]));
 }

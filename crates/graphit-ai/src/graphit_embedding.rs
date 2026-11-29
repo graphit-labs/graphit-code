@@ -33,31 +33,16 @@ impl<'a> GraphitEmbeddings<'a> {
         limits: EmbeddingLimits,
     ) -> Result<Self, EmbeddingError> {
         let width = usize::try_from(service.dimensions).map_err(|_| EmbeddingError::Limit)?;
+        let texts = [&service.endpoint, &service.model, &service.space_id];
         if width == 0
             || service.max_batch == 0
             || service.max_input_bytes == 0
-            || [
-                &service.endpoint,
-                &service.identity.model,
-                &service.identity.model_revision,
-                &service.identity.recipe,
-                &service.identity.service_revision,
-            ]
-            .iter()
-            .any(|s| s.trim().is_empty())
+            || texts.iter().any(|s| s.trim().is_empty())
         {
             return Err(EmbeddingError::InvalidRequest);
         }
         if width > limits.max_dimensions
-            || [
-                &service.endpoint,
-                &service.identity.model,
-                &service.identity.model_revision,
-                &service.identity.recipe,
-                &service.identity.service_revision,
-            ]
-            .iter()
-            .any(|s| s.len() > limits.request_json_bytes)
+            || texts.iter().any(|s| s.len() > limits.request_json_bytes)
         {
             return Err(EmbeddingError::Limit);
         }
@@ -82,7 +67,7 @@ impl<'a> GraphitEmbeddings<'a> {
     {
         EmbeddingCall {
             client: self.client,
-            model: &self.service.identity.model,
+            model: &self.service.model,
             dimensions: self.width,
             limits: self.limits,
         }
@@ -185,28 +170,13 @@ struct Request<'a> {
     input_type: EmbeddingInput,
 }
 
+/// A plain OpenAI embedding list; the vector space is named by `x-graphit-space-id`.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ResponseIdentity<'a> {
-    #[serde(borrow)]
-    revision: Cow<'a, str>,
-    #[serde(borrow)]
-    model: Cow<'a, str>,
-    #[serde(borrow)]
-    model_revision: Cow<'a, str>,
-    #[serde(borrow)]
-    recipe: Cow<'a, str>,
-    dimensions: u32,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Response<'a> {
     #[serde(borrow)]
     object: Cow<'a, str>,
     #[serde(borrow)]
     data: &'a RawValue,
-    #[serde(borrow)]
-    graphit: ResponseIdentity<'a>,
     #[serde(default, borrow, deserialize_with = "present_raw")]
     usage: Option<&'a RawValue>,
 }
@@ -233,28 +203,14 @@ fn decode_response(
     context: InferenceContext<'_>,
 ) -> Result<Decoded, EmbeddingError> {
     context.check()?;
+    // A model swap in the middle of indexing must not mix vector spaces.
+    if !exact_header(headers, "x-graphit-space-id", &service.space_id) {
+        return Err(EmbeddingError::SpaceChanged);
+    }
     let response = serde_json::from_slice::<Response<'_>>(body);
     context.check()?;
     let response = response.map_err(|_| EmbeddingError::Codec)?;
-    let identity = &service.identity;
-    if response.object != "list"
-        || response.graphit.revision.as_ref() != identity.service_revision
-        || response.graphit.model.as_ref() != identity.model
-        || response.graphit.model_revision.as_ref() != identity.model_revision
-        || response.graphit.recipe.as_ref() != identity.recipe
-        || response.graphit.dimensions != service.dimensions
-        || !exact_header(
-            headers,
-            "x-graphit-embedding-revision",
-            &identity.service_revision,
-        )
-        || !exact_header(
-            headers,
-            "x-graphit-embedding-dimensions",
-            &service.dimensions.to_string(),
-        )
-        || response.usage.is_some_and(|raw| !valid_usage(raw))
-    {
+    if response.object != "list" || response.usage.is_some_and(|raw| !valid_usage(raw)) {
         return Err(EmbeddingError::Shape);
     }
     // Validate the protocol discriminator with bounded Serde iteration. The
@@ -316,7 +272,6 @@ use crate::rerank_http as http_fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use graphit_auth::broker::BrokerModelIdentity;
     use graphit_core::file_lock::Cancellation;
     use graphit_http::client::{ClientPolicy, Limits, NetworkEffect};
     use serde_json::{Value, json};
@@ -325,30 +280,24 @@ mod tests {
     fn service() -> BrokerEmbeddingService {
         BrokerEmbeddingService {
             endpoint: "http://127.0.0.1:9000/embedding".into(),
-            identity: BrokerModelIdentity {
-                model: "model".into(),
-                model_revision: "upstream-r1".into(),
-                recipe: "retrieval-v1".into(),
-                service_revision: "service-v1".into(),
-            },
+            model: "model".into(),
+            space_id: SPACE.into(),
             dimensions: 2,
             max_batch: 2,
             max_input_bytes: 5,
         }
     }
+    const SPACE: &str = "9764a330bf9106bd5ac7911874dad4430bd01fbdc24914a76757ff61bf9abae3";
+    /// The contract's golden embeddings response.
     fn body() -> Value {
         json!({"object":"list","data":[
         {"object":"embedding","index":1,"embedding":[0.3,0.4]},
         {"object":"embedding","index":0,"embedding":[0.1,0.2]}],
-        "graphit":{"revision":"service-v1","model":"model","model_revision":"upstream-r1","recipe":"retrieval-v1","dimensions":2}})
+        "model":"model"})
     }
     fn headers() -> HeaderMap {
         let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-graphit-embedding-revision",
-            "service-v1".parse().unwrap(),
-        );
-        headers.insert("x-graphit-embedding-dimensions", "2".parse().unwrap());
+        headers.insert("x-graphit-space-id", SPACE.parse().unwrap());
         headers
     }
     fn context(cancel: &Cancellation) -> InferenceContext<'_> {
@@ -395,10 +344,7 @@ mod tests {
         .unwrap()
     }
     fn response_headers() -> Vec<(String, String)> {
-        vec![
-            ("x-graphit-embedding-revision".into(), "service-v1".into()),
-            ("x-graphit-embedding-dimensions".into(), "2".into()),
-        ]
+        vec![("x-graphit-space-id".into(), SPACE.into())]
     }
     #[tokio::test]
     async fn actual_http_chunks_preserve_input_duplicates_order_and_observed_usage() {
@@ -454,12 +400,13 @@ mod tests {
         assert!(requests[0].head.starts_with("POST /embedding "));
     }
     #[tokio::test]
-    async fn actual_http_metadata_change_retains_only_previously_confirmed_items() {
-        let mut changed = body();
-        changed["graphit"]["model_revision"] = json!("new-upstream");
+    async fn actual_http_space_change_retains_only_previously_confirmed_items() {
         let peer = http_fixture::fixture_with_headers(
-            vec![http_fixture::reply(body()), http_fixture::reply(changed)],
-            vec![response_headers(), response_headers()],
+            vec![http_fixture::reply(body()), http_fixture::reply(body())],
+            vec![
+                response_headers(),
+                vec![("x-graphit-space-id".into(), "0".repeat(64))],
+            ],
         )
         .await;
         let client = client(&peer.origin);
@@ -487,7 +434,7 @@ mod tests {
         assert!(matches!(
             error,
             GuardedEmbeddingError::Embedding {
-                source: EmbeddingError::Shape,
+                source: EmbeddingError::SpaceChanged,
                 ..
             }
         ));
@@ -534,24 +481,20 @@ mod tests {
         assert!(decode(&observed, &headers(), context(&cancel)).is_err());
     }
     #[test]
-    fn identity_headers_objects_and_eof_are_checked_before_vectors() {
+    fn space_header_objects_and_eof_are_checked_before_vectors() {
         let cancel = Cancellation::default();
-        for field in ["revision", "model", "model_revision", "recipe"] {
-            let mut changed = body();
-            changed["graphit"][field] = json!("changed");
-            assert!(
-                decode(&changed, &headers(), context(&cancel)).is_err(),
-                "{field}"
-            );
+        for space in [None, Some("0".repeat(64)), Some(SPACE.to_uppercase())] {
+            let mut changed = HeaderMap::new();
+            if let Some(space) = space {
+                changed.insert("x-graphit-space-id", space.parse().unwrap());
+            }
+            assert!(matches!(
+                decode(&body(), &changed, context(&cancel)),
+                Err(EmbeddingError::SpaceChanged)
+            ));
         }
-        let mut changed = body();
-        changed["graphit"]["dimensions"] = json!(3);
-        assert!(decode(&changed, &headers(), context(&cancel)).is_err());
-        let mut missing = headers();
-        missing.remove("x-graphit-embedding-revision");
-        assert!(decode(&body(), &missing, context(&cancel)).is_err());
         let mut duplicate = headers();
-        duplicate.append("x-graphit-embedding-dimensions", "2".parse().unwrap());
+        duplicate.append("x-graphit-space-id", SPACE.parse().unwrap());
         assert!(decode(&body(), &duplicate, context(&cancel)).is_err());
         let mut changed = body();
         changed["data"][0]["object"] = json!("other");

@@ -433,13 +433,6 @@ async fn knowledge_authorization_is_independent_of_task_memory_jwt_and_origin() 
     let f = Fixture::with_tasks(policy(), Some((tasks, raw))).await;
     let cookie = f.login().await;
     for module in ["task", "memory"] {
-        *f.issuer.project_module.lock().unwrap() = Some(module.into());
-        assert_eq!(
-            read(&f, &cookie, "heads", body(&selection, json!({})))
-                .await
-                .status(),
-            StatusCode::BAD_GATEWAY
-        );
         let response = if module == "task" {
             f.task_read(&cookie, "session-heads", json!({})).await
         } else {
@@ -454,7 +447,6 @@ async fn knowledge_authorization_is_independent_of_task_memory_jwt_and_origin() 
         };
         assert_eq!(response.status(), StatusCode::OK);
     }
-    *f.issuer.project_module.lock().unwrap() = None;
     f.issuer.project_grant.store(false, Ordering::Release);
     assert_eq!(
         read(&f, &cookie, "heads", body(&selection, json!({})))

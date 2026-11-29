@@ -12,10 +12,10 @@ use std::{collections::BTreeMap, io, path::Path};
 
 const MAX_BYTES: usize = 512 * 1024;
 
+/// The Broker's `{templates}` body, also the cached layer.
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Templates {
-    version: u32,
     templates: BTreeMap<String, String>,
 }
 #[derive(Deserialize, Serialize)]
@@ -41,12 +41,9 @@ pub(crate) async fn sync(
     let (status, templates) = match response {
         Some(bytes) => {
             let templates: Templates = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-            if templates.version != 1
-                || templates.templates.iter().any(|(name, body)| {
-                    !graphit_runtime::instructions::valid_instruction_name(name)
-                        || body.contains('\0')
-                })
-            {
+            if templates.templates.iter().any(|(name, body)| {
+                !graphit_runtime::instructions::valid_instruction_name(name) || body.contains('\0')
+            }) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "Invalid Broker instruction bundle",
@@ -54,13 +51,7 @@ pub(crate) async fn sync(
             }
             ("reconciled", templates)
         }
-        None => (
-            "not_supported",
-            Templates {
-                version: 1,
-                ..Templates::default()
-            },
-        ),
+        None => ("not_supported", Templates::default()),
     };
     original.check()?;
     let count = templates.templates.len();
@@ -88,7 +79,10 @@ impl BrokerInstructions {
         let Some((bytes, _)) = read_regular(&path, MAX_BYTES * 2)? else {
             return Ok(Self::default());
         };
-        let cache: Cached = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        // A cache of another shape (an older release's) is no cache; the next sync replaces it.
+        let Ok(cache) = serde_json::from_slice::<Cached>(&bytes) else {
+            return Ok(Self::default());
+        };
         original.check()?;
         if cache.templates.templates.is_empty() || origin != cache.origin {
             return Ok(Self::default());
