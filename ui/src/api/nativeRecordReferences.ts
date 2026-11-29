@@ -2,7 +2,6 @@ import type { TaskContext } from './task'
 import type { NativeInteger } from './nativeJson'
 import type { ImportedKnowledgeSource } from './nativeKnowledge'
 import { nativeRecordRead } from './nativeRecordRead'
-import { nativeSelectionKey } from './nativeRecordNavigation'
 
 export type ReferenceScope = { project: string } | { user: string }
 export type ReferenceKind = 'task' | 'session' | 'memory' | 'knowledge'
@@ -30,11 +29,7 @@ export interface ReferenceSourceResult { source: ReferenceSource; native: Native
 export interface NativeReferences { selection: TaskContext | null; sources: ReferenceSourceResult[]; outgoing_complete: boolean; incoming_complete: boolean; warnings: string[] }
 
 export const nativeRecordReferencesApi = {
-  read: async (request: ReferenceRequest, signal?: AbortSignal): Promise<NativeReferences> => {
-    const result = await nativeRecordRead<NativeReferences>('/records/references', request, signal)
-    if (nativeSelectionKey(result.selection) !== nativeSelectionKey(request.selection ?? null)) throw new Error('The reference selection changed during the request')
-    return result
-  },
+  read: (request: ReferenceRequest, signal?: AbortSignal) => nativeRecordRead<NativeReferences>('/records/references', request, signal),
 }
 
 export function knowledgeReferenceBinding(selection: TaskContext | null, source: ReferenceSource, focused: Pick<KnowledgeReferenceSource, 'slug' | 'namespace'> | null): ReferenceBinding | null {

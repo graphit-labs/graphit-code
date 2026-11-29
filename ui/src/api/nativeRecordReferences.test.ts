@@ -11,10 +11,6 @@ it('uses the existing native POST codec with the literal physical binding and ab
  expect(await nativeRecordReferencesApi.read(request, abort.signal)).toBe(response)
  expect(nativeRecordRead).toHaveBeenCalledWith('/records/references', request, abort.signal)
 })
-it('rejects a changed physical path even when id and version match', async () => {
- vi.mocked(nativeRecordRead).mockResolvedValue({ ...referencesReply(), selection: { ...referenceSelection, project_dir: "/p" } })
- await expect(nativeRecordReferencesApi.read({ selection: referenceSelection, input: { focus: referenceBinding.focus } })).rejects.toThrow('selection changed')
-})
 it('omits PROJECT selection in an imported-only request and preserves an opaque cursor intact', async () => {
  // This transport fixture is opaque by design; server cursor validation is qualified separately.
  const cursor = { literal: 9007199254740993n, inner: null }, reply = { ...referencesReply(), selection: null }

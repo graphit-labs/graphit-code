@@ -41,13 +41,10 @@ describe('native Memory browser readers', () => {
     expect(fetcher.mock.calls.every(call => call[0] === '/api/user-memory/list')).toBe(true)
   })
 
-  it('rejects different physical selection and preserves HTTP failure and transport cancellation', async () => {
-    const mirror = { ...selection, project_dir: "/m" }
-    const fetcher = vi.fn().mockImplementationOnce(async () => new Response(JSON.stringify({ selection: mirror, native: null })))
-      .mockImplementationOnce(async () => new Response('', { status: 403 }))
+  it('preserves HTTP failure and transport cancellation', async () => {
+    const fetcher = vi.fn().mockImplementationOnce(async () => new Response('', { status: 403 }))
       .mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'))
     vi.stubGlobal('fetch', fetcher)
-    await expect(nativeMemoryApi.get({ kind: 'project', selection }, 'id')).rejects.toThrow('selection changed')
     await expect(nativeMemoryApi.get({ kind: 'project', selection }, 'id')).rejects.toMatchObject({ status: 403 })
     await expect(nativeMemoryApi.history({ kind: 'user' }, 'id', new AbortController().signal)).rejects.toMatchObject({ name: 'AbortError' })
   })

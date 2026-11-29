@@ -2,7 +2,6 @@ import type { KnowledgeReferenceSource } from './nativeRecordReferences'
 import type { NativeInteger } from './nativeJson'
 import { nativeRecordRead, nativeRecordResponse } from './nativeRecordRead'
 import { readAgentStream } from './agentStream'
-import { importedSourceKey, nativeSelectionKey } from './nativeRecordNavigation'
 import type { TaskContext } from './task'
 
 export interface NativeKnowledgeHead { slug: string; title: string; updated_at: string | null; source_path?: string }
@@ -48,11 +47,8 @@ export type NativeKnowledgeAskProgress = Record<string, unknown>
 /** The answer and the page slugs given to the provider; failures arrive as stream errors. */
 export interface NativeKnowledgeAskResult { answer: string; sources: string[] }
 
-async function readKnowledge<T>(operation: 'heads' | 'page' | 'search', selection: TaskContext, input: unknown, signal?: AbortSignal): Promise<KnowledgeEnvelope<T>> {
-  const result = await nativeRecordRead<KnowledgeEnvelope<T>>('/knowledge/' + operation, { selection, input }, signal)
-  if (nativeSelectionKey(result.selection) !== nativeSelectionKey(selection)) throw new Error('The Knowledge selection changed during the request')
-  return result
-}
+const readKnowledge = <T>(operation: 'heads' | 'page' | 'search', selection: TaskContext, input: unknown, signal?: AbortSignal) =>
+  nativeRecordRead<KnowledgeEnvelope<T>>('/knowledge/' + operation, { selection, input }, signal)
 
 export const nativeKnowledgeApi = {
   heads: (selection: TaskContext, signal?: AbortSignal) => readKnowledge<NativeKnowledgeHeads>('heads', selection, {}, signal),
@@ -63,19 +59,7 @@ export const nativeKnowledgeApi = {
     return readAgentStream<NativeKnowledgeAskResult, NativeKnowledgeAskProgress>(response, options.onProgress)
   },
   importedContexts: (signal?: AbortSignal) => nativeRecordRead<{ contexts: ImportedKnowledgeSource[] }>('/knowledge/imported/contexts', { input: {} }, signal),
-  importedHeads: async (source: ImportedKnowledgeSource, signal?: AbortSignal): Promise<ImportedKnowledgeHeadsEnvelope> => {
-    const result = await nativeRecordRead<ImportedKnowledgeHeadsEnvelope>('/knowledge/imported/heads', { input: { source } }, signal)
-    if (importedSourceKey(result.source) !== importedSourceKey(source)) throw new Error('The imported Knowledge selection changed during the request')
-    return result
-  },
-  importedPage: async (source: ImportedKnowledgeSource, slug: string, signal?: AbortSignal): Promise<ImportedKnowledgeEnvelope> => {
-    const result = await nativeRecordRead<ImportedKnowledgeEnvelope>('/knowledge/imported/page', { input: { source, slug } }, signal)
-    if (importedSourceKey(result.source) !== importedSourceKey(source)) throw new Error('The imported Knowledge selection changed during the request')
-    return result
-  },
-  importedSearch: async (source: ImportedKnowledgeSource, search: NativeKnowledgeSearchInput, signal?: AbortSignal): Promise<ImportedKnowledgeSearchEnvelope> => {
-    const result = await nativeRecordRead<ImportedKnowledgeSearchEnvelope>('/knowledge/imported/search', { input: { source, search } }, signal)
-    if (importedSourceKey(result.source) !== importedSourceKey(source)) throw new Error('The imported Knowledge selection changed during the request')
-    return result
-  },
+  importedHeads: (source: ImportedKnowledgeSource, signal?: AbortSignal) => nativeRecordRead<ImportedKnowledgeHeadsEnvelope>('/knowledge/imported/heads', { input: { source } }, signal),
+  importedPage: (source: ImportedKnowledgeSource, slug: string, signal?: AbortSignal) => nativeRecordRead<ImportedKnowledgeEnvelope>('/knowledge/imported/page', { input: { source, slug } }, signal),
+  importedSearch: (source: ImportedKnowledgeSource, search: NativeKnowledgeSearchInput, signal?: AbortSignal) => nativeRecordRead<ImportedKnowledgeSearchEnvelope>('/knowledge/imported/search', { input: { source, search } }, signal),
 }

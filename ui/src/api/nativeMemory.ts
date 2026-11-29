@@ -1,6 +1,5 @@
 import type { NativeInteger } from './nativeJson'
 import { nativeRecordRead } from './nativeRecordRead'
-import { nativeSelectionKey } from './nativeRecordNavigation'
 import type { TaskContext } from './task'
 
 export type MemoryClassification = 'fact' | 'skill' | 'tension' | 'decision' | 'convention' | 'correction'
@@ -48,9 +47,7 @@ export interface MemorySearchInput { text: string; top_k: number; mode?: MemoryS
 async function readMemory<T>(operation: 'list' | 'get' | 'history' | 'search', scope: MemoryReadScope, input: unknown, signal?: AbortSignal): Promise<MemoryEnvelope<T>> {
   const body = scope.kind === 'project' ? { selection: scope.selection, input } : { input }
   const result = await nativeRecordRead<MemoryEnvelope<T>>('/' + (scope.kind === 'project' ? 'memory' : 'user-memory') + '/' + operation, body, signal)
-  if (scope.kind === 'project') {
-    if (!('selection' in result) || nativeSelectionKey(result.selection) !== nativeSelectionKey(scope.selection)) throw new Error('The Memory selection changed during the request')
-  } else if (!('scope_id' in result) || (scope.requested_scope_id !== undefined && result.scope_id !== scope.requested_scope_id)) {
+  if (scope.kind === 'user' && (!('scope_id' in result) || (scope.requested_scope_id !== undefined && result.scope_id !== scope.requested_scope_id))) {
     throw new Error('The selected User Memory namespace is unavailable')
   }
   return result
