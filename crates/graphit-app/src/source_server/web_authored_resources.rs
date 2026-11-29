@@ -1,17 +1,10 @@
-//! Read authored Resources through one live Web PROJECT Hub/read admission.
+//! Read authored Resources for a Web user allowed to read the live PROJECT's Hub.
 use super::SourceServer;
 use crate::authored_resources::inputs::Query;
 use graphit_auth::{
-    ProjectReadModule, ProjectRecordAuthority, ProjectSelection,
-    broker::{
-        BrokerVerifier,
-        oauth::web::AuthenticatedWebCaller,
-        project_access::{
-            BrokerProjectAccess, BrokerProjectCaller, BrokerProjectScope, BrokerRecordRead,
-        },
-    },
+    Permission, Principal, ProjectSelection, broker::project_access::BrokerProjectAccess,
 };
-use graphit_core::artifact_store::PublicationScope;
+use graphit_core::{artifact_store::PublicationScope, module_settings::Module};
 use graphit_hub::policy::RequestContext;
 use std::io;
 fn denied(error: impl std::error::Error + Send + Sync + 'static) -> io::Error {
@@ -19,13 +12,11 @@ fn denied(error: impl std::error::Error + Send + Sync + 'static) -> io::Error {
 }
 
 impl SourceServer {
-    pub(crate) async fn web_authored_resource<'a>(
-        &'a self,
-        caller: &'a AuthenticatedWebCaller<'a>,
-        verifier: &'a BrokerVerifier,
-        provider: &'a str,
-        backend: &'a BrokerProjectAccess,
-        original: &'a RequestContext<'a>,
+    pub(crate) async fn web_authored_resource(
+        &self,
+        caller: &Principal,
+        backend: &BrokerProjectAccess,
+        original: &RequestContext<'_>,
         query: Query,
     ) -> io::Result<Vec<u8>> {
         let state = &self.0;
@@ -52,24 +43,19 @@ impl SourceServer {
             .ok_or(io::ErrorKind::NotFound)?;
         let scope = PublicationScope::project(paths, *id)?;
 
-        let authority = ProjectRecordAuthority::new(state.auth.issuer());
-        let read = authority
-            .admit_broker_read(BrokerRecordRead {
-                caller: BrokerProjectCaller::Web(caller),
-                verifier,
+        state
+            .auth
+            .issuer()
+            .broker_project(
+                caller,
                 backend,
-                original,
-                provider,
-                scope: BrokerProjectScope {
-                    installation: state.auth.installation(),
-                    project: ProjectSelection {
-                        scope: &scope,
-                        version,
-                    },
-                    providers: &[],
+                ProjectSelection {
+                    scope: &scope,
+                    version,
                 },
-                module: ProjectReadModule::Hub,
-            })
+                Permission::Read(Module::Hub),
+                original,
+            )
             .await
             .map_err(denied)?;
         let mut before = || -> io::Result<()> {
@@ -77,7 +63,6 @@ impl SourceServer {
             if state.stop.is_cancelled() {
                 return Err(io::ErrorKind::NotConnected.into());
             }
-            read.recheck().map_err(denied)?;
             if !state.live_projects.is_active(paths, *id, version)? {
                 return Err(io::ErrorKind::NotFound.into());
             }

@@ -16,24 +16,14 @@ use aws_lc_rs::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use graphit_auth::{
-    AdminSessionPolicy, CredentialSource, IncomingPrincipalInput, IssuerAuthorityPolicy,
-    IssuerLimits, Permission, ProjectWriteOperation, RemoteServiceBindingInput,
-    ServiceAdmissionLimits, ServiceAuthorityInput, ServiceOrigin, ServicePurpose, ServiceRuleInput,
-    SourceAuthorityPolicy, SubjectSelector, TtlPolicy,
+    AuthPolicy, Permission, ProjectSelection, ServicePurpose, WebPolicy,
     broker::{JsonLimits, VerifierLimits},
     profile::{
         AiService, BrokerDeviceMetadata, BrokerDeviceProfileData, BrokerDeviceTokens,
-        BrokerService, ProfileExpectation, ProfileLimits, ProviderConfig, ProviderKind, S3Location,
-        S3Source, Secret,
+        BrokerService, ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
     },
-    store::AuthStore,
 };
-use graphit_core::{
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
-    brand::Brand,
-    module_settings::Module,
-    project_paths::InstallationPaths,
-};
+use graphit_core::{brand::Brand, module_settings::Module, project_paths::InstallationPaths};
 use graphit_daemon::{auth_startup::StartupPolicy, broker_verifiers::BrokerVerifierCache};
 use rmcp::{
     RoleClient, ServiceExt,
@@ -286,7 +276,7 @@ async fn sts(
     (status, Json(output))
 }
 
-fn startup_with_remote(endpoint: &str, allow_remote: bool) -> StartupPolicy {
+fn startup_with_remote(allow_remote: bool) -> StartupPolicy {
     let mut permissions = vec![
         Permission::Read(Module::Task),
         Permission::WriteTask,
@@ -305,69 +295,19 @@ fn startup_with_remote(endpoint: &str, allow_remote: bool) -> StartupPolicy {
             graphit_auth::ExternalEffect::RemoteRequest,
         ));
     }
-    let source = || SourceAuthorityPolicy {
-        ordinary: &permissions,
-        administrative: &permissions,
-        sessions: AdminSessionPolicy {
-            lifetime: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-        },
-    };
-    let resource = format!("{endpoint}/v1");
-    let rules = [
-        ServiceOrigin::Runtime,
-        ServiceOrigin::Local,
-        ServiceOrigin::Web,
-        ServiceOrigin::BrokerIncoming,
-    ]
-    .map(|origin| ServiceRuleInput::Remote {
-        origin,
-        binding: RemoteServiceBindingInput::Broker {
-            provider: if origin == ServiceOrigin::BrokerIncoming {
-                "incoming"
-            } else {
-                "broker"
-            },
-            purpose: ServicePurpose::RecordStorage,
-            endpoint,
-            resource: (origin == ServiceOrigin::BrokerIncoming).then_some(resource.as_str()),
-        },
-        credential: if matches!(origin, ServiceOrigin::Web | ServiceOrigin::BrokerIncoming) {
-            CredentialSource::IncomingBearer
-        } else {
-            CredentialSource::NativeAccess
-        },
-        incoming: (origin == ServiceOrigin::BrokerIncoming).then_some(IncomingPrincipalInput {
-            issuer: endpoint,
-            subject: SubjectSelector::Exact("incoming-subject"),
-            incoming_resource: &resource,
-        }),
-    });
     StartupPolicy {
-        document: AuthDocumentLimits::new(65536).unwrap(),
         profiles: profile_limits(),
-        authority: IssuerAuthorityPolicy::new(
-            source(),
-            source(),
-            IssuerLimits {
-                max_permissions: 64,
-                max_scope_bytes: 65536,
-                max_parent_bearer_bytes: 4096,
-            },
-            ServiceAuthorityInput {
-                rules: &rules,
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 8192,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap(),
-        ttl: TtlPolicy {
-            ttl: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-            refresh_margin: Duration::from_secs(120),
+        authority: AuthPolicy {
+            runtime: permissions.clone(),
+            local: permissions.clone(),
+            web: ["broker", "incoming"]
+                .map(|provider| WebPolicy {
+                    provider: provider.into(),
+                    user: permissions.clone(),
+                    imported_reads: false,
+                })
+                .to_vec(),
+            ..AuthPolicy::default()
         },
     }
 }
@@ -496,13 +436,7 @@ impl Client {
         )
         .unwrap();
         let auth = Arc::new(
-            DaemonAuth::start(
-                &paths,
-                &projects.iter().map(|p| p.0.clone()).collect::<Vec<_>>(),
-                startup_with_remote(&broker.state.origin, allow_remote),
-                &request,
-            )
-            .unwrap(),
+            DaemonAuth::start(&paths, startup_with_remote(allow_remote), &request).unwrap(),
         );
         let raw = String::from_utf8(
             auth.runtime()
@@ -513,20 +447,9 @@ impl Client {
                 .to_vec(),
         )
         .unwrap();
-        let scope = auth.installation().clone();
-        let store = AuthStore::new(
-            AuthDocumentStore::new(
-                scope.owner_root().to_owned(),
-                AuthDocumentLimits::new(65536).unwrap(),
-                request.snapshot(),
-            )
-            .unwrap(),
-            profile_limits(),
-            &request,
-        )
-        .unwrap();
+        let store = auth.issuer().store();
         let publication = store
-            .mutate(store.load(&request).unwrap(), &request, |doc, ctx| {
+            .mutate(|doc| {
                 for (name, mcp_resource) in [
                     ("broker", None),
                     ("incoming", Some(format!("{}/v1", broker.state.origin))),
@@ -549,16 +472,9 @@ impl Client {
                                 source: S3Source::BrokerScope,
                             },
                         },
-                        doc.revision(),
                         1,
-                        ctx,
                     )?;
                 }
-                let expected = ProfileExpectation {
-                    document_revision: doc.revision(),
-                    provider_revision: doc.provider("broker").unwrap().revision(),
-                    profile_revision: None,
-                };
                 doc.replace_broker_device_profile(
                     BrokerDeviceProfileData {
                         name: "native".into(),
@@ -578,22 +494,20 @@ impl Client {
                         s3_disabled: false,
                         metadata: BrokerDeviceMetadata::default(),
                     },
-                    expected,
                     1,
-                    ctx,
                 )?;
-                doc.activate("native", doc.revision(), ctx)
+                doc.activate("native")
             })
             .unwrap();
         assert_eq!(
             publication,
-            graphit_core::auth_document::publication::AuthPublicationEffect::Applied
+            graphit_auth::store::AuthPublicationEffect::Applied
         );
         // A Device profile is NativeAccess with resource=None. Incoming uses
         // its separately configured resource and real provider revision; this
         // verifier is only a selector until it actually verifies the JWT.
         let incoming_verifier = {
-            let snapshot = store.load(&request).unwrap();
+            let snapshot = store.load().unwrap();
             let provider = snapshot.document().provider("incoming").unwrap();
             let ProviderKind::Broker(binding) = &provider.config().kind else {
                 panic!("configured Incoming Broker provider")
@@ -662,37 +576,13 @@ impl Client {
         }
     }
     fn subject(&self, broker: &Broker, subject: &str) {
-        let cancellation = Cancellation::default();
-        let request = RequestContext::new(
-            self.server.0.policy.content,
-            &cancellation,
-            Instant::now() + Duration::from_secs(30),
-        )
-        .unwrap();
-        let store = AuthStore::new(
-            AuthDocumentStore::new(
-                self.server
-                    .0
-                    .auth
-                    .installation()
-                    .clone()
-                    .owner_root()
-                    .to_owned(),
-                AuthDocumentLimits::new(65536).unwrap(),
-                request.snapshot(),
-            )
-            .unwrap(),
-            profile_limits(),
-            &request,
-        )
-        .unwrap();
-        let publication = store
-            .mutate(store.load(&request).unwrap(), &request, |doc, ctx| {
-                let expected = ProfileExpectation {
-                    document_revision: doc.revision(),
-                    provider_revision: doc.provider("broker").unwrap().revision(),
-                    profile_revision: Some(doc.profile("native").unwrap().revision()),
-                };
+        let publication = self
+            .server
+            .0
+            .auth
+            .issuer()
+            .store()
+            .mutate(|doc| {
                 doc.replace_broker_device_profile(
                     BrokerDeviceProfileData {
                         name: "native".into(),
@@ -710,15 +600,13 @@ impl Client {
                         s3_disabled: false,
                         metadata: BrokerDeviceMetadata::default(),
                     },
-                    expected,
                     1,
-                    ctx,
                 )
             })
             .unwrap();
         assert_eq!(
             publication,
-            graphit_core::auth_document::publication::AuthPublicationEffect::Applied
+            graphit_auth::store::AuthPublicationEffect::Applied
         );
     }
     fn assert_no_local_tables(&self) {
@@ -926,29 +814,20 @@ impl Client {
             serde_json::from_value(arguments.input.unwrap()).unwrap();
         let scope = PublicationScope::project(paths, *id).unwrap();
 
-        let scope_input = || ScopeInput {
-            installation: self.server.0.auth.installation(),
-            project: Some(ProjectSelection {
+        let admission = self
+            .server
+            .0
+            .auth
+            .issuer()
+            .authenticate_runtime(&self.raw)
+            .unwrap()
+            .with_project(ProjectSelection {
                 scope: &scope,
                 version,
-            }),
-            providers: &[],
-            binding: policy.binding,
-            global_version: "",
-        };
-        let issuer = self.server.0.auth.issuer();
-        let caller = issuer.authenticate_runtime(&self.raw, &request).unwrap();
-        let authority = ProjectRecordAuthority::new(issuer);
+            })
+            .unwrap();
         let bytes = match query {
             crate::foreground_memory::Query::Mutation(input) => {
-                let admission = authority
-                    .admit_authenticated_write(
-                        &caller,
-                        &request,
-                        scope_input(),
-                        ProjectWriteOperation::Memory,
-                    )
-                    .unwrap();
                 crate::foreground_memory::mutation::project(
                     request.snapshot(),
                     &admission,
@@ -960,39 +839,21 @@ impl Client {
                 .and_then(|output| serde_json::to_vec(&output).map_err(|e| e.to_string()))?
             }
             crate::foreground_memory::Query::Search(input) => {
-                let admission = authority
-                    .admit_authenticated_read(
-                        &caller,
-                        &request,
-                        scope_input(),
-                        ProjectReadModule::Memory,
-                    )
-                    .unwrap();
                 crate::foreground_memory::search::project(
                     &request, &admission, policy, &selection, input, None,
                 )
                 .await
                 .map_err(|e| e.to_string())?
             }
-            query => {
-                let admission = authority
-                    .admit_authenticated_read(
-                        &caller,
-                        &request,
-                        scope_input(),
-                        ProjectReadModule::Memory,
-                    )
-                    .unwrap();
-                crate::foreground_memory::read(
-                    request.snapshot(),
-                    &admission,
-                    policy,
-                    &selection,
-                    query,
-                )
-                .await
-                .map_err(|e| e.to_string())?
-            }
+            query => crate::foreground_memory::read(
+                request.snapshot(),
+                &admission,
+                policy,
+                &selection,
+                query,
+            )
+            .await
+            .map_err(|e| e.to_string())?,
         };
         memory_value(&bytes)
     }
@@ -1008,7 +869,6 @@ impl Client {
         input: Value,
         remote: bool,
     ) -> Result<Value, String> {
-        use graphit_core::artifact_store::{StoreOwner, UserIdentity};
         let cancellation = Cancellation::default();
         let policy = &self.server.0.policy;
         let request = RequestContext::new(
@@ -1018,37 +878,18 @@ impl Client {
         )
         .unwrap();
         let issuer = self.server.0.auth.issuer();
-        let caller = issuer.authenticate_runtime(&self.raw, &request).unwrap();
-        issuer
-            .prepare_native_record_access(&caller)
-            .await
-            .map_err(|error| error.to_string())?;
-        let (binding, revision) = caller.native_provider().map_err(|e| e.to_string())?;
-        let verifier = verifier_cache()
-            .get_native(&binding, revision)
-            .map_err(|e| e.to_string())?;
-        let caller = caller
-            .authenticate_native(&verifier)
+        let caller = issuer.authenticate_runtime(&self.raw).unwrap();
+        let cache = verifier_cache();
+        let verifier =
+            crate::foreground_user_memory::native_verifier(issuer, &caller, Some(&cache))
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or("active Native Broker profile")?;
+        let caller = issuer
+            .authenticate_native(&caller, &verifier, &request)
             .await
             .map_err(|e| e.to_string())?;
-        let subject = issuer
-            .user_from_authenticated(&caller)
-            .map_err(|e| e.to_string())?;
-        let StoreOwner::Installation { installation_id } =
-            self.server.0.auth.installation().owner()
-        else {
-            unreachable!()
-        };
-        let live = PublicationScope::user(
-            &self.paths,
-            installation_id.clone(),
-            UserIdentity::new(
-                subject.issuer().unwrap().into(),
-                subject.subject().unwrap().into(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        let live = caller.user().map_err(|e| e.to_string())?.clone();
 
         let bytes = serde_json::to_vec(&json!({"input":input})).unwrap();
         let arguments = crate::foreground_user_memory::parse(&bytes, policy.content, operation)
@@ -1057,37 +898,29 @@ impl Client {
             serde_json::from_value(arguments.input.unwrap()).unwrap();
         let bytes = match query {
             crate::foreground_memory::Query::Mutation(input) => {
-                let write = issuer
-                    .admit_authenticated_user_memory_write(
-                        &caller,
-                        &request,
-                        &live,
-                        graphit_auth::UserMemoryWriteOperation::Memory,
-                    )
-                    .map_err(|e| e.to_string())?;
-                crate::foreground_memory::mutation::user(request.snapshot(), &write, policy, *input)
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|output| serde_json::to_vec(&output).map_err(|e| e.to_string()))?
+                crate::foreground_memory::mutation::user(
+                    request.snapshot(),
+                    &caller,
+                    policy,
+                    *input,
+                )
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|output| serde_json::to_vec(&output).map_err(|e| e.to_string()))?
             }
             query => {
-                let read = issuer
-                    .admit_authenticated_user_memory_read(&caller, &request, &live)
-                    .map_err(|e| e.to_string())?;
+                let read = &caller;
                 match query {
                     crate::foreground_memory::Query::Search(input) => {
-                        crate::foreground_memory::search::user(&request, &read, policy, input, None)
+                        crate::foreground_memory::search::user(&request, read, policy, input, None)
                             .await
                             .map_err(|e| e.to_string())?
                     }
-                    query => crate::foreground_user_memory::read(
-                        request.snapshot(),
-                        &read,
-                        policy,
-                        query,
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?,
+                    query => {
+                        crate::foreground_user_memory::read(request.snapshot(), read, policy, query)
+                            .await
+                            .map_err(|e| e.to_string())?
+                    }
                 }
             }
         };

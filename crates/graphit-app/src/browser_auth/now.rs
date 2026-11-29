@@ -1,10 +1,10 @@
-//! Cookie-owned Web Now stream. Broker PROJECT proofs and masks remain authoritative.
+//! Cookie-owned Web Now stream. The Broker decides PROJECT access and masks.
 use super::*;
 use axum::body::{Body, Bytes};
 use graphit_core::native_path::NativePath;
 use graphit_daemon::now_subscription::RemoteNowSnapshot;
 use graphit_daemon::now_subscription::{
-    NowRemoteCode, NowSubscriptionConfig, NowSubscriptionError, start_web_now_subscription,
+    NowRemoteCode, NowSubscriptionConfig, NowSubscriptionError, start_now_subscription,
 };
 use graphit_hub::policy::RequestContext;
 use serde_json::json;
@@ -20,14 +20,40 @@ use tokio_stream::{Stream, wrappers::ReceiverStream};
 struct Routes {
     sessions: BrowserAuth,
     now: crate::source_server::now::NowService,
+    source: crate::source_server::SourceServer,
 }
-pub(super) fn router(sessions: BrowserAuth, now: crate::source_server::now::NowService) -> Router {
+pub(super) fn router(
+    sessions: BrowserAuth,
+    now: crate::source_server::now::NowService,
+    source: crate::source_server::SourceServer,
+) -> Router {
     Router::new()
         .route("/api/now/web/subscribe", post(subscribe))
         .route("/api/now/web/contexts", post(contexts))
         .layer(DefaultBodyLimit::max(now.browser_content().max_input_bytes))
         .layer(axum::middleware::map_response(private_response_async))
-        .with_state(Routes { sessions, now })
+        .with_state(Routes {
+            sessions,
+            now,
+            source,
+        })
+}
+/// The signed-in Web user's PresenceRead service and that user's Broker verifier.
+fn presence(
+    routes: &Routes,
+    entry: &Session,
+    identity: graphit_auth::BrokerIdentity,
+) -> Result<graphit_auth::Service, (StatusCode, &'static str)> {
+    let denied = (StatusCode::UNAUTHORIZED, "now_authentication_denied");
+    let issuer = routes.source.issuer();
+    let principal = routes
+        .sessions
+        .0
+        .web_principal(entry, issuer, identity)
+        .map_err(|_| denied)?;
+    issuer
+        .service(&principal, graphit_auth::ServicePurpose::PresenceRead)
+        .map_err(|_| denied)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,7 +112,7 @@ impl Stream for Delivery {
 }
 fn subscription_failure(error: &NowSubscriptionError) -> (StatusCode, &'static str) {
     match error {
-        NowSubscriptionError::WebAuthentication(_)
+        NowSubscriptionError::Admission(_)
         | NowSubscriptionError::Remote(NowRemoteCode::Unauthenticated) => {
             (StatusCode::UNAUTHORIZED, "now_authentication_denied")
         }
@@ -138,7 +164,7 @@ async fn execute(
                 .flow(entry.provider)
                 .map_err(|_| (StatusCode::UNAUTHORIZED, "now_authentication_denied"))?;
             let (_, verifier) = &shared.providers[entry.provider];
-            let caller = flow
+            let identity = flow
                 .verify_access(
                     &entry.registered,
                     &access,
@@ -146,6 +172,7 @@ async fn execute(
                 )
                 .await
                 .map_err(|_| (StatusCode::UNAUTHORIZED, "now_authentication_denied"))?;
+            let service = presence(&routes, &entry, identity)?;
             let selected = routes
                 .now
                 .browser_selection(&input.selection, original.snapshot())
@@ -155,10 +182,9 @@ async fn execute(
                 .browser_client(verifier)
                 .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "now_unavailable"))?;
             let limits = routes.now.browser_websocket_limits();
-            let mut subscriber = start_web_now_subscription(
+            let mut subscriber = start_now_subscription(
                 &client,
-                &caller,
-                verifier,
+                &service,
                 &original,
                 NowSubscriptionConfig {
                     project_id: selected.1,
@@ -196,7 +222,6 @@ async fn execute(
                                 if current.0.root() != selected.0.root() || current.1 != selected.1 || current.2 != selected.2 || entry.cancelled.is_cancelled() || entry.expires <= Instant::now() || shared.stop.is_cancelled() {
                                     return Err((StatusCode::UNAUTHORIZED,"now_authentication_denied"));
                                 }
-                                caller.check(verifier, BrokerRequestContext::new(original.snapshot())).map_err(|_| (StatusCode::UNAUTHORIZED,"now_authentication_denied"))?;
                                 let snapshot = pending.take().expect("pending delivery");
                                 let mut bytes = routes.now.browser_encode(&Update { selection: &selection, snapshot: &snapshot }).map_err(|_| (StatusCode::SERVICE_UNAVAILABLE,"now_output_limit"))?;
                                 bytes.push(b'\n');
@@ -393,7 +418,7 @@ async fn context_read(
         .flow(entry.provider)
         .map_err(|_| (StatusCode::UNAUTHORIZED, "now_authentication_denied"))?;
     let (_, verifier) = &routes.sessions.0.providers[entry.provider];
-    let caller = flow
+    let identity = flow
         .verify_access(
             &entry.registered,
             &access,
@@ -401,6 +426,7 @@ async fn context_read(
         )
         .await
         .map_err(|_| (StatusCode::UNAUTHORIZED, "now_authentication_denied"))?;
+    let service = presence(routes, entry, identity)?;
     let client = routes
         .now
         .browser_client(verifier)
@@ -427,10 +453,9 @@ async fn context_read(
             .browser_selection(&selection, original.snapshot())
             .map_err(|_| (StatusCode::BAD_REQUEST, "now_selection_unavailable"))?;
         let result = async {
-            let mut subscriber = start_web_now_subscription(
+            let mut subscriber = start_now_subscription(
                 &client,
-                &caller,
-                verifier,
+                &service,
                 &original,
                 NowSubscriptionConfig {
                     project_id: *id,
@@ -469,9 +494,6 @@ async fn context_read(
         contexts.push(context);
         admitted_indices.push(index);
     }
-    caller
-        .check(verifier, BrokerRequestContext::new(original.snapshot()))
-        .map_err(|_| (StatusCode::UNAUTHORIZED, "now_authentication_denied"))?;
     let current = selected_current
         .or_else(|| (!contexts.is_empty()).then_some(0))
         .and_then(|index| contexts.get(index));
@@ -513,10 +535,7 @@ mod tests {
         );
         sources
             .server
-            .attach_now(
-                None,
-                &ConfigSnapshot::new(sources.paths.brand(), []).unwrap(),
-            )
+            .attach_now(&ConfigSnapshot::new(sources.paths.brand(), []).unwrap())
             .unwrap();
         let fixture = Fixture::new(policy()).await;
         let _cookie = fixture.login().await;
@@ -557,6 +576,7 @@ mod tests {
                 Routes {
                     sessions: fixture.service.clone(),
                     now: sources.server.now_service().unwrap(),
+                    source: sources.server.clone(),
                 },
                 entry.clone(),
                 Input {

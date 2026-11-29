@@ -10,8 +10,8 @@ use crate::{
     },
     native_index_publication::NativeDocumentPublicationLimits,
 };
-use graphit_auth::{ProjectWriteAdmission, ProjectWriteOperation};
-use graphit_core::{artifact_store::StoreOwner, file_io::SnapshotContext};
+use graphit_auth::{AuthError, Permission, Principal, authorize};
+use graphit_core::{artifact_store::StoreOwner, file_io::SnapshotContext, module_settings::Module};
 use graphit_data::{
     knowledge_document_projection::{self as projection, KnowledgeDocumentProjectionError},
     knowledge_document_update::{
@@ -61,25 +61,16 @@ fn data(error: impl Into<KnowledgeIndexError>) -> NativeAuthoredFirstPublication
 /// Parsed YAML owners and borrowed tuple views remain live through publication.
 pub async fn publish_native_documents_with_authored_references(
     original: &Arc<SnapshotContext>,
-    write: &ProjectWriteAdmission<'_>,
+    write: &Principal,
     documents: &[AuthoredDocumentInput<'_, '_>],
     limits: NativeDocumentPublicationLimits,
 ) -> Result<KnowledgeFirstPublication, NativeAuthoredFirstPublicationError> {
-    let check = || -> Result<(), NativeAuthoredFirstPublicationError> {
-        if write.operation() != ProjectWriteOperation::Knowledge {
-            return Err(data(KnowledgeIndexError::WrongAdmission));
-        }
-        original.check().map_err(data)?;
-        if !Arc::ptr_eq(original, write.request().map_err(data)?.snapshot()) {
-            return Err(data(KnowledgeIndexError::DifferentRequest));
-        }
-        write.recheck().map_err(data)?;
-        Ok(())
-    };
+    authorize(write, Permission::MutateModule(Module::Knowledge)).map_err(data)?;
+    let check = || original.check().map_err(data);
     check()?;
     let project = write.project().map_err(data)?;
     let StoreOwner::Project { project_id } = project.scope.owner() else {
-        return Err(data(KnowledgeIndexError::WrongAdmission));
+        return Err(data(AuthError::Denied));
     };
     let publication = limits;
     let mapping = prepare_native_authored_mapping(
@@ -118,7 +109,6 @@ pub async fn publish_native_documents_with_authored_references(
         .map_err(NativeAuthoredFirstPublicationError::Allocation)?;
     for input in documents {
         check()?;
-        original.check().map_err(data)?;
         parsed.push(
             parse_document(
                 original,

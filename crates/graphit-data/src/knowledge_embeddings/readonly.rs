@@ -7,7 +7,6 @@ use crate::{
 /// Owns retained Source/NN SDK pins and the actual document cursor.
 /// This carries no PROJECT grant or writable publication scope.
 pub struct KnowledgeEmbeddingSnapshotCapture {
-    original: Arc<SnapshotContext>,
     source: ModuleSnapshot,
     semantic: Option<BranchSnapshot>,
     source_slugs: BTreeSet<String>,
@@ -34,9 +33,6 @@ impl KnowledgeEmbeddingSnapshotCapture {
         original: &Arc<SnapshotContext>,
         mut external: impl FnMut() -> Result<(), KnowledgeEmbeddingError>,
     ) -> Result<(), KnowledgeEmbeddingError> {
-        if !Arc::ptr_eq(original, &self.original) {
-            return Err(index::KnowledgeIndexError::DifferentRequest.into());
-        }
         original.check()?;
         external()?;
         original.check()?;
@@ -185,7 +181,6 @@ pub async fn capture_knowledge_embedding_snapshots_guarded(
         inherited_target: None,
     };
     Ok(KnowledgeEmbeddingSnapshotCapture {
-        original: Arc::clone(original),
         source,
         semantic,
         source_slugs,

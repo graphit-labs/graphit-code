@@ -7,24 +7,18 @@ use crate::{
     reference_projection::LogicalScope,
 };
 use futures::TryStreamExt;
-use graphit_auth::{UserReadAdmission, UserWriteAdmission};
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::{lance_branch_store::BranchSnapshot, lance_module_store::StoreError};
 use std::{collections::HashSet, sync::Arc};
 
+/// Automatic folds read USER Memory and write it under the fence.
 fn check_pair(
     original: &Arc<SnapshotContext>,
-    read: &UserReadAdmission<'_>,
-    write: &UserWriteAdmission<'_>,
+    principal: &Principal,
 ) -> Result<(), MemoryStoreError> {
-    native::check_read(original, read)?;
-    UserWritePolicy::Fenced.check(original, write)?;
-    let r = read.user()?;
-    let w = write.user()?;
-    if native::owner(r)? != native::owner(w)? || r.runtime_root() != w.runtime_root() {
-        return Err(MemoryStoreError::WrongAdmission);
-    }
-    Ok(())
+    native::check_read(original, principal)?;
+    UserWritePolicy::Fenced.check(original, principal)
 }
 fn effect(event: &UserMemoryRevision, version: Option<u64>) -> AutomaticMemoryEffect {
     shared::effect_parts(&event.before, &event.after, &event.operation, version)
@@ -155,13 +149,12 @@ fn event(
 async fn commit(
     capture: &native::WritePin,
     original: &Arc<SnapshotContext>,
-    read: &UserReadAdmission<'_>,
-    write: &UserWriteAdmission<'_>,
+    principal: &Principal,
     batches: Vec<arrow_array::RecordBatch>,
 ) -> Result<UserMemoryPublication, MemoryStoreError> {
     let before = || {
-        check_pair(original, read, write)?;
-        capture.check(original, write)
+        check_pair(original, principal)?;
+        capture.check(original, principal)
     };
     before()?;
     let pending = capture
@@ -183,24 +176,23 @@ fn check_confirmed(
 impl NativeUserMemoryStore {
     pub async fn automatic_fold(
         original: &Arc<SnapshotContext>,
-        read: &UserReadAdmission<'_>,
-        write: &UserWriteAdmission<'_>,
+        principal: &Principal,
         input: FoldMemories,
         limits: MemoryStoreWriteLimits,
     ) -> Result<MemoryFoldReceipt, MemoryStoreError> {
-        check_pair(original, read, write)?;
+        check_pair(original, principal)?;
         shared::validate_input(original, &input, limits.max_input_bytes.get())?;
         let capture =
-            native::acquire_with_check(original, write, false, UserWritePolicy::Fenced, || {
-                check_pair(original, read, write)
+            native::acquire_with_check(original, principal, false, UserWritePolicy::Fenced, || {
+                check_pair(original, principal)
             })
             .await?
             .ok_or(MemoryStoreError::NotFound)?;
         let before = || {
-            check_pair(original, read, write)?;
-            capture.check(original, write)
+            check_pair(original, principal)?;
+            capture.check(original, principal)
         };
-        let actor = native::actor(write)?;
+        let actor = native::actor(principal)?;
         if let Some(receipt) = observe_fold(
             &capture.pin,
             original,
@@ -271,7 +263,7 @@ impl NativeUserMemoryStore {
             rows::mutation_batch(&survivor.creation, &anchor, limits)?,
         );
         before()?;
-        let publication = commit(&capture, original, read, write, batches).await?;
+        let publication = commit(&capture, original, principal, batches).await?;
         let version = publication.generation.sdk_version;
         for effect in &mut removed {
             effect.sdk_version = Some(version);
@@ -285,22 +277,21 @@ impl NativeUserMemoryStore {
     }
     pub async fn reobserve_automatic_fold(
         original: &Arc<SnapshotContext>,
-        read: &UserReadAdmission<'_>,
-        write: &UserWriteAdmission<'_>,
+        principal: &Principal,
         input: FoldMemories,
         limits: MemoryStoreWriteLimits,
     ) -> Result<Option<MemoryFoldReceipt>, MemoryStoreError> {
-        check_pair(original, read, write)?;
+        check_pair(original, principal)?;
         shared::validate_input(original, &input, limits.max_input_bytes.get())?;
         let Some(capture) =
-            native::read_pin_with_check(original, read, || check_pair(original, read, write))
+            native::read_pin_with_check(original, principal, || check_pair(original, principal))
                 .await?
         else {
-            check_pair(original, read, write)?;
+            check_pair(original, principal)?;
             return Ok(None);
         };
         let before = || {
-            check_pair(original, read, write)?;
+            check_pair(original, principal)?;
             original.check()?;
             Ok(())
         };
@@ -308,7 +299,7 @@ impl NativeUserMemoryStore {
             &capture.pin,
             original,
             &capture.owner,
-            &native::actor(write)?,
+            &native::actor(principal)?,
             &input,
             limits,
             before,
@@ -317,14 +308,13 @@ impl NativeUserMemoryStore {
     }
     pub async fn automatic_delete(
         original: &Arc<SnapshotContext>,
-        read: &UserReadAdmission<'_>,
-        write: &UserWriteAdmission<'_>,
+        principal: &Principal,
         id: MemoryId,
         input: DeleteMemory,
         limits: MemoryStoreWriteLimits,
     ) -> Result<AutomaticDeleteOutcome, MemoryStoreError> {
-        check_pair(original, read, write)?;
-        let owner = native::owner(write.user()?)?;
+        check_pair(original, principal)?;
+        let owner = native::owner(principal.user()?)?;
         let sid = UserMemoryScopeId::from_owner(&owner)?;
         let operation = MemoryMutation::AutomaticDelete(input);
         revision::validate_in_scope(
@@ -334,16 +324,16 @@ impl NativeUserMemoryStore {
             limits.max_input_bytes.get(),
         )?;
         let capture =
-            native::acquire_with_check(original, write, false, UserWritePolicy::Fenced, || {
-                check_pair(original, read, write)
+            native::acquire_with_check(original, principal, false, UserWritePolicy::Fenced, || {
+                check_pair(original, principal)
             })
             .await?
             .ok_or(MemoryStoreError::NotFound)?;
         let before = || {
-            check_pair(original, read, write)?;
-            capture.check(original, write)
+            check_pair(original, principal)?;
+            capture.check(original, principal)
         };
-        let actor = native::actor(write)?;
+        let actor = native::actor(principal)?;
         if let Some(found) = store::lookup_attempt(
             &capture.pin,
             original,
@@ -407,7 +397,7 @@ impl NativeUserMemoryStore {
             operation,
         )?;
         let batch = rows::mutation_batch(&chain.creation, &event, limits)?;
-        let publication = commit(&capture, original, read, write, vec![batch]).await?;
+        let publication = commit(&capture, original, principal, vec![batch]).await?;
         let outcome = AutomaticDeleteOutcome::Deleted(effect(
             &event,
             Some(publication.generation.sdk_version),
@@ -417,14 +407,13 @@ impl NativeUserMemoryStore {
     }
     pub async fn reobserve_automatic_delete(
         original: &Arc<SnapshotContext>,
-        read: &UserReadAdmission<'_>,
-        write: &UserWriteAdmission<'_>,
+        principal: &Principal,
         id: MemoryId,
         input: DeleteMemory,
         limits: MemoryStoreWriteLimits,
     ) -> Result<Option<AutomaticMemoryEffect>, MemoryStoreError> {
-        check_pair(original, read, write)?;
-        let owner = native::owner(write.user()?)?;
+        check_pair(original, principal)?;
+        let owner = native::owner(principal.user()?)?;
         let sid = UserMemoryScopeId::from_owner(&owner)?;
         let operation = MemoryMutation::AutomaticDelete(input);
         revision::validate_in_scope(
@@ -434,14 +423,14 @@ impl NativeUserMemoryStore {
             limits.max_input_bytes.get(),
         )?;
         let Some(capture) =
-            native::read_pin_with_check(original, read, || check_pair(original, read, write))
+            native::read_pin_with_check(original, principal, || check_pair(original, principal))
                 .await?
         else {
-            check_pair(original, read, write)?;
+            check_pair(original, principal)?;
             return Ok(None);
         };
         let before = || {
-            check_pair(original, read, write)?;
+            check_pair(original, principal)?;
             original.check()?;
             Ok(())
         };
@@ -449,7 +438,7 @@ impl NativeUserMemoryStore {
             &capture.pin,
             original,
             &capture.owner,
-            &native::actor(write)?,
+            &native::actor(principal)?,
             operation.key(),
             limits,
             &before,

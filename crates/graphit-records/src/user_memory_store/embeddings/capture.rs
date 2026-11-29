@@ -6,7 +6,7 @@ use crate::{
     },
     user_memory_store::{native, store},
 };
-use graphit_auth::UserReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
@@ -18,7 +18,6 @@ pub struct UserMemoryEmbeddingCorpus {
     pub(in crate::user_memory_store) state: Box<CorpusState>,
 }
 pub(in crate::user_memory_store) struct CorpusState {
-    pub original: Arc<SnapshotContext>,
     pub read: native::ReadPin,
     pub root: PathBuf,
     pub generation: UserMemoryGeneration,
@@ -43,11 +42,8 @@ impl UserMemoryEmbeddingCorpus {
     pub(in crate::user_memory_store) fn check_read(
         &self,
         original: &Arc<SnapshotContext>,
-        admission: &UserReadAdmission<'_>,
+        admission: &Principal,
     ) -> Result<(), MemoryStoreError> {
-        if !Arc::ptr_eq(original, &self.state.original) {
-            return Err(MemoryStoreError::DifferentRequest);
-        }
         native::check_read(original, admission)?;
         let scope = admission.user()?;
         if native::owner(scope)? != self.state.generation.owner
@@ -61,12 +57,11 @@ impl UserMemoryEmbeddingCorpus {
     pub(in crate::user_memory_store) async fn renew_read(
         &mut self,
         original: &Arc<SnapshotContext>,
-        admission: &UserReadAdmission<'_>,
+        admission: &Principal,
     ) -> Result<(), MemoryStoreError> {
         self.check_read(original, admission)?;
         if self.state.read.storage.transport_expired() {
-            let storage = admission
-                .record_storage()
+            let storage = crate::user_memory_store::native::storage(admission)
                 .await?
                 .ok_or(MemoryStoreError::Invalid(
                     "Memory embedding storage changed during capture",
@@ -89,7 +84,7 @@ impl UserMemoryEmbeddingCorpus {
     pub async fn next_documents(
         &mut self,
         original: &Arc<SnapshotContext>,
-        admission: &UserReadAdmission<'_>,
+        admission: &Principal,
     ) -> Result<Option<Vec<MemoryEmbeddingDocument>>, MemoryStoreError> {
         self.renew_read(original, admission).await?;
         let mut documents = Vec::new();
@@ -171,7 +166,7 @@ impl UserMemoryEmbeddingCorpus {
 impl NativeUserMemoryStore {
     pub async fn capture_embeddings(
         original: &Arc<SnapshotContext>,
-        admission: &UserReadAdmission<'_>,
+        admission: &Principal,
         identity: MemoryEmbeddingIdentity,
         limits: MemoryStoreReadLimits,
     ) -> Result<UserMemoryEmbeddingCorpusRead, MemoryStoreError> {
@@ -196,7 +191,6 @@ impl NativeUserMemoryStore {
         before()?;
         let corpus = UserMemoryEmbeddingCorpus {
             state: Box::new(CorpusState {
-                original: Arc::clone(original),
                 read,
                 root,
                 generation,

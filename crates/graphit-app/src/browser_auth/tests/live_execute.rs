@@ -1026,31 +1026,14 @@ async fn installed_reader_keeps_display_updates_and_rejects_changed_source() {
         Instant::now() + Duration::from_secs(30),
     )
     .unwrap();
-    let bearer = zeroize::Zeroizing::new(entry.credentials.lock().await.access_token().to_owned());
-    let flow = f
+    let principal = f
         .service
         .0
-        .flow(entry.provider)
-        .unwrap_or_else(|_| panic!("OAuth flow"));
-    let (provider, verifier) = &f.service.0.providers[entry.provider];
-    let caller = flow
-        .verify_access(
-            &entry.registered,
-            &bearer,
-            BrokerRequestContext::new(original.snapshot()),
-        )
+        .principal(&entry, resources.auth.issuer(), original.snapshot())
         .await
-        .unwrap();
-    let read = resources
-        .auth
-        .issuer()
-        .admit_web_installed_hub_read(
-            &caller,
-            verifier,
-            &original,
-            provider,
-            resources.auth.installation(),
-        )
+        .unwrap_or_else(|_| panic!("signed-in Web user"));
+    principal
+        .authorize_imported(graphit_core::module_settings::Module::Hub)
         .unwrap();
     let registry = resources.policy.imported_knowledge.as_ref().unwrap();
     let paths = installation(tasks);
@@ -1063,12 +1046,13 @@ async fn installed_reader_keeps_display_updates_and_rejects_changed_source() {
     let selected: crate::knowledge_live::ArtifactSelection =
         serde_json::from_value(selections[1].clone()).unwrap();
     let captured = crate::live_agent_preparation::capture_text(
-        &read,
+        &principal,
         registry,
         &policy,
         &selected,
         NativeBinding::KiroV3,
         None,
+        original.snapshot(),
     )
     .unwrap();
     let before = captured
@@ -1116,9 +1100,7 @@ async fn installed_reader_keeps_display_updates_and_rejects_changed_source() {
         installed.installations[0].display,
         "the physical publication must actually update its display metadata",
     );
-    captured
-        .recheck(&read, registry, NativeBinding::KiroV3, None)
-        .unwrap();
+    captured.recheck(registry, NativeBinding::KiroV3).unwrap();
     assert_eq!(
         captured
             .markdown(resources.policy.content.max_input_bytes)
@@ -1134,9 +1116,7 @@ async fn installed_reader_keeps_display_updates_and_rejects_changed_source() {
         "changed physical source with a different length",
     )
     .unwrap();
-    captured
-        .recheck(&read, registry, NativeBinding::KiroV3, None)
-        .unwrap();
+    captured.recheck(registry, NativeBinding::KiroV3).unwrap();
     assert_eq!(
         captured
             .markdown(resources.policy.content.max_input_bytes)

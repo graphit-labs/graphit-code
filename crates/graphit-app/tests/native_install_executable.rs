@@ -113,7 +113,8 @@ fn outcome(output: &Output, code: i32) -> InstallOutcome {
     assert_eq!(
         output.status.code(),
         Some(code),
-        "{}",
+        "stdout: {} stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout.iter().filter(|b| **b == b'\n').count(), 1);
@@ -271,10 +272,11 @@ fn compiled_active_install_then_exact_cli_mcp_and_independent_versions() {
         let knowledge = f
             .package("knowledge", PackageKind::Knowledge, false, &ctx)
             .await;
+        // The daemon owns auth.json from its first read on, so activate before it starts.
+        f.activate(&broker, &ctx, "broker-api", false);
         let daemon = Daemon::start(&f, &root).await;
         let key = fs::read(f.paths.root().join("daemon/mcp.key")).unwrap();
         let discovery = fs::read(f.paths.root().join("daemon/mcp.json")).unwrap();
-        f.activate(&broker, &ctx, "broker-api", false);
         let authdoc = fs::read(f.paths.root().join("auth.json")).unwrap();
         for (zip, id, version, kind) in [
             (&ast, "vendor/context", "release-1", PackageKind::Ast),

@@ -81,7 +81,7 @@ async fn concurrent_writer(
 }
 fn batch(
     ctx: &RequestContext<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    write: &Principal,
     id: &KnowledgeEmbeddingIdentity,
     rows: &[KnowledgeEmbeddingRow<'_>],
 ) -> RecordBatch {
@@ -148,27 +148,17 @@ async fn named_branch_keeps_source_nn_history_export_and_retirement_in_one_datas
     use graphit_data::knowledge_sync_history::{
         KnowledgeSyncHistoryQuery, KnowledgeSyncHistoryRead, read_native_knowledge_sync_history,
     };
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     let main = publish_source(&ctx, &write, &["a"]).await;
     let named_version =
         VersionContext::select(&f.paths, Checkout::NonGit, "native-child", None, "").unwrap();
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue_for(&issuer, &parent, &named_version);
-    let named_grant = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &reference,
-            f.scope_for(&named_version),
-            &ctx,
-        )
+    let named_read = issuer
+        .installation_principal()
+        .with_project(f.scope_for(&named_version))
         .unwrap();
-    let named_read = authority
-        .admit_read(&named_grant, &ctx, ProjectReadModule::Knowledge)
-        .unwrap();
-    let named_write = authority
-        .admit_write(&named_grant, &ctx, ProjectWriteOperation::Knowledge)
+    let named_write = issuer
+        .installation_principal()
+        .with_project(f.scope_for(&named_version))
         .unwrap();
     let uri = semantic_uri(&f);
     let branch = named_version.lance_branch();
@@ -217,7 +207,6 @@ async fn named_branch_keeps_source_nn_history_export_and_retirement_in_one_datas
         let prepared = h::prepare(ctx.snapshot(), &pages, &[], hlimits()).unwrap();
         update_existing_native_knowledge_documents(
             ctx.snapshot(),
-            &named_read,
             &named_write,
             captured.source_generation(),
             &prepared,
@@ -498,7 +487,7 @@ async fn named_branch_keeps_source_nn_history_export_and_retirement_in_one_datas
 
 #[tokio::test]
 async fn inherited_equal_vectors_and_index_are_unchanged_without_branch_materialization() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["a"]).await;
     let id = identity(7, 2);
     let first = capture(&ctx, &read).await;
@@ -517,23 +506,13 @@ async fn inherited_equal_vectors_and_index_are_unchanged_without_branch_material
     );
     let named_version =
         VersionContext::select(&f.paths, Checkout::NonGit, "unchanged-child", None, "").unwrap();
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue_for(&issuer, &parent, &named_version);
-    let named_grant = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &reference,
-            f.scope_for(&named_version),
-            &ctx,
-        )
+    let named_read = issuer
+        .installation_principal()
+        .with_project(f.scope_for(&named_version))
         .unwrap();
-    let named_read = authority
-        .admit_read(&named_grant, &ctx, ProjectReadModule::Knowledge)
-        .unwrap();
-    let named_write = authority
-        .admit_write(&named_grant, &ctx, ProjectWriteOperation::Knowledge)
+    let named_write = issuer
+        .installation_principal()
+        .with_project(f.scope_for(&named_version))
         .unwrap();
     let inherited = capture(&ctx, &named_read).await;
     assert_eq!(
@@ -599,7 +578,7 @@ async fn inherited_equal_vectors_and_index_are_unchanged_without_branch_material
 
 #[tokio::test]
 async fn native_index_io_failure_preserves_vectors_and_reuse_retries_only_the_index() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["a", "b"]).await;
     let id = identity(7, 2);
     let initial = capture(&ctx, &read).await;
@@ -685,7 +664,7 @@ async fn native_index_io_failure_preserves_vectors_and_reuse_retries_only_the_in
 #[tokio::test]
 async fn stream_pending_input_allows_project_writer_between_batches() {
     for (existing, before_first) in [(false, true), (false, false), (true, false)] {
-        setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+        setup!(cancel, ctx, f, issuer, read, write);
         publish_source(&ctx, &write, &["a", "b"]).await;
         let id = identity(7, 2);
         if existing {
@@ -754,7 +733,7 @@ async fn stream_pending_input_allows_project_writer_between_batches() {
 
 #[tokio::test]
 async fn stream_equal_pending_input_allows_unrelated_native_head_advance() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     let source = publish_source(&ctx, &write, &["a"]).await;
     let id = identity(7, 2);
     let captured = capture(&ctx, &read).await;
@@ -812,7 +791,7 @@ async fn stream_equal_pending_input_allows_unrelated_native_head_advance() {
 #[tokio::test]
 async fn stream_batches_preserve_other_writes_and_reject_incompatible_model_changes() {
     for dimensions in [2, 3] {
-        setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+        setup!(cancel, ctx, f, issuer, read, write);
         publish_source(&ctx, &write, &["a", "b"]).await;
         let old_id = identity(7, 2);
         let captured = capture(&ctx, &read).await;
@@ -908,7 +887,7 @@ async fn stream_batches_preserve_other_writes_and_reject_incompatible_model_chan
 
 #[tokio::test]
 async fn stream_named_retirement_between_batches_preserves_default_and_reports_real_failure() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["a", "b"]).await;
     let id = identity(7, 2);
     let captured = capture(&ctx, &read).await;
@@ -926,23 +905,13 @@ async fn stream_named_retirement_between_batches_preserves_default_and_reports_r
         .unwrap(),
     );
     let named = VersionContext::select(&f.paths, Checkout::NonGit, "stage", None, "").unwrap();
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue_for(&issuer, &parent, &named);
-    let named_grant = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &reference,
-            f.scope_for(&named),
-            &ctx,
-        )
+    let named_read = issuer
+        .installation_principal()
+        .with_project(f.scope_for(&named))
         .unwrap();
-    let named_read = authority
-        .admit_read(&named_grant, &ctx, ProjectReadModule::Knowledge)
-        .unwrap();
-    let named_write = authority
-        .admit_write(&named_grant, &ctx, ProjectWriteOperation::Knowledge)
+    let named_write = issuer
+        .installation_principal()
+        .with_project(f.scope_for(&named))
         .unwrap();
     let captured = capture(&ctx, &named_read).await;
     let (input, sender, waiting) = pending_input(
@@ -1019,7 +988,7 @@ async fn stream_named_retirement_between_batches_preserves_default_and_reports_r
 
 #[tokio::test]
 async fn stream_cancel_keeps_source_and_already_published_batch() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["a", "b"]).await;
     let id = identity(7, 2);
     let captured = capture(&ctx, &read).await;
@@ -1091,7 +1060,7 @@ async fn stream_cancel_keeps_source_and_already_published_batch() {
 
 #[tokio::test]
 async fn stream_cancelled_batch_writer_acquisition_preserves_prefix_and_lock_cause() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["a", "b"]).await;
     let id = identity(7, 2);
     let captured = capture(&ctx, &read).await;
@@ -1158,7 +1127,7 @@ async fn stream_cancelled_batch_writer_acquisition_preserves_prefix_and_lock_cau
 
 #[tokio::test]
 async fn stream_first_exact_signed_zero_noop_attach_conflict_and_replace_change() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["a", "b"]).await;
     let id = identity(7, 2);
     let captured = capture(&ctx, &read).await;
@@ -1253,7 +1222,7 @@ async fn stream_first_exact_signed_zero_noop_attach_conflict_and_replace_change(
 
 #[tokio::test]
 async fn stream_equal_survivor_deletion_only_then_delete_all() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     let source = publish_source(&ctx, &write, &["a", "b"]).await;
     let id = identity(7, 2);
     let captured = capture(&ctx, &read).await;
@@ -1351,7 +1320,7 @@ async fn stream_equal_survivor_deletion_only_then_delete_all() {
 
 #[tokio::test]
 async fn stream_late_error_preserves_already_published_prefix_and_real_cause() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["a", "b"]).await;
     let captured = capture(&ctx, &read).await;
     let id = identity(7, 2);
@@ -1391,7 +1360,7 @@ async fn stream_late_error_preserves_already_published_prefix_and_real_cause() {
 
 #[tokio::test]
 async fn stream_equal_prefix_does_not_hide_late_error_or_touch_existing_head() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["a"]).await;
     let captured = capture(&ctx, &read).await;
     let id = identity(7, 2);
@@ -1439,7 +1408,7 @@ async fn stream_equal_prefix_does_not_hide_late_error_or_touch_existing_head() {
 
 #[tokio::test]
 async fn stream_pending_producer_observes_original_cancel_before_birth() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["a"]).await;
     let captured = capture(&ctx, &read).await;
     let id = identity(7, 2);
@@ -1478,7 +1447,7 @@ async fn stream_pending_producer_observes_original_cancel_before_birth() {
 #[tokio::test]
 async fn stream_rejects_duplicate_incomplete_identity_null_and_nonfinite() {
     for case in 0..5 {
-        setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+        setup!(cancel, ctx, f, issuer, read, write);
         publish_source(&ctx, &write, &["a", "b"]).await;
         let captured = capture(&ctx, &read).await;
         let id = identity(7, 2);
@@ -1549,7 +1518,7 @@ async fn stream_rejects_duplicate_incomplete_identity_null_and_nonfinite() {
 
 #[tokio::test]
 async fn stream_reports_missing_source_eof_without_reverting_published_prefix() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["a"]).await;
     let KnowledgeEmbeddingRead::Published(captured) =
         capture_knowledge_embedding_corpus(ctx.snapshot(), &read, read_limits())
@@ -1597,7 +1566,7 @@ async fn stream_reports_missing_source_eof_without_reverting_published_prefix() 
 
 #[tokio::test]
 async fn stream_publishes_while_document_producer_advances_its_cursor() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["a", "b"]).await;
     let KnowledgeEmbeddingRead::Published(captured) =
         capture_knowledge_embedding_corpus(ctx.snapshot(), &read, read_limits())
@@ -1668,7 +1637,7 @@ async fn stream_publishes_while_document_producer_advances_its_cursor() {
 
 #[tokio::test]
 async fn reusable_batch_preserves_order_pin_and_independent_source_eof() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["a", "b", "c"]).await;
     let id = identity(7, 2);
     let initial = capture(&ctx, &read).await;
@@ -1805,7 +1774,7 @@ async fn reusable_batch_preserves_order_pin_and_independent_source_eof() {
 
 #[tokio::test]
 async fn reusable_batch_rejects_uncertified_inputs_and_preserves_controls() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["a", "b"]).await;
     let id = identity(7, 2);
     let initial = capture(&ctx, &read).await;
@@ -1864,26 +1833,18 @@ async fn reusable_batch_rejects_uncertified_inputs_and_preserves_controls() {
             Err(KnowledgeEmbeddingError::InvalidInput(_)),
         ));
     }
-    let foreign_cancel = Cancellation::default();
-    let foreign = request(&foreign_cancel);
-    assert!(matches!(
-        captured
-            .read_reusable_embedding_batch(foreign.snapshot(), &read, &id, &[input("a", 1)])
-            .await,
-        Err(KnowledgeEmbeddingError::Index(
-            KnowledgeIndexError::DifferentRequest
-        )),
-    ));
-    let wrong = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Task)
+    let wrong = f
+        .issuer_permissions(&[Permission::Read(Module::Task)])
+        .installation_principal()
+        .with_project(f.scope())
         .unwrap();
     assert!(matches!(
         captured
             .read_reusable_embedding_batch(ctx.snapshot(), &wrong, &id, &[input("a", 1)])
             .await,
-        Err(KnowledgeEmbeddingError::Index(
-            KnowledgeIndexError::WrongAdmission
-        )),
+        Err(KnowledgeEmbeddingError::Index(KnowledgeIndexError::Auth(
+            AuthError::Denied
+        ))),
     ));
     cancel.cancel();
     let error = captured
@@ -1896,56 +1857,10 @@ async fn reusable_batch_rejects_uncertified_inputs_and_preserves_controls() {
 }
 
 #[tokio::test]
-async fn reusable_batch_preserves_real_revocation() {
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)
-        .unwrap();
-    publish_source(&ctx, &write, &["a"]).await;
-    let id = identity(7, 2);
-    let initial = capture(&ctx, &read).await;
-    publish_knowledge_embeddings(
-        ctx.snapshot(),
-        &write,
-        &initial,
-        &id,
-        &[row("a", 1, &[1., 0.])],
-        KnowledgeEmbeddingWriteMode::Attach,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let captured = capture(&ctx, &read).await;
-    issuer.revoke(&parent, &bearer).unwrap();
-    assert!(matches!(
-        captured
-            .read_reusable_embedding_batch(ctx.snapshot(), &read, &id, &[input("a", 1)])
-            .await,
-        Err(KnowledgeEmbeddingError::Index(KnowledgeIndexError::Auth(
-            AuthError::Denied
-        ))),
-    ));
-}
-
-#[tokio::test]
 async fn selected_batches_survive_other_source_files_and_reset_only_incompatible_vector_spaces() {
     use arrow_array::StringArray;
     use std::collections::BTreeSet;
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     let source = publish_source(&ctx, &write, &["a", "b"]).await;
     let id = identity(7, 2);
     let slugs = BTreeSet::from(["a".to_owned()]);
@@ -2142,7 +2057,7 @@ async fn selected_batches_survive_other_source_files_and_reset_only_incompatible
 
 #[tokio::test]
 async fn progressive_batches_preserve_unrelated_vectors_and_drop_changed_or_deleted_documents() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["a", "b", "c"]).await;
     let captured = capture(&ctx, &read).await;
     let id = identity(7, 2);

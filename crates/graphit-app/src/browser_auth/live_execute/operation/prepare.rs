@@ -1,4 +1,4 @@
-//! Source admissions remain borrowed until native completion.
+//! Live run preparation: authorized sources stay borrowed until native completion.
 use super::*;
 use crate::{
     knowledge_live::{
@@ -6,13 +6,10 @@ use crate::{
     },
     live_agent_ast as ast, live_agent_contexts as contexts,
     live_agent_preparation::{self as text, CapturedHubText},
-    reference_explorer::{Identity, Resources},
+    reference_explorer::Resources,
 };
-use graphit_auth::{
-    ProjectReadModule, ProjectRecordAuthority, ProjectSelection,
-    broker::project_access::{BrokerProjectCaller, BrokerProjectScope, BrokerRecordRead},
-};
-use graphit_core::artifact_store::PublicationScope;
+use graphit_auth::{Permission, Principal, ProjectSelection};
+use graphit_core::{artifact_store::PublicationScope, module_settings::Module};
 use graphit_hub::{
     NativeBinding,
     native::{
@@ -60,14 +57,14 @@ pub(super) fn replayed_turn(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "Preparation borrows the admitted HTTP job, source resources, and reply owner for the same lifetime"
+    reason = "Preparation borrows the HTTP job, source resources, and reply owner for the same lifetime"
 )]
 pub(super) async fn execute<'a>(
     routes: &'a Routes,
     web_id: &'a str,
     entry: &'a Arc<Session>,
     resources: &'a Resources<'a>,
-    identity: Identity<'a>,
+    principal: &'a Principal,
     original: &'a RequestContext<'a>,
     access: &'a Access<'a>,
     live: &'a LiveSessionService,
@@ -112,18 +109,10 @@ pub(super) async fn execute<'a>(
     {
         return Err(io_failure(io::ErrorKind::Unsupported.into()));
     }
-    let (caller, verifier, provider) = identity;
-    let hub = resources
-        .auth
-        .issuer()
-        .admit_web_installed_hub_read(
-            caller,
-            verifier,
-            original,
-            provider,
-            resources.auth.installation(),
-        )
+    principal
+        .authorize_imported(Module::Hub)
         .map_err(|_| denied())?;
+    let hub = principal;
     let registry = resources
         .policy
         .imported_knowledge
@@ -145,7 +134,7 @@ pub(super) async fn execute<'a>(
         .collect::<Vec<_>>();
     let knowledge_selections = contexts::select_contexts(
         resources,
-        &hub,
+        hub,
         session
             .artifacts
             .iter()
@@ -160,7 +149,7 @@ pub(super) async fn execute<'a>(
     {
         ast::select_contexts(
             resources,
-            &hub,
+            hub,
             ast_source.ok_or_else(|| io_failure(io::ErrorKind::Unsupported.into()))?,
             session
                 .artifacts
@@ -174,53 +163,38 @@ pub(super) async fn execute<'a>(
     let ast_graph = ast_source
         .filter(|_| !ast_selections.is_empty())
         .map(crate::source_server::SourceServer::graph_server);
-    let ast_read = if ast_selections
-        .iter()
-        .any(|selected| selected.imported.is_some())
-    {
-        Some(
-            resources
-                .auth
-                .issuer()
-                .admit_web_imported_ast_read(
-                    caller,
-                    verifier,
-                    original,
-                    provider,
-                    resources.auth.installation(),
-                )
-                .map_err(|_| denied())?,
-        )
-    } else {
-        None
+    let imported = |selected: bool, module| -> Result<Option<&Principal>, Error> {
+        if !selected {
+            return Ok(None);
+        }
+        principal.authorize_imported(module).map_err(|_| denied())?;
+        Ok(Some(principal))
     };
-    let knowledge_read = if knowledge_selections
-        .iter()
-        .any(|selected| selected.imported.is_some())
-    {
-        Some(
-            resources
-                .auth
-                .issuer()
-                .admit_web_imported_knowledge_read(
-                    caller,
-                    verifier,
-                    original,
-                    provider,
-                    resources.auth.installation(),
-                )
-                .map_err(|_| denied())?,
-        )
-    } else {
-        None
-    };
+    let ast_read = imported(
+        ast_selections
+            .iter()
+            .any(|selected| selected.imported.is_some()),
+        Module::Ast,
+    )?;
+    let knowledge_read = imported(
+        knowledge_selections
+            .iter()
+            .any(|selected| selected.imported.is_some()),
+        Module::Knowledge,
+    )?;
     let mut project_indices = BTreeSet::new();
-    let mut project_requests = vec![(selected_index, ProjectReadModule::Knowledge)];
+    let mut project_requests = vec![(selected_index, Module::Knowledge)];
     project_indices.insert(selected_index);
     let mut text_projects = Vec::with_capacity(selections.len());
     for selection in &selections {
-        let metadata = text::installed_metadata(&hub, registry, selection, session.binding)
-            .map_err(io_failure)?;
+        let metadata = text::installed_metadata(
+            hub,
+            registry,
+            selection,
+            session.binding,
+            original.snapshot(),
+        )
+        .map_err(io_failure)?;
         let source = &metadata.original_source;
         let index = if source
             .directory()
@@ -247,8 +221,8 @@ pub(super) async fn execute<'a>(
                 .require_active(&resources.projects[index])
                 .map_err(|_| denied())?;
             project_indices.insert(index);
-            if !project_requests.contains(&(index, ProjectReadModule::Hub)) {
-                project_requests.push((index, ProjectReadModule::Hub));
+            if !project_requests.contains(&(index, Module::Hub)) {
+                project_requests.push((index, Module::Hub));
             }
             Some(index)
         };
@@ -257,16 +231,16 @@ pub(super) async fn execute<'a>(
     for selection in &knowledge_selections {
         if let Some(index) = selection.project_index {
             project_indices.insert(index);
-            if !project_requests.contains(&(index, ProjectReadModule::Knowledge)) {
-                project_requests.push((index, ProjectReadModule::Knowledge));
+            if !project_requests.contains(&(index, Module::Knowledge)) {
+                project_requests.push((index, Module::Knowledge));
             }
         }
     }
     for selection in &ast_selections {
         if let Some(index) = selection.project_index {
             project_indices.insert(index);
-            if !project_requests.contains(&(index, ProjectReadModule::Ast)) {
-                project_requests.push((index, ProjectReadModule::Ast));
+            if !project_requests.contains(&(index, Module::Ast)) {
+                project_requests.push((index, Module::Ast));
             }
         }
     }
@@ -279,30 +253,25 @@ pub(super) async fn execute<'a>(
         let scope = PublicationScope::project(paths, *id).map_err(io_failure)?;
         scopes.push((index, scope));
     }
-    let authority = ProjectRecordAuthority::new(resources.auth.issuer());
     let mut admissions = Vec::with_capacity(project_requests.len());
     for (index, module) in &project_requests {
         let (_, scope) = scopes
             .iter()
             .find(|(actual, _)| actual == index)
             .ok_or_else(|| io_failure(io::ErrorKind::InvalidData.into()))?;
-        let admission = authority
-            .admit_broker_read(BrokerRecordRead {
-                caller: BrokerProjectCaller::Web(caller),
-                verifier,
-                backend: &routes.backend,
-                original,
-                scope: BrokerProjectScope {
-                    installation: resources.auth.installation(),
-                    project: ProjectSelection {
-                        scope,
-                        version: &resources.projects[*index].2,
-                    },
-                    providers: &[],
+        let admission = resources
+            .auth
+            .issuer()
+            .broker_project(
+                principal,
+                &routes.backend,
+                ProjectSelection {
+                    scope,
+                    version: &resources.projects[*index].2,
                 },
-                provider,
-                module: *module,
-            })
+                Permission::Read(*module),
+                original,
+            )
             .await
             .map_err(|_| denied())?;
         admissions.push((*index, *module, admission));
@@ -314,31 +283,32 @@ pub(super) async fn execute<'a>(
             let admission = index.and_then(|index| {
                 admissions
                     .iter()
-                    .find(|(actual, module, _)| {
-                        *actual == index && *module == ProjectReadModule::Hub
-                    })
+                    .find(|(actual, module, _)| *actual == index && *module == Module::Hub)
                     .map(|(_, _, grant)| grant)
             });
             text::capture_text(
-                &hub,
+                hub,
                 registry,
                 &policy,
                 selection,
                 session.binding,
                 admission,
+                original.snapshot(),
             )
             .map_err(io_failure)
         })
         .collect::<Result<Vec<CapturedHubText>, Error>>()?;
     // Each vector is owned before values that borrow it: no self-referential lease object.
     let mut remote_selections = Vec::new();
-    if let Some(read) = &knowledge_read {
+    if let Some(read) = knowledge_read {
         for (index, selected) in knowledge_selections.iter().enumerate() {
             let Some((id, version)) = &selected.imported else {
                 continue;
             };
             if let Some(selection) = crate::remote_native_mount::Selection::capture(
-                crate::remote_native_mount::ReadAdmission::Knowledge(read),
+                read,
+                graphit_hub::ArtifactType::Knowledge,
+                original,
                 registry,
                 id,
                 version,
@@ -349,7 +319,7 @@ pub(super) async fn execute<'a>(
             }
         }
     }
-    if let Some(read) = &ast_read {
+    if let Some(read) = ast_read {
         let source = ast_source.ok_or_else(denied)?;
         let registry = &source.policy().registry;
         for (index, selected) in ast_selections.iter().enumerate() {
@@ -357,7 +327,9 @@ pub(super) async fn execute<'a>(
                 continue;
             };
             if let Some(selection) = crate::remote_native_mount::Selection::capture(
-                crate::remote_native_mount::ReadAdmission::Ast(read),
+                read,
+                graphit_hub::ArtifactType::Ast,
+                original,
                 registry,
                 id,
                 version,
@@ -368,49 +340,18 @@ pub(super) async fn execute<'a>(
             }
         }
     }
-    let mut remote_services = Vec::with_capacity(remote_selections.len());
-    for (kind, _, selection) in &remote_selections {
-        let issuer = resources.auth.issuer();
-        let service = match kind {
-            ContextKind::Knowledge => issuer.capture_imported_knowledge_hub_service(
-                knowledge_read.as_ref().ok_or_else(denied)?,
+    let mut remote_leases = Vec::with_capacity(remote_selections.len());
+    for (_, _, selection) in &remote_selections {
+        let service = resources
+            .auth
+            .issuer()
+            .provider_service(
+                principal,
+                graphit_auth::ServicePurpose::HubRead,
                 selection.record().provider_name(),
-            ),
-            ContextKind::Ast => issuer.capture_imported_ast_hub_service(
-                ast_read.as_ref().ok_or_else(denied)?,
-                selection.record().provider_name(),
-            ),
-        }
-        .map_err(|cause| io_failure(io::Error::other(cause)))?;
-        remote_services.push(service);
-    }
-    let mut remote_verifiers = Vec::with_capacity(remote_services.len());
-    for service in &mut remote_services {
-        let verifier = if service
-            .mode()
-            .map_err(|cause| io_failure(io::Error::other(cause)))?
-            == graphit_auth::ServiceMode::BrokerNative
-        {
-            Some(
-                resources
-                    .native_verifiers
-                    .ok_or_else(|| io_failure(io::ErrorKind::NotConnected.into()))?
-                    .get(service)
-                    .map_err(|cause| io_failure(io::Error::other(cause)))?,
             )
-        } else {
-            None
-        };
-        remote_verifiers.push(verifier);
-    }
-    let mut remote_leases = Vec::with_capacity(remote_services.len());
-    for (service, verifier) in remote_services.iter_mut().zip(&remote_verifiers) {
-        let lease = match verifier.as_deref() {
-            Some(verifier) => service.native_credential(verifier).await,
-            None => service.credential(),
-        }
-        .map_err(|cause| io_failure(io::Error::other(cause)))?;
-        remote_leases.push(lease);
+            .map_err(|cause| io_failure(io::Error::other(cause)))?;
+        remote_leases.push(service);
     }
     let mut remote_opened = Vec::with_capacity(remote_selections.len());
     let metadata_limits = crate::native_publication::metadata_limits(
@@ -457,9 +398,7 @@ pub(super) async fn execute<'a>(
         let context = if let Some(project) = selected.project_index {
             let read = admissions
                 .iter()
-                .find(|(actual, module, _)| {
-                    *actual == project && *module == ProjectReadModule::Knowledge
-                })
+                .find(|(actual, module, _)| *actual == project && *module == Module::Knowledge)
                 .map(|(_, _, read)| read)
                 .ok_or_else(denied)?;
             contexts::capture_project(selected, original.snapshot(), read).await
@@ -482,7 +421,8 @@ pub(super) async fn execute<'a>(
             contexts::capture_local_imported(
                 selected,
                 resources,
-                knowledge_read.as_ref().ok_or_else(denied)?,
+                knowledge_read.ok_or_else(denied)?,
+                original.snapshot(),
             )
             .await
         }
@@ -496,7 +436,7 @@ pub(super) async fn execute<'a>(
         let context = if let Some(project) = selected.project_index {
             let read = admissions
                 .iter()
-                .find(|(actual, module, _)| *actual == project && *module == ProjectReadModule::Ast)
+                .find(|(actual, module, _)| *actual == project && *module == Module::Ast)
                 .map(|(_, _, read)| read)
                 .ok_or_else(denied)?;
             ast::capture_project(
@@ -519,7 +459,7 @@ pub(super) async fn execute<'a>(
                 source,
                 &remote_opened[remote].2,
                 &remote_leases[remote],
-                ast_read.as_ref().ok_or_else(denied)?,
+                ast_read.ok_or_else(denied)?,
             )
             .await
         } else {
@@ -527,7 +467,8 @@ pub(super) async fn execute<'a>(
                 selected,
                 graph,
                 source,
-                ast_read.as_ref().ok_or_else(denied)?,
+                ast_read.ok_or_else(denied)?,
+                original,
             )
             .await
         }
@@ -658,39 +599,32 @@ pub(super) async fn execute<'a>(
         })
         .collect::<Result<Vec<Option<RenderedContent>>, _>>()?;
     // Run eligibility is independent of data-source permissions. Each MCP read
-    // obtains its own module admission and compares its actual captured stamp.
+    // authorizes itself and compares its actual captured stamp.
     let allowed = || {
         !entry.cancelled.is_cancelled()
             && !routes.sessions.0.stop.is_cancelled()
             && resources.check(original).is_ok()
-            && hub.recheck().is_ok()
             && resources
                 .require_active(&resources.projects[selected_index])
                 .is_ok()
             && admissions
                 .iter()
-                .filter(|(_, module, _)| *module == ProjectReadModule::Hub)
-                .all(|(index, _, grant)| {
-                    grant.recheck().is_ok()
-                        && resources
-                            .require_active(&resources.projects[*index])
-                            .is_ok()
+                .filter(|(_, module, _)| *module == Module::Hub)
+                .all(|(index, _, _)| {
+                    resources
+                        .require_active(&resources.projects[*index])
+                        .is_ok()
                 })
     };
-    // These sources really participated in preparation. Recheck them at Ready
+    // These sources really participated in preparation. Check them at Ready
     // and before spawning, without turning them into a gate for unrelated reads.
     let prepared_sources = || {
         allowed()
-            && admissions.iter().all(|(index, _, grant)| {
-                grant.recheck().is_ok()
-                    && resources
-                        .require_active(&resources.projects[*index])
-                        .is_ok()
+            && admissions.iter().all(|(index, _, _)| {
+                resources
+                    .require_active(&resources.projects[*index])
+                    .is_ok()
             })
-            && knowledge_read
-                .as_ref()
-                .is_none_or(|read| read.recheck().is_ok())
-            && ast_read.as_ref().is_none_or(|read| read.recheck().is_ok())
             && knowledge_contexts
                 .iter()
                 .all(|context| context.recheck().is_ok())
@@ -754,15 +688,9 @@ pub(super) async fn execute<'a>(
             },
         )
         .map_err(live_error)?;
-    for (captured, index) in texts.iter().zip(&text_projects) {
-        let grant = index.and_then(|index| {
-            admissions
-                .iter()
-                .find(|(actual, module, _)| *actual == index && *module == ProjectReadModule::Hub)
-                .map(|(_, _, grant)| grant)
-        });
+    for captured in &texts {
         captured
-            .recheck(&hub, registry, session.binding, grant)
+            .recheck(registry, session.binding)
             .map_err(io_failure)?;
     }
     // Native files now own the rendered bytes; keep authority and pins, release text buffers.
@@ -796,7 +724,7 @@ pub(super) async fn execute<'a>(
                 session: &snapshot.session,
                 read_contexts: &snapshot.contexts,
                 turn: &turn,
-                identity,
+                principal,
                 original,
             })
             .await
@@ -804,7 +732,7 @@ pub(super) async fn execute<'a>(
     };
     let launch = route
         .launch(
-            identity,
+            principal,
             original,
             routes.address,
             &installation,

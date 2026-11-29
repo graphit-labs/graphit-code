@@ -6,10 +6,7 @@ use crate::{
     reference_explorer::{ArtifactSelector, Resources, SourceKey},
     source_server::remote_native::Opened,
 };
-use graphit_auth::{
-    ImportedKnowledgeReadAdmission, InstalledHubReadAdmission, ProjectReadAdmission,
-    ServiceCredentialLease,
-};
+use graphit_auth::{Principal, Service};
 use graphit_core::{artifact_store::StoreOwner, file_io::SnapshotContext};
 use graphit_data::{
     knowledge_embeddings::{KnowledgeContextCapture, capture_native_knowledge_context},
@@ -57,14 +54,13 @@ fn unavailable() -> io::Error {
     io::ErrorKind::NotFound.into()
 }
 
-/// Resolve only selected Knowledge contexts under installation metadata authority.
-/// PROJECT read admissions and imported-data admissions are supplied separately.
+/// Resolve only selected Knowledge contexts. `principal` must already hold installed Hub
+/// reads; PROJECT and imported-data reads are authorized separately.
 pub(crate) fn select_contexts<'a>(
     resources: &Resources<'_>,
-    hub: &InstalledHubReadAdmission<'_>,
+    principal: &Principal,
     selections: impl IntoIterator<Item = &'a ArtifactSelection>,
 ) -> io::Result<Vec<ContextSelection<'a>>> {
-    hub.recheck().map_err(|_| denied())?;
     let mut selected = Vec::new();
     for selection in selections {
         if selection.artifact_type != "knowledge" {
@@ -91,9 +87,6 @@ pub(crate) fn select_contexts<'a>(
                     return Err(invalid());
                 }
                 resources.require_active(project).map_err(|failure| {
-                    if let Err(cause) = hub.request().snapshot().check() {
-                        return cause;
-                    }
                     let (status, code) = failure.response();
                     let kind = match failure {
                         crate::reference_explorer::Failure::Physical(cause) => cause.kind(),
@@ -121,7 +114,7 @@ pub(crate) fn select_contexts<'a>(
                     .imported_knowledge
                     .as_ref()
                     .ok_or_else(unavailable)?;
-                let scope = hub.installation();
+                let scope = principal.installation();
                 let StoreOwner::Installation { installation_id } = scope.owner() else {
                     return Err(denied());
                 };
@@ -129,7 +122,6 @@ pub(crate) fn select_contexts<'a>(
                 {
                     return Err(denied());
                 }
-                hub.recheck().map_err(|_| denied())?;
                 let document = policy.load()?;
                 let artifact = document
                     .get_version(ArtifactType::Knowledge, id.as_str(), &version)
@@ -148,7 +140,6 @@ pub(crate) fn select_contexts<'a>(
                 {
                     return Err(denied());
                 }
-                hub.recheck().map_err(|_| denied())?;
                 (
                     SourceKey::ImportedKnowledge {
                         artifact: ArtifactSelector {
@@ -170,7 +161,6 @@ pub(crate) fn select_contexts<'a>(
             project_index,
         });
     }
-    hub.recheck().map_err(|_| denied())?;
     Ok(selected)
 }
 
@@ -204,13 +194,13 @@ fn reference_error(
 enum Reader<'a> {
     Project {
         capture: Box<KnowledgeContextCapture>,
-        read: &'a ProjectReadAdmission<'a>,
+        read: &'a Principal,
     },
     Imported(Box<CapturedImportedKnowledge<'a>>),
     Remote {
         opened: &'a Opened<'a>,
         pin: &'a ModuleSnapshot,
-        lease: &'a ServiceCredentialLease<'a>,
+        lease: &'a Service,
     },
 }
 
@@ -330,7 +320,7 @@ impl CapturedKnowledgeContext<'_> {
 pub(crate) async fn capture_project<'a>(
     selected: &'a ContextSelection<'a>,
     original: &Arc<SnapshotContext>,
-    read: &'a ProjectReadAdmission<'a>,
+    read: &'a Principal,
 ) -> io::Result<CapturedKnowledgeContext<'a>> {
     capture_project_optional(selected, original, read)
         .await?
@@ -340,7 +330,7 @@ pub(crate) async fn capture_project<'a>(
 pub(crate) async fn capture_project_optional<'a>(
     selected: &'a ContextSelection<'a>,
     original: &Arc<SnapshotContext>,
-    read: &'a ProjectReadAdmission<'a>,
+    read: &'a Principal,
 ) -> io::Result<Option<CapturedKnowledgeContext<'a>>> {
     if !matches!(selected.source, SourceKey::ProjectKnowledge) {
         return Err(invalid());
@@ -374,7 +364,8 @@ pub(crate) async fn capture_project_optional<'a>(
 pub(crate) async fn capture_local_imported<'a>(
     selected: &'a ContextSelection<'a>,
     resources: &Resources<'a>,
-    read: &'a ImportedKnowledgeReadAdmission<'a>,
+    read: &'a Principal,
+    original: &'a Arc<SnapshotContext>,
 ) -> io::Result<CapturedKnowledgeContext<'a>> {
     if !matches!(selected.source, SourceKey::ImportedKnowledge { .. }) {
         return Err(invalid());
@@ -386,6 +377,7 @@ pub(crate) async fn capture_local_imported<'a>(
         .ok_or_else(unavailable)?;
     let (id, version) = selected.imported.as_ref().ok_or_else(invalid)?;
     let opened = open_imported_knowledge(
+        original,
         read,
         ImportedKnowledgeInput {
             registry: policy,
@@ -411,7 +403,7 @@ pub(crate) async fn capture_local_imported<'a>(
     let generation = reader.observation().generation.clone();
     let context = CapturedKnowledgeContext {
         selected,
-        original: Arc::clone(read.request().snapshot()),
+        original: Arc::clone(original),
         generation,
         reader: Reader::Imported(reader),
     };
@@ -424,7 +416,7 @@ pub(crate) async fn capture_remote_imported<'a>(
     selected: &'a ContextSelection<'a>,
     opened: &'a Opened<'a>,
     pin: &'a ModuleSnapshot,
-    lease: &'a ServiceCredentialLease<'a>,
+    lease: &'a Service,
 ) -> io::Result<CapturedKnowledgeContext<'a>> {
     if !matches!(selected.source, SourceKey::ImportedKnowledge { .. })
         || opened.selection.source().artifact_type() != ArtifactType::Knowledge

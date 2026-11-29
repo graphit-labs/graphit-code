@@ -1,10 +1,8 @@
 //! One installation-owned USER lane. Startup is distinct from human activity.
 use super::*;
-use graphit_ai::{cli_codex::CodexSink, cli_codex_wire::CodexEventView};
-use graphit_auth::{AdminParent, ExternalEffect, UserReadAdmission, UserWriteAdmission};
+use graphit_auth::ExternalEffect;
 use graphit_core::{file_io::SnapshotContext, module_settings::ModuleSettings};
 use graphit_daemon::{broker_verifiers::BrokerVerifierCache, dream::UserApplication};
-use graphit_process::SinkFailure;
 use graphit_records::user_memory_store::{NativeUserMemoryStore, UserMemoryListRead};
 use serde::ser::SerializeSeq;
 
@@ -233,40 +231,6 @@ async fn run_user(
     }
 }
 
-struct NativeGuard<'a, 'r, 'w, 'p> {
-    original: &'a SnapshotContext,
-    parent: &'a AdminParent<'p>,
-    read: &'a UserReadAdmission<'r>,
-    write: &'a UserWriteAdmission<'w>,
-    failure: Option<AuthError>,
-}
-impl NativeGuard<'_, '_, '_, '_> {
-    fn check(&self) -> Result<(), AuthError> {
-        self.read.recheck()?;
-        self.write.recheck()?;
-        self.parent
-            .authorize(Permission::External(ExternalEffect::NativeLaunch))?;
-        Ok(())
-    }
-}
-impl CodexSink for NativeGuard<'_, '_, '_, '_> {
-    async fn push(
-        &mut self,
-        _event: CodexEventView<'_>,
-        original: &SnapshotContext,
-    ) -> Result<(), SinkFailure> {
-        if !std::ptr::eq(self.original, original) {
-            return Err(SinkFailure::Closed);
-        }
-        if let Err(error) = self.check() {
-            if self.failure.is_none() {
-                self.failure = Some(error);
-            }
-            return Err(SinkFailure::Closed);
-        }
-        Ok(())
-    }
-}
 struct UserCorpus<'a>(&'a [Memory]);
 impl Serialize for UserCorpus<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -318,30 +282,24 @@ async fn perform_user(
             .ok_or(io::ErrorKind::InvalidInput)?,
     )
     .map_err(io::Error::other)?;
-    let caller = runtime_caller(&plan.auth, &original)?;
     let issuer = plan.auth.issuer();
+    let caller = issuer.installation_principal();
     let verifier =
         crate::foreground_user_memory::native_verifier(issuer, &caller, Some(&plan.verifiers))
             .await?;
     let caller = if let Some(verifier) = &verifier {
-        caller
-            .authenticate_native(verifier)
+        issuer
+            .authenticate_native(&caller, verifier, &original)
             .await
             .map_err(io::Error::other)?
     } else {
         caller
     };
-    let captured = caller.user_memory_scope().map_err(io::Error::other)?;
-
-    let read = plan
-        .auth
-        .issuer()
-        .admit_authenticated_user_memory_read(&caller, &original, &captured)
-        .map_err(io::Error::other)?;
+    let read = &caller;
     let memories = if owner.application.is_none() {
         match NativeUserMemoryStore::list(
             original.snapshot(),
-            &read,
+            read,
             MemoryListFilter::default(),
             plan.policy.memory_read,
         )
@@ -355,22 +313,7 @@ async fn perform_user(
     } else {
         None
     };
-    let session = plan
-        .auth
-        .issuer()
-        .bootstrap_admin(&caller)
-        .map_err(io::Error::other)?;
-    let parent = plan
-        .auth
-        .issuer()
-        .admin_parent(&caller, &session)
-        .map_err(io::Error::other)?;
-    let write = if verifier.is_some() {
-        parent.admit_native_user_memory_fenced_write(&original, &captured)
-    } else {
-        parent.admit_local_user_memory_fenced_write(&original, &captured)
-    }
-    .map_err(io::Error::other)?;
+    authorize(&caller, Permission::WriteFencedMemory).map_err(io::Error::other)?;
     if let Some(memories) = memories {
         let program = resolve_program(
             &plan.settings.program,
@@ -412,14 +355,8 @@ async fn perform_user(
                 &original,
             )
             .map_err(io::Error::other)?;
-        let mut guard = NativeGuard {
-            original: original.snapshot(),
-            parent: &parent,
-            read: &read,
-            write: &write,
-            failure: None,
-        };
-        guard.check().map_err(io::Error::other)?;
+        authorize(&caller, Permission::External(ExternalEffect::NativeLaunch))
+            .map_err(io::Error::other)?;
         let cwd = tempfile::Builder::new()
             .prefix("graphit-user-dream-")
             .tempdir()?;
@@ -438,7 +375,7 @@ async fn perform_user(
                 cleanup: plan.policy.source.timeout,
             },
         };
-        let mut proposal = dream::propose_guarded(
+        let mut proposal = dream::propose(
             original.snapshot(),
             request,
             &plan.settings.model,
@@ -457,20 +394,14 @@ async fn perform_user(
                 max_response_bytes: content.max_output_bytes,
                 max_model_id_bytes: content.max_scalar_bytes,
             },
-            &mut guard,
         )
         .await
         .map_err(io::Error::other)?;
         let succeeded = matches!(&proposal.process, Some(Ok(process)) if process.status.success());
-        if let Some(error) = guard.failure.take() {
-            proposal.answer = None;
-            return Err(io::Error::other(error));
-        }
         if !succeeded || proposal.answer.is_none() {
             proposal.answer = None;
             return Err(io::Error::other(DreamCause::Native(Box::new(proposal))));
         }
-        guard.check().map_err(io::Error::other)?;
         let answer = Zeroizing::new(proposal.answer.take().ok_or(io::ErrorKind::InvalidData)?);
         original.check()?;
         let recipe = dream::recipe::prepare(
@@ -482,18 +413,16 @@ async fn perform_user(
         )
         .map_err(|error| io::Error::other(DreamCause::Recipe(error)))?;
         owner.application = Some(
-            UserApplication::new(recipe, &read)
+            UserApplication::new(recipe, read)
                 .map_err(|error| io::Error::other(DreamCause::Memory(error)))?,
         );
     }
     original.check()?;
-    read.recheck().map_err(io::Error::other)?;
-    write.recheck().map_err(io::Error::other)?;
     owner
         .application
         .as_mut()
         .ok_or(io::ErrorKind::InvalidInput)?
-        .apply(original.snapshot(), &read, &write, plan.policy.memory_write)
+        .apply(original.snapshot(), read, plan.policy.memory_write)
         .await
         .map_err(|error| io::Error::other(DreamCause::Memory(error)))
 }

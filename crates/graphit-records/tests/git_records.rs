@@ -1,10 +1,7 @@
 #[path = "memory_store/fixture.rs"]
 mod fixture;
 use fixture::*;
-use graphit_auth::{
-    ProjectReadAdmission, ProjectReadModule, ProjectRecordAuthority, ProjectWriteAdmission,
-    ProjectWriteOperation,
-};
+use graphit_auth::{Principal, ProjectSelection};
 use graphit_core::{
     file_io::SnapshotContext,
     file_lock::Cancellation,
@@ -75,65 +72,52 @@ fn version(f: &Fixture, name: &str) -> VersionContext {
     VersionContext::select(&paths, Checkout::NonGit, name, None, "").unwrap()
 }
 macro_rules! admit {
-    ($authority:ident,$grant:ident,$ctx:ident,$mr:ident,$mw:ident,$tr:ident,$tw:ident) => {
-        let $mr = $authority
-            .admit_read(&$grant, &$ctx, ProjectReadModule::Memory)
-            .unwrap();
-        let $mw = $authority
-            .admit_write(&$grant, &$ctx, ProjectWriteOperation::Memory)
-            .unwrap();
-        let $tr = $authority
-            .admit_read(&$grant, &$ctx, ProjectReadModule::Task)
-            .unwrap();
-        let $tw = $authority
-            .admit_write(&$grant, &$ctx, ProjectWriteOperation::Task)
-            .unwrap();
+    ($principal:expr,$mr:ident,$mw:ident,$tr:ident,$tw:ident) => {
+        let $mr = $principal;
+        let $mw = $mr.clone();
+        let $tr = $mr.clone();
+        let $tw = $mr.clone();
     };
 }
 macro_rules! setup {
-    ($ctx:ident,$f:ident,$issuer:ident,$authority:ident,$reference:ident,$mr:ident,$mw:ident,$tr:ident,$tw:ident) => {
+    ($ctx:ident,$f:ident,$issuer:ident,$mr:ident,$mw:ident,$tr:ident,$tw:ident) => {
         let $f = Fixture::new(&$ctx, "main");
-        let $issuer = $f.issuer(&$ctx);
-        let (bearer, $reference, _run, _admin) = $f.issue(&$issuer, &$ctx);
-        let grant = $issuer
-            .verify(
-                bearer.expose_for_transport(),
-                &$reference,
-                $f.scope(),
-                &$ctx,
-            )
-            .unwrap();
-        let $authority = ProjectRecordAuthority::new(&$issuer);
-        admit!($authority, grant, $ctx, $mr, $mw, $tr, $tw);
+        let $issuer = $f.issuer();
+        admit!($f.principal(&$issuer), $mr, $mw, $tr, $tw);
     };
 }
 macro_rules! branch {
-    ($ctx:ident,$f:ident,$issuer:ident,$authority:ident,$reference:ident,$name:expr,$mr:ident,$mw:ident,$tr:ident,$tw:ident) => {
+    ($ctx:ident,$f:ident,$issuer:ident,$name:expr,$mr:ident,$mw:ident,$tr:ident,$tw:ident) => {
         let selected_version = version(&$f, $name);
-        let mut selected_scope = $f.scope();
-        selected_scope.project.as_mut().unwrap().version = &selected_version;
-        let (selected_bearer, _selected_run) =
-            $f.issue_registered_for(&$issuer, &$ctx, selected_scope, &$reference);
-        let selected_grant = $issuer
-            .verify(
-                selected_bearer.expose_for_transport(),
-                &$reference,
-                selected_scope,
-                &$ctx,
-            )
-            .unwrap();
-        admit!($authority, selected_grant, $ctx, $mr, $mw, $tr, $tw);
+        admit!(
+            $issuer
+                .installation_principal()
+                .with_project(ProjectSelection {
+                    scope: &$f.project,
+                    version: &selected_version,
+                })
+                .unwrap(),
+            $mr,
+            $mw,
+            $tr,
+            $tw
+        );
     };
 }
 async fn apply(
     original: &Arc<SnapshotContext>,
-    mw: &ProjectWriteAdmission<'_>,
-    tw: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     transition: Transition,
 ) -> GitRecordsOutcome {
-    git_records::apply(original, mw, tw, transition, write_limits(), task_limits())
-        .await
-        .unwrap()
+    git_records::apply(
+        original,
+        principal,
+        transition,
+        write_limits(),
+        task_limits(),
+    )
+    .await
+    .unwrap()
 }
 fn applied(outcome: GitRecordsOutcome) {
     assert!(
@@ -143,7 +127,7 @@ fn applied(outcome: GitRecordsOutcome) {
 }
 async fn new_task(
     original: &Arc<SnapshotContext>,
-    write: &ProjectWriteAdmission<'_>,
+    write: &Principal,
     key: &str,
 ) -> task_store::Task {
     let session = NativeTaskStore::create_session(
@@ -182,7 +166,7 @@ async fn new_task(
 }
 async fn task_ids(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
 ) -> Vec<graphit_records::task_spec::TaskId> {
     match NativeTaskStore::read_view(original, read, task_limits().read)
         .await
@@ -197,12 +181,11 @@ async fn task_ids(
 async fn git_initial_checkout_preserves_live_main_and_existing_detached_records() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
-    setup!(ctx, f, issuer, authority, reference, mr, mw, tr, tw);
+    setup!(ctx, f, issuer, mr, mw, tr, tw);
     applied(
         apply(
             ctx.snapshot(),
             &mw,
-            &tw,
             Transition::Initialize { commit: A.into() },
         )
         .await,
@@ -225,20 +208,16 @@ async fn git_initial_checkout_preserves_live_main_and_existing_detached_records(
         apply(
             ctx.snapshot(),
             &mw,
-            &tw,
             Transition::Initialize { commit: A.into() },
         )
         .await,
     );
     let detached = format!("git:{A}");
-    branch!(
-        ctx, f, issuer, authority, reference, &detached, dmr, dmw, dtr, dtw
-    );
+    branch!(ctx, f, issuer, &detached, dmr, dmw, dtr, dtw);
     applied(
         apply(
             ctx.snapshot(),
             &dmw,
-            &dtw,
             Transition::Initialize { commit: A.into() },
         )
         .await,
@@ -274,7 +253,6 @@ async fn git_initial_checkout_preserves_live_main_and_existing_detached_records(
         apply(
             ctx.snapshot(),
             &dmw,
-            &dtw,
             Transition::Initialize { commit: A.into() },
         )
         .await,
@@ -282,7 +260,6 @@ async fn git_initial_checkout_preserves_live_main_and_existing_detached_records(
     let GitRecordsOutcome::Blocked { conflicts, missing } = apply(
         ctx.snapshot(),
         &dmw,
-        &dtw,
         Transition::Checkout {
             commit: A.into(),
             previous_commit: Some(A.into()),
@@ -347,12 +324,11 @@ async fn git_initial_checkout_preserves_live_main_and_existing_detached_records(
 async fn git_initialize_empty_and_commit_are_real_idempotent_snapshots() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
-    setup!(ctx, f, issuer, authority, reference, mr, mw, tr, tw);
+    setup!(ctx, f, issuer, mr, mw, tr, tw);
     applied(
         apply(
             ctx.snapshot(),
             &mw,
-            &tw,
             Transition::Initialize { commit: A.into() },
         )
         .await,
@@ -363,7 +339,6 @@ async fn git_initialize_empty_and_commit_are_real_idempotent_snapshots() {
     } = apply(
         ctx.snapshot(),
         &mw,
-        &tw,
         Transition::Initialize { commit: A.into() },
     )
     .await
@@ -384,24 +359,8 @@ async fn git_initialize_empty_and_commit_are_real_idempotent_snapshots() {
         .await
         .unwrap();
     let task = new_task(ctx.snapshot(), &tw, "new").await;
-    applied(
-        apply(
-            ctx.snapshot(),
-            &mw,
-            &tw,
-            Transition::Commit { commit: B.into() },
-        )
-        .await,
-    );
-    applied(
-        apply(
-            ctx.snapshot(),
-            &mw,
-            &tw,
-            Transition::Commit { commit: B.into() },
-        )
-        .await,
-    );
+    applied(apply(ctx.snapshot(), &mw, Transition::Commit { commit: B.into() }).await);
+    applied(apply(ctx.snapshot(), &mw, Transition::Commit { commit: B.into() }).await);
     assert_eq!(
         task_ids(ctx.snapshot(), &tr).await,
         vec![task.specification.id]
@@ -410,7 +369,6 @@ async fn git_initialize_empty_and_commit_are_real_idempotent_snapshots() {
         apply(
             ctx.snapshot(),
             &mw,
-            &tw,
             Transition::Checkout {
                 commit: A.into(),
                 previous_commit: Some(B.into()),
@@ -431,7 +389,6 @@ async fn git_initialize_empty_and_commit_are_real_idempotent_snapshots() {
         apply(
             ctx.snapshot(),
             &mw,
-            &tw,
             Transition::Merge {
                 base: A.into(),
                 theirs: B.into(),
@@ -484,13 +441,8 @@ async fn git_initialize_empty_and_commit_are_real_idempotent_snapshots() {
     };
     assert_eq!(total_hits, 1);
     assert_eq!(results[0].task.id, task.specification.id);
-    let GitRecordsOutcome::Blocked { conflicts, missing } = apply(
-        ctx.snapshot(),
-        &mw,
-        &tw,
-        Transition::Commit { commit: A.into() },
-    )
-    .await
+    let GitRecordsOutcome::Blocked { conflicts, missing } =
+        apply(ctx.snapshot(), &mw, Transition::Commit { commit: A.into() }).await
     else {
         panic!("immutable commit must not move")
     };
@@ -502,38 +454,18 @@ async fn git_initialize_empty_and_commit_are_real_idempotent_snapshots() {
 async fn git_checkout_uses_exact_tags_and_preserves_dirty_or_missing_work() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
-    setup!(ctx, f, issuer, authority, reference, mr, mw, tr, tw);
+    setup!(ctx, f, issuer, mr, mw, tr, tw);
     let original =
         NativeMemoryStore::create(ctx.snapshot(), &mw, input("original"), write_limits())
             .await
             .unwrap();
     let first = new_task(ctx.snapshot(), &tw, "original").await;
-    applied(
-        apply(
-            ctx.snapshot(),
-            &mw,
-            &tw,
-            Transition::Commit { commit: A.into() },
-        )
-        .await,
-    );
-    branch!(
-        ctx,
-        f,
-        issuer,
-        authority,
-        reference,
-        "feature/checkout",
-        bmr,
-        bmw,
-        btr,
-        btw
-    );
+    applied(apply(ctx.snapshot(), &mw, Transition::Commit { commit: A.into() }).await);
+    branch!(ctx, f, issuer, "feature/checkout", bmr, bmw, btr, btw);
     applied(
         apply(
             ctx.snapshot(),
             &bmw,
-            &btw,
             Transition::Checkout {
                 commit: A.into(),
                 previous_commit: None,
@@ -566,7 +498,6 @@ async fn git_checkout_uses_exact_tags_and_preserves_dirty_or_missing_work() {
         apply(
             ctx.snapshot(),
             &bmw,
-            &btw,
             Transition::Commit { commit: B.into() },
         )
         .await,
@@ -579,7 +510,6 @@ async fn git_checkout_uses_exact_tags_and_preserves_dirty_or_missing_work() {
         apply(
             ctx.snapshot(),
             &mw,
-            &tw,
             Transition::Checkout {
                 commit: B.into(),
                 previous_commit: Some(A.into()),
@@ -597,20 +527,11 @@ async fn git_checkout_uses_exact_tags_and_preserves_dirty_or_missing_work() {
     assert!(ids.contains(&first.specification.id) && ids.contains(&second.specification.id));
     // Exercise the SDK's same-physical-branch Restore as well as the
     // cross-branch record delta above; both must retain exact public history.
+    applied(apply(ctx.snapshot(), &mw, Transition::Commit { commit: C.into() }).await);
     applied(
         apply(
             ctx.snapshot(),
             &mw,
-            &tw,
-            Transition::Commit { commit: C.into() },
-        )
-        .await,
-    );
-    applied(
-        apply(
-            ctx.snapshot(),
-            &mw,
-            &tw,
             Transition::Checkout {
                 commit: A.into(),
                 previous_commit: Some(C.into()),
@@ -632,7 +553,6 @@ async fn git_checkout_uses_exact_tags_and_preserves_dirty_or_missing_work() {
         apply(
             ctx.snapshot(),
             &mw,
-            &tw,
             Transition::Checkout {
                 commit: C.into(),
                 previous_commit: Some(A.into()),
@@ -656,7 +576,6 @@ async fn git_checkout_uses_exact_tags_and_preserves_dirty_or_missing_work() {
     let GitRecordsOutcome::Blocked { conflicts, missing } = apply(
         ctx.snapshot(),
         &mw,
-        &tw,
         Transition::Checkout {
             commit: A.into(),
             previous_commit: Some(B.into()),
@@ -681,7 +600,6 @@ async fn git_checkout_uses_exact_tags_and_preserves_dirty_or_missing_work() {
     let GitRecordsOutcome::Blocked { missing, .. } = apply(
         ctx.snapshot(),
         &mw,
-        &tw,
         Transition::Checkout {
             commit: "dddddddddddddddddddddddddddddddddddddddd".into(),
             previous_commit: Some(B.into()),
@@ -704,33 +622,20 @@ async fn git_checkout_uses_exact_tags_and_preserves_dirty_or_missing_work() {
 async fn git_three_way_merge_preserves_disjoint_task_and_memory_families() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
-    setup!(ctx, f, issuer, authority, reference, mr, mw, tr, tw);
+    setup!(ctx, f, issuer, mr, mw, tr, tw);
     applied(
         apply(
             ctx.snapshot(),
             &mw,
-            &tw,
             Transition::Initialize { commit: A.into() },
         )
         .await,
     );
-    branch!(
-        ctx,
-        f,
-        issuer,
-        authority,
-        reference,
-        "feature/merge",
-        bmr,
-        bmw,
-        btr,
-        btw
-    );
+    branch!(ctx, f, issuer, "feature/merge", bmr, bmw, btr, btw);
     applied(
         apply(
             ctx.snapshot(),
             &bmw,
-            &btw,
             Transition::Checkout {
                 commit: A.into(),
                 previous_commit: None,
@@ -747,7 +652,6 @@ async fn git_three_way_merge_preserves_disjoint_task_and_memory_families() {
         apply(
             ctx.snapshot(),
             &bmw,
-            &btw,
             Transition::Commit { commit: B.into() },
         )
         .await,
@@ -760,7 +664,6 @@ async fn git_three_way_merge_preserves_disjoint_task_and_memory_families() {
         apply(
             ctx.snapshot(),
             &mw,
-            &tw,
             Transition::Merge {
                 base: A.into(),
                 theirs: B.into(),
@@ -797,36 +700,16 @@ async fn git_three_way_merge_preserves_disjoint_task_and_memory_families() {
 async fn git_conflicting_memory_prevents_task_module_partial_merge() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
-    setup!(ctx, f, issuer, authority, reference, mr, mw, tr, tw);
+    setup!(ctx, f, issuer, mr, mw, tr, _tw);
     let base = NativeMemoryStore::create(ctx.snapshot(), &mw, input("base"), write_limits())
         .await
         .unwrap();
-    applied(
-        apply(
-            ctx.snapshot(),
-            &mw,
-            &tw,
-            Transition::Commit { commit: A.into() },
-        )
-        .await,
-    );
-    branch!(
-        ctx,
-        f,
-        issuer,
-        authority,
-        reference,
-        "feature/conflict",
-        bmr,
-        bmw,
-        btr,
-        btw
-    );
+    applied(apply(ctx.snapshot(), &mw, Transition::Commit { commit: A.into() }).await);
+    branch!(ctx, f, issuer, "feature/conflict", bmr, bmw, btr, btw);
     applied(
         apply(
             ctx.snapshot(),
             &bmw,
-            &btw,
             Transition::Checkout {
                 commit: A.into(),
                 previous_commit: None,
@@ -848,7 +731,6 @@ async fn git_conflicting_memory_prevents_task_module_partial_merge() {
         apply(
             ctx.snapshot(),
             &bmw,
-            &btw,
             Transition::Commit { commit: B.into() },
         )
         .await,
@@ -868,7 +750,6 @@ async fn git_conflicting_memory_prevents_task_module_partial_merge() {
     let GitRecordsOutcome::Blocked { conflicts, missing } = apply(
         ctx.snapshot(),
         &mw,
-        &tw,
         Transition::Merge {
             base: A.into(),
             theirs: B.into(),
@@ -920,7 +801,7 @@ async fn git_conflicting_memory_prevents_task_module_partial_merge() {
 async fn git_commit_is_idempotent_and_reuses_post_tag_embeddings() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
-    setup!(ctx, f, issuer, authority, reference, mr, mw, tr, tw);
+    setup!(ctx, f, issuer, mr, mw, tr, tw);
     let memory = NativeMemoryStore::create(ctx.snapshot(), &mw, input("vectors"), write_limits())
         .await
         .unwrap();
@@ -929,13 +810,7 @@ async fn git_commit_is_idempotent_and_reuses_post_tag_embeddings() {
     let GitRecordsOutcome::Applied {
         memory: tag_memory,
         task: tag_task,
-    } = apply(
-        ctx.snapshot(),
-        &mw,
-        &tw,
-        Transition::Commit { commit: A.into() },
-    )
-    .await
+    } = apply(ctx.snapshot(), &mw, Transition::Commit { commit: A.into() }).await
     else {
         panic!("original Git snapshot")
     };
@@ -1015,53 +890,19 @@ async fn git_commit_is_idempotent_and_reuses_post_tag_embeddings() {
     let GitRecordsOutcome::Applied {
         memory: unchanged_memory,
         task: unchanged_task,
-    } = apply(
-        ctx.snapshot(),
-        &mw,
-        &tw,
-        Transition::Commit { commit: A.into() },
-    )
-    .await
+    } = apply(ctx.snapshot(), &mw, Transition::Commit { commit: A.into() }).await
     else {
         panic!("background-only publication is not a public edit")
     };
     assert_eq!(unchanged_memory.version, tag_memory.version);
     assert_eq!(unchanged_task.version, tag_task.version);
-    applied(
-        apply(
-            ctx.snapshot(),
-            &mw,
-            &tw,
-            Transition::Commit { commit: B.into() },
-        )
-        .await,
-    );
-    applied(
-        apply(
-            ctx.snapshot(),
-            &mw,
-            &tw,
-            Transition::Commit { commit: B.into() },
-        )
-        .await,
-    );
-    branch!(
-        ctx,
-        f,
-        issuer,
-        authority,
-        reference,
-        "feature/post-tag",
-        bmr,
-        bmw,
-        btr,
-        btw
-    );
+    applied(apply(ctx.snapshot(), &mw, Transition::Commit { commit: B.into() }).await);
+    applied(apply(ctx.snapshot(), &mw, Transition::Commit { commit: B.into() }).await);
+    branch!(ctx, f, issuer, "feature/post-tag", bmr, bmw, btr, _btw);
     applied(
         apply(
             ctx.snapshot(),
             &bmw,
-            &btw,
             Transition::Checkout {
                 commit: A.into(),
                 previous_commit: None,
@@ -1171,7 +1012,6 @@ async fn git_commit_is_idempotent_and_reuses_post_tag_embeddings() {
     let error = git_records::apply(
         ctx.snapshot(),
         &bmw,
-        &btw,
         Transition::Commit { commit: C.into() },
         write_limits(),
         task_limits(),
@@ -1186,12 +1026,11 @@ async fn git_commit_is_idempotent_and_reuses_post_tag_embeddings() {
 async fn git_cancel_after_admission_while_writer_is_busy_publishes_nothing() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
-    setup!(ctx, f, issuer, authority, reference, mr, mw, tr, tw);
+    setup!(ctx, f, issuer, mr, mw, tr, _tw);
     applied(
         apply(
             ctx.snapshot(),
             &mw,
-            &tw,
             Transition::Initialize { commit: A.into() },
         )
         .await,
@@ -1211,7 +1050,6 @@ async fn git_cancel_after_admission_while_writer_is_busy_publishes_nothing() {
     let pending = git_records::apply(
         ctx.snapshot(),
         &mw,
-        &tw,
         Transition::Commit { commit: B.into() },
         write_limits(),
         task_limits(),
@@ -1233,27 +1071,9 @@ async fn git_cancel_after_admission_while_writer_is_busy_publishes_nothing() {
     ));
     let fresh_cancel = Cancellation::default();
     let fresh_ctx = request(&fresh_cancel);
-    let (bearer, _run) = f.issue_registered_for(&issuer, &fresh_ctx, f.scope(), &reference);
-    let grant = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &reference,
-            f.scope(),
-            &fresh_ctx,
-        )
-        .unwrap();
-    let fresh_memory = authority
-        .admit_read(&grant, &fresh_ctx, ProjectReadModule::Memory)
-        .unwrap();
-    let fresh_task = authority
-        .admit_read(&grant, &fresh_ctx, ProjectReadModule::Task)
-        .unwrap();
-    let fresh_memory_write = authority
-        .admit_write(&grant, &fresh_ctx, ProjectWriteOperation::Memory)
-        .unwrap();
-    let fresh_task_write = authority
-        .admit_write(&grant, &fresh_ctx, ProjectWriteOperation::Task)
-        .unwrap();
+    let fresh_memory = f.principal(&issuer);
+    let fresh_task = fresh_memory.clone();
+    let fresh_memory_write = fresh_memory.clone();
     assert_eq!(
         NativeMemoryStore::observe_heads(fresh_ctx.snapshot(), &fresh_memory, head_limits())
             .await
@@ -1269,7 +1089,6 @@ async fn git_cancel_after_admission_while_writer_is_busy_publishes_nothing() {
     let GitRecordsOutcome::Blocked { missing, .. } = apply(
         fresh_ctx.snapshot(),
         &fresh_memory_write,
-        &fresh_task_write,
         Transition::Checkout {
             commit: B.into(),
             previous_commit: Some(A.into()),

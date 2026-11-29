@@ -2,8 +2,7 @@
 use super::{Arguments, ArtifactId, ConcreteVersion, RequestContext, State};
 use graphit_ast::{
     imported_graph::{
-        EntitySourceError, ImportedGraphInput, open_imported_graph_local,
-        open_imported_graph_runtime,
+        EntitySourceError, ImportedGraphError, ImportedGraphInput, open_imported_graph,
     },
     source_inspection::SourceInspection,
 };
@@ -21,17 +20,18 @@ pub(super) async fn inspect(
         registry: &state.policy.registry,
         id,
         version,
-        installation: state.auth.installation(),
         file_policy: &state.policy.file,
         read_limits: state.policy.read,
         graph_policy: state.policy.native_install.graph,
         request,
     };
-    let graph = if local {
-        open_imported_graph_local(state.auth.issuer(), credential, input)?
+    let caller = if local {
+        state.auth.issuer().authenticate_local(credential)
     } else {
-        open_imported_graph_runtime(state.auth.issuer(), credential, input)?
-    };
+        state.auth.issuer().authenticate_runtime(credential)
+    }
+    .map_err(ImportedGraphError::Authentication)?;
+    let graph = open_imported_graph(&caller, input)?;
     let selectors = arguments.source.selection();
     if let Some(key) = arguments
         .source

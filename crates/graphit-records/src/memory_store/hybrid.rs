@@ -11,7 +11,7 @@ use super::{
     lexical_search::{self, RankedLexicalMatch},
     native, nonblank,
 };
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::lance_branch_store::JsonFtsIndexState;
 use serde::Serialize;
@@ -164,7 +164,7 @@ pub(crate) fn fuse(
 impl NativeMemoryStore {
     pub async fn search_hybrid(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
         identity: MemoryEmbeddingIdentity,
         query: MemoryHybridQuery,
         query_vector: &[f32],
@@ -191,7 +191,7 @@ impl super::MemoryEmbeddingCorpus {
     pub async fn search_hybrid(
         &mut self,
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
         query: MemoryHybridQuery,
         query_vector: &[f32],
     ) -> Result<MemoryHybridSearchRead, MemoryStoreError> {

@@ -1,6 +1,6 @@
 //! Publish the product's authorial Coordinator through the real PROJECT SDKs.
 use crate::{managed_roles::InstallResources, project_hook_install};
-use graphit_auth::ProjectSelection;
+use graphit_auth::{ExternalEffect, Permission, ProjectSelection, authorize};
 use graphit_core::{
     artifact_store::{
         ArtifactEffect, ArtifactMode, ArtifactStore, CopyPolicy, PayloadOverlay, PayloadPolicy,
@@ -80,18 +80,14 @@ pub fn execute(
         let caller = resources
             .auth
             .issuer()
-            .authenticate_runtime(credential, original)
+            .authenticate_runtime(credential)
             .map_err(denied)?;
-        let session = resources
-            .auth
-            .issuer()
-            .bootstrap_admin(&caller)
-            .map_err(denied)?;
-        let parent = resources
-            .auth
-            .issuer()
-            .admin_parent(&caller, &session)
-            .map_err(denied)?;
+        authorize(&caller, Permission::Configure).map_err(denied)?;
+        authorize(
+            &caller,
+            Permission::External(ExternalEffect::PublishedFilesystem),
+        )
+        .map_err(denied)?;
         let selection = crate::managed_roles::InstallRequest {
             destination: crate::managed_roles::InstallDestination::Project,
             project_dir: Some(input.project_dir.clone()),
@@ -113,15 +109,13 @@ pub fn execute(
         if version.scope() != scope.owner_root() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let before = || -> io::Result<()> {
-            parent
-                .authorize_project_publication(ProjectSelection {
-                    scope: &scope,
-                    version,
-                })
-                .map_err(denied)?;
-            original.check()
-        };
+        caller
+            .with_project(ProjectSelection {
+                scope: &scope,
+                version,
+            })
+            .map_err(denied)?;
+        let before = || -> io::Result<()> { original.check() };
         before()?;
         let hub = &resources.policy.native_install.hub;
         let binding = input.binding;

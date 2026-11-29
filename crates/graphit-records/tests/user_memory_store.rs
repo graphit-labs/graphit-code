@@ -22,31 +22,9 @@ use graphit_records::memory_store::*;
 use graphit_records::user_memory_store::*;
 
 macro_rules! incoming {
-    ($f:ident,$ctx:ident,$verifier:ident,$proof:ident,$read:ident,$write:ident) => {
-        let $verifier = $f.server.verifier(true, $f.provider_revision(&$ctx));
-        let raw = $f.server.token(SUBJECT, RESOURCE, now_seconds() + 600);
-        let $proof = $verifier
-            .verify(
-                &raw,
-                graphit_auth::broker::BrokerRequestContext::new($ctx.snapshot()),
-            )
-            .await
-            .unwrap();
-        let $read = $f
-            .issuer
-            .admit_incoming_user_memory_read(&$proof, &$verifier, &$ctx, "service", $f.scope())
-            .unwrap();
-        let $write = $f
-            .issuer
-            .admit_incoming_user_memory_write(
-                &$proof,
-                &$verifier,
-                &$ctx,
-                "service",
-                $f.scope(),
-                graphit_auth::UserMemoryWriteOperation::Memory,
-            )
-            .unwrap();
+    ($f:ident,$ctx:ident,$read:ident,$write:ident) => {
+        let $read = $f.incoming(&$ctx).await;
+        let $write = $read.clone();
     };
 }
 pub(crate) use incoming;

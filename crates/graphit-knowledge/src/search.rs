@@ -1,6 +1,6 @@
 //! Search formatting while each SDK hit still borrows its own batch.
 use crate::preview::{MarkdownPreviewLimits, PreviewSource, preview_markdown};
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::knowledge_search::{
     self as data, KnowledgeLexicalQuery, KnowledgeSearchCapture, KnowledgeSearchError,
@@ -60,7 +60,7 @@ pub fn render_preview(
 /// One pin and one borrowed formatting pass per selected hit; no retained bodies.
 pub async fn query_native_knowledge_search(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
     capture: &KnowledgeSearchCapture,
     query: KnowledgeLexicalQuery<'_>,
     limits: KnowledgeSearchLimits,
@@ -89,7 +89,7 @@ pub async fn query_native_knowledge_search(
 /// Format lexical hits from an already captured Source/NN pair, without Models input.
 pub async fn query_native_knowledge_embedding_source_search(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
     capture: &graphit_data::knowledge_embeddings::KnowledgeEmbeddingCapture,
     query: KnowledgeLexicalQuery<'_>,
     limits: KnowledgeSearchLimits,
@@ -120,7 +120,7 @@ pub async fn query_native_knowledge_embedding_source_search(
 #[allow(clippy::too_many_arguments)]
 pub async fn query_native_knowledge_vector_search(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
     capture: &graphit_data::knowledge_embeddings::KnowledgeEmbeddingCapture,
     identity: &graphit_data::knowledge_embeddings::KnowledgeEmbeddingIdentity,
     current_inputs: &[graphit_data::knowledge_embeddings::KnowledgeEmbeddingInput<'_>],
@@ -161,7 +161,6 @@ use crate::desired_reconciliation_fixture as fixture;
 mod tests {
     use super::fixture::*;
     use super::*;
-    use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};
     use graphit_core::file_lock::Cancellation;
     use graphit_data::{knowledge_document_projection as h, knowledge_index};
     use std::error::Error;
@@ -172,17 +171,7 @@ mod tests {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let read =
-            auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-        let write = auth.admit_authenticated_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            ProjectWriteOperation::Knowledge,
-        )?;
+        let principal = f.principal();
         let fields = [h::AuthoredPageFields {
             slug: Some("a"),
             title: Some("match"),
@@ -211,13 +200,13 @@ mod tests {
         let rows = h::prepare(ctx.snapshot(), &fields, &[], h_limits)?;
         knowledge_index::publish_native_authored(
             ctx.snapshot(),
-            &write,
+            &principal,
             &rows,
             limits().index.write,
         )
         .await?;
         let data::KnowledgeSearchRead::Published(capture) =
-            data::capture_native_knowledge_search(ctx.snapshot(), &read, limits().index.read)
+            data::capture_native_knowledge_search(ctx.snapshot(), &principal, limits().index.read)
                 .await?
         else {
             panic!()
@@ -242,7 +231,7 @@ mod tests {
         };
         let page = query_native_knowledge_search(
             ctx.snapshot(),
-            &read,
+            &principal,
             &capture,
             query,
             search_limits,
@@ -262,17 +251,7 @@ mod tests {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let read =
-            auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-        let write = auth.admit_authenticated_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            ProjectWriteOperation::Knowledge,
-        )?;
+        let principal = f.principal();
         let field = |slug, path| h::AuthoredPageFields {
             slug: Some(slug),
             title: Some("match"),
@@ -301,13 +280,13 @@ mod tests {
         let rows = h::prepare(ctx.snapshot(), &fields, &[], limits().projection)?;
         knowledge_index::publish_native_authored(
             ctx.snapshot(),
-            &write,
+            &principal,
             &rows,
             limits().index.write,
         )
         .await?;
         let data::KnowledgeSearchRead::Published(capture) =
-            data::capture_native_knowledge_search(ctx.snapshot(), &read, limits().index.read)
+            data::capture_native_knowledge_search(ctx.snapshot(), &principal, limits().index.read)
                 .await?
         else {
             panic!()
@@ -332,7 +311,7 @@ mod tests {
         };
         let first = query_native_knowledge_search(
             ctx.snapshot(),
-            &read,
+            &principal,
             &capture,
             query,
             search_limits,
@@ -350,7 +329,7 @@ mod tests {
         assert!(continued.cursor.is_some());
         let valid = query_native_knowledge_search(
             ctx.snapshot(),
-            &read,
+            &principal,
             &capture,
             continued,
             search_limits,
@@ -365,7 +344,7 @@ mod tests {
         assert!(matches!(
             query_native_knowledge_search(
                 ctx.snapshot(),
-                &read,
+                &principal,
                 &capture,
                 continued,
                 search_limits,
@@ -376,7 +355,7 @@ mod tests {
         ));
         let failure = query_native_knowledge_search(
             ctx.snapshot(),
-            &read,
+            &principal,
             &capture,
             query,
             search_limits,

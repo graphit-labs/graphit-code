@@ -142,24 +142,26 @@ async fn captured_registry_selection_preserves_logical_sources_and_cache_metadat
         Instant::now() + Duration::from_secs(30),
     )
     .unwrap();
-    let issuer = fixture.auth.issuer();
-    let caller = issuer
-        .authenticate_runtime(&fixture.raw, &original)
+    let caller = fixture
+        .auth
+        .issuer()
+        .authenticate_runtime(&fixture.raw)
         .unwrap();
-    let ast = issuer
-        .admit_authenticated_imported_ast_read(&caller, fixture.auth.installation())
-        .unwrap();
-    let knowledge = issuer
-        .admit_authenticated_imported_knowledge_read(&caller, fixture.auth.installation())
-        .unwrap();
-    for (read, entry) in [
-        (ReadAdmission::Ast(&ast), &ast_entry),
-        (ReadAdmission::Knowledge(&knowledge), &knowledge_entry),
+    for (kind, entry) in [
+        (ArtifactType::Ast, &ast_entry),
+        (ArtifactType::Knowledge, &knowledge_entry),
     ] {
         let source = &entry.installations[0].original_source;
-        let selection = Selection::capture(read, registry, source.id(), source.version())
-            .unwrap()
-            .unwrap();
+        let selection = Selection::capture(
+            &caller,
+            kind,
+            &original,
+            registry,
+            source.id(),
+            source.version(),
+        )
+        .unwrap()
+        .unwrap();
         assert!(Arc::ptr_eq(
             selection.request().snapshot(),
             original.snapshot()
@@ -182,7 +184,9 @@ async fn captured_registry_selection_preserves_logical_sources_and_cache_metadat
         assert_eq!(fs::read(registry.path()).unwrap(), before);
     }
     let selection = Selection::capture(
-        ReadAdmission::Knowledge(&knowledge),
+        &caller,
+        ArtifactType::Knowledge,
+        &original,
         registry,
         knowledge_entry.installations[0].original_source.id(),
         knowledge_entry.installations[0].original_source.version(),
@@ -229,16 +233,16 @@ async fn captured_registry_selection_rejects_foreign_root_and_preserves_cancel_c
         Instant::now() + Duration::from_secs(30),
     )
     .unwrap();
-    let issuer = fixture.auth.issuer();
-    let caller = issuer
-        .authenticate_runtime(&fixture.raw, &original)
-        .unwrap();
-    let read = issuer
-        .admit_authenticated_imported_knowledge_read(&caller, fixture.auth.installation())
+    let caller = fixture
+        .auth
+        .issuer()
+        .authenticate_runtime(&fixture.raw)
         .unwrap();
     let source = &entry.installations[0].original_source;
     let selection = Selection::capture(
-        ReadAdmission::Knowledge(&read),
+        &caller,
+        ArtifactType::Knowledge,
+        &original,
         registry,
         source.id(),
         source.version(),
@@ -260,7 +264,9 @@ async fn captured_registry_selection_rejects_foreign_root_and_preserves_cancel_c
     let foreign = HubRegistry::global(&paths, installation_id, registry.limits()).unwrap();
     assert!(matches!(
         Selection::capture(
-            ReadAdmission::Knowledge(&read),
+            &caller,
+            ArtifactType::Knowledge,
+            &original,
             &foreign,
             source.id(),
             source.version(),

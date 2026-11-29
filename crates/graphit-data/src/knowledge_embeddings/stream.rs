@@ -15,14 +15,14 @@ struct Selection {
 /// A changed or removed document drops only its stale computed vector.
 pub async fn publish_knowledge_embeddings_stream(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     capture: &KnowledgeEmbeddingCapture,
     identity: &KnowledgeEmbeddingIdentity,
     input: SendableRecordBatchStream,
     mode: KnowledgeEmbeddingWriteMode,
     limits: KnowledgeIndexWriteLimits,
 ) -> Result<KnowledgeEmbeddingPublication, KnowledgeEmbeddingError> {
-    capture.write(original, admission)?;
+    capture.write(original, principal)?;
     // The producer advances the documentary cursor while supplying vector
     // batches. Certify its EOF only after the input stream finishes so earlier
     // batches can become searchable while inference is still in progress.
@@ -54,7 +54,7 @@ pub async fn publish_knowledge_embeddings_stream(
         ));
     }
     let before = || {
-        capture.write(original, admission)?;
+        original.check()?;
 
         Ok(())
     };

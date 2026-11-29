@@ -1,39 +1,38 @@
-//! Typed authentication data over conventional private file I/O.
+//! `<global>/auth.json`: read once into memory, written atomically (owner-only), last write wins.
 //!
-//! This layer does not authenticate callers. Consumers must verify current
-//! `ManageAuthProfiles` authority before publication.
+//! One process owns an installation at a time (the daemon or an auth CLI command, under the
+//! daemon singleton lock), so the in-memory copy is the current document.
 use crate::profile::{AuthDocument, ProfileError, ProfileLimits};
-use graphit_core::auth_document::{
-    AuthDocumentError, AuthDocumentMutation, AuthDocumentSnapshot, AuthDocumentStore,
-    publication::AuthPublicationEffect,
-};
-use graphit_hub::policy::RequestContext;
+use graphit_core::local_files::{WriteMode, write_atomic};
 use secrecy::zeroize::Zeroizing;
-use sha2::{Digest, Sha256};
-use std::fmt;
+use std::{
+    collections::BTreeSet,
+    fmt,
+    fs::File,
+    io::{self, Read},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, RwLock},
+};
 
-#[cfg(test)]
-thread_local! {
-    pub(crate) static AFTER_AUTH_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-}
+pub const AUTH_FILE: &str = "auth.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuthStoreError {
-    Core(AuthDocumentError),
+    Io(io::ErrorKind),
     Profile(ProfileError),
 }
 impl fmt::Display for AuthStoreError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Core(error) => error.fmt(formatter),
-            Self::Profile(error) => error.fmt(formatter),
+            Self::Io(kind) => write!(f, "auth.json I/O failed: {kind}"),
+            Self::Profile(error) => error.fmt(f),
         }
     }
 }
 impl std::error::Error for AuthStoreError {}
-impl From<AuthDocumentError> for AuthStoreError {
-    fn from(error: AuthDocumentError) -> Self {
-        Self::Core(error)
+impl From<io::Error> for AuthStoreError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error.kind())
     }
 }
 impl From<ProfileError> for AuthStoreError {
@@ -42,276 +41,146 @@ impl From<ProfileError> for AuthStoreError {
     }
 }
 
-/// Typed data at the configured private authentication document path.
-pub struct AuthStore {
-    physical: AuthDocumentStore,
-    limits: ProfileLimits,
-}
-impl AuthStore {
-    #[cfg(test)]
-    pub(crate) fn cancel_publication_before_replace(
-        &self,
-        context: &RequestContext<'_>,
-    ) -> Result<
-        graphit_core::auth_document::test_support::PublicationCancellation,
-        graphit_core::auth_document::test_support::ArmError,
-    > {
-        graphit_core::auth_document::test_support::PublicationCancellation::before_replace(
-            &self.physical,
-            context.snapshot(),
-        )
-    }
-
-    /// Validates positive schema limits without creating files or auth defaults.
-    pub fn new(
-        physical: AuthDocumentStore,
-        limits: ProfileLimits,
-        context: &RequestContext<'_>,
-    ) -> Result<Self, AuthStoreError> {
-        drop(AuthDocument::new(limits, context)?);
-        Ok(Self { physical, limits })
-    }
-
-    pub(crate) fn profile_limits(&self) -> ProfileLimits {
-        self.limits
-    }
-
-    pub(crate) fn try_profile_refresh_lock(
-        &self,
-        profile: &str,
-        context: &RequestContext<'_>,
-    ) -> Result<Option<graphit_core::file_lock::FileLock>, AuthStoreError> {
-        crate::profile::valid_name(profile)?;
-        let mut digest = Sha256::new();
-        digest.update(b"graphit-native-auth-profile-refresh-lock\0");
-        digest.update(profile.as_bytes());
-        let mut name = String::new();
-        name.try_reserve_exact(96)
-            .map_err(|_| ProfileError::Limit)?;
-        name.push_str(".auth-refresh-");
-        name.push_str(&hex::encode(digest.finalize()));
-        name.push_str(".lock");
-        Ok(self
-            .physical
-            .try_profile_refresh_lock(std::ffi::OsStr::new(&name), context.snapshot())?)
-    }
-
-    /// Borrows disjoint original fields; no capture, parse, copy or grant.
-    pub(crate) fn snapshot_parts<'s>(
-        &'s self,
-        snapshot: &'s mut AuthSnapshot,
-    ) -> (AuthSnapshotRecheck<'s>, &'s AuthDocument) {
-        (
-            AuthSnapshotRecheck {
-                store: self,
-                physical: &mut snapshot.physical,
-            },
-            &snapshot.document,
-        )
-    }
-
-    pub(crate) fn maximum_encoded_bytes(&self) -> usize {
-        self.limits.bytes
-    }
-
-    /// Read and decode current bytes under the short shared publisher lock.
-    pub(crate) fn load_locked(
-        &self,
-        context: &RequestContext<'_>,
-    ) -> Result<(graphit_core::file_lock::FileLock, AuthSnapshot), AuthStoreError> {
-        let (guard, physical) = self.physical.read_locked(context.snapshot())?;
-        #[cfg(test)]
-        AFTER_AUTH_READ.with(|slot| {
-            let hook = slot.borrow_mut().take();
-            if let Some(hook) = hook {
-                hook();
-            }
-        });
-        let was_present = physical.bytes().is_some();
-        let document = match physical.bytes() {
-            Some(bytes) => AuthDocument::decode(bytes, self.limits, context),
-            None => AuthDocument::new(self.limits, context),
-        };
-        Ok((
-            guard,
-            AuthSnapshot {
-                physical,
-                document: document?,
-                was_present,
-            },
-        ))
-    }
-
-    pub(crate) fn root(&self) -> &std::path::Path {
-        self.physical.root()
-    }
-
-    /// Read current private bytes and decode them under the original request.
-    pub fn load(&self, context: &RequestContext<'_>) -> Result<AuthSnapshot, AuthStoreError> {
-        let physical = self.physical.read(context.snapshot())?;
-        #[cfg(test)]
-        AFTER_AUTH_READ.with(|slot| {
-            let hook = slot.borrow_mut().take();
-            if let Some(hook) = hook {
-                hook();
-            }
-        });
-        let was_present = physical.bytes().is_some();
-        let document = match physical.bytes() {
-            Some(bytes) => AuthDocument::decode(bytes, self.limits, context),
-            None => AuthDocument::new(self.limits, context),
-        };
-        Ok(AuthSnapshot {
-            physical,
-            document: document?,
-            was_present,
-        })
-    }
-
-    /// Publish with byte CAS; only a successful atomic replacement returns Applied.
-    pub fn publish(
-        &self,
-        snapshot: AuthSnapshot,
-        context: &RequestContext<'_>,
-    ) -> Result<AuthPublicationEffect, AuthStoreError> {
-        self.mutate(snapshot, context, |_, _| Ok(()))
-    }
-
-    /// Apply typed data operations before the short content-CAS publication.
-    /// The closure holds no publication lock. Remote producers must finish first.
-    pub fn mutate(
-        &self,
-        snapshot: AuthSnapshot,
-        context: &RequestContext<'_>,
-        mutation: impl FnOnce(&mut AuthDocument, &RequestContext<'_>) -> Result<(), ProfileError>,
-    ) -> Result<AuthPublicationEffect, AuthStoreError> {
-        let prepared = self.prepare(snapshot, context, mutation)?;
-        self.commit(prepared)
-    }
-
-    pub(crate) fn prepare<'a>(
-        &'a self,
-        mut snapshot: AuthSnapshot,
-        context: &'a RequestContext<'a>,
-        mutation: impl FnOnce(&mut AuthDocument, &RequestContext<'_>) -> Result<(), ProfileError>,
-    ) -> Result<PreparedAuthPublication<'a>, AuthStoreError> {
-        context
-            .snapshot()
-            .check()
-            .map_err(AuthDocumentError::from)?;
-        mutation(&mut snapshot.document, context)?;
-        let AuthSnapshot {
-            physical,
-            document,
-            was_present: _,
-        } = snapshot;
-        let body = document.encode(context)?;
-        drop(document);
-        Ok(PreparedAuthPublication {
-            store: self,
-            context,
-            physical,
-            body,
-        })
-    }
-
-    pub(crate) fn commit(
-        &self,
-        prepared: PreparedAuthPublication<'_>,
-    ) -> Result<AuthPublicationEffect, AuthStoreError> {
-        if !std::ptr::eq(self, prepared.store) {
-            return Err(AuthStoreError::Core(AuthDocumentError::Denied));
-        }
-        self.physical
-            .publish(
-                prepared.physical,
-                &prepared.body,
-                prepared.context.snapshot(),
-            )
-            .map_err(Into::into)
-    }
-
-    /// Decode and mutate the latest document while retaining its exact publisher
-    /// lock. Callers validate original target expectations; no HTTP await is allowed.
-    pub(crate) fn prepare_latest<'a>(
-        &'a self,
-        context: &'a RequestContext<'a>,
-        mutation: impl FnOnce(&mut AuthDocument, &RequestContext<'_>) -> Result<(), ProfileError>,
-    ) -> Result<PreparedLatestAuthPublication<'a>, AuthStoreError> {
-        let physical = self.physical.lock_latest(context.snapshot())?;
-        let mut document = match physical.bytes() {
-            Some(bytes) => AuthDocument::decode(bytes, self.limits, context)?,
-            None => return Err(ProfileError::Missing.into()),
-        };
-        mutation(&mut document, context)?;
-        let body = document.encode(context)?;
-        Ok(PreparedLatestAuthPublication {
-            store: self,
-            physical,
-            body,
-        })
-    }
-
-    pub(crate) fn commit_latest(
-        &self,
-        prepared: PreparedLatestAuthPublication<'_>,
-    ) -> Result<AuthPublicationEffect, AuthStoreError> {
-        if !std::ptr::eq(self, prepared.store) {
-            return Err(AuthDocumentError::Denied.into());
-        }
-        prepared
-            .physical
-            .publish(&prepared.body)
-            .map_err(Into::into)
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthPublicationEffect {
+    Applied,
+    Unchanged,
 }
 
-/// Encoded data bound to its actual store and original request, never authority.
-pub(crate) struct PreparedAuthPublication<'a> {
-    store: &'a AuthStore,
-    context: &'a RequestContext<'a>,
-    physical: AuthDocumentSnapshot,
-    body: Zeroizing<Vec<u8>>,
-}
-
-pub(crate) struct PreparedLatestAuthPublication<'a> {
-    store: &'a AuthStore,
-    physical: AuthDocumentMutation<'a>,
-    body: Zeroizing<Vec<u8>>,
-}
-
-/// Typed document data and the expected bytes for a later content CAS.
-/// It carries no caller, role, or permission proof.
+/// One immutable view of auth.json.
+#[derive(Clone)]
 pub struct AuthSnapshot {
-    physical: AuthDocumentSnapshot,
-    document: AuthDocument,
-    was_present: bool,
+    document: Arc<AuthDocument>,
+    bytes: Arc<Option<Zeroizing<Vec<u8>>>>,
 }
 impl AuthSnapshot {
     pub fn document(&self) -> &AuthDocument {
         &self.document
     }
+    /// Whether auth.json existed when this view was read.
     pub fn was_present(&self) -> bool {
-        self.was_present
+        self.bytes.is_some()
     }
 }
 
-/// Borrowed expected bytes; freshness checks read current content, never directory proofs.
-pub(crate) struct AuthSnapshotRecheck<'a> {
-    store: &'a AuthStore,
-    physical: &'a mut AuthDocumentSnapshot,
+pub struct AuthStore {
+    root: PathBuf,
+    limits: ProfileLimits,
+    cache: RwLock<Option<AuthSnapshot>>,
+    write: Mutex<()>,
+    refreshing: Mutex<BTreeSet<String>>,
 }
-impl AuthSnapshotRecheck<'_> {
-    pub(crate) fn recheck(
-        &mut self,
-        original: &graphit_core::file_io::SnapshotContext,
-    ) -> Result<(), AuthStoreError> {
-        let current = self.store.physical.read(original)?;
-        if current.bytes() != self.physical.bytes() {
-            return Err(AuthDocumentError::Conflict.into());
-        }
-        Ok(())
+impl AuthStore {
+    /// `root` is the installation's global directory holding auth.json.
+    pub fn new(root: impl Into<PathBuf>, limits: ProfileLimits) -> Result<Self, AuthStoreError> {
+        drop(AuthDocument::new(limits)?);
+        Ok(Self {
+            root: root.into(),
+            limits,
+            cache: RwLock::new(None),
+            write: Mutex::new(()),
+            refreshing: Mutex::new(BTreeSet::new()),
+        })
     }
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+    pub fn path(&self) -> PathBuf {
+        self.root.join(AUTH_FILE)
+    }
+    pub(crate) fn maximum_encoded_bytes(&self) -> usize {
+        self.limits.bytes
+    }
+
+    /// The current document; auth.json is read only on first use.
+    pub fn load(&self) -> Result<AuthSnapshot, AuthStoreError> {
+        if let Some(snapshot) = self.cache.read().map_err(poisoned)?.as_ref() {
+            return Ok(snapshot.clone());
+        }
+        let mut cache = self.cache.write().map_err(poisoned)?;
+        if let Some(snapshot) = cache.as_ref() {
+            return Ok(snapshot.clone());
+        }
+        let snapshot = self.read()?;
+        *cache = Some(snapshot.clone());
+        Ok(snapshot)
+    }
+
+    fn read(&self) -> Result<AuthSnapshot, AuthStoreError> {
+        let bytes = match File::open(self.path()) {
+            Ok(file) => {
+                let mut bytes = Zeroizing::new(Vec::new());
+                file.take((self.limits.bytes as u64).saturating_add(1))
+                    .read_to_end(&mut bytes)?;
+                if bytes.len() > self.limits.bytes {
+                    return Err(ProfileError::Limit.into());
+                }
+                Some(bytes)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        let document = match &bytes {
+            Some(bytes) => AuthDocument::decode(bytes, self.limits)?,
+            None => AuthDocument::new(self.limits)?,
+        };
+        Ok(AuthSnapshot {
+            document: Arc::new(document),
+            bytes: Arc::new(bytes),
+        })
+    }
+
+    /// Apply `mutation` to the current document, write it and update the cache.
+    pub fn mutate(
+        &self,
+        mutation: impl FnOnce(&mut AuthDocument) -> Result<(), ProfileError>,
+    ) -> Result<AuthPublicationEffect, AuthStoreError> {
+        let _write = self.write.lock().map_err(poisoned)?;
+        let current = self.load()?;
+        let mut document = match current.bytes.as_ref() {
+            Some(bytes) => AuthDocument::decode(bytes, self.limits)?,
+            None => AuthDocument::new(self.limits)?,
+        };
+        mutation(&mut document)?;
+        let body = document.encode()?;
+        if current.bytes.as_deref().map(|b| b.as_slice()) == Some(body.as_slice()) {
+            return Ok(AuthPublicationEffect::Unchanged);
+        }
+        if body.len() > self.limits.bytes {
+            return Err(ProfileError::Limit.into());
+        }
+        write_atomic(&self.path(), &body, WriteMode::Secret)?;
+        *self.cache.write().map_err(poisoned)? = Some(AuthSnapshot {
+            document: Arc::new(document),
+            bytes: Arc::new(Some(body)),
+        });
+        Ok(AuthPublicationEffect::Applied)
+    }
+
+    /// Mark `profile` as refreshing; `None` when a refresh is already running.
+    pub(crate) fn try_refresh(&self, profile: &str) -> Option<RefreshGuard<'_>> {
+        let mut refreshing = self.refreshing.lock().ok()?;
+        refreshing.insert(profile.to_owned()).then(|| RefreshGuard {
+            store: self,
+            profile: profile.to_owned(),
+        })
+    }
+}
+
+pub(crate) struct RefreshGuard<'a> {
+    store: &'a AuthStore,
+    profile: String,
+}
+impl Drop for RefreshGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut refreshing) = self.store.refreshing.lock() {
+            refreshing.remove(&self.profile);
+        }
+    }
+}
+
+fn poisoned<T>(_: T) -> AuthStoreError {
+    AuthStoreError::Io(io::ErrorKind::Other)
 }
 
 #[cfg(test)]

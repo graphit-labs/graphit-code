@@ -19,14 +19,8 @@ use graphit_ai::{
         KnowledgeConversationStore,
     },
 };
-use graphit_auth::{
-    ProjectReadModule, ProjectRecordAuthority,
-    broker::{
-        BrokerRequestContext,
-        project_access::{BrokerProjectCaller, BrokerProjectScope, BrokerRecordRead},
-    },
-};
-use graphit_core::artifact_store::{StoreOwner, UserIdentity};
+use graphit_auth::{Permission, authorize, broker::BrokerRequestContext};
+use graphit_core::module_settings::Module;
 use graphit_process::SinkFailure;
 
 pub(super) const TOOL: &str = "graphit_knowledge_conversation";
@@ -169,7 +163,7 @@ async fn execute(
         Ok(v) => v,
         Err(_) => return failure("Knowledge conversation request invalid"),
     };
-    let caller = match verifier
+    let identity = match verifier
         .verify(credential, BrokerRequestContext::new(original.snapshot()))
         .await
     {
@@ -177,62 +171,27 @@ async fn execute(
         Err(_) => return failure("Knowledge conversation authentication denied"),
     };
     let issuer = state.auth.issuer();
-    let verified = match issuer.user_from_incoming(&caller, verifier, &original) {
+    let caller = match issuer.incoming_principal(identity, verifier, input.provider()) {
         Ok(v) => v,
         Err(_) => return failure("Knowledge conversation identity denied"),
     };
-    let identity = match verified
-        .issuer()
-        .and_then(|i| verified.subject().map(|s| (i, s)))
+    let live = match caller.user() {
+        Ok(v) => v.clone(),
+        Err(_) => return failure("Knowledge conversation identity denied"),
+    };
+    if authorize(&caller, Permission::ReadUser)
+        .and_then(|()| authorize(&caller, Permission::Read(Module::Knowledge)))
+        .is_err()
     {
-        Ok((i, s)) => match UserIdentity::new(i.to_owned(), s.to_owned()) {
-            Ok(v) => v,
-            Err(_) => return failure("Knowledge conversation identity invalid"),
-        },
-        Err(_) => return failure("Knowledge conversation identity denied"),
-    };
-    let StoreOwner::Installation { installation_id } = state.auth.installation().owner() else {
-        return failure("Knowledge conversation installation invalid");
-    };
-    let live = match PublicationScope::user(
-        &state.policy.installation,
-        installation_id.clone(),
-        identity,
-    ) {
-        Ok(v) => v,
-        Err(e) => {
-            return failure(&format!(
-                "Knowledge conversation USER capture: {:?}",
-                e.kind()
-            ));
-        }
-    };
-
-    let user = &live;
-    let read = match issuer.admit_incoming_user_knowledge_read(
-        &caller,
-        verifier,
-        &original,
-        input.provider(),
-        user,
-    ) {
-        Ok(v) => v,
-        Err(_) => return failure("Knowledge conversation USER read denied"),
-    };
-    let write = if matches!(input, Arguments::List { .. }) {
-        None
-    } else {
-        match issuer.admit_incoming_user_knowledge_write(
-            &caller,
-            verifier,
-            &original,
-            input.provider(),
-            user,
-        ) {
-            Ok(v) => Some(v),
-            Err(_) => return failure("Knowledge conversation USER mutation denied"),
-        }
-    };
+        return failure("Knowledge conversation USER read denied");
+    }
+    if !matches!(input, Arguments::List { .. })
+        && authorize(&caller, Permission::MutateUser)
+            .and_then(|()| authorize(&caller, Permission::MutateModule(Module::Knowledge)))
+            .is_err()
+    {
+        return failure("Knowledge conversation USER mutation denied");
+    }
     if matches!(input, Arguments::Create { .. } | Arguments::Continue { .. })
         && state.ask.as_ref().and_then(|ask| ask.service()).is_none()
     {
@@ -248,12 +207,7 @@ async fn execute(
         Ok(v) => v,
         Err(e) => return failure(&e.to_string()),
     };
-    let user_allowed = || {
-        read.recheck().is_ok()
-            && write.as_ref().is_none_or(|w| w.recheck().is_ok())
-            && original.snapshot().check().is_ok()
-            && !state.stop.is_cancelled()
-    };
+    let user_allowed = || original.snapshot().check().is_ok() && !state.stop.is_cancelled();
     if !user_allowed() {
         return failure("Knowledge conversation USER authorization changed");
     }
@@ -354,24 +308,17 @@ async fn execute(
         }
     };
 
-    let authority = ProjectRecordAuthority::new(issuer);
-    let project_read = match authority
-        .admit_broker_read(BrokerRecordRead {
-            caller: BrokerProjectCaller::Incoming(&caller),
-            verifier,
-            backend: &access.backend,
-            original: &original,
-            scope: BrokerProjectScope {
-                installation: state.auth.installation(),
-                project: ProjectSelection {
-                    scope: &project,
-                    version,
-                },
-                providers: &[],
+    let project_read = match issuer
+        .broker_project(
+            &caller,
+            &access.backend,
+            ProjectSelection {
+                scope: &project,
+                version,
             },
-            provider: input.provider(),
-            module: ProjectReadModule::Knowledge,
-        })
+            Permission::Read(Module::Knowledge),
+            &original,
+        )
         .await
     {
         Ok(v) => v,
@@ -396,10 +343,6 @@ async fn execute(
             original.snapshot().check()?;
             if state.stop.is_cancelled() {
                 return Err(std::io::ErrorKind::Interrupted.into());
-            }
-            read.recheck().map_err(std::io::Error::other)?;
-            if let Some(write) = &write {
-                write.recheck().map_err(std::io::Error::other)?;
             }
             crate::knowledge_question::check_read(original.snapshot(), &project_read)
                 .map_err(std::io::Error::other)
@@ -526,8 +469,6 @@ async fn execute(
             service,
             original: &original,
             project: &project_read,
-            user_read: &read,
-            user_write: write.as_ref().expect("mutation admitted"),
             stop: &state.stop,
             store: &store,
             creating,
@@ -548,8 +489,6 @@ async fn execute(
             service,
             original: &original,
             project: &project_read,
-            user_read: &read,
-            user_write: write.as_ref().expect("mutation admitted"),
             stop: &state.stop,
             store: &store,
             creating,
@@ -577,8 +516,6 @@ async fn execute(
             service,
             original: &original,
             project: &project_read,
-            user_read: &read,
-            user_write: write.as_ref().expect("mutation admitted"),
             stop: &state.stop,
             store: &store,
             creating,
@@ -609,8 +546,6 @@ async fn execute(
             service,
             original: &original,
             project: &project_read,
-            user_read: &read,
-            user_write: write.as_ref().expect("mutation admitted"),
             stop: &state.stop,
             store: &store,
             creating,
@@ -651,7 +586,7 @@ async fn execute(
                 Ok(_) => unreachable!(),
                 Err(e) => failure(&e.to_string()),
             };
-            return if user_allowed() && project_read.recheck().is_ok() {
+            return if user_allowed() {
                 response
             } else {
                 knowledge_ask::denied()
@@ -811,7 +746,7 @@ async fn execute(
             Ok(result) => knowledge_ask::terminal(result),
             Err(e) => failure(&e.to_string()),
         };
-        return if user_allowed() && project_read.recheck().is_ok() {
+        return if user_allowed() {
             response
         } else {
             knowledge_ask::denied()
@@ -838,7 +773,7 @@ async fn execute(
             })
             .collect(),
     };
-    if !user_allowed() || project_read.recheck().is_err() {
+    if !user_allowed() {
         return failure("Knowledge conversation authorization changed before execution");
     }
     let turn = match if creating {
@@ -857,14 +792,14 @@ async fn execute(
         custody.release_unsubmitted();
         return failure(&error.to_string());
     }
-    // USER writer acquisition may have waited: admit the same caller again before polling.
-    if !user_allowed() || project_read.recheck().is_err() {
+    // USER writer acquisition may have waited: check the request again before polling.
+    if !user_allowed() {
         custody.release_unsubmitted(); // No transport future has been constructed or polled.
         return failure(
             "Knowledge conversation authorization changed while waiting for USER writer",
         );
     }
-    let allowed = || user_allowed() && project_read.recheck().is_ok();
+    let allowed = user_allowed;
     let mut sink = ConversationSink {
         progress,
         custody: Arc::clone(&custody),

@@ -9,7 +9,7 @@ use crate::{
         CheckId, CheckKind, CheckRecord, CheckStatus, FieldUpdate, TaskId, TaskSpecification,
     },
 };
-use graphit_auth::{ProjectWriteAdmission, ProjectWriteOperation};
+use graphit_auth::{Permission, Principal};
 use graphit_core::{file_io::SnapshotContext, file_lock::FileLock};
 use graphit_data::{lance_branch_store::BranchSnapshot, lance_module_store::LanceModuleStore};
 use std::{collections::HashSet, num::NonZeroU128, sync::Arc};
@@ -21,8 +21,8 @@ pub(super) fn fresh() -> Result<NonZeroU128, TaskStoreError> {
 pub(super) fn now() -> Result<u64, TaskStoreError> {
     crate::storage::now_millis()
 }
-pub(super) fn actor(admission: &ProjectWriteAdmission<'_>) -> Result<String, TaskStoreError> {
-    Ok(admission.task_actor()?.identifier().to_string())
+pub(super) fn actor(admission: &Principal) -> Result<String, TaskStoreError> {
+    Ok(admission.actor().identifier().to_string())
 }
 pub(super) struct WritePin {
     pub pin: BranchSnapshot,
@@ -31,30 +31,36 @@ pub(super) struct WritePin {
 }
 pub(super) async fn acquire(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     limits: TaskStoreWriteLimits,
     allow_birth: bool,
 ) -> Result<WritePin, TaskStoreError> {
     native::check_write(original, admission)?;
     let project = admission.project()?;
-    let selected = native::selection(admission.record_storage().await?, project.scope)?;
+    let selected = native::selection(
+        crate::task_store::native::storage(admission).await?,
+        project.scope,
+    )?;
     acquire_selected(original, admission, limits, allow_birth, true, selected).await
 }
 /// A pin that is materialized only once there is something to write.
 pub(super) async fn acquire_unmaterialized(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     limits: TaskStoreWriteLimits,
 ) -> Result<WritePin, TaskStoreError> {
     native::check_write(original, admission)?;
     let project = admission.project()?;
-    let selected = native::selection(admission.record_storage().await?, project.scope)?;
+    let selected = native::selection(
+        crate::task_store::native::storage(admission).await?,
+        project.scope,
+    )?;
     acquire_selected(original, admission, limits, false, false, selected).await
 }
 pub(super) async fn materialize(
     capture: WritePin,
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
 ) -> Result<WritePin, TaskStoreError> {
     native::check_write(original, admission)?;
     let pin = capture.pin.materialize().await?;
@@ -63,7 +69,7 @@ pub(super) async fn materialize(
 }
 pub(super) async fn acquire_selected(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     limits: TaskStoreWriteLimits,
     allow_birth: bool,
     materialize: bool,
@@ -152,7 +158,7 @@ pub(super) async fn acquire_selected(
 pub(super) async fn commit(
     mut capture: WritePin,
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     rows: Vec<rows::Row>,
 ) -> Result<(), TaskStoreError> {
     let before = || {
@@ -278,12 +284,12 @@ struct Context {
 }
 fn context(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
-    allowed: &[ProjectWriteOperation],
+    admission: &Principal,
+    allowed: &[Permission],
     authored: AuthoredReferencesField<'_, '_>,
     limits: TaskStoreWriteLimits,
 ) -> Result<Context, TaskStoreError> {
-    native::require_operation(admission, allowed)?;
+    native::require(admission, allowed)?;
     native::check_write(original, admission)?;
     let project = admission.project()?;
     let project_id = native::project_id(project.scope)?;
@@ -293,20 +299,17 @@ fn context(
         references: references::authored(original, project_id, authored, limits.references)?,
     })
 }
-const EDIT: &[ProjectWriteOperation] = &[
-    ProjectWriteOperation::Task,
-    ProjectWriteOperation::CoordinateTask,
-];
-const NOTE: &[ProjectWriteOperation] = &[
-    ProjectWriteOperation::OwnTask,
-    ProjectWriteOperation::Task,
-    ProjectWriteOperation::CoordinateTask,
+const EDIT: &[Permission] = &[Permission::WriteTask, Permission::CoordinateTask];
+const NOTE: &[Permission] = &[
+    Permission::WriteOwnTask,
+    Permission::WriteTask,
+    Permission::CoordinateTask,
 ];
 
 async fn head(
     capture: &WritePin,
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     kinds: &str,
     id: NonZeroU128,
     limits: TaskStoreWriteLimits,
@@ -382,7 +385,7 @@ pub enum NoteTarget {
 impl NativeTaskStore {
     pub async fn create_session(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         input: NewSession,
         authored: AuthoredReferencesField<'_, '_>,
         limits: TaskStoreWriteLimits,
@@ -419,7 +422,7 @@ impl NativeTaskStore {
 
     pub async fn create_task(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         input: NewTask,
         authored: AuthoredReferencesField<'_, '_>,
         limits: TaskStoreWriteLimits,
@@ -490,7 +493,7 @@ impl NativeTaskStore {
     /// Apply the present fields. An unchanged patch writes nothing.
     pub async fn update_task(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         id: TaskId,
         patch: TaskPatch,
         authored: AuthoredReferencesField<'_, '_>,
@@ -575,7 +578,7 @@ impl NativeTaskStore {
     /// Apply the present fields. An unchanged patch writes nothing.
     pub async fn update_session(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         id: SessionId,
         patch: SessionPatch,
         authored: AuthoredReferencesField<'_, '_>,
@@ -633,7 +636,7 @@ impl NativeTaskStore {
     /// The first progress note on an open record moves it to InProgress.
     pub async fn add_note(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         id: RecordId,
         note: Note,
         authored: AuthoredReferencesField<'_, '_>,

@@ -1,9 +1,8 @@
 use super::{MemoryGeneration, MemoryStoreError, rows};
-use graphit_auth::{
-    ProjectReadAdmission, ProjectReadModule, ProjectWriteAdmission, ProjectWriteOperation,
-};
+use graphit_auth::{Permission, Principal, RemoteRecordStorage};
 use graphit_core::{
-    artifact_store::PublicationScope, file_io::SnapshotContext, project_identity::ProjectId,
+    artifact_store::PublicationScope, file_io::SnapshotContext, module_settings::Module,
+    project_identity::ProjectId,
 };
 use graphit_data::lance_branch_store::{BranchSnapshot, LanceBranchStore};
 use std::{path::Path, sync::Arc};
@@ -12,11 +11,11 @@ pub(super) use crate::storage::{Selection, literal};
 
 pub(super) fn check_read(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
 ) -> Result<(), MemoryStoreError> {
-    crate::storage::check_project_read(original, admission, ProjectReadModule::Memory)
+    crate::storage::check(original, principal, &[Permission::Read(Module::Memory)])
 }
-/// Chooses the domain policy; every check still requires the original live admission.
+/// Ordinary writes need `WriteMemory`; fenced writes need `WriteFencedMemory`.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum WritePolicy {
     Ordinary,
@@ -26,27 +25,25 @@ impl WritePolicy {
     pub fn check(
         self,
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        principal: &Principal,
     ) -> Result<(), MemoryStoreError> {
-        let operation = match self {
-            Self::Ordinary => ProjectWriteOperation::Memory,
-            Self::Fenced => ProjectWriteOperation::FencedMemory,
+        let permission = match self {
+            Self::Ordinary => Permission::WriteMemory,
+            Self::Fenced => Permission::WriteFencedMemory,
         };
-        crate::storage::check_project_write::<MemoryStoreError>(original, admission, &[operation])?;
-        let obligation = admission.recheck()?;
-        if matches!(self, Self::Fenced)
-            && obligation != graphit_auth::Obligation::MemoryFenceRequired
-        {
-            return Err(MemoryStoreError::WrongAdmission);
-        }
-        Ok(())
+        crate::storage::check(original, principal, &[permission])
     }
 }
 pub(super) fn check_write(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
 ) -> Result<(), MemoryStoreError> {
-    WritePolicy::Ordinary.check(original, admission)
+    WritePolicy::Ordinary.check(original, principal)
+}
+pub(super) async fn storage(
+    principal: &Principal,
+) -> Result<Option<RemoteRecordStorage>, MemoryStoreError> {
+    crate::storage::project_storage(principal, "memory").await
 }
 pub(super) fn project_id(scope: &PublicationScope) -> Result<ProjectId, MemoryStoreError> {
     crate::storage::project_id(scope)
@@ -55,7 +52,7 @@ pub(super) fn uri(scope: &PublicationScope, relative: &Path) -> Result<String, M
     crate::storage::uri(scope, relative)
 }
 pub(super) fn selection(
-    remote: Option<graphit_auth::RemoteRecordStorage>,
+    remote: Option<RemoteRecordStorage>,
     scope: &PublicationScope,
 ) -> Result<Selection, MemoryStoreError> {
     Selection::resolve(remote, scope, "memory")
@@ -66,13 +63,13 @@ pub(super) struct ReadPin {
 }
 pub(super) async fn read_pin(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    admission: &Principal,
 ) -> Result<Option<ReadPin>, MemoryStoreError> {
     read_pin_with_check(original, admission, || Ok(())).await
 }
 pub(super) async fn read_pin_with_check(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    admission: &Principal,
     paired: impl Fn() -> Result<(), MemoryStoreError>,
 ) -> Result<Option<ReadPin>, MemoryStoreError> {
     let check = || {
@@ -81,7 +78,7 @@ pub(super) async fn read_pin_with_check(
     };
     check()?;
     let project = admission.project()?;
-    if let Some(storage) = admission.record_storage().await? {
+    if let Some(storage) = storage(admission).await? {
         check()?;
         storage.check()?;
         let opened = crate::storage::open_remote(original, &storage, rows::schema(), false).await;

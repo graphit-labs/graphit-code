@@ -1,4 +1,4 @@
-//! Browser Knowledge reads retain their own Web admission and explicit HubRead lease.
+//! Browser reads of remote imported Knowledge with the Web user's HubRead service.
 use super::*;
 use crate::remote_native_mount::Selection as RemoteSelection;
 use crate::source_server::remote_native;
@@ -6,7 +6,7 @@ use graphit_data::knowledge_index::KnowledgeHeadRead;
 
 pub(super) async fn read(
     resources: &Resources<'_>,
-    admission: &graphit_auth::ImportedKnowledgeReadAdmission<'_>,
+    admission: &Principal,
     selection: RemoteSelection<'_>,
     input: &Query,
     original: &RequestContext<'_>,
@@ -25,31 +25,15 @@ pub(super) async fn read(
         .imported_knowledge
         .as_ref()
         .ok_or(Failure::Unavailable)?;
-    let mut service = resources
+    let lease = resources
         .auth
         .issuer()
-        .capture_imported_knowledge_hub_service(admission, selection.record().provider_name())
-        .map_err(|error| Failure::Remote(Box::new(error.into())))?;
-    let verifier = if service
-        .mode()
-        .map_err(|error| Failure::Remote(Box::new(error.into())))?
-        == graphit_auth::ServiceMode::BrokerNative
-    {
-        Some(
-            resources
-                .native_verifiers
-                .ok_or(Failure::Unavailable)?
-                .get(&mut service)
-                .map_err(|error| Failure::Physical(io::Error::other(error)))?,
+        .provider_service(
+            admission,
+            graphit_auth::ServicePurpose::HubRead,
+            selection.record().provider_name(),
         )
-    } else {
-        None
-    };
-    let lease = match verifier.as_deref() {
-        Some(verifier) => service.native_credential(verifier).await,
-        None => service.credential(),
-    }
-    .map_err(|error| Failure::Remote(Box::new(error.into())))?;
+        .map_err(|error| Failure::Remote(Box::new(error.into())))?;
     let metadata = crate::native_publication::metadata_limits(
         resources.policy.content,
         policy.limits().projection(),
@@ -190,7 +174,6 @@ pub(super) async fn read(
         Query::Contexts => return Err(Failure::Invalid("invalid_remote_native_operation")),
     };
     opened.check(&lease)?;
-    admission.recheck()?;
     resources.check(original)?;
     Ok(bytes)
 }

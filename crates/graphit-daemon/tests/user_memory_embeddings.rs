@@ -18,9 +18,7 @@ use graphit_ai::{
     context::InferenceContext, embedding::EmbeddingLimits, native_embedding::NativeSdkRoot,
     native_rerank::NativeRerankLimits,
 };
-use graphit_auth::{
-    Permission, ServicePurpose, UserMemoryWriteOperation, broker::BrokerRequestContext,
-};
+use graphit_auth::ServicePurpose;
 use graphit_core::{artifact_store::StoreOwner, file_lock::Cancellation};
 use graphit_daemon::model_child as child_api;
 use graphit_daemon::model_service as model_api;
@@ -34,32 +32,13 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::net::TcpStream;
-use user_fixture::{Fixture, RESOURCE, SUBJECT, input, now_seconds, read_limits, write_limits};
+use user_fixture::{Fixture, SUBJECT, input, read_limits, write_limits};
 use zeroize::Zeroizing;
 
 macro_rules! incoming {
-    ($f:ident,$ctx:ident,$verifier:ident,$proof:ident,$read:ident,$write:ident) => {
-        let $verifier = $f.server.verifier(true, $f.provider_revision(&$ctx));
-        let raw = $f.server.token(SUBJECT, RESOURCE, now_seconds() + 900);
-        let $proof = $verifier
-            .verify(&raw, BrokerRequestContext::new($ctx.snapshot()))
-            .await
-            .unwrap();
-        let $read = $f
-            .issuer
-            .admit_incoming_user_memory_read(&$proof, &$verifier, &$ctx, "service", $f.scope())
-            .unwrap();
-        let $write = $f
-            .issuer
-            .admit_incoming_user_memory_write(
-                &$proof,
-                &$verifier,
-                &$ctx,
-                "service",
-                $f.scope(),
-                UserMemoryWriteOperation::Memory,
-            )
-            .unwrap();
+    ($f:ident,$ctx:ident,$read:ident,$write:ident) => {
+        let $read = $f.incoming(&$ctx).await;
+        let $write = $read.clone();
     };
 }
 
@@ -107,8 +86,8 @@ async fn pin(f: &Fixture) -> graphit_data::lance_branch_store::BranchSnapshot {
 
 fn incompatible_dimension<'a>(
     consumer: &'a MemoryEmbeddingModel<'_>,
-    consumer_inference: &'a auth::LocalInference<'_, '_>,
-    read: &'a graphit_auth::UserReadAdmission<'_>,
+    consumer_inference: &'a auth::LocalInference<'_>,
+    read: &'a graphit_auth::Principal,
     user: &'a Fixture,
     service: ModelService,
     secret: Arc<RuntimeSecret>,
@@ -145,18 +124,13 @@ async fn actual_user_gemma_rpc_index_query_identity_and_partial_effects() {
     let cancel = Cancellation::default();
     let ctx = auth::request_until(&cancel, Instant::now() + Duration::from_secs(900));
     let model_owner = auth::Fixture::new(&ctx, "main");
-    let (model_issuer, _) = model_owner.issuer(&ctx);
-    let key = model_owner.runtime().check(ctx.snapshot()).unwrap();
-    let model_caller = model_issuer
-        .authenticate_runtime(
-            std::str::from_utf8(key.secret(ctx.snapshot()).unwrap()).unwrap(),
-            &ctx,
+    let (model_issuer, _) = model_owner.issuer();
+    let lease = model_issuer
+        .service(
+            &model_issuer.installation_principal(),
+            ServicePurpose::Embedding,
         )
         .unwrap();
-    let mut selected = model_issuer
-        .capture_service(&model_caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = selected.local().unwrap();
     let config = model
         .config(&[("a", 128)], ctx.snapshot(), NonZeroU32::new(2).unwrap())
         .unwrap();
@@ -181,7 +155,8 @@ async fn actual_user_gemma_rpc_index_query_identity_and_partial_effects() {
     let client = ModelServiceClient::new(limits).unwrap();
     let consumer_inference = auth::LocalInference {
         client: &client,
-        lease: &lease,
+        service: &lease,
+        original: ctx.snapshot(),
         runtime: model_owner.runtime(),
         expected: &expected,
     };
@@ -192,18 +167,12 @@ async fn actual_user_gemma_rpc_index_query_identity_and_partial_effects() {
     )
     .unwrap();
     let user = Fixture::new(&ctx).await;
-    incoming!(user, ctx, verifier, proof, read, write);
-    assert!(
-        model_issuer
-            .admit_authenticated_user_memory_read(&model_caller, &ctx, user.scope())
-            .is_err()
-    );
+    incoming!(user, ctx, read, write);
     let mut calls = 0;
     assert!(matches!(
         consumer
             .index_user(
                 &read,
-                &write,
                 read_limits(),
                 write_limits(),
                 consumer_inference.limits(),
@@ -258,6 +227,7 @@ async fn actual_user_gemma_rpc_index_query_identity_and_partial_effects() {
     let output = client
         .embed(
             &lease,
+            ctx.snapshot(),
             model_owner.runtime(),
             &expected,
             graphit_daemon::model_service::EmbedOperation {
@@ -299,7 +269,6 @@ async fn actual_user_gemma_rpc_index_query_identity_and_partial_effects() {
         consumer
             .index_user(
                 &read,
-                &write,
                 read_limits(),
                 write_limits(),
                 consumer_inference.limits(),
@@ -341,7 +310,6 @@ async fn actual_user_gemma_rpc_index_query_identity_and_partial_effects() {
     let indexed = consumer
         .index_user(
             &read,
-            &write,
             read_limits(),
             write_limits(),
             consumer_inference.limits(),
@@ -423,7 +391,8 @@ async fn actual_user_gemma_rpc_index_query_identity_and_partial_effects() {
     assert_ne!(wrong_expected.dimensions(), expected.dimensions());
     let wrong_consumer_inference = auth::LocalInference {
         client: &client,
-        lease: &lease,
+        service: &lease,
+        original: ctx.snapshot(),
         runtime: model_owner.runtime(),
         expected: &wrong_expected,
     };
@@ -464,7 +433,8 @@ async fn actual_user_gemma_rpc_index_query_identity_and_partial_effects() {
         .unwrap();
     let changed_consumer_inference = auth::LocalInference {
         client: &client,
-        lease: &lease,
+        service: &lease,
+        original: ctx.snapshot(),
         runtime: model_owner.runtime(),
         expected: &different,
     };
@@ -519,7 +489,6 @@ async fn actual_user_gemma_rpc_index_query_identity_and_partial_effects() {
     let store_failure = changed_consumer
         .index_user(
             &read,
-            &write,
             bounded,
             write_limits(),
             changed_consumer_inference.limits(),
@@ -559,14 +528,7 @@ async fn actual_user_gemma_rpc_index_query_identity_and_partial_effects() {
         panic!("prior SDK publication");
     };
     let fresh_ctx = auth::request_until(&cancel, ctx.deadline().expect("finite fixture deadline"));
-    incoming!(
-        user,
-        fresh_ctx,
-        fresh_verifier,
-        fresh_proof,
-        _fresh_read,
-        fresh_write
-    );
+    incoming!(user, fresh_ctx, _fresh_read, fresh_write);
     let version = pin(&user).await.version();
     assert!(matches!(
         NativeUserMemoryStore::resolve_embeddings(
@@ -589,7 +551,6 @@ async fn actual_user_gemma_rpc_index_query_identity_and_partial_effects() {
     let transport_failure = changed_consumer
         .index_user(
             &read,
-            &write,
             bounded,
             write_limits(),
             changed_consumer_inference.limits(),
@@ -623,7 +584,6 @@ async fn actual_user_gemma_rpc_index_query_identity_and_partial_effects() {
     changed_consumer
         .index_user(
             &read,
-            &write,
             read_limits(),
             write_limits(),
             changed_consumer_inference.limits(),
@@ -734,470 +694,19 @@ async fn actual_user_gemma_rpc_index_query_identity_and_partial_effects() {
 }
 
 #[tokio::test]
-#[ignore = "requires the existing pinned BF16 GGUF in GRAPHIT_EMBEDDINGGEMMA2_MODEL"]
-async fn actual_user_admissions_original_and_live_guards_prevent_rpc() {
-    let model = model();
-    let cancel = Cancellation::default();
-    let ctx = auth::request_until(&cancel, Instant::now() + Duration::from_secs(120));
-    let f = auth::Fixture::new(&ctx, "main");
-    let (issuer, store) = f.issuer(&ctx);
-    let key = f.runtime().check(ctx.snapshot()).unwrap();
-    let caller = issuer
-        .authenticate_runtime(
-            std::str::from_utf8(key.secret(ctx.snapshot()).unwrap()).unwrap(),
-            &ctx,
-        )
-        .unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = selection.local().unwrap();
-    let config = model
-        .config(&[("a", 128)], ctx.snapshot(), NonZeroU32::new(2).unwrap())
-        .unwrap();
-    let expected = ExpectedModel::new(&config, "a", "service").unwrap();
-    let client =
-        ModelServiceClient::new(RpcLimits::new(131072, 32, 65536, 24576).unwrap()).unwrap();
-    let consumer_inference = auth::LocalInference {
-        client: &client,
-        lease: &lease,
-        runtime: f.runtime(),
-        expected: &expected,
-    };
-    let consumer = MemoryEmbeddingModel::new(
-        ctx.snapshot(),
-        consumer_inference.identity(),
-        std::time::Duration::from_secs(120),
-    )
-    .unwrap();
-    let user = Fixture::new(&ctx).await;
-    incoming!(user, ctx, verifier, proof, read, write);
-    let other_user = Fixture::new(&ctx).await;
-    incoming!(
-        other_user,
-        ctx,
-        other_verifier,
-        other_proof,
-        _other_read,
-        other_write
-    );
-    let mut calls = 0;
-    let failure = consumer
-        .index_user(
-            &read,
-            &other_write,
-            read_limits(),
-            write_limits(),
-            consumer_inference.limits(),
-            |operation| {
-                consumer_inference.infer(operation, {
-                    calls += 1;
-                    async { Err::<TcpStream, _>(io::Error::other("foreign owner")) }
-                })
-            },
-        )
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(failure.cause, MemoryEmbeddingCause::Store(ref e) if matches!(**e, MemoryStoreError::WrongAdmission))
-    );
-    assert_eq!(calls, 0);
-    let foreign = auth::request_until(&cancel, ctx.deadline().expect("finite fixture deadline"));
-    incoming!(
-        user,
-        foreign,
-        foreign_verifier,
-        foreign_proof,
-        _foreign_read,
-        foreign_write
-    );
-    let failure = consumer
-        .index_user(
-            &read,
-            &foreign_write,
-            read_limits(),
-            write_limits(),
-            consumer_inference.limits(),
-            |operation| {
-                consumer_inference.infer(operation, {
-                    calls += 1;
-                    async { Err::<TcpStream, _>(io::Error::other("foreign Original")) }
-                })
-            },
-        )
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(failure.cause, MemoryEmbeddingCause::Store(ref e) if matches!(**e, MemoryStoreError::DifferentRequest))
-    );
-    assert_eq!(calls, 0);
-    for permissions in [vec![Permission::ReadUser], vec![Permission::MutateUser]] {
-        let restricted = Fixture::with_permissions(&ctx, &permissions).await;
-        let v = restricted
-            .server
-            .verifier(true, restricted.provider_revision(&ctx));
-        let raw = restricted
-            .server
-            .token(SUBJECT, RESOURCE, now_seconds() + 600);
-        let p = v
-            .verify(&raw, BrokerRequestContext::new(ctx.snapshot()))
-            .await
-            .unwrap();
-        assert!(
-            restricted
-                .issuer
-                .admit_incoming_user_memory_read(&p, &v, &ctx, "service", restricted.scope())
-                .is_err()
-        );
-        assert!(
-            restricted
-                .issuer
-                .admit_incoming_user_memory_write(
-                    &p,
-                    &v,
-                    &ctx,
-                    "service",
-                    restricted.scope(),
-                    UserMemoryWriteOperation::Memory
-                )
-                .is_err()
-        );
-        assert!(!restricted.user.runtime_root().exists());
-    }
-    let fenced = Fixture::fenced(&ctx).await;
-    let v = fenced.server.verifier(true, fenced.provider_revision(&ctx));
-    let raw = fenced.server.token(SUBJECT, RESOURCE, now_seconds() + 600);
-    let p = v
-        .verify(&raw, BrokerRequestContext::new(ctx.snapshot()))
-        .await
-        .unwrap();
-    let r = fenced
-        .issuer
-        .admit_incoming_user_memory_read(&p, &v, &ctx, "service", fenced.scope())
-        .unwrap();
-    let w = fenced
-        .issuer
-        .admit_incoming_user_memory_write(
-            &p,
-            &v,
-            &ctx,
-            "service",
-            fenced.scope(),
-            UserMemoryWriteOperation::FencedMemory,
-        )
-        .unwrap();
-    assert!(
-        matches!(consumer.index_user(&r, &w, read_limits(), write_limits(), consumer_inference.limits(), |operation| consumer_inference.infer(operation, {
-        calls += 1; async { Err::<TcpStream, _>(io::Error::other("fenced is not ordinary")) }
-    })).await.unwrap_err().cause, MemoryEmbeddingCause::Store(ref e) if matches!(**e, MemoryStoreError::WrongAdmission))
-    );
-    assert_eq!(calls, 0);
-    assert!(
-        issuer
-            .admit_authenticated_user_memory_read(&caller, &ctx, user.scope())
-            .is_err()
-    );
-
-    let native = Fixture::native(&ctx).await;
-    native.install_native_profile(&ctx);
-    let v = native
-        .server
-        .verifier(false, native.provider_revision(&ctx));
-    let secret = native.secret();
-    let native_caller = native
-        .issuer
-        .authenticate_runtime(&secret, &ctx)
-        .unwrap()
-        .authenticate_native(&v)
-        .await
-        .unwrap();
-    let nr = native
-        .issuer
-        .admit_authenticated_user_memory_read(&native_caller, &ctx, native.scope())
-        .unwrap();
-    let nw = native
-        .issuer
-        .admit_authenticated_user_memory_write(
-            &native_caller,
-            &ctx,
-            native.scope(),
-            UserMemoryWriteOperation::Memory,
-        )
-        .unwrap();
-    assert!(matches!(
-        consumer
-            .index_user(
-                &nr,
-                &nw,
-                read_limits(),
-                write_limits(),
-                consumer_inference.limits(),
-                |operation| consumer_inference.infer(operation, {
-                    calls += 1;
-                    async { Err::<TcpStream, _>(io::Error::other("native absent")) }
-                })
-            )
-            .await
-            .unwrap(),
-        UserMemoryEmbeddingIndexRead::NoCorpus
-    ));
-    let logout = native
-        .store
-        .mutate(native.store.load(&ctx).unwrap(), &ctx, |doc, ctx| {
-            doc.logout(None, doc.revision(), ctx)
-        })
-        .unwrap();
-    assert_eq!(
-        logout,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-    );
-    assert!(
-        consumer
-            .index_user(
-                &nr,
-                &nw,
-                read_limits(),
-                write_limits(),
-                consumer_inference.limits(),
-                |operation| consumer_inference.infer(operation, {
-                    calls += 1;
-                    async { Err::<TcpStream, _>(io::Error::other("native logout")) }
-                })
-            )
-            .await
-            .is_err()
-    );
-    assert_eq!(calls, 0);
-    let deadline = Instant::now() + Duration::from_secs(1);
-    let short = auth::request_until(&cancel, deadline);
-    let key = f.runtime().check(short.snapshot()).unwrap();
-    let short_caller = issuer
-        .authenticate_runtime(
-            std::str::from_utf8(key.secret(short.snapshot()).unwrap()).unwrap(),
-            &short,
-        )
-        .unwrap();
-    let mut short_selection = issuer
-        .capture_service(&short_caller, ServicePurpose::Embedding)
-        .unwrap();
-    let short_lease = short_selection.local().unwrap();
-    let short_consumer_inference = auth::LocalInference {
-        client: &client,
-        lease: &short_lease,
-        runtime: f.runtime(),
-        expected: &expected,
-    };
-    let short_consumer = MemoryEmbeddingModel::new(
-        short.snapshot(),
-        short_consumer_inference.identity(),
-        std::time::Duration::from_secs(120),
-    )
-    .unwrap();
-    incoming!(
-        user,
-        short,
-        short_verifier,
-        short_proof,
-        short_read,
-        short_write
-    );
-    tokio::time::sleep_until(tokio::time::Instant::from_std(
-        deadline + Duration::from_millis(10),
-    ))
-    .await;
-    assert!(
-        short_consumer
-            .index_user(
-                &short_read,
-                &short_write,
-                read_limits(),
-                write_limits(),
-                short_consumer_inference.limits(),
-                |operation| short_consumer_inference.infer(operation, {
-                    calls += 1;
-                    async { Err::<TcpStream, _>(io::Error::other("expired Original deadline")) }
-                })
-            )
-            .await
-            .is_err()
-    );
-    assert_eq!(calls, 0);
-    auth::revoke(&store, &ctx);
-    // No corpus still requires only USER authority; the independent model lease is used at RPC.
-    assert!(matches!(
-        consumer
-            .index_user(
-                &read,
-                &write,
-                read_limits(),
-                write_limits(),
-                consumer_inference.limits(),
-                |operation| consumer_inference.infer(operation, {
-                    calls += 1;
-                    async {
-                        Err::<TcpStream, _>(io::Error::other(
-                            "no corpus after model profile changed",
-                        ))
-                    }
-                })
-            )
-            .await
-            .unwrap(),
-        UserMemoryEmbeddingIndexRead::NoCorpus
-    ));
-    assert_eq!(calls, 0);
-    let published = user
-        .store
-        .mutate(user.store.load(&ctx).unwrap(), &ctx, |doc, ctx| {
-            let p = doc.provider("service").unwrap();
-            doc.update_provider(
-                "service",
-                p.config().clone(),
-                doc.revision(),
-                p.revision(),
-                p.updated_at() + 1,
-                ctx,
-            )
-        })
-        .unwrap();
-    assert_eq!(
-        published,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-    );
-    assert!(
-        consumer
-            .index_user(
-                &read,
-                &write,
-                read_limits(),
-                write_limits(),
-                consumer_inference.limits(),
-                |operation| consumer_inference.infer(operation, {
-                    calls += 1;
-                    async { Err::<TcpStream, _>(io::Error::other("changed USER provider")) }
-                })
-            )
-            .await
-            .is_err()
-    );
-    assert_eq!(calls, 0);
-    assert_eq!(user.server.count("/userinfo"), 0);
-
-    let expiry_user = Fixture::new(&ctx).await;
-    let v = expiry_user
-        .server
-        .verifier(true, expiry_user.provider_revision(&ctx));
-    let expiry = now_seconds() + 1;
-    let raw = expiry_user.server.token(SUBJECT, RESOURCE, expiry);
-    let p = v
-        .verify(&raw, BrokerRequestContext::new(ctx.snapshot()))
-        .await
-        .unwrap();
-    let r = expiry_user
-        .issuer
-        .admit_incoming_user_memory_read(&p, &v, &ctx, "service", expiry_user.scope())
-        .unwrap();
-    let w = expiry_user
-        .issuer
-        .admit_incoming_user_memory_write(
-            &p,
-            &v,
-            &ctx,
-            "service",
-            expiry_user.scope(),
-            UserMemoryWriteOperation::Memory,
-        )
-        .unwrap();
-    let until = std::time::UNIX_EPOCH + Duration::from_secs(expiry);
-    tokio::time::sleep(
-        until
-            .duration_since(std::time::SystemTime::now())
-            .unwrap_or_default()
-            + Duration::from_millis(20),
-    )
-    .await;
-    assert!(
-        consumer
-            .index_user(
-                &r,
-                &w,
-                read_limits(),
-                write_limits(),
-                consumer_inference.limits(),
-                |operation| consumer_inference.infer(operation, {
-                    calls += 1;
-                    async { Err::<TcpStream, _>(io::Error::other("expired signed USER token")) }
-                })
-            )
-            .await
-            .is_err()
-    );
-    assert_eq!(calls, 0);
-
-    let physical = Fixture::new(&ctx).await;
-    incoming!(physical, ctx, pv, pp, pr, pw);
-    NativeUserMemoryStore::create(ctx.snapshot(), &pw, input("physical"), write_limits())
-        .await
-        .unwrap();
-    let root = physical.user.user_root().unwrap();
-    std::fs::rename(root, root.with_extension("saved")).unwrap();
-    std::fs::create_dir(root).unwrap();
-    assert!(
-        consumer
-            .index_user(
-                &pr,
-                &pw,
-                read_limits(),
-                write_limits(),
-                consumer_inference.limits(),
-                |operation| consumer_inference.infer(operation, {
-                    calls += 1;
-                    async { Err::<TcpStream, _>(io::Error::other("replaced physical USER scope")) }
-                })
-            )
-            .await
-            .is_err()
-    );
-    assert_eq!(calls, 0);
-    cancel.cancel();
-    assert!(
-        consumer
-            .index_user(
-                &read,
-                &write,
-                read_limits(),
-                write_limits(),
-                consumer_inference.limits(),
-                |operation| consumer_inference.infer(operation, {
-                    calls += 1;
-                    async { Err::<TcpStream, _>(io::Error::other("cancelled Original")) }
-                })
-            )
-            .await
-            .is_err()
-    );
-    assert_eq!(calls, 0);
-}
-
-#[tokio::test]
 #[ignore = "requires the pinned BF16 GGUF in GRAPHIT_EMBEDDINGGEMMA2_MODEL"]
 async fn actual_gguf_user_memory_hybrid_rpc() {
     let (_snapshot_root, snapshot_parent) = model_fixture::snapshot_parent();
     let cancel = Cancellation::default();
     let ctx = auth::request_until(&cancel, Instant::now() + Duration::from_secs(120));
     let model_owner = auth::Fixture::new(&ctx, "main");
-    let (model_issuer, _store) = model_owner.issuer(&ctx);
-    let key = model_owner.runtime().check(ctx.snapshot()).unwrap();
-    let model_caller = model_issuer
-        .authenticate_runtime(
-            std::str::from_utf8(key.secret(ctx.snapshot()).unwrap()).unwrap(),
-            &ctx,
+    let (model_issuer, _store) = model_owner.issuer();
+    let lease = model_issuer
+        .service(
+            &model_issuer.installation_principal(),
+            ServicePurpose::Embedding,
         )
         .unwrap();
-    let mut selected = model_issuer
-        .capture_service(&model_caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = selected.local().unwrap();
     let mut fixture = model_fixture::Fixture::actual(model_api::TaskKind::Embedding);
     fixture.body["recipe"]["dimensions"] = serde_json::json!(128);
     let config = fixture.config(&["tiny"]);
@@ -1211,7 +720,8 @@ async fn actual_gguf_user_memory_hybrid_rpc() {
     let client = ModelServiceClient::new(limits).unwrap();
     let consumer_inference = auth::LocalInference {
         client: &client,
-        lease: &lease,
+        service: &lease,
+        original: ctx.snapshot(),
         runtime: model_owner.runtime(),
         expected: &expected,
     };
@@ -1222,12 +732,7 @@ async fn actual_gguf_user_memory_hybrid_rpc() {
     )
     .unwrap();
     let user = Fixture::new(&ctx).await;
-    incoming!(user, ctx, verifier, proof, read, write);
-    assert!(
-        model_issuer
-            .admit_authenticated_user_memory_read(&model_caller, &ctx, user.scope())
-            .is_err()
-    );
+    incoming!(user, ctx, read, write);
     let opts = || MemoryHybridSearchOptions {
         filter: MemoryListFilter::default(),
         include_deleted_history: false,
@@ -1280,7 +785,6 @@ async fn actual_gguf_user_memory_hybrid_rpc() {
     let index = consumer
         .index_user(
             &read,
-            &write,
             read_limits(),
             write_limits(),
             consumer_inference.limits(),
@@ -1369,54 +873,6 @@ async fn actual_gguf_user_memory_hybrid_rpc() {
     assert!(
         matches!(failure.cause,MemoryEmbeddingCause::Store(ref cause) if matches!(cause.as_ref(),MemoryStoreError::Invalid(_)))
     );
-    assert!(!connected.load(std::sync::atomic::Ordering::SeqCst));
-    let (address, connection, task) = rpc::server(
-        service.clone(),
-        secret(&model_owner, ctx.snapshot()),
-        limits,
-    );
-    let failure = consumer
-        .query_user_hybrid(&read, "Paris".into(), opts(), read_limits(), |operation| {
-            consumer_inference.infer(operation, async {
-                let stream = TcpStream::connect(address).await?;
-                connected.store(true, std::sync::atomic::Ordering::SeqCst);
-                let mutation = user
-                    .store
-                    .mutate(user.store.load(&ctx).unwrap(), &ctx, |doc, ctx| {
-                        let provider = doc.provider("service").unwrap();
-                        let revision = provider.revision();
-                        let at = provider.updated_at() + 1;
-                        let config = provider.config().clone();
-                        doc.update_provider("service", config, doc.revision(), revision, at, ctx)
-                    })
-                    .unwrap();
-                assert_eq!(
-                    mutation,
-                    graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-                );
-                Ok::<TcpStream, io::Error>(stream)
-            })
-        })
-        .await
-        .unwrap_err();
-    assert!(connected.load(std::sync::atomic::Ordering::SeqCst));
-    assert!(matches!(failure.cause, MemoryEmbeddingCause::Store(_)));
-    assert!(failure.last_attachment.is_none());
-    assert_eq!(pin(&user).await.version(), before);
-    connection.cancel();
-    task.await.unwrap().unwrap();
-    connected.store(false, std::sync::atomic::Ordering::SeqCst);
-    let failure = consumer
-        .query_user_hybrid(&read, "Paris".into(), opts(), read_limits(), |operation| {
-            consumer_inference.infer(operation, async {
-                connected.store(true, std::sync::atomic::Ordering::SeqCst);
-                Err::<TcpStream, _>(io::Error::other("retired admission must not connect"))
-            })
-        })
-        .await
-        .unwrap_err();
-    assert!(matches!(failure.cause, MemoryEmbeddingCause::Store(_)));
-    assert!(failure.last_attachment.is_none());
     assert!(!connected.load(std::sync::atomic::Ordering::SeqCst));
     service
         .shutdown(model_fixture::context(&cancel))

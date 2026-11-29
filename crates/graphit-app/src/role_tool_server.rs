@@ -11,14 +11,14 @@ use axum::{
     Router,
     http::{HeaderMap, request::Parts},
 };
-use graphit_auth::{ProjectRecordAuthority, ProjectSelection, ScopeInput};
+use graphit_auth::{Principal, PrincipalKind, ProjectSelection};
 use graphit_core::{
     artifact_store::PublicationScope, config::ConfigSnapshot, file_lock::Cancellation,
     project_identity::ProjectId, project_paths::ProjectPaths, version_context::VersionContext,
 };
 use graphit_daemon::auth_startup::DaemonAuth;
 use graphit_data::knowledge_index::{KnowledgeHeadReadLimits, KnowledgeIndexReadLimits};
-use graphit_hub::{native::RoleCredentialReference, policy::RequestContext};
+use graphit_hub::policy::RequestContext;
 use graphit_records::memory_store::{MemoryStoreReadLimits, MemoryStoreWriteLimits};
 use graphit_runtime::instructions::InstructionLimits;
 use rmcp::{
@@ -424,7 +424,7 @@ impl RoleToolServer {
         credential: Credential,
         transport: CancellationToken,
     ) -> CallToolResult {
-        if !matches!(&credential.origin, Origin::Role(_)) {
+        if !matches!(&credential.origin, Origin::Role) {
             return failed("role_credential_required");
         }
         let input = Some(input);
@@ -536,6 +536,31 @@ fn require_active(state: &State, selected: &SelectedProject) -> Result<(), Value
     Ok(())
 }
 
+/// The Role principal of `credential`, bound to `project`. Runtime and Local credentials
+/// cannot substitute for a Role.
+fn role_principal(
+    state: &State,
+    credential: &Credential,
+    project: ProjectSelection<'_>,
+) -> Result<Principal, graphit_auth::AuthError> {
+    if !matches!(credential.origin, Origin::Role) {
+        return Err(graphit_auth::AuthError::Denied);
+    }
+    let binding = credential.role_binding.unwrap_or(state.task.binding);
+    state
+        .auth
+        .issuer()
+        .verify_role_for(&credential.bearer, binding)?
+        .with_project(project)
+}
+/// The role a Role principal was minted for.
+fn role_of(principal: &Principal) -> Option<graphit_hub::native::Role> {
+    match principal.kind() {
+        PrincipalKind::Role { reference, .. } => Some(reference.role()),
+        _ => None,
+    }
+}
+
 fn error(code: &'static str) -> Value {
     json!({"code":code})
 }
@@ -561,46 +586,22 @@ async fn execute(
     let (paths, id, version) = &selected;
     let project =
         PublicationScope::project(paths, *id).map_err(|_| error("project_capture_failed"))?;
-
-    let scope = ScopeInput {
-        installation: state.auth.installation(),
-        project: Some(ProjectSelection {
+    let effective_binding = credential.role_binding.unwrap_or(state.task.binding);
+    let principal = role_principal(
+        state,
+        &credential,
+        ProjectSelection {
             scope: &project,
             version,
-        }),
-        providers: &[],
-        binding: credential.role_binding.unwrap_or(state.task.binding),
-        global_version: "",
-    };
-    let Origin::Role(reference) = &credential.origin else {
-        return Err(error("role_credential_required"));
-    };
-    let reference = RoleCredentialReference::decode(
-        reference.as_bytes(),
-        state.task.content.max_input_bytes,
-        state.task.role_reference,
-        &original,
+        },
     )
-    .map_err(|_| error("invalid_role_reference"))?;
-    // The existing Source composer owns Role verification for this operation.
+    .map_err(|_| error("authentication_or_permission_denied"))?;
+    // The Source composer authorizes this operation itself.
     if operation == catalog::Operation::Source {
-        let value = source::read(
-            state,
-            scope,
-            &credential.bearer,
-            &reference,
-            input,
-            &original,
-        )
-        .await?;
+        let value = source::read(state, &principal, input, &original).await?;
         require_active(state, &selected)?;
         return Ok(value);
     }
-    let grant = state
-        .auth
-        .issuer()
-        .verify(&credential.bearer, &reference, scope, &original)
-        .map_err(|_| error("authentication_or_permission_denied"))?;
     #[cfg(test)]
     {
         let gate = state.gate.lock().unwrap().take();
@@ -614,14 +615,17 @@ async fn execute(
         }
     }
     require_active(state, &selected)?;
-    let effective_binding = scope.binding;
-    let authority = ProjectRecordAuthority::new(state.auth.issuer());
     let value = match operation {
-        catalog::Operation::Skill => {
-            skill::read(state, paths, effective_binding, &grant, input, &original)
-        }
+        catalog::Operation::Skill => skill::read(
+            state,
+            paths,
+            effective_binding,
+            &principal,
+            input,
+            &original,
+        ),
         catalog::Operation::SessionHook => {
-            session_hook::read(state, paths, reference.role(), &grant, input, &original).await
+            session_hook::read(state, paths, &principal, input, &original).await
         }
         op if op.memory() => {
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -645,17 +649,14 @@ async fn execute(
             });
             #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
             let rescan = None;
-            memory::execute(state, &authority, &grant, op, input, &original, rescan).await
+            memory::execute(state, &principal, op, input, &original, rescan).await
         }
-        op if op.knowledge() => {
-            knowledge::execute(state, &authority, &grant, op, input, &original).await
-        }
+        op if op.knowledge() => knowledge::execute(state, &principal, op, input, &original).await,
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         op if op.hub() => {
             hub::read(
                 state,
-                &authority,
-                &grant,
+                &principal,
                 &selected,
                 effective_binding,
                 op,
@@ -665,13 +666,9 @@ async fn execute(
             .await
         }
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-        op if op.references() => {
-            references::read(state, &authority, &grant, op, input, &original).await
-        }
+        op if op.references() => references::read(state, &principal, op, input, &original).await,
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-        op if op.ast() => {
-            ast::execute(state, &authority, &grant, &selected, op, input, &original).await
-        }
+        op if op.ast() => ast::execute(state, &principal, &selected, op, input, &original).await,
         _ => Err(error("unknown_tool")),
     }?;
     #[cfg(test)]
@@ -686,12 +683,6 @@ async fn execute(
         .snapshot()
         .check()
         .map_err(|_| error("request_cancelled_or_expired"))
-        .and_then(|()| {
-            grant
-                .actor()
-                .map(|_| ())
-                .map_err(|_| error("authentication_or_permission_denied"))
-        })
         .and_then(|()| require_active(state, &selected));
     // A confirmed write stays a success; only reads are withdrawn after a late failure.
     if let Err(cause) = post
@@ -794,7 +785,7 @@ impl RoleToolServer {
         };
         if let Some(operation) = entry.name.strip_prefix("task_") {
             let write = crate::task_server::operation(operation).unwrap_or(false);
-            if !matches!(&credential.origin, Origin::Role(_)) {
+            if !matches!(&credential.origin, Origin::Role) {
                 return failed("role_credential_required");
             }
             let arguments = Arguments {
@@ -859,7 +850,7 @@ impl ServerHandler for RoleToolServer {
             Instant::now() + self.0.task.timeout,
         )
         .map_err(|_| ErrorData::invalid_params("request expired", None))?;
-        if !matches!(&credential.origin, Origin::Role(_)) {
+        if !matches!(&credential.origin, Origin::Role) {
             return Err(ErrorData::invalid_params("role credential required", None));
         }
         let snapshot = self
@@ -881,33 +872,15 @@ impl ServerHandler for RoleToolServer {
         let (paths, id, version) = selected;
         let project = PublicationScope::project(paths, *id)
             .map_err(|_| ErrorData::invalid_params("project capture failed", None))?;
-
-        let scope = ScopeInput {
-            installation: self.0.auth.installation(),
-            project: Some(ProjectSelection {
+        let grant = role_principal(
+            &self.0,
+            &credential,
+            ProjectSelection {
                 scope: &project,
                 version,
-            }),
-            providers: &[],
-            binding: credential.role_binding.unwrap_or(self.0.task.binding),
-            global_version: "",
-        };
-        let Origin::Role(reference) = &credential.origin else {
-            return Err(ErrorData::invalid_params("role credential required", None));
-        };
-        let reference = RoleCredentialReference::decode(
-            reference.as_bytes(),
-            self.0.task.content.max_input_bytes,
-            self.0.task.role_reference,
-            &original,
+            },
         )
-        .map_err(|_| ErrorData::invalid_params("role reference invalid", None))?;
-        let grant = self
-            .0
-            .auth
-            .issuer()
-            .verify(&credential.bearer, &reference, scope, &original)
-            .map_err(|_| ErrorData::invalid_params("role credential denied", None))?;
+        .map_err(|_| ErrorData::invalid_params("role credential denied", None))?;
         let tools: Vec<Tool> = crate::agent_catalog::surface(Surface::Role)
             .filter(|entry| entry.need.granted(&grant))
             .map(|entry| entry.tool(paths.brand()))
@@ -919,9 +892,6 @@ impl ServerHandler for RoleToolServer {
             .snapshot()
             .check()
             .map_err(|_| ErrorData::invalid_params("request expired", None))?;
-        grant
-            .actor()
-            .map_err(|_| ErrorData::invalid_params("role credential denied", None))?;
         require_active(&self.0, selected)
             .map_err(|_| ErrorData::invalid_params("Role selection unavailable", None))?;
         Ok(ListToolsResult::with_all_items(tools))

@@ -3,7 +3,7 @@ use crate::{
     managed_roles::{InstallDestination, InstallRequest, InstallResources, capture_template},
     source_server::SourcePolicy,
 };
-use graphit_auth::{AdminParent, Permission};
+use graphit_auth::{Permission, Principal, authorize};
 use graphit_core::{
     artifact_store::{
         ArtifactError, ArtifactKey, ArtifactMode, ArtifactStore, CopyPolicy, GeneratedNode,
@@ -74,13 +74,11 @@ impl Compiled {
     fn check_selection(
         &self,
         policy: &SourcePolicy,
-        parent: &AdminParent<'_>,
+        parent: &Principal,
         original: &RequestContext<'_>,
     ) -> io::Result<()> {
         if let Some((registry, selection, admitted, consumer)) = &self.selected {
-            parent
-                .authorize(Permission::Read(Module::Hub))
-                .map_err(io::Error::other)?;
+            authorize(parent, Permission::Read(Module::Hub)).map_err(io::Error::other)?;
             let version =
                 ConcreteVersion::new(&selection.version, policy.native_install.hub.projection())
                     .map_err(io::Error::other)?;
@@ -105,7 +103,7 @@ pub(crate) fn publish(
     resources: &InstallResources<'_>,
     input: &InstallRequest,
     store: &ArtifactStore,
-    parent: &AdminParent<'_>,
+    parent: &Principal,
     original: &RequestContext<'_>,
     docs_dir: Option<&str>,
     native: Option<(&remote::NativeSkillTransport, &str)>,
@@ -116,7 +114,7 @@ pub(crate) fn publish(
             Permission::Configure,
             Permission::External(graphit_auth::ExternalEffect::PublishedFilesystem),
         ] {
-            parent.authorize(permission).map_err(io::Error::other)?;
+            authorize(parent, permission).map_err(io::Error::other)?;
         }
         original.check()
     };
@@ -183,9 +181,7 @@ pub(crate) fn publish(
         for (module, name) in MODULES.into_iter().zip(names) {
             before()?;
             if input.skill_bundles.contains_key(module.name()) {
-                parent
-                    .authorize(Permission::Read(Module::Hub))
-                    .map_err(io::Error::other)?;
+                authorize(parent, Permission::Read(Module::Hub)).map_err(io::Error::other)?;
             }
             let selected = select_bundle(policy, paths, input, module)?;
             let remote_source = selected.as_ref().and_then(|(_, _, installed, _)| {

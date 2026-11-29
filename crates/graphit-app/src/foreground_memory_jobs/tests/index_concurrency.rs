@@ -86,28 +86,15 @@ async fn project_writer_contention_does_not_serialize_another_project_index() {
 
         let auth = Arc::clone(&foreground.auth);
         let issuer = auth.issuer();
-        let caller = issuer.authenticate_runtime(&raw, &original).unwrap();
+        let caller = issuer.authenticate_runtime(&raw).unwrap();
         let scope = PublicationScope::project(&selected.0, selected.1).unwrap();
 
-        let input = || ScopeInput {
-            installation: auth.installation(),
-            project: Some(ProjectSelection {
-                scope: &scope,
-                version: &selected.2,
-            }),
-            providers: &[], binding: NativeBinding::KiroV3, global_version: "",
-        };
-        let authority = ProjectRecordAuthority::new(issuer);
-        let read = authority.admit_authenticated_read(
-            &caller, &original, input(), ProjectReadModule::Knowledge,
+        let read = caller
+            .with_project(ProjectSelection { scope: &scope, version: &selected.2 })
+            .unwrap();
+        let service = issuer.service(
+            &read, graphit_auth::ServicePurpose::Embedding,
         ).unwrap();
-        let write = authority.admit_authenticated_write(
-            &caller, &original, input(), ProjectWriteOperation::Knowledge,
-        ).unwrap();
-        let mut service = issuer.capture_service(
-            &caller, graphit_auth::ServicePurpose::Embedding,
-        ).unwrap();
-        let lease = service.local().unwrap();
         let policy = crate::foreground_tasks::task_policy(&foreground.policy, NativeBinding::KiroV3).unwrap();
         let read_limits = crate::foreground_knowledge::limits(&policy).unwrap();
         let write_limits = KnowledgeIndexWriteLimits {
@@ -150,9 +137,8 @@ async fn project_writer_contention_does_not_serialize_another_project_index() {
         let produce = async {
             let batch: io::Result<arrow_array::RecordBatch> = async {
                 original.check()?;
-                read.recheck().map_err(io::Error::other)?;
                 let output = resources.local.as_ref().unwrap().client.embed(
-                    &lease, auth.runtime(), &resources.local.as_ref().unwrap().expected,
+                    &service, original.snapshot(), auth.runtime(), &resources.local.as_ref().unwrap().expected,
                     model_api::EmbedOperation {
                         input: EmbedInput::Document, texts: vec![text],
                         deadline: original.snapshot().required_deadline()?,
@@ -164,10 +150,9 @@ async fn project_writer_contention_does_not_serialize_another_project_index() {
                         })
                     },
                 ).await.map_err(io::Error::other)?;
-                lease.check().map_err(io::Error::other)?;
-                read.recheck().map_err(io::Error::other)?;
+                service.check().map_err(io::Error::other)?;
                 encode_native_knowledge_embedding_batch(
-                    original.snapshot(), &write, &identity,
+                    original.snapshot(), &read, &identity,
                     &[KnowledgeEmbeddingRow {
                         input: KnowledgeEmbeddingInput { slug: &slug, input_fingerprint: fingerprint },
                         vector: &output.vectors[0],
@@ -179,7 +164,7 @@ async fn project_writer_contention_does_not_serialize_another_project_index() {
             drop(sender);
         };
         let publish = publish_knowledge_embeddings_stream(
-            original.snapshot(), &write, &capture, &identity, stream,
+            original.snapshot(), &read, &capture, &identity, stream,
             KnowledgeEmbeddingWriteMode::ReplaceComplete, write_limits,
         );
         let mut pending = Box::pin(async {

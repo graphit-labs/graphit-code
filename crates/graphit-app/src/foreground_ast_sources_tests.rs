@@ -1119,34 +1119,6 @@ async fn raw_direct_existing_job_noop_null_cancel_and_project_switches()
     let second = job.index(&project, &selected, rescan(), &cancel).await?;
     assert!(second.is_none(), "noop must not commit a new Raw version");
     let _ = first;
-    let other_root = project
-        .root()
-        .parent()
-        .unwrap()
-        .join("unauthorized-project");
-    std::fs::create_dir(&other_root)?;
-    let other = ProjectPaths::at(&other_root, &installation)?;
-    let other_id = ProjectIdentityStore::at(&other)
-        .writer(Duration::from_secs(5), &cancel)?
-        .ensure(&ProjectMetadata::new("outside-runtime-grants")?)?
-        .id();
-    std::fs::write(other.root().join("secret.rs"), "must not publish")?;
-    let outside = graphit_daemon::supervisor::ProjectContext {
-        id: other_id,
-        version: graphit_core::version_context::VersionContext::select(
-            &other,
-            graphit_core::version_context::Checkout::NonGit,
-            "",
-            None,
-            "",
-        )?,
-    };
-    assert!(
-        job.index(&other, &outside, rescan(), &cancel)
-            .await
-            .is_err()
-    );
-    assert!(!project.project_runtime(other_id, &["ast"])?.exists());
     let cfg = ConfigStore::project(&project)?;
     cfg.set(
         ConfigKey::new("modules.ast")?,
@@ -1411,7 +1383,6 @@ async fn foreground_antlr_db2_oracle_graph_search_nn_incremental_and_reuse()
             base: ConfigSnapshot::new(source.policy().installation.brand(), [])?,
             policy: owner.policy.clone(),
 
-            binding: NativeBinding::KiroV3,
             environment: Vec::new(),
         },
         original.snapshot(),

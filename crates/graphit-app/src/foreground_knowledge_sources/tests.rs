@@ -2,7 +2,7 @@ use super::*;
 use crate::foreground_knowledge_sources::{
     ForegroundKnowledgeSources, KnowledgeSemanticStatus, KnowledgeSourceConfig,
 };
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectSelection, ScopeInput};
+use graphit_auth::ProjectSelection;
 use graphit_core::{
     brand::Brand,
     config::{ConfigDocument, ConfigSource, ConfigStore},
@@ -133,23 +133,11 @@ async fn actual_current_thread_batch_scenario() -> Result<(), Box<dyn Error>> {
     let raw = zeroize::Zeroizing::new(
         std::str::from_utf8(runtime.secret(observe.snapshot())?)?.to_owned(),
     );
-    let caller = auth.issuer().authenticate_runtime(raw.as_str(), &observe)?;
-    let authority = ProjectRecordAuthority::new(auth.issuer());
-    let read = authority.admit_authenticated_read(
-        &caller,
-        &observe,
-        ScopeInput {
-            installation: auth.installation(),
-            project: Some(ProjectSelection {
-                scope: &captured,
-                version: &selected.version,
-            }),
-            providers: &[],
-            binding: NativeBinding::Codex,
-            global_version: "",
-        },
-        ProjectReadModule::Knowledge,
-    )?;
+    let caller = auth.issuer().authenticate_runtime(raw.as_str())?;
+    let read = caller.with_project(ProjectSelection {
+        scope: &captured,
+        version: &selected.version,
+    })?;
     let limits = KnowledgeIndexReadLimits {
         content: KnowledgeIndexContentLimits {
             max_identifier_bytes: NonZeroUsize::new(policy.content().max_scalar_bytes).unwrap(),
@@ -292,26 +280,16 @@ async fn knowledge_only_watcher_publishes_without_models_and_helper_preserves_no
     let observe = policy.request_context(Instant::now(), &observe_cancel)?;
     let captured = PublicationScope::project(&project, selected.id)?;
 
-    let scope = ScopeInput {
-        installation: owner.auth.installation(),
-        project: Some(ProjectSelection {
+    let principal = owner
+        .auth
+        .issuer()
+        .installation_principal()
+        .with_project(ProjectSelection {
             scope: &captured,
             version: &selected.version,
-        }),
-        providers: &[],
-        binding: NativeBinding::Codex,
-        global_version: "",
-    };
-    let runtime = owner.auth.runtime().check(observe.snapshot())?;
-    let raw = std::str::from_utf8(runtime.secret(observe.snapshot())?)?;
-    let caller = owner.auth.issuer().authenticate_runtime(raw, &observe)?;
-    let authority = ProjectRecordAuthority::new(owner.auth.issuer());
-    let read = authority.admit_authenticated_read(
-        &caller,
-        &observe,
-        scope,
-        ProjectReadModule::Knowledge,
-    )?;
+        })
+        .unwrap();
+    let read = principal.clone();
     let limits = KnowledgeIndexReadLimits {
         content: KnowledgeIndexContentLimits {
             max_identifier_bytes: NonZeroUsize::new(policy.content().max_scalar_bytes).unwrap(),
@@ -353,7 +331,6 @@ async fn knowledge_only_watcher_publishes_without_models_and_helper_preserves_no
             installation: Arc::new(installation.clone()),
             base: Arc::new(config.clone()),
             policy: rpc_policy,
-            binding: NativeBinding::Codex,
         },
     );
     let live = Cancellation::default();
@@ -506,28 +483,16 @@ async fn knowledge_only_watcher_publishes_empty_selection_without_docs_directory
             let observe = policy.request_context(Instant::now(), &observe_cancel)?;
             let captured = PublicationScope::project(&project, selected.id)?;
 
-            let scope = ScopeInput {
-                installation: owner.auth.installation(),
-                project: Some(ProjectSelection {
+            let principal = owner
+                .auth
+                .issuer()
+                .installation_principal()
+                .with_project(ProjectSelection {
                     scope: &captured,
                     version: &selected.version,
-                }),
-                providers: &[],
-                binding: NativeBinding::Codex,
-                global_version: "",
-            };
-            let runtime = owner.auth.runtime().check(observe.snapshot())?;
-            let caller = owner.auth.issuer().authenticate_runtime(
-                std::str::from_utf8(runtime.secret(observe.snapshot())?)?,
-                &observe,
-            )?;
-            let authority = ProjectRecordAuthority::new(owner.auth.issuer());
-            let read = authority.admit_authenticated_read(
-                &caller,
-                &observe,
-                scope,
-                ProjectReadModule::Knowledge,
-            )?;
+                })
+                .unwrap();
+            let read = principal.clone();
             let limits = KnowledgeIndexReadLimits {
                 content: KnowledgeIndexContentLimits {
                     max_identifier_bytes: NonZeroUsize::new(policy.content().max_scalar_bytes)
@@ -631,7 +596,6 @@ async fn actual_foreground_controls_scenario() {
             installation: Arc::new(installation.clone()),
             base: Arc::new(config),
             policy: policy.clone(),
-            binding: NativeBinding::Codex,
         },
     );
     let result = std::panic::AssertUnwindSafe(async {
@@ -639,29 +603,16 @@ async fn actual_foreground_controls_scenario() {
         let observe = policy.request_context(Instant::now(), &live).unwrap();
         let captured = PublicationScope::project(&project, selected.id).unwrap();
 
-        let scope = ScopeInput {
-            installation: owner.auth.installation(),
-            project: Some(ProjectSelection {
-                scope: &captured,
-                version: &selected.version,
-            }),
-            providers: &[],
-            binding: NativeBinding::Codex,
-            global_version: "",
-        };
-        let runtime = owner.auth.runtime().check(observe.snapshot()).unwrap();
-        let caller = owner
+        let principal = owner
             .auth
             .issuer()
-            .authenticate_runtime(
-                std::str::from_utf8(runtime.secret(observe.snapshot()).unwrap()).unwrap(),
-                &observe,
-            )
+            .installation_principal()
+            .with_project(ProjectSelection {
+                scope: &captured,
+                version: &selected.version,
+            })
             .unwrap();
-        let authority = ProjectRecordAuthority::new(owner.auth.issuer());
-        let read = authority
-            .admit_authenticated_read(&caller, &observe, scope, ProjectReadModule::Knowledge)
-            .unwrap();
+        let read = principal.clone();
         let limits = KnowledgeIndexReadLimits {
             content: KnowledgeIndexContentLimits {
                 max_identifier_bytes: NonZeroUsize::new(policy.content().max_scalar_bytes).unwrap(),
@@ -973,19 +924,13 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
     // model bundle or process is needed by either indexing or query metadata.
     {
         use graphit_auth::{profile::*, store::AuthStore};
-        use graphit_core::auth_document::{AuthDocumentLimits, AuthDocumentStore};
         use secrecy::SecretString;
         std::fs::create_dir_all(installation.root().parent().unwrap()).unwrap();
         if !installation.root().exists() {
             drop(graphit_fs::create_private_directory(installation.root()).unwrap());
         }
         let store = AuthStore::new(
-            AuthDocumentStore::new(
-                installation.root().to_owned(),
-                AuthDocumentLimits::new(1048576).unwrap(),
-                startup.snapshot(),
-            )
-            .unwrap(),
+            installation.root().to_owned(),
             ProfileLimits {
                 bytes: 1048576,
                 nodes: 65536,
@@ -994,11 +939,10 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
                 providers: 16,
                 profiles: 16,
             },
-            &startup,
         )
         .unwrap();
         let publication = store
-            .mutate(store.load(&startup).unwrap(), &startup, |doc, original| {
+            .mutate(|doc| {
                 doc.add_provider(
                     "cpu".into(),
                     ProviderConfig {
@@ -1041,15 +985,8 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
                             source: S3Source::LocalCredentials,
                         },
                     },
-                    doc.revision(),
                     1,
-                    original,
                 )?;
-                let expected = ProfileExpectation {
-                    document_revision: doc.revision(),
-                    provider_revision: doc.provider("cpu").unwrap().revision(),
-                    profile_revision: None,
-                };
                 doc.replace_profile_data(
                     ProfileData {
                         name: "local".into(),
@@ -1069,17 +1006,15 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
                             s3: None,
                         }),
                     },
-                    expected,
                     1,
-                    original,
                 )?;
-                doc.activate("local", doc.revision(), original)?;
+                doc.activate("local")?;
                 Ok(())
             })
             .unwrap();
         assert_eq!(
             publication,
-            graphit_core::auth_document::publication::AuthPublicationEffect::Applied
+            graphit_auth::store::AuthPublicationEffect::Applied
         );
     }
     let environment = if local_rerank {
@@ -1156,23 +1091,19 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
             installation: Arc::new(installation.clone()),
             base: Arc::new(config.clone()),
             policy: policy.clone(),
-            binding: NativeBinding::Codex,
         },
     )
     .with_observations(Arc::clone(&observations));
     let key = auth.runtime().check(startup.snapshot()).unwrap();
     let caller = auth
         .issuer()
-        .authenticate_runtime(
-            std::str::from_utf8(key.secret(startup.snapshot()).unwrap()).unwrap(),
-            &startup,
-        )
+        .authenticate_runtime(std::str::from_utf8(key.secret(startup.snapshot()).unwrap()).unwrap())
         .unwrap();
-    let mut service = auth
+    let service = auth
         .issuer()
-        .capture_service(&caller, graphit_auth::ServicePurpose::Embedding)
+        .service(&caller, graphit_auth::ServicePurpose::Embedding)
         .unwrap();
-    let http = crate::search_rerank::http_client(&mut service, &config, &policy).unwrap();
+    let http = crate::search_rerank::http_client(&service, &config, &policy).unwrap();
     let resources = Arc::new(
         MemoryJobResources::remote(
             Arc::clone(&owner.auth),
@@ -1203,15 +1134,15 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
         let observe = policy.request_context(Instant::now(), &observe_cancel).unwrap();
         let captured = PublicationScope::project(&project, selected.id,).unwrap();
 
-        let scope = ScopeInput { installation: auth.installation(), project: Some(ProjectSelection {
-            scope: &captured, version: &selected.version,
-        }), providers: &[], binding: NativeBinding::Codex, global_version: "" };
-        let runtime = auth.runtime().check(observe.snapshot()).unwrap();
-        let caller = auth.issuer().authenticate_runtime(
-            std::str::from_utf8(runtime.secret(observe.snapshot()).unwrap()).unwrap(), &observe,
-        ).unwrap();
-        let authority = ProjectRecordAuthority::new(auth.issuer());
-        let read = authority.admit_authenticated_read(&caller, &observe, scope, ProjectReadModule::Knowledge).unwrap();
+        let principal = auth
+            .issuer()
+            .installation_principal()
+            .with_project(ProjectSelection {
+                scope: &captured,
+                version: &selected.version,
+            })
+            .unwrap();
+        let read = principal.clone();
         let limits = KnowledgeIndexReadLimits { content: KnowledgeIndexContentLimits {
             max_identifier_bytes: NonZeroUsize::new(policy.content().max_scalar_bytes).unwrap(),
         }, batch_rows: NonZeroU32::new(1).unwrap() };
@@ -1259,14 +1190,13 @@ async fn actual_foreground_model_scenario(local_rerank: bool) {
         #[cfg(target_os = "linux")]
         {
             let (pending, receiver) = tokio::sync::mpsc::unbounded_channel();
-            let raw = std::str::from_utf8(runtime.secret(observe.snapshot()).unwrap()).unwrap();
             let semantic_limits = crate::knowledge_semantic::KnowledgeSemanticIndexLimits {
                 read: limits,
                 write: graphit_data::knowledge_index::KnowledgeIndexWriteLimits {
                     content: limits.content,},
             };
             let idle = helper.embed_pending_loop(
-                &project, &selected, &live, &resources, raw, semantic_limits, receiver,
+                &project, &selected, &live, &resources, semantic_limits, receiver,
             );
             tokio::pin!(idle);
             assert!(futures_util::poll!(idle.as_mut()).is_pending());

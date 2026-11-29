@@ -1,13 +1,14 @@
-//! Fresh finite authority over the issuer's actual private authentication store.
+//! Manage auth.json providers and profiles, and Broker login and refresh.
+//! Every manager holds a principal with `ManageAuthProfiles`.
 mod broker_login;
 mod broker_refresh;
 use crate::{
-    AdminParent, AuthError, RoleIssuer, VerifiedRoleGrant,
+    AuthError, Permission, Principal, RoleIssuer,
     profile::{
         AuthDocument, LocalCredentials, ProfileCredentials, ProfileData, ProfileError,
-        ProfileExpectation, ProfileRecord, ProviderConfig, ProviderRecord,
+        ProfileRecord, ProviderConfig, ProviderRecord,
     },
-    store::{AuthSnapshot, AuthStoreError},
+    store::{AuthPublicationEffect, AuthSnapshot, AuthStoreError},
 };
 pub use broker_login::{
     BrokerLoginError, BrokerLoginErrorKind, BrokerLoginSelection, InteractiveLoginConfig,
@@ -16,7 +17,6 @@ pub use broker_login::{
     ReceivedInteractiveBrokerLogin,
 };
 pub use broker_refresh::{BrokerRefreshError, BrokerRefreshErrorKind};
-use graphit_core::auth_document::publication::AuthPublicationEffect;
 use graphit_hub::policy::RequestContext;
 use std::fmt;
 
@@ -24,14 +24,12 @@ use std::fmt;
 pub enum ProfileManagerError {
     Authority(AuthError),
     Store(AuthStoreError),
-    WrongManager,
 }
 impl fmt::Display for ProfileManagerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Authority(e) => e.fmt(f),
             Self::Store(e) => e.fmt(f),
-            Self::WrongManager => f.write_str("profile snapshot manager mismatch"),
         }
     }
 }
@@ -46,146 +44,86 @@ impl From<AuthStoreError> for ProfileManagerError {
         Self::Store(e)
     }
 }
-
-/// Selects an actual proof, never a permission assertion or replacement request.
-pub enum ProfileManagerAuthority<'a> {
-    Admin(&'a AdminParent<'a>),
-    Role(&'a VerifiedRoleGrant<'a>),
-}
-impl<'a> ProfileManagerAuthority<'a> {
-    fn authorize(&self, issuer: &RoleIssuer) -> Result<&'a RequestContext<'a>, AuthError> {
-        match self {
-            Self::Admin(parent) => parent.profile_request(issuer),
-            Self::Role(grant) => grant.profile_request(issuer),
-        }
+impl From<ProfileError> for ProfileManagerError {
+    fn from(e: ProfileError) -> Self {
+        Self::Store(AuthStoreError::Profile(e))
     }
 }
 
-pub struct NativeProfileManager<'i> {
-    issuer: &'i RoleIssuer,
+pub struct NativeProfileManager<'a> {
+    issuer: &'a RoleIssuer,
+    request: &'a RequestContext<'a>,
 }
-impl<'i> NativeProfileManager<'i> {
-    /// Bind the existing issuer without reading or creating authentication state.
-    pub fn new(issuer: &'i RoleIssuer) -> Self {
-        Self { issuer }
+impl<'a> NativeProfileManager<'a> {
+    /// `request` bounds the Broker network calls of logins and refreshes.
+    pub fn new(
+        issuer: &'a RoleIssuer,
+        principal: &Principal,
+        request: &'a RequestContext<'a>,
+    ) -> Result<Self, AuthError> {
+        crate::authorize(principal, Permission::ManageAuthProfiles)?;
+        Ok(Self { issuer, request })
     }
 
-    pub fn begin<'a>(
-        &'a self,
-        authority: ProfileManagerAuthority<'a>,
-    ) -> Result<ManagedAuthSnapshot<'a>, ProfileManagerError> {
-        let request = authority.authorize(self.issuer)?;
-        let snapshot = self.issuer.profile_store().load(request)?;
-        authority.authorize(self.issuer)?;
+    pub fn snapshot(&self) -> Result<ManagedAuthSnapshot, ProfileManagerError> {
         Ok(ManagedAuthSnapshot {
-            manager: self,
-            authority,
-            request,
-            snapshot,
+            snapshot: self.issuer.store().load()?,
         })
     }
 
     fn publish(
         &self,
-        managed: ManagedAuthSnapshot<'_>,
-        mutation: impl FnOnce(&mut AuthDocument, &RequestContext<'_>) -> Result<(), ProfileError>,
+        mutation: impl FnOnce(&mut AuthDocument) -> Result<(), ProfileError>,
     ) -> Result<AuthPublicationEffect, ProfileManagerError> {
-        if !std::ptr::eq(self, managed.manager) {
-            return Err(ProfileManagerError::WrongManager);
-        }
-        let ManagedAuthSnapshot {
-            authority,
-            request,
-            snapshot,
-            ..
-        } = managed;
-        let store = self.issuer.profile_store();
-        let prepared = store.prepare(snapshot, request, mutation)?;
-        #[cfg(test)]
-        crate::issuer::tests::profile_manager::after_prepare();
-        authority.authorize(self.issuer)?;
-        Ok(store.commit(prepared)?)
+        Ok(self.issuer.store().mutate(mutation)?)
     }
 
     pub fn add_provider(
         &self,
-        snapshot: ManagedAuthSnapshot<'_>,
         name: String,
         config: ProviderConfig,
-        expected: u64,
         now: i64,
     ) -> Result<AuthPublicationEffect, ProfileManagerError> {
-        self.publish(snapshot, |doc, ctx| {
-            doc.add_provider(name, config, expected, now, ctx)
-        })
+        self.publish(|doc| doc.add_provider(name, config, now))
     }
     pub fn update_provider(
         &self,
-        snapshot: ManagedAuthSnapshot<'_>,
         name: &str,
         config: ProviderConfig,
-        expected_document: u64,
-        expected_provider: u64,
         now: i64,
     ) -> Result<AuthPublicationEffect, ProfileManagerError> {
-        self.publish(snapshot, |doc, ctx| {
-            doc.update_provider(name, config, expected_document, expected_provider, now, ctx)
-        })
+        self.publish(|doc| doc.update_provider(name, config, now))
     }
     pub fn remove_provider(
         &self,
-        snapshot: ManagedAuthSnapshot<'_>,
         name: &str,
         cascade: bool,
-        expected: u64,
     ) -> Result<AuthPublicationEffect, ProfileManagerError> {
-        self.publish(snapshot, |doc, ctx| {
-            doc.remove_provider(name, cascade, expected, ctx)
-        })
+        self.publish(|doc| doc.remove_provider(name, cascade))
     }
     pub fn ensure_default_local(
         &self,
-        snapshot: ManagedAuthSnapshot<'_>,
-        expected: u64,
         now: i64,
     ) -> Result<AuthPublicationEffect, ProfileManagerError> {
-        self.publish(snapshot, |doc, ctx| {
-            doc.ensure_default_local(expected, now, ctx).map(|_| ())
-        })
+        self.publish(|doc| doc.ensure_default_local(now).map(|_| ()))
     }
-    pub fn activate(
-        &self,
-        snapshot: ManagedAuthSnapshot<'_>,
-        name: &str,
-        expected: u64,
-    ) -> Result<AuthPublicationEffect, ProfileManagerError> {
-        self.publish(snapshot, |doc, ctx| doc.activate(name, expected, ctx))
+    pub fn activate(&self, name: &str) -> Result<AuthPublicationEffect, ProfileManagerError> {
+        self.publish(|doc| doc.activate(name))
     }
-    pub fn logout(
-        &self,
-        snapshot: ManagedAuthSnapshot<'_>,
-        name: Option<&str>,
-        expected: u64,
-    ) -> Result<AuthPublicationEffect, ProfileManagerError> {
-        self.publish(snapshot, |doc, ctx| doc.logout(name, expected, ctx))
+    pub fn logout(&self, name: Option<&str>) -> Result<AuthPublicationEffect, ProfileManagerError> {
+        self.publish(|doc| doc.logout(name))
     }
-    /// Stores only supplied Local credentials, then activates in the same publication.
+    /// Store the supplied Local credentials and activate the profile.
     pub fn install_local(
         &self,
-        snapshot: ManagedAuthSnapshot<'_>,
         input: LocalProfileInput,
-        expected: ProfileExpectation,
         now: i64,
     ) -> Result<AuthPublicationEffect, ProfileManagerError> {
-        let cap = self.issuer.profile_store().maximum_encoded_bytes();
-        self.publish(snapshot, |doc, ctx| {
-            if input.name.len() > cap {
-                return Err(ProfileError::Limit);
-            }
-            let mut name = String::new();
-            name.try_reserve_exact(input.name.len())
-                .map_err(|_| ProfileError::Limit)?;
-            name.push_str(&input.name);
+        if input.name.len() > self.issuer.store().maximum_encoded_bytes() {
+            return Err(ProfileError::Limit.into());
+        }
+        self.publish(|doc| {
+            let name = input.name.clone();
             doc.replace_profile_data(
                 ProfileData {
                     name: input.name,
@@ -195,11 +133,9 @@ impl<'i> NativeProfileManager<'i> {
                     teams: input.teams,
                     credentials: ProfileCredentials::Local(input.credentials),
                 },
-                expected,
                 now,
-                ctx,
             )?;
-            doc.activate(&name, doc.revision(), ctx)
+            doc.activate(&name)
         })
     }
 }
@@ -214,14 +150,11 @@ pub struct LocalProfileInput {
     pub credentials: LocalCredentials,
 }
 
-/// Captured data owns its snapshot and borrows the original authority until consumed or dropped.
-pub struct ManagedAuthSnapshot<'a> {
-    manager: &'a NativeProfileManager<'a>,
-    authority: ProfileManagerAuthority<'a>,
-    request: &'a RequestContext<'a>,
+/// A read-only view of auth.json for listing providers and profiles.
+pub struct ManagedAuthSnapshot {
     snapshot: AuthSnapshot,
 }
-impl ManagedAuthSnapshot<'_> {
+impl ManagedAuthSnapshot {
     pub fn revision(&self) -> u64 {
         self.snapshot.document().revision()
     }
@@ -297,7 +230,6 @@ impl ProfileView<'_> {
             ProfileCredentials::Local(_) => None,
         }
     }
-    /// Stored service choice only; this metadata does not grant S3 access.
     pub fn broker_s3_disabled(&self) -> Option<bool> {
         if let Some(data) = self.record.broker_device_data() {
             return Some(data.s3_disabled);
@@ -348,3 +280,6 @@ impl ProfileView<'_> {
         self.record.updated_at()
     }
 }
+
+#[cfg(test)]
+mod tests;

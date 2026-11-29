@@ -1,6 +1,6 @@
 //! Structured, generation-bound catalogue and published diagnostics over the existing EOF reader.
 use crate::{foreground_knowledge::Failure, task_server::TaskPolicy};
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::knowledge_index::{
     self, KnowledgeCatalogueEntry, KnowledgeHeadReadLimits, KnowledgeIndexRead,
@@ -66,7 +66,7 @@ fn document_value(doc: &KnowledgeCatalogueEntry) -> Value {
 }
 pub(crate) async fn read(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    admission: &Principal,
     policy: &TaskPolicy,
     query: Query,
     scope: Value,
@@ -242,9 +242,6 @@ pub(crate) async fn read(
             json!({"state":"published","generation":native_generation,"total_pages":report.total_pages,"issue_count":report.issue_count,"findings":findings})
         }
     };
-    admission
-        .recheck()
-        .map_err(knowledge_index::KnowledgeIndexError::from)?;
     original
         .check()
         .map_err(knowledge_index::KnowledgeIndexError::from)?;

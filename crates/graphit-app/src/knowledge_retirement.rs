@@ -1,11 +1,9 @@
 //! Authorized selection cleanup followed by one Knowledge corpus retirement.
 //! Shared Core version facts and HTTP/CLI host routing remain with their owners.
 #![cfg(target_os = "linux")]
-use graphit_auth::{
-    AuthError, AuthenticatedCaller, Obligation, Permission, ProjectRecordAuthority,
-    ProjectWriteAdmission, ProjectWriteOperation, ScopeInput,
-};
+use graphit_auth::{Permission, Principal, authorize};
 use graphit_core::artifact_store::StoreOwner;
+use graphit_core::module_settings::Module;
 use graphit_daemon::supervisor::{ProjectSupervisors, SupervisionKey};
 use graphit_data::{
     knowledge_index::{
@@ -114,41 +112,22 @@ fn admission_failure(
         KnowledgeSelectionRetirementError::Admission(Box::new(error.into())),
     )
 }
-fn configure(
-    caller: &AuthenticatedCaller<'_>,
-    original: &RequestContext<'_>,
-) -> Result<(), KnowledgeIndexError> {
-    original.snapshot().check()?;
-    if caller.authorize(Permission::Configure)? != Obligation::Unconditional {
-        return Err(AuthError::Denied.into());
-    }
-    Ok(())
-}
-fn after_join(
-    caller: &AuthenticatedCaller<'_>,
-    admission: &ProjectWriteAdmission<'_>,
-    original: &RequestContext<'_>,
-) -> Result<(), KnowledgeIndexError> {
-    configure(caller, original)?;
-    admission.recheck()?;
-    Ok(())
-}
-
 /// Configure authorizes generic supervisor cleanup; Knowledge authorizes its corpora.
 /// The caller retains the registry while this operation awaits its actual owners.
 /// Await cleanup even if the Original expires; the subsequent check prevents Data.
 /// Drop during a pending join leaves SDK ownership in that same borrowed registry.
-pub async fn retire_knowledge_selection<'a>(
-    authority: &'a ProjectRecordAuthority<'_>,
-    caller: &'a AuthenticatedCaller<'a>,
-    scope: ScopeInput<'a>,
+pub async fn retire_knowledge_selection(
+    admission: &Principal,
     supervisors: &mut ProjectSupervisors,
-    original: &'a RequestContext<'a>,
+    original: &RequestContext<'_>,
 ) -> Result<KnowledgeSelectionRetirement, KnowledgeSelectionRetirementFailure> {
     use KnowledgeRetirementPhase as Phase;
-    configure(caller, original).map_err(|e| admission_failure(Phase::Admission, e))?;
-    let admission = authority
-        .admit_authenticated_write(caller, original, scope, ProjectWriteOperation::Knowledge)
+    original
+        .snapshot()
+        .check()
+        .map_err(|e| admission_failure(Phase::Admission, e))?;
+    authorize(admission, Permission::Configure)
+        .and_then(|()| authorize(admission, Permission::MutateModule(Module::Knowledge)))
         .map_err(|e| admission_failure(Phase::Admission, e))?;
     let project = admission
         .project()
@@ -175,8 +154,11 @@ pub async fn retire_knowledge_selection<'a>(
         .stop_selection(&key)
         .await
         .map_err(|e| failure(Phase::Stop, KnowledgeSelectionRetirementError::Stop(e)))?;
-    after_join(caller, &admission, original).map_err(|e| admission_failure(Phase::Index, e))?;
-    let index = retire_native_knowledge_index(original.snapshot(), &admission)
+    original
+        .snapshot()
+        .check()
+        .map_err(|e| admission_failure(Phase::Index, e))?;
+    let index = retire_native_knowledge_index(original.snapshot(), admission)
         .await
         .map_err(|e| failure(Phase::Index, KnowledgeSelectionRetirementError::Index(e)))?;
     Ok(KnowledgeSelectionRetirement { index })

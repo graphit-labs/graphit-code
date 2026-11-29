@@ -1,13 +1,8 @@
 //! Genuine Web SourcePROJECT publisher, Broker HubWrite and ordinary FILE consumers.
 use super::*;
-use graphit_auth::{
-    CredentialSource, Permission, RemoteServiceBindingInput, ServiceOrigin, ServicePurpose,
-    ServiceRuleInput,
-};
+use graphit_auth::Permission;
 use graphit_core::{brand::Brand, module_settings::Module};
-use graphit_hub::{
-    ArtifactId, ArtifactType, ConcreteVersion, NativeBinding, SourceRef, policy::RequestContext,
-};
+use graphit_hub::{ArtifactId, ArtifactType, ConcreteVersion, NativeBinding, SourceRef};
 use hub_remote_catalog::{page, request};
 const PUBLISH: &str = "/api/hub/files/publish";
 pub(super) const FILE_ID: &str = "fixture/web-publication";
@@ -71,34 +66,7 @@ pub(super) fn administrators(
     issuer_name: &str,
     entries: &[(&str, &[&str])],
 ) {
-    use graphit_auth::{
-        profile::{AuthDocument, ProfileLimits},
-        store::AuthStore,
-    };
-    use graphit_core::auth_document::{AuthDocumentLimits, AuthDocumentStore};
-    let cancel = Cancellation::default();
-    let original = checked(
-        RequestContext::new(
-            fixture.server.policy().content,
-            &cancel,
-            Instant::now() + Duration::from_secs(30),
-        ),
-        "private policy fixture Original",
-    );
-    let issuer = fixture.auth.issuer();
-    let caller = checked(
-        issuer.authenticate_runtime(&fixture.raw, &original),
-        "policy fixture Runtime caller",
-    );
-    let session = checked(issuer.bootstrap_admin(&caller), "policy fixture admin");
-    let parent = checked(
-        issuer.admin_parent(&caller, &session),
-        "policy fixture parent",
-    );
-    checked(
-        parent.authorize(Permission::ManageAuthProfiles),
-        "policy management authority",
-    );
+    use graphit_auth::profile::{AuthDocument, ProfileLimits};
     let limits = ProfileLimits {
         bytes: 65536,
         nodes: 4096,
@@ -107,22 +75,9 @@ pub(super) fn administrators(
         providers: 16,
         profiles: 16,
     };
-    let document_store = checked(
-        AuthDocumentStore::new(
-            fixture.auth.installation().owner_root().to_owned(),
-            checked(AuthDocumentLimits::new(65536), "fixture Auth limits"),
-            original.snapshot(),
-        ),
-        "actual installation Auth store",
-    );
-    let store = checked(
-        AuthStore::new(document_store, limits, &original),
-        "typed policy store",
-    );
-    let snapshot = checked(store.load(&original), "current policy snapshot");
     let publication = checked(
-        store.mutate(snapshot, &original, |document, context| {
-            let mut value: Value = serde_json::from_slice(&document.encode(context)?)
+        fixture.auth.issuer().store().mutate(|document| {
+            let mut value: Value = serde_json::from_slice(&document.encode()?)
                 .expect("typed Auth document encoding");
             value["document_revision"] = json!(document.revision().checked_add(1).expect("fixture revision"));
             value["web_hub_administrators"] = entries
@@ -132,50 +87,15 @@ pub(super) fn administrators(
             *document = AuthDocument::decode(
                 &serde_json::to_vec(&value).expect("typed policy encoding"),
                 limits,
-                context,
             )?;
             Ok(())
         }),
         "publish actual private administrator policy",
     );
-    checked(
-        parent.authorize(Permission::ManageAuthProfiles),
-        "policy authority after writer",
-    );
     assert_eq!(
         publication,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
+        graphit_auth::store::AuthPublicationEffect::Applied
     );
-}
-
-// Use the real startup root-registration authority; this grants no Web module access.
-pub(super) fn trust_source_projects(fixture: &crate::source_server::test_fixture::Fixture) {
-    let cancel = Cancellation::default();
-    let original = checked(
-        RequestContext::new(
-            fixture.server.policy().content,
-            &cancel,
-            Instant::now() + Duration::from_secs(30),
-        ),
-        "source root registration Original",
-    );
-    let caller = checked(
-        fixture
-            .auth
-            .issuer()
-            .authenticate_runtime(&fixture.raw, &original),
-        "actual startup Runtime owner",
-    );
-    for (paths, id, _) in fixture.projects.iter() {
-        let scope = checked(
-            graphit_core::artifact_store::PublicationScope::project(paths, *id),
-            "source project selection",
-        );
-        checked(
-            fixture.auth.trust_project_root(&caller, &original, &scope),
-            "register exact source root through actual startup authority",
-        );
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -191,8 +111,7 @@ async fn real_web_project_file_publication_and_consumers() {
         Brand::default(),
         NativeBinding::KiroV3,
         &["web-publication-source", "denied-source"],
-        &[],
-        (None, Some("broker")),
+        &["broker"],
     );
     checked(
         source_owner.server.shutdown().await,
@@ -211,17 +130,8 @@ async fn real_web_project_file_publication_and_consumers() {
     let mut held_sts = false;
     let mut pending_request = None;
     let observed = std::panic::AssertUnwindSafe(Box::pin(async {
-        let rules: Vec<_> = [ServicePurpose::HubRead, ServicePurpose::HubWrite].into_iter().map(|purpose| ServiceRuleInput::Remote {
-            origin: ServiceOrigin::Web,
-            binding: RemoteServiceBindingInput::Broker { provider: "broker", purpose, endpoint: wire(&broker.ready, "endpoint"), resource: None },
-            credential: CredentialSource::IncomingBearer, incoming: None,
-        }).collect();
-        let mut fixture = crate::source_server::test_fixture::fixture_with_web_read_providers(
-            &[Permission::Read(Module::Hub), Permission::Configure], &[Permission::ManageAuthProfiles], Brand::default(), NativeBinding::KiroV3,
-            &["web-installation"], &rules, (None, Some("broker")));
-        drop(rules);
+        let mut fixture = crate::source_server::test_fixture::fixture_with_web_read_providers(&[Permission::Read(Module::Hub), Permission::Configure], &[Permission::ManageAuthProfiles], Brand::default(), NativeBinding::KiroV3, &["web-installation"], &["broker"]);
         fixture.projects = Arc::clone(&source_owner.projects);
-        trust_source_projects(&fixture);
         fixture_owner = Some(configure_hub_fixture(fixture).await);
         let fixture = fixture_owner.as_ref().expect("retained actual source/installation owners");
         let source = resource(fixture, "release/one", ONE);

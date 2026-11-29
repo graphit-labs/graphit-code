@@ -78,18 +78,9 @@ async fn reference_literals_duplicates_arbitrary_targets_and_own_rich_same_pin()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f,
-        ctx,
-        issuer,
-        authority,
-        grant,
-        read,
-        write,
-        _bearer,
-        _credential,
-        _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     let anchor = NativeMemoryStore::create(ctx.snapshot(), &write, input("target"), write_limits())
         .await
         .unwrap();
@@ -208,18 +199,9 @@ async fn reference_publications_preserve_domain_generation_replay_and_delete_his
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f,
-        ctx,
-        issuer,
-        authority,
-        grant,
-        read,
-        write,
-        _bearer,
-        _credential,
-        _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     let r = reference(&f, ReferenceTargetKind::Task, "tsk-target");
     let mut authored = input("create");
     authored.references = Some(vec![r.clone()]);
@@ -329,18 +311,9 @@ async fn reference_closed_cursor_bindings_pagination_and_cumulative_caps() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f,
-        ctx,
-        issuer,
-        authority,
-        grant,
-        read,
-        write,
-        _bearer,
-        _credential,
-        _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     let r = reference(&f, ReferenceTargetKind::Task, "task");
     let mut authored = input("cursor");
     authored.references = Some(vec![r.clone(), r.clone(), r.clone()]);
@@ -431,13 +404,13 @@ async fn reference_closed_cursor_bindings_pagination_and_cumulative_caps() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reference_no_corpus_preflight_and_fresh_original_authority_are_read_only() {
+async fn reference_no_corpus_preflight_permission_and_cancellation_are_read_only() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, bearer, credential, admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     let r = reference(&f, ReferenceTargetKind::Task, "task");
     let q = query(None, Some(target(&r)));
     assert_eq!(
@@ -457,48 +430,28 @@ async fn reference_no_corpus_preflight_and_fresh_original_authority_are_read_onl
             .await
             .is_err()
     );
-    let task = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Task)
-        .unwrap();
+    let task = f.role(
+        &issuer,
+        graphit_hub::native::Role::Tracker,
+        &[graphit_auth::Permission::Read(
+            graphit_core::module_settings::Module::Task,
+        )],
+    );
     assert!(matches!(
         NativeMemoryStore::references(ctx.snapshot(), &task, q.clone(), limits()).await,
-        Err(MemoryStoreError::WrongAdmission)
+        Err(MemoryStoreError::Auth(graphit_auth::AuthError::Denied))
     ));
     let other_cancel = Cancellation::default();
     let other = request(&other_cancel);
-    assert!(matches!(
-        NativeMemoryStore::references(other.snapshot(), &read, q.clone(), limits()).await,
-        Err(MemoryStoreError::DifferentRequest)
-    ));
     assert!(!f.project.runtime_root().join("memory").exists());
     NativeMemoryStore::create(ctx.snapshot(), &write, input("live"), write_limits())
         .await
         .unwrap();
     let version = sdk::pin(&f).await.version();
-    let fresh = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &credential,
-            f.scope(),
-            &other,
-        )
-        .unwrap();
-    let admission = authority
-        .admit_read(&fresh, &other, ProjectReadModule::Memory)
-        .unwrap();
     other_cancel.cancel();
     assert!(matches!(
-        NativeMemoryStore::references(other.snapshot(), &admission, q.clone(), limits()).await,
+        NativeMemoryStore::references(other.snapshot(), &read, q.clone(), limits()).await,
         Err(MemoryStoreError::Request(_))
-    ));
-    let secret =
-        std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    issuer.revoke(&parent, &bearer).unwrap();
-    assert!(matches!(
-        NativeMemoryStore::references(ctx.snapshot(), &read, q, limits()).await,
-        Err(MemoryStoreError::Auth(_))
     ));
     assert_eq!(sdk::pin(&f).await.version(), version);
 }
@@ -525,18 +478,9 @@ async fn reference_missing_current_marker_reports_incomplete_and_never_adopts_hi
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f,
-        ctx,
-        issuer,
-        authority,
-        grant,
-        read,
-        write,
-        _bearer,
-        _credential,
-        _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     let r = reference(&f, ReferenceTargetKind::Session, "session");
     let mut authored = input("missing");
     authored.references = Some(vec![r.clone()]);
@@ -604,18 +548,9 @@ async fn reference_marker_late_corruption_duplicate_foreign_and_old_orphan_rejec
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx, "main");
-        admissions!(
-            f,
-            ctx,
-            issuer,
-            authority,
-            grant,
-            read,
-            write,
-            _bearer,
-            _credential,
-            _admin
-        );
+        let issuer = f.issuer();
+        let read = f.principal(&issuer);
+        let write = read.clone();
         let r = reference(&f, ReferenceTargetKind::Task, "task");
         let mut authored = input("eof");
         authored.references = Some(vec![r.clone()]);
@@ -716,20 +651,11 @@ async fn reference_named_inheritance_preserves_head_origin_and_pin_isolation() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let mut f = Fixture::new(&ctx, "main");
-    let issuer = f.issuer(&ctx);
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let (a, ar, _, _admin) = f.issue(&issuer, &ctx);
+    let issuer = f.issuer();
     let r = reference(&f, ReferenceTargetKind::Task, "task");
     let (initial, default_generation) = {
-        let grant = issuer
-            .verify(a.expose_for_transport(), &ar, f.scope(), &ctx)
-            .unwrap();
-        let write = authority
-            .admit_write(&grant, &ctx, ProjectWriteOperation::Memory)
-            .unwrap();
-        let read = authority
-            .admit_read(&grant, &ctx, ProjectReadModule::Memory)
-            .unwrap();
+        let write = f.principal(&issuer);
+        let read = write.clone();
         let mut authored = input("branch");
         authored.references = Some(vec![r.clone(), r.clone()]);
         let m = NativeMemoryStore::create(ctx.snapshot(), &write, authored, write_limits())
@@ -756,17 +682,9 @@ async fn reference_named_inheritance_preserves_head_origin_and_pin_isolation() {
     .unwrap();
     f.version =
         VersionContext::select(&paths, Checkout::NonGit, "reference-feature", None, "").unwrap();
-    let (b, br, _, _admin2) = f.issue_for(&issuer, &ctx, f.scope());
     {
-        let grant = issuer
-            .verify(b.expose_for_transport(), &br, f.scope(), &ctx)
-            .unwrap();
-        let read = authority
-            .admit_read(&grant, &ctx, ProjectReadModule::Memory)
-            .unwrap();
-        let write = authority
-            .admit_write(&grant, &ctx, ProjectWriteOperation::Memory)
-            .unwrap();
+        let read = f.principal(&issuer);
+        let write = read.clone();
         let mut q = query(Some(initial.id), Some(target(&r)));
         q.page_size = NonZeroUsize::MIN;
         let (g, out, _, coverage, _) = pages(
@@ -808,12 +726,7 @@ async fn reference_named_inheritance_preserves_head_origin_and_pin_isolation() {
         assert_eq!(sdk::string(&physical, 4, marker), "main");
     }
     f.version = VersionContext::select(&paths, Checkout::NonGit, "main", None, "").unwrap();
-    let grant = issuer
-        .verify(a.expose_for_transport(), &ar, f.scope(), &ctx)
-        .unwrap();
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Memory)
-        .unwrap();
+    let read = f.principal(&issuer);
     let (g, out, _, _, _) = pages(
         NativeMemoryStore::references(
             ctx.snapshot(),
@@ -834,18 +747,9 @@ async fn reference_payload_disagreement_fails_even_when_header_is_empty() {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx, "main");
-        admissions!(
-            f,
-            ctx,
-            issuer,
-            authority,
-            grant,
-            read,
-            write,
-            _bearer,
-            _credential,
-            _admin
-        );
+        let issuer = f.issuer();
+        let read = f.principal(&issuer);
+        let write = read.clone();
         let m =
             NativeMemoryStore::create(ctx.snapshot(), &write, input("raw-budget"), write_limits())
                 .await

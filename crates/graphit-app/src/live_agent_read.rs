@@ -1,5 +1,5 @@
 //! Request-owned Knowledge reads shared by Live MCP and the historical viewer.
-//! Source tuples and persisted observations never substitute for fresh admissions.
+//! Source tuples and persisted observations never substitute for authorization.
 #![cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 mod reference;
 use crate::{
@@ -7,16 +7,15 @@ use crate::{
     knowledge_live::{Access, ArtifactSelection, LiveSessionService, ReadContextsSnapshot},
     live_agent_contexts::{self as contexts, CapturedKnowledgeContext, EvidenceDocument},
     live_agent_tools::Error,
-    reference_explorer::{self, Identity, Resources, SourceKey},
+    reference_explorer::{self, Resources, SourceKey},
     task_server::browser::codec::AdmittedSelection,
 };
 use graphit_auth::{
-    ProjectReadModule, ProjectRecordAuthority, ProjectSelection,
-    broker::project_access::{
-        BrokerProjectAccess, BrokerProjectCaller, BrokerProjectScope, BrokerRecordRead,
-    },
+    Permission, Principal, ProjectSelection, broker::project_access::BrokerProjectAccess,
 };
-use graphit_core::{artifact_store::PublicationScope, native_path::NativePath};
+use graphit_core::{
+    artifact_store::PublicationScope, module_settings::Module, native_path::NativePath,
+};
 use graphit_hub::policy::RequestContext;
 pub(crate) use reference::ReferenceLookup;
 use serde_json::json;
@@ -36,7 +35,8 @@ pub(crate) enum Output {
 pub(crate) struct ReadContext<'a> {
     pub(crate) resources: &'a Resources<'a>,
     pub(crate) backend: &'a BrokerProjectAccess,
-    pub(crate) identity: Identity<'a>,
+    /// The signed-in Web user.
+    pub(crate) principal: &'a Principal,
     pub(crate) original: &'a RequestContext<'a>,
     pub(crate) access: &'a Access<'a>,
     pub(crate) live: &'a LiveSessionService,
@@ -46,17 +46,7 @@ pub(crate) struct ReadContext<'a> {
 impl ReadContext<'_> {
     pub(crate) fn check(&self) -> Result<(), Error> {
         self.resources.check(self.original)?;
-        if !Arc::ptr_eq(self.original.snapshot(), self.access.original().snapshot()) {
-            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
-        }
         self.access.read()?;
-        self.identity
-            .0
-            .check(
-                self.identity.1,
-                graphit_auth::broker::BrokerRequestContext::new(self.original.snapshot()),
-            )
-            .map_err(Error::Web)?;
         Ok(())
     }
     pub(crate) fn check_current(&self) -> Result<(), Error> {
@@ -184,25 +174,19 @@ async fn project(
     let (paths, id, version) = selected;
     let scope = PublicationScope::project(paths, *id)?;
 
-    let authority = ProjectRecordAuthority::new(r.auth.issuer());
-    let (caller, verifier, provider) = context.identity;
-    let read = authority
-        .admit_broker_read(BrokerRecordRead {
-            caller: BrokerProjectCaller::Web(caller),
-            verifier,
-            backend: context.backend,
-            original: context.original,
-            scope: BrokerProjectScope {
-                installation: r.auth.installation(),
-                project: ProjectSelection {
-                    scope: &scope,
-                    version,
-                },
-                providers: &[],
+    let read = r
+        .auth
+        .issuer()
+        .broker_project(
+            context.principal,
+            context.backend,
+            ProjectSelection {
+                scope: &scope,
+                version,
             },
-            provider,
-            module: ProjectReadModule::Knowledge,
-        })
+            Permission::Read(Module::Knowledge),
+            context.original,
+        )
         .await
         .map_err(reference_explorer::Failure::from)?;
     let admitted = AdmittedSelection {
@@ -227,7 +211,6 @@ async fn project(
                 Command::Viewer => Output::Bytes(serde_json::to_vec(&admitted)?),
                 _ => return Err(invalid("invalid_live_read")),
             };
-            read.recheck()?;
             r.require_active(selected)?;
             return Ok(output);
         }
@@ -239,7 +222,6 @@ async fn project(
     };
     let bytes = foreground_knowledge::read(
         context.original,
-        foreground_knowledge::search::ReadIdentity::Web(caller),
         &read,
         r.policy,
         &admitted,
@@ -255,7 +237,6 @@ async fn project(
     .await
     .map_err(Error::Knowledge)?;
     context.require_selection(selection)?;
-    read.recheck()?;
     r.require_active(selected)?;
     Ok(Output::Bytes(bytes))
 }
@@ -265,31 +246,18 @@ async fn imported(
     command: Command,
 ) -> Result<Output, Error> {
     let r = context.resources;
-    let (caller, verifier, provider) = context.identity;
-    let hub = r.auth.issuer().admit_web_installed_hub_read(
-        caller,
-        verifier,
-        context.original,
-        provider,
-        r.auth.installation(),
-    )?;
-    let selectors = contexts::select_contexts(r, &hub, std::iter::once(selection))?;
+    let read = context.principal;
+    read.authorize_imported(Module::Hub)
+        .map_err(reference_explorer::Failure::from)?;
+    let selectors = contexts::select_contexts(r, read, std::iter::once(selection))?;
     let selected = selectors
         .first()
         .ok_or_else(|| invalid("selected_context_unavailable"))?;
     if !matches!(command, Command::Evidence(_) | Command::Viewer) {
-        let output = imported_query(context, selected, command).await?;
-        contexts::select_contexts(r, &hub, std::iter::once(selection))?;
-        hub.recheck()?;
-        return Ok(output);
+        return imported_query(context, selected, command).await;
     }
-    let read = r.auth.issuer().admit_web_imported_knowledge_read(
-        caller,
-        verifier,
-        context.original,
-        provider,
-        r.auth.installation(),
-    )?;
+    read.authorize_imported(Module::Knowledge)
+        .map_err(reference_explorer::Failure::from)?;
     let imported_policy = r
         .policy
         .imported_knowledge
@@ -301,38 +269,24 @@ async fn imported(
         .as_ref()
         .ok_or_else(|| invalid("selected_context_changed"))?;
     let remote = crate::remote_native_mount::Selection::capture(
-        crate::remote_native_mount::ReadAdmission::Knowledge(&read),
+        read,
+        graphit_hub::ArtifactType::Knowledge,
+        context.original,
         registry,
         id,
         version,
     )
     .map_err(io::Error::other)?;
     let output = if let Some(selection_remote) = remote {
-        let mut service = r
+        let lease = r
             .auth
             .issuer()
-            .capture_imported_knowledge_hub_service(
-                &read,
+            .provider_service(
+                read,
+                graphit_auth::ServicePurpose::HubRead,
                 selection_remote.record().provider_name(),
             )
             .map_err(io::Error::other)?;
-        let verifier = if service.mode().map_err(io::Error::other)?
-            == graphit_auth::ServiceMode::BrokerNative
-        {
-            Some(
-                r.native_verifiers
-                    .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?
-                    .get(&mut service)
-                    .map_err(io::Error::other)?,
-            )
-        } else {
-            None
-        };
-        let lease = match verifier.as_deref() {
-            Some(v) => service.native_credential(v).await,
-            None => service.credential(),
-        }
-        .map_err(io::Error::other)?;
         let opened = crate::source_server::remote_native::open(
             selection_remote,
             &lease,
@@ -353,11 +307,11 @@ async fn imported(
         let capture = contexts::capture_remote_imported(selected, &opened, &pin, &lease).await?;
         captured_imported_query(context, selected, &capture, command).await?
     } else {
-        let capture = contexts::capture_local_imported(selected, r, &read).await?;
+        let capture =
+            contexts::capture_local_imported(selected, r, read, context.original.snapshot())
+                .await?;
         captured_imported_query(context, selected, &capture, command).await?
     };
-    read.recheck()?;
-    hub.recheck()?;
     Ok(output)
 }
 async fn captured_imported_query(
@@ -404,7 +358,7 @@ async fn imported_query(
     let bytes = reference_explorer::read(
         resources(context.resources),
         args,
-        context.identity,
+        context.principal,
         context.original,
         || Ok(context.model.cloned()),
     )
@@ -429,14 +383,14 @@ struct Candidate {
     context: ArtifactSelection,
 }
 
-/// Read a persisted context outside Running under fresh USER and source admissions.
+/// Read a persisted context outside Running for the signed-in Web user.
 #[expect(
     clippy::too_many_arguments,
-    reason = "The viewer borrows fresh admission inputs and the explicit persisted page selection without retaining another request object"
+    reason = "The viewer borrows the caller and the explicit persisted page selection without retaining another request object"
 )]
 pub(crate) async fn page<'a>(
     tasks: &'a crate::task_server::TaskServer,
-    identity: Identity<'a>,
+    principal: &'a Principal,
     backend: &'a BrokerProjectAccess,
     original: &'a RequestContext<'a>,
     id: &str,
@@ -452,30 +406,16 @@ pub(crate) async fn page<'a>(
     resources.check(original)?;
     reference_explorer::text(slug, resources.policy.content).map_err(invalid)?;
     graphit_data::knowledge_index::validate_slug(slug).map_err(|_| invalid("invalid_arguments"))?;
-    let (caller, verifier, provider) = identity;
-    let issuer = resources.auth.issuer();
-    let scope = crate::foreground_user_memory::capture(
-        issuer,
-        resources.auth.installation(),
-        caller,
-        verifier,
-        original,
-    )
-    .map_err(|cause| match cause {
-        crate::foreground_user_memory::CaptureError::Physical(cause) => cause,
-        crate::foreground_user_memory::CaptureError::Auth(cause) => original
+    let denied = |cause| {
+        original
             .check()
             .err()
-            .unwrap_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, cause)),
-        crate::foreground_user_memory::CaptureError::Subject(cause) => original
-            .check()
-            .err()
-            .unwrap_or_else(|| io::Error::other(cause)),
-    })?;
-
-    let admission =
-        issuer.admit_web_user_knowledge_read(caller, verifier, original, provider, &scope)?;
-    let access = Access::user(&admission, None)?;
+            .unwrap_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, cause))
+    };
+    principal.user().map_err(denied)?;
+    graphit_auth::authorize(principal, Permission::ReadUser).map_err(denied)?;
+    graphit_auth::authorize(principal, Permission::Read(Module::Knowledge)).map_err(denied)?;
+    let access = Access::user(principal, original)?;
     let live = tasks
         .live_sessions()
         .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))?;
@@ -485,7 +425,7 @@ pub(crate) async fn page<'a>(
     let context = ReadContext {
         resources: &resources,
         backend,
-        identity,
+        principal,
         original,
         access: &access,
         live,

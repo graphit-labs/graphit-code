@@ -12,9 +12,7 @@ use crate::remote_file_install::{
         RemoteContentArguments, Transport,
     },
 };
-use graphit_auth::{
-    ExternalEffect, Obligation, Permission, ProjectReadModule, ProjectRecordAuthority, ServiceMode,
-};
+use graphit_auth::{ExternalEffect, Permission, authorize};
 use graphit_core::module_settings::Module;
 use graphit_core::{
     artifact_store::{
@@ -292,108 +290,47 @@ async fn install(
     let id = ArtifactId::new(&input.selection.id, policy.projection()).map_err(io::Error::other)?;
     let literal = ConcreteVersion::new(&input.selection.version, policy.projection())
         .map_err(io::Error::other)?;
-    let issuer = state.auth.issuer();
-    let caller = issuer
-        .authenticate_runtime(credential, request)
+    let caller = state
+        .auth
+        .issuer()
+        .authenticate_runtime(credential)
         .map_err(denied)?;
-    let mut service = match input.selection.transport {
-        Transport::Broker => issuer.capture_hub_service(&caller, &input.selection.provider),
-        Transport::Standalone => issuer.capture_standalone_s3_service(
-            &caller,
-            &input.selection.provider,
-            input.selection.profile.as_deref(),
-        ),
-    }
-    .map_err(denied)?;
-    let verifier = if service.mode().map_err(denied)? == ServiceMode::BrokerNative {
-        Some(
-            state
-                .native_verifiers
-                .as_ref()
-                .ok_or(io::ErrorKind::NotConnected)?
-                .get(&mut service)
-                .map_err(io::Error::other)?,
-        )
-    } else {
-        None
-    };
-    let lease = match verifier.as_deref() {
-        Some(verifier) => service.native_credential(verifier).await.map_err(denied)?,
-        None => service.credential().map_err(denied)?,
-    };
-    let mut identity = input
-        .selection
-        .identity_provider
-        .as_deref()
-        .map(|provider| issuer.capture_hub_service(&caller, provider))
-        .transpose()
-        .map_err(denied)?;
-    let identity_verifier = if let Some(identity) = identity.as_mut() {
-        if identity.mode().map_err(denied)? != ServiceMode::BrokerNative {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        Some(
-            state
-                .native_verifiers
-                .as_ref()
-                .ok_or(io::ErrorKind::NotConnected)?
-                .get(identity)
-                .map_err(io::Error::other)?,
-        )
-    } else {
-        None
-    };
-    let identity_lease = match (identity.as_mut(), identity_verifier.as_deref()) {
-        (Some(identity), Some(verifier)) => {
-            Some(identity.native_credential(verifier).await.map_err(denied)?)
-        }
-        _ => None,
-    };
-    let subject = match &identity_lease {
-        Some(identity) => identity.user_subject().map_err(denied)?,
-        None => lease.user_subject().map_err(denied)?,
-    };
+    let service = crate::remote_file_install::origin_service(
+        state.auth.issuer(),
+        &caller,
+        &remote_origin(&input.selection),
+    )?;
+    let principal = crate::remote_file_install::identity_principal(
+        state.auth.issuer(),
+        &caller,
+        input.selection.identity_provider.as_deref(),
+        state.native_verifiers.as_deref(),
+        request,
+    )
+    .await?;
     let transport = FileTransport::open(
-        &lease,
-        subject,
+        &service,
+        &principal,
+        request,
         producer,
         &state.native_http,
         state.native_allow_loopback_http,
     )
     .await?;
-    // Token renewal precedes this fresh management proof, as in Native installation.
-    let manager = issuer
-        .authenticate_runtime(credential, request)
-        .map_err(denied)?;
-    let session = if operation.writes() {
-        Some(issuer.bootstrap_admin(&manager).map_err(denied)?)
+    if operation.writes() {
+        for permission in [
+            Permission::Configure,
+            Permission::ManageCache,
+            Permission::External(ExternalEffect::PublishedFilesystem),
+        ] {
+            authorize(&caller, permission).map_err(denied)?;
+        }
     } else {
-        None
-    };
-    let parent = session
-        .as_ref()
-        .map(|session| issuer.admin_parent(&manager, session))
-        .transpose()
-        .map_err(denied)?;
+        authorize(&caller, Permission::Read(Module::Hub)).map_err(denied)?;
+    }
     let before = || -> io::Result<()> {
         request.check()?;
-        transport.check()?;
-        if let Some(parent) = &parent {
-            for permission in [
-                Permission::Configure,
-                Permission::ManageCache,
-                Permission::External(ExternalEffect::PublishedFilesystem),
-            ] {
-                parent.authorize(permission).map_err(denied)?;
-            }
-        } else if manager
-            .authorize(Permission::Read(Module::Hub))
-            .map_err(denied)?
-            != Obligation::Unconditional
-        {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        Ok(())
+        transport.check()
     };
     before()?;
     let installation = &state.policy.installation;
@@ -434,9 +371,7 @@ async fn install(
         )
     };
     let (scope, registry, root) = if let Some((paths, project_id, version)) = project {
-        if version.scope() != paths.root()
-            || (operation.writes() && !live.allowed_roots().any(|root| root == paths.root()))
-        {
+        if version.scope() != paths.root() {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let identity = ProjectIdentityStore::at(paths)
@@ -457,38 +392,10 @@ async fn install(
             NativePath::new(installation.root().to_owned())?,
         )
     };
-    let authority = ProjectRecordAuthority::new(issuer);
-    let installed_read =
-        if let (Operation::InstalledContent { .. }, Some((_, _, version))) = (operation, project) {
-            Some(
-                authority
-                    .admit_authenticated_read(
-                        &manager,
-                        request,
-                        ScopeInput {
-                            installation: live,
-                            project: Some(ProjectSelection {
-                                scope: &scope,
-                                version,
-                            }),
-                            providers: &[],
-                            binding: state.policy.binding,
-                            global_version: "",
-                        },
-                        ProjectReadModule::Hub,
-                    )
-                    .map_err(denied)?,
-            )
-        } else {
-            None
-        };
-    let before = || -> io::Result<()> {
-        before()?;
-        if let Some(read) = &installed_read {
-            read.recheck().map_err(denied)?;
-        }
-        Ok(())
-    };
+    if let (Operation::InstalledContent { .. }, Some((_, _, version))) = (operation, project) {
+        super::project_principal(&caller, &scope, version, Permission::Read(Module::Hub))
+            .map_err(denied)?;
+    }
     let consumer = graphit_hub::registry::consumer_for_artifact(scope.publication_slot(), kind);
     let origin = remote_origin(&input.selection);
     let binding = input.binding.unwrap_or(state.policy.binding);

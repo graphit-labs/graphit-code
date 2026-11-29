@@ -96,7 +96,7 @@ fn local(f: &support::Fixture) -> Value {
 }
 fn attach(f: &mut support::Fixture) {
     f.server
-        .attach_now(None, &ConfigSnapshot::new(f.paths.brand(), []).unwrap())
+        .attach_now(&ConfigSnapshot::new(f.paths.brand(), []).unwrap())
         .unwrap();
 }
 async fn stop(

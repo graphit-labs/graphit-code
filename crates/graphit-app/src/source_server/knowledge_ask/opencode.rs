@@ -8,16 +8,16 @@ use graphit_ai::{
     cli_opencode::{OpencodePhase, OpencodeSink, run_opencode},
     cli_opencode_wire::OpencodeUpdate,
 };
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use std::{io, path::Path, sync::Arc};
 
 pub(super) async fn execute(
     service: &AskService,
     original: &RequestContext<'_>,
-    admission: &ProjectReadAdmission<'_>,
+    admission: &Principal,
     cwd: &Path,
     input: &crate::foreground_knowledge::ask::Input,
-    prepared: PreparedDocumentaryQuestion<'_, '_, '_>,
+    prepared: PreparedDocumentaryQuestion<'_, '_>,
     progress: &mut ProgressSink<'_>,
 ) -> CallToolResult {
     let content = match prepared.into_execution() {
@@ -70,12 +70,12 @@ pub(super) async fn execute(
         Err(_) => denied(),
     }
 }
-struct AuthoritySink<'a, 'admission, 'sink> {
+struct AuthoritySink<'a, 'sink> {
     original: &'a Arc<SnapshotContext>,
-    admission: &'a ProjectReadAdmission<'admission>,
+    admission: &'a Principal,
     progress: &'a mut ProgressSink<'sink>,
 }
-impl OpencodeSink for AuthoritySink<'_, '_, '_> {
+impl OpencodeSink for AuthoritySink<'_, '_> {
     fn recheck(&self, original: &SnapshotContext) -> io::Result<()> {
         if !std::ptr::eq(self.original.as_ref(), original) {
             return Err(io::ErrorKind::PermissionDenied.into());

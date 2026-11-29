@@ -1,6 +1,6 @@
 //! The last successful sync is a local copy of the active Broker's instruction layer.
 use crate::source_server::SourcePolicy;
-use graphit_auth::{AuthenticatedCaller, RoleIssuer};
+use graphit_auth::{Principal, RoleIssuer};
 use graphit_core::{
     local_files::{atomic_replace, read_regular},
     project_paths::{InstallationPaths, ProjectPaths},
@@ -27,16 +27,16 @@ struct Cached {
 
 pub(crate) async fn sync(
     issuer: &RoleIssuer,
-    caller: &AuthenticatedCaller<'_>,
+    caller: &Principal,
     installation: &InstallationPaths,
     allow_loopback_http: bool,
     original: &RequestContext<'_>,
 ) -> io::Result<serde_json::Value> {
-    let Some(origin) = issuer.instruction_broker_origin(original)? else {
+    let Some(origin) = issuer.instruction_broker_origin()? else {
         return Ok(serde_json::json!({"status":"local_provider"}));
     };
-    let response = caller
-        .fetch_broker_instructions(&origin, MAX_BYTES, allow_loopback_http)
+    let response = issuer
+        .fetch_broker_instructions(caller, original, &origin, MAX_BYTES, allow_loopback_http)
         .await?;
     let (status, templates) = match response {
         Some(bytes) => {
@@ -81,7 +81,7 @@ impl BrokerInstructions {
         global_root: &Path,
         original: &RequestContext<'_>,
     ) -> io::Result<Self> {
-        let Some(origin) = issuer.instruction_broker_origin(original)? else {
+        let Some(origin) = issuer.instruction_broker_origin()? else {
             return Ok(Self::default());
         };
         let path = global_root.join("broker-agent-instructions.json");

@@ -3,7 +3,7 @@ use super::{
 };
 use crate::{gates::TaskStatus, task_spec::TaskId};
 use futures::TryStreamExt;
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::lance_module_store::StoreError;
 use std::{
@@ -78,7 +78,7 @@ impl NativeTaskStore {
     /// failures remain section errors after EOF and a final original-request recheck.
     pub async fn observe_heads(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
         limits: TaskStoreReadLimits,
     ) -> Result<TaskHeadObservation, TaskStoreError> {
         let Some(capture) = native::read_pin(original, admission).await? else {

@@ -39,9 +39,9 @@ async fn lexical_search_real_index_then_merge_archives_delete_no_refresh() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     let mut authored = input("excludedkeykeyword");
     authored.title = "firsttitlekeyword".into();
     authored.body = "originalbodykeyword sharedkeyword".into();
@@ -246,9 +246,9 @@ async fn lexical_search_late_fork_duplicate_and_bad_schema_fail_before_hits() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     let initial = NativeMemoryStore::create(
         ctx.snapshot(),
         &write,
@@ -307,18 +307,9 @@ async fn lexical_search_late_fork_duplicate_and_bad_schema_fail_before_hits() {
         Err(MemoryStoreError::Invalid("duplicate Memory row key"))
     ));
     let other = Fixture::new_for(&ctx, "main", "01KSH1CRFFG8Z74B5ZS78WW809");
-    admissions!(
-        other,
-        ctx,
-        issuer2,
-        authority2,
-        grant2,
-        read2,
-        _write2,
-        _bearer2,
-        _reference2,
-        _admin2
-    );
+    let issuer2 = other.issuer();
+    let read2 = other.principal(&issuer2);
+    let _write2 = read2.clone();
     let wrong = Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
         "row_key",
         arrow_schema::DataType::Utf8,
@@ -337,9 +328,9 @@ async fn lexical_search_absence_empty_shape_caps_and_full_validation() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     for text in ["", "  ", "; ;\n;"] {
         assert!(matches!(
             NativeMemoryStore::search_lexical(ctx.snapshot(), &read, query(text), read_limits())
@@ -433,9 +424,9 @@ async fn lexical_search_current_metadata_filter_priority_unique_topk_and_literal
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     let long = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     let long_unicode = "CAFÉβήτα".repeat(12);
     let mut normal = input("normal");
@@ -579,32 +570,24 @@ async fn lexical_search_current_metadata_filter_priority_unique_topk_and_literal
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn lexical_search_read_roles_original_cancellation_revoke_and_absent_dataset() {
+async fn lexical_search_read_roles_cancellation_deadline_and_absent_dataset() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, bearer, reference, admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     NativeMemoryStore::create(ctx.snapshot(), &write, input("role-record"), write_limits())
         .await
         .unwrap();
     let pin = sdk::pin(&f).await;
     let version = pin.version();
     let rows = sdk::all(&pin).await;
-    let (rb, rr, _run, _rs) = f.issue_role_for(
+    let readonly = f.role(
         &issuer,
-        &ctx,
-        f.scope(),
         graphit_hub::native::Role::Coordinator,
         &[Permission::Read(Module::Memory)],
     );
-    let rg = issuer
-        .verify(rb.expose_for_transport(), &rr, f.scope(), &ctx)
-        .unwrap();
-    let readonly = authority
-        .admit_read(&rg, &ctx, ProjectReadModule::Memory)
-        .unwrap();
     assert_eq!(
         result(
             NativeMemoryStore::search_lexical(
@@ -619,33 +602,19 @@ async fn lexical_search_read_roles_original_cancellation_revoke_and_absent_datas
         .1,
         1
     );
-    assert!(
-        authority
-            .admit_write(&rg, &ctx, ProjectWriteOperation::Memory)
-            .is_err()
+    assert!(!readonly.has(Permission::WriteMemory));
+    let wrong = f.role(
+        &issuer,
+        graphit_hub::native::Role::Tracker,
+        &[Permission::Read(Module::Task)],
     );
-    let wrong = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Task)
-        .unwrap();
     assert!(matches!(
         NativeMemoryStore::search_lexical(ctx.snapshot(), &wrong, query(""), read_limits()).await,
-        Err(MemoryStoreError::WrongAdmission)
-    ));
-    let othercancel = Cancellation::default();
-    let other = request(&othercancel);
-    assert!(matches!(
-        NativeMemoryStore::search_lexical(other.snapshot(), &read, query("Literal"), read_limits())
-            .await,
-        Err(MemoryStoreError::DifferentRequest)
+        Err(MemoryStoreError::Auth(graphit_auth::AuthError::Denied))
     ));
     let cancelled = Cancellation::default();
     let fresh = request(&cancelled);
-    let fg = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &fresh)
-        .unwrap();
-    let fr = authority
-        .admit_read(&fg, &fresh, ProjectReadModule::Memory)
-        .unwrap();
+    let fr = read.clone();
     cancelled.cancel();
     assert!(
         NativeMemoryStore::search_lexical(fresh.snapshot(), &fr, query("Literal"), read_limits())
@@ -654,12 +623,7 @@ async fn lexical_search_read_roles_original_cancellation_revoke_and_absent_datas
     );
     let expiredcancel = Cancellation::default();
     let exp = request_until(&expiredcancel, Instant::now() + Duration::from_secs(5));
-    let eg = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &exp)
-        .unwrap();
-    let er = authority
-        .admit_read(&eg, &exp, ProjectReadModule::Memory)
-        .unwrap();
+    let er = read.clone();
     tokio::time::sleep_until(exp.snapshot().deadline().unwrap().into()).await;
     assert!(matches!(
         NativeMemoryStore::search_lexical(exp.snapshot(), &er, query("Literal"), read_limits()).await,
@@ -677,16 +641,6 @@ async fn lexical_search_read_roles_original_cancellation_revoke_and_absent_datas
     ));
     std::fs::remove_dir(&path).unwrap();
     std::fs::rename(&saved, &path).unwrap();
-    let secret =
-        std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    issuer.revoke(&parent, &bearer).unwrap();
-    assert!(
-        NativeMemoryStore::search_lexical(ctx.snapshot(), &read, query("Literal"), read_limits())
-            .await
-            .is_err()
-    );
     assert_eq!(sdk::pin(&f).await.version(), version);
     assert_eq!(sdk::all(&sdk::pin(&f).await).await, rows);
 }
@@ -701,9 +655,9 @@ async fn lexical_search_real_120_physical_candidates_multibatch_collapse() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     let mut authored = input("eof-0");
     authored.body = "allcandidatekeyword".into();
     authored.attributes.mandatory = false;
@@ -846,9 +800,9 @@ async fn lexical_search_wrong_physical_index_and_incomplete_do_not_return_empty(
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     NativeMemoryStore::create(
         ctx.snapshot(),
         &write,
@@ -915,18 +869,9 @@ async fn lexical_search_wrong_physical_index_and_incomplete_do_not_return_empty(
     ));
     // Integrity of a matching history remains mandatory when the index is usable.
     let incomplete = Fixture::new_for(&ctx, "main", "01KSH1CRFFG8Z74B5ZS78WW80A");
-    admissions!(
-        incomplete,
-        ctx,
-        issuer3,
-        authority3,
-        grant3,
-        read3,
-        write3,
-        _bearer3,
-        _reference3,
-        _admin3
-    );
+    let issuer3 = incomplete.issuer();
+    let read3 = incomplete.principal(&issuer3);
+    let write3 = read3.clone();
     NativeMemoryStore::create(
         ctx.snapshot(),
         &write3,
@@ -951,18 +896,9 @@ async fn lexical_search_wrong_physical_index_and_incomplete_do_not_return_empty(
         Err(MemoryStoreError::IncompleteCorpus)
     ));
     let empty = Fixture::new_for(&ctx, "main", "01KSH1CRFFG8Z74B5ZS78WW809");
-    admissions!(
-        empty,
-        ctx,
-        issuer2,
-        authority2,
-        grant2,
-        read2,
-        _write2,
-        _bearer2,
-        _reference2,
-        _admin2
-    );
+    let issuer2 = empty.issuer();
+    let read2 = empty.principal(&issuer2);
+    let _write2 = read2.clone();
     sdk::directory_only(&empty, &ctx).await;
     assert!(matches!(
         NativeMemoryStore::search_lexical(ctx.snapshot(), &read2, query("Literal"), read_limits())
@@ -977,9 +913,9 @@ async fn lexical_search_project_named_inherited_same_snapshot_isolation() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let main = Fixture::new(&ctx, "main");
-    admissions!(
-        main, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    let issuer = main.issuer();
+    let read = main.principal(&issuer);
+    let write = read.clone();
     let mut value = input("branch-record");
     value.body = "maincontentkeyword".into();
     let original = NativeMemoryStore::create(ctx.snapshot(), &write, value, write_limits())
@@ -1005,18 +941,14 @@ async fn lexical_search_project_named_inherited_same_snapshot_isolation() {
         "",
     )
     .unwrap();
-    let mut scope = main.scope();
-    scope.project.as_mut().unwrap().version = &feature;
-    let (fb, fr, _run, _admin) = main.issue_for(&issuer, &ctx, scope);
-    let fg = issuer
-        .verify(fb.expose_for_transport(), &fr, scope, &ctx)
+    let fre = issuer
+        .installation_principal()
+        .with_project(graphit_auth::ProjectSelection {
+            scope: &main.project,
+            version: &feature,
+        })
         .unwrap();
-    let fre = authority
-        .admit_read(&fg, &ctx, ProjectReadModule::Memory)
-        .unwrap();
-    let fw = authority
-        .admit_write(&fg, &ctx, ProjectWriteOperation::Memory)
-        .unwrap();
+    let fw = fre.clone();
     let (generation, total, hits) = result(
         NativeMemoryStore::search_lexical(
             ctx.snapshot(),
@@ -1078,18 +1010,9 @@ async fn lexical_search_project_named_inherited_same_snapshot_isolation() {
         original
     );
     let other = Fixture::new_for(&ctx, "main", "01KSH1CRFFG8Z74B5ZS78WW809");
-    admissions!(
-        other,
-        ctx,
-        issuer2,
-        authority2,
-        grant2,
-        read2,
-        write2,
-        _bearer2,
-        _reference2,
-        _admin2
-    );
+    let issuer2 = other.issuer();
+    let read2 = other.principal(&issuer2);
+    let write2 = read2.clone();
     assert_eq!(
         NativeMemoryStore::search_lexical(
             ctx.snapshot(),
@@ -1128,9 +1051,9 @@ async fn lexical_search_validates_only_candidate_histories_on_the_captured_pin()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     let mut authored = input("candidate");
     authored.body = "uniquecandidatebody".into();
     let wanted = NativeMemoryStore::create(ctx.snapshot(), &write, authored, write_limits())

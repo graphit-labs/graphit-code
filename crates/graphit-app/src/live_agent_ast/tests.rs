@@ -10,11 +10,10 @@ use crate::{
     knowledge_live::ArtifactSelection,
     live_agent_ast::{self as ast, AstSelection},
 };
-use graphit_auth::{
-    ProjectReadModule, ProjectRecordAuthority, ProjectSelection,
-    broker::project_access::{BrokerProjectCaller, BrokerProjectScope, BrokerRecordRead},
+use graphit_auth::{Permission, ProjectSelection};
+use graphit_core::{
+    artifact_store::PublicationScope, file_lock::Cancellation, module_settings::Module,
 };
-use graphit_core::{artifact_store::PublicationScope, file_lock::Cancellation};
 use graphit_hub::policy::RequestContext;
 
 async fn open(
@@ -59,43 +58,29 @@ async fn live_ast_project_capture_without_graph_or_index_reads_only_authorized_d
         Instant::now() + Duration::from_secs(40),
     )
     .unwrap();
-    let bearer = zeroize::Zeroizing::new(entry.credentials.lock().await.access_token().to_owned());
-    let flow = f
+    let principal = f
         .service
         .0
-        .flow(entry.provider)
-        .unwrap_or_else(|_| panic!("registered Web flow fixture"));
-    let (provider, verifier) = &f.service.0.providers[entry.provider];
-    let caller = flow
-        .verify_access(
-            &entry.registered,
-            &bearer,
-            BrokerRequestContext::new(original.snapshot()),
-        )
+        .principal(&entry, source.auth.issuer(), original.snapshot())
         .await
-        .unwrap();
+        .unwrap_or_else(|_| panic!("signed-in Web user"));
     let project = &source.projects[0];
     let scope = PublicationScope::project(&project.0, project.1).unwrap();
 
-    let authority = ProjectRecordAuthority::new(source.auth.issuer());
     let backend = task::backend(&format!("{}/v1/project/access/authorize", f.issuer.origin));
-    let read = authority
-        .admit_broker_read(BrokerRecordRead {
-            caller: BrokerProjectCaller::Web(&caller),
-            verifier,
-            backend: &backend,
-            original: &original,
-            scope: BrokerProjectScope {
-                installation: source.auth.installation(),
-                project: ProjectSelection {
-                    scope: &scope,
-                    version: &project.2,
-                },
-                providers: &[],
+    let read = source
+        .auth
+        .issuer()
+        .broker_project(
+            &principal,
+            &backend,
+            ProjectSelection {
+                scope: &scope,
+                version: &project.2,
             },
-            provider,
-            module: ProjectReadModule::Ast,
-        })
+            Permission::Read(Module::Ast),
+            &original,
+        )
         .await
         .unwrap();
     let selection = ArtifactSelection {
@@ -217,32 +202,14 @@ async fn live_ast_imported_source_opens_current_raw_snapshot_without_project_fal
         Instant::now() + Duration::from_secs(40),
     )
     .unwrap();
-    let bearer = zeroize::Zeroizing::new(entry.credentials.lock().await.access_token().to_owned());
-    let flow = f
+    let principal = f
         .service
         .0
-        .flow(entry.provider)
-        .unwrap_or_else(|_| panic!("registered Web flow fixture"));
-    let (provider, verifier) = &f.service.0.providers[entry.provider];
-    let caller = flow
-        .verify_access(
-            &entry.registered,
-            &bearer,
-            BrokerRequestContext::new(original.snapshot()),
-        )
+        .principal(&entry, source.auth.issuer(), original.snapshot())
         .await
-        .unwrap();
-    let read = source
-        .auth
-        .issuer()
-        .admit_web_imported_ast_read(
-            &caller,
-            verifier,
-            &original,
-            provider,
-            source.auth.installation(),
-        )
-        .unwrap();
+        .unwrap_or_else(|_| panic!("signed-in Web user"));
+    principal.authorize_imported(Module::Ast).unwrap();
+    let read = &principal;
     let policy = source.server.policy();
     let document = policy.registry.load().unwrap();
     let artifact = document
@@ -274,13 +241,12 @@ async fn live_ast_imported_source_opens_current_raw_snapshot_without_project_fal
     // guessing the installed layout or adding a production getter for a test.
     let (id, version) = selected.imported.as_ref().unwrap();
     let raw_path = {
-        let graph = graphit_ast::imported_graph::open_imported_graph_admitted(
-            &read,
+        let graph = graphit_ast::imported_graph::open_imported_graph(
+            read,
             graphit_ast::imported_graph::ImportedGraphInput {
                 registry: &policy.registry,
                 id,
                 version,
-                installation: read.installation(),
                 file_policy: &policy.file,
                 read_limits: policy.read,
                 graph_policy: policy.native_install.graph,
@@ -298,7 +264,7 @@ async fn live_ast_imported_source_opens_current_raw_snapshot_without_project_fal
             .unwrap()
             .join("source.lance")
     };
-    let capture = ast::capture_local_imported(&selected, &graphs, &source.server, &read)
+    let capture = ast::capture_local_imported(&selected, &graphs, &source.server, read, &original)
         .await
         .unwrap();
     let page = serde_json::to_value(

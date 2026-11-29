@@ -156,9 +156,9 @@ async fn sdk_embedding_roundtrip_is_invisible_to_history_lexical_and_catalogue()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     let memory = NativeMemoryStore::create(ctx.snapshot(), &write, input("embed"), write_limits())
         .await
         .unwrap();
@@ -226,9 +226,9 @@ async fn sdk_embedding_malformed_headers_payload_shape_and_foreign_project_fail_
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     let memory =
         NativeMemoryStore::create(ctx.snapshot(), &write, input("bad-embed"), write_limits())
             .await
@@ -325,9 +325,9 @@ async fn sdk_empty_old_schema_is_rejected_without_conversion_or_publication() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     sdk::empty_with_schema(&f, &ctx, sdk::legacy_schema()).await;
     let uri = url::Url::from_file_path(f.project.runtime_root().join("memory/index.lance"))
         .unwrap()

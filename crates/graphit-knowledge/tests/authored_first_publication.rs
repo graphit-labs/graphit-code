@@ -1,7 +1,6 @@
 //! Actual captured FILE compilation and first-publication authored metadata.
 #[path = "../../graphit-data/tests/support/knowledge_reference_fixture.rs"]
 mod support;
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};
 use graphit_core::{
     artifact_store::{
         CapturedSourceReader, CopyLimits, CopyPolicy, RetainedBytesLimits, RetainedFileSet,
@@ -149,7 +148,7 @@ fn input<'d, 's>(
 }
 async fn read_docs(
     original: &std::sync::Arc<graphit_core::file_io::SnapshotContext>,
-    read: &graphit_auth::ProjectReadAdmission<'_>,
+    read: &graphit_auth::Principal,
 ) -> (KnowledgeGeneration, Vec<KnowledgeDocument>) {
     match read_native_knowledge_index(original, read, read_limits())
         .await
@@ -169,14 +168,7 @@ async fn actual_compiled_mixed_metadata_decoded_literals_and_full_source_publish
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let admin = issuer.bootstrap_admin(&caller)?;
-    let parent = issuer.admin_parent(&caller, &admin)?;
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer.verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)?;
-    let write = auth.admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)?;
+    let principal = f.principal();
     let ar = capture(&f, &ctx, "a.md", "---\ntitle: A\n---\nWhole source [[c]]\n");
     let br = capture(&f, &ctx, "b.md", "---\nreferences: []\n---\nKnown empty\n");
     let source = "---\ntitle: Café\nreferences:\n- target: {type: task, id: ' tarefa '}\n  relation: ' supports '\n  field: ''\n- target: {type: session, id: ses-x}\n  relation: supports\n- target: {type: memory, id: \"line\\nbreak\", scope: user, scope_id: 'owner β'}\n  relation: literal\n- target: {type: knowledge, id: 'Café', context: 'literal alias'}\n  relation: supports\n- target: {type: knowledge, id: 'Café', context: 'literal alias'}\n  relation: supports\n---\nWhole source [[c]] [[b]] [[c]]\n";
@@ -186,14 +178,12 @@ async fn actual_compiled_mixed_metadata_decoded_literals_and_full_source_publish
     let c = compile(&cr, &ctx, "fallback");
     let first = publish_native_documents_with_authored_references(
         ctx.snapshot(),
-        &write,
+        &principal,
         &[input(&a, "a"), input(&b, "b"), input(&c, "c")],
         limits(),
     )
     .await?;
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let (generation, docs) = read_docs(ctx.snapshot(), &read).await;
+    let (generation, docs) = read_docs(ctx.snapshot(), &principal).await;
     assert_eq!(generation, first.default);
     assert_eq!(docs.len(), 3);
     let doc = docs.iter().find(|d| d.slug == "c").unwrap();
@@ -206,7 +196,7 @@ async fn actual_compiled_mixed_metadata_decoded_literals_and_full_source_publish
     let KnowledgeReferencesRead::Published { read: result, .. } =
         read_native_knowledge_reference_query(
             ctx.snapshot(),
-            &read,
+            &principal,
             KnowledgeReferenceQuery {
                 outgoing: Some("c"),
                 incoming: None,
@@ -234,7 +224,7 @@ async fn actual_compiled_mixed_metadata_decoded_literals_and_full_source_publish
     let KnowledgeReferencesRead::Published { read: empty, .. } =
         read_native_knowledge_reference_query(
             ctx.snapshot(),
-            &read,
+            &principal,
             KnowledgeReferenceQuery {
                 outgoing: Some("b"),
                 incoming: None,
@@ -252,14 +242,14 @@ async fn actual_compiled_mixed_metadata_decoded_literals_and_full_source_publish
     assert!(
         publish_native_documents_with_authored_references(
             ctx.snapshot(),
-            &write,
+            &principal,
             &[input(&c, "c")],
             limits()
         )
         .await
         .is_err()
     );
-    assert_eq!(read_docs(ctx.snapshot(), &read).await.0, generation);
+    assert_eq!(read_docs(ctx.snapshot(), &principal).await.0, generation);
     Ok(())
 }
 #[tokio::test]
@@ -268,11 +258,7 @@ async fn invalid_metadata_caps_duplicates_and_cancel_fail_before_birth()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let principal = f.principal();
     for metadata in [
         "references: null",
         "references: wrong",
@@ -285,7 +271,7 @@ async fn invalid_metadata_caps_duplicates_and_cancel_fail_before_birth()
         let d = compile(&r, &ctx, "fallback");
         let error = publish_native_documents_with_authored_references(
             ctx.snapshot(),
-            &write,
+            &principal,
             &[input(&d, "a")],
             limits(),
         )
@@ -315,7 +301,7 @@ async fn invalid_metadata_caps_duplicates_and_cancel_fail_before_birth()
     assert!(
         publish_native_documents_with_authored_references(
             ctx.snapshot(),
-            &write,
+            &principal,
             &[input(&d, "a")],
             capped
         )
@@ -327,7 +313,7 @@ async fn invalid_metadata_caps_duplicates_and_cancel_fail_before_birth()
     assert!(
         publish_native_documents_with_authored_references(
             ctx.snapshot(),
-            &write,
+            &principal,
             &[input(&d, "a")],
             capped
         )
@@ -337,7 +323,7 @@ async fn invalid_metadata_caps_duplicates_and_cancel_fail_before_birth()
     assert!(
         publish_native_documents_with_authored_references(
             ctx.snapshot(),
-            &write,
+            &principal,
             &[input(&d, "a"), input(&d, "a")],
             limits()
         )
@@ -348,7 +334,7 @@ async fn invalid_metadata_caps_duplicates_and_cancel_fail_before_birth()
     assert!(
         publish_native_documents_with_authored_references(
             ctx.snapshot(),
-            &write,
+            &principal,
             &[input(&d, "a")],
             limits()
         )
@@ -369,11 +355,7 @@ async fn ordinary_first_publisher_remains_incomplete_despite_yaml_metadata()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let principal = f.principal();
     let r = capture(
         &f,
         &ctx,
@@ -381,13 +363,11 @@ async fn ordinary_first_publisher_remains_incomplete_despite_yaml_metadata()
         "---\nreferences: []\n---\nOrdinary remains incomplete\n",
     );
     let d = compile(&r, &ctx, "fallback");
-    publish_native_documents(ctx.snapshot(), &write, &[input(&d, "a")], limits()).await?;
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
+    publish_native_documents(ctx.snapshot(), &principal, &[input(&d, "a")], limits()).await?;
     let KnowledgeReferencesRead::Published { read: result, .. } =
         read_native_knowledge_reference_query(
             ctx.snapshot(),
-            &read,
+            &principal,
             KnowledgeReferenceQuery {
                 outgoing: Some("a"),
                 incoming: None,
@@ -404,15 +384,7 @@ async fn ordinary_first_publisher_remains_incomplete_despite_yaml_metadata()
     assert!(!result.coverage.knowledge_source_complete);
     assert_eq!(result.warnings.len(), 1);
     let complete = Fixture::new(&ctx);
-    let issuer = complete.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&complete.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let write = auth.admit_authenticated_write(
-        &caller,
-        &ctx,
-        complete.scope(),
-        ProjectWriteOperation::Knowledge,
-    )?;
+    let principal = complete.principal();
     let authored = page("a", &[]);
     let rows = h::prepare(ctx.snapshot(), &[authored], &[], hlimits())?;
     let fields = [KnowledgeReferenceFields {
@@ -426,20 +398,20 @@ async fn ordinary_first_publisher_remains_incomplete_despite_yaml_metadata()
     }];
     let refs =
         prepare_knowledge_references(ctx.snapshot(), &rows, &fields, write_limits().content)?;
-    publish_native_authored_with_references(ctx.snapshot(), &write, &rows, &refs, write_limits())
-        .await?;
-    let read = auth.admit_authenticated_read(
-        &caller,
-        &ctx,
-        complete.scope(),
-        ProjectReadModule::Knowledge,
-    )?;
-    let (_, documents) = read_docs(ctx.snapshot(), &read).await;
+    publish_native_authored_with_references(
+        ctx.snapshot(),
+        &principal,
+        &rows,
+        &refs,
+        write_limits(),
+    )
+    .await?;
+    let (_, documents) = read_docs(ctx.snapshot(), &principal).await;
     assert_eq!(documents[0].body, authored.body.unwrap());
     let KnowledgeReferencesRead::Published { read: result, .. } =
         read_native_knowledge_reference_query(
             ctx.snapshot(),
-            &read,
+            &principal,
             KnowledgeReferenceQuery {
                 outgoing: Some("a"),
                 incoming: None,

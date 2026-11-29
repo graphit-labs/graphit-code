@@ -24,7 +24,7 @@ mod reusable;
 use metadata::decode as decode_semantic_metadata;
 pub(crate) mod search;
 mod stream;
-use graphit_auth::{ProjectReadAdmission, ProjectWriteAdmission};
+use graphit_auth::{AuthError, Principal};
 use graphit_core::{artifact_store::PublicationScope, file_io::SnapshotContext};
 use lance::dataset::scanner::DatasetRecordBatchStream;
 use lance_linalg::distance::DistanceType;
@@ -266,7 +266,6 @@ struct DocumentCursor {
 }
 /// Owns the retained Source/NN SDK pins and the document cursor.
 pub struct KnowledgeEmbeddingCapture {
-    original: Arc<SnapshotContext>,
     scope: PublicationScope,
     branch: Option<String>,
     corpus: index::LocalKnowledgeCorpus,
@@ -286,9 +285,9 @@ impl KnowledgeEmbeddingCapture {
     pub fn recheck(
         &self,
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        principal: &Principal,
     ) -> Result<(), KnowledgeEmbeddingError> {
-        self.read(original, admission)
+        self.read(original, principal)
     }
 
     /// Read certified reusable vectors from this capture's retained semantic pin.
@@ -296,7 +295,7 @@ impl KnowledgeEmbeddingCapture {
     pub async fn read_reusable_embedding_batch(
         &self,
         original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
+        read: &Principal,
         identity: &KnowledgeEmbeddingIdentity,
         inputs: &[KnowledgeEmbeddingInput<'_>],
     ) -> Result<RecordBatch, KnowledgeEmbeddingError> {
@@ -311,12 +310,10 @@ impl KnowledgeEmbeddingCapture {
     pub async fn next_documents(
         &self,
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        principal: &Principal,
     ) -> Result<Option<Vec<KnowledgeDocument>>, KnowledgeEmbeddingError> {
-        next_documents_guarded(original, self.view(), None, || {
-            self.read(original, admission)
-        })
-        .await
+        self.read(original, principal)?;
+        next_documents_guarded(original, self.view(), None, || Ok(original.check()?)).await
     }
     fn complete_documents(&self) -> Result<(), KnowledgeEmbeddingError> {
         complete_document_cursor(&self.documents)
@@ -326,17 +323,17 @@ impl KnowledgeEmbeddingCapture {
     pub async fn read_selected_documents(
         &self,
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        principal: &Principal,
         slugs: &[&str],
     ) -> Result<
         crate::knowledge_search::KnowledgeSelectedDocuments,
         crate::knowledge_search::KnowledgeSearchError,
     > {
         use crate::knowledge_search::{self as query, KnowledgeSearchError as E};
-        self.read(original, admission).map_err(E::Capture)?;
+        self.read(original, principal).map_err(E::Capture)?;
         let graphit_core::artifact_store::StoreOwner::Project { project_id } = self.scope.owner()
         else {
-            return Err(index::KnowledgeIndexError::WrongAdmission.into());
+            return Err(index::KnowledgeIndexError::Auth(AuthError::Denied).into());
         };
         query::read_selected_validated(
             original,
@@ -346,7 +343,7 @@ impl KnowledgeEmbeddingCapture {
             Some(*project_id),
             slugs,
             self.read_limits,
-            || self.read(original, admission).map_err(E::Capture),
+            || Ok(original.check().map_err(index::KnowledgeIndexError::from)?),
         )
         .await
     }
@@ -357,13 +354,13 @@ impl KnowledgeEmbeddingCapture {
     pub fn spawn_source_clone(
         &self,
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        principal: &Principal,
         stage: tempfile::TempDir,
     ) -> Result<
         tokio::task::JoinHandle<io::Result<crate::lance_module_store::NativeModuleClone>>,
         KnowledgeEmbeddingError,
     > {
-        self.read(original, admission)?;
+        self.read(original, principal)?;
         self.complete_documents()?;
         if self.selected.is_some() {
             return Err(KnowledgeEmbeddingError::InvalidInput(
@@ -409,37 +406,27 @@ impl KnowledgeEmbeddingCapture {
             )
         })
     }
-    fn check_request(
-        &self,
-        original: &Arc<SnapshotContext>,
-    ) -> Result<(), KnowledgeEmbeddingError> {
-        if !Arc::ptr_eq(original, &self.original) {
-            return Err(index::KnowledgeIndexError::DifferentRequest.into());
-        }
-        original.check()?;
-        Ok(())
-    }
     fn read(
         &self,
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        principal: &Principal,
     ) -> Result<(), KnowledgeEmbeddingError> {
-        let project = index::check_read_project(original, admission)?;
+        let project = index::check_read_project(original, principal)?;
         if project.scope != &self.scope || branch(project.version.lance_branch()) != self.branch {
-            return Err(index::KnowledgeIndexError::WrongAdmission.into());
+            return Err(index::KnowledgeIndexError::Auth(AuthError::Denied).into());
         }
-        self.check_request(original)
+        Ok(())
     }
     fn write(
         &self,
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        principal: &Principal,
     ) -> Result<(), KnowledgeEmbeddingError> {
-        let project = index::check_write_project(original, admission)?;
+        let project = index::check_write_project(original, principal)?;
         if project.scope != &self.scope || branch(project.version.lance_branch()) != self.branch {
-            return Err(index::KnowledgeIndexError::WrongAdmission.into());
+            return Err(index::KnowledgeIndexError::Auth(AuthError::Denied).into());
         }
-        self.check_request(original)
+        Ok(())
     }
 }
 pub enum KnowledgeEmbeddingRead {
@@ -673,17 +660,17 @@ async fn matching_stored_rows(
 
 pub async fn capture_knowledge_embedding_corpus(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     limits: KnowledgeIndexReadLimits,
 ) -> Result<KnowledgeEmbeddingRead, KnowledgeEmbeddingError> {
-    capture_selection(original, admission, None, limits).await
+    capture_selection(original, principal, None, limits).await
 }
 
 /// Capture only requested Source documents for one independently confirmed NN batch.
 /// This retains genuine Source/semantic pins, authorization and the selected SDK EOF.
 pub async fn capture_knowledge_embedding_selection(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     slugs: &BTreeSet<String>,
     limits: KnowledgeIndexReadLimits,
 ) -> Result<KnowledgeEmbeddingRead, KnowledgeEmbeddingError> {
@@ -693,25 +680,25 @@ pub async fn capture_knowledge_embedding_selection(
     {
         return Err(KnowledgeEmbeddingError::InvalidInput("slugs"));
     }
-    capture_selection(original, admission, Some(slugs), limits).await
+    capture_selection(original, principal, Some(slugs), limits).await
 }
 
 async fn capture_selection(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     selection: Option<&BTreeSet<String>>,
     limits: KnowledgeIndexReadLimits,
 ) -> Result<KnowledgeEmbeddingRead, KnowledgeEmbeddingError> {
-    let project = index::check_read_project(original, admission)?;
+    let project = index::check_read_project(original, principal)?;
     let scope = project.scope;
     let corpus = index::local_corpus(scope)?;
     let branch = branch(project.version.lance_branch());
     if !graphit_core::local_files::directory_exists(&corpus.path)? {
-        index::check_read(original, admission)?;
+        original.check()?;
         return Ok(KnowledgeEmbeddingRead::NoCorpus);
     };
     let before = || {
-        index::check_read(original, admission)?;
+        original.check()?;
 
         Ok(())
     };
@@ -722,7 +709,7 @@ async fn capture_selection(
     index::semantic::dimensions(pin.schema())?;
     let source = pin;
     let graphit_core::artifact_store::StoreOwner::Project { project_id } = scope.owner() else {
-        return Err(index::KnowledgeIndexError::WrongAdmission.into());
+        return Err(index::KnowledgeIndexError::Auth(AuthError::Denied).into());
     };
     let selected_scan = || {
         let mut scanner = source.scan();
@@ -765,7 +752,6 @@ async fn capture_selection(
     };
     let source_generation = index::generation(&uri, &source);
     let capture = KnowledgeEmbeddingCapture {
-        original: Arc::clone(original),
         scope: scope.clone(),
         branch,
         corpus,
@@ -787,7 +773,6 @@ async fn capture_selection(
         selected: selection.cloned(),
         semantic_identity,
     };
-    capture.read(original, admission)?;
     Ok(KnowledgeEmbeddingRead::Published(Box::new(capture)))
 }
 fn validate_inputs(
@@ -848,18 +833,18 @@ pub fn native_knowledge_embedding_schema(identity: &KnowledgeEmbeddingIdentity) 
 /// Encode one borrowed vector batch under the real write admission.
 pub fn encode_native_knowledge_embedding_batch(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     identity: &KnowledgeEmbeddingIdentity,
     rows: &[KnowledgeEmbeddingRow<'_>],
     limits: KnowledgeIndexWriteLimits,
 ) -> Result<RecordBatch, KnowledgeEmbeddingError> {
-    index::check_write(original, admission)?;
+    index::check_write_project(original, principal)?;
     if identity.projection_recipe.len() > limits.content.max_identifier_bytes.get() {
         return Err(KnowledgeEmbeddingError::InvalidInput("recipe"));
     }
     let mut seen = BTreeSet::new();
     for row in rows {
-        index::check_write(original, admission)?;
+        original.check()?;
         if row.input.slug.is_empty()
             || row.input.slug.len() > limits.content.max_identifier_bytes.get()
         {
@@ -870,19 +855,19 @@ pub fn encode_native_knowledge_embedding_batch(
         }
     }
     let batch = encode(identity, rows)?;
-    index::check_write(original, admission)?;
+    original.check()?;
     Ok(batch)
 }
 pub async fn publish_knowledge_embeddings(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     capture: &KnowledgeEmbeddingCapture,
     identity: &KnowledgeEmbeddingIdentity,
     rows: &[KnowledgeEmbeddingRow<'_>],
     mode: KnowledgeEmbeddingWriteMode,
     limits: KnowledgeIndexWriteLimits,
 ) -> Result<KnowledgeEmbeddingPublication, KnowledgeEmbeddingError> {
-    capture.write(original, admission)?;
+    capture.write(original, principal)?;
     let inputs: Vec<_> = rows.iter().map(|row| row.input).collect();
     validate_inputs(
         capture,
@@ -890,12 +875,12 @@ pub async fn publish_knowledge_embeddings(
         matches!(mode, KnowledgeEmbeddingWriteMode::ReplaceComplete),
     )?;
     let batch =
-        encode_native_knowledge_embedding_batch(original, admission, identity, rows, limits)?;
+        encode_native_knowledge_embedding_batch(original, principal, identity, rows, limits)?;
     let input = Box::pin(crate::lance_module_store::RecordBatchStreamAdapter::new(
         batch.schema(),
         futures::stream::iter([Ok(batch)]),
     ));
-    publish_knowledge_embeddings_stream(original, admission, capture, identity, input, mode, limits)
+    publish_knowledge_embeddings_stream(original, principal, capture, identity, input, mode, limits)
         .await
 }
 
@@ -920,35 +905,37 @@ pub enum KnowledgeEmbeddingSearchReadiness {
 /// Reuse the actual capture/cursor/identity/coverage guards before a Query RPC.
 pub fn knowledge_embedding_search_readiness(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     capture: &KnowledgeEmbeddingCapture,
     identity: &KnowledgeEmbeddingIdentity,
     current_inputs: &[KnowledgeEmbeddingInput<'_>],
 ) -> Result<KnowledgeEmbeddingSearchReadiness, KnowledgeEmbeddingError> {
+    capture.read(original, principal)?;
     read_search_readiness(capture.view(), identity, current_inputs, || {
-        capture.read(original, admission)
+        Ok(original.check()?)
     })
 }
 
 pub async fn query_knowledge_embeddings(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     capture: &KnowledgeEmbeddingCapture,
     identity: &KnowledgeEmbeddingIdentity,
     current_inputs: &[KnowledgeEmbeddingInput<'_>],
     query: KnowledgeEmbeddingQuery<'_>,
 ) -> Result<KnowledgeSemanticQuery, KnowledgeEmbeddingError> {
+    capture.read(original, principal)?;
     query_embedding_pin(capture.view(), identity, current_inputs, query, || {
-        capture.read(original, admission)
+        Ok(original.check()?)
     })
     .await
 }
 pub async fn resolve_knowledge_embedding_publication(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     recovery: &KnowledgeEmbeddingRecoveryKey,
 ) -> Result<KnowledgeEmbeddingResolution, KnowledgeEmbeddingError> {
-    let project = index::check_read_project(original, admission)?;
+    let project = index::check_read_project(original, principal)?;
     let scope = project.scope;
     let corpus = index::local_corpus(scope)?;
     let branch = branch(project.version.lance_branch());
@@ -958,7 +945,7 @@ pub async fn resolve_knowledge_embedding_publication(
         return Err(KnowledgeEmbeddingError::InvalidInput("recovery binding"));
     }
     let before = || -> Result<(), KnowledgeEmbeddingError> {
-        index::check_read(original, admission)?;
+        original.check()?;
 
         Ok(())
     };

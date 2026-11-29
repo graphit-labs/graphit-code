@@ -9,12 +9,10 @@ use graphit_core::{
         CapturedSourceReader, ProjectIgnoreCriteria, ProjectSelectionCriteria,
         ProjectSelectionLimits, PublicationScope, SourceReadLimits,
     },
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
     brand::Brand,
     file_lock::Cancellation,
     installation_identity::InstallationId,
     module_settings::Module,
-    native_path::NativePath,
     project_paths::{InstallationPaths, ProjectPaths},
     runtime_key::RuntimeKeyOwner,
     version_context::{Checkout, VersionContext},
@@ -30,11 +28,7 @@ use graphit_data::knowledge_document_update::{
 };
 use graphit_data::knowledge_embeddings::*;
 use graphit_data::{knowledge_document_projection as h, knowledge_index::*};
-use graphit_hub::{
-    ArtifactType, NativeBinding, ProjectionLimits, SourceOrigin, SourceRecord, SourceRef,
-    native::{ContentLimits, Role, RoleCredentialReference},
-    policy::RequestContext,
-};
+use graphit_hub::{native::ContentLimits, policy::RequestContext};
 use std::{
     num::{NonZeroU32, NonZeroUsize},
     path::PathBuf,
@@ -44,14 +38,15 @@ use std::{
 
 // Retain this fixture's real Local SDK and connection fault injection while the
 // production Knowledge pipeline consumes provider-independent vector callbacks.
-struct LocalInference<'a, 'lease> {
+struct LocalInference<'a> {
     client: &'a graphit_daemon::model_service::ModelServiceClient,
-    lease: &'a LocalServiceLease<'lease>,
+    lease: &'a Service,
+    original: &'a graphit_core::file_io::SnapshotContext,
     runtime: &'a RuntimeKeyOwner,
     expected: &'a graphit_daemon::model_service::ExpectedModel,
     rpc_timeout: Duration,
 }
-impl LocalInference<'_, '_> {
+impl LocalInference<'_> {
     fn pipeline<'a>(&self, metadata: &'a EmbeddingMetadata) -> KnowledgeSemanticModel<'a> {
         let mut batch_limits = self.client.limits();
         if self.expected.embedding_is_scalar() {
@@ -73,7 +68,14 @@ impl LocalInference<'_, '_> {
         F: std::future::Future<Output = std::io::Result<S>>,
     {
         self.client
-            .embed(self.lease, self.runtime, self.expected, operation, connect)
+            .embed(
+                self.lease,
+                self.original,
+                self.runtime,
+                self.expected,
+                operation,
+                connect,
+            )
             .await
             .map(|output| output.vectors)
     }
@@ -97,13 +99,6 @@ fn request(cancel: &Cancellation) -> RequestContext<'_> {
     )
     .unwrap()
 }
-fn issuer_limits() -> IssuerLimits {
-    IssuerLimits {
-        max_permissions: 64,
-        max_scope_bytes: 65536,
-        max_parent_bearer_bytes: 1024,
-    }
-}
 fn permissions() -> Vec<Permission> {
     vec![
         Permission::Read(Module::Memory),
@@ -120,7 +115,6 @@ fn permissions() -> Vec<Permission> {
 
 struct Fixture {
     _dir: tempfile::TempDir,
-    root: PathBuf,
     runtime: Arc<RuntimeKeyOwner>,
     installation: PublicationScope,
 
@@ -173,7 +167,6 @@ impl Fixture {
         );
         Self {
             _dir: dir,
-            root,
             runtime,
             installation,
 
@@ -186,56 +179,18 @@ impl Fixture {
     fn realm(&self) -> &PublicationScope {
         &self.installation
     }
-    fn scope(&self) -> ScopeInput<'_> {
-        ScopeInput {
-            installation: self.realm(),
-            project: Some(ProjectSelection {
+    /// The installation owner acting in this fixture's PROJECT.
+    fn principal(&self, issuer: &RoleIssuer) -> Principal {
+        issuer
+            .installation_principal()
+            .with_project(ProjectSelection {
                 scope: &self.project,
                 version: &self.version,
-            }),
-            providers: &[],
-            binding: NativeBinding::KiroV3,
-            global_version: "",
-        }
+            })
+            .unwrap()
     }
     fn issuer(&self, ctx: &RequestContext<'_>) -> RoleIssuer {
         self.issuer_with_direct(ctx, None, "fixture-weights-r1")
-    }
-    fn profile_store(&self, ctx: &RequestContext<'_>) -> Arc<AuthStore> {
-        let paths = InstallationPaths::resolve(
-            self.installation.brand().clone(),
-            &self.root,
-            None,
-            Some(self.installation.owner_root()),
-        )
-        .unwrap();
-        let scope = PublicationScope::installation(
-            &paths,
-            InstallationId::new("local-installation").unwrap(),
-            [self.installation.owner_root().to_owned()],
-        )
-        .unwrap();
-        let physical = AuthDocumentStore::new(
-            scope.owner_root().to_owned(),
-            AuthDocumentLimits::new(4096).unwrap(),
-            ctx.snapshot(),
-        )
-        .unwrap();
-        Arc::new(
-            AuthStore::new(
-                physical,
-                ProfileLimits {
-                    bytes: 4096,
-                    nodes: 4096,
-                    scalar_bytes: 256,
-                    collection_entries: 64,
-                    providers: 16,
-                    profiles: 16,
-                },
-                ctx,
-            )
-            .unwrap(),
-        )
     }
     fn issuer_with_direct(
         &self,
@@ -243,135 +198,36 @@ impl Fixture {
         endpoint: Option<&str>,
         model_revision: &str,
     ) -> RoleIssuer {
-        let local = self.profile_store(ctx);
-        if local
-            .load(ctx)
+        let _ = (ctx, model_revision);
+        let store = Arc::new(
+            AuthStore::new(self.installation.owner_root(), ProfileLimits::default()).unwrap(),
+        );
+        if store
+            .load()
             .unwrap()
             .document()
             .provider("service")
             .is_none()
         {
-            install_service_profile(&local, ctx, endpoint);
+            install_service_profile(&store, endpoint);
         }
-        let local_rules = [
-            ServiceRuleInput::Local {
-                origin: ServiceOrigin::Runtime,
-                provider: "service",
-                purpose: ServicePurpose::Embedding,
-                execution: cpu(),
-            },
-            ServiceRuleInput::Local {
-                origin: ServiceOrigin::Runtime,
-                provider: "service",
-                purpose: ServicePurpose::Rerank,
-                execution: cpu(),
-            },
-        ];
-        let remote_rules = endpoint.map(|endpoint| {
-            [ServiceRuleInput::Remote {
-                origin: ServiceOrigin::Runtime,
-                binding: RemoteServiceBindingInput::Direct {
-                    provider: "service",
-                    purpose: ServicePurpose::Embedding,
-                    protocol: DirectProtocol::OpenAi,
-                    endpoint,
-                    model: "fixture-embedding",
-                    model_revision,
-                    recipe: "fixture-query-document-v1",
-                    dimensions: 4,
-                    request_dimensions: None,
-                    batch_endpoint: None,
-                },
-                credential: CredentialSource::DirectKey,
-                incoming: None,
-            }]
-        });
-        let rules = remote_rules
-            .as_ref()
-            .map_or(local_rules.as_slice(), |rules| rules.as_slice());
-        let mut perms = permissions();
+        let mut runtime = permissions();
         if endpoint.is_some() {
-            perms.push(Permission::External(ExternalEffect::RemoteRequest));
+            runtime.push(Permission::External(ExternalEffect::RemoteRequest));
         }
-        let source = SourceAuthorityPolicy {
-            ordinary: &perms,
-            administrative: &perms,
-            sessions: AdminSessionPolicy {
-                lifetime: Duration::from_secs(3600),
-                maximum: Duration::from_secs(3600),
-            },
-        };
-        let policy = IssuerAuthorityPolicy::new(
-            source,
-            source,
-            issuer_limits(),
-            ServiceAuthorityInput {
-                rules,
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 65536,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap();
         RoleIssuer::new(
             self.realm(),
             self.runtime.clone(),
-            local,
-            policy,
-            TtlPolicy {
-                ttl: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-                refresh_margin: Duration::from_secs(120),
+            store,
+            AuthPolicy {
+                runtime,
+                ..AuthPolicy::default()
             },
-            ctx,
         )
         .unwrap()
     }
     fn secret(&self) -> String {
         std::fs::read_to_string(self.installation.owner_root().join("daemon/mcp.key")).unwrap()
-    }
-    fn issue(
-        &self,
-        issuer: &RoleIssuer,
-        parent: &AdminParent<'_>,
-        requested: &[Permission],
-    ) -> (RoleBearer, RoleCredentialReference) {
-        let source = SourceRef::restore(
-            SourceRecord {
-                remote_file_origin: None,
-                archive_sha256: None,
-                origin: SourceOrigin::LocalLink,
-                producer: "01KSH1CRFFG8Z74B5ZS78WW808".parse().unwrap(),
-                artifact_type: ArtifactType::Agent,
-                id: "roles/coordinator-main".into(),
-                physical_id: None,
-                version: "1.0.0".into(),
-                root: NativePath::new(self.root.clone()).unwrap(),
-            },
-            ProjectionLimits::new(128, 32, 128, 32).unwrap(),
-        )
-        .unwrap();
-        let perms = permissions();
-        let definition = RoleDefinition::new(
-            Role::Coordinator,
-            &source,
-            NativeBinding::KiroV3,
-            &perms,
-            [1; 32],
-            issuer_limits(),
-        )
-        .unwrap();
-        let reference = definition.reference().clone();
-        issuer.register_definition(parent, definition).unwrap();
-        let run = issuer
-            .start_run(parent, &self.scope(), Duration::from_secs(3600))
-            .unwrap();
-        let bearer = issuer
-            .issue(parent, &run, &reference, requested, &self.scope())
-            .unwrap();
-        (bearer, reference)
     }
 }
 fn content() -> KnowledgeIndexContentLimits {
@@ -441,10 +297,7 @@ use tokio::{
     task::JoinHandle,
 };
 use zeroize::Zeroizing;
-async fn capture(
-    ctx: &RequestContext<'_>,
-    read: &ProjectReadAdmission<'_>,
-) -> KnowledgeEmbeddingCapture {
+async fn capture(ctx: &RequestContext<'_>, read: &Principal) -> KnowledgeEmbeddingCapture {
     let capture = match capture_knowledge_embedding_corpus(ctx.snapshot(), read, read_limits())
         .await
         .unwrap()
@@ -463,7 +316,7 @@ async fn capture(
 
 async fn publish_pages(
     ctx: &RequestContext<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    write: &Principal,
     pages: &[h::AuthoredPageFields<'_>],
 ) {
     let prepared = h::prepare(ctx.snapshot(), pages, &[], hlimits()).unwrap();
@@ -475,8 +328,7 @@ async fn publish_pages(
 async fn reconcile_pages(
     f: &Fixture,
     ctx: &RequestContext<'_>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    read: &Principal,
     pages: &[h::AuthoredPageFields<'_>],
 ) -> KnowledgeGeneration {
     let docs = f.project.owner_root().join("docs");
@@ -539,7 +391,7 @@ async fn reconcile_pages(
         let batch =
             graphit_data::knowledge_first_publication::encode_native_knowledge_source_batch(
                 ctx.snapshot(),
-                write,
+                read,
                 &prepared,
                 &references,
                 write_limits(),
@@ -548,7 +400,6 @@ async fn reconcile_pages(
         expected = match reconcile_native_knowledge_source_file(
             ctx.snapshot(),
             read,
-            write,
             &expected,
             &source,
             batch,
@@ -570,7 +421,6 @@ async fn reconcile_pages(
     expected = match remove_native_knowledge_source_origins(
         ctx.snapshot(),
         read,
-        write,
         &expected,
         &source,
         &removed,
@@ -595,10 +445,9 @@ fn cpu() -> LocalExecution {
         device_id: 0,
     }
 }
-fn install_service_profile(store: &AuthStore, ctx: &RequestContext<'_>, endpoint: Option<&str>) {
-    let before = store.load(ctx).unwrap();
+fn install_service_profile(store: &AuthStore, endpoint: Option<&str>) {
     let result = store
-        .mutate(before, ctx, |doc, ctx| {
+        .mutate(|doc| {
             doc.add_provider(
                 "service".into(),
                 ProviderConfig {
@@ -627,15 +476,8 @@ fn install_service_profile(store: &AuthStore, ctx: &RequestContext<'_>, endpoint
                         source: S3Source::LocalCredentials,
                     },
                 },
-                doc.revision(),
                 1,
-                ctx,
             )?;
-            let expectation = ProfileExpectation {
-                document_revision: doc.revision(),
-                provider_revision: doc.provider("service").unwrap().revision(),
-                profile_revision: None,
-            };
             doc.replace_profile_data(
                 ProfileData {
                     name: "fixture".into(),
@@ -654,18 +496,13 @@ fn install_service_profile(store: &AuthStore, ctx: &RequestContext<'_>, endpoint
                         s3: None,
                     }),
                 },
-                expectation,
                 1,
-                ctx,
             )?;
-            doc.activate("fixture", doc.revision(), ctx)?;
+            doc.activate("fixture")?;
             Ok(())
         })
         .unwrap();
-    assert_eq!(
-        result,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-    );
+    assert_eq!(result, graphit_auth::store::AuthPublicationEffect::Applied);
 }
 
 fn model_config(
@@ -823,28 +660,11 @@ async fn authorized_gguf_scenario() {
     );
     let f = Fixture::new(&ctx, pinned.parent().expect("pinned model directory"));
     let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue(&issuer, &parent, &permissions());
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)
-        .unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = selection.local().unwrap();
-    let mut rerank = issuer
-        .capture_service(&caller, ServicePurpose::Rerank)
-        .unwrap();
-    let rerank_lease = rerank.local().unwrap();
+    let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
+    let read = f.principal(&issuer);
+    let write = read.clone();
+    let lease = issuer.service(&caller, ServicePurpose::Embedding).unwrap();
+    let rerank_lease = issuer.service(&caller, ServicePurpose::Rerank).unwrap();
     let bundle = f.installation.owner_root().join("models/gemma α");
     std::fs::create_dir_all(&bundle).unwrap();
     std::fs::hard_link(pinned, bundle.join("model.gguf")).unwrap();
@@ -858,6 +678,7 @@ async fn authorized_gguf_scenario() {
     let model = LocalInference {
         client: &client,
         lease: &lease,
+        original: ctx.snapshot(),
         runtime: &f.runtime,
         expected: &expected,
         rpc_timeout: ctx.remaining().unwrap().unwrap(),
@@ -888,7 +709,6 @@ async fn authorized_gguf_scenario() {
         index_knowledge_semantics(
             ctx.snapshot(),
             &read,
-            &write,
             &model.pipeline(&EmbeddingMetadata::local(model.expected).unwrap()),
             KnowledgeEmbeddingWriteMode::Attach,
             index_limits(),
@@ -937,24 +757,6 @@ async fn authorized_gguf_scenario() {
     database.body = Some("Database indexes make queries efficient.\n");
     publish_pages(&ctx, &write, &[paris, database]).await;
 
-    let foreign = Arc::new(graphit_core::file_io::SnapshotContext::new(
-        ctx.snapshot().required_deadline().unwrap(),
-        cancel.clone(),
-    ));
-    assert!(matches!(
-        index_knowledge_semantics(
-            &foreign,
-            &read,
-            &write,
-            &model.pipeline(&EmbeddingMetadata::local(model.expected).unwrap()),
-            KnowledgeEmbeddingWriteMode::Attach,
-            index_limits(),
-            |operation| model.infer(operation, (failed_connect)())
-        )
-        .await
-        .unwrap_err(),
-        KnowledgeSemanticError::ForeignRequest
-    ));
     let expired = Arc::new(graphit_core::file_io::SnapshotContext::new(
         Instant::now() - Duration::from_secs(1),
         Cancellation::default(),
@@ -966,72 +768,10 @@ async fn authorized_gguf_scenario() {
 query_options(),
 read_limits(),
 |operation| model.infer(operation, (failed_connect)())).await.unwrap_err(), KnowledgeSemanticError::Request(ref e) if e.kind() == io::ErrorKind::TimedOut));
-    let task_read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Task)
-        .unwrap();
-    let task_write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Task)
-        .unwrap();
-    assert!(matches!(
-        query_knowledge_semantics(
-            ctx.snapshot(),
-            &task_read,
-            &model.pipeline(&EmbeddingMetadata::local(model.expected).unwrap()),
-            "Paris",
-            query_options(),
-            read_limits(),
-            |operation| model.infer(operation, (failed_connect)())
-        )
-        .await
-        .unwrap_err(),
-        KnowledgeSemanticError::InvalidAdmission
-    ));
-    assert!(matches!(
-        index_knowledge_semantics(
-            ctx.snapshot(),
-            &read,
-            &task_write,
-            &model.pipeline(&EmbeddingMetadata::local(model.expected).unwrap()),
-            KnowledgeEmbeddingWriteMode::Attach,
-            index_limits(),
-            |operation| model.infer(operation, (failed_connect)())
-        )
-        .await
-        .unwrap_err(),
-        KnowledgeSemanticError::InvalidAdmission
-    ));
-    let readonly_perms = [
-        Permission::Read(Module::Memory),
-        Permission::Read(Module::Task),
-        Permission::Read(Module::Knowledge),
-    ];
-    let readonly_run = issuer
-        .start_run(&parent, &f.scope(), Duration::from_secs(3600))
-        .unwrap();
-    let readonly = issuer
-        .issue(
-            &parent,
-            &readonly_run,
-            &reference,
-            &readonly_perms,
-            &f.scope(),
-        )
-        .unwrap();
-    let readonly_grant = issuer
-        .verify(readonly.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    assert!(
-        authority
-            .admit_read(&readonly_grant, &ctx, ProjectReadModule::Knowledge)
-            .is_ok()
-    );
-    assert!(matches!(
-        authority.admit_write(&readonly_grant, &ctx, ProjectWriteOperation::Knowledge),
-        Err(AuthError::Denied)
-    ));
     let error = client
         .embed(
             &rerank_lease,
+            ctx.snapshot(),
             &f.runtime,
             &expected,
             EmbedOperation {
@@ -1070,7 +810,6 @@ read_limits(),
     let error = index_knowledge_semantics(
         ctx.snapshot(),
         &read,
-        &write,
         &model.pipeline(&EmbeddingMetadata::local(model.expected).unwrap()),
         KnowledgeEmbeddingWriteMode::Attach,
         index_limits(),
@@ -1106,7 +845,6 @@ read_limits(),
     let failed_second = index_knowledge_semantics(
         ctx.snapshot(),
         &read,
-        &write,
         &model.pipeline(&EmbeddingMetadata::local(model.expected).unwrap()),
         KnowledgeEmbeddingWriteMode::Attach,
         index_limits(),
@@ -1183,7 +921,6 @@ read_limits(),
     let result = index_knowledge_semantics(
         ctx.snapshot(),
         &read,
-        &write,
         &model.pipeline(&EmbeddingMetadata::local(model.expected).unwrap()),
         KnowledgeEmbeddingWriteMode::Attach,
         two_documents,
@@ -1239,7 +976,6 @@ read_limits(),
             index_knowledge_semantics(
                 ctx.snapshot(),
                 &read,
-                &write,
                 &model.pipeline(&EmbeddingMetadata::local(model.expected).unwrap()),
                 mode,
                 two_documents,
@@ -1259,12 +995,11 @@ read_limits(),
     // One changed input reuses the other vector, then deletion-only prunes its
     // old row without reinferring the surviving input.
     paris.body = Some("Paris remains the capital of France after this edit.\n");
-    let mixed_generation = reconcile_pages(&f, &ctx, &read, &write, &[paris, database]).await;
+    let mixed_generation = reconcile_pages(&f, &ctx, &read, &[paris, database]).await;
     count_connections.store(0, Ordering::SeqCst);
     let mixed = index_knowledge_semantics(
         ctx.snapshot(),
         &read,
-        &write,
         &model.pipeline(&EmbeddingMetadata::local(model.expected).unwrap()),
         KnowledgeEmbeddingWriteMode::ReplaceComplete,
         index_limits(),
@@ -1311,11 +1046,10 @@ read_limits(),
         mixed_capture.semantic_generation(),
         corpus.semantic_generation()
     );
-    let pruned_generation = reconcile_pages(&f, &ctx, &read, &write, &[paris]).await;
+    let pruned_generation = reconcile_pages(&f, &ctx, &read, &[paris]).await;
     let pruned = index_knowledge_semantics(
         ctx.snapshot(),
         &read,
-        &write,
         &model.pipeline(&EmbeddingMetadata::local(model.expected).unwrap()),
         KnowledgeEmbeddingWriteMode::ReplaceComplete,
         index_limits(),
@@ -1346,7 +1080,7 @@ read_limits(),
         // Bounds apply to fresh inference; each iteration changes both inputs.
         paris.body = Some(bound);
         database.body = Some(bound);
-        reconcile_pages(&f, &ctx, &read, &write, &[paris, database]).await;
+        reconcile_pages(&f, &ctx, &read, &[paris, database]).await;
         let mut largest = 0;
         let KnowledgeEmbeddingRead::Published(source) =
             capture_knowledge_embedding_corpus(ctx.snapshot(), &read, read_limits())
@@ -1401,7 +1135,6 @@ read_limits(),
         let result = index_knowledge_semantics(
             ctx.snapshot(),
             &read,
-            &write,
             &bounded_model.pipeline(&EmbeddingMetadata::local(bounded_model.expected).unwrap()),
             KnowledgeEmbeddingWriteMode::ReplaceComplete,
             two_documents,
@@ -1505,7 +1238,6 @@ read_limits(),
         let result = index_knowledge_semantics(
             ctx.snapshot(),
             &read,
-            &write,
             &changed_model.pipeline(&EmbeddingMetadata::local(changed_model.expected).unwrap()),
             KnowledgeEmbeddingWriteMode::ReplaceComplete,
             index_limits(),
@@ -1579,7 +1311,7 @@ read_limits(),
     // generation and its pending vectors, without committing the partial batch.
     paris.body = Some("fresh Paris before second RPC cancellation");
     database.body = Some("fresh database before second RPC cancellation");
-    let before_cancel = reconcile_pages(&f, &ctx, &read, &write, &[paris, database]).await;
+    let before_cancel = reconcile_pages(&f, &ctx, &read, &[paris, database]).await;
     let current_model = LocalInference {
         expected: latest_expected.as_ref().unwrap(),
         ..model
@@ -1588,7 +1320,6 @@ read_limits(),
     let cancelled_batch = index_knowledge_semantics(
         ctx.snapshot(),
         &read,
-        &write,
         &current_model.pipeline(&EmbeddingMetadata::local(current_model.expected).unwrap()),
         KnowledgeEmbeddingWriteMode::ReplaceComplete,
         index_limits(),
@@ -1632,7 +1363,6 @@ read_limits(),
     cancel.cancel();
     assert!(matches!(index_knowledge_semantics(ctx.snapshot(),
 &read,
-&write,
 &model.pipeline(&EmbeddingMetadata::local(model.expected).unwrap()),
 KnowledgeEmbeddingWriteMode::Attach,
 index_limits(),
@@ -1670,24 +1400,10 @@ fn semantic_identifier_limit_preserves_data_cause_before_transport() {
                     let workspace = tempfile::tempdir().unwrap();
                     let f = Fixture::new(&ctx, workspace.path());
                     let issuer = f.issuer(&ctx);
-                    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-                    let admin = issuer.bootstrap_admin(&caller).unwrap();
-                    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-                    let (bearer, reference) = f.issue(&issuer, &parent, &permissions());
-                    let grant = issuer
-                        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-                        .unwrap();
-                    let authority = ProjectRecordAuthority::new(&issuer);
-                    let read = authority
-                        .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
-                        .unwrap();
-                    let write = authority
-                        .admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)
-                        .unwrap();
-                    let mut selection = issuer
-                        .capture_service(&caller, ServicePurpose::Embedding)
-                        .unwrap();
-                    let lease = selection.local().unwrap();
+                    let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
+                    let read = f.principal(&issuer);
+                    let write = read.clone();
+                    let lease = issuer.service(&caller, ServicePurpose::Embedding).unwrap();
                     let config = descriptor.config_with_original(&["embedding"], ctx.snapshot());
                     let expected = ExpectedModel::new(&config, "embedding", "service").unwrap();
                     let client =
@@ -1695,6 +1411,7 @@ fn semantic_identifier_limit_preserves_data_cause_before_transport() {
                     let model = LocalInference {
                         client: &client,
                         lease: &lease,
+                        original: ctx.snapshot(),
                         runtime: &f.runtime,
                         expected: &expected,
                         rpc_timeout: ctx.remaining().unwrap().unwrap(),
@@ -1801,13 +1518,11 @@ impl RemoteInference<'_> {
             .map_err(io::Error::other)?;
         let caller = self
             .issuer
-            .authenticate_runtime(raw, &request)
+            .authenticate_runtime(raw)
             .map_err(io::Error::other)?;
-        let mut selection = self
-            .issuer
-            .capture_service(&caller, ServicePurpose::Embedding)?;
+        let selection = self.issuer.service(&caller, ServicePurpose::Embedding)?;
         let result = graphit_app::embedding_service::embed(
-            &mut selection,
+            &selection,
             self.resources,
             self.metadata,
             operation,
@@ -1866,20 +1581,9 @@ async fn actual_direct_embedding_stream_scenario() {
     )
     .await;
     let issuer = f.issuer_with_direct(&ctx, Some(&http_fixture.origin), "fixture-weights-r1");
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue(&issuer, &parent, &permissions());
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)
-        .unwrap();
+    let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     let network = Limits {
         request_body_bytes: 65536,
         response_body_bytes: 65536,
@@ -1929,10 +1633,8 @@ async fn actual_direct_embedding_stream_scenario() {
         limits: graphit_ai::embedding::EmbeddingLimits::new(32, 65536, 4, 128, 32, 65536, 65536)
             .unwrap(),
     };
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let metadata = graphit_app::embedding_service::metadata(&mut selection, &resources)
+    let selection = issuer.service(&caller, ServicePurpose::Embedding).unwrap();
+    let metadata = graphit_app::embedding_service::metadata(&selection, &resources)
         .await
         .unwrap();
     assert_eq!(metadata.dimensions, 4);
@@ -1978,7 +1680,6 @@ async fn actual_direct_embedding_stream_scenario() {
     let first = index_knowledge_semantics_at_generation(
         ctx.snapshot(),
         &read,
-        &write,
         &batch_model,
         KnowledgeEmbeddingWriteMode::ReplaceComplete,
         initial_limits,
@@ -1997,7 +1698,7 @@ async fn actual_direct_embedding_stream_scenario() {
     };
     fields[0].body = Some("fresh batched one");
     fields[1].body = Some("fresh batched two");
-    source_generation = reconcile_pages(&f, &ctx, &read, &write, &fields).await;
+    source_generation = reconcile_pages(&f, &ctx, &read, &fields).await;
     let mut batch_limits = index_limits();
     batch_limits.read.batch_rows = NonZeroU32::new(2).unwrap();
     connections.store(0, Ordering::SeqCst);
@@ -2006,7 +1707,6 @@ async fn actual_direct_embedding_stream_scenario() {
     let batched = index_knowledge_semantics_at_generation(
         ctx.snapshot(),
         &read,
-        &write,
         &model,
         KnowledgeEmbeddingWriteMode::ReplaceComplete,
         batch_limits,
@@ -2051,7 +1751,6 @@ async fn actual_direct_embedding_stream_scenario() {
         let repeat = index_knowledge_semantics_at_generation(
             ctx.snapshot(),
             &read,
-            &write,
             &model,
             mode,
             batch_limits,
@@ -2071,7 +1770,6 @@ async fn actual_direct_embedding_stream_scenario() {
     assert!(
         matches!(index_knowledge_semantics_at_generation(ctx.snapshot(),
 &read,
-&write,
 &model,
 KnowledgeEmbeddingWriteMode::ReplaceComplete,
 index_limits(),
@@ -2082,13 +1780,12 @@ index_limits(),
     assert_eq!(connections.load(Ordering::SeqCst), 0);
 
     fields[1].body = Some("changed second input; first input is reusable");
-    source_generation = reconcile_pages(&f, &ctx, &read, &write, &fields).await;
+    source_generation = reconcile_pages(&f, &ctx, &read, &fields).await;
     let mut mixed_limits = index_limits();
     mixed_limits.read.batch_rows = NonZeroU32::new(2).unwrap();
     let mixed = index_knowledge_semantics_at_generation(
         ctx.snapshot(),
         &read,
-        &write,
         &model,
         KnowledgeEmbeddingWriteMode::ReplaceComplete,
         mixed_limits,
@@ -2128,12 +1825,11 @@ index_limits(),
     assert_eq!(previous.0.input_fingerprint, reused.0.input_fingerprint);
     assert_eq!(previous.1, reused.1);
 
-    source_generation = reconcile_pages(&f, &ctx, &read, &write, &fields[..1]).await;
+    source_generation = reconcile_pages(&f, &ctx, &read, &fields[..1]).await;
     connections.store(0, Ordering::SeqCst);
     let pruned = index_knowledge_semantics_at_generation(
         ctx.snapshot(),
         &read,
-        &write,
         &model,
         KnowledgeEmbeddingWriteMode::ReplaceComplete,
         index_limits(),
@@ -2162,12 +1858,11 @@ index_limits(),
 
     // The cached first batch is followed by an actual HTTP 503 for the fresh
     // input. A failed remote callback is never treated as a healthy EOF.
-    source_generation = reconcile_pages(&f, &ctx, &read, &write, &fields).await;
+    source_generation = reconcile_pages(&f, &ctx, &read, &fields).await;
     let late_attempts = AtomicUsize::new(0);
     let late = index_knowledge_semantics_at_generation(
         ctx.snapshot(),
         &read,
-        &write,
         &model,
         KnowledgeEmbeddingWriteMode::ReplaceComplete,
         index_limits(),
@@ -2217,7 +1912,6 @@ index_limits(),
     assert!(
         matches!(index_knowledge_semantics_at_generation(ctx.snapshot(),
 &read,
-&write,
 &limited,
 KnowledgeEmbeddingWriteMode::ReplaceComplete,
 index_limits(),
@@ -2247,35 +1941,22 @@ index_limits(),
     // recreate the actual issuer with the new binding, as after owner restart.
     drop(selection);
     fields[1].body = Some("Source delta confirmed before the provider is restarted");
-    source_generation = reconcile_pages(&f, &ctx, &read, &write, &fields).await;
+    source_generation = reconcile_pages(&f, &ctx, &read, &fields).await;
     let unchanged_one = capture(&ctx, &read)
         .await
         .read_selected_documents(ctx.snapshot(), &read, &["one"])
         .await
         .unwrap();
-    let store = f.profile_store(&ctx);
-    let mutation = store
-        .mutate(store.load(&ctx).unwrap(), &ctx, |document, original| {
+    let mutation = issuer
+        .store()
+        .mutate(|document| {
             let provider = document.provider("service").unwrap();
-            let previous = provider.revision();
             let mut config = provider.config().clone();
             let AiService::Direct { model_revision, .. } = &mut config.embedding else {
                 panic!("Direct fixture")
             };
             *model_revision = "fixture-weights-r2".into();
-            document.update_provider(
-                "service",
-                config,
-                document.revision(),
-                previous,
-                2,
-                original,
-            )?;
-            let expectation = ProfileExpectation {
-                document_revision: document.revision(),
-                provider_revision: document.provider("service").unwrap().revision(),
-                profile_revision: Some(document.profile("fixture").unwrap().revision()),
-            };
+            document.update_provider("service", config, 2)?;
             document.replace_profile_data(
                 ProfileData {
                     name: "fixture".into(),
@@ -2294,23 +1975,16 @@ index_limits(),
                         s3: None,
                     }),
                 },
-                expectation,
                 2,
-                original,
             )?;
-            document.activate("fixture", document.revision(), original)?;
+            document.activate("fixture")?;
             Ok(())
         })
         .unwrap();
     assert_eq!(
         mutation,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
+        graphit_auth::store::AuthPublicationEffect::Applied
     );
-    let old_caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    assert!(matches!(
-        issuer.capture_service(&old_caller, ServicePurpose::Embedding),
-        Err(ServiceUseError::Auth(AuthError::Denied))
-    ));
     assert_eq!(
         capture(&ctx, &read).await.source_generation(),
         &source_generation,
@@ -2318,23 +1992,12 @@ index_limits(),
     );
 
     let refreshed = f.issuer_with_direct(&ctx, Some(&http_fixture.origin), "fixture-weights-r2");
-    let fresh_caller = refreshed.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let authority = ProjectRecordAuthority::new(&refreshed);
-    let fresh_read = authority
-        .admit_authenticated_read(&fresh_caller, &ctx, f.scope(), ProjectReadModule::Knowledge)
+    let fresh_caller = refreshed.authenticate_runtime(&f.secret()).unwrap();
+    let fresh_read = f.principal(&refreshed);
+    let fresh_service = refreshed
+        .service(&fresh_caller, ServicePurpose::Embedding)
         .unwrap();
-    let fresh_write = authority
-        .admit_authenticated_write(
-            &fresh_caller,
-            &ctx,
-            f.scope(),
-            ProjectWriteOperation::Knowledge,
-        )
-        .unwrap();
-    let mut fresh_service = refreshed
-        .capture_service(&fresh_caller, ServicePurpose::Embedding)
-        .unwrap();
-    let fresh_metadata = graphit_app::embedding_service::metadata(&mut fresh_service, &resources)
+    let fresh_metadata = graphit_app::embedding_service::metadata(&fresh_service, &resources)
         .await
         .unwrap();
     assert_eq!(fresh_metadata.revision, "fixture-weights-r2");
@@ -2357,7 +2020,6 @@ index_limits(),
     let replaced = index_knowledge_semantics_selection(
         ctx.snapshot(),
         &fresh_read,
-        &fresh_write,
         &fresh_model,
         index_limits(),
         |operation| fresh_inference.infer(operation),
@@ -2408,7 +2070,6 @@ index_limits(),
     let repeated = index_knowledge_semantics_selection(
         ctx.snapshot(),
         &fresh_read,
-        &fresh_write,
         &fresh_model,
         index_limits(),
         |operation| fresh_inference.infer(operation),
@@ -2421,16 +2082,11 @@ index_limits(),
         KnowledgeSemanticIndexResult::Published(KnowledgeEmbeddingPublication::Unchanged)
     ));
     assert_eq!(fresh_calls.load(Ordering::SeqCst), 0);
-    assert!(matches!(
-        issuer.capture_service(&old_caller, ServicePurpose::Embedding),
-        Err(ServiceUseError::Auth(AuthError::Denied))
-    ));
 
     cancel.cancel();
     assert!(
         matches!(index_knowledge_semantics_at_generation(ctx.snapshot(),
 &read,
-&write,
 &model,
 KnowledgeEmbeddingWriteMode::ReplaceComplete,
 index_limits(),
@@ -2472,20 +2128,8 @@ fn null_vector_with_retained_identity_is_embedded_once_and_then_reused() {
                     let directory = tempfile::tempdir().unwrap();
                     let f = Fixture::new(&ctx, directory.path());
                     let issuer = f.issuer(&ctx);
-                    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-                    let admin = issuer.bootstrap_admin(&caller).unwrap();
-                    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-                    let (bearer, reference) = f.issue(&issuer, &parent, &permissions());
-                    let grant = issuer
-                        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-                        .unwrap();
-                    let authority = ProjectRecordAuthority::new(&issuer);
-                    let read = authority
-                        .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
-                        .unwrap();
-                    let write = authority
-                        .admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)
-                        .unwrap();
+                    let read = f.principal(&issuer);
+                    let write = read.clone();
                     publish_pages(&ctx, &write, &[page("a", &[])]).await;
                     let metadata = EmbeddingMetadata::remote(
                         [7; 32],
@@ -2504,7 +2148,6 @@ fn null_vector_with_retained_identity_is_embedded_once_and_then_reused() {
                     index_knowledge_semantics_selection(
                         ctx.snapshot(),
                         &read,
-                        &write,
                         &model,
                         index_limits(),
                         |operation| {
@@ -2559,7 +2202,6 @@ fn null_vector_with_retained_identity_is_embedded_once_and_then_reused() {
                     let filled = index_knowledge_semantics_selection(
                         ctx.snapshot(),
                         &read,
-                        &write,
                         &model,
                         index_limits(),
                         |operation| {
@@ -2609,7 +2251,6 @@ fn null_vector_with_retained_identity_is_embedded_once_and_then_reused() {
                     let repeated = index_knowledge_semantics_selection(
                         ctx.snapshot(),
                         &read,
-                        &write,
                         &model,
                         index_limits(),
                         |_| {

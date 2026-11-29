@@ -2,9 +2,7 @@
 use crate::{managed_roles, role_tool_server::RoleToolPolicy, source_server::SourcePolicy};
 use graphit_ai::{cli_codex_wire::CodexWireLimits, codex_completion::CompletionLimits};
 use graphit_auth::{
-    AdminSessionHandle, AuthError, IssuerLimits, Permission, ProjectReadModule,
-    ProjectRecordAuthority, ProjectSelection, ProjectWriteOperation, RoleDefinition, RunHandle,
-    ScopeInput,
+    AuthError, Permission, Principal, ProjectSelection, RoleDefinition, RunId, authorize,
 };
 use graphit_core::{
     artifact_store::PublicationScope,
@@ -22,7 +20,7 @@ use graphit_daemon::{
 };
 use graphit_hub::{
     ArtifactType, ConcreteVersion, NativeBinding, SourceRef,
-    native::{DocumentFormat, FieldValue, NativeDocument, Role, RoleCredentialReference},
+    native::{DocumentFormat, FieldValue, NativeDocument, Role},
     policy::RequestContext,
 };
 use graphit_process::Request;
@@ -104,11 +102,12 @@ struct Plan {
     agent: String,
     source: SourceRef,
     policy_hash: [u8; 32],
-    reference: RoleCredentialReference,
+    definition: RoleDefinition,
 }
+/// One Dream run: its role principal keeps the same Actor across attempts.
 struct RunResidual {
-    session: AdminSessionHandle,
-    run: RunHandle,
+    run: RunId,
+    principal: Principal,
 }
 #[derive(Default)]
 struct AttemptOwner {
@@ -157,18 +156,8 @@ impl ForegroundDream {
         let agent_version: Option<String> = config.get(&ConfigKey::new("dream.agent_version")?)?;
         let policy = RoleToolPolicy::capture(source_policy, config)?;
         let (_, id, version) = projects.get(selected).ok_or(io::ErrorKind::InvalidInput)?;
-        let caller = runtime_caller(&auth, original)?;
-        let session = auth
-            .issuer()
-            .bootstrap_admin(&caller)
-            .map_err(io::Error::other)?;
-        let parent = auth
-            .issuer()
-            .admin_parent(&caller, &session)
-            .map_err(io::Error::other)?;
-        parent
-            .authorize(Permission::Read(Module::Hub))
-            .map_err(io::Error::other)?;
+        let caller = auth.issuer().installation_principal();
+        authorize(&caller, Permission::Read(Module::Hub)).map_err(io::Error::other)?;
         let document = policy.source.registry.load()?;
         original.check()?;
         let artifact = if let Some(version) = &agent_version {
@@ -211,18 +200,8 @@ impl ForegroundDream {
             NativeBinding::Codex,
             &PERMISSIONS,
             policy_hash,
-            IssuerLimits {
-                max_permissions: policy.source.content.max_collection_entries,
-                max_scope_bytes: policy.source.content.max_input_bytes,
-                max_parent_bearer_bytes: policy.source.content.max_scalar_bytes,
-            },
         )
         .map_err(io::Error::other)?;
-        let reference = definition.reference().clone();
-
-        auth.issuer()
-            .register_or_reuse_hub_definition(&parent, definition)
-            .map_err(io::Error::other)?;
         let context = ProjectContext {
             id: *id,
             version: version.clone(),
@@ -240,7 +219,7 @@ impl ForegroundDream {
                 agent,
                 source,
                 policy_hash,
-                reference,
+                definition,
             }),
             stop: Cancellation::default(),
             started: false,
@@ -305,17 +284,17 @@ impl ForegroundDream {
         &self,
     ) -> Option<(
         &Application,
-        &RunHandle,
-        &AdminSessionHandle,
-        &RoleCredentialReference,
+        RunId,
+        &Principal,
+        &graphit_hub::native::RoleCredentialReference,
     )> {
         let owner = &self.jobs.first()?.exit.as_ref()?.owner;
         let run = owner.run.as_ref()?;
         Some((
             owner.application.as_ref()?,
-            &run.run,
-            &run.session,
-            &self.plan.reference,
+            run.run,
+            &run.principal,
+            self.plan.definition.reference(),
         ))
     }
     pub async fn next(&mut self) -> io::Result<()> {
@@ -420,38 +399,10 @@ impl Drop for ForegroundDream {
     }
 }
 
-fn runtime_caller<'a>(
-    auth: &'a DaemonAuth,
-    original: &'a RequestContext<'a>,
-) -> io::Result<graphit_auth::AuthenticatedCaller<'a>> {
-    let key = auth
-        .runtime()
-        .check(original.snapshot())
-        .map_err(io::Error::other)?;
-    let raw = std::str::from_utf8(key.secret(original.snapshot()).map_err(io::Error::other)?)
-        .map_err(io::Error::other)?;
-    auth.issuer()
-        .authenticate_runtime(raw, original)
-        .map_err(io::Error::other)
-}
-fn cleanup_deadline(plan: &Plan) -> io::Result<Instant> {
-    Instant::now()
-        .checked_add(plan.policy.source.timeout)
-        .ok_or_else(|| io::ErrorKind::InvalidInput.into())
-}
 fn close_run(plan: &Plan, run: &RunResidual) -> io::Result<()> {
-    let stop = Cancellation::default();
-    let original = RequestContext::new(plan.policy.source.content, &stop, cleanup_deadline(plan)?)
-        .map_err(io::Error::other)?;
-    let caller = runtime_caller(&plan.auth, &original)?;
-    let parent = plan
-        .auth
-        .issuer()
-        .admin_parent(&caller, &run.session)
-        .map_err(io::Error::other)?;
     plan.auth
         .issuer()
-        .close_run(&parent, &run.run)
+        .close_run(run.run)
         .map_err(io::Error::other)
 }
 fn capture_agent(
@@ -691,64 +642,35 @@ async fn perform(
     .map_err(io::Error::other)?;
     let (paths, id, version) = &plan.projects[plan.selected];
     let captured = PublicationScope::project(paths, *id)?;
-
-    let scope = || ScopeInput {
-        installation: plan.auth.installation(),
-        project: Some(ProjectSelection {
-            scope: &captured,
-            version,
-        }),
-        providers: &[],
-        binding: NativeBinding::Codex,
-        global_version: "",
-    };
-    let caller = runtime_caller(&plan.auth, &original)?;
+    let issuer = plan.auth.issuer();
+    let caller = issuer.installation_principal();
     if owner.run.is_none() {
-        let session = plan
-            .auth
-            .issuer()
-            .bootstrap_admin(&caller)
+        let issued = issuer
+            .issue_role(
+                &caller,
+                &plan.definition,
+                ProjectSelection {
+                    scope: &captured,
+                    version,
+                },
+                &PERMISSIONS,
+                plan.settings.duration,
+            )
             .map_err(io::Error::other)?;
-        let parent = plan
-            .auth
-            .issuer()
-            .admin_parent(&caller, &session)
+        let principal = issuer
+            .verify_role(issued.bearer.expose_for_transport())
             .map_err(io::Error::other)?;
-        let run = plan
-            .auth
-            .issuer()
-            .start_run(&parent, &scope(), plan.settings.duration)
-            .map_err(io::Error::other)?;
-        owner.run = Some(RunResidual { session, run });
+        owner.run = Some(RunResidual {
+            run: issued.run,
+            principal,
+        });
     }
-    let run = owner.run.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
-    let parent = plan
-        .auth
-        .issuer()
-        .admin_parent(&caller, &run.session)
-        .map_err(io::Error::other)?;
-    let bearer = plan
-        .auth
-        .issuer()
-        .issue(&parent, &run.run, &plan.reference, &PERMISSIONS, &scope())
-        .map_err(io::Error::other)?;
-    let grant = plan
-        .auth
-        .issuer()
-        .verify(
-            bearer.expose_for_transport(),
-            &plan.reference,
-            scope(),
-            &original,
-        )
-        .map_err(io::Error::other)?;
-    let authority = ProjectRecordAuthority::new(plan.auth.issuer());
-    let read = authority
-        .admit_read(&grant, &original, ProjectReadModule::Memory)
-        .map_err(io::Error::other)?;
-    let write = authority
-        .admit_write(&grant, &original, ProjectWriteOperation::FencedMemory)
-        .map_err(io::Error::other)?;
+    let principal = &owner
+        .run
+        .as_ref()
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .principal
+        .clone();
     let agent = capture_agent(&plan.source, &original)?;
     let authored = agent.body.as_deref().ok_or(io::ErrorKind::NotFound)?;
     if <[u8; 32]>::from(Sha256::digest(authored.as_bytes())) != plan.policy_hash {
@@ -760,7 +682,7 @@ async fn perform(
     if owner.application.is_none() {
         let memories = match NativeMemoryStore::list(
             original.snapshot(),
-            &read,
+            principal,
             MemoryListFilter::default(),
             plan.policy.memory_read,
         )
@@ -819,11 +741,11 @@ async fn perform(
         let config = read_codex_config(paths.root(), &original)?;
         let overrides = mcp_override(config.as_deref(), &plan.policy, &original)?;
 
-        parent
-            .authorize(Permission::External(
-                graphit_auth::ExternalEffect::NativeLaunch,
-            ))
-            .map_err(io::Error::other)?;
+        authorize(
+            &caller,
+            Permission::External(graphit_auth::ExternalEffect::NativeLaunch),
+        )
+        .map_err(io::Error::other)?;
         let cwd = tempfile::Builder::new()
             .prefix("graphit-dream-")
             .tempdir()?;
@@ -906,7 +828,7 @@ async fn perform(
         .application
         .as_mut()
         .ok_or(io::ErrorKind::InvalidInput)?
-        .apply(original.snapshot(), &read, &write, plan.policy.memory_write)
+        .apply(original.snapshot(), principal, plan.policy.memory_write)
         .await
         .map_err(|e| io::Error::other(DreamCause::Memory(e)))
 }

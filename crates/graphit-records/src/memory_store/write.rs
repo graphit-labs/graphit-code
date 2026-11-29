@@ -3,7 +3,7 @@ use crate::reference_projection::{
     AuthoredReferenceEntry, AuthoredReferenceUpdate, AuthoredReferencesField, LogicalScope,
     ReferenceCandidate, SourceNamespace, project_authored_references,
 };
-use graphit_auth::ProjectWriteAdmission;
+use graphit_auth::Principal;
 use graphit_core::{file_io::SnapshotContext, file_lock::FileLock, project_identity::ProjectId};
 use graphit_data::lance_branch_store::{BranchSnapshot, LanceBranchStore};
 use std::{
@@ -136,8 +136,8 @@ pub(crate) fn input_budget(
     original.check()?;
     Ok(())
 }
-pub(super) fn actor(admission: &ProjectWriteAdmission<'_>) -> Result<String, MemoryStoreError> {
-    Ok(admission.actor()?.identifier().to_string())
+pub(super) fn actor(admission: &Principal) -> Result<String, MemoryStoreError> {
+    Ok(admission.actor().identifier().to_string())
 }
 pub(super) struct WritePin {
     pub pin: BranchSnapshot,
@@ -149,7 +149,7 @@ impl WritePin {
     pub fn check(
         &self,
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
     ) -> Result<(), MemoryStoreError> {
         self.policy.check(original, admission)?;
         Ok(())
@@ -157,14 +157,14 @@ impl WritePin {
 }
 pub(super) async fn acquire(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     create: bool,
 ) -> Result<Option<WritePin>, MemoryStoreError> {
     acquire_with_policy(original, admission, create, native::WritePolicy::Ordinary).await
 }
 pub(super) async fn acquire_with_policy(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     create: bool,
     policy: native::WritePolicy,
 ) -> Result<Option<WritePin>, MemoryStoreError> {
@@ -172,7 +172,7 @@ pub(super) async fn acquire_with_policy(
 }
 pub(super) async fn acquire_with_check(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     create: bool,
     policy: native::WritePolicy,
     paired: impl Fn() -> Result<(), MemoryStoreError>,
@@ -180,12 +180,15 @@ pub(super) async fn acquire_with_check(
     policy.check(original, admission)?;
     paired()?;
     let project = admission.project()?;
-    let selected = native::selection(admission.record_storage().await?, project.scope)?;
+    let selected = native::selection(
+        crate::memory_store::native::storage(admission).await?,
+        project.scope,
+    )?;
     acquire_selected_with_check(original, admission, create, policy, paired, selected).await
 }
 pub(super) async fn acquire_selected(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     selected: native::Selection,
 ) -> Result<Option<WritePin>, MemoryStoreError> {
     acquire_selected_with_check(
@@ -200,7 +203,7 @@ pub(super) async fn acquire_selected(
 }
 async fn acquire_selected_with_check(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     create: bool,
     policy: native::WritePolicy,
     paired: impl Fn() -> Result<(), MemoryStoreError>,
@@ -303,7 +306,7 @@ async fn acquire_selected_with_check(
 async fn birth(
     uri: &str,
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     policy: native::WritePolicy,
 ) -> Result<(), MemoryStoreError> {
     use graphit_data::lance_module_store::LanceModuleStore;
@@ -334,7 +337,7 @@ pub(super) fn attempt_filter(
 async fn lookup(
     capture: &WritePin,
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     key: &str,
     input: &CreateMemory,
     limits: MemoryStoreWriteLimits,
@@ -394,7 +397,7 @@ impl NativeMemoryStore {
     /// Publish one current record and its immutable initial audit/reference marker.
     pub async fn create(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         input: CreateMemory,
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
@@ -411,7 +414,7 @@ impl NativeMemoryStore {
     /// `key` is Dream's (fenced) attempt key; a repeated attempt returns the original record.
     pub(super) async fn create_with_policy(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         key: Option<String>,
         input: CreateMemory,
         limits: MemoryStoreWriteLimits,
@@ -499,7 +502,7 @@ impl NativeMemoryStore {
     /// Reobserve a fenced attempt (actor/version/key) with fresh authority, without any SDK write.
     pub(super) async fn reobserve_create_with_policy(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         key: &str,
         input: CreateMemory,
         limits: MemoryStoreWriteLimits,

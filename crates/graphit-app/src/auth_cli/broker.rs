@@ -1,13 +1,13 @@
 //! Native Broker operations reuse the SDK's owned flow and the caller's original authority.
-use super::{CommandError, LoginArguments, RefreshArguments, revision};
+use super::{CommandError, LoginArguments};
 use graphit_auth::{
     broker::oauth::{NativeOAuth, RemoteEffect},
     profile_manager::{
         BrokerLoginError, BrokerLoginSelection, BrokerRefreshError, InteractiveLoginConfig,
-        InteractiveLoginError, NativeProfileManager, ProfileManagerAuthority,
+        InteractiveLoginError, NativeProfileManager,
     },
+    store::AuthPublicationEffect,
 };
-use graphit_core::auth_document::publication::AuthPublicationEffect;
 use std::{fmt, io};
 
 #[derive(Debug)]
@@ -81,20 +81,14 @@ pub(super) fn validate(input: &LoginArguments) -> Result<(), Error> {
 pub async fn login<'a>(
     input: &'a LoginArguments,
     manager: &'a NativeProfileManager<'a>,
-    authority: ProfileManagerAuthority<'a>,
     oauth: &'a NativeOAuth<'a>,
     config: InteractiveLoginConfig<'a>,
     announce: impl FnOnce(&str) -> io::Result<()>,
     now: impl FnOnce() -> io::Result<i64>,
 ) -> Result<AuthPublicationEffect, Error> {
     validate(input)?;
-    let snapshot = manager
-        .begin(authority)
-        .map_err(|e| Error::Command(e.into()))?;
-    revision(snapshot.revision(), input.expected_revision).map_err(Error::Command)?;
     let mut pending = manager
         .begin_interactive_broker_login(
-            snapshot,
             oauth,
             BrokerLoginSelection {
                 profile: &input.profile,
@@ -111,20 +105,14 @@ pub async fn login<'a>(
     received.publish(now).await.map_err(Error::Login)
 }
 
-/// Rotate only the actual active Broker profile through the SDK's current provider/token CAS.
-pub async fn refresh<'a>(
-    input: &RefreshArguments,
-    manager: &'a NativeProfileManager<'a>,
-    authority: ProfileManagerAuthority<'a>,
-    oauth: &'a NativeOAuth<'a>,
+/// Rotate the active Broker profile's tokens.
+pub async fn refresh(
+    manager: &NativeProfileManager<'_>,
+    oauth: &NativeOAuth<'_>,
     now: i64,
 ) -> Result<AuthPublicationEffect, Error> {
-    let snapshot = manager
-        .begin(authority)
-        .map_err(|e| Error::Command(e.into()))?;
-    revision(snapshot.revision(), input.expected_revision).map_err(Error::Command)?;
     manager
-        .refresh_broker(snapshot, oauth, now)
+        .refresh_broker(oauth, now)
         .await
         .map_err(Error::Refresh)
 }

@@ -1,9 +1,10 @@
 #[path = "task_store/fixture.rs"]
 mod fixture;
 use fixture::*;
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};
+use graphit_auth::{AuthError, Permission, ProjectSelection};
+use graphit_core::module_settings::Module;
 use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
-use graphit_hub::policy::RequestContext;
+use graphit_hub::{native::Role, policy::RequestContext};
 use graphit_records::{
     gates::TaskStatus,
     reference_projection::AuthoredReferencesField,
@@ -46,7 +47,7 @@ pub(crate) fn status(status: TaskStatus) -> TaskPatch {
 /// Set a task's status through the ordinary save path.
 pub(crate) async fn set_status(
     ctx: &RequestContext<'_>,
-    write: &graphit_auth::ProjectWriteAdmission<'_>,
+    write: &graphit_auth::Principal,
     id: TaskId,
     next: TaskStatus,
 ) -> Task {
@@ -63,7 +64,7 @@ pub(crate) async fn set_status(
 }
 pub(crate) async fn note(
     ctx: &RequestContext<'_>,
-    write: &graphit_auth::ProjectWriteAdmission<'_>,
+    write: &graphit_auth::Principal,
     id: impl Into<RecordId>,
     kind: NoteKind,
     body: &str,
@@ -85,7 +86,7 @@ pub(crate) async fn note(
 }
 pub(crate) async fn get(
     ctx: &RequestContext<'_>,
-    read: &graphit_auth::ProjectReadAdmission<'_>,
+    read: &graphit_auth::Principal,
     id: impl Into<RecordId>,
 ) -> RecordRead {
     NativeTaskStore::read_record(
@@ -108,20 +109,12 @@ pub(crate) fn task_read(read: RecordRead) -> TaskRead {
         RecordRead::Session(_) => panic!("expected a task"),
     }
 }
+/// The installation owner in the fixture project; `$read` and `$write` are the same principal.
 macro_rules! admissions {
-    ($f:ident,$ctx:ident,$issuer:ident,$authority:ident,$grant:ident,$read:ident,$write:ident) => {
-        let $issuer = $f.issuer(&$ctx);
-        let (bearer, reference, _run) = $f.issue(&$issuer, &$ctx);
-        let $grant = $issuer
-            .verify(bearer.expose_for_transport(), &reference, $f.scope(), &$ctx)
-            .unwrap();
-        let $authority = ProjectRecordAuthority::new(&$issuer);
-        let $read = $authority
-            .admit_read(&$grant, &$ctx, ProjectReadModule::Task)
-            .unwrap();
-        let $write = $authority
-            .admit_write(&$grant, &$ctx, ProjectWriteOperation::Task)
-            .unwrap();
+    ($f:ident,$issuer:ident,$read:ident,$write:ident) => {
+        let $issuer = $f.issuer();
+        let $read = $f.principal(&$issuer);
+        let $write = $read.clone();
     };
 }
 
@@ -227,7 +220,7 @@ async fn dates_dependencies_catalogue_and_session_heads() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     assert_eq!(
         NativeTaskStore::read_view(ctx.snapshot(), &read, read_limits())
             .await
@@ -368,7 +361,7 @@ async fn last_write_wins_status_notes_comments_and_history() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -680,7 +673,7 @@ async fn links_reject_missing_cycles_duplicates_and_cross_session_parents() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let mut sessions = vec![];
     for key in ["a", "b"] {
         sessions.push(
@@ -768,7 +761,7 @@ async fn legacy_rows_with_fences_leases_keys_and_test_checks_still_decode() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,

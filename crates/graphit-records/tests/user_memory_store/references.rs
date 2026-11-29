@@ -90,7 +90,7 @@ async fn user_reference_literals_duplicates_ordinals_and_same_pin_rich_targets()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let anchor =
         NativeUserMemoryStore::create(ctx.snapshot(), &write, input("anchor"), write_limits())
             .await
@@ -207,7 +207,7 @@ async fn current_markers_track_domain_revision_separately_clear_delete_and_archi
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let anchor = NativeUserMemoryStore::create(
         ctx.snapshot(),
         &write,
@@ -325,7 +325,7 @@ async fn closed_cursors_bind_both_foci_owner_root_pin_direction_and_all_public_c
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let r = reference(&f, ReferenceTargetKind::Task, "tsk-cursor");
     let mut create = input("cursor-source");
     create.references = Some(vec![r.clone(); 4]);
@@ -455,25 +455,7 @@ async fn closed_cursors_bind_both_foci_owner_root_pin_direction_and_all_public_c
     json["unknown"] = serde_json::json!(true);
     assert!(serde_json::from_value::<UserMemoryReferencesQuery>(json).is_err());
     let absent = Fixture::new(&ctx).await;
-    let absent_verifier = absent.server.verifier(true, absent.provider_revision(&ctx));
-    let raw = absent.server.token(SUBJECT, RESOURCE, now_seconds() + 600);
-    let absent_proof = absent_verifier
-        .verify(
-            &raw,
-            graphit_auth::broker::BrokerRequestContext::new(ctx.snapshot()),
-        )
-        .await
-        .unwrap();
-    let absent_read = absent
-        .issuer
-        .admit_incoming_user_memory_read(
-            &absent_proof,
-            &absent_verifier,
-            &ctx,
-            "service",
-            absent.scope(),
-        )
-        .unwrap();
+    let absent_read = absent.incoming(&ctx).await;
     assert!(
         NativeUserMemoryStore::references(
             ctx.snapshot(),
@@ -506,7 +488,7 @@ async fn missing_current_marker_is_incomplete_without_old_edge_resurrection_or_r
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let r = reference(&f, ReferenceTargetKind::Task, "missing-current");
     let mut create = input("missing-marker");
     create.references = Some(vec![r.clone()]);
@@ -587,7 +569,7 @@ async fn eof_rejects_old_orphan_duplicate_tampered_owner_header_payload_and_embe
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let r = reference(&f, ReferenceTargetKind::Task, "integrity-reference");
     let mut create = input("refs-integrity");
     create.references = Some(vec![r.clone()]);
@@ -706,7 +688,7 @@ async fn complete_reference_eof_and_both_json_copies_validate() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let r = reference(&f, ReferenceTargetKind::Task, "bound-reference");
     let mut create = input("refs-bounds");
     create.references = Some(vec![r.clone(); 3]);
@@ -768,11 +750,10 @@ async fn complete_reference_eof_and_both_json_copies_validate() {
 
 #[tokio::test]
 async fn absent_corpus_query_preflight_and_real_authority_failures_do_not_birth_or_fake_empty() {
-    use graphit_auth::broker::BrokerRequestContext;
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, _write);
+    incoming!(f, ctx, read, _write);
     let r = reference(&f, ReferenceTargetKind::Task, "absent-inbound");
     assert_eq!(
         NativeUserMemoryStore::references(
@@ -806,31 +787,19 @@ async fn absent_corpus_query_preflight_and_real_authority_failures_do_not_birth_
         );
         assert!(!f.user.runtime_root().exists());
     }
-    let foreign = request(&cancel);
-    assert!(
-        NativeUserMemoryStore::references(
-            foreign.snapshot(),
-            &read,
-            query(None, Some(target(&r))),
-            limits()
-        )
-        .await
-        .is_err()
-    );
     for permissions in [vec![], vec![ALL[0]], vec![ALL[1]]] {
         let denied = Fixture::with_permissions(&ctx, &permissions).await;
-        let verifier = denied.server.verifier(true, denied.provider_revision(&ctx));
-        let raw = denied.server.token(SUBJECT, RESOURCE, now_seconds() + 600);
-        let proof = verifier
-            .verify(&raw, BrokerRequestContext::new(ctx.snapshot()))
-            .await
-            .unwrap();
-        assert!(
-            denied
-                .issuer
-                .admit_incoming_user_memory_read(&proof, &verifier, &ctx, "service", denied.scope())
-                .is_err()
-        );
+        let principal = denied.incoming(&ctx).await;
+        assert!(matches!(
+            NativeUserMemoryStore::references(
+                ctx.snapshot(),
+                &principal,
+                query(None, Some(target(&r))),
+                limits()
+            )
+            .await,
+            Err(MemoryStoreError::Auth(graphit_auth::AuthError::Denied))
+        ));
         assert!(!denied.user.runtime_root().exists());
     }
     cancel.cancel();
@@ -848,128 +817,43 @@ async fn absent_corpus_query_preflight_and_real_authority_failures_do_not_birth_
 }
 
 #[tokio::test]
-async fn live_query_config_signed_expiry_and_deadline_recheck_before_output() {
-    use graphit_auth::broker::BrokerRequestContext;
+async fn live_query_deadline_rechecks_before_output() {
     use std::time::{Duration, Instant};
-    for ending in 0..3 {
-        let cancel = Cancellation::default();
-        let ctx = request(&cancel);
-        let f = Fixture::new(&ctx).await;
-        let verifier = f.server.verifier(true, f.provider_revision(&ctx));
-        let seed_expiry = now_seconds() + 600;
-        let raw = f.server.token(SUBJECT, RESOURCE, seed_expiry);
-        let proof = verifier
-            .verify(&raw, BrokerRequestContext::new(ctx.snapshot()))
-            .await
-            .unwrap();
-        let read = f
-            .issuer
-            .admit_incoming_user_memory_read(&proof, &verifier, &ctx, "service", f.scope())
-            .unwrap();
-        let write = f
-            .issuer
-            .admit_incoming_user_memory_write(
-                &proof,
-                &verifier,
-                &ctx,
-                "service",
-                f.scope(),
-                graphit_auth::UserMemoryWriteOperation::Memory,
-            )
-            .unwrap();
-        let r = reference(&f, ReferenceTargetKind::Task, "live-reference");
-        let mut create = input("live-source");
-        create.references = Some(vec![r.clone()]);
-        let source = NativeUserMemoryStore::create(ctx.snapshot(), &write, create, write_limits())
-            .await
-            .unwrap();
-        assert!(
-            NativeUserMemoryStore::references(
-                ctx.snapshot(),
-                &read,
-                query(Some(source.id), None),
-                limits()
-            )
-            .await
-            .is_ok()
-        );
-        // Seed/SDK setup uses a durable proof; expiry is measured only after it completes.
-        let expiry = now_seconds() + if ending == 1 { 5 } else { 600 };
-        let raw = f.server.token(SUBJECT, RESOURCE, expiry);
-        let proof = verifier
-            .verify(&raw, BrokerRequestContext::new(ctx.snapshot()))
-            .await
-            .unwrap();
-        let read = f
-            .issuer
-            .admit_incoming_user_memory_read(&proof, &verifier, &ctx, "service", f.scope())
-            .unwrap();
-        match ending {
-            0 => {
-                let result = f
-                    .store
-                    .mutate(f.store.load(&ctx).unwrap(), &ctx, |doc, ctx| {
-                        let p = doc.provider("service").unwrap();
-                        let revision = p.revision();
-                        let at = p.updated_at() + 1;
-                        let config = p.config().clone();
-                        doc.update_provider("service", config, doc.revision(), revision, at, ctx)
-                    })
-                    .unwrap();
-                assert_eq!(
-                    result,
-                    graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-                );
-            }
-            1 => {
-                let end = std::time::UNIX_EPOCH + Duration::from_secs(expiry);
-                tokio::time::sleep(
-                    end.duration_since(std::time::SystemTime::now())
-                        .unwrap_or_default()
-                        + Duration::from_millis(20),
-                )
-                .await;
-            }
-            2 => {
-                let deadline = Instant::now() + Duration::from_millis(150);
-                let timed = request_until(&cancel, deadline);
-                let raw = f.server.token(SUBJECT, RESOURCE, now_seconds() + 600);
-                let p = verifier
-                    .verify(&raw, BrokerRequestContext::new(timed.snapshot()))
-                    .await
-                    .unwrap();
-                let admission = f
-                    .issuer
-                    .admit_incoming_user_memory_read(&p, &verifier, &timed, "service", f.scope())
-                    .unwrap();
-                tokio::time::sleep_until(deadline.into()).await;
-                assert!(
-                    NativeUserMemoryStore::references(
-                        timed.snapshot(),
-                        &admission,
-                        query(Some(source.id), None),
-                        limits()
-                    )
-                    .await
-                    .is_err()
-                );
-                continue;
-            }
-            _ => unreachable!(),
-        }
-        assert!(
-            NativeUserMemoryStore::references(
-                ctx.snapshot(),
-                &read,
-                query(Some(source.id), Some(target(&r))),
-                limits()
-            )
-            .await
-            .is_err()
-        );
-        assert_eq!(f.server.count("/userinfo"), 0);
-        assert_eq!(f.server.count("/token"), 0);
-    }
+    let cancel = Cancellation::default();
+    let ctx = request(&cancel);
+    let f = Fixture::new(&ctx).await;
+    incoming!(f, ctx, read, write);
+    let r = reference(&f, ReferenceTargetKind::Task, "live-reference");
+    let mut create = input("live-source");
+    create.references = Some(vec![r.clone()]);
+    let source = NativeUserMemoryStore::create(ctx.snapshot(), &write, create, write_limits())
+        .await
+        .unwrap();
+    assert!(
+        NativeUserMemoryStore::references(
+            ctx.snapshot(),
+            &read,
+            query(Some(source.id), None),
+            limits()
+        )
+        .await
+        .is_ok()
+    );
+    let deadline = Instant::now() + Duration::from_millis(150);
+    let timed = request_until(&cancel, deadline);
+    tokio::time::sleep_until(deadline.into()).await;
+    assert!(
+        NativeUserMemoryStore::references(
+            timed.snapshot(),
+            &read,
+            query(Some(source.id), None),
+            limits()
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(f.server.count("/userinfo"), 0);
+    assert_eq!(f.server.count("/token"), 0);
 }
 
 #[tokio::test]
@@ -981,29 +865,9 @@ async fn real_native_and_registered_web_read_reference_pin_and_markers_never_bec
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::native(&ctx).await;
-    f.install_native_profile(&ctx);
-    let native_verifier = f.server.verifier(false, f.provider_revision(&ctx));
-    let secret = f.secret();
-    let caller = f
-        .issuer
-        .authenticate_runtime(&secret, &ctx)
-        .unwrap()
-        .authenticate_native(&native_verifier)
-        .await
-        .unwrap();
-    let native_read = f
-        .issuer
-        .admit_authenticated_user_memory_read(&caller, &ctx, f.scope())
-        .unwrap();
-    let write = f
-        .issuer
-        .admit_authenticated_user_memory_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            graphit_auth::UserMemoryWriteOperation::Memory,
-        )
-        .unwrap();
+    let native_read = f.native_principal(&ctx).await;
+    let write = native_read.clone();
+    let native_verifier = f.server.verifier(false, f.provider_revision());
     let r = reference(&f, ReferenceTargetKind::Task, "zirkoniumreferencesonly");
     let mut create = input("factory-source");
     create.references = Some(vec![r.clone()]);
@@ -1044,7 +908,7 @@ async fn real_native_and_registered_web_read_reference_pin_and_markers_never_bec
         .unwrap();
     let web_read = f
         .issuer
-        .admit_web_user_memory_read(&web, &native_verifier, &ctx, "service", f.scope())
+        .web_principal(web, &native_verifier, "service")
         .unwrap();
     assert_eq!(
         NativeUserMemoryStore::references(

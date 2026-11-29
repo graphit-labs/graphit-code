@@ -5,7 +5,7 @@ use crate::{
     task_spec::{FieldUpdate, TaskId},
     task_store::*,
 };
-use graphit_auth::ProjectWriteAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use std::sync::Arc;
 
@@ -90,16 +90,16 @@ fn new_task(input: SaveInput) -> Result<NewTask, TaskStoreError> {
 pub async fn execute_write(
     mut request: WriteRequest,
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     limits: TaskStoreWriteLimits,
 ) -> Result<WriteResponse, TaskStoreError> {
     original.check()?;
-    if !Arc::ptr_eq(original, admission.request()?.snapshot()) {
-        return Err(TaskStoreError::DifferentRequest);
-    }
-    admission.recheck()?;
-    if !request.accepts(admission.operation()) {
-        return Err(TaskStoreError::WrongAdmission);
+    if !request
+        .accepted_permissions()
+        .iter()
+        .any(|permission| admission.has(*permission))
+    {
+        return Err(graphit_auth::AuthError::Denied.into());
     }
     let references = request.take_references();
     let entries = reference_entries(&references, original, limits.references)?;

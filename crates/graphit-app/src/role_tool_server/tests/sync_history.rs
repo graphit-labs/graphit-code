@@ -42,14 +42,14 @@ async fn role_knowledge_log_and_root_cli_read_actual_commit_history_without_mode
     .unwrap();
     let owner = root.clone();
     let root_serving = tokio::spawn(async move { owner.serve(listener).await });
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &roles,
         &raw,
         Role::Scout,
         &[Permission::Read(Module::Knowledge)],
         Duration::from_secs(90),
     );
-    let (_no_session, _no_run, no_ref, no_bearer) = credential(
+    let (_no_run, no_ref, no_bearer) = credential(
         &roles,
         &raw,
         Role::Tracker,

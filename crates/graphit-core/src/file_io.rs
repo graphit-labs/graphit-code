@@ -76,7 +76,7 @@ impl SnapshotContext {
         }
         Ok(())
     }
-    #[cfg(any(test, feature = "auth-test-support"))]
+    #[cfg(test)]
     pub(crate) fn request_identity(&self) -> RequestIdentity {
         self.identity.clone()
     }

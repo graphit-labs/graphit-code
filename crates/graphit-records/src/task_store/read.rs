@@ -1,7 +1,7 @@
 use super::{NativeTaskStore, TaskStoreError, TaskStoreReadLimits, model::*, native, rows};
 use crate::{gates, task_schedule::TaskSchedule};
 use futures::TryStreamExt;
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::{lance_branch_store::BranchSnapshot, lance_module_store::StoreError};
 use std::{
@@ -247,7 +247,7 @@ impl NativeTaskStore {
     /// Observe every task/session head from one pin, returning only after EOF.
     pub async fn read_view(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
         limits: TaskStoreReadLimits,
     ) -> Result<TaskReadView, TaskStoreError> {
         let Some(capture) = native::read_pin(original, admission).await? else {
@@ -351,7 +351,7 @@ impl NativeTaskStore {
     }
     pub async fn session_heads(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
         limits: TaskStoreReadLimits,
     ) -> Result<Vec<SessionHead>, TaskStoreError> {
         match Self::read_view(original, admission, limits).await? {

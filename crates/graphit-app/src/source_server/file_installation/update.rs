@@ -42,11 +42,7 @@ async fn execute_mode(
     }
     let policy = &state.policy.native_install.hub;
     let issuer = state.auth.issuer();
-    let caller = issuer
-        .authenticate_runtime(credential, request)
-        .map_err(denied)?;
-    let session = issuer.bootstrap_admin(&caller).map_err(denied)?;
-    let parent = issuer.admin_parent(&caller, &session).map_err(denied)?;
+    let caller = issuer.authenticate_runtime(credential).map_err(denied)?;
     let live = state.auth.installation();
     let before = || -> io::Result<()> {
         request.check()?;
@@ -55,7 +51,7 @@ async fn execute_mode(
             Permission::ManageCache,
             Permission::External(ExternalEffect::PublishedFilesystem),
         ] {
-            parent.authorize(permission).map_err(denied)?;
+            authorize(&caller, permission).map_err(denied)?;
         }
 
         Ok(())
@@ -109,16 +105,17 @@ async fn execute_mode(
         }
         (registry, None)
     };
+    if let Some(((_, _, version), scope)) = project.zip(scope.as_ref()) {
+        caller
+            .with_project(graphit_auth::ProjectSelection { scope, version })
+            .map_err(denied)?;
+    }
     let current = || -> io::Result<()> {
         before()?;
-
-        if let Some(((paths, id, version), scope)) = project.zip(scope.as_ref()) {
-            parent
-                .authorize_project_publication(graphit_auth::ProjectSelection { scope, version })
-                .map_err(denied)?;
-            if !state.live_projects.is_active(paths, *id, version)? {
-                return Err(io::ErrorKind::NotFound.into());
-            }
+        if let Some((paths, id, version)) = project
+            && !state.live_projects.is_active(paths, *id, version)?
+        {
+            return Err(io::ErrorKind::NotFound.into());
         }
         Ok(())
     };

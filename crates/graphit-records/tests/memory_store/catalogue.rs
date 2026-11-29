@@ -18,9 +18,9 @@ async fn catalogue_full_content_flags_filters_and_current_order() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     let mut values = vec![];
     for (i, (mandatory, important)) in [
         (true, true),
@@ -216,9 +216,9 @@ async fn catalogue_complete_input_caps_and_late_invalid_rows_are_errors() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     for i in 0..3 {
         NativeMemoryStore::create(
             ctx.snapshot(),
@@ -294,25 +294,17 @@ async fn catalogue_complete_input_caps_and_late_invalid_rows_are_errors() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn catalogue_original_module_project_cancel_revoke_and_deadline() {
+async fn catalogue_original_permission_project_cancel_and_deadline() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, bearer, reference, admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     NativeMemoryStore::create(ctx.snapshot(), &write, input("boundary"), write_limits())
         .await
         .unwrap();
-    let other_cancel = Cancellation::default();
-    let other = request(&other_cancel);
-    assert!(matches!(
-        NativeMemoryStore::list(other.snapshot(), &read, Default::default(), read_limits()).await,
-        Err(MemoryStoreError::DifferentRequest)
-    ));
-    let task_read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Task)
-        .unwrap();
+    let task_read = f.role(&issuer, Role::Tracker, &[Permission::Read(Module::Task)]);
     assert!(matches!(
         NativeMemoryStore::list(
             ctx.snapshot(),
@@ -321,16 +313,11 @@ async fn catalogue_original_module_project_cancel_revoke_and_deadline() {
             read_limits()
         )
         .await,
-        Err(MemoryStoreError::WrongAdmission)
+        Err(MemoryStoreError::Auth(graphit_auth::AuthError::Denied))
     ));
     let b = Fixture::new_for(&ctx, "main", "01KSH1CRFFG8Z74B5ZS78WW809");
-    let bi = b.issuer(&ctx);
-    let (bb, br, _, _ba) = b.issue(&bi, &ctx);
-    let bg = bi
-        .verify(bb.expose_for_transport(), &br, b.scope(), &ctx)
-        .unwrap();
-    let ba = ProjectRecordAuthority::new(&bi);
-    let bread = ba.admit_read(&bg, &ctx, ProjectReadModule::Memory).unwrap();
+    let bi = b.issuer();
+    let bread = b.principal(&bi);
     assert_eq!(
         NativeMemoryStore::list(ctx.snapshot(), &bread, Default::default(), read_limits())
             .await
@@ -338,51 +325,26 @@ async fn catalogue_original_module_project_cancel_revoke_and_deadline() {
         MemoryListRead::NoCorpus
     );
     assert!(!b.project.runtime_root().join("memory").exists());
-    let fresh = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &other)
-        .unwrap();
-    let freshread = authority
-        .admit_read(&fresh, &other, ProjectReadModule::Memory)
-        .unwrap();
+    let other_cancel = Cancellation::default();
+    let other = request(&other_cancel);
     other_cancel.cancel();
     assert!(
+        NativeMemoryStore::list(other.snapshot(), &read, Default::default(), read_limits())
+            .await
+            .is_err()
+    );
+    let dc = Cancellation::default();
+    let deadline = request_until(&dc, Instant::now() + Duration::from_millis(500));
+    tokio::time::sleep_until(deadline.snapshot().deadline().unwrap().into()).await;
+    assert!(
         NativeMemoryStore::list(
-            other.snapshot(),
-            &freshread,
+            deadline.snapshot(),
+            &read,
             Default::default(),
             read_limits()
         )
         .await
         .is_err()
-    );
-    let dc = Cancellation::default();
-    let deadline = request_until(&dc, Instant::now() + Duration::from_millis(500));
-    let dg = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &reference,
-            f.scope(),
-            &deadline,
-        )
-        .unwrap();
-    let dr = authority
-        .admit_read(&dg, &deadline, ProjectReadModule::Memory)
-        .unwrap();
-    tokio::time::sleep_until(deadline.snapshot().deadline().unwrap().into()).await;
-    assert!(
-        NativeMemoryStore::list(deadline.snapshot(), &dr, Default::default(), read_limits())
-            .await
-            .is_err()
-    );
-    let secret =
-        std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    issuer.revoke(&parent, &bearer).unwrap();
-    assert!(
-        NativeMemoryStore::list(ctx.snapshot(), &read, Default::default(), read_limits())
-            .await
-            .is_err()
     );
 }
 
@@ -391,16 +353,9 @@ async fn catalogue_named_inheritance_is_observational() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let mut f = Fixture::new(&ctx, "main");
-    let issuer = f.issuer(&ctx);
-    let (bearer, reference, _, _admin) = f.issue(&issuer, &ctx);
-    let authority = ProjectRecordAuthority::new(&issuer);
+    let issuer = f.issuer();
     let initial = {
-        let grant = issuer
-            .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-            .unwrap();
-        let write = authority
-            .admit_write(&grant, &ctx, ProjectWriteOperation::Memory)
-            .unwrap();
+        let write = f.principal(&issuer);
         NativeMemoryStore::create(ctx.snapshot(), &write, input("inherited"), write_limits())
             .await
             .unwrap()
@@ -419,13 +374,7 @@ async fn catalogue_named_inheritance_is_observational() {
     .unwrap();
     f.version =
         VersionContext::select(&paths, Checkout::NonGit, "catalogue-feature", None, "").unwrap();
-    let (b, r, _, _a) = f.issue_for(&issuer, &ctx, f.scope());
-    let g = issuer
-        .verify(b.expose_for_transport(), &r, f.scope(), &ctx)
-        .unwrap();
-    let read = authority
-        .admit_read(&g, &ctx, ProjectReadModule::Memory)
-        .unwrap();
+    let read = f.principal(&issuer);
     let (generation, memories) = listed(
         NativeMemoryStore::list(ctx.snapshot(), &read, Default::default(), read_limits())
             .await
@@ -445,9 +394,9 @@ async fn catalogue_absence_empty_incomplete_hidden_rows_and_invalid_filter() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     assert!(matches!(
         NativeMemoryStore::list(
             ctx.snapshot(),
@@ -495,13 +444,8 @@ async fn catalogue_absence_empty_incomplete_hidden_rows_and_invalid_filter() {
         .is_empty()
     );
     let incomplete = Fixture::new(&ctx, "main");
-    let ii = incomplete.issuer(&ctx);
-    let (b, r, _, _a) = incomplete.issue(&ii, &ctx);
-    let g = ii
-        .verify(b.expose_for_transport(), &r, incomplete.scope(), &ctx)
-        .unwrap();
-    let ia = ProjectRecordAuthority::new(&ii);
-    let ir = ia.admit_read(&g, &ctx, ProjectReadModule::Memory).unwrap();
+    let ii = incomplete.issuer();
+    let ir = incomplete.principal(&ii);
     sdk::directory_only(&incomplete, &ctx).await;
     assert!(matches!(
         NativeMemoryStore::list(ctx.snapshot(), &ir, Default::default(), read_limits())
@@ -516,9 +460,8 @@ async fn catalogue_real_role_reads_and_denied_tracker_or_missing_memory() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, _read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let write = f.principal(&issuer);
     let mandatory =
         NativeMemoryStore::create(ctx.snapshot(), &write, input("mandatory"), write_limits())
             .await
@@ -529,19 +472,7 @@ async fn catalogue_real_role_reads_and_denied_tracker_or_missing_memory() {
         .await
         .unwrap();
     for role in [Role::Scout, Role::Scribe, Role::Dream] {
-        let (b, r, _, _a) = f.issue_role_for(
-            &issuer,
-            &ctx,
-            f.scope(),
-            role,
-            &[Permission::Read(Module::Memory)],
-        );
-        let g = issuer
-            .verify(b.expose_for_transport(), &r, f.scope(), &ctx)
-            .unwrap();
-        let read = authority
-            .admit_read(&g, &ctx, ProjectReadModule::Memory)
-            .unwrap();
+        let read = f.role(&issuer, role, &[Permission::Read(Module::Memory)]);
         let all = listed(
             NativeMemoryStore::list(ctx.snapshot(), &read, Default::default(), read_limits())
                 .await
@@ -568,20 +499,10 @@ async fn catalogue_real_role_reads_and_denied_tracker_or_missing_memory() {
         );
     }
     for role in [Role::Tracker, Role::Coordinator] {
-        let (b, r, _, _a) = f.issue_role_for(
-            &issuer,
-            &ctx,
-            f.scope(),
-            role,
-            &[Permission::Read(Module::Task)],
-        );
-        let g = issuer
-            .verify(b.expose_for_transport(), &r, f.scope(), &ctx)
-            .unwrap();
-        assert!(
-            authority
-                .admit_read(&g, &ctx, ProjectReadModule::Memory)
-                .is_err()
-        );
+        let read = f.role(&issuer, role, &[Permission::Read(Module::Task)]);
+        assert!(matches!(
+            NativeMemoryStore::list(ctx.snapshot(), &read, Default::default(), read_limits()).await,
+            Err(MemoryStoreError::Auth(graphit_auth::AuthError::Denied))
+        ));
     }
 }

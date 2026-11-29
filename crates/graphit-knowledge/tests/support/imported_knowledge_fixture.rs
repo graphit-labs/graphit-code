@@ -5,18 +5,17 @@ use aws_lc_rs::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use graphit_auth::{
     broker::{
-        BrokerPolicy, BrokerVerifier, JsonLimits, VerifierLimits,
+        BrokerPolicy, BrokerRequestContext, BrokerVerifier, JsonLimits, VerifierLimits,
         oauth::{OAuthLimits, web::WebOAuth},
     },
     profile::{
         AiService, BrokerService, ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source,
     },
-    store::AuthStore,
+    store::{AuthPublicationEffect, AuthStore},
     *,
 };
 use graphit_core::{
     artifact_store::{ArtifactLimits, CopyLimits, PublicationScope, PublicationSlot},
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
     brand::Brand,
     file_lock::Cancellation,
     installation_identity::InstallationId,
@@ -104,13 +103,6 @@ pub fn heads_limits() -> KnowledgeHeadReadLimits {
     KnowledgeHeadReadLimits {
         max_slug_bytes: n(256),
         batch_rows: NonZeroU32::new(1).unwrap(),
-    }
-}
-fn issuer_limits() -> IssuerLimits {
-    IssuerLimits {
-        max_permissions: 64,
-        max_scope_bytes: 65536,
-        max_parent_bearer_bytes: 1024,
     }
 }
 pub fn now() -> u64 {
@@ -356,27 +348,7 @@ impl Fixture {
 
         let version =
             VersionContext::select(&project_paths, Checkout::NonGit, "", None, "").unwrap();
-        let physical = AuthDocumentStore::new(
-            paths.root().to_owned(),
-            AuthDocumentLimits::new(65536).unwrap(),
-            ctx.snapshot(),
-        )
-        .unwrap();
-        let store = Arc::new(
-            AuthStore::new(
-                physical,
-                ProfileLimits {
-                    bytes: 4096,
-                    nodes: 4096,
-                    scalar_bytes: 2048,
-                    collection_entries: 64,
-                    providers: 16,
-                    profiles: 16,
-                },
-                ctx,
-            )
-            .unwrap(),
-        );
+        let store = Arc::new(AuthStore::new(paths.root(), ProfileLimits::default()).unwrap());
         let registry = HubRegistry::global(&paths, &installation_id, hub_limits()).unwrap();
         let projection = hub_limits().projection();
         let id = ArtifactId::new("vendor/knowledge", projection).unwrap();
@@ -409,73 +381,65 @@ impl Fixture {
         &self.installation
     }
 
-    pub fn issuer(&self, ctx: &RequestContext<'_>) -> RoleIssuer {
-        let permissions = [
-            Permission::Read(Module::Knowledge),
-            Permission::MutateModule(Module::Knowledge),
-        ];
-        let source = SourceAuthorityPolicy {
-            ordinary: &permissions,
-            administrative: &permissions,
-            sessions: AdminSessionPolicy {
-                lifetime: Duration::from_secs(3600),
-                maximum: Duration::from_secs(3600),
-            },
+    pub fn issuer(&self) -> RoleIssuer {
+        let policy = AuthPolicy {
+            runtime: vec![
+                Permission::Read(Module::Knowledge),
+                Permission::MutateModule(Module::Knowledge),
+            ],
+            web: vec![WebPolicy {
+                provider: "service".into(),
+                user: Vec::new(),
+                imported_reads: true,
+            }],
+            ..AuthPolicy::default()
         };
-        let policy = IssuerAuthorityPolicy::new(
-            source,
-            source,
-            issuer_limits(),
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 65536,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap()
-        .with_web_imported_knowledge_read("service")
-        .unwrap();
         RoleIssuer::new(
             self.realm(),
             Arc::clone(&self.runtime),
             Arc::clone(&self.store),
             policy,
-            TtlPolicy {
-                ttl: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-                refresh_margin: Duration::from_secs(120),
-            },
-            ctx,
         )
         .unwrap()
     }
-    pub fn provider(&self, server: &Server, ctx: &RequestContext<'_>) -> u64 {
+    /// The installation owner, which may read imported Knowledge.
+    pub fn principal(&self) -> Principal {
+        self.issuer().installation_principal()
+    }
+    pub fn provider(&self, server: &Server) -> u64 {
         let result = self
             .store
-            .mutate(self.store.load(ctx).unwrap(), ctx, |doc, ctx| {
-                doc.add_provider(
-                    "service".into(),
-                    broker_config(&server.origin),
-                    doc.revision(),
-                    1,
-                    ctx,
-                )
-            })
+            .mutate(|doc| doc.add_provider("service".into(), broker_config(&server.origin), 1))
             .unwrap();
-        assert_eq!(
-            result,
-            graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-        );
+        assert_eq!(result, AuthPublicationEffect::Applied);
         self.store
-            .load(ctx)
+            .load()
             .unwrap()
             .document()
             .provider("service")
             .unwrap()
             .revision()
+    }
+    /// A signed-in web user of the "service" provider presenting a fresh access token.
+    pub async fn web_principal(
+        &self,
+        server: &Server,
+        verifier: &BrokerVerifier,
+        ctx: &RequestContext<'_>,
+    ) -> Principal {
+        let flow = web(verifier);
+        let registered = flow
+            .register(BrokerRequestContext::new(ctx.snapshot()))
+            .await
+            .unwrap();
+        let raw = server.access(registered.resource());
+        let identity = flow
+            .verify_access(&registered, &raw, BrokerRequestContext::new(ctx.snapshot()))
+            .await
+            .unwrap();
+        self.issuer()
+            .web_principal(identity, verifier, "service")
+            .unwrap()
     }
     pub fn entry(&self) -> InstalledArtifact {
         InstalledArtifact {
@@ -523,27 +487,16 @@ impl Fixture {
     }
     pub async fn seed(
         &self,
-        issuer: &RoleIssuer,
         ctx: &RequestContext<'_>,
         pages: &[h::AuthoredPageFields<'_>],
         references: Option<&[KnowledgeReferenceFields<'_>]>,
     ) {
-        let secret =
-            std::fs::read_to_string(self.installation.owner_root().join("daemon/mcp.key")).unwrap();
-        let caller = issuer.authenticate_runtime(&secret, ctx).unwrap();
-        let authority = ProjectRecordAuthority::new(issuer);
-        let scope = ScopeInput {
-            installation: self.realm(),
-            project: Some(ProjectSelection {
+        let write = self
+            .principal()
+            .with_project(ProjectSelection {
                 scope: &self.project,
                 version: &self.version,
-            }),
-            providers: &[],
-            binding: NativeBinding::KiroV3,
-            global_version: "",
-        };
-        let write = authority
-            .admit_authenticated_write(&caller, ctx, scope, ProjectWriteOperation::Knowledge)
+            })
             .unwrap();
         let h = h::prepare(
             ctx.snapshot(),

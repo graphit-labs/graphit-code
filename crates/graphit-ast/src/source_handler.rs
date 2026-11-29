@@ -1,6 +1,5 @@
-//! Authenticated local Source inspection using existing Auth, index and FILE owners.
-//! The caller composes issuer and installation from the same DaemonAuth and
-//! supplies the already resolved local project scope/version.
+//! Authorized local Source inspection using existing Auth, index and FILE owners.
+//! The principal carries the installation and the already resolved local project.
 
 use crate::{
     indexed_source::IndexedSourceError,
@@ -9,20 +8,18 @@ use crate::{
         IndexedSource, PhysicalSource, SourceInspection, SourceInspectionError, inspect_source,
     },
 };
-use graphit_auth::{
-    AuthError, AuthenticatedCaller, Permission, RoleIssuer, ScopeInput, VerifiedRoleGrant,
-};
+use graphit_auth::{AuthError, Permission, Principal, ProjectSelection, authorize};
 use graphit_core::{
     artifact_store::{
-        CapturedSourceReader, RetainedBytesLimits, RetainedFileSet, SnapshotPolicy,
-        SourceReadLimits,
+        CapturedSourceReader, PublicationScope, RetainedBytesLimits, RetainedFileSet,
+        SnapshotPolicy, SourceReadLimits,
     },
+    file_io::SnapshotContext,
     module_settings::Module,
     text_slice::Request,
 };
 use graphit_fs::NodeKind;
-use graphit_hub::{native::RoleCredentialReference, policy::RequestContext};
-use std::{error::Error, fmt, io, path::Path};
+use std::{error::Error, fmt, io, path::Path, sync::Arc};
 
 #[derive(Debug)]
 pub enum SourceHandlerError {
@@ -65,56 +62,26 @@ impl From<io::Error> for SourceHandlerError {
     }
 }
 
-enum Authority<'a> {
-    Caller(Box<AuthenticatedCaller<'a>>),
-    Role(Box<VerifiedRoleGrant<'a>>),
-}
-impl Authority<'_> {
-    fn authorize(&self) -> Result<(), SourceHandlerError> {
-        let permission = Permission::Read(Module::Ast);
-        match self {
-            Self::Caller(caller) => caller.authorize(permission),
-            Self::Role(grant) => grant.authorize(permission),
-        }
-        .map(|_| ())
-        .map_err(SourceHandlerError::Authentication)
-    }
-}
 pub struct CapturedSourceInput<'a, 'r> {
-    pub scope: ScopeInput<'a>,
+    pub installation: &'a PublicationScope,
+    pub project: Option<ProjectSelection<'a>>,
     pub requested_relative: &'r Path,
     pub selection: &'r Request,
     pub file_policy: &'r SnapshotPolicy,
     pub read_limits: SourceReadLimits,
     pub path_limits: RetainedBytesLimits,
-    pub original: &'r std::sync::Arc<graphit_core::file_io::SnapshotContext>,
+    pub original: &'r Arc<SnapshotContext>,
     pub entity: Option<&'r crate::project_entity_source::ProjectEntitySource>,
 }
 
-async fn read_authorized(
-    authority: Authority<'_>,
-    input: CapturedSourceInput<'_, '_>,
-) -> Result<SourceInspection, SourceHandlerError> {
-    authority.authorize()?;
-    let original = input.original;
-    let result = inspect_captured_source(input).await;
-    original.check()?;
-    authority.authorize()?;
-    original.check()?;
-    result
-}
-
 /// Inspect Source in caller-selected logical scopes. No selector grants
-/// authorization; the consumer retains its real admission and checks delivery.
+/// authorization; the consumer authorizes the read and checks delivery.
 pub async fn inspect_captured_source(
     input: CapturedSourceInput<'_, '_>,
 ) -> Result<SourceInspection, SourceHandlerError> {
     let original = input.original;
     original.check()?;
-    let project = input
-        .scope
-        .project
-        .ok_or(SourceHandlerError::MissingProject)?;
+    let project = input.project.ok_or(SourceHandlerError::MissingProject)?;
     if input.requested_relative.as_os_str().is_empty() {
         return Err(SourceHandlerError::InvalidPath);
     }
@@ -127,7 +94,7 @@ pub async fn inspect_captured_source(
         .to_str()
         .ok_or(SourceHandlerError::InvalidPath)?;
     original.check()?;
-    let index = match open_local_source_index(input.scope.installation, project, original)
+    let index = match open_local_source_index(input.installation, project, original)
         .await
         .map_err(SourceHandlerError::Index)?
     {
@@ -197,108 +164,30 @@ pub async fn inspect_captured_source(
     result.map_err(SourceHandlerError::Inspection)
 }
 
-/// Runtime authentication before acquisition and again before delivery.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Explicit composition of distinct owning APIs and operator policies"
-)]
-pub async fn inspect_source_runtime<'a>(
-    issuer: &'a RoleIssuer,
-    raw: &str,
-    scope: ScopeInput<'a>,
+/// Inspect Source in the principal's selected project; it must hold `Read(Ast)`.
+/// Runtime, Local and Native principals select the project with `with_project`;
+/// a role principal is bound to the project it was minted for.
+pub async fn inspect_project_source(
+    principal: &Principal,
     requested_relative: &Path,
     selection: &Request,
     file_policy: &SnapshotPolicy,
     read_limits: SourceReadLimits,
     path_limits: RetainedBytesLimits,
-    request: &'a RequestContext<'a>,
+    original: &Arc<SnapshotContext>,
 ) -> Result<SourceInspection, SourceHandlerError> {
-    let caller = issuer
-        .authenticate_runtime(raw, request)
+    authorize(principal, Permission::Read(Module::Ast))
         .map_err(SourceHandlerError::Authentication)?;
-    read_authorized(
-        Authority::Caller(Box::new(caller)),
-        CapturedSourceInput {
-            scope,
-            requested_relative,
-            selection,
-            file_policy,
-            read_limits,
-            path_limits,
-            original: request.snapshot(),
-            entity: None,
-        },
-    )
-    .await
-}
-
-/// Local authentication before acquisition and again before delivery.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Explicit composition of distinct owning APIs and operator policies"
-)]
-pub async fn inspect_source_local<'a>(
-    issuer: &'a RoleIssuer,
-    raw: &str,
-    scope: ScopeInput<'a>,
-    requested_relative: &Path,
-    selection: &Request,
-    file_policy: &SnapshotPolicy,
-    read_limits: SourceReadLimits,
-    path_limits: RetainedBytesLimits,
-    request: &'a RequestContext<'a>,
-) -> Result<SourceInspection, SourceHandlerError> {
-    let caller = issuer
-        .authenticate_local(raw, request)
-        .map_err(SourceHandlerError::Authentication)?;
-    read_authorized(
-        Authority::Caller(Box::new(caller)),
-        CapturedSourceInput {
-            scope,
-            requested_relative,
-            selection,
-            file_policy,
-            read_limits,
-            path_limits,
-            original: request.snapshot(),
-            entity: None,
-        },
-    )
-    .await
-}
-
-/// Verify the actual role credential and logical project selection before acquisition.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Explicit composition of role proof, distinct owning APIs and operator policies"
-)]
-pub async fn inspect_source_role<'a>(
-    issuer: &'a RoleIssuer,
-    raw: &str,
-    reference: &RoleCredentialReference,
-    scope: ScopeInput<'a>,
-    requested_relative: &Path,
-    selection: &Request,
-    file_policy: &SnapshotPolicy,
-    read_limits: SourceReadLimits,
-    path_limits: RetainedBytesLimits,
-    request: &'a RequestContext<'a>,
-) -> Result<SourceInspection, SourceHandlerError> {
-    let grant = issuer
-        .verify(raw, reference, scope, request)
-        .map_err(SourceHandlerError::Authentication)?;
-    read_authorized(
-        Authority::Role(Box::new(grant)),
-        CapturedSourceInput {
-            scope,
-            requested_relative,
-            selection,
-            file_policy,
-            read_limits,
-            path_limits,
-            original: request.snapshot(),
-            entity: None,
-        },
-    )
+    inspect_captured_source(CapturedSourceInput {
+        installation: principal.installation(),
+        project: principal.project().ok(),
+        requested_relative,
+        selection,
+        file_policy,
+        read_limits,
+        path_limits,
+        original,
+        entity: None,
+    })
     .await
 }

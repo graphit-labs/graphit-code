@@ -9,7 +9,7 @@ use crate::{
     },
     user_memory_store::{native, store},
 };
-use graphit_auth::UserWriteAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::lance_branch_store::{BranchError, DeltaResolution, PreparedDelta};
 use std::{
@@ -38,15 +38,12 @@ pub(super) async fn commit(
 impl NativeUserMemoryStore {
     pub async fn attach_embeddings(
         original: &Arc<SnapshotContext>,
-        admission: &UserWriteAdmission<'_>,
+        admission: &Principal,
         capture: &UserMemoryEmbeddingCorpus,
         batch: Vec<MemoryEmbeddingAttachment>,
         limits: MemoryStoreWriteLimits,
     ) -> Result<UserMemoryEmbeddingAttachOutcome, MemoryStoreError> {
         native::check_write(original, admission)?;
-        if !Arc::ptr_eq(original, &capture.state.original) {
-            return Err(MemoryStoreError::DifferentRequest);
-        }
         let scope = admission.user()?;
         let owner = native::owner(scope)?;
         if owner != capture.state.generation.owner || scope.runtime_root() != capture.state.root {
@@ -180,11 +177,11 @@ impl NativeUserMemoryStore {
     }
     pub async fn resolve_embeddings(
         original: &Arc<SnapshotContext>,
-        admission: &UserWriteAdmission<'_>,
+        admission: &Principal,
         key: &DeltaRecoveryKey,
     ) -> Result<DeltaResolution, MemoryStoreError> {
         native::check_write(original, admission)?;
-        let corpus_uri = match admission.record_storage().await? {
+        let corpus_uri = match crate::user_memory_store::native::storage(admission).await? {
             Some(storage) => storage.uri,
             None => native::uri(admission.user()?)?,
         };

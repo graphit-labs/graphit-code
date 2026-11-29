@@ -47,11 +47,7 @@ fn install(
     let policy = &state.policy.native_install.hub;
     input.validate(policy)?;
     let issuer = state.auth.issuer();
-    let caller = issuer
-        .authenticate_runtime(credential, request)
-        .map_err(denied)?;
-    let session = issuer.bootstrap_admin(&caller).map_err(denied)?;
-    let parent = issuer.admin_parent(&caller, &session).map_err(denied)?;
+    let caller = issuer.authenticate_runtime(credential).map_err(denied)?;
     let live = state.auth.installation();
     let before = || -> io::Result<()> {
         request.check()?;
@@ -60,7 +56,7 @@ fn install(
             Permission::ManageCache,
             Permission::External(ExternalEffect::PublishedFilesystem),
         ] {
-            parent.authorize(permission).map_err(denied)?;
+            graphit_auth::authorize(&caller, permission).map_err(denied)?;
         }
 
         request.check()
@@ -94,15 +90,14 @@ fn install(
         return Err(io::ErrorKind::InvalidData.into());
     }
     let scope = PublicationScope::project(paths, *project_id)?;
+    caller
+        .with_project(ProjectSelection {
+            scope: &scope,
+            version,
+        })
+        .map_err(denied)?;
     let current = || -> io::Result<()> {
         before()?;
-        parent
-            .authorize_project_publication(ProjectSelection {
-                scope: &scope,
-                version,
-            })
-            .map_err(denied)?;
-
         if !state.live_projects.is_active(paths, *project_id, version)? {
             return Err(io::ErrorKind::NotFound.into());
         }

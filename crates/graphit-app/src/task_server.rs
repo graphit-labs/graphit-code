@@ -5,19 +5,14 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::post,
 };
-use graphit_auth::{
-    AuthError, ProjectReadModule, ProjectRecordAuthority, ProjectSelection, ScopeInput,
-};
+use graphit_auth::{AuthError, Permission, Principal, ProjectSelection, authorize};
 use graphit_core::{
-    artifact_store::PublicationScope, file_lock::Cancellation, project_identity::ProjectId,
-    project_paths::ProjectPaths, tcp_listener::BoundListener, version_context::VersionContext,
+    artifact_store::PublicationScope, file_lock::Cancellation, module_settings::Module,
+    project_identity::ProjectId, project_paths::ProjectPaths, tcp_listener::BoundListener,
+    version_context::VersionContext,
 };
 use graphit_daemon::auth_startup::DaemonAuth;
-use graphit_hub::{
-    NativeBinding, ProjectionLimits,
-    native::{ContentLimits, RoleCredentialReference},
-    policy::RequestContext,
-};
+use graphit_hub::{NativeBinding, ProjectionLimits, native::ContentLimits, policy::RequestContext};
 use graphit_records::{
     task_protocol::execute_read,
     task_store::{TaskStoreError, TaskStoreReadLimits, TaskStoreWriteLimits},
@@ -582,7 +577,6 @@ impl Failure {
                 graphit_records::reference_projection::ReferenceProjectionError::Request(error),
             ) => request_failure_code(&error),
             TaskStoreError::Reference(_) => "reference_projection_failure",
-            TaskStoreError::DifferentRequest => "different_original_request",
             TaskStoreError::WrongAdmission => "wrong_admission",
             TaskStoreError::IncompleteCorpus => "incomplete_corpus",
             TaskStoreError::MissingSession => "session_not_found",
@@ -602,9 +596,7 @@ impl Failure {
     }
     fn status(&self) -> StatusCode {
         match self.code {
-            "credential_required" | "credential_origin_required" | "role_reference_required" => {
-                StatusCode::UNAUTHORIZED
-            }
+            "credential_required" | "credential_origin_required" => StatusCode::UNAUTHORIZED,
             "authentication_or_permission_denied" => StatusCode::FORBIDDEN,
             "invalid_arguments"
             | "invalid_selection"
@@ -641,13 +633,7 @@ fn request_failure_code(error: &io::Error) -> &'static str {
             || error.is::<graphit_auth::profile::ProfileError>()
             || error
                 .downcast_ref::<graphit_auth::ServiceUseError>()
-                .is_some_and(|error| {
-                    !matches!(
-                        error,
-                        graphit_auth::ServiceUseError::Store(_)
-                            | graphit_auth::ServiceUseError::Broker(_)
-                    )
-                })
+                .is_some_and(|error| !matches!(error, graphit_auth::ServiceUseError::Broker(_)))
         {
             return "authentication_or_permission_denied";
         }
@@ -690,127 +676,56 @@ async fn execute(
     check_live_request(state, paths, *id, version, original)?;
     let project = PublicationScope::project(paths, *id)
         .map_err(|_| Failure::new("project_selection_failed"))?;
-    let scope = ScopeInput {
-        installation: state.auth.installation(),
-        project: Some(ProjectSelection {
-            scope: &project,
-            version,
-        }),
-        providers: &[],
-        binding: state.policy.binding,
-        global_version: "",
-    };
     let issuer = state.auth.issuer();
-    let authority = ProjectRecordAuthority::new(issuer);
+    let principal = credential
+        .authenticate(issuer)
+        .and_then(|principal| {
+            principal.with_project(ProjectSelection {
+                scope: &project,
+                version,
+            })
+        })
+        .map_err(Failure::auth)?;
     let write = matches!(operation, Operation::Write(_));
-    let value = match credential.origin {
-        Origin::Role(reference) => {
-            let reference = RoleCredentialReference::decode(
-                reference.as_bytes(),
-                state.policy.content.max_input_bytes,
-                state.policy.role_reference,
-                original,
+    let value = match operation {
+        Operation::Read(input) => {
+            authorize(&principal, Permission::Read(Module::Task)).map_err(Failure::auth)?;
+            check_live_request(state, paths, *id, version, original)?;
+            let service = if input.semantic() {
+                Some(
+                    issuer
+                        .service(&principal, graphit_auth::ServicePurpose::Embedding)
+                        .map_err(|_| Failure::new("authentication_or_permission_denied"))?,
+                )
+            } else {
+                None
+            };
+            bounded_value(
+                execute_task_read(state, paths, input, original, &principal, service.as_ref())
+                    .await?,
+                state.policy.content.max_output_bytes,
             )
-            .map_err(|_| Failure::new("invalid_role_reference"))?;
-            let grant = issuer
-                .verify(&credential.bearer, &reference, scope, original)
-                .map_err(Failure::auth)?;
-            match operation {
-                Operation::Read(input) => {
-                    let admission = authority
-                        .admit_read(&grant, original, ProjectReadModule::Task)
-                        .map_err(Failure::auth)?;
-                    check_live_request(state, paths, *id, version, original)?;
-                    let semantic = input.semantic();
-                    let service = if semantic {
-                        Some(
-                            issuer
-                                .capture_role_service(
-                                    &grant,
-                                    graphit_auth::ServicePurpose::Embedding,
-                                )
-                                .map_err(|_| Failure::new("authentication_or_permission_denied"))?,
-                        )
-                    } else {
-                        None
-                    };
-                    bounded_value(
-                        execute_task_read(state, paths, input, original, &admission, service)
-                            .await?,
-                        state.policy.content.max_output_bytes,
-                    )
-                }
-                Operation::Write(input) => {
-                    let admission = authority
-                        .admit_write(&grant, original, input.required_operation())
-                        .map_err(Failure::auth)?;
-                    check_live_request(state, paths, *id, version, original)?;
-                    bounded_value(
-                        graphit_records::task_protocol::execute_write(
-                            input,
-                            original.snapshot(),
-                            &admission,
-                            state.policy.write,
-                        )
-                        .await
-                        .map_err(Failure::store)?,
-                        state.policy.content.max_output_bytes,
-                    )
-                }
-            }
         }
-        origin => {
-            let caller = match origin {
-                Origin::Runtime => issuer.authenticate_runtime(&credential.bearer, original),
-                Origin::Local => issuer.authenticate_local(&credential.bearer, original),
-                Origin::Role(_) => unreachable!("handled role credential"),
+        Operation::Write(input) => {
+            if !input
+                .accepted_permissions()
+                .iter()
+                .any(|permission| principal.has(*permission))
+            {
+                return Err(Failure::auth(AuthError::Denied));
             }
-            .map_err(Failure::auth)?;
-            match operation {
-                Operation::Read(input) => {
-                    let admission = authority
-                        .admit_authenticated_read(&caller, original, scope, ProjectReadModule::Task)
-                        .map_err(Failure::auth)?;
-                    check_live_request(state, paths, *id, version, original)?;
-                    let semantic = input.semantic();
-                    let service = if semantic {
-                        Some(
-                            issuer
-                                .capture_service(&caller, graphit_auth::ServicePurpose::Embedding)
-                                .map_err(|_| Failure::new("authentication_or_permission_denied"))?,
-                        )
-                    } else {
-                        None
-                    };
-                    bounded_value(
-                        execute_task_read(state, paths, input, original, &admission, service)
-                            .await?,
-                        state.policy.content.max_output_bytes,
-                    )
-                }
-                Operation::Write(input) => {
-                    let admission = authority
-                        .admit_authenticated_write(
-                            &caller,
-                            original,
-                            scope,
-                            input.required_operation(),
-                        )
-                        .map_err(Failure::auth)?;
-                    check_live_request(state, paths, *id, version, original)?;
-                    bounded_value(
-                        graphit_records::task_protocol::execute_write(
-                            input,
-                            original.snapshot(),
-                            &admission,
-                            state.policy.write,
-                        )
-                        .await
-                        .map_err(Failure::store)?,
-                        state.policy.content.max_output_bytes,
-                    )
-                }
-            }
+            check_live_request(state, paths, *id, version, original)?;
+            bounded_value(
+                graphit_records::task_protocol::execute_write(
+                    input,
+                    original.snapshot(),
+                    &principal,
+                    state.policy.write,
+                )
+                .await
+                .map_err(Failure::store)?,
+                state.policy.content.max_output_bytes,
+            )
         }
     }
     .map_err(|error| {
@@ -834,8 +749,8 @@ async fn execute_task_read(
     paths: &ProjectPaths,
     input: graphit_records::task_protocol::ReadRequest,
     original: &RequestContext<'_>,
-    admission: &graphit_auth::ProjectReadAdmission<'_>,
-    mut service: Option<graphit_auth::ServiceSelection<'_>>,
+    admission: &Principal,
+    service: Option<&graphit_auth::Service>,
 ) -> Result<graphit_records::task_protocol::ReadResponse, Failure> {
     if let Some(query) = input.search().map_err(Failure::store)? {
         let semantic = query.mode != graphit_records::task_store::TaskSearchMode::Fts;
@@ -869,7 +784,7 @@ async fn execute_task_read(
             std::num::NonZeroUsize::new(state.policy.content.max_input_bytes)
                 .ok_or_else(|| Failure::new("invalid_policy"))?,
             resources.as_deref(),
-            service.as_mut(),
+            service,
         )
         .await
         .map(|read| graphit_records::task_protocol::ReadResponse::Find(read.into()));

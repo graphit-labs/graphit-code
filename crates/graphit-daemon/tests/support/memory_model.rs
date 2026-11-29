@@ -2,13 +2,12 @@
 use super::memory_api::{MemoryStoreReadLimits, MemoryStoreWriteLimits};
 use graphit_auth::profile::{
     AiService, LocalCredentials, LocalDevice, LocalExecution, ProfileCredentials, ProfileData,
-    ProfileExpectation, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
+    ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
 };
+use graphit_auth::store::AuthPublicationEffect;
 use graphit_auth::*;
-use graphit_core::auth_document::publication::AuthPublicationEffect;
 use graphit_core::{
-    artifact_store::PublicationScope,
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
+    artifact_store::{PublicationScope, SnapshotContext},
     brand::Brand,
     file_lock::Cancellation,
     installation_identity::InstallationId,
@@ -17,12 +16,12 @@ use graphit_core::{
     runtime_key::RuntimeKeyOwner,
     version_context::{Checkout, VersionContext},
 };
-use graphit_hub::{NativeBinding, native::ContentLimits, policy::RequestContext};
+use graphit_hub::{native::ContentLimits, policy::RequestContext};
 use secrecy::SecretString;
 use std::{
     num::{NonZeroU32, NonZeroUsize},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Instant,
 };
 pub fn request_until(cancel: &Cancellation, deadline: Instant) -> RequestContext<'_> {
     RequestContext::new(
@@ -38,13 +37,6 @@ pub fn request_until(cancel: &Cancellation, deadline: Instant) -> RequestContext
         deadline,
     )
     .unwrap()
-}
-pub fn limits() -> IssuerLimits {
-    IssuerLimits {
-        max_permissions: 16,
-        max_scope_bytes: 65536,
-        max_parent_bearer_bytes: 4096,
-    }
 }
 pub fn read_limits() -> MemoryStoreReadLimits {
     MemoryStoreReadLimits {
@@ -101,43 +93,20 @@ impl Fixture {
             _temp: temp,
         }
     }
-    pub fn scope(&self) -> ScopeInput<'_> {
-        ScopeInput {
-            installation: &self.installation,
-            project: Some(ProjectSelection {
-                scope: &self.project,
-                version: &self.version,
-            }),
-            providers: &[],
-            binding: NativeBinding::KiroV3,
-            global_version: "",
+    pub fn selection(&self) -> ProjectSelection<'_> {
+        ProjectSelection {
+            scope: &self.project,
+            version: &self.version,
         }
     }
-    pub fn issuer(&self, ctx: &RequestContext<'_>) -> (RoleIssuer, Arc<store::AuthStore>) {
-        let physical = AuthDocumentStore::new(
-            self.installation.owner_root().to_owned(),
-            AuthDocumentLimits::new(4096).unwrap(),
-            ctx.snapshot(),
-        )
-        .unwrap();
+    /// An issuer whose active Local profile embeds on the CPU, and its store.
+    pub fn issuer(&self) -> (RoleIssuer, Arc<store::AuthStore>) {
         let store = Arc::new(
-            store::AuthStore::new(
-                physical,
-                profile::ProfileLimits {
-                    bytes: 4096,
-                    nodes: 4096,
-                    scalar_bytes: 256,
-                    collection_entries: 64,
-                    providers: 16,
-                    profiles: 16,
-                },
-                ctx,
-            )
-            .unwrap(),
+            store::AuthStore::new(self.installation.owner_root(), ProfileLimits::default())
+                .unwrap(),
         );
-        let before = store.load(ctx).unwrap();
         let result = store
-            .mutate(before, ctx, |doc, ctx| {
+            .mutate(|doc| {
                 doc.add_provider(
                     "service".into(),
                     ProviderConfig {
@@ -158,70 +127,39 @@ impl Fixture {
                             source: S3Source::LocalCredentials,
                         },
                     },
-                    doc.revision(),
                     1,
-                    ctx,
                 )?;
-                let expected = ProfileExpectation {
-                    document_revision: doc.revision(),
-                    provider_revision: doc.provider("service").unwrap().revision(),
-                    profile_revision: None,
-                };
-                doc.replace_profile_data(profile("fixture"), expected, 1, ctx)?;
-                doc.activate("fixture", doc.revision(), ctx)?;
-                Ok(())
+                doc.replace_profile_data(profile("fixture"), 1)?;
+                doc.activate("fixture")
             })
             .unwrap();
         assert_eq!(result, AuthPublicationEffect::Applied);
-        let permissions = [Permission::Read(Module::Memory), Permission::WriteMemory];
-        let sessions = AdminSessionPolicy {
-            lifetime: Duration::from_secs(3600),
-            maximum: Duration::from_secs(3600),
+        let policy = AuthPolicy {
+            runtime: vec![Permission::Read(Module::Memory), Permission::WriteMemory],
+            ..AuthPolicy::default()
         };
-        let authority = IssuerAuthorityPolicy::new(
-            SourceAuthorityPolicy {
-                ordinary: &permissions,
-                administrative: &permissions,
-                sessions,
-            },
-            SourceAuthorityPolicy {
-                ordinary: &permissions,
-                administrative: &permissions,
-                sessions,
-            },
-            limits(),
-            ServiceAuthorityInput {
-                rules: &[ServiceRuleInput::Local {
-                    origin: ServiceOrigin::Runtime,
-                    provider: "service",
-                    purpose: ServicePurpose::Embedding,
-                    execution: profile::LocalExecution {
-                        device: profile::LocalDevice::Cpu,
-                        device_id: 0,
-                    },
-                }],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 65536,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap();
         let issuer = RoleIssuer::new(
-            self.scope().installation,
+            &self.installation,
             Arc::clone(&self.runtime),
             Arc::clone(&store),
-            authority,
-            TtlPolicy {
-                ttl: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-                refresh_margin: Duration::from_secs(120),
-            },
-            ctx,
+            policy,
         )
         .unwrap();
         (issuer, store)
+    }
+    /// The installation owner acting in this fixture's project.
+    pub fn principal(&self, issuer: &RoleIssuer) -> Principal {
+        issuer
+            .installation_principal()
+            .with_project(self.selection())
+            .unwrap()
+    }
+    /// The installation owner's Embedding service.
+    #[allow(dead_code, reason = "shared fixture")]
+    pub fn embedding(&self, issuer: &RoleIssuer) -> Service {
+        issuer
+            .service(&issuer.installation_principal(), ServicePurpose::Embedding)
+            .unwrap()
     }
 }
 
@@ -243,42 +181,22 @@ fn profile(username: &str) -> ProfileData {
     }
 }
 
-#[allow(
-    dead_code,
-    reason = "shared auth fixture; revocation is exercised by user_memory_embeddings"
-)]
-pub fn revoke(store: &store::AuthStore, ctx: &RequestContext<'_>) {
-    let before = store.load(ctx).unwrap();
-    let result = store
-        .mutate(before, ctx, |doc, ctx| {
-            let current = doc.profile("fixture").unwrap();
-            let now = current.updated_at() + 1;
-            let expected = ProfileExpectation {
-                document_revision: doc.revision(),
-                provider_revision: doc.provider("service").unwrap().revision(),
-                profile_revision: Some(current.revision()),
-            };
-            doc.replace_profile_data(profile("changed"), expected, now, ctx)?;
-            Ok(())
-        })
-        .unwrap();
-    assert_eq!(result, AuthPublicationEffect::Applied);
-}
-
 use crate::model_service_revocation as service_revocation;
-pub fn revoke_service(store: &store::AuthStore, ctx: &RequestContext<'_>) {
-    service_revocation::revoke_service(store, ctx);
+#[allow(dead_code, reason = "shared fixture")]
+pub fn revoke_service(store: &store::AuthStore) {
+    service_revocation::revoke_service(store);
 }
 
 /// Local SDK execution used by provider-neutral Memory orchestration tests.
 /// Connection futures and their fault injection remain owned by each scenario.
-pub struct LocalInference<'a, 'lease> {
+pub struct LocalInference<'a> {
     pub client: &'a super::model_api::ModelServiceClient,
-    pub lease: &'a LocalServiceLease<'lease>,
+    pub service: &'a Service,
+    pub original: &'a SnapshotContext,
     pub runtime: &'a RuntimeKeyOwner,
     pub expected: &'a super::model_api::ExpectedModel,
 }
-impl LocalInference<'_, '_> {
+impl LocalInference<'_> {
     pub fn identity(&self) -> super::memory_api::MemoryEmbeddingIdentity {
         super::memory_api::MemoryEmbeddingIdentity::new(
             self.expected.vector_id(),
@@ -307,7 +225,14 @@ impl LocalInference<'_, '_> {
         F: std::future::Future<Output = std::io::Result<S>>,
     {
         self.client
-            .embed(self.lease, self.runtime, self.expected, operation, connect)
+            .embed(
+                self.service,
+                self.original,
+                self.runtime,
+                self.expected,
+                operation,
+                connect,
+            )
             .await
             .map(|output| output.vectors)
     }

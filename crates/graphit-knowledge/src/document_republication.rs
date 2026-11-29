@@ -10,10 +10,8 @@ use crate::{
     },
     native_index_publication::NativeDocumentPublicationLimits,
 };
-use graphit_auth::{
-    ProjectReadAdmission, ProjectReadModule, ProjectWriteAdmission, ProjectWriteOperation,
-};
-use graphit_core::{artifact_store::StoreOwner, file_io::SnapshotContext};
+use graphit_auth::{AuthError, Permission, Principal, authorize};
+use graphit_core::{artifact_store::StoreOwner, file_io::SnapshotContext, module_settings::Module};
 use graphit_data::{
     knowledge_document_projection::{self as projection, KnowledgeDocumentProjectionError},
     knowledge_document_update::{
@@ -67,46 +65,21 @@ fn data(error: impl Into<KnowledgeIndexError>) -> NativeDocumentRepublicationErr
 /// Recompile/marshal explicit captured inputs, then replace existing Active rows.
 /// Metadata absence preserves authored references; `references: []` clears them
 /// into a complete Some projection. Parsed scalar owners live through the await.
-/// Both Knowledge grants must refer to this Original and the same project/version.
+/// The principal must hold Knowledge read and mutate permissions in its project.
 pub async fn republish_native_documents(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     expected: &KnowledgeGeneration,
     documents: &[AuthoredDocumentInput<'_, '_>],
     limits: NativeDocumentRepublicationLimits,
 ) -> Result<KnowledgeDocumentUpdateResult, NativeDocumentRepublicationError> {
-    let check = || -> Result<(), NativeDocumentRepublicationError> {
-        if read.module() != ProjectReadModule::Knowledge
-            || write.operation() != ProjectWriteOperation::Knowledge
-        {
-            return Err(data(KnowledgeIndexError::WrongAdmission));
-        }
-        original.check().map_err(data)?;
-        if !Arc::ptr_eq(original, read.request().map_err(data)?.snapshot())
-            || !Arc::ptr_eq(original, write.request().map_err(data)?.snapshot())
-        {
-            return Err(data(KnowledgeIndexError::DifferentRequest));
-        }
-        read.recheck().map_err(data)?;
-        write.recheck().map_err(data)?;
-        let r = read.project().map_err(data)?;
-        let w = write.project().map_err(data)?;
-        if r.scope.owner() != w.scope.owner()
-            || r.scope.runtime_root() != w.scope.runtime_root()
-            || r.version.version() != w.version.version()
-            || r.version.lance_branch() != w.version.lance_branch()
-        {
-            return Err(NativeDocumentRepublicationError::Data(
-                KnowledgeDocumentUpdateError::ScopeMismatch,
-            ));
-        }
-        Ok(())
-    };
+    authorize(principal, Permission::Read(Module::Knowledge)).map_err(data)?;
+    authorize(principal, Permission::MutateModule(Module::Knowledge)).map_err(data)?;
+    let check = || original.check().map_err(data);
     check()?;
-    let project = write.project().map_err(data)?;
+    let project = principal.project().map_err(data)?;
     let StoreOwner::Project { project_id } = project.scope.owner() else {
-        return Err(data(KnowledgeIndexError::WrongAdmission));
+        return Err(data(AuthError::Denied));
     };
     let publication = limits.publication;
     let mapping = prepare_native_authored_mapping(
@@ -145,7 +118,6 @@ pub async fn republish_native_documents(
         .map_err(NativeDocumentRepublicationError::Allocation)?;
     for input in documents {
         check()?;
-        original.check().map_err(data)?;
         parsed.push(
             parse_document(
                 original,
@@ -223,8 +195,7 @@ pub async fn republish_native_documents(
     check()?;
     update_existing_native_knowledge_documents(
         original,
-        read,
-        write,
+        principal,
         expected,
         &rows,
         &updates,

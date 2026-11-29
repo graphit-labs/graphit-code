@@ -5,10 +5,7 @@ use crate::{
         IndexedSource, PhysicalSource, SourceInspection, SourceInspectionError, inspect_source,
     },
 };
-use graphit_auth::{
-    AuthError, AuthenticatedCaller, ImportedAstReadAdmission, Permission, ProjectSelection,
-    RoleIssuer,
-};
+use graphit_auth::{AuthError, Principal, PrincipalKind, ProjectSelection};
 use graphit_core::artifact_store::PublicationScope;
 use graphit_core::{
     artifact_store::{
@@ -28,13 +25,12 @@ use graphit_hub::{
 };
 use std::{error::Error, fmt, fs, io, path::Path, sync::Arc};
 
-/// Captures and registry must belong to the issuer's actual installation.
+/// The registry must belong to the principal's installation.
 /// The fallback is independently resolved by Runtime, including its version.
 pub struct ImportedSourceInput<'a, 'r> {
     pub registry: &'r HubRegistry,
     pub id: &'r ArtifactId,
     pub version: &'r ConcreteVersion,
-    pub installation: &'a PublicationScope,
     pub fallback: Option<ProjectSelection<'a>>,
     pub requested_relative: &'r Path,
     pub selection: &'r Request,
@@ -100,11 +96,12 @@ impl From<io::Error> for ImportedSourceError {
 }
 
 fn validate_installation(
+    installation: &PublicationScope,
     input: &ImportedSourceInput<'_, '_>,
     original: &SnapshotContext,
 ) -> Result<(), ImportedSourceError> {
     original.check()?;
-    let StoreOwner::Installation { installation_id } = input.installation.owner() else {
+    let StoreOwner::Installation { installation_id } = installation.owner() else {
         return Err(ImportedSourceError::InvalidInstallation);
     };
     if !matches!(input.registry.scope(), HubScope::Global { installation_id: id } if id == installation_id.as_str())
@@ -118,12 +115,12 @@ fn validate_installation(
 fn validate_fallback(
     project: ProjectSelection<'_>,
     source: &SourceRef,
-    input: &ImportedSourceInput<'_, '_>,
+    installation: &PublicationScope,
     original: &SnapshotContext,
 ) -> Result<(), ImportedSourceError> {
     original.check()?;
     if !matches!(project.scope.owner(), StoreOwner::Project { project_id } if *project_id == source.producer())
-        || project.scope.brand() != input.installation.brand()
+        || project.scope.brand() != installation.brand()
         || project.version.scope() != project.scope.owner_root()
     {
         return Err(ImportedSourceError::InvalidFallback);
@@ -132,28 +129,28 @@ fn validate_fallback(
     Ok(())
 }
 
-enum Authority<'a> {
-    Native(Box<AuthenticatedCaller<'a>>),
-    Web(&'a ImportedAstReadAdmission<'a>),
-}
-
-async fn read_authorized(
-    authority: Authority<'_>,
+/// Inspect the exact import's original Source for a principal allowed to read imported AST.
+/// Only installation callers may use a project `fallback`; a Web or Incoming user's selected
+/// PROJECT is never inferred as a fallback for an imported artifact.
+pub async fn inspect_imported_source(
+    principal: &Principal,
     input: ImportedSourceInput<'_, '_>,
     entity_window: Option<(usize, usize)>,
 ) -> Result<SourceInspection, ImportedSourceError> {
-    let authorize = || {
-        match &authority {
-            Authority::Native(caller) => {
-                caller.authorize(Permission::Read(Module::Ast)).map(|_| ())
-            }
-            Authority::Web(read) => read.recheck(),
-        }
-        .map_err(ImportedSourceError::Authentication)
-    };
-    authorize()?;
+    if input.fallback.is_some()
+        && matches!(
+            principal.kind(),
+            PrincipalKind::Web { .. } | PrincipalKind::Incoming { .. }
+        )
+    {
+        return Err(ImportedSourceError::InvalidFallback);
+    }
+    principal
+        .authorize_imported(Module::Ast)
+        .map_err(ImportedSourceError::Authentication)?;
+    let installation = principal.installation();
     let original: &Arc<SnapshotContext> = input.request.snapshot();
-    validate_installation(&input, original)?;
+    validate_installation(installation, &input, original)?;
     if input.requested_relative.as_os_str().is_empty() {
         return Err(ImportedSourceError::InvalidPath);
     }
@@ -166,7 +163,6 @@ async fn read_authorized(
         .to_str()
         .ok_or(ImportedSourceError::InvalidPath)?;
     let document = input.registry.load()?;
-    validate_installation(&input, original)?;
     let source = document
         .get_version(ArtifactType::Ast, input.id.as_str(), input.version)
         .and_then(|artifact| {
@@ -197,11 +193,12 @@ async fn read_authorized(
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
     };
-    validate_installation(&input, original)?;
     let indexed = if let Some(snapshot) = &snapshot {
-        let result = read_indexed_source(snapshot, key, original).await;
-        validate_installation(&input, original)?;
-        Some(result.map_err(ImportedSourceError::Indexed)?)
+        Some(
+            read_indexed_source(snapshot, key, original)
+                .await
+                .map_err(ImportedSourceError::Indexed)?,
+        )
     } else {
         None
     };
@@ -215,8 +212,7 @@ async fn read_authorized(
         let project = input
             .fallback
             .ok_or(ImportedSourceError::SourceUnavailable)?;
-        authorize()?;
-        validate_fallback(project, &source, &input, original)?;
+        validate_fallback(project, &source, installation, original)?;
         Some(CapturedSourceReader::capture_project(
             project.scope,
             input.requested_relative,
@@ -249,57 +245,8 @@ async fn read_authorized(
             original,
         )
     };
-    if physical.is_some() {
-        validate_fallback(
-            input.fallback.expect("captured fallback"),
-            &source,
-            &input,
-            original,
-        )?;
-    }
-    validate_installation(&input, original)?;
-    authorize()?;
     original.check()?;
     result.map_err(ImportedSourceError::Inspection)
-}
-
-pub async fn inspect_imported_source_runtime<'a>(
-    issuer: &'a RoleIssuer,
-    raw: &str,
-    input: ImportedSourceInput<'a, '_>,
-) -> Result<SourceInspection, ImportedSourceError> {
-    let caller = issuer
-        .authenticate_runtime(raw, input.request)
-        .map_err(ImportedSourceError::Authentication)?;
-    read_authorized(Authority::Native(Box::new(caller)), input, None).await
-}
-pub async fn inspect_imported_source_local<'a>(
-    issuer: &'a RoleIssuer,
-    raw: &str,
-    input: ImportedSourceInput<'a, '_>,
-) -> Result<SourceInspection, ImportedSourceError> {
-    let caller = issuer
-        .authenticate_local(raw, input.request)
-        .map_err(ImportedSourceError::Authentication)?;
-    read_authorized(Authority::Native(Box::new(caller)), input, None).await
-}
-
-/// Inspect only the exact import's original Source using its verified Web grant.
-/// A selected PROJECT is never inferred as a fallback for an imported artifact.
-pub async fn inspect_imported_source_web<'a>(
-    read: &'a ImportedAstReadAdmission<'a>,
-    input: ImportedSourceInput<'a, '_>,
-    entity_window: Option<(usize, usize)>,
-) -> Result<SourceInspection, ImportedSourceError> {
-    if input.fallback.is_some() {
-        return Err(ImportedSourceError::InvalidFallback);
-    }
-    if !Arc::ptr_eq(read.request().snapshot(), input.request.snapshot())
-        || read.installation() != input.installation
-    {
-        return Err(ImportedSourceError::Authentication(AuthError::Denied));
-    }
-    read_authorized(Authority::Web(read), input, entity_window).await
 }
 
 #[cfg(test)]

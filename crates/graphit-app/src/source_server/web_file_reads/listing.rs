@@ -18,7 +18,7 @@ fn file_kind(kind: ArtifactType) -> bool {
 }
 pub(super) async fn read(
     state: &State,
-    read: &InstalledHubReadAdmission<'_>,
+    (read, original): (&Principal, &RequestContext<'_>),
     registry: &HubRegistry,
     (slot, input): (graphit_core::artifact_store::PublicationSlot, inputs::List),
     before: &(dyn Fn() -> io::Result<()> + Sync),
@@ -82,42 +82,27 @@ pub(super) async fn read(
         }
     }
     for (origin, producers) in origins.values() {
-        authorize_origin(state, read, origin, producers, before).await?;
+        authorize_origin(state, (read, original), origin, producers, before).await?;
     }
     before()?;
     Ok(json!({"status":"ok","scope":input.scope,"entries":entries,"next_offset":next_offset}))
 }
 async fn authorize_origin(
     state: &State,
-    read: &InstalledHubReadAdmission<'_>,
+    (read, original): (&Principal, &RequestContext<'_>),
     origin: &RemoteFileOrigin,
     producers: &BTreeSet<ProjectId>,
     before: &(dyn Fn() -> io::Result<()> + Sync),
 ) -> io::Result<()> {
-    let issuer = state.auth.issuer();
-    let mut service = match origin {
-        RemoteFileOrigin::Broker { provider } => {
-            issuer.capture_installed_hub_service(read, provider)
-        }
-        RemoteFileOrigin::Standalone { provider, profile } => {
-            issuer.capture_installed_hub_standalone_s3_service(read, provider, profile.as_deref())
-        }
-    }
-    .map_err(denied)?;
-    let lease = service.credential().map_err(denied)?;
-    let subject = || {
-        lease
-            .user_subject()
-            .map_err(denied)?
-            .ok_or_else(|| io::Error::from(io::ErrorKind::PermissionDenied))
-    };
+    let service = crate::remote_file_install::origin_service(state.auth.issuer(), read, origin)?;
     let policy = &state.policy.native_install.hub;
     if matches!(origin, RemoteFileOrigin::Standalone { .. }) {
         let first = *producers.first().ok_or(io::ErrorKind::InvalidData)?;
         before()?;
         let transport = FileTransport::open(
-            &lease,
-            Some(subject()?),
+            &service,
+            read,
+            original,
             first,
             &state.native_http,
             state.native_allow_loopback_http,
@@ -132,8 +117,9 @@ async fn authorize_origin(
         for producer in producers {
             before()?;
             let transport = FileTransport::open(
-                &lease,
-                Some(subject()?),
+                &service,
+                read,
+                original,
                 *producer,
                 &state.native_http,
                 state.native_allow_loopback_http,
@@ -143,7 +129,7 @@ async fn authorize_origin(
             transport.check()?;
         }
     }
-    lease.check().map_err(denied)?;
+    service.check().map_err(denied)?;
     before()?;
     Ok(())
 }

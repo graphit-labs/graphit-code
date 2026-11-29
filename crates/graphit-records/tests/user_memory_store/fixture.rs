@@ -10,7 +10,6 @@ use graphit_auth::{
 };
 use graphit_core::{
     artifact_store::{PublicationScope, UserIdentity},
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
     brand::Brand,
     file_lock::Cancellation,
     installation_identity::InstallationId,
@@ -42,7 +41,8 @@ struct LocalRecordStorage;
 impl RecordStorageResolver for LocalRecordStorage {
     fn resolve<'a>(
         &'a self,
-        admission: RecordStorageAdmission<'a>,
+        _principal: &'a Principal,
+        _scope: RecordStorageScope,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<Output = std::io::Result<Option<RemoteRecordStorage>>>
@@ -50,10 +50,7 @@ impl RecordStorageResolver for LocalRecordStorage {
                 + 'a,
         >,
     > {
-        Box::pin(async move {
-            admission.recheck().map_err(std::io::Error::other)?;
-            Ok(None)
-        })
+        Box::pin(async move { Ok(None) })
     }
 }
 
@@ -264,7 +261,6 @@ pub struct Fixture {
     pub user: PublicationScope,
     pub issuer: RoleIssuer,
     pub store: Arc<store::AuthStore>,
-    pub installation: PublicationScope,
     _runtime: Arc<RuntimeKeyOwner>,
     _temp: tempfile::TempDir,
 }
@@ -313,26 +309,9 @@ impl Fixture {
         )
         .unwrap();
 
-        let physical = AuthDocumentStore::new(
-            installation.clone().owner_root().to_owned(),
-            AuthDocumentLimits::new(4096).unwrap(),
-            ctx.snapshot(),
-        )
-        .unwrap();
         let store = Arc::new(
-            store::AuthStore::new(
-                physical,
-                profile::ProfileLimits {
-                    bytes: 65536,
-                    nodes: 4096,
-                    scalar_bytes: 8192,
-                    collection_entries: 64,
-                    providers: 16,
-                    profiles: 16,
-                },
-                ctx,
-            )
-            .unwrap(),
+            store::AuthStore::new(installation.owner_root(), profile::ProfileLimits::default())
+                .unwrap(),
         );
         let config = ProviderConfig {
             kind: ProviderKind::Broker(BrokerService {
@@ -351,57 +330,24 @@ impl Fixture {
             },
         };
         let published = store
-            .mutate(store.load(ctx).unwrap(), ctx, |doc, ctx| {
-                doc.add_provider("service".into(), config, doc.revision(), 1, ctx)
-            })
+            .mutate(|doc| doc.add_provider("service".into(), config, 1))
             .unwrap();
-        assert_eq!(
-            published,
-            graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-        );
-        let sessions = AdminSessionPolicy {
-            lifetime: Duration::from_secs(3600),
-            maximum: Duration::from_secs(3600),
+        assert_eq!(published, store::AuthPublicationEffect::Applied);
+        let policy = AuthPolicy {
+            runtime: permissions.to_vec(),
+            native: permissions.to_vec(),
+            web: vec![WebPolicy {
+                provider: "service".into(),
+                user: permissions.to_vec(),
+                imported_reads: false,
+            }],
+            ..AuthPolicy::default()
         };
-        let policy = IssuerAuthorityPolicy::new(
-            SourceAuthorityPolicy {
-                ordinary: permissions,
-                administrative: permissions,
-                sessions,
-            },
-            SourceAuthorityPolicy {
-                ordinary: permissions,
-                administrative: permissions,
-                sessions,
-            },
-            IssuerLimits {
-                max_permissions: 16,
-                max_scope_bytes: 65536,
-                max_parent_bearer_bytes: 4096,
-            },
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 8192,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap()
-        .with_incoming_user_permissions("service", permissions)
-        .unwrap();
         let issuer = RoleIssuer::new(
             &installation,
             Arc::clone(&runtime),
             Arc::clone(&store),
             policy,
-            TtlPolicy {
-                ttl: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-                refresh_margin: Duration::from_secs(120),
-            },
-            ctx,
         )
         .unwrap();
         issuer
@@ -420,28 +366,42 @@ impl Fixture {
 
             issuer,
             store,
-            installation,
             _runtime: runtime,
             _temp: temp,
         }
     }
-    pub fn scope(&self) -> &PublicationScope {
-        &self.user
-    }
-    pub fn provider_revision(&self, ctx: &RequestContext<'_>) -> u64 {
+    pub fn provider_revision(&self) -> u64 {
         self.store
-            .load(ctx)
+            .load()
             .unwrap()
             .document()
             .provider("service")
             .unwrap()
             .revision()
     }
-    pub fn secret(&self) -> String {
-        std::fs::read_to_string(self.installation.owner_root().join("daemon/mcp.key")).unwrap()
+    /// An Incoming MCP principal for `SUBJECT`, verified by a real Broker token.
+    pub async fn incoming(&self, ctx: &RequestContext<'_>) -> Principal {
+        let verifier = self.server.verifier(true, self.provider_revision());
+        let raw = self.server.token(SUBJECT, RESOURCE, now_seconds() + 600);
+        let identity = verifier
+            .verify(&raw, broker::BrokerRequestContext::new(ctx.snapshot()))
+            .await
+            .unwrap();
+        self.issuer
+            .incoming_principal(identity, &verifier, "service")
+            .unwrap()
     }
-    pub fn install_native_profile(&self, ctx: &RequestContext<'_>) {
-        use profile::{OidcTokens, ProfileCredentials, ProfileData, ProfileExpectation, Secret};
+    /// The runtime owner after verifying the installed Native Broker profile.
+    pub async fn native_principal(&self, ctx: &RequestContext<'_>) -> Principal {
+        self.install_native_profile();
+        let verifier = self.server.verifier(false, self.provider_revision());
+        self.issuer
+            .authenticate_native(&self.issuer.installation_principal(), &verifier, ctx)
+            .await
+            .unwrap()
+    }
+    pub fn install_native_profile(&self) {
+        use profile::{OidcTokens, ProfileCredentials, ProfileData, Secret};
         let expiry = now_seconds() + 600;
         let raw = self.server.token(SUBJECT, "broker-api", expiry);
         let data = ProfileData {
@@ -464,19 +424,11 @@ impl Fixture {
         };
         let result = self
             .store
-            .mutate(self.store.load(ctx).unwrap(), ctx, |doc, ctx| {
-                let expected = ProfileExpectation {
-                    document_revision: doc.revision(),
-                    provider_revision: doc.provider("service").unwrap().revision(),
-                    profile_revision: None,
-                };
-                doc.replace_profile_data(data, expected, 2, ctx)?;
-                doc.activate("native", doc.revision(), ctx)
+            .mutate(|doc| {
+                doc.replace_profile_data(data, 2)?;
+                doc.activate("native")
             })
             .unwrap();
-        assert_eq!(
-            result,
-            graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-        );
+        assert_eq!(result, store::AuthPublicationEffect::Applied);
     }
 }

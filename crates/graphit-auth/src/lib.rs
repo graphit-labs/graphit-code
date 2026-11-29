@@ -1,28 +1,22 @@
-//! Bounded authentication and role authority. Selectors remain data.
+//! Authentication and authority: one [`Principal`] per caller, checked with [`authorize`].
 pub mod broker;
+mod instruction_overrides;
 mod issuer;
 mod policy;
+mod principal;
 pub mod profile;
 pub mod profile_manager;
-mod scope;
+mod record_storage;
+mod services;
 pub mod store;
-pub use issuer::{
-    Actor, AdminParent, AdminSessionHandle, AuthenticatedCaller, CredentialSource,
-    ImportedAstReadAdmission, ImportedKnowledgeReadAdmission, IncomingPrincipalInput,
-    InstalledHubReadAdmission, IssuedRole, LocalServiceLease, NativeProfileRevision,
-    ProjectReadAdmission, ProjectReadModule, ProjectRecordAuthority, ProjectWriteAdmission,
-    ProjectWriteOperation, RecordStorageAdmission, RecordStorageResolver, RecordStorageScope,
-    RemoteRecordStorage, RemoteServiceBindingInput, RoleBearer, RoleIssuer, RunHandle,
-    S3CredentialView, ServiceAdmissionLimits, ServiceAuthorityInput, ServiceBindingView,
-    ServiceCredentialLease, ServiceMode, ServiceOrigin, ServicePurpose, ServiceRuleInput,
-    ServiceSelection, ServiceUseError, StandaloneS3View, SubjectSelector,
-    UserKnowledgeReadAdmission, UserKnowledgeWriteAdmission, UserMemoryWriteOperation,
-    UserReadAdmission, UserWriteAdmission, VerifiedRoleGrant, VerifiedUserOrigin,
-    VerifiedUserSubject, WebHubMutationAdmission, WebHubProjectMutationInput,
-    WebHubPublicationAdmission, WebHubPublicationInput,
+
+pub use issuer::{IssuedRole, RoleBearer, RoleIssuer};
+pub use policy::{AuthError, AuthPolicy, ExternalEffect, Permission, RoleDefinition, WebPolicy};
+pub use principal::{
+    Actor, BrokerIdentity, Principal, PrincipalKind, ProjectSelection, RunId, authorize,
 };
-pub use policy::{
-    AdminSessionPolicy, AuthError, ExternalEffect, IssuerAuthorityPolicy, IssuerLimits, Obligation,
-    Permission, RoleDefinition, Setting, SourceAuthorityPolicy, TtlPolicy,
+pub use record_storage::{RecordStorageResolver, RecordStorageScope, RemoteRecordStorage};
+pub use services::{
+    S3Credential, Service, ServiceBinding, ServiceMode, ServicePurpose, ServiceUseError,
+    StandaloneS3,
 };
-pub use scope::{ProjectSelection, ScopeInput};

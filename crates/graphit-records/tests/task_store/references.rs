@@ -45,7 +45,7 @@ fn pages(
 }
 async fn refs(
     original: &Arc<SnapshotContext>,
-    read: &graphit_auth::ProjectReadAdmission<'_>,
+    read: &graphit_auth::Principal,
     focus: TaskReferenceRecord,
 ) -> (
     TaskGeneration,
@@ -65,23 +65,7 @@ async fn references_actual_writes_reopen_structural_authored_duplicate_literal_s
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    let issuer = f.issuer(&ctx);
-    let (bearer, registered_reference, _run) = f.issue(&issuer, &ctx);
-    let grant = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &registered_reference,
-            f.scope(),
-            &ctx,
-        )
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Task)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Task)
-        .unwrap();
+    admissions!(f, _issuer, read, write);
     let empty = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -248,21 +232,10 @@ async fn references_actual_writes_reopen_structural_authored_duplicate_literal_s
             .collect::<Vec<_>>(),
         vec![1, 3, 4]
     );
-    // Recreate actual admissions and reopen the SDK, without a cached observation.
+    // Reopen the SDK under a fresh request, without a cached observation.
     let fresh_cancel = Cancellation::default();
     let fresh = request(&fresh_cancel);
-    let (bearer, _run) = f.issue_registered(&issuer, &fresh, &registered_reference);
-    let fresh_grant = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &registered_reference,
-            f.scope(),
-            &fresh,
-        )
-        .unwrap();
-    let fresh_read = authority
-        .admit_read(&fresh_grant, &fresh, ProjectReadModule::Task)
-        .unwrap();
+    let fresh_read = read.clone();
     let (again, outgoing_again, _, _) = refs(
         fresh.snapshot(),
         &fresh_read,
@@ -278,7 +251,7 @@ async fn references_input_preflight_entire_batch_bounds_auth_and_no_birth() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let valid = candidate("memory", "opaque", "supports");
     let invalid = [valid, AuthoredReferenceEntry::InvalidShape];
     let invalid_kind = [candidate("unknown", "id", "supports")];
@@ -327,21 +300,6 @@ async fn references_input_preflight_entire_batch_bounds_auth_and_no_birth() {
         .await
         .is_err()
     );
-    let other = Arc::new(SnapshotContext::new(
-        Instant::now() + Duration::from_secs(60),
-        Cancellation::default(),
-    ));
-    assert!(matches!(
-        NativeTaskStore::create_session(
-            &other,
-            &write,
-            session_input("wrong"),
-            AuthoredReferencesField::Omitted,
-            write_limits()
-        )
-        .await,
-        Err(TaskStoreError::DifferentRequest)
-    ));
     assert_eq!(
         NativeTaskStore::references(
             ctx.snapshot(),
@@ -389,7 +347,7 @@ async fn references_follow_every_write_and_omission_preserves_authored_edges() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -466,7 +424,7 @@ async fn references_closed_cursors_bind_pin_focus_direction_limits_and_allow_pag
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let entries = (0..25)
         .map(|_| candidate("memory", "opaque", "duplicate"))
         .collect::<Vec<_>>();
@@ -544,20 +502,7 @@ async fn references_closed_cursors_bind_pin_focus_direction_limits_and_allow_pag
         Err(TaskStoreError::InvalidCursor)
     ));
     let other = Fixture::new(&ctx, "main");
-    let otherissuer = other.issuer(&ctx);
-    let (bearer, reference, _run) = other.issue(&otherissuer, &ctx);
-    let othergrant = otherissuer
-        .verify(
-            bearer.expose_for_transport(),
-            &reference,
-            other.scope(),
-            &ctx,
-        )
-        .unwrap();
-    let otherauthority = ProjectRecordAuthority::new(&otherissuer);
-    let otherread = otherauthority
-        .admit_read(&othergrant, &ctx, ProjectReadModule::Task)
-        .unwrap();
+    admissions!(other, _otherissuer, otherread, _otherwrite);
     let mut absent = query(focus, 20);
     absent.outgoing_cursor = Some(cursor);
     assert!(matches!(
@@ -572,7 +517,7 @@ async fn references_full_eof_and_named_source_version() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "feature/records");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let entries = [candidate("task", "opaque", "incoming-unresolved")];
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
@@ -624,7 +569,7 @@ async fn references_incoming_stable_source_order_across_pages_same_actual_pin() 
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -727,23 +672,7 @@ async fn references_actual_expired_original_denies_before_read_and_cursor_root_a
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    let issuer = f.issuer(&ctx);
-    let (bearer, registered_reference, _run) = f.issue(&issuer, &ctx);
-    let grant = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &registered_reference,
-            f.scope(),
-            &ctx,
-        )
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Task)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Task)
-        .unwrap();
+    admissions!(f, _issuer, read, write);
     let entries = (0..21)
         .map(|_| candidate("memory", "id", "supports"))
         .collect::<Vec<_>>();
@@ -792,18 +721,7 @@ async fn references_actual_expired_original_denies_before_read_and_cursor_root_a
     let short_cancel = Cancellation::default();
     let deadline = Instant::now() + Duration::from_secs(1);
     let short = request_until(&short_cancel, deadline);
-    let (bearer, _run) = f.issue_registered(&issuer, &short, &registered_reference);
-    let short_grant = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &registered_reference,
-            f.scope(),
-            &short,
-        )
-        .unwrap();
-    let short_read = authority
-        .admit_read(&short_grant, &short, ProjectReadModule::Task)
-        .unwrap();
+    let short_read = read.clone();
     tokio::time::sleep_until(deadline.into()).await;
     assert!(
         NativeTaskStore::references(short.snapshot(), &short_read, query(focus, 20), limits())

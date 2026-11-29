@@ -13,17 +13,14 @@ use axum::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use graphit_app::{foreground_source::ForegroundSource, task_server::TaskPolicy};
 use graphit_auth::{
-    AdminSessionPolicy, IssuerAuthorityPolicy, IssuerLimits, Permission, ProjectRecordAuthority,
-    ProjectSelection, ScopeInput, ServiceAdmissionLimits, ServiceAuthorityInput,
-    SourceAuthorityPolicy, TtlPolicy,
+    AuthPolicy, Permission, ProjectSelection, WebPolicy,
     profile::{
         AiService, BrokerService, ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source,
     },
-    profile_manager::{NativeProfileManager, ProfileManagerAuthority},
+    profile_manager::NativeProfileManager,
 };
 use graphit_core::{
     artifact_store::PublicationScope,
-    auth_document::AuthDocumentLimits,
     brand::Brand,
     config::{ConfigDocument, ConfigKey, ConfigSnapshot, ConfigSource, ConfigStore},
     file_lock::Cancellation,
@@ -143,63 +140,35 @@ impl Seed {
                 Permission::MutateModule(Module::Knowledge),
             ]);
         }
-        let source = || SourceAuthorityPolicy {
-            ordinary: &permissions,
-            administrative: &permissions,
-            sessions: AdminSessionPolicy {
-                lifetime: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-            },
+        let mut authority = AuthPolicy {
+            runtime: permissions.clone(),
+            ..AuthPolicy::default()
         };
-        let mut authority = IssuerAuthorityPolicy::new(
-            source(),
-            source(),
-            IssuerLimits {
-                max_permissions: 64,
-                max_scope_bytes: 65536,
-                max_parent_bearer_bytes: 4096,
-            },
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 8192,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap();
         if records {
-            authority = authority
-                .with_incoming_user_permissions(
-                    "broker",
-                    if browser_writes {
-                        &[
-                            Permission::ReadUser,
-                            Permission::Read(Module::Memory),
-                            Permission::MutateUser,
-                            Permission::WriteMemory,
-                        ]
+            let full = vec![
+                Permission::ReadUser,
+                Permission::Read(Module::Memory),
+                Permission::MutateUser,
+                Permission::WriteMemory,
+            ];
+            authority.web = vec![
+                WebPolicy {
+                    provider: "broker".into(),
+                    user: if browser_writes {
+                        full.clone()
                     } else {
-                        &[Permission::ReadUser, Permission::Read(Module::Memory)]
+                        vec![Permission::ReadUser, Permission::Read(Module::Memory)]
                     },
-                )
-                .unwrap()
-                .with_incoming_user_permissions(
-                    "seed",
-                    &[
-                        Permission::ReadUser,
-                        Permission::Read(Module::Memory),
-                        Permission::MutateUser,
-                        Permission::WriteMemory,
-                    ],
-                )
-                .unwrap()
-                .with_web_imported_knowledge_read("broker")
-                .unwrap();
+                    imported_reads: true,
+                },
+                WebPolicy {
+                    provider: "seed".into(),
+                    user: full,
+                    imported_reads: false,
+                },
+            ];
         }
         let policy = StartupPolicy {
-            document: AuthDocumentLimits::new(65536).unwrap(),
             profiles: ProfileLimits {
                 bytes: 65536,
                 nodes: 4096,
@@ -209,11 +178,6 @@ impl Seed {
                 profiles: 16,
             },
             authority,
-            ttl: TtlPolicy {
-                ttl: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-                refresh_margin: Duration::from_secs(120),
-            },
         };
         let root = temp.path().join("project");
         std::fs::create_dir(&root).unwrap();
@@ -311,7 +275,7 @@ impl Seed {
         .shutdown()
         .await
         .unwrap();
-        let auth = Arc::new(DaemonAuth::start(&paths, &trusted_projects, policy, &ctx).unwrap());
+        let auth = Arc::new(DaemonAuth::start(&paths, policy, &ctx).unwrap());
         let raw = {
             let key = auth.runtime().check(ctx.snapshot()).unwrap();
             String::from_utf8(key.secret(ctx.snapshot()).unwrap().to_vec()).unwrap()
@@ -361,14 +325,9 @@ impl Seed {
         )
         .unwrap();
         let issuer = self.auth.issuer();
-        let caller = issuer.authenticate_runtime(&self.raw, &original).unwrap();
-        let session = issuer.bootstrap_admin(&caller).unwrap();
-        let parent = issuer.admin_parent(&caller, &session).unwrap();
-        let manager = NativeProfileManager::new(issuer);
-        let snapshot = manager
-            .begin(ProfileManagerAuthority::Admin(&parent))
-            .unwrap();
-        let revision = snapshot.revision();
+        let caller = issuer.authenticate_runtime(&self.raw).unwrap();
+        let manager = NativeProfileManager::new(issuer, &caller, &original).unwrap();
+        let snapshot = manager.snapshot().unwrap();
         let config = ProviderConfig {
             kind: kind.clone(),
             embedding: AiService::Disabled,
@@ -386,10 +345,7 @@ impl Seed {
             },
         };
         // Productive D0 bootstrap may already have materialized the local provider.
-        let existing = snapshot
-            .providers()
-            .find(|p| p.name() == name)
-            .map(|p| p.revision());
+        let existing = snapshot.providers().any(|p| p.name() == name);
         let now = i64::try_from(
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -397,16 +353,15 @@ impl Seed {
                 .as_secs(),
         )
         .unwrap();
-        let publication = match existing {
-            Some(provider_revision) => {
-                manager.update_provider(snapshot, name, config, revision, provider_revision, now)
-            }
-            None => manager.add_provider(snapshot, name.into(), config, revision, now),
+        let publication = if existing {
+            manager.update_provider(name, config, now)
+        } else {
+            manager.add_provider(name.into(), config, now)
         }
         .unwrap();
         assert_eq!(
             publication,
-            graphit_core::auth_document::publication::AuthPublicationEffect::Applied
+            graphit_auth::store::AuthPublicationEffect::Applied
         );
     }
     async fn write(&self, operation: &str, input: Value) -> Value {
@@ -424,23 +379,17 @@ impl Seed {
             .id();
         let captured = PublicationScope::project(&self.project, id).unwrap();
 
-        let scope = ScopeInput {
-            installation: self.auth.installation(),
-            project: Some(ProjectSelection {
-                scope: &captured,
-                version: &self.version,
-            }),
-            providers: &[],
-            binding: NativeBinding::Codex,
-            global_version: "",
-        };
         let request: WriteRequest =
             serde_json::from_value(json!({"operation":operation,"input":input})).unwrap();
-        let issuer = self.auth.issuer();
-        let caller = issuer.authenticate_runtime(&self.raw, &original).unwrap();
-        let authority = ProjectRecordAuthority::new(issuer);
-        let admission = authority
-            .admit_authenticated_write(&caller, &original, scope, request.required_operation())
+        let admission = self
+            .auth
+            .issuer()
+            .authenticate_runtime(&self.raw)
+            .unwrap()
+            .with_project(ProjectSelection {
+                scope: &captured,
+                version: &self.version,
+            })
             .unwrap();
         serde_json::to_value(
             execute_write(request, original.snapshot(), &admission, self.policy.write)

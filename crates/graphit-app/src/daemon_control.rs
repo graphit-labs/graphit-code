@@ -6,7 +6,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use graphit_auth::{Obligation, Permission};
+use graphit_auth::{Permission, authorize};
 use graphit_core::{file_lock::Cancellation, project_paths::InstallationPaths};
 use graphit_daemon::auth_startup::DaemonAuth;
 use graphit_hub::{native::ContentLimits, policy::RequestContext};
@@ -140,18 +140,11 @@ async fn command(
         Ok(original) => original,
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    let caller = match server
-        .auth
-        .issuer()
-        .authenticate_runtime(&credential, &original)
-    {
+    let caller = match server.auth.issuer().authenticate_runtime(&credential) {
         Ok(caller) => caller,
         Err(_) => return StatusCode::UNAUTHORIZED.into_response(),
     };
-    if !matches!(
-        caller.authorize(Permission::Configure),
-        Ok(Obligation::Unconditional)
-    ) {
+    if authorize(&caller, Permission::Configure).is_err() {
         return StatusCode::FORBIDDEN.into_response();
     }
     if original.check().is_err() {

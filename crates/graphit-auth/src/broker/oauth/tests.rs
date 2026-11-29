@@ -281,7 +281,43 @@ impl Fixture {
         *self.state.token.lock().unwrap() = body.to_string();
     }
 }
-fn flow_limits() -> OAuthLimits {
+impl Fixture {
+    pub(crate) fn resource(&self) -> &'static str {
+        self.resource
+    }
+    /// A verifier for this Broker bound to auth.json provider revision `revision`.
+    pub(crate) fn verifier_at(&self, revision: u64) -> BrokerVerifier {
+        BrokerVerifier::new(
+            BrokerPolicy {
+                endpoint: &self.origin,
+                mcp_resource: Some(self.resource),
+                provider_revision: revision,
+                network: ClientPolicy {
+                    origin: &self.origin,
+                    allow_loopback_http: true,
+                    proxy: None,
+                    additional_roots: &[],
+                },
+            },
+            network_limits(),
+            verifier_limits(),
+        )
+        .unwrap()
+    }
+    /// Answer the next token request with tokens issued now.
+    pub(crate) fn respond(&self, key: &Ed25519KeyPair, nonce: Option<&str>, refresh: Option<&str>) {
+        self.response(
+            key,
+            nonce,
+            refresh,
+            Moment {
+                utc: SystemTime::now(),
+                mono: Instant::now(),
+            },
+        );
+    }
+}
+pub(crate) fn flow_limits() -> OAuthLimits {
     OAuthLimits {
         authorization_url_bytes: 8192,
         callback_bytes: 8192,
@@ -797,55 +833,6 @@ async fn timeout_cancel_after_post_and_drop_without_retry() {
     assert_eq!(error.kind(), NativeErrorKind::Broker(BrokerError::Deadline));
     assert_eq!(fixture.count("/token"), 2);
     assert_eq!(fixture.count("/revoke"), 1);
-}
-
-#[tokio::test]
-async fn retained_output_context_service_and_response_lifetime_are_checked_without_renewal() {
-    let key = pair();
-    let fixture = Fixture::new(&key).await;
-    let mut verifier = fixture.verifier(false);
-    let anchor = Moment {
-        utc: SystemTime::now(),
-        mono: Instant::now(),
-    };
-    let clock = Arc::new(TestClock(Mutex::new(anchor)));
-    verifier.clock = clock.clone();
-    let flow = NativeOAuth::new(&verifier, flow_limits()).unwrap();
-    let original = context(&Cancellation::default());
-    let ctx = BrokerRequestContext::new(&original);
-    fixture.response(&key, None, Some("new"), anchor);
-    let output = flow.refresh("old", "native-subject", ctx).await.unwrap();
-    assert!(output.utc <= anchor.utc + Duration::from_secs(300));
-    assert_eq!(
-        output.expires_at_micros(ctx).unwrap(),
-        i64::try_from(output.utc.duration_since(UNIX_EPOCH).unwrap().as_micros()).unwrap()
-    );
-    assert!(
-        output
-            .access_token(BrokerRequestContext::new(&original))
-            .is_ok()
-    );
-    let fresh = context(&Cancellation::default());
-    assert!(
-        output
-            .access_token(BrokerRequestContext::new(&fresh))
-            .is_err()
-    );
-    let other = NativeOAuth::new(&verifier, flow_limits()).unwrap();
-    assert!(output.check(&other, ctx).is_err());
-    *clock.0.lock().unwrap() = Moment {
-        utc: anchor.utc - Duration::from_secs(60),
-        mono: anchor.mono + Duration::from_secs(1),
-    };
-    assert!(output.access_token(ctx).is_ok());
-    *clock.0.lock().unwrap() = Moment {
-        utc: anchor.utc - Duration::from_secs(60),
-        mono: anchor.mono + Duration::from_secs(300),
-    };
-    assert_eq!(
-        output.access_token(ctx).err().unwrap().effect(),
-        RemoteEffect::MayHaveApplied
-    );
 }
 
 #[tokio::test]

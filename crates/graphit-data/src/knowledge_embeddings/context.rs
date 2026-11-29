@@ -2,7 +2,6 @@
 use super::*;
 
 pub struct KnowledgeContextCapture {
-    original: Arc<SnapshotContext>,
     scope: PublicationScope,
     branch: Option<String>,
     source: BranchSnapshot,
@@ -17,7 +16,7 @@ impl KnowledgeContextCapture {
     pub async fn page(
         &self,
         original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
+        read: &Principal,
         slug: &str,
         limits: KnowledgeIndexReadLimits,
     ) -> Result<crate::knowledge_snapshot::KnowledgeSnapshotPage, KnowledgeEmbeddingError> {
@@ -30,12 +29,9 @@ impl KnowledgeContextCapture {
         let graphit_core::artifact_store::StoreOwner::Project { project_id } =
             project.scope.owner()
         else {
-            return Err(index::KnowledgeIndexError::WrongAdmission.into());
+            return Err(index::KnowledgeIndexError::Auth(AuthError::Denied).into());
         };
-        let before = || {
-            self.recheck(original, read)
-                .map_err(|cause| index::KnowledgeIndexError::Request(io::Error::other(cause)))
-        };
+        let before = || original.check().map_err(index::KnowledgeIndexError::from);
         let page = crate::knowledge_snapshot::read_page_guarded(
             original,
             self.source.schema(),
@@ -46,7 +42,7 @@ impl KnowledgeContextCapture {
             before,
         )
         .await?;
-        self.recheck(original, read)?;
+        original.check()?;
         Ok(page)
     }
 
@@ -54,23 +50,21 @@ impl KnowledgeContextCapture {
     pub async fn references(
         &self,
         original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
+        read: &Principal,
         query: crate::knowledge_reference_query::KnowledgeReferenceQuery<'_>,
         limits: KnowledgeIndexReadLimits,
     ) -> Result<
         crate::knowledge_reference_query::KnowledgeReferenceSnapshotRead,
         crate::knowledge_reference_query::KnowledgeReferenceQueryError,
     > {
-        let before = || {
-            self.recheck(original, read)
-                .map_err(|cause| index::KnowledgeIndexError::Request(io::Error::other(cause)))
-        };
-        before()?;
+        self.recheck(original, read)
+            .map_err(|cause| index::KnowledgeIndexError::Request(io::Error::other(cause)))?;
+        let before = || original.check().map_err(index::KnowledgeIndexError::from);
         let project = read.project().map_err(index::KnowledgeIndexError::from)?;
         let graphit_core::artifact_store::StoreOwner::Project { project_id } =
             project.scope.owner()
         else {
-            return Err(index::KnowledgeIndexError::WrongAdmission.into());
+            return Err(index::KnowledgeIndexError::Auth(AuthError::Denied).into());
         };
         let result = crate::knowledge_reference_query::read_knowledge_reference_scan_guarded(
             original,
@@ -86,21 +80,17 @@ impl KnowledgeContextCapture {
         Ok(result)
     }
 
-    /// Recheck the same request and PROJECT selection.
+    /// Authorize `read` for this capture's PROJECT selection.
     /// Row contents remain validated by the individual Knowledge query.
     pub fn recheck(
         &self,
         original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
+        read: &Principal,
     ) -> Result<(), KnowledgeEmbeddingError> {
         let project = index::check_read_project(original, read)?;
-        if !Arc::ptr_eq(original, &self.original) {
-            return Err(index::KnowledgeIndexError::DifferentRequest.into());
-        }
         if project.scope != &self.scope || branch(project.version.lance_branch()) != self.branch {
-            return Err(index::KnowledgeIndexError::WrongAdmission.into());
+            return Err(index::KnowledgeIndexError::Auth(AuthError::Denied).into());
         }
-        original.check()?;
         Ok(())
     }
 }
@@ -109,7 +99,7 @@ impl KnowledgeContextCapture {
 /// projecting document rows, collecting slugs, opening NN or running inference.
 pub async fn capture_native_knowledge_context(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
 ) -> Result<Option<KnowledgeContextCapture>, KnowledgeEmbeddingError> {
     let project = index::check_read_project(original, read)?;
     let scope = project.scope;
@@ -119,7 +109,7 @@ pub async fn capture_native_knowledge_context(
         return Ok(None);
     };
     let before = || -> Result<(), KnowledgeEmbeddingError> {
-        index::check_read(original, read)?;
+        original.check()?;
 
         Ok(())
     };
@@ -131,7 +121,6 @@ pub async fn capture_native_knowledge_context(
     let source = pin;
     let generation = index::generation(&uri, &source);
     let captured = KnowledgeContextCapture {
-        original: Arc::clone(original),
         scope: project.scope.clone(),
         branch: selected,
         source,

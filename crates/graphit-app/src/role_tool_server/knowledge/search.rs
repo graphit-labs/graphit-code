@@ -1,5 +1,5 @@
 use super::{State, ToolResult, error, parse};
-use graphit_auth::{ProjectReadAdmission, VerifiedRoleGrant};
+use graphit_auth::Principal;
 use graphit_core::artifact_store::StoreOwner;
 use graphit_data::knowledge_search::{
     KnowledgeLexicalQuery, KnowledgeSearchCursor, KnowledgeSearchError, KnowledgeSearchLimits,
@@ -35,8 +35,7 @@ fn positive(value: usize) -> Result<NonZeroUsize, Value> {
 
 pub(super) async fn execute(
     state: &State,
-    grant: &VerifiedRoleGrant<'_>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
     input: Option<Value>,
     original: &RequestContext<'_>,
 ) -> ToolResult {
@@ -59,11 +58,7 @@ pub(super) async fn execute(
         max_output_bytes: positive(content.max_output_bytes)?,
         max_body_scalars: NonZeroUsize::new(1000).expect("existing preview length is positive"),
     };
-    let actor = grant
-        .actor()
-        .map_err(|_| error("authentication_or_permission_denied"))?
-        .identifier()
-        .to_string();
+    let actor = read.actor().identifier().to_string();
     let project = read
         .project()
         .map_err(|_| error("authentication_or_permission_denied"))?;
@@ -125,10 +120,10 @@ pub(super) async fn execute(
     };
     let ranks = if let Some(config) = config {
         // Authorization and every AI resource remain behind the effective guard.
-        let mut service = state
+        let service = state
             .auth
             .issuer()
-            .capture_role_service(grant, graphit_auth::ServicePurpose::Rerank)
+            .service(read, graphit_auth::ServicePurpose::Rerank)
             .map_err(|_| error("authentication_or_permission_denied"))?;
         let slugs: Vec<_> = page.hits.iter().map(|hit| hit.slug.as_str()).collect();
         let selected = capture
@@ -155,7 +150,7 @@ pub(super) async fn execute(
             .clone();
         let result = crate::search_rerank::run(
             original.snapshot(),
-            &mut service,
+            &service,
             local_control
                 .as_ref()
                 .map(|control| (control, state.auth.runtime().as_ref())),
@@ -173,8 +168,6 @@ pub(super) async fn execute(
     } else {
         None
     };
-    read.recheck()
-        .map_err(|_| error("authentication_or_permission_denied"))?;
     let view = crate::foreground_knowledge::search::ReadView::Page((&page).into());
     let view = match &ranks {
         Some(ranks) => view.reranked(ranks),

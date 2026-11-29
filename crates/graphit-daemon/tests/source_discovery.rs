@@ -1,14 +1,9 @@
-use graphit_auth::{
-    AdminSessionPolicy, IssuerAuthorityPolicy, IssuerLimits, Permission, ServiceAdmissionLimits,
-    ServiceAuthorityInput, SourceAuthorityPolicy, TtlPolicy, profile::ProfileLimits,
-};
+use graphit_auth::{AuthPolicy, profile::ProfileLimits};
 use graphit_core::{
-    auth_document::AuthDocumentLimits,
     brand::Brand,
     file_io::SnapshotContext,
     file_lock::{Cancellation, FileLock},
-    module_settings::Module,
-    project_paths::{InstallationPaths, ProjectPaths},
+    project_paths::InstallationPaths,
     runtime_key::RuntimeKeyEffect,
     tcp_listener::{self, BoundListener, Options, PortSelection},
 };
@@ -43,55 +38,10 @@ fn request_until(cancel: &Cancellation, deadline: Instant) -> RequestContext<'_>
     .unwrap()
 }
 
-fn documents() -> AuthDocumentLimits {
-    AuthDocumentLimits::new(65536).unwrap()
-}
-fn profiles() -> ProfileLimits {
-    ProfileLimits {
-        bytes: 65536,
-        nodes: 4096,
-        scalar_bytes: 4096,
-        collection_entries: 64,
-        providers: 16,
-        profiles: 16,
-    }
-}
 fn policy() -> StartupPolicy {
-    let permissions = [Permission::Read(Module::Ast)];
-    let source = || SourceAuthorityPolicy {
-        ordinary: &permissions,
-        administrative: &[],
-        sessions: AdminSessionPolicy {
-            lifetime: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-        },
-    };
     StartupPolicy {
-        document: documents(),
-        profiles: profiles(),
-        authority: IssuerAuthorityPolicy::new(
-            source(),
-            source(),
-            IssuerLimits {
-                max_permissions: 64,
-                max_scope_bytes: 65536,
-                max_parent_bearer_bytes: 1024,
-            },
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 8192,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap(),
-        ttl: TtlPolicy {
-            ttl: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-            refresh_margin: Duration::from_secs(120),
-        },
+        profiles: ProfileLimits::default(),
+        authority: AuthPolicy::default(),
     }
 }
 struct Fixture {
@@ -173,14 +123,7 @@ fn missing_trusted_checkout_preserves_owned_discovery_publication_and_cleanup() 
     let ctx = request(&cancel);
     let root = fixture._directory.path().join("captured-checkout");
     fs::create_dir(&root).unwrap();
-    let project = ProjectPaths::at(&root, &fixture.paths).unwrap();
-    let auth = DaemonAuth::start(
-        &fixture.paths,
-        std::slice::from_ref(&project),
-        policy(),
-        &ctx,
-    )
-    .unwrap();
+    let auth = DaemonAuth::start(&fixture.paths, policy(), &ctx).unwrap();
     let original_key = key(&auth, ctx.snapshot());
     let socket = listener(Ipv4Addr::LOCALHOST, &cancel);
     let initial = publish_discovery(&auth, &socket, limits(), ctx.snapshot()).unwrap();
@@ -217,7 +160,7 @@ fn actual_listener_publication_is_private_and_does_not_rotate_the_live_key() {
     let fixture = Fixture::new();
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
-    let auth = DaemonAuth::start(&fixture.paths, &[], policy(), &ctx).unwrap();
+    let auth = DaemonAuth::start(&fixture.paths, policy(), &ctx).unwrap();
     let before = key(&auth, ctx.snapshot());
     let socket = listener(Ipv4Addr::LOCALHOST, &cancel);
     let record = publish_discovery(&auth, &socket, limits(), ctx.snapshot()).unwrap();
@@ -245,7 +188,7 @@ fn actual_listener_publication_is_private_and_does_not_rotate_the_live_key() {
             0o600
         );
     }
-    assert!(DaemonAuth::start(&fixture.paths, &[], policy(), &ctx).is_err());
+    assert!(DaemonAuth::start(&fixture.paths, policy(), &ctx).is_err());
     assert_eq!(key(&auth, ctx.snapshot()), before);
     assert!(remove_discovery(&auth, &record, limits(), ctx.snapshot()).unwrap());
     assert!(!remove_discovery(&auth, &record, limits(), ctx.snapshot()).unwrap());
@@ -260,7 +203,7 @@ fn actual_listener_publication_is_private_and_does_not_rotate_the_live_key() {
     cleanup(&auth, ctx.snapshot());
     drop(auth);
     assert!(fixture.lock_path().exists());
-    let restarted = DaemonAuth::start(&fixture.paths, &[], policy(), &ctx).unwrap();
+    let restarted = DaemonAuth::start(&fixture.paths, policy(), &ctx).unwrap();
     assert_ne!(key(&restarted, ctx.snapshot()), before);
     let next = publish_discovery(&restarted, &socket, limits(), ctx.snapshot()).unwrap();
     assert!(remove_discovery(&restarted, &next, limits(), ctx.snapshot()).unwrap());
@@ -272,7 +215,7 @@ fn replacement_is_preserved_and_a_new_publication_is_complete() {
     let fixture = Fixture::new();
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
-    let auth = DaemonAuth::start(&fixture.paths, &[], policy(), &ctx).unwrap();
+    let auth = DaemonAuth::start(&fixture.paths, policy(), &ctx).unwrap();
     let first = listener(Ipv4Addr::LOCALHOST, &cancel);
     let second = listener(Ipv4Addr::LOCALHOST, &cancel);
     let old = publish_discovery(&auth, &first, limits(), ctx.snapshot()).unwrap();
@@ -295,7 +238,7 @@ fn malformed_records_keep_typed_errors_without_echoing_payloads() {
     let fixture = Fixture::new();
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
-    let auth = DaemonAuth::start(&fixture.paths, &[], policy(), &ctx).unwrap();
+    let auth = DaemonAuth::start(&fixture.paths, policy(), &ctx).unwrap();
     for body in [
         r#"{"pid":0,"address":"127.0.0.1:1"}"#,
         r#"{"pid":1,"address":"127.0.0.1:0"}"#,
@@ -328,7 +271,7 @@ fn cancelled_and_expired_publications_have_no_effect() {
     let fixture = Fixture::new();
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
-    let auth = DaemonAuth::start(&fixture.paths, &[], policy(), &ctx).unwrap();
+    let auth = DaemonAuth::start(&fixture.paths, policy(), &ctx).unwrap();
     let socket = listener(Ipv4Addr::LOCALHOST, &cancel);
     let record = publish_discovery(&auth, &socket, limits(), ctx.snapshot()).unwrap();
     let bytes = fs::read(discovery(&fixture)).unwrap();
@@ -358,7 +301,7 @@ fn configured_symlink_and_permission_errors_follow_normal_filesystem_rules() {
     let fixture = Fixture::new();
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
-    let auth = DaemonAuth::start(&fixture.paths, &[], policy(), &ctx).unwrap();
+    let auth = DaemonAuth::start(&fixture.paths, policy(), &ctx).unwrap();
     let socket = listener(Ipv4Addr::LOCALHOST, &cancel);
     let target = fixture._directory.path().join("outside.json");
     fs::write(&target, br#"{"pid":1,"address":"127.0.0.1:1"}"#).unwrap();
@@ -392,7 +335,7 @@ fn wildcard_listeners_publish_only_same_family_loopback_without_rotating_the_key
     let fixture = Fixture::new();
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
-    let auth = DaemonAuth::start(&fixture.paths, &[], policy(), &ctx).unwrap();
+    let auth = DaemonAuth::start(&fixture.paths, policy(), &ctx).unwrap();
     let original_key = key(&auth, ctx.snapshot());
     for (bind, local) in [
         (

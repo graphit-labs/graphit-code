@@ -3,18 +3,13 @@ use super::SourceServer;
 use crate::{file_publication, native_publication};
 use axum::extract::{Multipart, multipart::Field};
 use graphit_auth::{
-    ProjectReadModule, ProjectRecordAuthority, ProjectSelection, WebHubPublicationInput,
-    broker::{
-        BrokerVerifier,
-        oauth::web::AuthenticatedWebCaller,
-        project_access::{
-            BrokerProjectAccess, BrokerProjectCaller, BrokerProjectScope, BrokerRecordRead,
-        },
-    },
+    Permission, Principal, ProjectSelection, ServicePurpose,
+    broker::project_access::BrokerProjectAccess, profile::WebHubScope,
 };
 use graphit_core::artifact_store::{
     CapturedSourceReader, CopyPolicy, PublicationScope, SourceReadLimits, StoreOwner,
 };
+use graphit_core::module_settings::Module;
 use graphit_core::project_identity::ProjectId;
 use graphit_hub::policy::{HubResourcePolicy, RequestContext};
 use serde::Deserialize;
@@ -202,13 +197,11 @@ fn invalid_package(error: io::Error) -> io::Error {
     }
 }
 impl SourceServer {
-    pub(crate) async fn web_hub_upload<'a>(
-        &'a self,
-        caller: &'a AuthenticatedWebCaller<'a>,
-        verifier: &'a BrokerVerifier,
-        provider: &'a str,
-        backend: &'a BrokerProjectAccess,
-        original: &'a RequestContext<'a>,
+    pub(crate) async fn web_hub_upload(
+        &self,
+        caller: &Principal,
+        backend: &BrokerProjectAccess,
+        original: &RequestContext<'_>,
         upload: Input,
     ) -> io::Result<Value> {
         let state = &self.0;
@@ -225,9 +218,7 @@ impl SourceServer {
             original,
         )
         .await?;
-        if input.publication.provider() != provider {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
+        let provider = input.publication.provider();
         let projects = state.live_projects.snapshot()?;
         let selection = crate::task_server::request::Selection {
             project_dir: None,
@@ -248,47 +239,31 @@ impl SourceServer {
         let scope = PublicationScope::project(paths, *id)?;
 
         let issuer = state.auth.issuer();
-        let authority = ProjectRecordAuthority::new(issuer);
-        let source_read = authority
-            .admit_broker_read(BrokerRecordRead {
-                caller: BrokerProjectCaller::Web(caller),
-                verifier,
+        let source_read = issuer
+            .broker_project(
+                caller,
                 backend,
-                original,
-                provider,
-                scope: BrokerProjectScope {
-                    installation: state.auth.installation(),
-                    project: ProjectSelection {
-                        scope: &scope,
-                        version,
-                    },
-                    providers: &[],
+                ProjectSelection {
+                    scope: &scope,
+                    version,
                 },
-                module: ProjectReadModule::Hub,
-            })
+                Permission::Read(Module::Hub),
+                original,
+            )
             .await
             .map_err(denied)?;
         let admission = issuer
-            .admit_web_hub_publication(WebHubPublicationInput {
-                caller,
-                verifier,
-                original,
-                provider,
-                installation: state.auth.installation(),
-                source: &source_read,
-            })
+            .web_hub_admin(&source_read, WebHubScope::Project)
             .map_err(denied)?;
-        let mut selection = issuer
-            .capture_web_hub_write_service(&admission, provider)
+        let service = issuer
+            .provider_service(&admission, ServicePurpose::HubWrite, provider)
             .map_err(denied)?;
-        let lease = selection.credential().map_err(denied)?;
         let before = || -> io::Result<()> {
             original.check()?;
             if state.stop.is_cancelled() {
                 return Err(io::ErrorKind::NotConnected.into());
             }
-            admission.recheck().map_err(denied)?;
-            lease.check().map_err(denied)?;
+            service.check().map_err(denied)?;
             let installation = admission.installation();
             if !matches!(installation.owner(), StoreOwner::Installation { .. })
                 || installation.owner_root() != state.policy.installation.root()
@@ -320,7 +295,8 @@ impl SourceServer {
                 .map_err(invalid_package)?;
                 before()?;
                 let storage = crate::native_storage_credentials::broker_credentials(
-                    &lease,
+                    &service,
+                    original,
                     *id,
                     &state.native_http,
                     state.native_allow_loopback_http,
@@ -391,7 +367,8 @@ impl SourceServer {
                 .map_err(invalid_package)?;
                 let publication_reader = prepared.reader(original)?;
                 let storage = crate::native_storage_credentials::broker_credentials(
-                    &lease,
+                    &service,
+                    original,
                     *id,
                     &state.native_http,
                     state.native_allow_loopback_http,

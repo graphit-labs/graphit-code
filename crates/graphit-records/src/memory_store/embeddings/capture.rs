@@ -9,7 +9,7 @@ use super::{
 use crate::memory_store::lexical_search::HistoryView;
 use arrow_array::{Array, Float32Array, ListArray};
 use futures::TryStreamExt;
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::{lance_branch_store::BranchSnapshot, lance_module_store::StoreError};
 use std::{
@@ -26,7 +26,6 @@ pub struct MemoryEmbeddingCorpus {
     pub(in crate::memory_store) state: Box<CorpusState>,
 }
 pub(in crate::memory_store) struct CorpusState {
-    pub original: Arc<SnapshotContext>,
     pub read: native::ReadPin,
     pub generation: MemoryGeneration,
     pub identity: MemoryEmbeddingIdentity,
@@ -53,19 +52,10 @@ impl MemoryEmbeddingCorpus {
     pub(in crate::memory_store) fn check_read(
         &self,
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
     ) -> Result<(), MemoryStoreError> {
-        if !Arc::ptr_eq(original, &self.state.original) {
-            return Err(MemoryStoreError::DifferentRequest);
-        }
-        original.check()?;
-        if admission.module() != graphit_auth::ProjectReadModule::Memory {
-            return Err(MemoryStoreError::WrongAdmission);
-        }
-        let (project, request) = admission.project_and_request()?;
-        if !Arc::ptr_eq(original, request.snapshot()) {
-            return Err(MemoryStoreError::DifferentRequest);
-        }
+        native::check_read(original, admission)?;
+        let project = admission.project()?;
         if native::project_id(project.scope)? != self.state.generation.project_id
             || project.version.version() != self.state.generation.project_version
         {
@@ -80,12 +70,11 @@ impl MemoryEmbeddingCorpus {
     pub(in crate::memory_store) async fn renew_read(
         &mut self,
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
     ) -> Result<(), MemoryStoreError> {
         self.check_read(original, admission)?;
         if self.state.read.storage.transport_expired() {
-            let storage = admission
-                .record_storage()
+            let storage = crate::memory_store::native::storage(admission)
                 .await?
                 .ok_or(MemoryStoreError::Invalid(
                     "Memory embedding storage changed during capture",
@@ -108,7 +97,7 @@ impl MemoryEmbeddingCorpus {
     pub async fn next_documents(
         &mut self,
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
     ) -> Result<Option<Vec<MemoryEmbeddingDocument>>, MemoryStoreError> {
         self.renew_read(original, admission).await?;
         let mut documents = Vec::new();
@@ -197,7 +186,7 @@ impl MemoryEmbeddingCorpus {
 impl NativeMemoryStore {
     pub async fn capture_embeddings(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
         identity: MemoryEmbeddingIdentity,
         limits: MemoryStoreReadLimits,
     ) -> Result<MemoryEmbeddingCorpusRead, MemoryStoreError> {
@@ -224,7 +213,6 @@ impl NativeMemoryStore {
         Ok(MemoryEmbeddingCorpusRead::Published(
             MemoryEmbeddingCorpus {
                 state: Box::new(CorpusState {
-                    original: Arc::clone(original),
                     read,
                     generation,
                     identity,

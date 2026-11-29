@@ -1,6 +1,6 @@
 //! Install/sync managed roles on the actual daemon issuer and captured project.
 use crate::source_server::SourcePolicy;
-use graphit_auth::{ExternalEffect, IssuerLimits, Permission, ProjectSelection, RoleDefinition};
+use graphit_auth::{ExternalEffect, Permission, Principal, RoleDefinition, authorize};
 use graphit_core::{
     artifact_store::{ArtifactStore, PublicationScope},
     module_settings::{Module, ModuleSettings},
@@ -143,27 +143,17 @@ pub fn execute_install(
     let mut outcome = InstallOutcome::default();
     let result = (|| -> io::Result<()> {
         original.snapshot().required_deadline()?;
-        let caller = auth
-            .issuer()
-            .authenticate_runtime(credential, original)
-            .map_err(io::Error::other)?;
-        let session = auth
-            .issuer()
-            .bootstrap_admin(&caller)
-            .map_err(io::Error::other)?;
         let parent = auth
             .issuer()
-            .admin_parent(&caller, &session)
+            .authenticate_runtime(credential)
             .map_err(io::Error::other)?;
-        parent
-            .authorize(Permission::ManageAccessGrants)
-            .map_err(io::Error::other)?;
-        parent
-            .authorize(Permission::Configure)
-            .map_err(io::Error::other)?;
-        parent
-            .authorize(Permission::External(ExternalEffect::PublishedFilesystem))
-            .map_err(io::Error::other)?;
+        for permission in [
+            Permission::ManageAccessGrants,
+            Permission::Configure,
+            Permission::External(ExternalEffect::PublishedFilesystem),
+        ] {
+            authorize(&parent, permission).map_err(io::Error::other)?;
+        }
         let source = instruction_project(projects, current, input)?;
         let docs_dir = if input.destination == InstallDestination::Project {
             Some(docs_dir.ok_or_else(|| {
@@ -203,21 +193,7 @@ pub fn execute_install(
         } else {
             source_scope.clone().ok_or(io::ErrorKind::InvalidInput)?
         };
-        let before = || -> io::Result<()> {
-            if let Some(((_, _, version), scope)) = source.zip(source_scope.as_ref()) {
-                parent
-                    .authorize_project_publication(ProjectSelection { scope, version })
-                    .map_err(io::Error::other)?;
-            } else {
-                parent
-                    .authorize(Permission::Configure)
-                    .map_err(io::Error::other)?;
-                parent
-                    .authorize(Permission::External(ExternalEffect::PublishedFilesystem))
-                    .map_err(io::Error::other)?;
-            }
-            original.check()
-        };
+        let before = || original.check();
         before()?;
         if source
             .zip(source_scope.as_ref())
@@ -270,10 +246,7 @@ pub fn execute_install(
             )?;
 
             before()?;
-            let reference = auth
-                .issuer()
-                .configure_tool_owned_definition(&parent, definition)
-                .map_err(io::Error::other)?;
+            let reference = definition.reference().clone();
             outcome.roles.push(RoleEffect {
                 role: selected,
                 name,
@@ -281,11 +254,7 @@ pub fn execute_install(
                 definition_configured: true,
                 publication: None,
             });
-            let recheck = || -> io::Result<()> {
-                before()?;
-
-                Ok(())
-            };
+            let recheck = before;
             let directories = global
                 .map(|global| global.directories(native.provenance.binding))
                 .transpose()?;
@@ -326,7 +295,6 @@ pub fn execute_install(
         if let Some(cause) = skills.cause {
             return Err(cause);
         }
-        before()?;
         before()
     })();
     let cause = result.err();
@@ -394,13 +362,11 @@ pub(crate) fn compile_definition(
     selected: ManagedRoleName,
     input: &InstallRequest,
     policy: &SourcePolicy,
-    parent: &graphit_auth::AdminParent<'_>,
+    parent: &Principal,
     issuer: &graphit_auth::RoleIssuer,
     original: &RequestContext<'_>,
 ) -> io::Result<CompiledDefinition> {
-    parent
-        .authorize(Permission::ManageAccessGrants)
-        .map_err(io::Error::other)?;
+    authorize(parent, Permission::ManageAccessGrants).map_err(io::Error::other)?;
     let role = selected.role();
     let brand = policy.installation.brand();
     let binding = input.binding.unwrap_or(policy.binding);
@@ -427,9 +393,7 @@ pub(crate) fn compile_definition(
         return Err(io::ErrorKind::InvalidInput.into());
     }
     if let Some(rule) = matches.first() {
-        parent
-            .authorize(Permission::Read(Module::Hub))
-            .map_err(io::Error::other)?;
+        authorize(parent, Permission::Read(Module::Hub)).map_err(io::Error::other)?;
         let document = policy.registry.load()?;
         let concrete =
             ConcreteVersion::new(&rule.version, hub.projection()).map_err(io::Error::other)?;
@@ -660,11 +624,6 @@ pub(crate) fn compile_definition(
         binding,
         &permissions(role),
         native.provenance.input_fingerprint,
-        IssuerLimits {
-            max_permissions: content.max_collection_entries,
-            max_scope_bytes: content.max_input_bytes,
-            max_parent_bearer_bytes: content.max_scalar_bytes,
-        },
     )
     .map_err(io::Error::other)?;
 

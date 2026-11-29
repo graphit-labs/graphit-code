@@ -2,16 +2,12 @@
 use super::*;
 use graphit_app::knowledge_ask::*;
 
-fn auth<'a, 'i>(
-    authority: &'a ProjectRecordAuthority<'i>,
-    caller: &'a AuthenticatedCaller<'a>,
-    scope: ScopeInput<'a>,
+fn auth<'a>(
+    principal: &'a Principal,
     original: &'a RequestContext<'a>,
-) -> AuthenticatedKnowledgeQuestion<'a, 'i> {
+) -> AuthenticatedKnowledgeQuestion<'a> {
     AuthenticatedKnowledgeQuestion {
-        authority,
-        caller,
-        scope,
+        principal,
         original,
     }
 }
@@ -56,34 +52,14 @@ fn read_only_authenticated_transport_preserves_actual_states_and_failures() {
         let ctx = request(&cancel, Duration::from_secs(180));
         let w = wire();
         let f = Fixture::new(&ctx);
-        let seed = f.issuer(&ctx, &perms());
-        let seed_caller = seed.authenticate_runtime(&f.secret(), &ctx).unwrap();
-        let seed_auth = ProjectRecordAuthority::new(&seed);
-        let write = seed_auth
-            .admit_authenticated_write(
-                &seed_caller,
-                &ctx,
-                f.scope(),
-                ProjectWriteOperation::Knowledge,
-            )
-            .unwrap();
+        let seed = f.issuer(&perms());
+        let seed_caller = seed.authenticate_runtime(&f.secret()).unwrap();
+        let write = f.read(&seed_caller);
         publish(&ctx, &write, &pages()).await;
-        let issuer = f.issuer(&ctx, &[Permission::Read(Module::Knowledge)]);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-        let authority = ProjectRecordAuthority::new(&issuer);
-        assert!(
-            authority
-                .admit_authenticated_write(
-                    &caller,
-                    &ctx,
-                    f.scope(),
-                    ProjectWriteOperation::Knowledge
-                )
-                .is_err()
-        );
-        let read = authority
-            .admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)
-            .unwrap();
+        let issuer = f.issuer(&[Permission::Read(Module::Knowledge)]);
+        let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
+        let read = f.read(&caller);
+        assert!(!read.has(Permission::MutateModule(Module::Knowledge)));
         let expected = match read_native_knowledge_index(ctx.snapshot(), &read, read_limits())
             .await
             .unwrap()
@@ -102,7 +78,7 @@ fn read_only_authenticated_transport_preserves_actual_states_and_failures() {
         ] {
             let mut sink = sink(false);
             let result = ask_knowledge_codex_authenticated(
-                auth(&authority, &caller, f.scope(), &ctx),
+                auth(&read, &ctx),
                 question(&w, literal, &["Paris"]),
                 execution(transport(&f, mode), &mut sink),
             )
@@ -179,28 +155,20 @@ fn read_only_authenticated_transport_preserves_actual_states_and_failures() {
 }
 
 #[test]
-fn denied_lineage_and_prefilled_input_never_launch() {
+fn denied_and_prefilled_input_never_launch() {
     native_test(async {
         let cancel = Cancellation::default();
         let ctx = request(&cancel, Duration::from_secs(180));
         let w = wire();
         let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx, &perms());
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-        let authority = ProjectRecordAuthority::new(&issuer);
-        let foreign_issuer = f.issuer(&ctx, &perms());
-        let foreign_authority = ProjectRecordAuthority::new(&foreign_issuer);
-        let denied_issuer = f.issuer(&ctx, &[]);
-        let denied_caller = denied_issuer
-            .authenticate_runtime(&f.secret(), &ctx)
-            .unwrap();
-        let denied_authority = ProjectRecordAuthority::new(&denied_issuer);
-        let other_ctx = request(&cancel, Duration::from_secs(180));
-        for auth in [
-            auth(&foreign_authority, &caller, f.scope(), &ctx),
-            auth(&denied_authority, &denied_caller, f.scope(), &ctx),
-            auth(&authority, &caller, f.scope(), &other_ctx),
-        ] {
+        let issuer = f.issuer(&perms());
+        let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
+        let read = f.read(&caller);
+        let denied_issuer = f.issuer(&[]);
+        let denied_caller = denied_issuer.authenticate_runtime(&f.secret()).unwrap();
+        let denied = f.read(&denied_caller);
+        // Without Knowledge permission, or outside a PROJECT, the question never launches.
+        for auth in [auth(&denied, &ctx), auth(&caller, &ctx)] {
             let mut sink = sink(false);
             let mut request = transport(&f, "answer");
             request.program = f.root.join("not-an-executable");
@@ -221,7 +189,7 @@ fn denied_lineage_and_prefilled_input_never_launch() {
             request.program = f.root.join("not-an-executable");
             request.stdin = Some(input.into());
             let result = ask_knowledge_codex_authenticated(
-                auth(&authority, &caller, f.scope(), &ctx),
+                auth(&read, &ctx),
                 question(&w, "q", &["Paris"]),
                 execution(request, &mut sink),
             )
@@ -235,12 +203,12 @@ fn denied_lineage_and_prefilled_input_never_launch() {
         cancel.cancel();
         let mut sink = sink(false);
         let result = ask_knowledge_codex_authenticated(
-            auth(&authority, &caller, f.scope(), &ctx),
+            auth(&read, &ctx),
             question(&w, "q", &["Paris"]),
             execution(transport(&f, "answer"), &mut sink),
         )
         .await;
-        assert!(result.err().unwrap().auth().is_some());
+        assert!(result.is_err());
         assert_eq!(sink.seen.load(Ordering::SeqCst), 0);
     });
 }
@@ -253,17 +221,10 @@ fn corpus_and_selection_empty_states_do_not_spawn() {
         let w = wire();
         for stage in 0..3 {
             let f = Fixture::new(&ctx);
-            let issuer = f.issuer(&ctx, &perms());
-            let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-            let authority = ProjectRecordAuthority::new(&issuer);
-            let write = authority
-                .admit_authenticated_write(
-                    &caller,
-                    &ctx,
-                    f.scope(),
-                    ProjectWriteOperation::Knowledge,
-                )
-                .unwrap();
+            let issuer = f.issuer(&perms());
+            let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
+            let write = f.read(&caller);
+            let read = write.clone();
             if stage == 1 {
                 publish(&ctx, &write, &[]).await;
             }
@@ -274,7 +235,7 @@ fn corpus_and_selection_empty_states_do_not_spawn() {
             let mut request = transport(&f, "answer");
             request.program = f.root.join("not-an-executable");
             let result = ask_knowledge_codex_authenticated(
-                auth(&authority, &caller, f.scope(), &ctx),
+                auth(&read, &ctx),
                 question(&w, "q", &[]),
                 execution(request, &mut sink),
             )
@@ -304,16 +265,14 @@ fn actual_callback_cancellation_keeps_receipt_and_owner_accessible() {
         let ctx = request(&cancel, Duration::from_secs(180));
         let w = wire();
         let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx, &perms());
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-        let authority = ProjectRecordAuthority::new(&issuer);
-        let write = authority
-            .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)
-            .unwrap();
+        let issuer = f.issuer(&perms());
+        let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
+        let write = f.read(&caller);
+        let read = write.clone();
         publish(&ctx, &write, &pages()).await;
         let mut sink = sink(true);
         let mut result = ask_knowledge_codex_authenticated(
-            auth(&authority, &caller, f.scope(), &ctx),
+            auth(&read, &ctx),
             question(&w, "q", &["Paris"]),
             execution(transport(&f, "cancel"), &mut sink),
         )

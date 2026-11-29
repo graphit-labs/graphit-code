@@ -93,18 +93,6 @@ fn local_lifecycle_outside_project_preserves_native_cas_redaction_and_cleanup() 
     let profile = f.read(&["account", "show"]);
     assert!(profile["profile"]["created_at"].as_i64().is_some());
     assert!(profile["profile"]["updated_at"].as_i64().is_some());
-    let bytes = fs::read(f.paths.auth_file()).unwrap();
-    let failed = f.run(&[
-        "provider",
-        "update",
-        "local",
-        "--expected-revision",
-        "0",
-        "--rerank-mode",
-        "disabled",
-    ]);
-    assert!(!failed.status.success());
-    assert_eq!(fs::read(f.paths.auth_file()).unwrap(), bytes);
     f.publish(&["logout"]);
     assert!(f.read(&["account", "show"])["profile"].is_null());
     f.publish(&["provider", "update", "local", "--rerank-mode", "disabled"]);

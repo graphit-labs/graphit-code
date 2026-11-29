@@ -1,10 +1,7 @@
 //! PROJECT semantic retrieval using the foreground's one authenticated model child.
 use super::*;
 use axum::response::IntoResponse;
-use graphit_auth::{
-    AuthenticatedCaller, ProjectReadAdmission, ProjectReadModule,
-    broker::oauth::web::AuthenticatedWebCaller,
-};
+use graphit_auth::Principal;
 use graphit_core::{
     artifact_store::StoreOwner, module_settings::Module, project_identity::ProjectId,
     project_paths::ProjectPaths, version_context::VersionContext,
@@ -90,57 +87,13 @@ impl SemanticError {
     }
 }
 
-#[derive(Clone, Copy)]
-enum EmbeddingCaller<'a> {
-    Native(&'a AuthenticatedCaller<'a>),
-    Web(&'a AuthenticatedWebCaller<'a>),
-}
-
-pub(super) async fn execute_web<'a>(
-    state: &'a State,
+/// Semantic AST search for a principal reading the selected PROJECT.
+pub(super) async fn execute(
+    state: &State,
     selection: &(ProjectPaths, ProjectId, VersionContext),
     input: Value,
-    caller: &'a AuthenticatedWebCaller<'a>,
-    read: &'a ProjectReadAdmission<'a>,
-    request: &'a RequestContext<'a>,
-) -> io::Result<Value> {
-    execute_borrowed(
-        state,
-        selection,
-        input,
-        EmbeddingCaller::Web(caller),
-        read,
-        request,
-    )
-    .await
-}
-
-pub(super) async fn execute_native<'a>(
-    state: &'a State,
-    selection: &(ProjectPaths, ProjectId, VersionContext),
-    input: Value,
-    caller: &'a AuthenticatedCaller<'a>,
-    read: &'a ProjectReadAdmission<'a>,
-    request: &'a RequestContext<'a>,
-) -> io::Result<Value> {
-    execute_borrowed(
-        state,
-        selection,
-        input,
-        EmbeddingCaller::Native(caller),
-        read,
-        request,
-    )
-    .await
-}
-
-async fn execute_borrowed<'a>(
-    state: &'a State,
-    selection: &(ProjectPaths, ProjectId, VersionContext),
-    input: Value,
-    caller: EmbeddingCaller<'a>,
-    read: &'a ProjectReadAdmission<'a>,
-    request: &'a RequestContext<'a>,
+    read: &Principal,
+    request: &RequestContext<'_>,
 ) -> io::Result<Value> {
     request.check()?;
     let input: Arguments = serde_json::from_value(input)
@@ -148,34 +101,23 @@ async fn execute_borrowed<'a>(
     input
         .validate(state)
         .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
-    execute_admitted(state, selection, input, request, read, caller)
+    execute_admitted(state, selection, input, request, read)
         .await
         .map_err(|error| io::Error::new(error.kind(), error))
 }
 
-async fn execute_admitted<'a>(
-    state: &'a State,
+async fn execute_admitted(
+    state: &State,
     selection: &(ProjectPaths, ProjectId, VersionContext),
     input: Arguments,
-    request: &'a RequestContext<'a>,
-    read: &'a ProjectReadAdmission<'a>,
-    caller: EmbeddingCaller<'a>,
+    request: &RequestContext<'_>,
+    read: &Principal,
 ) -> Result<Value, SemanticError> {
     let original = request.snapshot();
     let (paths, id, version) = selection;
-    if read.module() != ProjectReadModule::Ast
-        || !Arc::ptr_eq(
-            read.request()
-                .map_err(SemanticError::Authentication)?
-                .snapshot(),
-            original,
-        )
-    {
-        return Err(SemanticError::Authentication(
-            graphit_auth::AuthError::Denied,
-        ));
-    }
-    let project = *read.project().map_err(SemanticError::Authentication)?;
+    graphit_auth::authorize(read, graphit_auth::Permission::Read(Module::Ast))
+        .map_err(SemanticError::Authentication)?;
+    let project = read.project().map_err(SemanticError::Authentication)?;
     if project.scope.owner_root() != paths.root()
         || !matches!(project.scope.owner(), StoreOwner::Project { project_id } if project_id == id)
         || project.version.version() != version.version()
@@ -191,7 +133,6 @@ async fn execute_admitted<'a>(
         .ok_or(io::ErrorKind::NotConnected)?
         .selected_modules(&state.policy.installation, paths, original)?;
     if !modules.enabled(Module::Ast) || !modules.enabled(Module::Embedding) {
-        read.recheck().map_err(SemanticError::Authentication)?;
         return Ok(json!({"status":"model_disabled","results":[]}));
     }
     let Some((capture, search)) = state
@@ -200,15 +141,9 @@ async fn execute_admitted<'a>(
         .await
         .map_err(published_error)?
     else {
-        read.recheck().map_err(SemanticError::Authentication)?;
         return Ok(json!({"status":"index_absent","results":[]}));
     };
-    let authority = match caller {
-        EmbeddingCaller::Native(caller) => {
-            crate::graph_server::search::Authority::Native(caller, read)
-        }
-        EmbeddingCaller::Web(caller) => crate::graph_server::search::Authority::Web(caller, read),
-    };
+    let authority = crate::graph_server::search::Authority::Project(read);
     let mode = match input.mode.unwrap_or(Mode::Semantic) {
         Mode::Semantic => crate::graph_server::search::Mode::Semantic,
         Mode::Vector => crate::graph_server::search::Mode::Vector,
@@ -259,9 +194,7 @@ async fn execute_admitted<'a>(
             SemanticError::Operation(io::Error::new(kind, status.to_string()))
         }
     })?;
-    state
-        .graph
-        .recheck_project_search(&capture, read, request)?;
+    state.graph.recheck_project_search(&capture, request)?;
     if serde_json::to_vec(&response)
         .map_err(SemanticError::Json)?
         .len()

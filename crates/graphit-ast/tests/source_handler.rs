@@ -5,28 +5,25 @@ use graphit_ast::{
     live_graph::{LiveFileInput, LiveGraph},
     project_entity_source::{ProjectEntitySource, resolve_live_project_entity_source},
     source_handler::{
-        CapturedSourceInput, SourceHandlerError, inspect_captured_source, inspect_source_local,
-        inspect_source_role, inspect_source_runtime,
+        CapturedSourceInput, SourceHandlerError, inspect_captured_source, inspect_project_source,
     },
     source_index_locator::SourceIndexError,
     source_inspection::{SourceInspection, SourceInspectionError, SourceOrigin},
 };
 use graphit_auth::{
-    AdminSessionPolicy, AuthError, IssuerAuthorityPolicy, IssuerLimits, Permission,
-    ProjectSelection, RoleDefinition, RoleIssuer, ScopeInput, ServiceAdmissionLimits,
-    ServiceAuthorityInput, SourceAuthorityPolicy, TtlPolicy,
+    AuthError, AuthPolicy, Permission, Principal, ProjectSelection, RoleDefinition, RoleIssuer,
+    authorize,
     profile::{
-        AiService, LocalCredentials, ProfileCredentials, ProfileData, ProfileExpectation,
-        ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
+        AiService, LocalCredentials, ProfileCredentials, ProfileData, ProfileLimits,
+        ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
     },
-    store::AuthStore,
+    store::{AuthPublicationEffect, AuthStore},
 };
 use graphit_core::{
     artifact_store::{
         CapturedSourceReader, CopyLimits, CopyPolicy, PublicationScope, RetainedBytesLimits,
         RetainedFileSet, SnapshotPolicy, SourceReadLimits, StoreOwner,
     },
-    auth_document::{AuthDocumentLimits, AuthDocumentStore, publication::AuthPublicationEffect},
     brand::Brand,
     file_lock::Cancellation,
     git_checkout::GitCheckout,
@@ -96,46 +93,6 @@ fn file_policy() -> SnapshotPolicy {
 fn read_limits() -> SourceReadLimits {
     SourceReadLimits::new(65536, 4096, 1048576).unwrap()
 }
-fn issuer_limits() -> IssuerLimits {
-    IssuerLimits {
-        max_permissions: 64,
-        max_scope_bytes: 65536,
-        max_parent_bearer_bytes: 4096,
-    }
-}
-fn authority(read: bool) -> IssuerAuthorityPolicy {
-    let ordinary = if read {
-        vec![Permission::Read(Module::Ast)]
-    } else {
-        vec![]
-    };
-    let administrative = [
-        Permission::Read(Module::Ast),
-        Permission::ManageAccessGrants,
-    ];
-    let source = || SourceAuthorityPolicy {
-        ordinary: &ordinary,
-        administrative: &administrative,
-        sessions: AdminSessionPolicy {
-            lifetime: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-        },
-    };
-    IssuerAuthorityPolicy::new(
-        source(),
-        source(),
-        issuer_limits(),
-        ServiceAuthorityInput {
-            rules: &[],
-            limits: ServiceAdmissionLimits {
-                max_rules: 16,
-                max_binding_bytes: 8192,
-            },
-            native_refresh_margin: Duration::ZERO,
-        },
-    )
-    .unwrap()
-}
 struct ProjectFixture {
     root: PathBuf,
     scope: PublicationScope,
@@ -145,11 +102,9 @@ struct ProjectFixture {
 }
 struct Fixture {
     issuer: RoleIssuer,
-    runtime: Arc<RuntimeKeyOwner>,
     installation: PublicationScope,
 
     projects: Vec<ProjectFixture>,
-    raw: String,
     _temp: TempDir,
 }
 impl Fixture {
@@ -199,66 +154,51 @@ impl Fixture {
         let installation =
             PublicationScope::installation(&paths, identity.unit_id().clone(), roots.clone())?;
 
-        let store_scope = PublicationScope::installation(
-            &paths,
-            identity.unit_id().clone(),
-            [paths.root().to_path_buf()],
-        )?;
         let store = Arc::new(AuthStore::new(
-            AuthDocumentStore::new(
-                store_scope.owner_root().to_path_buf(),
-                AuthDocumentLimits::new(65536)?,
-                original,
-            )?,
-            ProfileLimits {
-                bytes: 65536,
-                nodes: 4096,
-                scalar_bytes: 4096,
-                collection_entries: 64,
-                providers: 16,
-                profiles: 16,
-            },
-            ctx,
+            installation.owner_root(),
+            ProfileLimits::default(),
         )?);
         if local {
-            publish_local(&store, ctx)?;
+            publish_local(&store)?;
         }
+        let permissions = if read {
+            vec![Permission::Read(Module::Ast)]
+        } else {
+            vec![]
+        };
+        let mut runtime_permissions = permissions.clone();
+        runtime_permissions.push(Permission::ManageAccessGrants);
         let issuer = RoleIssuer::new(
             &installation,
-            Arc::clone(&runtime),
+            runtime,
             store,
-            authority(read),
-            TtlPolicy {
-                ttl: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-                refresh_margin: Duration::from_secs(120),
+            AuthPolicy {
+                runtime: runtime_permissions,
+                local: permissions,
+                ..AuthPolicy::default()
             },
-            ctx,
         )?;
-        let checked = runtime.check(original)?;
-        let raw = String::from_utf8(checked.secret(original)?.to_vec())?;
         Ok(Self {
             issuer,
-            runtime,
             installation,
 
             projects,
-            raw,
             _temp: temp,
         })
     }
-    fn scope(&self, project: usize, named: bool) -> ScopeInput<'_> {
+    fn selection(&self, project: usize, named: bool) -> ProjectSelection<'_> {
         let p = &self.projects[project];
-        ScopeInput {
-            installation: &self.installation,
-            project: Some(ProjectSelection {
-                scope: &p.scope,
-                version: if named { &p.named } else { &p.default },
-            }),
-            providers: &[],
-            binding: NativeBinding::KiroV3,
-            global_version: "",
+        ProjectSelection {
+            scope: &p.scope,
+            version: if named { &p.named } else { &p.default },
         }
+    }
+    /// The installation owner acting in `project`.
+    fn principal(&self, project: usize, named: bool) -> Principal {
+        self.issuer
+            .installation_principal()
+            .with_project(self.selection(project, named))
+            .unwrap()
     }
     fn corpus(&self, project: usize) -> PathBuf {
         self.projects[project]
@@ -275,16 +215,14 @@ impl Fixture {
         path: &Path,
         selection: &Request,
     ) -> Result<SourceInspection, SourceHandlerError> {
-        inspect_source_runtime(
-            &self.issuer,
-            &self.raw,
-            self.scope(project, named),
+        inspect_project_source(
+            &self.principal(project, named),
             path,
             selection,
             &file_policy(),
             read_limits(),
             path_limits(),
-            ctx,
+            ctx.snapshot(),
         )
         .await
     }
@@ -293,23 +231,25 @@ impl Fixture {
         ctx: &'a RequestContext<'a>,
         path: &Path,
     ) -> Result<SourceInspection, SourceHandlerError> {
-        inspect_source_local(
-            &self.issuer,
-            "test-local-key",
-            self.scope(0, false),
+        let local = self
+            .issuer
+            .authenticate_local("test-local-key")
+            .and_then(|caller| caller.with_project(self.selection(0, false)))
+            .map_err(SourceHandlerError::Authentication)?;
+        inspect_project_source(
+            &local,
             path,
             &Request::default(),
             &file_policy(),
             read_limits(),
             path_limits(),
-            ctx,
+            ctx.snapshot(),
         )
         .await
     }
 }
-fn publish_local(store: &AuthStore, ctx: &RequestContext<'_>) -> TestResult {
-    let before = store.load(ctx)?;
-    let result = store.mutate(before, ctx, |doc, ctx| {
+fn publish_local(store: &AuthStore) -> TestResult {
+    let result = store.mutate(|doc| {
         doc.add_provider(
             "local".into(),
             ProviderConfig {
@@ -327,15 +267,8 @@ fn publish_local(store: &AuthStore, ctx: &RequestContext<'_>) -> TestResult {
                     source: S3Source::LocalCredentials,
                 },
             },
-            doc.revision(),
             1,
-            ctx,
         )?;
-        let expected = ProfileExpectation {
-            document_revision: doc.revision(),
-            provider_revision: doc.provider("local").unwrap().revision(),
-            profile_revision: None,
-        };
         doc.replace_profile_data(
             ProfileData {
                 name: "actual-local".into(),
@@ -352,12 +285,9 @@ fn publish_local(store: &AuthStore, ctx: &RequestContext<'_>) -> TestResult {
                     s3: None,
                 }),
             },
-            expected,
             1,
-            ctx,
         )?;
-        doc.activate("actual-local", doc.revision(), ctx)?;
-        Ok(())
+        doc.activate("actual-local")
     })?;
     assert_eq!(result, AuthPublicationEffect::Applied);
     Ok(())
@@ -458,15 +388,11 @@ async fn inspect_entity(
     named: bool,
     entity: &ProjectEntitySource,
 ) -> Result<SourceInspection, SourceHandlerError> {
-    let caller = f
-        .issuer
-        .authenticate_runtime(&f.raw, ctx)
+    authorize(&f.principal(0, named), Permission::Read(Module::Ast))
         .map_err(SourceHandlerError::Authentication)?;
-    caller
-        .authorize(Permission::Read(Module::Ast))
-        .map_err(SourceHandlerError::Authentication)?;
-    let result = inspect_captured_source(CapturedSourceInput {
-        scope: f.scope(0, named),
+    inspect_captured_source(CapturedSourceInput {
+        installation: &f.installation,
+        project: Some(f.selection(0, named)),
         requested_relative: Path::new("entity.rs"),
         selection: &Request::default(),
         file_policy: &file_policy(),
@@ -476,11 +402,7 @@ async fn inspect_entity(
         original: ctx.snapshot(),
         entity: Some(entity),
     })
-    .await;
-    caller
-        .authorize(Permission::Read(Module::Ast))
-        .map_err(SourceHandlerError::Authentication)?;
-    result
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -779,7 +701,7 @@ async fn project_and_named_version_selection_and_actual_sdk_failure_never_fallba
 }
 
 #[tokio::test]
-async fn ordinary_denial_and_wrong_or_absent_keys_precede_source_payload() -> TestResult {
+async fn ordinary_denial_precedes_source_payload() -> TestResult {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let denied = Fixture::new(&ctx, false, true)?;
@@ -804,45 +726,6 @@ async fn ordinary_denial_and_wrong_or_absent_keys_precede_source_payload() -> Te
             SourceHandlerError::Authentication(AuthError::Denied)
         ));
     }
-    let allowed = Fixture::new(&ctx, true, false)?;
-    let bad = "incorrect-transport-input";
-    let error = inspect_source_runtime(
-        &allowed.issuer,
-        bad,
-        allowed.scope(0, false),
-        Path::new("../invalid"),
-        &Request::default(),
-        &file_policy(),
-        read_limits(),
-        path_limits(),
-        &ctx,
-    )
-    .await
-    .err()
-    .unwrap();
-    assert!(matches!(&error, SourceHandlerError::Authentication(_)));
-    assert!(!error.to_string().contains(bad));
-    assert!(matches!(
-        allowed.local(&ctx, Path::new("../invalid")).await,
-        Err(SourceHandlerError::Authentication(_))
-    ));
-    let local = Fixture::new(&ctx, true, true)?;
-    let error = inspect_source_local(
-        &local.issuer,
-        bad,
-        local.scope(0, false),
-        Path::new("../invalid"),
-        &Request::default(),
-        &file_policy(),
-        read_limits(),
-        path_limits(),
-        &ctx,
-    )
-    .await
-    .err()
-    .unwrap();
-    assert!(matches!(&error, SourceHandlerError::Authentication(_)));
-    assert!(!error.to_string().contains(bad));
     Ok(())
 }
 
@@ -892,69 +775,38 @@ async fn actual_role_file_registration_permission_scope_and_revocation() -> Test
         NativeBinding::KiroV3,
         &[permission],
         Sha256::digest(observed.as_ref()).into(),
-        issuer_limits(),
     )?;
-    let reference = definition.reference().clone();
-    let caller = f.issuer.authenticate_runtime(&f.raw, &ctx)?;
-    let session = f.issuer.bootstrap_admin(&caller)?;
-    let parent = f.issuer.admin_parent(&caller, &session)?;
-    f.issuer.register_definition(&parent, definition)?;
-    let scope = f.scope(0, false);
-    let run = f
-        .issuer
-        .start_run(&parent, &scope, Duration::from_secs(300))?;
-    let bearer = f
-        .issuer
-        .issue(&parent, &run, &reference, &[permission], &scope)?;
+    let parent = f.issuer.installation_principal();
+    let issued = f.issuer.issue_role(
+        &parent,
+        &definition,
+        f.selection(0, false),
+        &[permission],
+        Duration::from_secs(300),
+    )?;
+    let role = f.issuer.verify_role(issued.bearer.expose_for_transport())?;
     fs::write(f.projects[0].root.join("file"), "role physical")?;
-    let result = inspect_source_role(
-        &f.issuer,
-        bearer.expose_for_transport(),
-        &reference,
-        scope,
+    let result = inspect_project_source(
+        &role,
         Path::new("file"),
         &Request::default(),
         &file_policy(),
         read_limits(),
         path_limits(),
-        &ctx,
+        ctx.snapshot(),
     )
     .await?;
     assert_eq!(result.origin, SourceOrigin::Physical);
     assert_eq!(result.selection.source, "role physical");
+    // A role stays bound to the project it was minted for.
     assert!(matches!(
-        inspect_source_role(
-            &f.issuer,
-            bearer.expose_for_transport(),
-            &reference,
-            f.scope(1, false),
-            Path::new("file"),
-            &Request::default(),
-            &file_policy(),
-            read_limits(),
-            path_limits(),
-            &ctx
-        )
-        .await,
-        Err(SourceHandlerError::Authentication(AuthError::Denied))
+        role.with_project(f.selection(1, false)),
+        Err(AuthError::Denied)
     ));
-    f.issuer.revoke(&parent, &bearer)?;
-    fs::write(f.installation.owner_root().join("ast"), "wrong kind")?;
+    f.issuer.revoke(&issued.bearer)?;
     assert!(matches!(
-        inspect_source_role(
-            &f.issuer,
-            bearer.expose_for_transport(),
-            &reference,
-            scope,
-            Path::new("file"),
-            &Request::default(),
-            &file_policy(),
-            read_limits(),
-            path_limits(),
-            &ctx
-        )
-        .await,
-        Err(SourceHandlerError::Authentication(AuthError::Denied))
+        f.issuer.verify_role(issued.bearer.expose_for_transport()),
+        Err(AuthError::Denied)
     ));
     Ok(())
 }
@@ -1027,13 +879,13 @@ async fn native_paths_selectors_original_cancellation_and_deadline_stay_errors()
     assert!(matches!(
         f.runtime(&expired, 0, false, Path::new("same"), &Request::default())
             .await,
-        Err(SourceHandlerError::Authentication(AuthError::Request))
+        Err(SourceHandlerError::Operation(_))
     ));
     cancel.cancel();
     assert!(matches!(
         f.runtime(&ctx, 0, false, Path::new("same"), &Request::default())
             .await,
-        Err(SourceHandlerError::Authentication(AuthError::Request))
+        Err(SourceHandlerError::Operation(_))
     ));
     Ok(())
 }
@@ -1066,7 +918,7 @@ async fn configured_index_and_file_links_follow_ordinary_paths() -> TestResult {
 }
 
 #[tokio::test]
-async fn physical_invalid_utf8_read_limits_and_runtime_revocation_preserve_causes() -> TestResult {
+async fn physical_invalid_utf8_and_read_limits_preserve_causes() -> TestResult {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, true, false)?;
@@ -1082,16 +934,14 @@ async fn physical_invalid_utf8_read_limits_and_runtime_revocation_preserve_cause
     ));
     assert!(error.source().is_some());
     fs::write(f.projects[0].root.join("large"), "abc")?;
-    let error = inspect_source_runtime(
-        &f.issuer,
-        &f.raw,
-        f.scope(0, false),
+    let error = inspect_project_source(
+        &f.principal(0, false),
         Path::new("large"),
         &Request::default(),
         &file_policy(),
         SourceReadLimits::new(1, 1, 1)?,
         path_limits(),
-        &ctx,
+        ctx.snapshot(),
     )
     .await
     .err()
@@ -1101,12 +951,5 @@ async fn physical_invalid_utf8_read_limits_and_runtime_revocation_preserve_cause
         if e.kind() == io::ErrorKind::FileTooLarge)
     );
     assert!(error.source().is_some());
-    let outcome = f.runtime.remove(ctx.snapshot());
-    outcome?;
-    assert!(matches!(
-        f.runtime(&ctx, 0, false, Path::new("large"), &Request::default())
-            .await,
-        Err(SourceHandlerError::Authentication(_))
-    ));
     Ok(())
 }

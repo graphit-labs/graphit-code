@@ -234,7 +234,7 @@ impl CapturedAstContext<'_> {
             } => {
                 let raw = match open_local_source_index(
                     installation,
-                    *read.project().map_err(io::Error::other)?,
+                    read.project().map_err(io::Error::other)?,
                     &self.original,
                 )
                 .await
@@ -417,11 +417,7 @@ impl CapturedAstContext<'_> {
             }
         }
     }
-    pub(crate) async fn search<'a>(
-        &'a self,
-        caller: &'a graphit_auth::broker::oauth::web::AuthenticatedWebCaller<'a>,
-        input: Input,
-    ) -> io::Result<Value> {
+    pub(crate) async fn search(&self, input: Input) -> io::Result<Value> {
         self.recheck()?;
         let pin = match &self.reader {
             Reader::Project { capture, read, .. } => {
@@ -464,7 +460,7 @@ impl CapturedAstContext<'_> {
             return Ok(json!({"status":"index_absent","results":[]}));
         };
         let authority = match &self.reader {
-            Reader::Project { read, .. } => Authority::Web(caller, read),
+            Reader::Project { read, .. } => Authority::Project(read),
             Reader::Imported { read, .. } | Reader::Remote { read, .. } => {
                 Authority::Imported(read)
             }

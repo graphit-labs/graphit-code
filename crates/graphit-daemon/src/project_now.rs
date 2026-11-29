@@ -1,7 +1,7 @@
 //! Compose the approved local PROJECT Now wire from real authenticated head readers.
 //!
-//! Admissions retain the original caller and request. Each corpus has its own SDK
-//! pin; this result does not grant authority or promise a cross-corpus transaction.
+//! Each corpus has its own SDK pin; this result does not grant authority or promise a
+//! cross-corpus transaction.
 //!
 //! ```
 //! use graphit_daemon::project_now::{NowErrorCode, NowLocal, SectionAvailability};
@@ -17,12 +17,10 @@
 //! ```
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
-use graphit_auth::{
-    AuthError, AuthenticatedCaller, ProjectReadAdmission, ProjectReadModule,
-    ProjectRecordAuthority, ProjectSelection, ScopeInput, VerifiedRoleGrant,
-};
+use graphit_auth::{AuthError, Permission, Principal, ProjectSelection, authorize};
 use graphit_core::{
-    artifact_store::StoreOwner, file_io::SnapshotContext, project_identity::ProjectId,
+    artifact_store::StoreOwner, file_io::SnapshotContext, module_settings::Module,
+    project_identity::ProjectId,
 };
 use graphit_data::knowledge_index::{
     KnowledgeHead, KnowledgeHeadRead, KnowledgeHeadReadLimits, KnowledgeIndexError,
@@ -45,7 +43,6 @@ use serde::Serialize;
 use std::{
     error::Error,
     fmt, io,
-    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -275,21 +272,15 @@ fn active(status: TaskStatus, owner: Option<&String>) -> bool {
 fn auth_code(error: &AuthError) -> NowErrorCode {
     match error {
         AuthError::Denied | AuthError::Expired => NowErrorCode::Forbidden,
-        AuthError::Limit => NowErrorCode::LimitExceeded,
-        AuthError::Invalid
-        | AuthError::InvalidSetting(_)
-        | AuthError::Request
-        | AuthError::Entropy
-        | AuthError::State
-        | AuthError::Io => NowErrorCode::Unavailable,
+        AuthError::Invalid | AuthError::Request | AuthError::Unavailable => {
+            NowErrorCode::Unavailable
+        }
     }
 }
 fn task_code(error: &TaskStoreError) -> NowErrorCode {
     match error {
         TaskStoreError::Auth(e) => auth_code(e),
-        TaskStoreError::WrongAdmission | TaskStoreError::DifferentRequest => {
-            NowErrorCode::Forbidden
-        }
+        TaskStoreError::WrongAdmission => NowErrorCode::Forbidden,
         TaskStoreError::Invalid(_)
         | TaskStoreError::MissingSession
         | TaskStoreError::IncompleteCorpus
@@ -315,9 +306,7 @@ fn task_code(error: &TaskStoreError) -> NowErrorCode {
 fn memory_code(error: &MemoryStoreError) -> NowErrorCode {
     match error {
         MemoryStoreError::Auth(e) => auth_code(e),
-        MemoryStoreError::WrongAdmission | MemoryStoreError::DifferentRequest => {
-            NowErrorCode::Forbidden
-        }
+        MemoryStoreError::WrongAdmission => NowErrorCode::Forbidden,
         MemoryStoreError::Invalid(_)
         | MemoryStoreError::IncompleteCorpus
         | MemoryStoreError::VectorDistance(_) => NowErrorCode::InvalidData,
@@ -359,9 +348,6 @@ fn knowledge_code(error: &KnowledgeIndexError) -> NowErrorCode {
             }
             NowErrorCode::Unavailable
         }
-        KnowledgeIndexError::WrongAdmission | KnowledgeIndexError::DifferentRequest => {
-            NowErrorCode::Forbidden
-        }
         KnowledgeIndexError::InvalidField(_) | KnowledgeIndexError::DuplicateSlug => {
             NowErrorCode::InvalidData
         }
@@ -385,7 +371,7 @@ fn check_original(original: &SnapshotContext) -> Result<(), ProjectNowError> {
 }
 fn project_identity(
     original: &SnapshotContext,
-    project: &ProjectSelection<'_>,
+    project: ProjectSelection<'_>,
 ) -> Result<ProjectId, ProjectNowError> {
     check_original(original)?;
     let outcome = (|| {
@@ -400,25 +386,6 @@ fn project_identity(
     check_original(original)?;
     outcome.map_err(ProjectNowError::Scope)
 }
-fn check_admission(
-    original: &Arc<SnapshotContext>,
-    expected: &ProjectSelection<'_>,
-    admission: &ProjectReadAdmission<'_>,
-    module: ProjectReadModule,
-) -> Result<(), NowErrorCode> {
-    if admission.module() != module {
-        return Err(NowErrorCode::Forbidden);
-    }
-    let (actual, request) = admission.project_and_request().map_err(|e| auth_code(&e))?;
-    if !Arc::ptr_eq(original, request.snapshot()) {
-        return Err(NowErrorCode::Forbidden);
-    }
-    if actual.scope != expected.scope || actual.version != expected.version {
-        return Err(NowErrorCode::Forbidden);
-    }
-    Ok(())
-}
-
 fn tasks_section(mut heads: Vec<TaskActivityHead>) -> NowSection<NowTask> {
     heads.retain(|h| active(h.status, h.owner.as_ref()));
     let total = match safe_count(heads.len()) {
@@ -544,271 +511,78 @@ fn task_sections(
     }
 }
 
-fn finish(
-    original: &Arc<SnapshotContext>,
-    project: &ProjectSelection<'_>,
-    task: Option<&ProjectReadAdmission<'_>>,
-    memory: Option<&ProjectReadAdmission<'_>>,
-    knowledge: Option<&ProjectReadAdmission<'_>>,
-    mut snapshot: NowLocal,
-) -> Result<NowLocal, ProjectNowError> {
-    check_original(original)?;
-    if let Some(admission) = task
-        && let Err(error) = check_admission(original, project, admission, ProjectReadModule::Task)
-    {
-        check_original(original)?;
-        snapshot.sections.tasks = NowSection::failed(error);
-        snapshot.sections.sessions = NowSection::failed(error);
-    }
-    if let Some(admission) = memory
-        && let Err(error) = check_admission(original, project, admission, ProjectReadModule::Memory)
-    {
-        check_original(original)?;
-        snapshot.sections.memories = NowSection::failed(error);
-    }
-    if let Some(admission) = knowledge
-        && let Err(error) =
-            check_admission(original, project, admission, ProjectReadModule::Knowledge)
-    {
-        check_original(original)?;
-        snapshot.sections.knowledge = NowSection::failed(error);
-    }
-    if project_identity(original, project)? != snapshot.project_id {
-        return Err(ProjectNowError::Scope(io::ErrorKind::InvalidData.into()));
-    }
-    check_original(original)?;
-    Ok(snapshot)
-}
-
-/// Read only the selected PROJECT/version through the existing Runtime/Local caller.
-/// No input is converted into a role or grant; all module admissions come from Auth.
-pub async fn read_project_now<'a>(
-    authority: &'a ProjectRecordAuthority<'_>,
-    caller: &'a AuthenticatedCaller<'a>,
-    request: &'a RequestContext<'a>,
-    scope: ScopeInput<'a>,
+/// Read the principal's selected PROJECT/version. Each module section needs its own
+/// read permission; a missing permission fails only that section.
+pub async fn read_project_now(
+    principal: &Principal,
+    request: &RequestContext<'_>,
     limits: ProjectNowLimits,
 ) -> Result<NowLocal, ProjectNowError> {
     let original = request.snapshot();
     check_original(original)?;
-    let project = scope
-        .project
-        .ok_or_else(|| ProjectNowError::Scope(io::ErrorKind::InvalidInput.into()))?;
-    let project_id = project_identity(original, &project)?;
+    let project = principal
+        .project()
+        .map_err(|_| ProjectNowError::Scope(io::ErrorKind::InvalidInput.into()))?;
+    let project_id = project_identity(original, project)?;
     let observation = Observation::at(SystemTime::now()).map_err(ProjectNowError::Clock)?;
-    let task = authority.admit_authenticated_read(caller, request, scope, ProjectReadModule::Task);
-    check_original(original)?;
-    let memory =
-        authority.admit_authenticated_read(caller, request, scope, ProjectReadModule::Memory);
-    check_original(original)?;
-    let knowledge =
-        authority.admit_authenticated_read(caller, request, scope, ProjectReadModule::Knowledge);
-    check_original(original)?;
+    let read = |module| authorize(principal, Permission::Read(module));
 
-    read_admitted_now(
-        original,
-        project,
-        project_id,
-        observation,
-        limits,
-        [task, memory, knowledge],
-    )
-    .await
-}
-
-/// Recheck a channel's genuine observation without changing its observation time.
-/// Failed fresh admissions mask only their own sections; no data is read here.
-pub(crate) fn reauthorize_project_now<'a>(
-    authority: &'a ProjectRecordAuthority<'_>,
-    caller: &'a AuthenticatedCaller<'a>,
-    request: &'a RequestContext<'a>,
-    scope: ScopeInput<'a>,
-    observed: &NowLocal,
-) -> Result<NowLocal, ProjectNowError> {
-    let original = request.snapshot();
-    check_original(original)?;
-    let project = scope
-        .project
-        .ok_or_else(|| ProjectNowError::Scope(io::ErrorKind::InvalidInput.into()))?;
-    if project_identity(original, &project)? != observed.project_id {
-        return Err(ProjectNowError::Scope(io::ErrorKind::InvalidData.into()));
-    }
-    let task = authority.admit_authenticated_read(caller, request, scope, ProjectReadModule::Task);
-    check_original(original)?;
-    let memory =
-        authority.admit_authenticated_read(caller, request, scope, ProjectReadModule::Memory);
-    check_original(original)?;
-    let knowledge =
-        authority.admit_authenticated_read(caller, request, scope, ProjectReadModule::Knowledge);
-    check_original(original)?;
-    let mut snapshot = observed.clone();
-    if let Err(error) = &task {
-        snapshot.sections.tasks = NowSection::failed(auth_code(error));
-        snapshot.sections.sessions = NowSection::failed(auth_code(error));
-    }
-    if let Err(error) = &memory {
-        snapshot.sections.memories = NowSection::failed(auth_code(error));
-    }
-    if let Err(error) = &knowledge {
-        snapshot.sections.knowledge = NowSection::failed(auth_code(error));
-    }
-    finish(
-        original,
-        &project,
-        task.as_ref().ok(),
-        memory.as_ref().ok(),
-        knowledge.as_ref().ok(),
-        snapshot,
-    )
-}
-
-/// Read local heads using a Role grant verified for this same request.
-/// Each module keeps its own authorization; this does not authorize remote Presence.
-/// ```
-/// use graphit_auth::{ProjectRecordAuthority, ScopeInput, VerifiedRoleGrant};
-/// use graphit_daemon::project_now::{NowLocal, ProjectNowError, ProjectNowLimits, read_project_now_role};
-/// use graphit_hub::policy::RequestContext;
-/// async fn read_role<'a>(
-///     authority: &'a ProjectRecordAuthority<'_>, role: &'a VerifiedRoleGrant<'a>,
-///     request: &'a RequestContext<'a>, scope: ScopeInput<'a>, limits: ProjectNowLimits,
-/// ) -> Result<NowLocal, ProjectNowError> {
-///     read_project_now_role(authority, role, request, scope, limits).await
-/// }
-/// ```
-pub async fn read_project_now_role<'a>(
-    authority: &'a ProjectRecordAuthority<'_>,
-    role: &'a VerifiedRoleGrant<'a>,
-    request: &'a RequestContext<'a>,
-    scope: ScopeInput<'a>,
-    limits: ProjectNowLimits,
-) -> Result<NowLocal, ProjectNowError> {
-    let original = request.snapshot();
-    check_original(original)?;
-    let project = scope
-        .project
-        .ok_or_else(|| ProjectNowError::Scope(io::ErrorKind::InvalidInput.into()))?;
-    let project_id = project_identity(original, &project)?;
-    let observation = Observation::at(SystemTime::now()).map_err(ProjectNowError::Clock)?;
-    let task = authority.admit_read(role, request, ProjectReadModule::Task);
-    check_original(original)?;
-    let memory = authority.admit_read(role, request, ProjectReadModule::Memory);
-    check_original(original)?;
-    let knowledge = authority.admit_read(role, request, ProjectReadModule::Knowledge);
-    check_original(original)?;
-    read_admitted_now(
-        original,
-        project,
-        project_id,
-        observation,
-        limits,
-        [task, memory, knowledge],
-    )
-    .await
-}
-
-#[tracing::instrument(level = "debug", skip_all)]
-async fn read_admitted_now(
-    original: &Arc<SnapshotContext>,
-    project: ProjectSelection<'_>,
-    project_id: ProjectId,
-    observation: Observation,
-    limits: ProjectNowLimits,
-    [task, memory, knowledge]: [Result<ProjectReadAdmission<'_>, AuthError>; 3],
-) -> Result<NowLocal, ProjectNowError> {
     tracing::debug!("Task begin");
-    let (tasks, sessions) = match &task {
+    let (tasks, sessions) = match read(Module::Task) {
         Err(error) => (
-            NowSection::failed(auth_code(error)),
-            NowSection::failed(auth_code(error)),
+            NowSection::failed(auth_code(&error)),
+            NowSection::failed(auth_code(&error)),
         ),
-        Ok(admission) => {
-            tracing::debug!("Task admission begin");
-            let checked = check_admission(original, &project, admission, ProjectReadModule::Task);
-            tracing::debug!("Task admission end");
-            match checked {
-                Err(error) => (NowSection::failed(error), NowSection::failed(error)),
-                Ok(()) => {
-                    let result =
-                        NativeTaskStore::observe_heads(original, admission, limits.task).await;
-                    check_original(original)?;
-                    match result {
-                        Ok(heads) => task_sections(heads),
-                        Err(error) => (
-                            NowSection::failed(task_code(&error)),
-                            NowSection::failed(task_code(&error)),
-                        ),
-                    }
-                }
+        Ok(()) => {
+            let result = NativeTaskStore::observe_heads(original, principal, limits.task).await;
+            check_original(original)?;
+            match result {
+                Ok(heads) => task_sections(heads),
+                Err(error) => (
+                    NowSection::failed(task_code(&error)),
+                    NowSection::failed(task_code(&error)),
+                ),
             }
         }
     };
-    tracing::debug!("Task end");
-    check_original(original)?;
     tracing::debug!("Memory begin");
-    let memories = match &memory {
-        Err(error) => NowSection::failed(auth_code(error)),
-        Ok(admission) => {
-            tracing::debug!("Memory admission begin");
-            let checked = check_admission(original, &project, admission, ProjectReadModule::Memory);
-            tracing::debug!("Memory admission end");
-            match checked {
-                Err(error) => NowSection::failed(error),
-                Ok(()) => {
-                    let result =
-                        NativeMemoryStore::observe_heads(original, admission, limits.memory).await;
-                    check_original(original)?;
-                    match result {
-                        Ok(MemoryHeadRead::NoCorpus) => NowSection::absent(),
-                        Ok(MemoryHeadRead::Published { heads, .. }) => memories_section(heads),
-                        Err(error) => NowSection::failed(memory_code(&error)),
-                    }
-                }
+    let memories = match read(Module::Memory) {
+        Err(error) => NowSection::failed(auth_code(&error)),
+        Ok(()) => {
+            let result = NativeMemoryStore::observe_heads(original, principal, limits.memory).await;
+            check_original(original)?;
+            match result {
+                Ok(MemoryHeadRead::NoCorpus) => NowSection::absent(),
+                Ok(MemoryHeadRead::Published { heads, .. }) => memories_section(heads),
+                Err(error) => NowSection::failed(memory_code(&error)),
             }
         }
     };
-    tracing::debug!("Memory end");
-    check_original(original)?;
     tracing::debug!("Knowledge begin");
-    let knowledge_section = match &knowledge {
-        Err(error) => NowSection::failed(auth_code(error)),
-        Ok(admission) => {
-            tracing::debug!("Knowledge admission begin");
-            let checked =
-                check_admission(original, &project, admission, ProjectReadModule::Knowledge);
-            tracing::debug!("Knowledge admission end");
-            match checked {
-                Err(error) => NowSection::failed(error),
-                Ok(()) => {
-                    let result =
-                        read_native_knowledge_heads(original, admission, limits.knowledge).await;
-                    check_original(original)?;
-                    match result {
-                        Ok(KnowledgeHeadRead::NoCorpus) => NowSection::absent(),
-                        Ok(KnowledgeHeadRead::Published { heads, .. }) => knowledge_section(heads),
-                        Err(error) => NowSection::failed(knowledge_code(&error)),
-                    }
-                }
+    let knowledge = match read(Module::Knowledge) {
+        Err(error) => NowSection::failed(auth_code(&error)),
+        Ok(()) => {
+            let result = read_native_knowledge_heads(original, principal, limits.knowledge).await;
+            check_original(original)?;
+            match result {
+                Ok(KnowledgeHeadRead::NoCorpus) => NowSection::absent(),
+                Ok(KnowledgeHeadRead::Published { heads, .. }) => knowledge_section(heads),
+                Err(error) => NowSection::failed(knowledge_code(&error)),
             }
         }
     };
     tracing::debug!("Knowledge end");
-    finish(
-        original,
-        &project,
-        task.as_ref().ok(),
-        memory.as_ref().ok(),
-        knowledge.as_ref().ok(),
-        NowLocal {
-            project_id,
-            generated_at: observation.generated_at,
-            sections: NowSections {
-                tasks,
-                sessions,
-                memories,
-                knowledge: knowledge_section,
-            },
+    check_original(original)?;
+    Ok(NowLocal {
+        project_id,
+        generated_at: observation.generated_at,
+        sections: NowSections {
+            tasks,
+            sessions,
+            memories,
+            knowledge,
         },
-    )
+    })
 }
 
 #[cfg(test)]

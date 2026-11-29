@@ -202,20 +202,12 @@ impl WriteRequest {
             Self::Note(input) => std::mem::take(&mut input.references),
         }
     }
-    /// The admission a host requests for this write.
-    pub fn required_operation(&self) -> graphit_auth::ProjectWriteOperation {
-        use graphit_auth::ProjectWriteOperation as Op;
+    /// Every permission that may perform this write.
+    pub fn accepted_permissions(&self) -> &'static [graphit_auth::Permission] {
+        use graphit_auth::Permission as P;
         match self {
-            Self::Save(_) => Op::Task,
-            Self::Note(_) => Op::OwnTask,
-        }
-    }
-    /// Every admission class that may perform this write.
-    pub fn accepts(&self, operation: graphit_auth::ProjectWriteOperation) -> bool {
-        use graphit_auth::ProjectWriteOperation as Op;
-        match self {
-            Self::Save(_) => matches!(operation, Op::Task | Op::CoordinateTask),
-            Self::Note(_) => matches!(operation, Op::OwnTask | Op::Task | Op::CoordinateTask),
+            Self::Save(_) => &[P::WriteTask, P::CoordinateTask],
+            Self::Note(_) => &[P::WriteOwnTask, P::WriteTask, P::CoordinateTask],
         }
     }
 }

@@ -6,12 +6,12 @@ use std::collections::BTreeMap;
 pub(super) async fn read(
     capture: &KnowledgeEmbeddingCapture,
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     identity: &KnowledgeEmbeddingIdentity,
     inputs: &[KnowledgeEmbeddingInput<'_>],
 ) -> Result<RecordBatch, KnowledgeEmbeddingError> {
-    let check = || capture.read(original, admission);
-    check()?;
+    capture.read(original, principal)?;
+    let check = || -> Result<(), KnowledgeEmbeddingError> { Ok(original.check()?) };
     let validated = (|| {
         if identity.projection_recipe.len() > capture.read_limits.content.max_identifier_bytes.get()
         {

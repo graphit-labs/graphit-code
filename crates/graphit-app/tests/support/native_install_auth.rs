@@ -5,21 +5,14 @@ use aws_lc_rs::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use graphit_auth::{
-    AdminSessionPolicy, ExternalEffect, IssuerAuthorityPolicy, IssuerLimits, Permission,
-    ServiceAdmissionLimits, ServiceAuthorityInput, SourceAuthorityPolicy, TtlPolicy,
+    AuthPolicy, ExternalEffect, Permission,
     profile::{
         AiService, BrokerService, LocalCredentials, OidcTokens, ProfileCredentials, ProfileData,
-        ProfileExpectation, ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source,
-        Secret,
+        ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
     },
-    store::AuthStore,
+    store::{AuthPublicationEffect, AuthStore},
 };
-use graphit_core::{
-    auth_document::{AuthDocumentLimits, AuthDocumentStore, publication::AuthPublicationEffect},
-    brand::Brand,
-    config::ConfigSnapshot,
-    project_paths::InstallationPaths,
-};
+use graphit_core::{brand::Brand, config::ConfigSnapshot, project_paths::InstallationPaths};
 use graphit_daemon::auth_startup::{DaemonAuth, StartupPolicy};
 use graphit_hub::{
     policy::{HubResourcePolicy, RequestContext},
@@ -31,7 +24,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::task::JoinHandle;
 
@@ -270,9 +263,6 @@ pub fn now() -> u64 {
         .unwrap()
         .as_secs()
 }
-fn documents() -> AuthDocumentLimits {
-    AuthDocumentLimits::new(65536).unwrap()
-}
 fn profiles() -> ProfileLimits {
     ProfileLimits {
         bytes: 65536,
@@ -284,51 +274,22 @@ fn profiles() -> ProfileLimits {
     }
 }
 fn startup(native: bool) -> StartupPolicy {
-    let origin = || SourceAuthorityPolicy {
-        ordinary: &[Permission::Read(graphit_core::module_settings::Module::Ast)],
-        administrative: &[],
-        sessions: AdminSessionPolicy {
-            lifetime: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-        },
-    };
-    let policy = IssuerAuthorityPolicy::new(
-        origin(),
-        origin(),
-        IssuerLimits {
-            max_permissions: 64,
-            max_scope_bytes: 65536,
-            max_parent_bearer_bytes: 4096,
-        },
-        ServiceAuthorityInput {
-            rules: &[],
-            limits: ServiceAdmissionLimits {
-                max_rules: 16,
-                max_binding_bytes: 8192,
-            },
-            native_refresh_margin: Duration::ZERO,
-        },
-    )
-    .unwrap();
-    let permissions = if native {
-        vec![
-            Permission::Configure,
-            Permission::ManageCache,
-            Permission::External(ExternalEffect::PublishedFilesystem),
-        ]
-    } else {
-        vec![]
-    };
+    let read = vec![Permission::Read(graphit_core::module_settings::Module::Ast)];
     StartupPolicy {
-        document: documents(),
         profiles: profiles(),
-        authority: policy
-            .with_native_installation_permissions(&permissions)
-            .unwrap(),
-        ttl: TtlPolicy {
-            ttl: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-            refresh_margin: Duration::from_secs(120),
+        authority: AuthPolicy {
+            runtime: read.clone(),
+            local: read,
+            native: if native {
+                vec![
+                    Permission::Configure,
+                    Permission::ManageCache,
+                    Permission::External(ExternalEffect::PublishedFilesystem),
+                ]
+            } else {
+                vec![]
+            },
+            ..AuthPolicy::default()
         },
     }
 }
@@ -336,7 +297,6 @@ pub struct Fixture {
     pub temp: tempfile::TempDir,
     pub paths: InstallationPaths,
     pub auth: Arc<DaemonAuth>,
-    pub store: Arc<AuthStore>,
     pub policy: HubResourcePolicy,
     pub config: ConfigSnapshot,
     pub registry: HubRegistry,
@@ -358,7 +318,7 @@ impl Fixture {
         )
         .unwrap();
         let policy = HubResourcePolicy::resolve(&config).unwrap();
-        let auth = Arc::new(DaemonAuth::start(&paths, &[], startup(native), original).unwrap());
+        let auth = Arc::new(DaemonAuth::start(&paths, startup(native), original).unwrap());
         let scope = auth.installation();
         let graphit_core::artifact_store::StoreOwner::Installation { installation_id } =
             scope.owner()
@@ -366,24 +326,18 @@ impl Fixture {
             panic!("installation owner");
         };
         let registry = HubRegistry::global(&paths, installation_id, policy.hub()).unwrap();
-        let store = Arc::new(
-            AuthStore::new(
-                AuthDocumentStore::new(paths.root().to_owned(), documents(), original.snapshot())
-                    .unwrap(),
-                profiles(),
-                original,
-            )
-            .unwrap(),
-        );
         Self {
             temp,
             paths,
             auth,
-            store,
             policy,
             config,
             registry,
         }
+    }
+    /// The installation's auth.json, shared with the daemon issuer.
+    pub fn store(&self) -> &AuthStore {
+        self.auth.issuer().store()
     }
     pub fn key(&self, original: &RequestContext<'_>) -> zeroize::Zeroizing<String> {
         let checked = self.auth.runtime().check(original.snapshot()).unwrap();
@@ -397,7 +351,7 @@ impl Fixture {
         expiry: u64,
         audience: &str,
         local: bool,
-        original: &RequestContext<'_>,
+        _original: &RequestContext<'_>,
     ) {
         let binding = BrokerService {
             endpoint: broker.origin.clone(),
@@ -456,21 +410,15 @@ impl Fixture {
                 }
             },
         };
-        let before = self.store.load(original).unwrap();
         let publication = self
-            .store
-            .mutate(before, original, |doc, ctx| {
+            .store()
+            .mutate(|doc| {
                 if doc.provider("service").is_none() {
-                    doc.add_provider("service".into(), config, doc.revision(), 1, ctx)?;
+                    doc.add_provider("service".into(), config, 1)?;
                 }
-                let expected = ProfileExpectation {
-                    document_revision: doc.revision(),
-                    provider_revision: doc.provider("service").unwrap().revision(),
-                    profile_revision: doc.profile("native").map(|p| p.revision()),
-                };
                 let updated = doc.profile("native").map_or(1, |p| p.updated_at() + 1);
-                doc.replace_profile_data(data, expected, updated, ctx)?;
-                doc.activate("native", doc.revision(), ctx)?;
+                doc.replace_profile_data(data, updated)?;
+                doc.activate("native")?;
                 Ok(())
             })
             .unwrap();

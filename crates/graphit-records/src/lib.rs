@@ -1,7 +1,7 @@
 //! Record-domain decisions and authenticated native persistence.
 //!
 //! Pure planners operate on immutable observations. Native services use original
-//! admissions and captures; lifecycle consumers must enforce ownership, fencing,
+//! principals and captures; lifecycle consumers must enforce ownership, fencing,
 //! storage CAS and durable history when applying a proposed decision.
 #![forbid(unsafe_code)]
 

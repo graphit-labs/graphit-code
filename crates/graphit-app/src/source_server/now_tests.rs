@@ -15,7 +15,7 @@ async fn queue_wait_observes_request_deadline_without_admitting_a_worker() {
         NativeBinding::Codex,
     );
     f.server
-        .attach_now(None, &ConfigSnapshot::new(f.paths.brand(), []).unwrap())
+        .attach_now(&ConfigSnapshot::new(f.paths.brand(), []).unwrap())
         .unwrap();
     Arc::get_mut(
         &mut Arc::get_mut(&mut f.server.0)
@@ -146,7 +146,7 @@ async fn cancelled_shutdown_waiter_keeps_the_owned_join_set_until_next_shutdown(
         NativeBinding::Codex,
     );
     f.server
-        .attach_now(None, &ConfigSnapshot::new(f.paths.brand(), []).unwrap())
+        .attach_now(&ConfigSnapshot::new(f.paths.brand(), []).unwrap())
         .unwrap();
     let service = f.server.0.now.as_ref().unwrap().clone();
     let (release, receive) = oneshot::channel();
@@ -173,7 +173,7 @@ async fn reaped_panic_survives_new_call_and_cancelled_shutdown_until_all_joins()
         NativeBinding::Codex,
     );
     f.server
-        .attach_now(None, &ConfigSnapshot::new(f.paths.brand(), []).unwrap())
+        .attach_now(&ConfigSnapshot::new(f.paths.brand(), []).unwrap())
         .unwrap();
     let service = f.server.0.now.as_ref().unwrap().clone();
     let panic = service.0.jobs.lock().await.tasks.spawn(async {

@@ -1,16 +1,11 @@
 use super::*;
 use crate::auth_startup::StartupPolicy;
-use graphit_auth::{
-    AdminSessionPolicy, IssuerAuthorityPolicy, IssuerLimits, Permission, ServiceAdmissionLimits,
-    ServiceAuthorityInput, SourceAuthorityPolicy, TtlPolicy, profile::ProfileLimits,
-};
+use graphit_auth::{AuthPolicy, profile::ProfileLimits};
 use graphit_core::{
-    auth_document::AuthDocumentLimits,
     brand::Brand,
     file_lock::Cancellation,
     git_checkout::GitCheckout,
     installation_identity::InstallationIdentityStore,
-    module_settings::Module,
     project_identity::{ProjectIdentityStore, ProjectMetadata},
     project_inventory::ProjectInventoryObservation,
     project_paths::ProjectPaths,
@@ -47,55 +42,10 @@ fn startup_request(cancel: &Cancellation, deadline: Instant) -> RequestContext<'
     )
     .unwrap()
 }
-fn documents() -> AuthDocumentLimits {
-    AuthDocumentLimits::new(65536).unwrap()
-}
-fn profiles() -> ProfileLimits {
-    ProfileLimits {
-        bytes: 65536,
-        nodes: 4096,
-        scalar_bytes: 4096,
-        collection_entries: 64,
-        providers: 16,
-        profiles: 16,
-    }
-}
 fn policy() -> StartupPolicy {
-    let permissions = [Permission::Read(Module::Ast)];
-    let source = || SourceAuthorityPolicy {
-        ordinary: &permissions,
-        administrative: &[],
-        sessions: AdminSessionPolicy {
-            lifetime: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-        },
-    };
     StartupPolicy {
-        document: documents(),
-        profiles: profiles(),
-        authority: IssuerAuthorityPolicy::new(
-            source(),
-            source(),
-            IssuerLimits {
-                max_permissions: 64,
-                max_scope_bytes: 65536,
-                max_parent_bearer_bytes: 1024,
-            },
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 8192,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap(),
-        ttl: TtlPolicy {
-            ttl: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-            refresh_margin: Duration::from_secs(120),
-        },
+        profiles: ProfileLimits::default(),
+        authority: AuthPolicy::default(),
     }
 }
 
@@ -116,11 +66,7 @@ impl Fixture {
         .unwrap();
         let cancellation = Cancellation::default();
         let request = startup_request(&cancellation, Instant::now() + Duration::from_secs(30));
-        let project_root = directory.path().join("trusted-bootstrap-project");
-        fs::create_dir(&project_root).unwrap();
-        let project = ProjectPaths::at(&project_root, &paths).unwrap();
-        let auth =
-            DaemonAuth::start(&paths, std::slice::from_ref(&project), policy(), &request).unwrap();
+        let auth = DaemonAuth::start(&paths, policy(), &request).unwrap();
         cancellation.cancel();
         Self {
             directory,
@@ -226,16 +172,7 @@ fn missing_inventory_is_readonly_and_startup_cancellation_is_not_retained() {
 #[test]
 fn missing_checkout_does_not_invalidate_historical_installation_inventory() {
     let f = Fixture::new();
-    let first = ProjectPaths::at(
-        f.directory.path().join("trusted-bootstrap-project"),
-        &f.paths,
-    )
-    .unwrap();
-    ProjectIdentityStore::at(&first)
-        .writer(Duration::from_secs(5), &Cancellation::default())
-        .unwrap()
-        .ensure(&ProjectMetadata::new("historical").unwrap())
-        .unwrap();
+    let first = f.project("historical");
     let first_id = f.register(&first, "", &["old/β"]);
     let second = f.project("still-present");
     f.register(&second, "topic", &[]);
@@ -363,11 +300,7 @@ fn startup_expiry_does_not_expire_fresh_reads() {
     .unwrap();
     let cancellation = Cancellation::default();
     let request = startup_request(&cancellation, Instant::now() + Duration::from_secs(1));
-    let project_root = directory.path().join("trusted-bootstrap-project");
-    fs::create_dir(&project_root).unwrap();
-    let project = ProjectPaths::at(&project_root, &paths).unwrap();
-    let auth =
-        DaemonAuth::start(&paths, std::slice::from_ref(&project), policy(), &request).unwrap();
+    let auth = DaemonAuth::start(&paths, policy(), &request).unwrap();
     std::thread::sleep(
         request
             .snapshot()

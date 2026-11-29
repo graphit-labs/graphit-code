@@ -1,8 +1,8 @@
 //! Each requested source uses its own native query, admission and continuation.
 use crate::{
-    foreground_knowledge, foreground_memory, foreground_user_memory,
+    foreground_knowledge, foreground_memory,
     reference_explorer::{
-        self as explorer, ArtifactSelector, Failure, Identity, Resources, SourceKey, present,
+        self as explorer, ArtifactSelector, Failure, Resources, SourceKey, present,
     },
     task_server::{
         browser::codec::{self, AdmittedSelection, ExactSelection},
@@ -10,15 +10,12 @@ use crate::{
     },
 };
 use graphit_auth::{
-    AuthError, ProjectReadAdmission, ProjectReadModule, ProjectRecordAuthority, ProjectSelection,
-    ScopeInput,
-    broker::project_access::{
-        BrokerProjectAccess, BrokerProjectCaller, BrokerProjectError, BrokerProjectScope,
-        BrokerRecordRead,
-    },
+    AuthError, Permission, Principal, ProjectSelection, authorize,
+    broker::project_access::{BrokerProjectAccess, BrokerProjectError},
 };
 use graphit_core::{
     artifact_store::{PublicationScope, StoreOwner},
+    module_settings::Module,
     native_path::NativePath,
 };
 use graphit_data::knowledge_references::KnowledgeReferenceTargetKind;
@@ -559,27 +556,6 @@ struct Response<'a> {
     warnings: &'a [&'static str],
 }
 
-async fn admit<'a>(
-    authority: &'a ProjectRecordAuthority<'a>,
-    scope: BrokerProjectScope<'a>,
-    module: ProjectReadModule,
-    identity: Identity<'a>,
-    backend: &'a BrokerProjectAccess,
-    original: &'a RequestContext<'a>,
-) -> Result<ProjectReadAdmission<'a>, BrokerProjectError> {
-    let (caller, verifier, provider) = identity;
-    authority
-        .admit_broker_read(BrokerRecordRead {
-            caller: BrokerProjectCaller::Web(caller),
-            verifier,
-            backend,
-            original,
-            scope,
-            provider,
-            module,
-        })
-        .await
-}
 fn denied(error: &BrokerProjectError) -> bool {
     matches!(
         error,
@@ -588,56 +564,42 @@ fn denied(error: &BrokerProjectError) -> bool {
 }
 
 pub(crate) enum ReferenceCaller<'a> {
-    Web(Identity<'a>, &'a BrokerProjectAccess),
-    Local(&'a graphit_auth::AuthenticatedCaller<'a>),
+    /// A signed-in Web user; PROJECT access is asked of the Broker.
+    Web(&'a Principal, &'a BrokerProjectAccess),
+    Local(&'a Principal),
 }
 impl<'a> ReferenceCaller<'a> {
-    async fn admit_project(
-        &self,
-        authority: &'a ProjectRecordAuthority<'_>,
-        resources: &Resources<'a>,
-        project: ProjectSelection<'a>,
-        module: ProjectReadModule,
-        request: &'a RequestContext<'a>,
-    ) -> Result<ProjectReadAdmission<'a>, BrokerProjectError> {
-        let installation = resources.auth.installation();
+    fn principal(&self) -> &'a Principal {
         match self {
-            Self::Web(identity, backend) => {
-                admit(
-                    authority,
-                    BrokerProjectScope {
-                        installation,
-                        project,
-                        providers: &[],
-                    },
-                    module,
-                    *identity,
-                    backend,
-                    request,
-                )
-                .await
-            }
-            Self::Local(caller) => authority
-                .admit_authenticated_read(
-                    caller,
-                    request,
-                    ScopeInput {
-                        installation,
-                        project: Some(project),
-                        providers: &[],
-                        binding: resources.policy.binding,
-                        global_version: "",
-                    },
-                    module,
-                )
-                .map_err(BrokerProjectError::Authority),
+            Self::Web(principal, _) | Self::Local(principal) => principal,
         }
     }
-
-    fn web(&self) -> Result<(Identity<'a>, &'a BrokerProjectAccess), Failure> {
+    async fn admit_project(
+        &self,
+        resources: &Resources<'a>,
+        project: ProjectSelection<'_>,
+        module: Module,
+        request: &RequestContext<'_>,
+    ) -> Result<Principal, BrokerProjectError> {
         match self {
-            Self::Web(identity, backend) => Ok((*identity, *backend)),
-            Self::Local(_) => Err(Failure::Invalid("invalid_selection")),
+            Self::Web(principal, backend) => {
+                resources
+                    .auth
+                    .issuer()
+                    .broker_project(
+                        principal,
+                        backend,
+                        project,
+                        Permission::Read(module),
+                        request,
+                    )
+                    .await
+            }
+            Self::Local(caller) => {
+                let principal = caller.with_project(project)?;
+                authorize(&principal, Permission::Read(module))?;
+                Ok(principal)
+            }
         }
     }
 }
@@ -694,21 +656,19 @@ pub(crate) async fn read<'a>(
         })
         .transpose()?;
     let capture = project.as_ref();
-    let authority = ProjectRecordAuthority::new(resources.auth.issuer());
     let mut task = None;
     let mut memory = None;
     let mut knowledge = None;
     for plan in &plans {
         let module = match plan.source {
-            SourceKey::ProjectTask => Some(ProjectReadModule::Task),
-            SourceKey::ProjectMemory => Some(ProjectReadModule::Memory),
-            SourceKey::ProjectKnowledge => Some(ProjectReadModule::Knowledge),
+            SourceKey::ProjectTask => Some(Module::Task),
+            SourceKey::ProjectMemory => Some(Module::Memory),
+            SourceKey::ProjectKnowledge => Some(Module::Knowledge),
             _ => None,
         };
         if let Some(module) = module {
             let admission = caller
                 .admit_project(
-                    &authority,
                     &resources,
                     ProjectSelection {
                         scope: capture.ok_or(Failure::Invalid("invalid_selection"))?,
@@ -719,43 +679,21 @@ pub(crate) async fn read<'a>(
                 )
                 .await?;
             match module {
-                ProjectReadModule::Task => task = Some(admission),
-                ProjectReadModule::Memory => memory = Some(admission),
-                ProjectReadModule::Knowledge => knowledge = Some(admission),
-                ProjectReadModule::Ast | ProjectReadModule::Hub => {
-                    return Err(Failure::Invalid("unsupported_reference_module"));
-                }
+                Module::Task => task = Some(admission),
+                Module::Memory => memory = Some(admission),
+                _ => knowledge = Some(admission),
             }
         }
     }
     let need_user = plans.iter().any(|p| p.source == SourceKey::UserMemory);
-    let user = if need_user {
-        Some(match &caller {
-            ReferenceCaller::Web(identity, _) => foreground_user_memory::capture(
-                resources.auth.issuer(),
-                resources.auth.installation(),
-                identity.0,
-                identity.1,
-                original,
-            )?,
-            ReferenceCaller::Local(caller) => caller.user_memory_scope()?,
-        })
+    let user_admission = if need_user {
+        let principal = caller.principal();
+        authorize(principal, Permission::ReadUser)?;
+        Some(principal)
     } else {
         None
     };
-    let issuer = resources.auth.issuer();
-    let user_admission = user
-        .as_ref()
-        .map(|scope| match &caller {
-            ReferenceCaller::Web(identity, _) => issuer
-                .admit_web_user_memory_read(identity.0, identity.1, original, identity.2, scope),
-            ReferenceCaller::Local(caller) => {
-                issuer.admit_authenticated_user_memory_read(caller, original, scope)
-            }
-        })
-        .transpose()?;
     let user_scope = user_admission
-        .as_ref()
         .map(|admission| -> Result<_, Failure> {
             let live = admission.user()?;
             let StoreOwner::User {
@@ -802,14 +740,11 @@ pub(crate) async fn read<'a>(
     let imported_admission = if imported_keys.is_empty() {
         None
     } else {
-        let (identity, _) = caller.web()?;
-        Some(resources.auth.issuer().admit_web_imported_knowledge_read(
-            identity.0,
-            identity.1,
-            original,
-            identity.2,
-            resources.auth.installation(),
-        )?)
+        let ReferenceCaller::Web(principal, _) = &caller else {
+            return Err(Failure::Invalid("invalid_selection"));
+        };
+        principal.authorize_imported(Module::Knowledge)?;
+        Some(*principal)
     };
     let imported_policy = if imported_keys.is_empty() {
         None
@@ -908,9 +843,7 @@ pub(crate) async fn read<'a>(
                 Native::User(
                     NativeUserMemoryStore::references(
                         original.snapshot(),
-                        user_admission
-                            .as_ref()
-                            .ok_or(Failure::Invalid("wrong_admission"))?,
+                        user_admission.ok_or(Failure::Invalid("wrong_admission"))?,
                         UserMemoryReferencesQuery {
                             outgoing: if plan.outgoing {
                                 Some(id(&input.focus.id).map_err(Failure::Invalid)?)
@@ -955,9 +888,8 @@ pub(crate) async fn read<'a>(
                 let (id, version) = native_keys[index];
                 let policy = imported_policy.ok_or(Failure::Unavailable)?;
                 let reader = open_imported_knowledge(
-                    imported_admission
-                        .as_ref()
-                        .ok_or(Failure::Invalid("wrong_admission"))?,
+                    original.snapshot(),
+                    imported_admission.ok_or(Failure::Invalid("wrong_admission"))?,
                     ImportedKnowledgeInput {
                         registry: policy,
                         id,
@@ -1035,9 +967,9 @@ pub(crate) async fn read<'a>(
     let edges = sources.iter().flat_map(edge_focuses).collect::<Vec<_>>();
     if let (Some(capture), Some(selected)) = (capture, selected) {
         for (module, slot) in [
-            (ProjectReadModule::Task, &mut task),
-            (ProjectReadModule::Memory, &mut memory),
-            (ProjectReadModule::Knowledge, &mut knowledge),
+            (Module::Task, &mut task),
+            (Module::Memory, &mut memory),
+            (Module::Knowledge, &mut knowledge),
         ] {
             if slot.is_some() {
                 continue;
@@ -1046,16 +978,14 @@ pub(crate) async fn read<'a>(
                 focus.readable_id()
                     && focus.own_project(Some(selected.1))
                     && match module {
-                        ProjectReadModule::Task => matches!(focus.kind, Kind::Task | Kind::Session),
-                        ProjectReadModule::Memory => focus.kind == Kind::Memory,
-                        ProjectReadModule::Knowledge => focus.kind == Kind::Knowledge,
-                        ProjectReadModule::Ast | ProjectReadModule::Hub => false,
+                        Module::Task => matches!(focus.kind, Kind::Task | Kind::Session),
+                        Module::Memory => focus.kind == Kind::Memory,
+                        _ => focus.kind == Kind::Knowledge,
                     }
             });
             if needed {
                 match caller
                     .admit_project(
-                        &authority,
                         &resources,
                         ProjectSelection {
                             scope: capture,
@@ -1093,7 +1023,7 @@ pub(crate) async fn read<'a>(
                 && focus.own_project(selection.as_ref().map(|s| s.project_id))
                 && let Some(admission) = &knowledge
                 && let Some((title, generation)) =
-                    native_knowledge_rich(&resources, admission, focus).await?
+                    native_knowledge_rich(&resources, original, admission, focus).await?
             {
                 candidates.push((title, Some(generation), SourceKey::ProjectKnowledge));
             }
@@ -1199,7 +1129,7 @@ pub(crate) async fn read<'a>(
             && focus.context.is_none()
             && matches!(&focus.scope,Scope::User(value) if user_scope.as_ref().is_some_and(|scope|scope.as_str()==value))
         {
-            if let Some(admission) = &user_admission {
+            if let Some(admission) = user_admission {
                 NativeUserMemoryStore::get(
                     original.snapshot(),
                     admission,
@@ -1243,15 +1173,6 @@ pub(crate) async fn read<'a>(
     if let Some(selected) = selected {
         resources.require_active(selected)?;
     }
-    for admission in [&task, &memory, &knowledge].into_iter().flatten() {
-        admission.recheck()?;
-    }
-    if let Some(admission) = &user_admission {
-        admission.recheck()?;
-    }
-    if let Some(admission) = &imported_admission {
-        admission.recheck()?;
-    }
     for reader in &imported_readers {
         if let ImportedKnowledgeOpen::Published(reader) = reader {
             reader.recheck()?;
@@ -1269,15 +1190,6 @@ pub(crate) async fn read<'a>(
         resources.stop,
         resources.policy.content.max_output_bytes,
     )?;
-    for admission in [&task, &memory, &knowledge].into_iter().flatten() {
-        admission.recheck()?;
-    }
-    if let Some(admission) = &user_admission {
-        admission.recheck()?;
-    }
-    if let Some(admission) = &imported_admission {
-        admission.recheck()?;
-    }
     for reader in &imported_readers {
         if let ImportedKnowledgeOpen::Published(reader) = reader {
             reader.recheck()?;
@@ -1309,10 +1221,12 @@ fn focused_matches(
 }
 async fn native_knowledge_rich(
     resources: &Resources<'_>,
-    admission: &ProjectReadAdmission<'_>,
+    original: &RequestContext<'_>,
+    admission: &Principal,
     focus: &Focus,
 ) -> Result<Option<(String, KnowledgeGeneration)>, Failure> {
     match graphit_data::knowledge_index::read_native_knowledge_page(
+        original.snapshot(),
         admission,
         &focus.id,
         foreground_knowledge::limits(resources.policy)?,

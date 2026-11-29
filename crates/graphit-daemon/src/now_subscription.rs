@@ -2,12 +2,7 @@
 //! Remote snapshots are DATA; they never grant local or PROJECT authority.
 
 use broker_now_wire::NowSnapshotData;
-use graphit_auth::{
-    ServiceBindingView, ServiceCredentialLease, ServicePurpose, ServiceUseError,
-    broker::{
-        BrokerError, BrokerRequestContext, BrokerVerifier, oauth::web::AuthenticatedWebCaller,
-    },
-};
+use graphit_auth::{Service, ServiceBinding, ServicePurpose, ServiceUseError};
 use graphit_core::project_identity::ProjectId;
 use graphit_http::{
     client::NetworkRequestContext,
@@ -27,7 +22,6 @@ use std::{
     fmt,
     io::{self, Write},
     num::NonZeroUsize,
-    sync::Arc,
     time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
@@ -69,11 +63,9 @@ pub struct NowAdmissionCause(ServiceUseError);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NowAdmissionKind {
     Auth,
-    Store,
     Broker,
     Profile,
     Disabled,
-    MissingCredential,
     NeedsRefresh,
     LoginRequired,
     WrongMode,
@@ -82,11 +74,9 @@ impl NowAdmissionCause {
     pub fn kind(&self) -> NowAdmissionKind {
         match &self.0 {
             ServiceUseError::Auth(_) => NowAdmissionKind::Auth,
-            ServiceUseError::Store(_) => NowAdmissionKind::Store,
             ServiceUseError::Broker(_) => NowAdmissionKind::Broker,
             ServiceUseError::Profile(_) => NowAdmissionKind::Profile,
             ServiceUseError::Disabled => NowAdmissionKind::Disabled,
-            ServiceUseError::MissingCredential => NowAdmissionKind::MissingCredential,
             ServiceUseError::LoginRequired => NowAdmissionKind::LoginRequired,
             ServiceUseError::NeedsRefresh => NowAdmissionKind::NeedsRefresh,
             ServiceUseError::WrongMode => NowAdmissionKind::WrongMode,
@@ -134,7 +124,6 @@ impl Error for NowProtocolCause {}
 #[derive(Debug)]
 pub enum NowSubscriptionError {
     Admission(NowAdmissionCause),
-    WebAuthentication(BrokerError),
     Request(NowRequestCause),
     Transport(WebSocketError),
     Http { status: u16, source: WebSocketError },
@@ -143,7 +132,6 @@ pub enum NowSubscriptionError {
     InvalidProtocol,
     Limit,
     Allocation,
-    DifferentOriginal,
     WrongPurpose,
     Remote(NowRemoteCode),
     RecoveryRequired(NowRecoveryCause),
@@ -158,7 +146,6 @@ impl Error for NowSubscriptionError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Admission(error) => Some(error),
-            Self::WebAuthentication(error) => Some(error),
             Self::Request(error) => Some(error),
             Self::Transport(error) | Self::Http { source: error, .. } => Some(error),
             Self::Protocol(error) => Some(error),
@@ -296,96 +283,54 @@ struct Heartbeat {
     op: &'static str,
 }
 
-/// Borrows the caller-owned real lease. It spawns no task and caches no old view.
-pub struct NowSubscription<'op, 'auth> {
-    authority: SubscriptionAuthority<'op, 'auth>,
-    original: &'op RequestContext<'auth>,
+/// Borrows the caller-owned service. It spawns no task and caches no old view.
+pub struct NowSubscription<'op, 'r> {
+    service: &'op Service,
+    original: &'op RequestContext<'r>,
     config: NowSubscriptionConfig<'op>,
     socket: Option<BoundedWebSocket<'op>>,
     heartbeat: Duration,
     next_heartbeat: Instant,
 }
 
-#[derive(Clone, Copy)]
-enum SubscriptionAuthority<'op, 'auth> {
-    Service(&'op ServiceCredentialLease<'auth>),
-    Web {
-        caller: &'op AuthenticatedWebCaller<'auth>,
-        verifier: &'op BrokerVerifier,
-    },
-}
-impl SubscriptionAuthority<'_, '_> {
-    fn check(self, original: &RequestContext<'_>) -> Result<(), NowSubscriptionError> {
-        original.snapshot().check()?;
-        match self {
-            Self::Service(lease) => {
-                lease.check()?;
-                if !Arc::ptr_eq(lease.original()?.snapshot(), original.snapshot()) {
-                    return Err(NowSubscriptionError::DifferentOriginal);
-                }
-            }
-            Self::Web { caller, verifier } => caller
-                .check(verifier, BrokerRequestContext::new(original.snapshot()))
-                .map_err(NowSubscriptionError::WebAuthentication)?,
-        }
-        original.snapshot().check()?;
-        Ok(())
-    }
+fn admitted(service: &Service, original: &RequestContext<'_>) -> Result<(), NowSubscriptionError> {
+    original.snapshot().check()?;
+    service.check()?;
+    Ok(())
 }
 
-/// Native callers hold cache.get + native_credential; Local callers explicitly
-/// hold credential(). Both must capture PresenceRead through the owning issuer.
-pub async fn start_now_subscription<'op, 'auth>(
+/// Subscribe with a principal's PresenceRead service (Native, Local key or a Web user's
+/// Broker token). The Broker independently admits PROJECT PresenceRead and masks module data.
+pub async fn start_now_subscription<'op, 'r>(
     client: &WebSocketClient,
-    lease: &'op ServiceCredentialLease<'auth>,
-    original: &'op RequestContext<'auth>,
+    service: &'op Service,
+    original: &'op RequestContext<'r>,
     config: NowSubscriptionConfig<'op>,
-) -> Result<NowSubscription<'op, 'auth>, NowSubscriptionError> {
-    let authority = SubscriptionAuthority::Service(lease);
-    authority.check(original)?;
-    let ServiceBindingView::Broker {
+) -> Result<NowSubscription<'op, 'r>, NowSubscriptionError> {
+    admitted(service, original)?;
+    let ServiceBinding::Broker {
         purpose: ServicePurpose::PresenceRead,
         endpoint,
         ..
-    } = lease.binding()?
+    } = service.binding()
     else {
         return Err(NowSubscriptionError::WrongPurpose);
     };
-    let raw = lease
-        .credential()?
+    let raw = service
+        .credential()
         .ok_or(NowSubscriptionError::WrongPurpose)?;
-    start_authorized(client, authority, endpoint, raw, original, config).await
+    start_authorized(client, service, endpoint, raw, original, config).await
 }
 
-/// A cookie-authenticated Web transport retains its verified caller and Original.
-/// The Broker independently admits PROJECT PresenceRead and masks module data.
-pub async fn start_web_now_subscription<'op, 'auth>(
+async fn start_authorized<'op, 'r>(
     client: &WebSocketClient,
-    caller: &'op AuthenticatedWebCaller<'auth>,
-    verifier: &'op BrokerVerifier,
-    original: &'op RequestContext<'auth>,
-    config: NowSubscriptionConfig<'op>,
-) -> Result<NowSubscription<'op, 'auth>, NowSubscriptionError> {
-    start_authorized(
-        client,
-        SubscriptionAuthority::Web { caller, verifier },
-        verifier.endpoint(),
-        caller.bearer_for_broker(),
-        original,
-        config,
-    )
-    .await
-}
-
-async fn start_authorized<'op, 'auth>(
-    client: &WebSocketClient,
-    authority: SubscriptionAuthority<'op, 'auth>,
+    service: &'op Service,
     endpoint: &str,
     raw: &str,
-    original: &'op RequestContext<'auth>,
+    original: &'op RequestContext<'r>,
     config: NowSubscriptionConfig<'op>,
-) -> Result<NowSubscription<'op, 'auth>, NowSubscriptionError> {
-    authority.check(original)?;
+) -> Result<NowSubscription<'op, 'r>, NowSubscriptionError> {
+    admitted(service, original)?;
     if config
         .instance_id
         .is_some_and(|value| !valid_instance(value))
@@ -419,7 +364,7 @@ async fn start_authorized<'op, 'auth>(
         original,
         config.command_bytes,
     )?;
-    authority.check(original)?;
+    admitted(service, original)?;
     let socket = client
         .connect(
             destination.as_str(),
@@ -427,16 +372,16 @@ async fn start_authorized<'op, 'auth>(
             NetworkRequestContext::with_deadline(original.deadline(), original.cancellation()),
         )
         .await;
-    authority.check(original)?;
+    admitted(service, original)?;
     let mut socket = socket?;
     let sent = socket.send(Message::Text(subscribe)).await;
-    authority.check(original)?;
+    admitted(service, original)?;
     sent?;
     // The server cannot send welcome until the first subscribe was admitted.
     let heartbeat = loop {
-        authority.check(original)?;
+        admitted(service, original)?;
         let message = socket.receive().await;
-        authority.check(original)?;
+        admitted(service, original)?;
         match message? {
             WebSocketRead::Message(Message::Text(text)) => {
                 match decode(&text, config.snapshot_bytes)? {
@@ -456,9 +401,9 @@ async fn start_authorized<'op, 'auth>(
     let next_heartbeat = Instant::now()
         .checked_add(heartbeat)
         .ok_or(NowSubscriptionError::InvalidProtocol)?;
-    authority.check(original)?;
+    admitted(service, original)?;
     Ok(NowSubscription {
-        authority,
+        service,
         original,
         config,
         socket: Some(socket),
@@ -506,9 +451,9 @@ impl NowSubscription<'_, '_> {
             .take()
             .ok_or(NowSubscriptionError::Closed(1000))?;
         loop {
-            self.authority.check(self.original)?;
+            admitted(self.service, self.original)?;
             let received = socket.receive_until(self.next_heartbeat).await;
-            self.authority.check(self.original)?;
+            admitted(self.service, self.original)?;
             match received? {
                 WebSocketRead::Wakeup => {
                     let heartbeat = encode_command(
@@ -516,9 +461,9 @@ impl NowSubscription<'_, '_> {
                         self.original,
                         self.config.command_bytes,
                     )?;
-                    self.authority.check(self.original)?;
+                    admitted(self.service, self.original)?;
                     let sent = socket.send(Message::Text(heartbeat)).await;
-                    self.authority.check(self.original)?;
+                    admitted(self.service, self.original)?;
                     sent?;
                     self.next_heartbeat = Instant::now()
                         .checked_add(self.heartbeat)
@@ -537,7 +482,7 @@ impl NowSubscription<'_, '_> {
                                 self.config.instance_id,
                                 self.config.version,
                             )?;
-                            self.authority.check(self.original)?;
+                            admitted(self.service, self.original)?;
                             self.socket = Some(socket);
                             return Ok(snapshot);
                         }
@@ -558,9 +503,9 @@ impl NowSubscription<'_, '_> {
         let Some(socket) = self.socket.take() else {
             return Ok(());
         };
-        self.authority.check(self.original)?;
+        admitted(self.service, self.original)?;
         let result = socket.close(CloseCode::Normal).await;
-        self.authority.check(self.original)?;
+        admitted(self.service, self.original)?;
         result.map_err(Into::into)
     }
 }

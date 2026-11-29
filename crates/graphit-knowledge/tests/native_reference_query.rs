@@ -1,7 +1,6 @@
 //! Real Native publication, logical target adapter and live read boundaries.
 #[path = "../../graphit-data/tests/support/knowledge_reference_fixture.rs"]
 mod support;
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};
 use graphit_core::file_lock::Cancellation;
 use graphit_data::{
     knowledge_document_projection as h,
@@ -20,15 +19,7 @@ async fn logical_targets_keep_categories_namespaces_and_live_original() -> Resul
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let admin = issuer.bootstrap_admin(&caller)?;
-    let parent = issuer.admin_parent(&caller, &admin)?;
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer.verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read = auth.admit_read(&grant, &ctx, ProjectReadModule::Knowledge)?;
-    let write = auth.admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)?;
+    let principal = f.principal();
     let categories = [
         (
             ReferenceTargetKind::Task,
@@ -74,8 +65,14 @@ async fn logical_targets_keep_categories_namespaces_and_live_original() -> Resul
         authored: &authored,
     }];
     let refs = prepare_knowledge_references(ctx.snapshot(), &rows, &fields, read_limits().content)?;
-    publish_native_authored_with_references(ctx.snapshot(), &write, &rows, &refs, write_limits())
-        .await?;
+    publish_native_authored_with_references(
+        ctx.snapshot(),
+        &principal,
+        &rows,
+        &refs,
+        write_limits(),
+    )
+    .await?;
     let limits = read_limits();
     for (kind, data_kind) in categories {
         let query = KnowledgeReferencesQuery {
@@ -94,7 +91,8 @@ async fn logical_targets_keep_categories_namespaces_and_live_original() -> Resul
             outgoing_cursor: None,
             incoming_cursor: None,
         };
-        let result = read_native_knowledge_references(ctx.snapshot(), &read, query, limits).await?;
+        let result =
+            read_native_knowledge_references(ctx.snapshot(), &principal, query, limits).await?;
         let KnowledgeReferencesRead::Published { read: result, .. } = result else {
             panic!("real publication expected")
         };
@@ -108,14 +106,6 @@ async fn logical_targets_keep_categories_namespaces_and_live_original() -> Resul
             edges.results[0].target_observation,
             KnowledgeReferenceObservation::Unresolved
         );
-        let foreign_cancel = Cancellation::default();
-        let foreign = request(&foreign_cancel);
-        assert!(matches!(
-            read_native_knowledge_references(foreign.snapshot(), &read, query, limits).await,
-            Err(KnowledgeReferenceQueryError::Data(
-                KnowledgeIndexError::DifferentRequest
-            ))
-        ));
     }
     let query = KnowledgeReferencesQuery {
         outgoing: Some("a"),
@@ -124,24 +114,16 @@ async fn logical_targets_keep_categories_namespaces_and_live_original() -> Resul
         outgoing_cursor: None,
         incoming_cursor: None,
     };
-    let memory_issuer = f.issuer_permissions(
-        &ctx,
-        &[graphit_auth::Permission::Read(
+    let memory_read = f
+        .issuer_permissions(&[graphit_auth::Permission::Read(
             graphit_core::module_settings::Module::Memory,
-        )],
-    );
-    let memory_caller = memory_issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let memory_auth = ProjectRecordAuthority::new(&memory_issuer);
-    let memory_read = memory_auth.admit_authenticated_read(
-        &memory_caller,
-        &ctx,
-        f.scope(),
-        ProjectReadModule::Memory,
-    )?;
+        )])
+        .installation_principal()
+        .with_project(f.scope())?;
     assert!(matches!(
         read_native_knowledge_references(ctx.snapshot(), &memory_read, query, limits).await,
         Err(KnowledgeReferenceQueryError::Data(
-            KnowledgeIndexError::WrongAdmission
+            KnowledgeIndexError::Auth(graphit_auth::AuthError::Denied)
         ))
     ));
     let deadline_cancel = Cancellation::default();
@@ -149,23 +131,16 @@ async fn logical_targets_keep_categories_namespaces_and_live_original() -> Resul
         &deadline_cancel,
         std::time::Instant::now() + std::time::Duration::from_secs(1),
     );
-    let short_caller = issuer.authenticate_runtime(&f.secret(), &short)?;
-    let short_read = auth.admit_authenticated_read(
-        &short_caller,
-        &short,
-        f.scope(),
-        ProjectReadModule::Knowledge,
-    )?;
     tokio::time::sleep_until(tokio::time::Instant::from_std(
         short.deadline().expect("finite fixture deadline"),
     ))
     .await;
     assert!(
-        matches!(read_native_knowledge_references(short.snapshot(), &short_read, query, limits).await,
+        matches!(read_native_knowledge_references(short.snapshot(), &principal, query, limits).await,
         Err(KnowledgeReferenceQueryError::Data(KnowledgeIndexError::Request(cause))) if cause.kind()==ErrorKind::TimedOut)
     );
     let (result, ()) = tokio::join!(
-        read_native_knowledge_references(ctx.snapshot(), &read, query, limits),
+        read_native_knowledge_references(ctx.snapshot(), &principal, query, limits),
         async {
             tokio::task::yield_now().await;
             cancel.cancel();
@@ -174,7 +149,7 @@ async fn logical_targets_keep_categories_namespaces_and_live_original() -> Resul
     assert!(
         matches!(result,Err(KnowledgeReferenceQueryError::Data(KnowledgeIndexError::Request(cause))) if cause.kind()==ErrorKind::Interrupted)
     );
-    let error = read_native_knowledge_references(ctx.snapshot(), &read, query, limits)
+    let error = read_native_knowledge_references(ctx.snapshot(), &principal, query, limits)
         .await
         .unwrap_err();
     assert!(

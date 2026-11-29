@@ -5,7 +5,6 @@ mod fixture;
 mod sdk;
 use arrow_array::{RecordBatch, StringArray, UInt8Array};
 use fixture::*;
-use graphit_auth::{AuthError, broker::BrokerRequestContext};
 use graphit_core::{file_lock::Cancellation, project_identity::ProjectId};
 use graphit_data::{knowledge_index::*, knowledge_reference_query::*, knowledge_references::*};
 use graphit_hub::{ArtifactId, ArtifactType, ConcreteVersion, SourceRef};
@@ -21,25 +20,9 @@ use std::{
 };
 
 macro_rules! authorize {
-    ($server:ident,$f:ident,$ctx:ident,$revision:ident,$issuer:ident,$read:ident) => {
+    ($server:ident,$f:ident,$ctx:ident,$revision:ident,$read:ident) => {
         let verifier = $server.verifier($revision);
-        let flow = web(&verifier);
-        let registered = flow
-            .register(BrokerRequestContext::new($ctx.snapshot()))
-            .await
-            .unwrap();
-        let raw = $server.access(registered.resource());
-        let proof = flow
-            .verify_access(
-                &registered,
-                &raw,
-                BrokerRequestContext::new($ctx.snapshot()),
-            )
-            .await
-            .unwrap();
-        let $read = $issuer
-            .admit_web_imported_knowledge_read(&proof, &verifier, &$ctx, "service", $f.realm())
-            .unwrap();
+        let $read = $f.web_principal(&$server, &verifier, &$ctx).await;
     };
 }
 fn open_limits() -> ImportedKnowledgeReadLimits {
@@ -102,12 +85,13 @@ fn authored() -> KnowledgeAuthoredReference<'static> {
     }
 }
 async fn open<'a>(
-    read: &'a graphit_auth::ImportedKnowledgeReadAdmission<'a>,
+    original: &'a Arc<graphit_core::file_io::SnapshotContext>,
+    read: &'a graphit_auth::Principal,
     f: &'a Fixture,
     alias: Option<&'a str>,
 ) -> Box<CapturedImportedKnowledge<'a>> {
     let ImportedKnowledgeOpen::Published(reader) =
-        open_imported_knowledge(read, input(f, alias), open_limits())
+        open_imported_knowledge(original, read, input(f, alias), open_limits())
             .await
             .unwrap()
     else {
@@ -133,8 +117,7 @@ fn literal_namespaces_targets_and_raw_provenance_use_the_imported_pin() {
         let cancel = Cancellation::default();
         let ctx = context(&cancel);
         let f = Fixture::new(&ctx);
-        let revision = f.provider(&server, &ctx);
-        let issuer = f.issuer(&ctx);
+        let revision = f.provider(&server);
         let other: ProjectId = "01KSH1CRFFG8Z74B5ZS78WW809".parse().unwrap();
         let mut authored = vec![authored(), authored()];
         for kind in [
@@ -165,7 +148,7 @@ fn literal_namespaces_targets_and_raw_provenance_use_the_imported_pin() {
             fields("user-source", KnowledgeDocumentState::Active, &[]),
             fields("removed", KnowledgeDocumentState::Removed, &[]),
         ];
-        f.seed(&issuer, &ctx, &pages, Some(&fields)).await;
+        f.seed(&ctx, &pages, Some(&fields)).await;
         let rows = sdk::rows(&f).await;
         let patched = rows
             .iter()
@@ -197,8 +180,8 @@ fn literal_namespaces_targets_and_raw_provenance_use_the_imported_pin() {
             })
             .collect();
         sdk::replace(&f, patched).await;
-        authorize!(server, f, ctx, revision, issuer, read);
-        let reader = open(&read, &f, Some("mount β")).await;
+        authorize!(server, f, ctx, revision, read);
+        let reader = open(ctx.snapshot(), &read, &f, Some("mount β")).await;
         let before = image(f.source.directory().as_path());
         let keys = server.count("/keys");
         let result = reader
@@ -349,17 +332,16 @@ fn two_continuations_and_held_generation_survive_actual_later_sdk_commit() {
         let cancel = Cancellation::default();
         let ctx = context(&cancel);
         let f = Fixture::new(&ctx);
-        let revision = f.provider(&server, &ctx);
-        let issuer = f.issuer(&ctx);
+        let revision = f.provider(&server);
         let refs = [authored(), authored()];
         let pages = [page("z", &[]), page("a", &["z", "a", "z"])];
         let fields = [
             fields("z", KnowledgeDocumentState::Active, &[]),
             fields("a", KnowledgeDocumentState::Active, &refs),
         ];
-        f.seed(&issuer, &ctx, &pages, Some(&fields)).await;
-        authorize!(server, f, ctx, revision, issuer, read);
-        let reader = open(&read, &f, None).await;
+        f.seed(&ctx, &pages, Some(&fields)).await;
+        authorize!(server, f, ctx, revision, read);
+        let reader = open(ctx.snapshot(), &read, &f, None).await;
         let generation = reader.observation().generation.clone();
         let mut q = query(Some("a"), Some(memory()));
         q.page_size = n(1);
@@ -414,7 +396,7 @@ fn two_continuations_and_held_generation_survive_actual_later_sdk_commit() {
             ]
         );
         assert_eq!(reader.observation().generation, generation);
-        let fresh = open(&read, &f, None).await;
+        let fresh = open(ctx.snapshot(), &read, &f, None).await;
         assert_eq!(fresh.observation().generation.version, newgen);
         let old = first_cursor(&reader).await;
         let mut q = query(Some("a"), Some(memory()));
@@ -453,20 +435,18 @@ fn cursor_selection_alias_and_data_fields_are_checked_without_new_authority() {
         let cancel = Cancellation::default();
         let ctx = context(&cancel);
         let f = Fixture::new(&ctx);
-        let revision = f.provider(&server, &ctx);
-        let issuer = f.issuer(&ctx);
+        let revision = f.provider(&server);
         let refs = [authored(), authored()];
         f.seed(
-            &issuer,
             &ctx,
             &[page("a", &[])],
             Some(&[fields("a", KnowledgeDocumentState::Active, &refs)]),
         )
         .await;
-        authorize!(server, f, ctx, revision, issuer, read);
-        let reader = open(&read, &f, None).await;
+        authorize!(server, f, ctx, revision, read);
+        let reader = open(ctx.snapshot(), &read, &f, None).await;
         let cursor = first_cursor(&reader).await;
-        let alias = open(&read, &f, Some("alias β")).await;
+        let alias = open(ctx.snapshot(), &read, &f, Some("alias β")).await;
         assert_eq!(
             alias.observation().generation,
             reader.observation().generation
@@ -550,6 +530,7 @@ fn cursor_selection_alias_and_data_fields_are_checked_without_new_authority() {
         let foreign = f.foreign_registry();
         assert!(matches!(
             open_imported_knowledge(
+                ctx.snapshot(),
                 &read,
                 ImportedKnowledgeInput {
                     registry: &foreign,
@@ -564,6 +545,7 @@ fn cursor_selection_alias_and_data_fields_are_checked_without_new_authority() {
         let other = ConcreteVersion::new("another", f.registry_limits_projection()).unwrap();
         assert!(matches!(
             open_imported_knowledge(
+                ctx.snapshot(),
                 &read,
                 ImportedKnowledgeInput {
                     id: &missing,
@@ -613,17 +595,12 @@ fn incomplete_empty_and_removed_are_honest_without_filesystem_or_network_writes(
             let cancel = Cancellation::default();
             let ctx = context(&cancel);
             let f = Fixture::new(&ctx);
-            let revision = f.provider(&server, &ctx);
-            let issuer = f.issuer(&ctx);
+            let revision = f.provider(&server);
             match state {
-                "empty" => f.seed(&issuer, &ctx, &[], None).await,
-                "incomplete" => {
-                    f.seed(&issuer, &ctx, &[page("a", &["unknown"])], None)
-                        .await
-                }
+                "empty" => f.seed(&ctx, &[], None).await,
+                "incomplete" => f.seed(&ctx, &[page("a", &["unknown"])], None).await,
                 "removed" => {
                     f.seed(
-                        &issuer,
                         &ctx,
                         &[page("a", &[])],
                         Some(&[fields("a", KnowledgeDocumentState::Removed, &[])]),
@@ -632,7 +609,6 @@ fn incomplete_empty_and_removed_are_honest_without_filesystem_or_network_writes(
                 }
                 _ => {
                     f.seed(
-                        &issuer,
                         &ctx,
                         &[page("a", &[])],
                         Some(&[fields("a", KnowledgeDocumentState::Active, &[])]),
@@ -640,10 +616,10 @@ fn incomplete_empty_and_removed_are_honest_without_filesystem_or_network_writes(
                     .await
                 }
             };
-            authorize!(server, f, ctx, revision, issuer, read);
+            authorize!(server, f, ctx, revision, read);
             let before = image(f.source.directory().as_path());
             let keys = server.count("/keys");
-            let reader = open(&read, &f, None).await;
+            let reader = open(ctx.snapshot(), &read, &f, None).await;
             let incoming = reader
                 .references(query(None, Some(memory())), limits())
                 .await
@@ -695,7 +671,7 @@ fn incomplete_empty_and_removed_are_honest_without_filesystem_or_network_writes(
                 assert!(out.results.is_empty());
             }
             drop(reader);
-            let again = open(&read, &f, None).await;
+            let again = open(ctx.snapshot(), &read, &f, None).await;
             assert!(
                 again
                     .references(query(None, Some(memory())), limits())
@@ -718,15 +694,14 @@ fn late_sdk_state_removed_and_duplicate_reject_the_whole_page() {
         let cancel = Cancellation::default();
         let ctx = context(&cancel);
         let f = Fixture::new(&ctx);
-        let revision = f.provider(&server, &ctx);
-        let issuer = f.issuer(&ctx);
+        let revision = f.provider(&server);
         let pages = [page("a", &["z"]), page("z", &[])];
         let fields = [
             fields("a", KnowledgeDocumentState::Active, &[]),
             fields("z", KnowledgeDocumentState::Removed, &[]),
         ];
-        f.seed(&issuer, &ctx, &pages, Some(&fields)).await;
-        authorize!(server, f, ctx, revision, issuer, read);
+        f.seed(&ctx, &pages, Some(&fields)).await;
+        authorize!(server, f, ctx, revision, read);
         let rows = sdk::rows(&f).await;
         let first = sdk::row(&rows, "a");
         let late = sdk::row(&rows, "z");
@@ -743,7 +718,7 @@ fn late_sdk_state_removed_and_duplicate_reject_the_whole_page() {
                 RecordBatch::try_new(late.schema(), columns).unwrap()
             };
             sdk::replace(&f, vec![first.clone(), changed]).await;
-            let reader = open(&read, &f, None).await;
+            let reader = open(ctx.snapshot(), &read, &f, None).await;
             for q in [query(Some("a"), None), query(None, Some(memory()))] {
                 let error = reader.references(q, limits()).await.unwrap_err();
                 assert!(error.source().is_some());
@@ -759,12 +734,11 @@ fn late_sdk_state_removed_and_duplicate_reject_the_whole_page() {
 }
 
 #[test]
-fn actual_registry_auth_and_original_failures_keep_typed_first_cause() {
+fn actual_registry_and_original_failures_keep_typed_first_cause() {
     native_test(async {
         for action in [
             "registry-before",
             "registry-flight",
-            "auth",
             "cancel-flight",
             "deadline",
         ] {
@@ -772,10 +746,8 @@ fn actual_registry_auth_and_original_failures_keep_typed_first_cause() {
             let cancel = Cancellation::default();
             let initial = context(&cancel);
             let f = Fixture::new(&initial);
-            let revision = f.provider(&server, &initial);
-            let issuer = f.issuer(&initial);
+            let revision = f.provider(&server);
             f.seed(
-                &issuer,
                 &initial,
                 &[page("a", &["a"])],
                 Some(&[fields("a", KnowledgeDocumentState::Active, &[])]),
@@ -786,8 +758,8 @@ fn actual_registry_auth_and_original_failures_keep_typed_first_cause() {
             } else {
                 context(&cancel)
             };
-            authorize!(server, f, ctx, revision, issuer, read);
-            let reader = open(&read, &f, None).await;
+            authorize!(server, f, ctx, revision, read);
+            let reader = open(ctx.snapshot(), &read, &f, None).await;
             let keys = server.count("/keys");
             let result = match action {
                 "registry-before" => {
@@ -800,26 +772,6 @@ fn actual_registry_auth_and_original_failures_keep_typed_first_cause() {
                             f.remove_registration(&ctx)
                         });
                     result
-                }
-                "auth" => {
-                    let result = f
-                        .store
-                        .mutate(f.store.load(&ctx).unwrap(), &ctx, |doc, ctx| {
-                            doc.update_provider(
-                                "service",
-                                broker_config(&server.origin),
-                                doc.revision(),
-                                revision,
-                                2,
-                                ctx,
-                            )
-                        })
-                        .unwrap();
-                    assert_eq!(
-                        result,
-                        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-                    );
-                    reader.references(query(Some("a"), None), limits()).await
                 }
                 "cancel-flight" => {
                     let (result, ()) =
@@ -848,16 +800,10 @@ fn actual_registry_auth_and_original_failures_keep_typed_first_cause() {
                         ImportedKnowledgeReadError::SourceSelectionChanged
                     )
                 )),
-                "auth" => assert!(matches!(
-                    error,
-                    ImportedKnowledgeReferenceError::Reader(ImportedKnowledgeReadError::Auth(
-                        AuthError::Denied
-                    ))
-                )),
                 _ => assert!(matches!(
                     error,
                     ImportedKnowledgeReferenceError::Reader(ImportedKnowledgeReadError::Auth(
-                        AuthError::Request
+                        graphit_auth::AuthError::Request
                     )) | ImportedKnowledgeReferenceError::Query(
                         KnowledgeReferenceQueryError::Data(KnowledgeIndexError::Request(_))
                     )
@@ -877,8 +823,7 @@ fn long_utf8_content_and_raw_edges_preserve_admitted_query_boundaries() {
         let cancel = Cancellation::default();
         let ctx = context(&cancel);
         let f = Fixture::new(&ctx);
-        let revision = f.provider(&server, &ctx);
-        let issuer = f.issuer(&ctx);
+        let revision = f.provider(&server);
         let title = "β".repeat(256);
         let mut a = page("a", &["", "b"]);
         a.title = Some(&title);
@@ -888,7 +833,7 @@ fn long_utf8_content_and_raw_edges_preserve_admitted_query_boundaries() {
             fields("a", KnowledgeDocumentState::Active, &[]),
             fields("b", KnowledgeDocumentState::Active, &[]),
         ];
-        f.seed(&issuer, &ctx, &[a, b], Some(&fields)).await;
+        f.seed(&ctx, &[a, b], Some(&fields)).await;
         let mut rows = sdk::rows(&f).await;
         for row in &mut rows {
             let mut cols = row.columns().to_vec();
@@ -896,8 +841,8 @@ fn long_utf8_content_and_raw_edges_preserve_admitted_query_boundaries() {
             *row = RecordBatch::try_new(row.schema(), cols).unwrap();
         }
         sdk::replace(&f, rows).await;
-        authorize!(server, f, ctx, revision, issuer, read);
-        let reader = open(&read, &f, None).await;
+        authorize!(server, f, ctx, revision, read);
+        let reader = open(ctx.snapshot(), &read, &f, None).await;
         let exact = limits();
         let all = reader
             .references(query(Some("a"), None), exact)
@@ -970,17 +915,15 @@ fn actual_sdk_read_failure_and_full_source_tuple_change_are_not_partial_results(
             let cancel = Cancellation::default();
             let ctx = context(&cancel);
             let f = Fixture::new(&ctx);
-            let revision = f.provider(&server, &ctx);
-            let issuer = f.issuer(&ctx);
+            let revision = f.provider(&server);
             f.seed(
-                &issuer,
                 &ctx,
                 &[page("a", &["a"])],
                 Some(&[fields("a", KnowledgeDocumentState::Active, &[])]),
             )
             .await;
-            authorize!(server, f, ctx, revision, issuer, read);
-            let reader = open(&read, &f, None).await;
+            authorize!(server, f, ctx, revision, read);
+            let reader = open(ctx.snapshot(), &read, &f, None).await;
             let result = if fault == "sdk" {
                 let root = f.source.directory().as_path().join("index.lance");
                 let data: Vec<_> = image(&root)

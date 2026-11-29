@@ -12,14 +12,13 @@ struct Input {
     version: String,
     path: String,
 }
-pub(super) async fn read<'a>(
+pub(super) async fn read(
     state: &State,
-    authority: &'a ProjectRecordAuthority<'_>,
-    grant: &'a VerifiedRoleGrant<'a>,
+    grant: &Principal,
     selected: &SelectedProject,
     effective_binding: graphit_hub::NativeBinding,
     input: Option<Value>,
-    original: &'a RequestContext<'a>,
+    original: &RequestContext<'_>,
 ) -> ToolResult {
     let input: Input = parse(input)?;
     let policy = &state.policy.source.native_install.hub;
@@ -28,17 +27,12 @@ pub(super) async fn read<'a>(
         ArtifactId::new(&input.id, policy.projection()).map_err(|_| error("invalid_arguments"))?;
     let version = ConcreteVersion::new(&input.version, policy.projection())
         .map_err(|_| error("invalid_arguments"))?;
-    let read = authority
-        .admit_read(grant, original, ProjectReadModule::Hub)
+    authorize(grant, Permission::Read(Module::Hub))
         .map_err(|_| error("authentication_or_permission_denied"))?;
-    let before = || {
-        original.check().map_err(io_failure)?;
-        read.recheck()
-            .map_err(|_| error("authentication_or_permission_denied"))
-    };
+    let before = || original.check().map_err(io_failure);
     before()?;
     let slot = match input.scope {
-        Scope::Project => read
+        Scope::Project => grant
             .project()
             .map_err(|_| error("authentication_or_permission_denied"))?
             .scope
@@ -63,38 +57,11 @@ pub(super) async fn read<'a>(
         .ok_or_else(|| error("artifact_not_installed"))?;
     let source = &installed.original_source;
     let content = if let Some(origin) = source.remote_file_origin() {
-        let issuer = state.auth.issuer();
-        let mut service = match origin {
-            RemoteFileOrigin::Broker { provider } => {
-                issuer.capture_role_hub_service(grant, provider)
-            }
-            RemoteFileOrigin::Standalone { provider, profile } => {
-                issuer.capture_role_standalone_s3_service(grant, provider, profile.as_deref())
-            }
-        }
-        .map_err(service_failure)?;
-        let verifier = if service.mode().map_err(service_failure)? == ServiceMode::BrokerNative {
-            Some(
-                state
-                    .hub_verifiers
-                    .as_ref()
-                    .ok_or_else(|| error("hub_transport_unavailable"))?
-                    .get(&mut service)
-                    .map_err(|_| error("hub_verifier_failure"))?,
-            )
-        } else {
-            None
-        };
-        let lease = match verifier.as_deref() {
-            Some(verifier) => service
-                .native_credential(verifier)
-                .await
-                .map_err(service_failure)?,
-            None => service.credential().map_err(service_failure)?,
-        };
+        let lease = origin_service(state, grant, origin)?;
         let transport = FileTransport::open(
             &lease,
-            lease.user_subject().map_err(service_failure)?,
+            grant,
+            original,
             source.producer(),
             state
                 .hub_http
@@ -137,7 +104,7 @@ pub(super) async fn read<'a>(
         transport.check().map_err(io_failure)?;
         content
     } else {
-        local(state, &read, selected, source, &input, original)?
+        local(state, selected, source, &input, original)?
     };
     let current = registry.load().map_err(io_failure)?;
     let current = current
@@ -173,7 +140,6 @@ fn validate(input: &Input, policy: &HubResourcePolicy) -> Result<(), Value> {
 
 fn local(
     state: &State,
-    read: &graphit_auth::ProjectReadAdmission<'_>,
     selected: &SelectedProject,
     source: &graphit_hub::SourceRef,
     input: &Input,
@@ -211,8 +177,6 @@ fn local(
     {
         return Err(error("invalid_arguments"));
     }
-    read.recheck()
-        .map_err(|_| error("authentication_or_permission_denied"))?;
     original.check().map_err(io_failure)?;
     let path = source.directory().as_path().join(relative);
     let (bytes, _) = graphit_core::local_files::read_regular(
@@ -239,8 +203,6 @@ fn local(
             .max_output_bytes,
     )
     .map_err(io_failure)?;
-    read.recheck()
-        .map_err(|_| error("authentication_or_permission_denied"))?;
     original.check().map_err(io_failure)?;
     Ok(value)
 }

@@ -1,7 +1,7 @@
-//! Keep the admitted FILE lease alive until the selected skill's publication finishes.
+//! Keep the selected FILE service alive until the selected skill's publication finishes.
 use super::HubSelection;
 use crate::{managed_roles::InstallResources, remote_file_install::FileTransport};
-use graphit_auth::{Obligation, Permission, ServiceMode};
+use graphit_auth::{Permission, authorize};
 use graphit_core::{
     artifact_store::{ArtifactStore, PublicationScope, StoreOwner},
     module_settings::Module,
@@ -32,7 +32,7 @@ impl NativeSkillTransport {
             original.check()?;
             let issuer = resources.auth.issuer();
             let caller = issuer
-                .authenticate_runtime(credential, original)
+                .authenticate_runtime(credential)
                 .map_err(io::Error::other)?;
             let origin = source
                 .remote_file_origin()
@@ -42,70 +42,19 @@ impl NativeSkillTransport {
             {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
-            let mut service = match origin {
-                RemoteFileOrigin::Broker { provider } => {
-                    issuer.capture_hub_service(&caller, provider)
-                }
-                RemoteFileOrigin::Standalone { provider, profile } => {
-                    issuer.capture_standalone_s3_service(&caller, provider, profile.as_deref())
-                }
-            }
-            .map_err(io::Error::other)?;
-            let verifier = if service.mode().map_err(io::Error::other)? == ServiceMode::BrokerNative
-            {
-                Some(
-                    self.verifiers
-                        .as_ref()
-                        .ok_or(io::ErrorKind::NotConnected)?
-                        .get(&mut service)
-                        .map_err(io::Error::other)?,
-                )
-            } else {
-                None
-            };
-            let lease = match verifier.as_deref() {
-                Some(verifier) => service
-                    .native_credential(verifier)
-                    .await
-                    .map_err(io::Error::other)?,
-                None => service.credential().map_err(io::Error::other)?,
-            };
-            let mut identity = selection
-                .identity_provider
-                .as_deref()
-                .map(|provider| issuer.capture_hub_service(&caller, provider))
-                .transpose()
-                .map_err(io::Error::other)?;
-            let identity_verifier = if let Some(identity) = identity.as_mut() {
-                if identity.mode().map_err(io::Error::other)? != ServiceMode::BrokerNative {
-                    return Err(io::ErrorKind::PermissionDenied.into());
-                }
-                Some(
-                    self.verifiers
-                        .as_ref()
-                        .ok_or(io::ErrorKind::NotConnected)?
-                        .get(identity)
-                        .map_err(io::Error::other)?,
-                )
-            } else {
-                None
-            };
-            let identity_lease = match (identity.as_mut(), identity_verifier.as_deref()) {
-                (Some(identity), Some(verifier)) => Some(
-                    identity
-                        .native_credential(verifier)
-                        .await
-                        .map_err(io::Error::other)?,
-                ),
-                _ => None,
-            };
-            let subject = match &identity_lease {
-                Some(identity) => identity.user_subject().map_err(io::Error::other)?,
-                None => lease.user_subject().map_err(io::Error::other)?,
-            };
+            let service = crate::remote_file_install::origin_service(issuer, &caller, origin)?;
+            let principal = crate::remote_file_install::identity_principal(
+                issuer,
+                &caller,
+                selection.identity_provider.as_deref(),
+                self.verifiers.as_deref(),
+                original,
+            )
+            .await?;
             let transport = FileTransport::open(
-                &lease,
-                subject,
+                &service,
+                &principal,
+                original,
                 source.producer(),
                 &self.http,
                 self.allow_loopback_http,
@@ -113,21 +62,10 @@ impl NativeSkillTransport {
             .await?;
             let policy = &resources.policy.native_install.hub;
             transport.authorize(policy).await?;
-            // Any renewal precedes the management proof used during capture/publication.
-            let manager = issuer
-                .authenticate_runtime(credential, original)
-                .map_err(io::Error::other)?;
+            authorize(&caller, Permission::Read(Module::Hub)).map_err(io::Error::other)?;
             let check = || -> io::Result<()> {
                 original.check()?;
-                transport.check()?;
-                if manager
-                    .authorize(Permission::Read(Module::Hub))
-                    .map_err(io::Error::other)?
-                    != Obligation::Unconditional
-                {
-                    return Err(io::ErrorKind::PermissionDenied.into());
-                }
-                Ok(())
+                transport.check()
             };
             check()?;
             let installation = &resources.policy.installation;

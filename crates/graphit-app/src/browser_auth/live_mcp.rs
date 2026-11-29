@@ -6,15 +6,18 @@ use crate::{
         Access, LiveSessionService, ReadContexts, SendRequest, Session as LiveSession,
     },
     live_agent_tools::{self, CallContext, SelectedContext},
-    reference_explorer::{Identity, Resources},
+    reference_explorer::Resources,
 };
 use axum::{
     Router,
     extract::{FromRequestParts, Path},
     http::{header, request::Parts},
 };
-use graphit_auth::broker::BrokerRequestContext;
+use graphit_auth::{
+    BrokerIdentity, Permission, Principal, authorize, broker::BrokerRequestContext,
+};
 use graphit_core::file_io::SnapshotContext;
+use graphit_core::module_settings::Module;
 use graphit_hub::{native::ContentLimits, policy::RequestContext};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
@@ -101,7 +104,8 @@ pub(super) struct Registration<'a> {
     pub session: &'a LiveSession,
     pub read_contexts: &'a ReadContexts,
     pub turn: &'a SendRequest,
-    pub identity: Identity<'a>,
+    /// The signed-in Web user who owns the run.
+    pub principal: &'a Principal,
     pub original: &'a RequestContext<'a>,
 }
 pub(crate) struct RunContext<'a> {
@@ -172,21 +176,14 @@ impl Route {
             && self.session.artifacts == session.artifacts
             && self.session.model == session.model
     }
-    fn identity(&self, identity: Identity<'_>, original: &RequestContext<'_>) -> io::Result<()> {
-        if !Arc::ptr_eq(&self.original, original.snapshot()) {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
+    /// A Live MCP call is served only for the Web user who owns the run.
+    fn owner(&self, identity: &BrokerIdentity) -> io::Result<()> {
         if self.stop.is_cancelled() {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
-        entry_check(&self.entry, original.snapshot())?;
-        let (caller, verifier, _) = identity;
-        caller
-            .check(verifier, BrokerRequestContext::new(original.snapshot()))
-            .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
-        if caller.issuer() != self.issuer
-            || caller.subject() != self.subject
-            || caller.provider_revision() != self.provider_revision
+        if identity.issuer != self.issuer
+            || identity.subject != self.subject
+            || identity.provider_revision != self.provider_revision
         {
             return Err(denied());
         }
@@ -235,42 +232,10 @@ impl LiveMcpBroker {
             input.original.snapshot(),
         )
         .await?;
-        let (caller, verifier, provider) = input.identity;
-        let (configured, actual) = input
-            .sessions
-            .0
-            .providers
-            .get(input.entry.provider)
-            .ok_or_else(denied)?;
-        if configured != provider || !std::ptr::eq(actual.as_ref(), verifier) {
-            return Err(denied());
-        }
-        let flow = input
-            .sessions
-            .0
-            .flow(input.entry.provider)
-            .map_err(|_| denied())?;
-        let proof = flow
-            .verify_access(
-                &input.entry.registered,
-                caller.bearer_for_broker(),
-                BrokerRequestContext::new(input.original.snapshot()),
-            )
-            .await
-            .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
-        let credentials = tokio::select! {
-            credentials=input.entry.credentials.lock()=>credentials,
-            ()=input.original.cancellation().cancelled()=>return Err(io::ErrorKind::Interrupted.into()),
-            ()=tokio::time::sleep_until(input.original.snapshot().required_deadline()?.into())=>return Err(io::ErrorKind::TimedOut.into()),
-        };
-        if credentials.subject() != proof.subject() {
-            return Err(denied());
-        }
-        drop(credentials);
-        let issuer = proof.issuer().to_owned();
-        let subject = proof.subject().to_owned();
-        let provider_revision = proof.provider_revision();
-        drop(proof);
+        let owner = input.principal.identity().ok_or_else(denied)?;
+        let issuer = owner.issuer.clone();
+        let subject = owner.subject.clone();
+        let provider_revision = owner.provider_revision;
         let (send, receive) = mpsc::channel(1);
         let route = Arc::new(Route {
             key,
@@ -285,7 +250,6 @@ impl LiveMcpBroker {
             stop: CancellationToken::new(),
             broker: Arc::downgrade(&self.0),
         });
-        route.identity(input.identity, input.original)?;
         Ok(OwnedRunRoute {
             route,
             sessions: input.sessions.clone(),
@@ -345,13 +309,14 @@ impl OwnedRunRoute {
     /// Construction does not publish a route; only the real native launch does.
     pub(crate) fn launch<'a>(
         &self,
-        identity: Identity<'a>,
+        principal: &Principal,
         original: &'a RequestContext<'a>,
         address: SocketAddr,
         installation: &graphit_core::project_paths::InstallationPaths,
         executable: &std::path::Path,
     ) -> io::Result<LiveMcpLaunch<'a>> {
-        self.route.identity(identity, original)?;
+        let owner = principal.identity().ok_or_else(denied)?;
+        self.route.owner(owner)?;
         if !address.ip().is_loopback() || address.port() == 0 {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -370,7 +335,7 @@ impl OwnedRunRoute {
             ]);
         let private = Zeroizing::new(vec![
             url.to_string(),
-            identity.0.bearer_for_broker().to_owned(),
+            owner.bearer_for_broker().to_owned(),
             self.route.key.web.clone(),
         ]);
         for value in &private[1..] {
@@ -379,7 +344,6 @@ impl OwnedRunRoute {
         }
         Ok(LiveMcpLaunch {
             route: Arc::clone(&self.route),
-            identity,
             original,
             private,
             global_variable: installation.brand().environment_variable("GLOBAL_DIR")?,
@@ -392,14 +356,7 @@ impl OwnedRunRoute {
     }
     /// Poll this future independently alongside run_turn, then retain the native join.
     pub(crate) async fn serve(&mut self, input: RunContext<'_>) -> io::Result<()> {
-        if !self.route.same_session(input.session)
-            || input.turn.turn_id != self.route.key.turn
-            || !Arc::ptr_eq(&self.route.original, input.original.snapshot())
-            || !Arc::ptr_eq(
-                input.access.original().snapshot(),
-                input.original.snapshot(),
-            )
-        {
+        if !self.route.same_session(input.session) || input.turn.turn_id != self.route.key.turn {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let stored = input
@@ -488,7 +445,7 @@ impl OwnedRunRoute {
             .0
             .flow(self.route.entry.provider)
             .map_err(|_| denied())?;
-        let caller = flow
+        let identity = flow
             .verify_access(
                 &self.route.entry.registered,
                 &message.bearer,
@@ -496,25 +453,21 @@ impl OwnedRunRoute {
             )
             .await
             .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
-        let identity = (&caller, verifier.as_ref(), provider.as_str());
-        self.route.identity(identity, input.original)?;
-        let read = input
+        self.route.owner(&identity)?;
+        let refused = |e| io::Error::new(io::ErrorKind::PermissionDenied, e);
+        let principal = input
             .resources
             .auth
             .issuer()
-            .admit_web_user_knowledge_read(
-                &caller,
-                verifier,
-                input.original,
-                provider,
-                input.access.scope(),
-            )
-            .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
-        let access = Access::user(&read, None)?;
+            .web_principal(identity, verifier, provider)
+            .map_err(refused)?;
+        authorize(&principal, Permission::ReadUser).map_err(refused)?;
+        authorize(&principal, Permission::Read(Module::Knowledge)).map_err(refused)?;
+        let access = Access::user(&principal, input.original)?;
         let context = CallContext {
             resources: input.resources,
             backend: input.backend,
-            identity,
+            principal: &principal,
             original: input.original,
             access: &access,
             live: input.live,
@@ -541,7 +494,6 @@ impl OwnedRunRoute {
             input.original.snapshot(),
         )
         .await?;
-        self.route.identity(identity, input.original)?;
         access.read()?;
         if !(input.allowed)() {
             return Err(denied());
@@ -556,7 +508,6 @@ impl OwnedRunRoute {
 /// A borrowed launch proof plus process-only secrets; never Debug or Serialize.
 pub(crate) struct LiveMcpLaunch<'a> {
     route: Arc<Route>,
-    identity: Identity<'a>,
     original: &'a RequestContext<'a>,
     private: Zeroizing<Vec<String>>,
     global_variable: String,
@@ -574,7 +525,10 @@ impl LiveMcpLaunch<'_> {
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        self.route.identity(self.identity, self.original)?;
+        if self.route.stop.is_cancelled() {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        entry_check(&self.route.entry, original)?;
         let inherited_path = transport
             .environment
             .iter()

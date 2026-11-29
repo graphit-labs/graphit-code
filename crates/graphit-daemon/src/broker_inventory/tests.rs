@@ -159,20 +159,14 @@ fn broker_inventory_url_preserves_prefix_and_escapes() {
 
 use crate::auth_startup::StartupPolicy;
 use graphit_auth::{
-    AdminSessionPolicy, CredentialSource, ExternalEffect, IssuerAuthorityPolicy, IssuerLimits,
-    Permission, RemoteServiceBindingInput, ServiceAdmissionLimits, ServiceAuthorityInput,
-    ServiceOrigin, ServiceRuleInput, SourceAuthorityPolicy, TtlPolicy,
-    broker::{JsonLimits, VerifierLimits},
+    AuthPolicy,
     profile::{
         AiService, BrokerService, LocalCredentials, OidcTokens, ProfileCredentials, ProfileData,
-        ProfileExpectation, ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source,
-        Secret,
+        ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
     },
-    store::AuthStore,
+    store::AuthPublicationEffect,
 };
 use graphit_core::{
-    artifact_store::PublicationScope,
-    auth_document::{AuthDocumentLimits, AuthDocumentStore, publication::AuthPublicationEffect},
     brand::Brand,
     file_lock::Cancellation,
     git_checkout::GitCheckout,
@@ -208,91 +202,10 @@ fn request_until(cancel: &Cancellation, deadline: Instant) -> RequestContext<'_>
     )
     .unwrap()
 }
-fn documents() -> AuthDocumentLimits {
-    AuthDocumentLimits::new(65536).unwrap()
-}
-fn profiles() -> ProfileLimits {
-    ProfileLimits {
-        bytes: 65536,
-        nodes: 4096,
-        scalar_bytes: 4096,
-        collection_entries: 64,
-        providers: 16,
-        profiles: 16,
-    }
-}
-fn startup(endpoint: &str) -> StartupPolicy {
-    startup_with_purposes(endpoint, &[ServicePurpose::InventoryRead])
-}
-fn startup_with_purposes(endpoint: &str, purposes: &[ServicePurpose]) -> StartupPolicy {
-    startup_with_credential(endpoint, purposes, CredentialSource::LocalBrokerKey)
-}
-fn startup_with_credential(
-    endpoint: &str,
-    purposes: &[ServicePurpose],
-    credential: CredentialSource,
-) -> StartupPolicy {
-    let permissions = [Permission::External(ExternalEffect::RemoteRequest)];
-    let source = || SourceAuthorityPolicy {
-        ordinary: &permissions,
-        administrative: &[
-            Permission::ManageAccessGrants,
-            Permission::External(ExternalEffect::RemoteRequest),
-        ],
-        sessions: AdminSessionPolicy {
-            lifetime: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-        },
-    };
-    let origins: &[ServiceOrigin] = if matches!(credential, CredentialSource::NativeAccess) {
-        &[ServiceOrigin::Runtime]
-    } else {
-        &[ServiceOrigin::Runtime, ServiceOrigin::Local]
-    };
-    let rules: Vec<_> = origins
-        .iter()
-        .copied()
-        .flat_map(|origin| {
-            purposes
-                .iter()
-                .map(move |purpose| ServiceRuleInput::Remote {
-                    origin,
-                    binding: RemoteServiceBindingInput::BrokerInventory {
-                        provider: "inventory",
-                        purpose: *purpose,
-                        endpoint,
-                    },
-                    credential,
-                    incoming: None,
-                })
-        })
-        .collect();
+fn startup() -> StartupPolicy {
     StartupPolicy {
-        document: documents(),
-        profiles: profiles(),
-        authority: IssuerAuthorityPolicy::new(
-            source(),
-            source(),
-            IssuerLimits {
-                max_permissions: 64,
-                max_scope_bytes: 65536,
-                max_parent_bearer_bytes: 1024,
-            },
-            ServiceAuthorityInput {
-                rules: &rules,
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 8192,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap(),
-        ttl: TtlPolicy {
-            ttl: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-            refresh_margin: Duration::from_secs(120),
-        },
+        profiles: ProfileLimits::default(),
+        authority: AuthPolicy::default(),
     }
 }
 fn network(endpoint: &str, response_bytes: usize) -> BoundedClient {
@@ -366,18 +279,9 @@ impl TemporaryInstallation {
         (paths, projects)
     }
 }
-fn profile(
-    auth: &DaemonAuth,
-    paths: &InstallationPaths,
-    endpoint: &str,
-    key: &str,
-    username: &str,
-    name: &str,
-    original: &RequestContext<'_>,
-) {
+fn profile(auth: &DaemonAuth, endpoint: &str, key: &str, username: &str, name: &str) {
     install_profile(
         auth,
-        paths,
         ProviderKind::Local {
             allow_aws_credential_chain: false,
             broker: Some(BrokerService {
@@ -403,39 +307,12 @@ fn profile(
                 s3: None,
             }),
         },
-        original,
     );
 }
-fn install_profile(
-    auth: &DaemonAuth,
-    paths: &InstallationPaths,
-    kind: ProviderKind,
-    data: ProfileData,
-    original: &RequestContext<'_>,
-) {
-    let StoreOwner::Installation { installation_id } = auth.installation().owner() else {
-        panic!("installation owner required")
-    };
-    let scope = PublicationScope::installation(
-        paths,
-        installation_id.clone(),
-        auth.installation().allowed_roots().map(ToOwned::to_owned),
-    )
-    .unwrap();
-    let store = AuthStore::new(
-        AuthDocumentStore::new(
-            scope.owner_root().to_path_buf(),
-            documents(),
-            original.snapshot(),
-        )
-        .unwrap(),
-        profiles(),
-        original,
-    )
-    .unwrap();
-    let before = store.load(original).unwrap();
+fn install_profile(auth: &DaemonAuth, kind: ProviderKind, data: ProfileData) {
+    let store = auth.issuer().store();
     let result = store
-        .mutate(before, original, |doc, ctx| {
+        .mutate(|doc| {
             let s3_source = match &kind {
                 ProviderKind::Broker(_) => S3Source::BrokerScope,
                 ProviderKind::Local { .. } => S3Source::LocalCredentials,
@@ -455,84 +332,26 @@ fn install_profile(
                             source: s3_source,
                         },
                     },
-                    doc.revision(),
                     1,
-                    ctx,
                 )?;
             }
-            let expected = ProfileExpectation {
-                document_revision: doc.revision(),
-                provider_revision: doc.provider("inventory").unwrap().revision(),
-                profile_revision: None,
-            };
             let profile_name = data.name.clone();
-            doc.replace_profile_data(data, expected, 1, ctx)?;
-            doc.activate(&profile_name, doc.revision(), ctx)?;
-            Ok(())
+            doc.replace_profile_data(data, 1)?;
+            doc.activate(&profile_name)
         })
         .unwrap();
     assert_eq!(result, AuthPublicationEffect::Applied);
 }
-fn inventory_verifier_cache() -> BrokerVerifierCache {
-    BrokerVerifierCache::new(
-        Limits {
-            request_body_bytes: 65536,
-            response_body_bytes: 65536,
-            url_bytes: 8192,
-            header_bytes: 8192,
-            header_count: 32,
-            max_in_flight: 1,
-            max_idle_per_host: 1,
-            idle_timeout: Duration::from_secs(30),
-            max_certificates: 8,
-            max_certificate_bytes: 65536,
-        },
-        VerifierLimits {
-            token_bytes: 4096,
-            json: JsonLimits {
-                bytes: 65536,
-                nodes: 4096,
-                depth: 32,
-                scalar_bytes: 4096,
-                collection_entries: 64,
-            },
-            max_keys: 64,
-            metadata_ttl: Duration::from_secs(300),
-            key_ttl: Duration::from_secs(300),
-            unknown_key_cooldown: Duration::from_secs(1),
-        },
-        true,
-        None,
-        &[],
-    )
-}
 
 #[tokio::test]
-async fn native_inventory_rejects_other_original_before_verification_and_never_uses_local() {
+async fn native_inventory_needs_refresh_before_any_request() {
     let cancel = Cancellation::default();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let original = request_until(&cancel, deadline);
-    let other = request_until(&cancel, deadline);
+    let original = request_until(&cancel, Instant::now() + Duration::from_secs(30));
     let temp = TemporaryInstallation::new(&original);
-    let (paths, _) = temp.projects(&original);
     let endpoint = "http://127.0.0.1:1";
-    let auth = DaemonAuth::start(
-        &temp.paths,
-        &paths,
-        startup_with_credential(
-            endpoint,
-            &[
-                ServicePurpose::InventoryRead,
-                ServicePurpose::InventoryPublish,
-            ],
-            CredentialSource::NativeAccess,
-        ),
-        &original,
-    )
-    .unwrap();
+    let auth = DaemonAuth::start(&temp.paths, startup(), &original).unwrap();
     install_profile(
         &auth,
-        &temp.paths,
         ProviderKind::Broker(BrokerService {
             endpoint: endpoint.into(),
             mcp_resource: None,
@@ -549,99 +368,28 @@ async fn native_inventory_rejects_other_original_before_verification_and_never_u
                 subject: "fixture-native".into(),
                 s3_disabled: true,
                 tokens: OidcTokens {
-                    access_token: Secret::new(SecretString::from("not-a-jwt")),
+                    access_token: Secret::new(SecretString::from("stored-access-token")),
                     refresh_token: None,
                     id_token: Secret::new(SecretString::from("not-an-id-token")),
-                    // Renewable OAuth profile expiry is stored in UTC microseconds.
-                    // Keep it valid so the malformed JWT reaches Broker verification.
-                    expires_at: 4102444800000000,
+                    // Renewable OAuth profile expiry is stored in UTC microseconds; long past.
+                    expires_at: 1_000_000,
                 },
             },
         },
-        &original,
     );
-    let key = runtime_key(&auth, &original);
-    let caller = auth.issuer().authenticate_runtime(&key, &original).unwrap();
-    let cache = inventory_verifier_cache();
-    // Cache construction/reuse does not verify this malformed stored token.
-    let mut selection = auth
-        .issuer()
-        .capture_service(&caller, ServicePurpose::InventoryRead)
-        .unwrap();
-    let first = cache.get(&mut selection).unwrap();
-    let second = cache.get(&mut selection).unwrap();
-    assert!(Arc::ptr_eq(&first, &second));
+    let owner = auth.issuer().installation_principal();
     let client = network(endpoint, 65536);
     assert!(matches!(
-        read_own_inventory(
-            &client,
-            &auth,
-            &caller,
-            InventoryCredentialMode::BrokerNative(&cache),
-            &other,
-        )
-        .await,
+        read_own_inventory(&client, &auth, &owner, &original).await,
         Err(OwnInventoryReadFailure::Admission {
-            source: InventoryAdmissionFailure::DifferentOriginal,
+            source: InventoryAdmissionFailure::Auth(ServiceUseError::NeedsRefresh),
             effect: NetworkEffect::NotSent,
         })
     ));
     assert!(matches!(
-        publish_maintained_inventory(
-            &client,
-            &auth,
-            &caller,
-            InventoryCredentialMode::BrokerNative(&cache),
-            &other,
-            65536,
-        )
-        .await,
+        publish_maintained_inventory(&client, &auth, &owner, &original, 65536).await,
         Err(OwnInventoryPublicationFailure::Admission {
-            source: InventoryAdmissionFailure::DifferentOriginal,
-            effect: NetworkEffect::NotSent,
-        })
-    ));
-    assert!(matches!(
-        read_own_inventory(
-            &client,
-            &auth,
-            &caller,
-            InventoryCredentialMode::LocalBrokerKey,
-            &original,
-        )
-        .await,
-        Err(OwnInventoryReadFailure::Admission {
-            source: InventoryAdmissionFailure::Auth(ServiceUseError::WrongMode),
-            effect: NetworkEffect::NotSent,
-        })
-    ));
-    // Native failure keeps the actual Broker cause; it does not retry Local.
-    assert!(matches!(
-        read_own_inventory(
-            &client,
-            &auth,
-            &caller,
-            InventoryCredentialMode::BrokerNative(&cache),
-            &original,
-        )
-        .await,
-        Err(OwnInventoryReadFailure::Admission {
-            source: InventoryAdmissionFailure::Auth(ServiceUseError::Broker(_)),
-            effect: NetworkEffect::NotSent,
-        })
-    ));
-    assert!(matches!(
-        publish_maintained_inventory(
-            &client,
-            &auth,
-            &caller,
-            InventoryCredentialMode::BrokerNative(&cache),
-            &original,
-            65536,
-        )
-        .await,
-        Err(OwnInventoryPublicationFailure::Admission {
-            source: InventoryAdmissionFailure::Auth(ServiceUseError::Broker(_)),
+            source: InventoryAdmissionFailure::Auth(ServiceUseError::NeedsRefresh),
             effect: NetworkEffect::NotSent,
         })
     ));
@@ -920,23 +668,9 @@ async fn broker_inventory_native_access_process_journeys() {
     assert_eq!(ready.read_required_scopes, ["presence:read"]);
     assert_eq!(ready.publish_required_scopes, ["presence:publish"]);
     let expiry = i64::try_from(ready.expires_at).expect("fixture expiry exceeds profile bound");
-    let auth = DaemonAuth::start(
-        &temp.paths,
-        &paths,
-        startup_with_credential(
-            &ready.endpoint,
-            &[
-                ServicePurpose::InventoryRead,
-                ServicePurpose::InventoryPublish,
-            ],
-            CredentialSource::NativeAccess,
-        ),
-        &original,
-    )
-    .unwrap();
+    let auth = DaemonAuth::start(&temp.paths, startup(), &original).unwrap();
     install_profile(
         &auth,
-        &temp.paths,
         ProviderKind::Broker(BrokerService {
             endpoint: ready.endpoint.clone(),
             mcp_resource: Some(ready.resource.clone()),
@@ -961,146 +695,55 @@ async fn broker_inventory_native_access_process_journeys() {
                 s3_disabled: true,
             },
         },
-        &original,
     );
     let key = runtime_key(&auth, &original);
-    let caller = auth.issuer().authenticate_runtime(&key, &original).unwrap();
-    let cache = inventory_verifier_cache();
-    let mode = InventoryCredentialMode::BrokerNative(&cache);
+    let caller = auth.issuer().authenticate_runtime(&key).unwrap();
     let client = network(&ready.endpoint, 65536);
     remote_failure(
-        read_own_inventory(&client, &auth, &caller, mode, &original).await,
+        read_own_inventory(&client, &auth, &caller, &original).await,
         404,
         InventoryRemoteCode::NotFound,
     );
-    let created = publish_maintained_inventory(&client, &auth, &caller, mode, &original, 65536)
+    let created = publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
         .await
         .unwrap();
     assert_eq!(created.change, OwnInventoryChange::Created);
     assert_eq!(
-        read_own_inventory(&client, &auth, &caller, mode, &original)
+        read_own_inventory(&client, &auth, &caller, &original)
             .await
             .unwrap()
             .projects,
         facts,
     );
     assert_eq!(
-        publish_maintained_inventory(&client, &auth, &caller, mode, &original, 65536)
+        publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
             .await
             .unwrap()
             .change,
         OwnInventoryChange::Unchanged,
     );
-    // Poll the actual SDK through a cold verifier's asynchronous HTTP path.
-    // Pending proves a suspended operation, not that inventory was sent or committed.
-    let interrupt = Cancellation::default();
-    let interrupted_original = request_until(&interrupt, deadline);
-    let interrupted_caller = auth
-        .issuer()
-        .authenticate_runtime(&key, &interrupted_original)
-        .unwrap();
-    let interrupt_cache = inventory_verifier_cache();
-    let mut reading = Box::pin(read_own_inventory(
-        &client,
-        &auth,
-        &interrupted_caller,
-        InventoryCredentialMode::BrokerNative(&interrupt_cache),
-        &interrupted_original,
-    ));
-    let first_poll = std::future::poll_fn(|cx| {
-        std::task::Poll::Ready(std::future::Future::poll(reading.as_mut(), cx))
-    })
-    .await;
-    assert!(matches!(first_poll, std::task::Poll::Pending));
-    interrupt.cancel();
-    assert!(matches!(
-        reading.await,
-        Err(OwnInventoryReadFailure::Admission {
-            source: InventoryAdmissionFailure::Auth(ServiceUseError::Broker(
-                graphit_auth::broker::BrokerError::Cancelled
-            )),
-            effect: NetworkEffect::NotSent,
-        }),
-    ));
-    let awaiting_deadline = Instant::now() + Duration::from_secs(2);
-    let awaiting_original = request_until(&cancel, awaiting_deadline);
-    let awaiting_caller = auth
-        .issuer()
-        .authenticate_runtime(&key, &awaiting_original)
-        .unwrap();
-    let deadline_cache = inventory_verifier_cache();
-    let mut publishing = Box::pin(publish_maintained_inventory(
-        &client,
-        &auth,
-        &awaiting_caller,
-        InventoryCredentialMode::BrokerNative(&deadline_cache),
-        &awaiting_original,
-        65536,
-    ));
-    let first_poll = std::future::poll_fn(|cx| {
-        std::task::Poll::Ready(std::future::Future::poll(publishing.as_mut(), cx))
-    })
-    .await;
-    assert!(matches!(first_poll, std::task::Poll::Pending));
-    tokio::time::sleep_until(tokio::time::Instant::from_std(awaiting_deadline)).await;
-    assert!(matches!(
-        publishing.await,
-        Err(OwnInventoryPublicationFailure::Admission {
-            source: InventoryAdmissionFailure::Auth(ServiceUseError::Broker(
-                graphit_auth::broker::BrokerError::Deadline
-            )),
-            effect: NetworkEffect::NotSent,
-        }),
-    ));
-    let aborted_cache = inventory_verifier_cache();
-    let aborted_mode = InventoryCredentialMode::BrokerNative(&aborted_cache);
-    let mut abandoned = Box::pin(publish_maintained_inventory(
-        &client,
-        &auth,
-        &caller,
-        aborted_mode,
-        &original,
-        65536,
-    ));
-    let first_poll = std::future::poll_fn(|cx| {
-        std::task::Poll::Ready(std::future::Future::poll(abandoned.as_mut(), cx))
-    })
-    .await;
-    assert!(matches!(first_poll, std::task::Poll::Pending));
-    drop(abandoned);
-    // Dropping the pending future releases its borrows; a new operation uses
-    // the same real cache/owner, without assuming rollback or replaying the PUT.
-    assert_eq!(
-        read_own_inventory(&client, &auth, &caller, aborted_mode, &original)
-            .await
-            .unwrap()
-            .projects,
-        facts,
-    );
-    drop(awaiting_caller);
-    drop(interrupted_caller);
     broker.command("deny_read").unwrap();
     remote_failure(
-        read_own_inventory(&client, &auth, &caller, mode, &original).await,
+        read_own_inventory(&client, &auth, &caller, &original).await,
         403,
         InventoryRemoteCode::Forbidden,
     );
     broker.command("allow_read").unwrap();
     assert!(
-        read_own_inventory(&client, &auth, &caller, mode, &original)
+        read_own_inventory(&client, &auth, &caller, &original)
             .await
             .is_ok()
     );
     broker.command("deny_publish").unwrap();
     publication_remote(
-        publish_maintained_inventory(&client, &auth, &caller, mode, &original, 65536).await,
+        publish_maintained_inventory(&client, &auth, &caller, &original, 65536).await,
         403,
         InventoryPublicationRemoteCode::Forbidden,
     );
     broker.command("allow_publish").unwrap();
     clear_core_fixture(&temp, &paths, &original);
     assert_eq!(
-        publish_maintained_inventory(&client, &auth, &caller, mode, &original, 65536)
+        publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
             .await
             .unwrap()
             .change,
@@ -1108,8 +751,7 @@ async fn broker_inventory_native_access_process_journeys() {
     );
     broker.command("delete_inventory").unwrap();
     broker.command("lose_next_successful_put_response").unwrap();
-    let uncertain =
-        publish_maintained_inventory(&client, &auth, &caller, mode, &original, 65536).await;
+    let uncertain = publish_maintained_inventory(&client, &auth, &caller, &original, 65536).await;
     assert!(matches!(
         uncertain,
         Err(OwnInventoryPublicationFailure::Network {
@@ -1119,14 +761,14 @@ async fn broker_inventory_native_access_process_journeys() {
     ));
     // A new admitted GET observes the real committed row after transport delivery failed.
     assert!(
-        read_own_inventory(&client, &auth, &caller, mode, &original)
+        read_own_inventory(&client, &auth, &caller, &original)
             .await
             .unwrap()
             .projects
             .is_empty()
     );
     assert_eq!(
-        publish_maintained_inventory(&client, &auth, &caller, mode, &original, 65536)
+        publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
             .await
             .unwrap()
             .change,
@@ -1139,23 +781,23 @@ async fn broker_inventory_native_access_process_journeys() {
         )
         .unwrap();
     publication_remote(
-        publish_maintained_inventory(&client, &auth, &caller, mode, &original, 65536).await,
+        publish_maintained_inventory(&client, &auth, &caller, &original, 65536).await,
         409,
         InventoryPublicationRemoteCode::OwnerConflict,
     );
     let expired_at = Instant::now() + Duration::from_secs(2);
     let expired = request_until(&cancel, expired_at);
-    let expired_caller = auth.issuer().authenticate_runtime(&key, &expired).unwrap();
+    let expired_caller = auth.issuer().authenticate_runtime(&key).unwrap();
     tokio::time::sleep_until(tokio::time::Instant::from_std(expired_at)).await;
     assert!(matches!(
-        read_own_inventory(&client, &auth, &expired_caller, mode, &expired).await,
+        read_own_inventory(&client, &auth, &expired_caller, &expired).await,
         Err(OwnInventoryReadFailure::Admission {
             source: InventoryAdmissionFailure::Scope(ref error),
             effect: NetworkEffect::NotSent,
         }) if error.kind() == io::ErrorKind::TimedOut,
     ));
     assert!(matches!(
-        publish_maintained_inventory(&client, &auth, &expired_caller, mode, &expired, 65536).await,
+        publish_maintained_inventory(&client, &auth, &expired_caller, &expired, 65536).await,
         Err(OwnInventoryPublicationFailure::Admission {
             source: InventoryAdmissionFailure::Scope(ref error),
             effect: NetworkEffect::NotSent,
@@ -1171,37 +813,16 @@ async fn broker_inventory_native_access_process_journeys() {
     assert_eq!(stats.userinfo_requests, 0);
     assert!(stats.put_success_responses >= 5);
     assert_eq!(stats.put_response_losses, 1);
-    let session = auth.issuer().bootstrap_admin(&caller).unwrap();
-    let parent = auth.issuer().admin_parent(&caller, &session).unwrap();
-    auth.issuer().revoke_service_policy(&parent).unwrap();
-    assert!(matches!(
-        read_own_inventory(&client, &auth, &caller, mode, &original).await,
-        Err(OwnInventoryReadFailure::Admission {
-            source: InventoryAdmissionFailure::Auth(ServiceUseError::Auth(
-                graphit_auth::AuthError::Denied
-            )),
-            effect: NetworkEffect::NotSent,
-        }),
-    ));
-    assert!(matches!(
-        publish_maintained_inventory(&client, &auth, &caller, mode, &original, 65536).await,
-        Err(OwnInventoryPublicationFailure::Admission {
-            source: InventoryAdmissionFailure::Auth(ServiceUseError::Auth(
-                graphit_auth::AuthError::Denied
-            )),
-            effect: NetworkEffect::NotSent,
-        }),
-    ));
     cancel.cancel();
     assert!(matches!(
-        read_own_inventory(&client, &auth, &caller, mode, &original).await,
+        read_own_inventory(&client, &auth, &caller, &original).await,
         Err(OwnInventoryReadFailure::Admission {
             source: InventoryAdmissionFailure::Scope(ref error),
             effect: NetworkEffect::NotSent,
         }) if error.kind() == io::ErrorKind::Interrupted,
     ));
     assert!(matches!(
-        publish_maintained_inventory(&client, &auth, &caller, mode, &original, 65536).await,
+        publish_maintained_inventory(&client, &auth, &caller, &original, 65536).await,
         Err(OwnInventoryPublicationFailure::Admission {
             source: InventoryAdmissionFailure::Scope(ref error),
             effect: NetworkEffect::NotSent,
@@ -1246,7 +867,7 @@ async fn broker_inventory_native_process_journeys() {
             .unwrap()
             .unit_id()
             .clone();
-        let (paths, mut projects) = temp.projects(&original);
+        let (_, mut projects) = temp.projects(&original);
         if empty {
             projects.clear()
         }
@@ -1269,62 +890,40 @@ async fn broker_inventory_native_process_journeys() {
             ready.subject != ready.service_subject,
             "fixture identities must differ"
         );
-        let auth =
-            DaemonAuth::start(&temp.paths, &paths, startup(&ready.endpoint), &original).unwrap();
+        let auth = DaemonAuth::start(&temp.paths, startup(), &original).unwrap();
         let StoreOwner::Installation { installation_id } = auth.installation().owner() else {
             panic!("captured installation missing")
         };
         assert_eq!(installation_id, &id);
         profile(
             &auth,
-            &temp.paths,
             &ready.endpoint,
             &ready.access_bearer,
             &ready.username,
             "access",
-            &original,
         );
         let key = runtime_key(&auth, &original);
-        let caller = auth.issuer().authenticate_runtime(&key, &original).unwrap();
+        let caller = auth.issuer().authenticate_runtime(&key).unwrap();
         let client = network(&ready.endpoint, 65536);
-        let snapshot = read_own_inventory(
-            &client,
-            &auth,
-            &caller,
-            InventoryCredentialMode::LocalBrokerKey,
-            &original,
-        )
-        .await
-        .unwrap();
+        let snapshot = read_own_inventory(&client, &auth, &caller, &original)
+            .await
+            .unwrap();
         assert_eq!(snapshot.instance_id, id);
         assert_eq!(snapshot.projects, projects);
         assert!(snapshot.created_at >= 0 && snapshot.updated_at >= 0);
         let local = auth
             .issuer()
-            .authenticate_local("runtime-inventory-local-key", &original)
+            .authenticate_local("runtime-inventory-local-key")
             .unwrap();
-        let local_snapshot = read_own_inventory(
-            &client,
-            &auth,
-            &local,
-            InventoryCredentialMode::LocalBrokerKey,
-            &original,
-        )
-        .await
-        .unwrap();
+        let local_snapshot = read_own_inventory(&client, &auth, &local, &original)
+            .await
+            .unwrap();
         assert_eq!(local_snapshot.instance_id, id);
         assert_eq!(local_snapshot.projects, projects);
         drop(local);
         let other_origin = network("http://127.0.0.1:1", 65536);
         assert!(matches!(
-            read_own_inventory(
-                &other_origin,
-                &auth,
-                &caller,
-                InventoryCredentialMode::LocalBrokerKey,
-                &original
-            )
-            .await,
+            read_own_inventory(&other_origin, &auth, &caller, &original).await,
             Err(OwnInventoryReadFailure::Network {
                 source: NetworkError::Origin,
                 effect: NetworkEffect::NotSent
@@ -1332,14 +931,7 @@ async fn broker_inventory_native_process_journeys() {
         ));
         let small = network(&ready.endpoint, 1);
         assert!(matches!(
-            read_own_inventory(
-                &small,
-                &auth,
-                &caller,
-                InventoryCredentialMode::LocalBrokerKey,
-                &original
-            )
-            .await,
+            read_own_inventory(&small, &auth, &caller, &original).await,
             Err(OwnInventoryReadFailure::Network {
                 source: NetworkError::Limit,
                 effect: NetworkEffect::MayHaveApplied
@@ -1347,151 +939,57 @@ async fn broker_inventory_native_process_journeys() {
         ));
         broker.command("deny_read").unwrap();
         remote_failure(
-            read_own_inventory(
-                &client,
-                &auth,
-                &caller,
-                InventoryCredentialMode::LocalBrokerKey,
-                &original,
-            )
-            .await,
+            read_own_inventory(&client, &auth, &caller, &original).await,
             403,
             InventoryRemoteCode::Forbidden,
         );
         broker.command("allow_read").unwrap();
         assert!(
-            read_own_inventory(
-                &client,
-                &auth,
-                &caller,
-                InventoryCredentialMode::LocalBrokerKey,
-                &original
-            )
-            .await
-            .is_ok()
+            read_own_inventory(&client, &auth, &caller, &original)
+                .await
+                .is_ok()
         );
         broker.command("revoke_access").unwrap();
         remote_failure(
-            read_own_inventory(
-                &client,
-                &auth,
-                &caller,
-                InventoryCredentialMode::LocalBrokerKey,
-                &original,
-            )
-            .await,
+            read_own_inventory(&client, &auth, &caller, &original).await,
             401,
             InventoryRemoteCode::Unauthenticated,
         );
         broker.command("restore_access").unwrap();
         assert!(
-            read_own_inventory(
-                &client,
-                &auth,
-                &caller,
-                InventoryCredentialMode::LocalBrokerKey,
-                &original
-            )
-            .await
-            .is_ok()
+            read_own_inventory(&client, &auth, &caller, &original)
+                .await
+                .is_ok()
         );
-        let other = request_until(&cancel, deadline);
-        assert!(matches!(
-            read_own_inventory(
-                &client,
-                &auth,
-                &caller,
-                InventoryCredentialMode::LocalBrokerKey,
-                &other
-            )
-            .await,
-            Err(OwnInventoryReadFailure::Admission {
-                source: InventoryAdmissionFailure::DifferentOriginal,
-                effect: NetworkEffect::NotSent
-            })
-        ));
         profile(
             &auth,
-            &temp.paths,
             &ready.endpoint,
             &ready.service_bearer,
             &ready.service_username,
             "service",
-            &original,
         );
         remote_failure(
-            read_own_inventory(
-                &client,
-                &auth,
-                &caller,
-                InventoryCredentialMode::LocalBrokerKey,
-                &original,
-            )
-            .await,
+            read_own_inventory(&client, &auth, &caller, &original).await,
             409,
             InventoryRemoteCode::OwnerConflict,
         );
         broker.command("delete_inventory").unwrap();
         remote_failure(
-            read_own_inventory(
-                &client,
-                &auth,
-                &caller,
-                InventoryCredentialMode::LocalBrokerKey,
-                &original,
-            )
-            .await,
+            read_own_inventory(&client, &auth, &caller, &original).await,
             404,
             InventoryRemoteCode::NotFound,
         );
-        let moved = temp.directory.path().join("moved-installation");
-        std::fs::rename(temp.paths.root(), &moved).unwrap();
-        let physical = read_own_inventory(
-            &client,
-            &auth,
-            &caller,
-            InventoryCredentialMode::LocalBrokerKey,
-            &original,
-        )
-        .await;
-        std::fs::rename(&moved, temp.paths.root()).unwrap();
-        assert!(matches!(
-            physical,
-            Err(OwnInventoryReadFailure::Admission {
-                source: InventoryAdmissionFailure::Scope(_),
-                effect: NetworkEffect::NotSent
-            })
-        ));
         let expiry = Instant::now() + Duration::from_secs(2);
         let expired = request_until(&cancel, expiry);
-        let expired_caller = auth.issuer().authenticate_runtime(&key, &expired).unwrap();
+        let expired_caller = auth.issuer().authenticate_runtime(&key).unwrap();
         tokio::time::sleep_until(tokio::time::Instant::from_std(expiry)).await;
         assert!(
-            matches!(read_own_inventory(&client,&auth,&expired_caller, InventoryCredentialMode::LocalBrokerKey,&expired).await,Err(OwnInventoryReadFailure::Admission {source:InventoryAdmissionFailure::Scope(ref error),effect:NetworkEffect::NotSent}) if error.kind()==io::ErrorKind::TimedOut)
+            matches!(read_own_inventory(&client,&auth,&expired_caller,&expired).await,Err(OwnInventoryReadFailure::Admission {source:InventoryAdmissionFailure::Scope(ref error),effect:NetworkEffect::NotSent}) if error.kind()==io::ErrorKind::TimedOut)
         );
         drop(expired_caller);
-        let session = auth.issuer().bootstrap_admin(&caller).unwrap();
-        let parent = auth.issuer().admin_parent(&caller, &session).unwrap();
-        auth.issuer().revoke_service_policy(&parent).unwrap();
-        assert!(matches!(
-            read_own_inventory(
-                &client,
-                &auth,
-                &caller,
-                InventoryCredentialMode::LocalBrokerKey,
-                &original
-            )
-            .await,
-            Err(OwnInventoryReadFailure::Admission {
-                source: InventoryAdmissionFailure::Auth(ServiceUseError::Auth(
-                    graphit_auth::AuthError::Denied
-                )),
-                effect: NetworkEffect::NotSent
-            })
-        ));
         cancel.cancel();
         assert!(matches!(
-            read_own_inventory(&client, &auth, &caller, InventoryCredentialMode::LocalBrokerKey, &original).await,
+            read_own_inventory(&client, &auth, &caller, &original).await,
             Err(OwnInventoryReadFailure::Admission {
                 source: InventoryAdmissionFailure::Scope(ref error),
                 effect: NetworkEffect::NotSent,
@@ -1756,54 +1254,26 @@ async fn broker_inventory_native_publication_journeys() {
             ready.subject != ready.service_subject,
             "fixture identities must differ"
         );
-        let auth = DaemonAuth::start(
-            &temp.paths,
-            &paths,
-            startup_with_purposes(
-                &ready.endpoint,
-                &[
-                    ServicePurpose::InventoryRead,
-                    ServicePurpose::InventoryPublish,
-                ],
-            ),
-            &original,
-        )
-        .unwrap();
+        let auth = DaemonAuth::start(&temp.paths, startup(), &original).unwrap();
         profile(
             &auth,
-            &temp.paths,
             &ready.endpoint,
             &ready.access_bearer,
             &ready.username,
             "access",
-            &original,
         );
         let key = runtime_key(&auth, &original);
-        let caller = auth.issuer().authenticate_runtime(&key, &original).unwrap();
+        let caller = auth.issuer().authenticate_runtime(&key).unwrap();
         let client = network(&ready.endpoint, 65536);
         broker.command("delete_inventory").unwrap();
-        let first = publish_maintained_inventory(
-            &client,
-            &auth,
-            &caller,
-            InventoryCredentialMode::LocalBrokerKey,
-            &original,
-            65536,
-        )
-        .await
-        .unwrap();
+        let first = publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
+            .await
+            .unwrap();
         assert_eq!(first.instance_id, id);
         assert_eq!(first.change, OwnInventoryChange::Created);
-        let second = publish_maintained_inventory(
-            &client,
-            &auth,
-            &caller,
-            InventoryCredentialMode::LocalBrokerKey,
-            &original,
-            65536,
-        )
-        .await
-        .unwrap();
+        let second = publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
+            .await
+            .unwrap();
         assert_eq!(second.change, OwnInventoryChange::Unchanged);
         assert_eq!(
             (second.created_at, second.updated_at),
@@ -1811,85 +1281,45 @@ async fn broker_inventory_native_publication_journeys() {
         );
         let local = auth
             .issuer()
-            .authenticate_local("runtime-inventory-local-key", &original)
+            .authenticate_local("runtime-inventory-local-key")
             .unwrap();
-        let local_result = publish_maintained_inventory(
-            &client,
-            &auth,
-            &local,
-            InventoryCredentialMode::LocalBrokerKey,
-            &original,
-            65536,
-        )
-        .await
-        .unwrap();
+        let local_result = publish_maintained_inventory(&client, &auth, &local, &original, 65536)
+            .await
+            .unwrap();
         assert_eq!(local_result.change, OwnInventoryChange::Unchanged);
         drop(local);
-        let snapshot = read_own_inventory(
-            &client,
-            &auth,
-            &caller,
-            InventoryCredentialMode::LocalBrokerKey,
-            &original,
-        )
-        .await
-        .unwrap();
+        let snapshot = read_own_inventory(&client, &auth, &caller, &original)
+            .await
+            .unwrap();
         assert_eq!(snapshot.projects, projects);
         let tiny = network_with_request_bound(&ready.endpoint, 65536, 1);
         assert!(
-            matches!(publish_maintained_inventory(&tiny,&auth,&caller, InventoryCredentialMode::LocalBrokerKey,&original,65536).await,
+            matches!(publish_maintained_inventory(&tiny,&auth,&caller,&original,65536).await,
             Err(OwnInventoryPublicationFailure::Encoding{ref source,effect:NetworkEffect::NotSent}) if source.io_error_kind()==Some(io::ErrorKind::FileTooLarge))
         );
-        let after = read_own_inventory(
-            &client,
-            &auth,
-            &caller,
-            InventoryCredentialMode::LocalBrokerKey,
-            &original,
-        )
-        .await
-        .unwrap();
+        let after = read_own_inventory(&client, &auth, &caller, &original)
+            .await
+            .unwrap();
         assert_eq!(after, snapshot);
         if !empty {
             assert!(matches!(
-                publish_maintained_inventory(
-                    &client,
-                    &auth,
-                    &caller,
-                    InventoryCredentialMode::LocalBrokerKey,
-                    &original,
-                    1
-                )
-                .await,
+                publish_maintained_inventory(&client, &auth, &caller, &original, 1).await,
                 Err(OwnInventoryPublicationFailure::Snapshot {
                     effect: NetworkEffect::NotSent,
                     ..
                 })
             ));
             maintain_project(&temp, &paths[0], "", &["versão"], &original);
-            let changed = publish_maintained_inventory(
-                &client,
-                &auth,
-                &caller,
-                InventoryCredentialMode::LocalBrokerKey,
-                &original,
-                65536,
-            )
-            .await
-            .unwrap();
+            let changed = publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
+                .await
+                .unwrap();
             assert_eq!(changed.change, OwnInventoryChange::Updated);
             assert_eq!(changed.created_at, first.created_at);
             assert_eq!(
-                read_own_inventory(
-                    &client,
-                    &auth,
-                    &caller,
-                    InventoryCredentialMode::LocalBrokerKey,
-                    &original
-                )
-                .await
-                .unwrap()
-                .projects,
+                read_own_inventory(&client, &auth, &caller, &original)
+                    .await
+                    .unwrap()
+                    .projects,
                 core_projects(&temp, &original)
             );
             let historical_id = ProjectIdentityStore::at(&paths[0])
@@ -1908,34 +1338,21 @@ async fn broker_inventory_native_publication_journeys() {
             );
             let local = auth
                 .issuer()
-                .authenticate_local("runtime-inventory-local-key", &original)
+                .authenticate_local("runtime-inventory-local-key")
                 .unwrap();
             for publisher in [&caller, &local] {
                 assert_eq!(
-                    publish_maintained_inventory(
-                        &client,
-                        &auth,
-                        publisher,
-                        InventoryCredentialMode::LocalBrokerKey,
-                        &original,
-                        65536
-                    )
-                    .await
-                    .unwrap()
-                    .change,
+                    publish_maintained_inventory(&client, &auth, publisher, &original, 65536)
+                        .await
+                        .unwrap()
+                        .change,
                     OwnInventoryChange::Unchanged
                 );
                 assert_eq!(
-                    read_own_inventory(
-                        &client,
-                        &auth,
-                        publisher,
-                        InventoryCredentialMode::LocalBrokerKey,
-                        &original
-                    )
-                    .await
-                    .unwrap()
-                    .projects,
+                    read_own_inventory(&client, &auth, publisher, &original)
+                        .await
+                        .unwrap()
+                        .projects,
                     facts
                 );
             }
@@ -1956,30 +1373,17 @@ async fn broker_inventory_native_publication_journeys() {
             );
             for publisher in [&caller, &local] {
                 assert_eq!(
-                    publish_maintained_inventory(
-                        &client,
-                        &auth,
-                        publisher,
-                        InventoryCredentialMode::LocalBrokerKey,
-                        &original,
-                        65536
-                    )
-                    .await
-                    .unwrap()
-                    .change,
+                    publish_maintained_inventory(&client, &auth, publisher, &original, 65536)
+                        .await
+                        .unwrap()
+                        .change,
                     OwnInventoryChange::Unchanged
                 );
                 assert_eq!(
-                    read_own_inventory(
-                        &client,
-                        &auth,
-                        publisher,
-                        InventoryCredentialMode::LocalBrokerKey,
-                        &original
-                    )
-                    .await
-                    .unwrap()
-                    .projects,
+                    read_own_inventory(&client, &auth, publisher, &original)
+                        .await
+                        .unwrap()
+                        .projects,
                     facts
                 );
             }
@@ -1988,43 +1392,22 @@ async fn broker_inventory_native_publication_journeys() {
             assert!(paths[1].root().exists());
             std::fs::rename(&moved_checkout, paths[0].root()).unwrap();
             clear_core_fixture(&temp, &paths, &original);
-            let cleared = publish_maintained_inventory(
-                &client,
-                &auth,
-                &caller,
-                InventoryCredentialMode::LocalBrokerKey,
-                &original,
-                65536,
-            )
-            .await
-            .unwrap();
+            let cleared = publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
+                .await
+                .unwrap();
             assert_eq!(cleared.change, OwnInventoryChange::Updated);
             assert_eq!(cleared.created_at, first.created_at);
             assert!(
-                read_own_inventory(
-                    &client,
-                    &auth,
-                    &caller,
-                    InventoryCredentialMode::LocalBrokerKey,
-                    &original
-                )
-                .await
-                .unwrap()
-                .projects
-                .is_empty()
+                read_own_inventory(&client, &auth, &caller, &original)
+                    .await
+                    .unwrap()
+                    .projects
+                    .is_empty()
             );
         }
         let small_response = network(&ready.endpoint, 1);
         assert!(matches!(
-            publish_maintained_inventory(
-                &small_response,
-                &auth,
-                &caller,
-                InventoryCredentialMode::LocalBrokerKey,
-                &original,
-                65536
-            )
-            .await,
+            publish_maintained_inventory(&small_response, &auth, &caller, &original, 65536).await,
             Err(OwnInventoryPublicationFailure::Network {
                 source: NetworkError::Limit,
                 effect: NetworkEffect::MayHaveApplied
@@ -2032,15 +1415,7 @@ async fn broker_inventory_native_publication_journeys() {
         ));
         let other_origin = network("http://127.0.0.1:1", 65536);
         assert!(matches!(
-            publish_maintained_inventory(
-                &other_origin,
-                &auth,
-                &caller,
-                InventoryCredentialMode::LocalBrokerKey,
-                &original,
-                65536
-            )
-            .await,
+            publish_maintained_inventory(&other_origin, &auth, &caller, &original, 65536).await,
             Err(OwnInventoryPublicationFailure::Network {
                 source: NetworkError::Origin,
                 effect: NetworkEffect::NotSent
@@ -2048,131 +1423,61 @@ async fn broker_inventory_native_publication_journeys() {
         ));
         broker.command("revoke_access").unwrap();
         publication_remote(
-            publish_maintained_inventory(
-                &client,
-                &auth,
-                &caller,
-                InventoryCredentialMode::LocalBrokerKey,
-                &original,
-                65536,
-            )
-            .await,
+            publish_maintained_inventory(&client, &auth, &caller, &original, 65536).await,
             401,
             InventoryPublicationRemoteCode::Unauthenticated,
         );
         broker.command("restore_access").unwrap();
         assert_eq!(
-            publish_maintained_inventory(
-                &client,
-                &auth,
-                &caller,
-                InventoryCredentialMode::LocalBrokerKey,
-                &original,
-                65536
-            )
-            .await
-            .unwrap()
-            .change,
+            publish_maintained_inventory(&client, &auth, &caller, &original, 65536)
+                .await
+                .unwrap()
+                .change,
             OwnInventoryChange::Unchanged
         );
         profile(
             &auth,
-            &temp.paths,
             &ready.endpoint,
             &ready.service_bearer,
             &ready.service_username,
             "service",
-            &original,
         );
         publication_remote(
-            publish_maintained_inventory(
-                &client,
-                &auth,
-                &caller,
-                InventoryCredentialMode::LocalBrokerKey,
-                &original,
-                65536,
-            )
-            .await,
+            publish_maintained_inventory(&client, &auth, &caller, &original, 65536).await,
             409,
             InventoryPublicationRemoteCode::OwnerConflict,
         );
         profile(
             &auth,
-            &temp.paths,
             &ready.endpoint,
             &ready.access_bearer,
             &ready.username,
             "restored-access",
-            &original,
         );
-        let other = request_until(&cancel, deadline);
-        assert!(matches!(
-            publish_maintained_inventory(
-                &client,
-                &auth,
-                &caller,
-                InventoryCredentialMode::LocalBrokerKey,
-                &other,
-                65536
-            )
-            .await,
-            Err(OwnInventoryPublicationFailure::Admission {
-                source: InventoryAdmissionFailure::DifferentOriginal,
-                effect: NetworkEffect::NotSent
-            })
-        ));
         let moved = temp.directory.path().join("moved-installation");
         std::fs::rename(temp.paths.root(), &moved).unwrap();
-        let physical = publish_maintained_inventory(
-            &client,
-            &auth,
-            &caller,
-            InventoryCredentialMode::LocalBrokerKey,
-            &original,
-            65536,
-        )
-        .await;
+        let physical =
+            publish_maintained_inventory(&client, &auth, &caller, &original, 65536).await;
         std::fs::rename(&moved, temp.paths.root()).unwrap();
         assert!(matches!(
             physical,
-            Err(OwnInventoryPublicationFailure::Admission {
-                source: InventoryAdmissionFailure::Scope(_),
-                effect: NetworkEffect::NotSent
+            Err(OwnInventoryPublicationFailure::Snapshot {
+                effect: NetworkEffect::NotSent,
+                ..
             })
         ));
         let expiry = Instant::now() + Duration::from_secs(2);
         let expired = request_until(&cancel, expiry);
-        let expired_caller = auth.issuer().authenticate_runtime(&key, &expired).unwrap();
+        let expired_caller = auth.issuer().authenticate_runtime(&key).unwrap();
         tokio::time::sleep_until(expiry.into()).await;
         assert!(
-            matches!(publish_maintained_inventory(&client,&auth,&expired_caller, InventoryCredentialMode::LocalBrokerKey,&expired,65536).await,
+            matches!(publish_maintained_inventory(&client,&auth,&expired_caller,&expired,65536).await,
             Err(OwnInventoryPublicationFailure::Admission{source:InventoryAdmissionFailure::Scope(ref error),effect:NetworkEffect::NotSent}) if error.kind()==io::ErrorKind::TimedOut)
         );
         drop(expired_caller);
-        let session = auth.issuer().bootstrap_admin(&caller).unwrap();
-        let parent = auth.issuer().admin_parent(&caller, &session).unwrap();
-        auth.issuer().revoke_service_policy(&parent).unwrap();
-        assert!(matches!(
-            publish_maintained_inventory(
-                &client,
-                &auth,
-                &caller,
-                InventoryCredentialMode::LocalBrokerKey,
-                &original,
-                65536
-            )
-            .await,
-            Err(OwnInventoryPublicationFailure::Admission {
-                source: InventoryAdmissionFailure::Auth(ServiceUseError::Auth(
-                    graphit_auth::AuthError::Denied
-                )),
-                effect: NetworkEffect::NotSent
-            })
-        ));
         cancel.cancel();
         assert!(
-            matches!(publish_maintained_inventory(&client,&auth,&caller, InventoryCredentialMode::LocalBrokerKey,&original,65536).await,
+            matches!(publish_maintained_inventory(&client,&auth,&caller,&original,65536).await,
             Err(OwnInventoryPublicationFailure::Admission{source:InventoryAdmissionFailure::Scope(ref error),effect:NetworkEffect::NotSent}) if error.kind()==io::ErrorKind::Interrupted)
         );
         drop(caller);

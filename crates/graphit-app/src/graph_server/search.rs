@@ -6,10 +6,7 @@ use graphit_ast::{
     entity_search::{Entity, EntitySearch, Hit},
     native_nn_query::NativeNnMetric,
 };
-use graphit_auth::{
-    AuthenticatedCaller, ImportedAstReadAdmission, ProjectReadAdmission, ServicePurpose,
-    VerifiedRoleGrant, broker::oauth::web::AuthenticatedWebCaller,
-};
+use graphit_auth::{Principal, ServicePurpose};
 use graphit_daemon::model_service::EmbedInput;
 use serde_json::{Value, json};
 
@@ -93,10 +90,10 @@ fn column<'a, T: Array + 'static>(
 pub(super) async fn imported<'a>(
     source: &crate::source_server::SourceServer,
     graph: &graphit_ast::imported_graph::ImportedGraph<'_, '_>,
-    read: &'a ImportedAstReadAdmission<'a>,
+    principal: &'a Principal,
+    original: &'a RequestContext<'a>,
     input: Input,
 ) -> Result<Value, ReadFailure> {
-    let original = read.request();
     let Some(pin) =
         EntitySearch::open(Arc::clone(graph.reader()?), Arc::clone(original.snapshot()))
             .await
@@ -107,31 +104,23 @@ pub(super) async fn imported<'a>(
     copied(
         source.ast_search_context().map_err(ReadFailure::Query)?,
         &pin,
-        Authority::Imported(read),
+        Authority::Imported(principal),
         original,
         input,
     )
     .await
 }
 
+/// Who searches: a PROJECT reader (the principal carries its project) or an imported-AST reader.
 #[derive(Clone, Copy)]
 pub(crate) enum Authority<'a> {
-    Native(&'a AuthenticatedCaller<'a>, &'a ProjectReadAdmission<'a>),
-    Web(&'a AuthenticatedWebCaller<'a>, &'a ProjectReadAdmission<'a>),
-    Imported(&'a ImportedAstReadAdmission<'a>),
-    Role(&'a VerifiedRoleGrant<'a>, &'a ProjectReadAdmission<'a>),
+    Project(&'a Principal),
+    Imported(&'a Principal),
 }
-impl Authority<'_> {
-    fn recheck(&self) -> Result<(), ReadFailure> {
+impl<'a> Authority<'a> {
+    fn principal(self) -> &'a Principal {
         match self {
-            Self::Native(_, read) | Self::Web(_, read) | Self::Role(_, read) => {
-                read.recheck().map_err(|error| {
-                    ReadFailure::Project(crate::project_graph::ReadError::Authentication(error))
-                })
-            }
-            Self::Imported(read) => read
-                .recheck()
-                .map_err(|error| ReadFailure::Imported(ImportedGraphError::Authentication(error))),
+            Self::Project(principal) | Self::Imported(principal) => principal,
         }
     }
 }
@@ -143,8 +132,8 @@ pub(crate) fn rerank_configuration(
 ) -> io::Result<(bool, graphit_core::config::ConfigSnapshot)> {
     let config = match authority {
         Authority::Imported(_) => context.config.clone(),
-        Authority::Native(_, read) | Authority::Web(_, read) | Authority::Role(_, read) => {
-            let selected = read.project().map_err(io::Error::other)?;
+        Authority::Project(principal) => {
+            let selected = principal.project().map_err(io::Error::other)?;
             let project = graphit_core::project_paths::ProjectPaths::at(
                 selected.scope.owner_root(),
                 &context.policy.installation,
@@ -171,7 +160,6 @@ pub(crate) async fn copied<'a>(
     original: &'a RequestContext<'a>,
     input: Input,
 ) -> Result<Value, ReadFailure> {
-    authority.recheck()?;
     input.validate(context.policy)?;
     let (rerank, config) = rerank_configuration(&context, authority, original, input.rerank)
         .map_err(ReadFailure::Query)?;
@@ -202,25 +190,14 @@ pub(crate) async fn copied<'a>(
                 .collect::<Vec<_>>();
             *rows = retained;
             if rows.is_empty() {
-                authority.recheck()?;
                 original.check().map_err(|_| ReadFailure::Context)?;
                 return Ok(response);
             }
-            authority.recheck()?;
-            let issuer = context.auth.issuer();
-            let mut service = match authority {
-                Authority::Imported(read) => issuer.capture_imported_ast_rerank_service(read),
-                Authority::Native(caller, _) => {
-                    issuer.capture_service(caller, ServicePurpose::Rerank)
-                }
-                Authority::Role(grant, _) => {
-                    issuer.capture_role_service(grant, ServicePurpose::Rerank)
-                }
-                Authority::Web(caller, read) => {
-                    issuer.capture_web_rerank_service(caller, read, original)
-                }
-            }
-            .map_err(|error| ReadFailure::Query(io::Error::other(error)))?;
+            let service = context
+                .auth
+                .issuer()
+                .service(authority.principal(), ServicePurpose::Rerank)
+                .map_err(|error| ReadFailure::Query(io::Error::other(error)))?;
             let control = context
                 .local_models
                 .read()
@@ -231,7 +208,7 @@ pub(crate) async fn copied<'a>(
             let documents = documents.iter().map(String::as_str).collect::<Vec<_>>();
             let ranked = crate::search_rerank::run(
                 original.snapshot(),
-                &mut service,
+                &service,
                 control
                     .as_ref()
                     .map(|control| (control, context.auth.runtime().as_ref())),
@@ -244,13 +221,11 @@ pub(crate) async fn copied<'a>(
             .await
             .map_err(|error| ReadFailure::Query(io::Error::other(error)))?;
 
-            authority.recheck()?;
             original.check().map_err(|_| ReadFailure::Context)?;
             apply_rerank(rows, ranked).map_err(ReadFailure::Query)?;
         }
     }
 
-    authority.recheck()?;
     original.check().map_err(|_| ReadFailure::Context)?;
     Ok(response)
 }
@@ -288,7 +263,6 @@ async fn copied_inner<'a>(
     embedding: bool,
     input: Input,
 ) -> Result<Value, ReadFailure> {
-    authority.recheck()?;
     let k = input.validate(context.policy)?;
     let lexical = if matches!(input.mode, Mode::Fts | Mode::Hybrid) {
         pin.query(&input.query, k)
@@ -319,21 +293,14 @@ async fn copied_inner<'a>(
         ));
     };
     original.check().map_err(|_| ReadFailure::Context)?;
-    authority.recheck()?;
-    let issuer = context.auth.issuer();
-    let mut service = match authority {
-        Authority::Imported(read) => issuer.capture_imported_ast_embedding_service(read),
-        Authority::Native(caller, _) => issuer.capture_service(caller, ServicePurpose::Embedding),
-        Authority::Role(grant, _) => issuer.capture_role_service(grant, ServicePurpose::Embedding),
-        Authority::Web(caller, read) => {
-            issuer.capture_web_embedding_service(caller, read, original)
-        }
-    }
-    .map_err(|error| ReadFailure::Query(io::Error::other(error)))?;
-    let metadata = crate::embedding_service::metadata(&mut service, &resources.execution())
+    let service = context
+        .auth
+        .issuer()
+        .service(authority.principal(), ServicePurpose::Embedding)
+        .map_err(|error| ReadFailure::Query(io::Error::other(error)))?;
+    let metadata = crate::embedding_service::metadata(&service, &resources.execution())
         .await
         .map_err(|error| ReadFailure::Query(error.into_io()))?;
-    authority.recheck()?;
 
     let model = crate::ast_semantic::native_nn_model(&metadata)
         .map_err(|error| ReadFailure::Query(io::Error::other(error)))?;
@@ -365,7 +332,7 @@ async fn copied_inner<'a>(
     }
     let embedded = resources
         .embed(
-            &mut service,
+            &service,
             &metadata,
             graphit_daemon::model_service::EmbedOperation {
                 input: EmbedInput::CodeQuery,
@@ -423,9 +390,8 @@ async fn copied_inner<'a>(
     }
 
     service
-        .mode()
+        .check()
         .map_err(|error| ReadFailure::Query(io::Error::other(error)))?;
-    authority.recheck()?;
     original.check().map_err(|_| ReadFailure::Context)?;
     let results = if matches!(input.mode, Mode::Hybrid) {
         fuse(lexical, ranked, k)?

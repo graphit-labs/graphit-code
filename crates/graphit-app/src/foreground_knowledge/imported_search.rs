@@ -4,7 +4,8 @@ use crate::{
     foreground_memory_jobs::MemoryJobResources,
     knowledge_semantic::{KnowledgeSemanticError, KnowledgeSemanticSearchOptions},
 };
-use graphit_auth::ImportedKnowledgeReadAdmission;
+use graphit_auth::{Principal, ServicePurpose};
+use graphit_core::file_io::SnapshotContext;
 use graphit_daemon::model_service::EmbedInput;
 use graphit_data::knowledge_embeddings::{
     KnowledgeEmbeddingIdentity, KnowledgeEmbeddingSearchReadiness,
@@ -19,14 +20,13 @@ use graphit_knowledge::{
 use std::{io, sync::Arc};
 
 pub(crate) async fn query(
+    original: &Arc<SnapshotContext>,
     reader: &CapturedImportedKnowledge<'_>,
-    admission: &ImportedKnowledgeReadAdmission<'_>,
+    admission: &Principal,
     resources: Option<&MemoryJobResources>,
     options: KnowledgeSemanticSearchOptions<'_>,
 ) -> Result<SearchOutcome, KnowledgeSemanticError> {
-    let original = admission.request().snapshot();
     original.check()?;
-    admission.recheck()?;
     reader.recheck()?;
     let capture = reader.capture_semantic(options.limits.read).await?;
     let Some(resources) = resources else {
@@ -56,14 +56,11 @@ pub(crate) async fn query(
             empty,
         })));
     };
-    let mut service = resources
+    let service = resources
         .auth
         .issuer()
-        .capture_imported_knowledge_embedding_service(admission)?;
-    if !Arc::ptr_eq(original, service.original()?.snapshot()) {
-        return Err(KnowledgeSemanticError::ForeignRequest);
-    }
-    let metadata = crate::embedding_service::metadata(&mut service, &resources.execution()).await;
+        .service(admission, ServicePurpose::Embedding)?;
+    let metadata = crate::embedding_service::metadata(&service, &resources.execution()).await;
     capture.recheck()?;
     let metadata = metadata?;
     let dimensions =
@@ -91,8 +88,9 @@ pub(crate) async fn query(
     let output = if readiness == KnowledgeEmbeddingSearchReadiness::Ready {
         capture.recheck()?;
         let result = resources
-            .embed(
-                &mut service,
+            .embed_within(
+                original,
+                &service,
                 &metadata,
                 graphit_daemon::model_service::EmbedOperation {
                     input: EmbedInput::Query,
@@ -175,23 +173,24 @@ impl ImportedRerankContext<'_> {
             Ok(None)
         }
     }
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn score(
         &self,
-        admission: &ImportedKnowledgeReadAdmission<'_>,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
         config: &graphit_core::config::ConfigSnapshot,
         input: &super::search::Input,
         generation: &graphit_data::knowledge_index::KnowledgeGeneration,
         slugs: &[&str],
         selected: &graphit_data::knowledge_search::KnowledgeSelectedDocuments,
     ) -> Result<crate::search_rerank::RerankScores, KnowledgeSemanticError> {
-        let original = admission.request().snapshot();
         let texts = super::search::rerank_texts(selected, generation, slugs)
             .map_err(|error| KnowledgeSemanticError::Search(Box::new(error)))?;
-        let mut service = self
+        let service = self
             .auth
             .issuer()
-            .capture_imported_knowledge_rerank_service(admission)?;
-        let control = if service.mode()? == graphit_auth::ServiceMode::LocalAuthorized {
+            .service(admission, ServicePurpose::Rerank)?;
+        let control = if service.mode() == graphit_auth::ServiceMode::LocalAuthorized {
             let slot = match self.owner {
                 ImportedRerankOwner::Source { local_models, .. } => Arc::clone(local_models),
                 ImportedRerankOwner::Browser(server) => server.local_model_control()?,
@@ -206,7 +205,7 @@ impl ImportedRerankContext<'_> {
             graphit_hub::policy::HubResourcePolicy::resolve(config).map_err(io::Error::other)?;
         crate::search_rerank::run(
             original,
-            &mut service,
+            &service,
             control
                 .as_ref()
                 .map(|control| (control, self.auth.runtime().as_ref())),
@@ -221,7 +220,8 @@ impl ImportedRerankContext<'_> {
     }
     pub(crate) async fn copied(
         &self,
-        admission: &ImportedKnowledgeReadAdmission<'_>,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
         reader: &CapturedImportedKnowledge<'_>,
         input: &super::search::Input,
         limits: graphit_data::knowledge_index::KnowledgeIndexReadLimits,
@@ -230,9 +230,7 @@ impl ImportedRerankContext<'_> {
         let Some((generation, slugs)) = outcome.rerank_selection() else {
             return Ok(outcome);
         };
-        let Some(config) =
-            self.configuration(admission.request().snapshot(), input, slugs.len())?
-        else {
+        let Some(config) = self.configuration(original, input, slugs.len())? else {
             return Ok(outcome);
         };
         let capture = reader
@@ -244,7 +242,9 @@ impl ImportedRerankContext<'_> {
             .await
             .map_err(imported_source)?;
         let result = self
-            .score(admission, &config, input, generation, &slugs, &selected)
+            .score(
+                original, admission, &config, input, generation, &slugs, &selected,
+            )
             .await;
         capture.recheck().map_err(imported_source)?;
         let scores = result?;
@@ -252,14 +252,14 @@ impl ImportedRerankContext<'_> {
     }
     pub(crate) async fn snapshot(
         &self,
-        admission: &ImportedKnowledgeReadAdmission<'_>,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
         capture: &graphit_data::knowledge_embeddings::KnowledgeEmbeddingSnapshotCapture,
         input: &super::search::Input,
         outcome: SearchOutcome,
         mut guard: impl FnMut()
             -> Result<(), graphit_data::knowledge_embeddings::KnowledgeEmbeddingError>,
     ) -> Result<SearchOutcome, KnowledgeSemanticError> {
-        let original = admission.request().snapshot();
         let Some((generation, slugs)) = outcome.rerank_selection() else {
             return Ok(outcome);
         };
@@ -271,10 +271,11 @@ impl ImportedRerankContext<'_> {
             .await
             .map_err(|error| KnowledgeSemanticError::Search(Box::new(error)))?;
         let result = self
-            .score(admission, &config, input, generation, &slugs, &selected)
+            .score(
+                original, admission, &config, input, generation, &slugs, &selected,
+            )
             .await;
         capture.recheck_guarded(original, &mut guard)?;
-        admission.recheck()?;
         let scores = result?;
         Ok(SearchOutcome::Reranked(Box::new(outcome), scores))
     }

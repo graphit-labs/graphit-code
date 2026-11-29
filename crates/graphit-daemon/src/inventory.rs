@@ -8,7 +8,8 @@
 //! }
 //! ```
 #![cfg(target_os = "linux")]
-use graphit_auth::{AuthError, ProjectWriteAdmission, ProjectWriteOperation};
+use graphit_auth::{AuthError, Permission, Principal, authorize};
+use graphit_core::module_settings::Module;
 use graphit_core::{
     file_io::SnapshotContext,
     git_checkout::GitCheckout,
@@ -137,28 +138,8 @@ impl From<KnowledgeInventoryCause> for Box<KnowledgeInventoryError> {
     }
 }
 
-fn check_admission(
-    original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
-) -> Result<(), KnowledgeInventoryCause> {
-    original.check().map_err(KnowledgeInventoryCause::Request)?;
-    if admission.operation() != ProjectWriteOperation::Knowledge {
-        return Err(KnowledgeInventoryCause::Data(
-            KnowledgeIndexError::WrongAdmission,
-        ));
-    }
-    let request = admission
-        .request()
-        .map_err(KnowledgeInventoryCause::Admission)?;
-    if !Arc::ptr_eq(original, request.snapshot()) {
-        return Err(KnowledgeInventoryCause::Data(
-            KnowledgeIndexError::DifferentRequest,
-        ));
-    }
-    admission
-        .recheck()
-        .map_err(KnowledgeInventoryCause::Admission)?;
-    Ok(())
+fn check_request(original: &SnapshotContext) -> Result<(), KnowledgeInventoryCause> {
+    original.check().map_err(KnowledgeInventoryCause::Request)
 }
 
 struct RetentionFailure {
@@ -203,18 +184,17 @@ fn check_publication(
 fn retain_confirmed(
     store: &GlobalProjectInventory,
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
     observation: &ProjectInventoryObservation,
     versions: &[&str],
 ) -> Result<Vec<RetainedVersion>, RetentionFailure> {
     let mut retained = Vec::with_capacity(versions.len());
     let result = (|| {
-        check_admission(original, admission)?;
+        check_request(original)?;
         let mut writer = store
             .writer(original)
             .map_err(KnowledgeInventoryCause::Inventory)?;
         for &version in versions {
-            check_admission(original, admission)?;
+            check_request(original)?;
             let changed = writer
                 .retain_version(observation, version)
                 .map_err(KnowledgeInventoryCause::Inventory)?;
@@ -243,15 +223,16 @@ pub async fn publish_knowledge_and_retain(
     input: KnowledgeInventoryInput<'_>,
     limits: KnowledgeInventoryLimits,
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     rows: &PreparedKnowledgeDocumentRows<'_, '_>,
 ) -> Result<KnowledgeInventoryPublication, Box<KnowledgeInventoryError>> {
     use KnowledgeInventoryCause as Cause;
-    check_admission(original, admission)?;
+    check_request(original)?;
+    authorize(principal, Permission::MutateModule(Module::Knowledge)).map_err(Cause::Admission)?;
     if input.installation.brand().key() != input.project.brand().key() {
         return Err(Cause::Identity(io::ErrorKind::InvalidInput.into()).into());
     }
-    let project = admission.project().map_err(Cause::Admission)?;
+    let project = principal.project().map_err(Cause::Admission)?;
     let selection = project.version;
     let graphit_core::artifact_store::StoreOwner::Project {
         project_id: expected,
@@ -270,10 +251,10 @@ pub async fn publish_knowledge_and_retain(
     let store = GlobalProjectInventory::at(input.installation, limits.inventory_bytes)
         .map_err(Cause::Inventory)?;
     store.load(original).map_err(Cause::Inventory)?;
-    check_admission(original, admission)?;
+    check_request(original)?;
     match graphit_data::knowledge_index::publish_native_authored(
         original,
-        admission,
+        principal,
         rows,
         limits.data,
     )
@@ -292,7 +273,7 @@ pub async fn publish_knowledge_and_retain(
             if publication.named.is_some() && selection.version() != selection.default_version() {
                 versions.push(selection.version());
             }
-            match retain_confirmed(&store, original, admission, &observation, &versions) {
+            match retain_confirmed(&store, original, &observation, &versions) {
                 Ok(retained) => Ok(KnowledgeInventoryPublication {
                     publication,
                     retained,
@@ -315,7 +296,6 @@ pub async fn publish_knowledge_and_retain(
                     retain_confirmed(
                         &store,
                         original,
-                        admission,
                         &observation,
                         &[selection.default_version()],
                     )

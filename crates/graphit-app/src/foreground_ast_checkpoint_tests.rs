@@ -386,7 +386,6 @@ async fn fixture(tables: usize) -> TestResult<Fixture> {
             base: ConfigSnapshot::new(source.policy().installation.brand(), [])?,
             policy: owner.policy.clone(),
 
-            binding: NativeBinding::KiroV3,
             environment: Vec::new(),
         },
         request.snapshot(),

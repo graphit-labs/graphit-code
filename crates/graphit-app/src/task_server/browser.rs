@@ -1,14 +1,7 @@
 //! Browser identity and fresh PROJECT admission for the existing typed Task reader.
 use super::*;
 use axum::response::{IntoResponse, Response};
-use graphit_auth::broker::{
-    BrokerVerifier,
-    oauth::web::AuthenticatedWebCaller,
-    project_access::{
-        BrokerProjectAccess, BrokerProjectCaller, BrokerProjectError, BrokerProjectScope,
-        BrokerRecordRead, BrokerRecordWrite,
-    },
-};
+use graphit_auth::broker::project_access::{BrokerProjectAccess, BrokerProjectError};
 
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod user_memory_fixture;
@@ -57,7 +50,6 @@ enum Kind {
     MemorySearch(Box<crate::foreground_memory::search::Error>),
     Knowledge(crate::foreground_knowledge::Failure),
     Project(BrokerProjectError),
-    UserCapture(Box<crate::foreground_user_memory::CaptureError>),
     Records(crate::reference_explorer::Failure),
 }
 impl ReadFailure {
@@ -171,7 +163,6 @@ impl IntoResponse for ReadFailure {
                     ) => "request_cancelled_or_expired",
                     E::WrongAdmission => "wrong_admission",
                     E::NotFound => "memory_not_found",
-                    E::DifferentRequest => "different_original_request",
                     E::IncompleteCorpus => "incomplete_corpus",
                     E::Limit(_) => "memory_read_limit",
                     E::Invalid(_) => "invalid_memory_corpus",
@@ -239,7 +230,6 @@ impl IntoResponse for ReadFailure {
                         K::Request(ref error) if error.kind()==std::io::ErrorKind::InvalidData=>"invalid_knowledge_corpus",
                         K::Request(_)=>"knowledge_index_failure",
                         K::Projection(graphit_data::knowledge_document_projection::KnowledgeDocumentProjectionError::Request(_))=>"request_cancelled_or_expired",
-                        K::WrongAdmission=>"wrong_admission",K::DifferentRequest=>"different_original_request",
                         K::LimitExceeded(_)=>"knowledge_read_limit",K::Overflow(_)=>"knowledge_read_overflow",
                         K::InvalidField(_)|K::DuplicateSlug=>"invalid_knowledge_corpus",
                         K::Arrow(_)=>"arrow_failure",
@@ -250,34 +240,6 @@ impl IntoResponse for ReadFailure {
                 let error = Failure::new(code);
                 (status.unwrap_or_else(|| error.status()), error)
             }
-            Kind::UserCapture(error) => {
-                use crate::foreground_user_memory::CaptureError as E;
-                use graphit_auth::{ServiceUseError, profile::ProfileError};
-                let (status, code) = match *error {
-                    E::Auth(_) => (StatusCode::FORBIDDEN, "authentication_or_permission_denied"),
-                    E::Subject(ServiceUseError::Profile(
-                        ProfileError::Cancelled | ProfileError::Deadline,
-                    )) => (StatusCode::REQUEST_TIMEOUT, "request_cancelled_or_expired"),
-                    E::Subject(ServiceUseError::Broker(_)) => {
-                        (StatusCode::UNAUTHORIZED, "invalid_web_identity")
-                    }
-                    E::Subject(ServiceUseError::Store(_)) => (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "authentication_store_failure",
-                    ),
-                    E::Subject(_) => (StatusCode::FORBIDDEN, "authentication_or_permission_denied"),
-                    E::Physical(e)
-                        if matches!(
-                            e.kind(),
-                            std::io::ErrorKind::Interrupted | std::io::ErrorKind::TimedOut
-                        ) =>
-                    {
-                        (StatusCode::REQUEST_TIMEOUT, "request_cancelled_or_expired")
-                    }
-                    E::Physical(_) => (StatusCode::INTERNAL_SERVER_ERROR, "user_capture_failure"),
-                };
-                (status, Failure::new(code))
-            }
             Kind::Project(error) => {
                 let (status, code) = match error {
                     BrokerProjectError::Authentication(_) => {
@@ -286,10 +248,6 @@ impl IntoResponse for ReadFailure {
                     BrokerProjectError::Denied | BrokerProjectError::Authority(_) => {
                         (StatusCode::FORBIDDEN, "project_access_denied")
                     }
-                    BrokerProjectError::Store(_) => (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "authentication_store_failure",
-                    ),
                     BrokerProjectError::Network(_) => {
                         (StatusCode::BAD_GATEWAY, "project_network_failure")
                     }
@@ -317,11 +275,11 @@ impl TaskServer {
         })
     }
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-    pub(crate) async fn local_record_references<'a>(
-        &'a self,
+    pub(crate) async fn local_record_references(
+        &self,
         arguments: Arguments,
-        caller: &'a graphit_auth::AuthenticatedCaller<'a>,
-        original: &'a RequestContext<'a>,
+        caller: &graphit_auth::Principal,
+        original: &RequestContext<'_>,
     ) -> Result<BrowserReadOutput, ReadFailure> {
         let snapshot = self.record_snapshot()?;
         crate::foreground_record_references::read(
@@ -372,6 +330,10 @@ impl TaskServer {
         )
         .unwrap()
     }
+    /// The installation's issuer, to authenticate callers of composed routes.
+    pub(crate) fn issuer(&self) -> &graphit_auth::RoleIssuer {
+        self.0.auth.issuer()
+    }
     pub(crate) fn browser_policy(&self) -> (ContentLimits, Duration, CancellationToken) {
         (
             self.0.policy.content,
@@ -379,18 +341,18 @@ impl TaskServer {
             self.0.stop.clone(),
         )
     }
-    pub(crate) async fn read_broker<'a>(
-        &'a self,
+    /// `principal` is a signed-in Web user; PROJECT access is asked of the Broker per call.
+    pub(crate) async fn read_broker(
+        &self,
         arguments: Arguments,
         operation: &str,
-        identity: (&'a AuthenticatedWebCaller<'a>, &'a BrokerVerifier, &'a str),
-        backend: &'a BrokerProjectAccess,
-        original: &'a RequestContext<'a>,
+        principal: &graphit_auth::Principal,
+        backend: &BrokerProjectAccess,
+        original: &RequestContext<'_>,
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))] ask: Option<
             crate::foreground_knowledge::ask::Transport,
         >,
     ) -> Result<BrowserReadOutput, ReadFailure> {
-        let (caller, verifier, provider) = identity;
         let failure = |code| ReadFailure::task(Failure::new(code));
         if self.0.stop.is_cancelled() {
             return Err(failure("stopped"));
@@ -401,7 +363,7 @@ impl TaskServer {
             return crate::foreground_record_references::read(
                 self.record_resources(&snapshot),
                 arguments,
-                crate::foreground_record_references::ReferenceCaller::Web(identity, backend),
+                crate::foreground_record_references::ReferenceCaller::Web(principal, backend),
                 original,
             )
             .await
@@ -420,7 +382,7 @@ impl TaskServer {
             return crate::reference_explorer::read(
                 self.record_resources(&snapshot),
                 arguments,
-                identity,
+                principal,
                 original,
                 || self.memory_model(),
             )
@@ -437,15 +399,15 @@ impl TaskServer {
                 return Err(failure("invalid_arguments"));
             }
             let module = if operation == "memory_contexts" {
-                ProjectReadModule::Memory
+                Module::Memory
             } else {
-                ProjectReadModule::Knowledge
+                Module::Knowledge
             };
             let snapshot = self.record_snapshot()?;
             return crate::reference_explorer::contexts(
                 self.record_resources(&snapshot),
                 module,
-                identity,
+                principal,
                 backend,
                 original,
             )
@@ -466,35 +428,15 @@ impl TaskServer {
                     .ok_or_else(|| failure("invalid_arguments"))?,
             )
             .map_err(|_| failure("invalid_arguments"))?;
-            let issuer = self.0.auth.issuer();
-            let scope = crate::foreground_user_memory::capture(
-                issuer,
-                self.0.auth.installation(),
-                caller,
-                verifier,
-                original,
-            )
-            .map_err(|e| ReadFailure(Kind::UserCapture(Box::new(e))))?;
-
+            let denied = |e| ReadFailure::task(Failure::auth(e));
+            principal.user().map_err(denied)?;
             let query = match query {
                 crate::foreground_memory::Query::Mutation(input) => {
-                    let admission = issuer
-                        .admit_web_user_memory_write(
-                            caller,
-                            verifier,
-                            original,
-                            provider,
-                            &scope,
-                            graphit_auth::UserMemoryWriteOperation::Memory,
-                        )
-                        .map_err(|e| {
-                            ReadFailure(Kind::UserCapture(Box::new(
-                                crate::foreground_user_memory::CaptureError::Auth(e),
-                            )))
-                        })?;
+                    authorize(principal, Permission::MutateUser).map_err(denied)?;
+                    authorize(principal, Permission::WriteMemory).map_err(denied)?;
                     return Box::pin(crate::foreground_memory::mutation::user(
                         original.snapshot(),
-                        &admission,
+                        principal,
                         &self.0.policy,
                         *input,
                     ))
@@ -504,19 +446,14 @@ impl TaskServer {
                 }
                 query => query,
             };
-            let admission = issuer
-                .admit_web_user_memory_read(caller, verifier, original, provider, &scope)
-                .map_err(|e| {
-                    ReadFailure(Kind::UserCapture(Box::new(
-                        crate::foreground_user_memory::CaptureError::Auth(e),
-                    )))
-                })?;
+            authorize(principal, Permission::ReadUser).map_err(denied)?;
+            authorize(principal, Permission::Read(Module::Memory)).map_err(denied)?;
             let bytes = match query {
                 crate::foreground_memory::Query::Search(input) => {
                     let resources = self.memory_model().map_err(|_| failure("model_failure"))?;
                     Box::pin(crate::foreground_memory::search::user(
                         original,
-                        &admission,
+                        principal,
                         &self.0.policy,
                         input,
                         resources.as_deref(),
@@ -526,18 +463,13 @@ impl TaskServer {
                 }
                 query => Box::pin(crate::foreground_user_memory::read(
                     original.snapshot(),
-                    &admission,
+                    principal,
                     &self.0.policy,
                     query,
                 ))
                 .await
                 .map_err(ReadFailure::memory)?,
             };
-            admission.recheck().map_err(|e| {
-                ReadFailure(Kind::UserCapture(Box::new(
-                    crate::foreground_user_memory::CaptureError::Auth(e),
-                )))
-            })?;
             original
                 .snapshot()
                 .check()
@@ -564,7 +496,7 @@ impl TaskServer {
                 let BrowserReadOutput::Json(value) = Box::pin(self.read_selected_broker(
                     selected,
                     None,
-                    identity,
+                    principal,
                     backend,
                     original,
                     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -668,7 +600,7 @@ impl TaskServer {
         Box::pin(self.read_selected_broker(
             &snapshot.projects[selected],
             input,
-            (caller, verifier, provider),
+            principal,
             backend,
             original,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -677,17 +609,17 @@ impl TaskServer {
         .await
     }
 
-    async fn read_selected_broker<'a>(
-        &'a self,
+    async fn read_selected_broker(
+        &self,
         selected: &(
             graphit_core::project_paths::ProjectPaths,
             graphit_core::project_identity::ProjectId,
             graphit_core::version_context::VersionContext,
         ),
         input: Option<BrowserReadInput>,
-        (caller, verifier, provider): (&'a AuthenticatedWebCaller<'a>, &'a BrokerVerifier, &'a str),
-        backend: &'a BrokerProjectAccess,
-        original: &'a RequestContext<'a>,
+        web: &graphit_auth::Principal,
+        backend: &BrokerProjectAccess,
+        original: &RequestContext<'_>,
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))] ask: Option<
             crate::foreground_knowledge::ask::Transport,
         >,
@@ -719,24 +651,20 @@ impl TaskServer {
             match input {
                 Some(BrowserReadInput::Memory(query)) => match *query {
                     crate::foreground_memory::Query::Mutation(input) => {
-                        let authority = ProjectRecordAuthority::new(self.0.auth.issuer());
-                        let admission = authority
-                            .admit_broker_write(BrokerRecordWrite {
-                                caller,
-                                verifier,
+                        let admission = self
+                            .0
+                            .auth
+                            .issuer()
+                            .broker_project(
+                                web,
                                 backend,
-                                original,
-                                scope: BrokerProjectScope {
-                                    installation: self.0.auth.installation(),
-                                    project: ProjectSelection {
-                                        scope: &project,
-                                        version,
-                                    },
-                                    providers: &[],
+                                ProjectSelection {
+                                    scope: &project,
+                                    version,
                                 },
-                                provider,
-                                operation: graphit_auth::ProjectWriteOperation::Memory,
-                            })
+                                Permission::WriteMemory,
+                                original,
+                            )
                             .await
                             .map_err(ReadFailure::project)?;
                         // Keep the native writer's state on the heap instead of embedding
@@ -765,30 +693,26 @@ impl TaskServer {
                 input => input,
             };
         let module = match &input {
-            Some(BrowserReadInput::Memory(_)) => ProjectReadModule::Memory,
-            Some(BrowserReadInput::Knowledge(_)) => ProjectReadModule::Knowledge,
+            Some(BrowserReadInput::Memory(_)) => Module::Memory,
+            Some(BrowserReadInput::Knowledge(_)) => Module::Knowledge,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            Some(BrowserReadInput::KnowledgeAsk(_)) => ProjectReadModule::Knowledge,
-            _ => ProjectReadModule::Task,
+            Some(BrowserReadInput::KnowledgeAsk(_)) => Module::Knowledge,
+            _ => Module::Task,
         };
-        let authority = ProjectRecordAuthority::new(self.0.auth.issuer());
-        let admission = authority
-            .admit_broker_read(BrokerRecordRead {
-                caller: BrokerProjectCaller::Web(caller),
-                verifier,
+        let admission = self
+            .0
+            .auth
+            .issuer()
+            .broker_project(
+                web,
                 backend,
-                original,
-                scope: BrokerProjectScope {
-                    installation: self.0.auth.installation(),
-                    project: ProjectSelection {
-                        scope: &project,
-                        version,
-                    },
-                    providers: &[],
+                ProjectSelection {
+                    scope: &project,
+                    version,
                 },
-                provider,
-                module,
-            })
+                Permission::Read(module),
+                original,
+            )
             .await
             .map_err(ReadFailure::project)?;
         let input = match input {
@@ -809,7 +733,6 @@ impl TaskServer {
                             self.0.live_projects.is_active(paths, *id, version),
                             Ok(true)
                         )
-                        && admission.recheck().is_ok()
                 };
                 if !allowed() {
                     return Err(failure("authentication_or_permission_denied"));
@@ -829,12 +752,12 @@ impl TaskServer {
                 {
                     resources = None;
                 }
-                let mut embedding_service = match resources.as_deref() {
+                let embedding_service = match resources.as_deref() {
                     Some(resources) => Some(
                         resources
                             .auth
                             .issuer()
-                            .capture_web_embedding_service(caller, &admission, original)
+                            .service(&admission, graphit_auth::ServicePurpose::Embedding)
                             .map_err(|error| {
                                 ReadFailure::knowledge(
                                     crate::knowledge_semantic::KnowledgeSemanticError::from(error)
@@ -867,7 +790,7 @@ impl TaskServer {
                     crate::source_server::knowledge_ask::QuestionRetrieval {
                         content: self.0.policy.content,
                         instruction: &instruction,
-                        model: resources.as_deref().zip(embedding_service.as_mut()).map(
+                        model: resources.as_deref().zip(embedding_service.as_ref()).map(
                             |(resources, service)| {
                                 crate::foreground_knowledge::search::QuestionModel {
                                     resources,
@@ -911,7 +834,6 @@ impl TaskServer {
                 };
                 let bytes = crate::foreground_knowledge::read(
                     original,
-                    crate::foreground_knowledge::search::ReadIdentity::Web(caller),
                     &admission,
                     &self.0.policy,
                     &selection()?,
@@ -921,9 +843,6 @@ impl TaskServer {
                 )
                 .await
                 .map_err(ReadFailure::knowledge)?;
-                admission
-                    .recheck()
-                    .map_err(|e| ReadFailure::task(Failure::auth(e)))?;
                 if self.0.stop.is_cancelled() {
                     return Err(failure("stopped"));
                 }
@@ -956,9 +875,6 @@ impl TaskServer {
                     .await
                     .map_err(ReadFailure::memory)?,
                 };
-                admission
-                    .recheck()
-                    .map_err(|e| ReadFailure::task(Failure::auth(e)))?;
                 if self.0.stop.is_cancelled() {
                     return Err(failure("stopped"));
                 }
@@ -984,16 +900,22 @@ impl TaskServer {
                         self.0
                             .auth
                             .issuer()
-                            .capture_web_embedding_service(caller, &admission, original)
+                            .service(&admission, graphit_auth::ServicePurpose::Embedding)
                             .map_err(|_| failure("authentication_or_permission_denied"))?,
                     )
                 } else {
                     None
                 };
-                let output =
-                    super::execute_task_read(&self.0, paths, *input, original, &admission, service)
-                        .await
-                        .map_err(ReadFailure::task)?;
+                let output = super::execute_task_read(
+                    &self.0,
+                    paths,
+                    *input,
+                    original,
+                    &admission,
+                    service.as_ref(),
+                )
+                .await
+                .map_err(ReadFailure::task)?;
                 let output = super::bounded_value(output, self.0.policy.content.max_output_bytes)
                     .map_err(|error| {
                     failure(
@@ -1022,9 +944,6 @@ impl TaskServer {
             }
         };
         self.check_browser_response(&value)?;
-        admission
-            .recheck()
-            .map_err(|e| ReadFailure::task(Failure::auth(e)))?;
         if self.0.stop.is_cancelled() {
             return Err(failure("stopped"));
         }
@@ -1069,18 +988,17 @@ mod response_tests {
     use graphit_records::memory_store::MemoryStoreError;
 
     #[tokio::test]
-    async fn nested_store_interruption_preserves_memory_http_status_and_code() {
+    async fn profile_interruption_preserves_memory_http_status_and_code() {
         use crate::foreground_memory::search::Error;
-        use graphit_auth::{ServiceUseError, store::AuthStoreError};
-        use graphit_core::auth_document::AuthDocumentError;
+        use graphit_auth::{ServiceUseError, profile::ProfileError};
         for (cause, interrupted) in [
-            (AuthDocumentError::Cancelled, true),
-            (AuthDocumentError::Deadline, true),
-            (AuthDocumentError::Denied, false),
-            (AuthDocumentError::Conflict, false),
+            (ProfileError::Cancelled, true),
+            (ProfileError::Deadline, true),
+            (ProfileError::Missing, false),
+            (ProfileError::Conflict, false),
         ] {
             for model in [false, true] {
-                let service = ServiceUseError::Store(AuthStoreError::Core(cause));
+                let service = ServiceUseError::Profile(cause);
                 let error = if model {
                     Error::Model(crate::embedding_service::EmbeddingServiceError::Service(
                         service,

@@ -4,15 +4,10 @@ pub mod broker;
 pub mod device;
 pub use args::*;
 use graphit_auth::{
-    profile::{
-        AiService, LocalCredentials, LocalS3, ProfileExpectation, ProviderConfig, ProviderKind,
-        Secret,
-    },
-    profile_manager::{
-        LocalProfileInput, NativeProfileManager, ProfileManagerAuthority, ProfileManagerError,
-    },
+    profile::{AiService, LocalCredentials, LocalS3, ProviderConfig, ProviderKind, Secret},
+    profile_manager::{LocalProfileInput, NativeProfileManager, ProfileManagerError},
+    store::AuthPublicationEffect,
 };
-use graphit_core::auth_document::publication::AuthPublicationEffect;
 use serde_json::{Value, json};
 use std::fmt;
 
@@ -27,7 +22,6 @@ pub enum CommandError {
     Profile(ProfileManagerError),
     InvalidInput(&'static str),
     NotFound,
-    Conflict,
 }
 impl fmt::Display for CommandError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -35,7 +29,6 @@ impl fmt::Display for CommandError {
             Self::Profile(error) => error.fmt(f),
             Self::InvalidInput(message) => f.write_str(message),
             Self::NotFound => f.write_str("provider or profile not found"),
-            Self::Conflict => f.write_str("authentication document revision changed"),
         }
     }
 }
@@ -52,22 +45,13 @@ impl From<ProfileManagerError> for CommandError {
         Self::Profile(error)
     }
 }
-fn revision(actual: u64, expected: Option<u64>) -> Result<u64, CommandError> {
-    if expected.is_some_and(|expected| expected != actual) {
-        Err(CommandError::Conflict)
-    } else {
-        Ok(actual)
-    }
-}
-
-/// Does not bootstrap an issuer, manufacture a parent or replace the authority's original request.
-pub fn execute<'a>(
+/// Run one profile command through a manager the caller authorized.
+pub fn execute(
     command: Command,
-    manager: &'a NativeProfileManager<'a>,
-    authority: ProfileManagerAuthority<'a>,
+    manager: &NativeProfileManager<'_>,
     now: i64,
 ) -> Result<CommandResult, CommandError> {
-    let snapshot = manager.begin(authority)?;
+    let snapshot = manager.snapshot()?;
     let document_revision = snapshot.revision();
     let publication = match command {
         Command::Provider(arguments) => match arguments.command {
@@ -85,55 +69,29 @@ pub fn execute<'a>(
                     json!({"revision": document_revision, "name": p.name(), "provider_revision": p.revision(), "created_at": p.created_at(), "updated_at": p.updated_at(), "config": provider(p.config())}),
                 ));
             }
-            ProviderCommand::Add {
-                name,
-                kind,
-                fields,
-                expected_revision,
-            } => {
-                let expected = revision(document_revision, expected_revision)?;
+            ProviderCommand::Add { name, kind, fields } => {
                 let config = fields
                     .apply(Some(kind), None)
                     .map_err(CommandError::InvalidInput)?;
-                manager.add_provider(snapshot, name, config, expected, now)?
+                manager.add_provider(name, config, now)?
             }
-            ProviderCommand::Update {
-                name,
-                kind,
-                fields,
-                expected_revision,
-            } => {
-                let expected = revision(document_revision, expected_revision)?;
+            ProviderCommand::Update { name, kind, fields } => {
                 let p = snapshot
                     .providers()
                     .find(|p| p.name() == name)
                     .ok_or(CommandError::NotFound)?;
-                let provider_revision = p.revision();
                 let config = fields
                     .apply(kind, Some(p.config()))
                     .map_err(CommandError::InvalidInput)?;
-                manager.update_provider(
-                    snapshot,
-                    &name,
-                    config,
-                    expected,
-                    provider_revision,
-                    now,
-                )?
+                manager.update_provider(&name, config, now)?
             }
-            ProviderCommand::Remove {
-                name,
-                cascade,
-                yes,
-                expected_revision,
-            } => {
+            ProviderCommand::Remove { name, cascade, yes } => {
                 if !yes {
                     return Err(CommandError::InvalidInput(
                         "provider removal requires --yes",
                     ));
                 }
-                let expected = revision(document_revision, expected_revision)?;
-                manager.remove_provider(snapshot, &name, cascade, expected)?
+                manager.remove_provider(&name, cascade)?
             }
         },
         Command::Account(arguments) => match arguments.command {
@@ -158,13 +116,7 @@ pub fn execute<'a>(
                     json!({"revision": document_revision, "profile": data}),
                 ));
             }
-            AccountCommand::Use {
-                profile,
-                expected_revision,
-            } => {
-                let expected = revision(document_revision, expected_revision)?;
-                manager.activate(snapshot, &profile, expected)?
-            }
+            AccountCommand::Use { profile } => manager.activate(&profile)?,
         },
         Command::Login(input) => {
             if input.device {
@@ -177,18 +129,9 @@ pub fn execute<'a>(
                     "--s3-disabled requires native Broker login",
                 ));
             }
-            let expected = ProfileExpectation {
-                document_revision: revision(document_revision, input.expected_revision)?,
-                provider_revision: snapshot
-                    .providers()
-                    .find(|p| p.name() == input.provider)
-                    .ok_or(CommandError::NotFound)?
-                    .revision(),
-                profile_revision: snapshot
-                    .profiles()
-                    .find(|p| p.name() == input.profile)
-                    .map(|p| p.revision()),
-            };
+            if snapshot.providers().all(|p| p.name() != input.provider) {
+                return Err(CommandError::NotFound);
+            }
             if input.anonymous && input.username.is_some() {
                 return Err(CommandError::InvalidInput(
                     "anonymous local login cannot supply a username",
@@ -217,7 +160,6 @@ pub fn execute<'a>(
                 ))?
             };
             manager.install_local(
-                snapshot,
                 LocalProfileInput {
                     name: input.profile,
                     provider: input.provider,
@@ -233,7 +175,6 @@ pub fn execute<'a>(
                         s3,
                     },
                 },
-                expected,
                 now,
             )?
         }
@@ -242,10 +183,7 @@ pub fn execute<'a>(
                 "refresh requires the native Broker executor",
             ));
         }
-        Command::Logout(input) => {
-            let expected = revision(document_revision, input.expected_revision)?;
-            manager.logout(snapshot, input.profile.as_deref(), expected)?
-        }
+        Command::Logout(input) => manager.logout(input.profile.as_deref())?,
     };
     Ok(CommandResult::Publication(publication))
 }

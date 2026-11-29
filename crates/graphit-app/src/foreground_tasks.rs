@@ -11,7 +11,7 @@ use graphit_auth::{
         project_access::{BrokerProjectAccess, ProjectAccessPolicy},
     },
     profile::ProviderKind,
-    profile_manager::{NativeProfileManager, ProfileManagerAuthority},
+    profile_manager::NativeProfileManager,
 };
 use graphit_core::{
     config::{ConfigKey, ConfigSnapshot, ConfigSource},
@@ -296,29 +296,10 @@ impl ForegroundTasks {
     ) -> io::Result<Self> {
         original.snapshot().check()?;
         let (providers, backend) = {
-            let key = auth
-                .runtime()
-                .check(original.snapshot())
+            let caller = auth.issuer().installation_principal();
+            let manager = NativeProfileManager::new(auth.issuer(), &caller, original)
                 .map_err(io::Error::other)?;
-            let raw =
-                std::str::from_utf8(key.secret(original.snapshot()).map_err(io::Error::other)?)
-                    .map_err(io::Error::other)?;
-            let caller = auth
-                .issuer()
-                .authenticate_runtime(raw, original)
-                .map_err(io::Error::other)?;
-            let session = auth
-                .issuer()
-                .bootstrap_admin(&caller)
-                .map_err(io::Error::other)?;
-            let parent = auth
-                .issuer()
-                .admin_parent(&caller, &session)
-                .map_err(io::Error::other)?;
-            let manager = NativeProfileManager::new(auth.issuer());
-            let snapshot = manager
-                .begin(ProfileManagerAuthority::Admin(&parent))
-                .map_err(io::Error::other)?;
+            let snapshot = manager.snapshot().map_err(io::Error::other)?;
             let records: Vec<_> = snapshot.providers().collect();
             let mut providers = Vec::with_capacity(captured.config.providers.len());
             let mut endpoint: Option<String> = None;

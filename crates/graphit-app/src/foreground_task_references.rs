@@ -3,7 +3,7 @@ use crate::task_server::{
     TaskPolicy,
     request::{Arguments, Selection},
 };
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::{
     file_io::SnapshotContext, native_path::NativePath, project_identity::ProjectId,
 };
@@ -155,7 +155,7 @@ fn href(observation: &TaskReferenceResolution) -> Result<Option<String>, TaskSto
 
 pub(crate) async fn read(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    admission: &Principal,
     policy: &TaskPolicy,
     query: TaskReferencesQuery,
 ) -> Result<Value, TaskStoreError> {

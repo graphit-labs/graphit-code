@@ -2,10 +2,7 @@
 use super::*;
 use crate::knowledge_export::{KnowledgeTextExportError, KnowledgeTextExportOutcome};
 use crate::knowledge_export_entry::Format;
-use graphit_auth::{
-    AuthenticatedCaller, ExternalEffect, Obligation, Permission, ProjectReadModule,
-    ProjectRecordAuthority,
-};
+use graphit_auth::{ExternalEffect, Permission, Principal, authorize};
 use graphit_core::{
     artifact_store::{
         CopyPolicy, PayloadMode, RetainedBytesLimits, RetainedFileSet, SnapshotPolicy,
@@ -243,20 +240,13 @@ impl std::error::Error for ImportedNativePublishedFailure {
     }
 }
 
-fn check_external(
-    caller: &AuthenticatedCaller<'_>,
-    request: &RequestContext<'_>,
-) -> io::Result<()> {
+fn check_external(caller: &Principal, request: &RequestContext<'_>) -> io::Result<()> {
     request.check()?;
-    if !std::ptr::eq(caller.request(), request)
-        || caller
-            .authorize(Permission::External(ExternalEffect::PublishedFilesystem))
-            .map_err(|cause| export_error(cause, request))?
-            != Obligation::Unconditional
-    {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(())
+    authorize(
+        caller,
+        Permission::External(ExternalEffect::PublishedFilesystem),
+    )
+    .map_err(|cause| export_error(cause, request))
 }
 
 fn read_limits(state: &State) -> io::Result<KnowledgeIndexReadLimits> {
@@ -394,7 +384,7 @@ async fn export_imported_native(
     reader: &graphit_knowledge::imported_knowledge::CapturedImportedKnowledge<'_>,
     destination: NativePath,
     limits: KnowledgeIndexReadLimits,
-    caller: &AuthenticatedCaller<'_>,
+    caller: &Principal,
     request: &RequestContext<'_>,
 ) -> io::Result<Value> {
     use graphit_hub::native_package::{self, PackageKind};
@@ -495,9 +485,9 @@ async fn execute(
     }
     let issuer = state.auth.issuer();
     let caller = if local {
-        issuer.authenticate_local(credential, request)
+        issuer.authenticate_local(credential)
     } else {
-        issuer.authenticate_runtime(credential, request)
+        issuer.authenticate_runtime(credential)
     }
     .map_err(|cause| io::Error::new(io::ErrorKind::PermissionDenied, cause))?;
     if let Some(crate::reference_explorer::SourceKey::ImportedKnowledge { artifact }) =
@@ -518,16 +508,12 @@ async fn execute(
         let limits = read_limits(state)?;
         if let Some(format) = text_format(input.format, state.policy.installation.brand()) {
             let result = crate::knowledge_export::export_imported_text_authenticated(
-                issuer,
                 &caller,
-                crate::knowledge_export::ImportedKnowledgeTextSource {
-                    installation: state.auth.installation(),
-                    input: ImportedKnowledgeInput {
-                        registry: &state.policy.registry,
-                        id: &id,
-                        version: &version,
-                        context_alias: artifact.context_alias.as_deref(),
-                    },
+                ImportedKnowledgeInput {
+                    registry: &state.policy.registry,
+                    id: &id,
+                    version: &version,
+                    context_alias: artifact.context_alias.as_deref(),
                 },
                 request,
                 crate::knowledge_export::KnowledgeTextExportRequest {
@@ -541,11 +527,9 @@ async fn execute(
             let current = check_external(&caller, request);
             return text_result(result, input.output, current, request, input.format);
         }
-        let admission = issuer
-            .admit_authenticated_imported_knowledge_read(&caller, state.auth.installation())
-            .map_err(|cause| export_error(cause, request))?;
         let opened = open_imported_knowledge(
-            &admission,
+            original,
+            &caller,
             ImportedKnowledgeInput {
                 registry: &state.policy.registry,
                 id: &id,
@@ -558,9 +542,6 @@ async fn execute(
         .map_err(|cause| export_error(cause, request))?;
         return match &opened {
             ImportedKnowledgeOpen::RegistryAbsent => {
-                admission
-                    .recheck()
-                    .map_err(|cause| export_error(cause, request))?;
                 check_external(&caller, request)?;
                 Ok(json!({"status":"registry_absent","format":Format::Native}))
             }
@@ -572,30 +553,21 @@ async fn execute(
     let (paths, id, version) = selection.ok_or(io::ErrorKind::InvalidInput)?;
     let live = PublicationScope::project(paths, *id)?;
 
-    let scope = ScopeInput {
-        installation: state.auth.installation(),
-        project: Some(ProjectSelection {
+    let admission = caller
+        .with_project(ProjectSelection {
             scope: &live,
             version,
-        }),
-        providers: &[],
-        binding: state.policy.binding,
-        global_version: "",
-    };
+        })
+        .map_err(|cause| io::Error::new(io::ErrorKind::PermissionDenied, cause))?;
     let limits = read_limits(state)?;
     match input.format {
         Format::Native => {
-            let authority = ProjectRecordAuthority::new(issuer);
-            let admission = authority
-                .admit_authenticated_read(&caller, request, scope, ProjectReadModule::Knowledge)
-                .map_err(|cause| io::Error::new(io::ErrorKind::PermissionDenied, cause))?;
             use crate::knowledge_package_export::{
                 KnowledgePackageExportOutcome, KnowledgePackagePublishedFailure,
             };
             match crate::knowledge_package_export::export_native_knowledge_package(
                 request,
                 &admission,
-                &caller,
                 input.output.as_path(),
                 limits,
             )
@@ -631,9 +603,7 @@ async fn execute(
             let profile = text_format(format, state.policy.installation.brand())
                 .ok_or(io::ErrorKind::InvalidInput)?;
             let result = crate::knowledge_export::export_text_authenticated(
-                issuer,
-                &caller,
-                scope,
+                &admission,
                 request,
                 crate::knowledge_export::KnowledgeTextExportRequest {
                     destination: input.output.as_path(),

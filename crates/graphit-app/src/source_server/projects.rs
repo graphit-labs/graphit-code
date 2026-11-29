@@ -1,8 +1,7 @@
 //! Authorized local discovery. Inventory, checkout observations and live membership are distinct.
 use super::*;
-use graphit_auth::{
-    AuthenticatedCaller, Obligation, Permission, ProjectReadModule, ProjectRecordAuthority,
-};
+use graphit_auth::{Permission, Principal, authorize};
+use graphit_core::module_settings::Module;
 use graphit_core::{
     native_path::NativePath, project_identity::ProjectIdentityStore,
     project_inventory::GlobalProjectInventory, version_context::Checkout,
@@ -156,9 +155,9 @@ fn execute(
         .map_err(|_| "request_cancelled_or_expired")?;
     let issuer = state.auth.issuer();
     let caller = if local {
-        issuer.authenticate_local(credential, &request)
+        issuer.authenticate_local(credential)
     } else {
-        issuer.authenticate_runtime(credential, &request)
+        issuer.authenticate_runtime(credential)
     }
     .map_err(|_| "authentication_or_permission_denied")?;
     match input {
@@ -176,7 +175,7 @@ fn valid_scalar(value: &str, limit: usize) -> bool {
 pub(super) fn items(
     state: &State,
     input: ItemArguments,
-    caller: &AuthenticatedCaller<'_>,
+    caller: &Principal,
     request: &RequestContext<'_>,
 ) -> Result<Value, &'static str> {
     let page = read_inventory(
@@ -250,7 +249,7 @@ fn read_inventory(
     state: &State,
     input: Arguments,
     get: bool,
-    caller: &AuthenticatedCaller<'_>,
+    caller: &Principal,
     request: &RequestContext<'_>,
 ) -> Result<Value, &'static str> {
     if input.page_size.get() > state.policy.content.max_collection_entries
@@ -271,13 +270,9 @@ fn read_inventory(
     {
         return Err("invalid_arguments");
     }
-    let issuer = state.auth.issuer();
     // Configure permits installation inventory administration; ordinary readers
-    // see only per-PROJECT admitted entries. Neither path mints a project grant.
-    let administrator = matches!(
-        caller.authorize(Permission::Configure),
-        Ok(Obligation::Unconditional)
-    );
+    // see only entries of PROJECTs they may read. Neither path mints a project grant.
+    let administrator = caller.has(Permission::Configure);
     let inventory = GlobalProjectInventory::at(
         &state.policy.installation,
         state.policy.native_install.hub.content().max_input_bytes,
@@ -288,7 +283,6 @@ fn read_inventory(
         .live_projects
         .snapshot()
         .map_err(|_| "selection_unavailable")?;
-    let authority = ProjectRecordAuthority::new(issuer);
     let mut result = Vec::new();
     for entry in inventory.projects() {
         request
@@ -336,29 +330,22 @@ fn read_inventory(
                 let Ok(scope) = PublicationScope::project(paths, id) else {
                     return false;
                 };
-                let scope = ScopeInput {
-                    installation: state.auth.installation(),
-                    project: Some(ProjectSelection {
+                caller
+                    .with_project(ProjectSelection {
                         scope: &scope,
                         version: &version,
-                    }),
-                    providers: &[],
-                    binding: state.policy.binding,
-                    global_version: "",
-                };
-                [
-                    ProjectReadModule::Task,
-                    ProjectReadModule::Memory,
-                    ProjectReadModule::Knowledge,
-                    ProjectReadModule::Ast,
-                    ProjectReadModule::Hub,
-                ]
-                .into_iter()
-                .any(|module| {
-                    authority
-                        .admit_authenticated_read(caller, request, scope, module)
-                        .is_ok()
-                })
+                    })
+                    .is_ok_and(|reader| {
+                        [
+                            Module::Task,
+                            Module::Memory,
+                            Module::Knowledge,
+                            Module::Ast,
+                            Module::Hub,
+                        ]
+                        .into_iter()
+                        .any(|module| reader.has(Permission::Read(module)))
+                    })
             };
             for version in entry.versions() {
                 if input.version.as_deref().is_none_or(|v| v == version)
@@ -423,9 +410,6 @@ fn read_inventory(
         }
         result.push(json!({"project_id":id,"name":name,"description":metadata.description,"cluster":metadata.cluster,"registered":true,"online":online,"versions":versions,"checkouts":checkouts}));
     }
-    caller
-        .check()
-        .map_err(|_| "authentication_or_permission_denied")?;
     request
         .check()
         .map_err(|_| "request_cancelled_or_expired")?;
@@ -499,7 +483,7 @@ fn edit_labels(
     state: &State,
     input: LabelArguments,
     operation: LabelOperation,
-    caller: &AuthenticatedCaller<'_>,
+    caller: &Principal,
     request: &RequestContext<'_>,
 ) -> Result<Value, &'static str> {
     let limit = state.policy.content.max_scalar_bytes;
@@ -516,16 +500,7 @@ fn edit_labels(
     {
         return Err("invalid_arguments");
     }
-    let issuer = state.auth.issuer();
-    let session = issuer
-        .bootstrap_admin(caller)
-        .map_err(|_| "authentication_or_permission_denied")?;
-    let parent = issuer
-        .admin_parent(caller, &session)
-        .map_err(|_| "authentication_or_permission_denied")?;
-    parent
-        .authorize(Permission::Configure)
-        .map_err(|_| "authentication_or_permission_denied")?;
+    authorize(caller, Permission::Configure).map_err(|_| "authentication_or_permission_denied")?;
 
     let live = state
         .live_projects
@@ -553,8 +528,8 @@ fn edit_labels(
         scope: &scope,
         version,
     };
-    parent
-        .authorize_project_publication(selection)
+    caller
+        .with_project(selection)
         .map_err(|_| "checkout_not_active_or_denied")?;
 
     let inventory = GlobalProjectInventory::at(
@@ -624,9 +599,6 @@ fn edit_labels(
             request
                 .check()
                 .map_err(|_| "request_cancelled_or_expired")?;
-            parent
-                .authorize_project_publication(selection)
-                .map_err(|_| "checkout_not_active_or_denied")?;
             writer
                 .update(*id, &metadata)
                 .map_err(|error| match error.kind() {
@@ -845,11 +817,7 @@ mod tests {
         )
         .unwrap();
         register(&f, &request);
-        let caller = f
-            .auth
-            .issuer()
-            .authenticate_runtime(&f.raw, &request)
-            .unwrap();
+        let caller = f.auth.issuer().authenticate_runtime(&f.raw).unwrap();
         let (paths, id, _) = &f.projects[0];
         let body = serde_json::to_vec(&json!({
             "project_id":id,"project_dir":paths.root(),"key":"team","value":"frontend"
@@ -890,7 +858,6 @@ mod tests {
             Brand::default(),
             NativeBinding::Codex,
             &["first", "second"],
-            &[],
         );
         let cancel = Cancellation::default();
         let request = RequestContext::new(

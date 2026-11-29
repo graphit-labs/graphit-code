@@ -3,8 +3,8 @@ use super::*;
 use arrow_array::{FixedSizeListArray, Float32Array, StringArray, UInt64Array};
 use futures_util::{FutureExt, TryStreamExt};
 use graphit_auth::profile::{
-    LocalCredentials, LocalDevice, LocalExecution, ProfileCredentials, ProfileData,
-    ProfileExpectation, ProviderConfig, S3Location, S3Source, Secret,
+    LocalCredentials, LocalDevice, LocalExecution, ProfileCredentials, ProfileData, ProviderConfig,
+    S3Location, S3Source, Secret,
 };
 use graphit_daemon::{
     model_service as model_api, supervisor::ProjectContext, watcher::ChangeBatch,
@@ -50,20 +50,13 @@ const CHANGED: &[(&str, &str, &str)] = &[
 
 fn configure_local_auth(
     installation: &InstallationPaths,
-    policy: &HubResourcePolicy,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let cancellation = Cancellation::default();
-    let request = policy.request_context(Instant::now(), &cancellation)?;
     std::fs::create_dir_all(installation.root().parent().unwrap())?;
     if !installation.root().exists() {
         drop(graphit_fs::create_private_directory(installation.root())?);
     }
     let store = AuthStore::new(
-        AuthDocumentStore::new(
-            installation.root().to_owned(),
-            AuthDocumentLimits::new(1048576)?,
-            request.snapshot(),
-        )?,
+        installation.root().to_owned(),
         ProfileLimits {
             bytes: 1048576,
             nodes: 65536,
@@ -72,10 +65,8 @@ fn configure_local_auth(
             providers: 16,
             profiles: 16,
         },
-        &request,
     )?;
-    let before = store.load(&request)?;
-    let outcome = store.mutate(before, &request, |doc, request| {
+    let outcome = store.mutate(|doc| {
         doc.add_provider(
             "cpu".into(),
             ProviderConfig {
@@ -96,15 +87,8 @@ fn configure_local_auth(
                     source: S3Source::LocalCredentials,
                 },
             },
-            doc.revision(),
             1,
-            request,
         )?;
-        let expected = ProfileExpectation {
-            document_revision: doc.revision(),
-            provider_revision: doc.provider("cpu").unwrap().revision(),
-            profile_revision: None,
-        };
         doc.replace_profile_data(
             ProfileData {
                 name: "local".into(),
@@ -121,17 +105,12 @@ fn configure_local_auth(
                     s3: None,
                 }),
             },
-            expected,
             1,
-            request,
         )?;
-        doc.activate("local", doc.revision(), request)?;
+        doc.activate("local")?;
         Ok(())
     })?;
-    assert_eq!(
-        outcome,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-    );
+    assert_eq!(outcome, graphit_auth::store::AuthPublicationEffect::Applied);
     Ok(())
 }
 
@@ -636,7 +615,6 @@ async fn phase(
                 base: config.clone(),
                 policy: owner.policy.clone(),
 
-                binding: NativeBinding::KiroV3,
                 environment: Vec::new(),
             },
             startup.snapshot(),
@@ -795,8 +773,7 @@ async fn productive_gemma_ast_incremental_query_and_model_change()
         Duration::from_secs(5),
         &cancellation,
     )?;
-    let config = ConfigSnapshot::new(installation.brand(), [global.load()?])?;
-    configure_local_auth(&installation, &HubResourcePolicy::resolve(&config)?)?;
+    configure_local_auth(&installation)?;
     for (path, _, body) in INITIAL {
         std::fs::write(project.root().join(path), body)?;
     }

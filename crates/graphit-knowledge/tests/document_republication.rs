@@ -1,7 +1,6 @@
 //! Actual captured FILE compilation, Knowledge mapping, authenticated Data CAS.
 #[path = "../../graphit-data/tests/support/knowledge_reference_fixture.rs"]
 mod support;
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};
 use graphit_core::{
     artifact_store::{
         CapturedSourceReader, CopyLimits, CopyPolicy, RetainedBytesLimits, RetainedFileSet,
@@ -152,7 +151,7 @@ fn input<'d, 's>(
 }
 async fn read_docs(
     original: &std::sync::Arc<graphit_core::file_io::SnapshotContext>,
-    read: &graphit_auth::ProjectReadAdmission<'_>,
+    read: &graphit_auth::Principal,
 ) -> (KnowledgeGeneration, Vec<KnowledgeDocument>) {
     match read_native_knowledge_index(original, read, read_limits())
         .await
@@ -178,15 +177,7 @@ async fn compiled_subset_and_recipe_change_preserve_other_page_and_full_source()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let admin = issuer.bootstrap_admin(&caller)?;
-    let parent = issuer.admin_parent(&caller, &admin)?;
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer.verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read = auth.admit_read(&grant, &ctx, ProjectReadModule::Knowledge)?;
-    let write = auth.admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)?;
+    let principal = f.principal();
     let ar = capture(
         &f,
         &ctx,
@@ -203,13 +194,13 @@ async fn compiled_subset_and_recipe_change_preserve_other_page_and_full_source()
     let b = compile(&br, &ctx, "fallback");
     let first = publish_native_documents(
         ctx.snapshot(),
-        &write,
+        &principal,
         &[input(&a, "a"), input(&b, "b")],
         limits().publication,
     )
     .await?
     .default;
-    let (_, before) = read_docs(ctx.snapshot(), &read).await;
+    let (_, before) = read_docs(ctx.snapshot(), &principal).await;
     let br2 = capture(
         &f,
         &ctx,
@@ -220,15 +211,14 @@ async fn compiled_subset_and_recipe_change_preserve_other_page_and_full_source()
     let next = updated(
         republish_native_documents(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &first,
             &[input(&b2, "b")],
             limits(),
         )
         .await?,
     );
-    let (observed, after) = read_docs(ctx.snapshot(), &read).await;
+    let (observed, after) = read_docs(ctx.snapshot(), &principal).await;
     assert_eq!(observed, next);
     assert!(next.version > first.version);
     assert_eq!(
@@ -249,8 +239,7 @@ async fn compiled_subset_and_recipe_change_preserve_other_page_and_full_source()
     assert!(matches!(
         republish_native_documents(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &next,
             &[input(&b2, "b")],
             limits()
@@ -262,15 +251,14 @@ async fn compiled_subset_and_recipe_change_preserve_other_page_and_full_source()
     let next2 = updated(
         republish_native_documents(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &next,
             &[input(&a_recipe, "a")],
             limits(),
         )
         .await?,
     );
-    let (_, after2) = read_docs(ctx.snapshot(), &read).await;
+    let (_, after2) = read_docs(ctx.snapshot(), &principal).await;
     let a_before = after.iter().find(|d| d.slug == "a").unwrap();
     let a_after = after2.iter().find(|d| d.slug == "a").unwrap();
     assert_eq!(a_before.body, a_after.body);
@@ -294,13 +282,7 @@ async fn compiled_authored_replace_decoded_literals_preserve_and_clear()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let principal = f.principal();
     // Qualified complete first publisher seeds existing Some; update uses real compiled input.
     let seed = h::prepare(ctx.snapshot(), &[page("a", &[])], &[], hlimits())?;
     let fields = [KnowledgeReferenceFields {
@@ -315,7 +297,7 @@ async fn compiled_authored_replace_decoded_literals_preserve_and_clear()
     let refs = prepare_knowledge_references(ctx.snapshot(), &seed, &fields, read_limits().content)?;
     let first = publish_native_authored_with_references(
         ctx.snapshot(),
-        &write,
+        &principal,
         &seed,
         &refs,
         write_limits(),
@@ -328,8 +310,7 @@ async fn compiled_authored_replace_decoded_literals_preserve_and_clear()
     let mut current = updated(
         republish_native_documents(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &first,
             &[input(&compiled, "a")],
             limits(),
@@ -345,7 +326,7 @@ async fn compiled_authored_replace_decoded_literals_preserve_and_clear()
     };
     let qlimits = read_limits();
     let KnowledgeReferencesRead::Published { read: result, .. } =
-        read_native_knowledge_reference_query(ctx.snapshot(), &read, q, qlimits).await?
+        read_native_knowledge_reference_query(ctx.snapshot(), &principal, q, qlimits).await?
     else {
         panic!()
     };
@@ -366,8 +347,7 @@ async fn compiled_authored_replace_decoded_literals_preserve_and_clear()
     current = updated(
         republish_native_documents(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &current,
             &[input(&preserve, "a")],
             limits(),
@@ -376,7 +356,7 @@ async fn compiled_authored_replace_decoded_literals_preserve_and_clear()
     );
     let KnowledgeReferencesRead::Published {
         read: preserved, ..
-    } = read_native_knowledge_reference_query(ctx.snapshot(), &read, q, qlimits).await?
+    } = read_native_knowledge_reference_query(ctx.snapshot(), &principal, q, qlimits).await?
     else {
         panic!()
     };
@@ -391,8 +371,7 @@ async fn compiled_authored_replace_decoded_literals_preserve_and_clear()
     current = updated(
         republish_native_documents(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &current,
             &[input(&clear, "a")],
             limits(),
@@ -400,7 +379,7 @@ async fn compiled_authored_replace_decoded_literals_preserve_and_clear()
         .await?,
     );
     let KnowledgeReferencesRead::Published { read: cleared, .. } =
-        read_native_knowledge_reference_query(ctx.snapshot(), &read, q, qlimits).await?
+        read_native_knowledge_reference_query(ctx.snapshot(), &principal, q, qlimits).await?
     else {
         panic!()
     };
@@ -409,8 +388,7 @@ async fn compiled_authored_replace_decoded_literals_preserve_and_clear()
     assert!(matches!(
         republish_native_documents(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &current,
             &[input(&clear, "a")],
             limits()
@@ -426,20 +404,12 @@ async fn invalid_metadata_bounds_and_cancel_prevent_commit() -> Result<(), Box<d
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let admin = issuer.bootstrap_admin(&caller)?;
-    let parent = issuer.admin_parent(&caller, &admin)?;
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer.verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read = auth.admit_read(&grant, &ctx, ProjectReadModule::Knowledge)?;
-    let write = auth.admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)?;
+    let principal = f.principal();
     let captured = capture(&f, &ctx, "a.md", "Whole source");
     let a = compile(&captured, &ctx, "fallback");
     let first = publish_native_documents(
         ctx.snapshot(),
-        &write,
+        &principal,
         &[input(&a, "a")],
         limits().publication,
     )
@@ -454,8 +424,7 @@ async fn invalid_metadata_bounds_and_cancel_prevent_commit() -> Result<(), Box<d
         let doc = compile(&r, &ctx, "fallback");
         let error = republish_native_documents(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &first,
             &[input(&doc, "a")],
             limits(),
@@ -467,15 +436,14 @@ async fn invalid_metadata_bounds_and_cancel_prevent_commit() -> Result<(), Box<d
             NativeDocumentRepublicationError::Authored(_)
         ));
         assert!(error.source().is_some());
-        assert_eq!(read_docs(ctx.snapshot(), &read).await.0, first);
+        assert_eq!(read_docs(ctx.snapshot(), &principal).await.0, first);
     }
     let mut bounded = limits();
     bounded.publication.parse.max_document_bytes = n(a.whole_source().len() - 1);
     assert!(matches!(
         republish_native_documents(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &first,
             &[input(&a, "a")],
             bounded
@@ -483,12 +451,11 @@ async fn invalid_metadata_bounds_and_cancel_prevent_commit() -> Result<(), Box<d
         .await,
         Err(NativeDocumentRepublicationError::Mapping(_))
     ));
-    assert_eq!(read_docs(ctx.snapshot(), &read).await.0, first);
+    assert_eq!(read_docs(ctx.snapshot(), &principal).await.0, first);
     cancel.cancel();
     let error = republish_native_documents(
         ctx.snapshot(),
-        &read,
-        &write,
+        &principal,
         &first,
         &[input(&a, "a")],
         limits(),
@@ -518,40 +485,25 @@ async fn immutable_compilation_uses_current_publication_authority_after_old_cont
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let destination = Fixture::new(&ctx);
-    let issuer = destination.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&destination.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read = auth.admit_authenticated_read(
-        &caller,
-        &ctx,
-        destination.scope(),
-        ProjectReadModule::Knowledge,
-    )?;
-    let write = auth.admit_authenticated_write(
-        &caller,
-        &ctx,
-        destination.scope(),
-        ProjectWriteOperation::Knowledge,
-    )?;
+    let principal = destination.principal();
     let first = graphit_knowledge::authored_first_publication::publish_native_documents_with_authored_references(
-        ctx.snapshot(), &write, &[input(&initial, "a")], limits().publication,
+        ctx.snapshot(), &principal, &[input(&initial, "a")], limits().publication,
     ).await?.default;
-    let (generation, docs) = read_docs(ctx.snapshot(), &read).await;
+    let (generation, docs) = read_docs(ctx.snapshot(), &principal).await;
     assert_eq!(generation, first);
     assert_eq!(docs.len(), 1);
     assert_eq!(docs[0].body, initial_source);
     let next_generation = updated(
         republish_native_documents(
             ctx.snapshot(),
-            &read,
-            &write,
+            &principal,
             &first,
             &[input(&next, "a")],
             limits(),
         )
         .await?,
     );
-    let (generation, docs) = read_docs(ctx.snapshot(), &read).await;
+    let (generation, docs) = read_docs(ctx.snapshot(), &principal).await;
     assert_eq!(generation, next_generation);
     assert_ne!(generation, first);
     assert_eq!(docs.len(), 1);

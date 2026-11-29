@@ -1,5 +1,5 @@
 //! Logical-reference input adapter to the actual Native Knowledge reader.
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::{
     knowledge_reference_query::{
@@ -46,10 +46,10 @@ pub(crate) fn target(input: KnowledgeLogicalTarget<'_>) -> data::KnowledgeRefere
         id: input.id,
     }
 }
-/// Caller inputs are ordinary logical values; only the supplied admission grants read.
+/// Caller inputs are ordinary logical values; only the supplied principal grants read.
 pub async fn read_native_knowledge_references(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    admission: &Principal,
     query: KnowledgeReferencesQuery<'_>,
     limits: graphit_data::knowledge_index::KnowledgeIndexReadLimits,
 ) -> Result<KnowledgeReferencesRead, KnowledgeReferenceQueryError> {

@@ -1,17 +1,11 @@
-//! Web PROJECT reads keep the verified Web admission on the async owner.
+//! Web PROJECT reads authorize the signed-in Web principal per selected PROJECT.
 use super::*;
 use crate::project_graph::{PreparedRead, ReadError};
 use graphit_auth::{
-    AuthError, ProjectReadModule, ProjectRecordAuthority,
-    broker::{
-        BrokerVerifier,
-        oauth::web::AuthenticatedWebCaller,
-        project_access::{
-            BrokerProjectAccess, BrokerProjectCaller, BrokerProjectError, BrokerProjectScope,
-            BrokerRecordRead,
-        },
-    },
+    AuthError, Permission, Principal,
+    broker::project_access::{BrokerProjectAccess, BrokerProjectError},
 };
+use graphit_core::module_settings::Module;
 
 #[derive(Clone, Copy)]
 pub(crate) enum BrowserOperation {
@@ -58,13 +52,13 @@ impl GraphServer {
         &'a self,
         body: Bytes,
         operation: BrowserOperation,
-        identity: (&'a AuthenticatedWebCaller<'a>, &'a BrokerVerifier, &'a str),
+        principal: &'a Principal,
         backend: &'a BrokerProjectAccess,
         sources: &'a crate::source_server::SourceServer,
         original: &'a RequestContext<'a>,
     ) -> Response {
         match self
-            .read_web(body, operation, identity, backend, sources, original)
+            .read_web(body, operation, principal, backend, sources, original)
             .await
         {
             Ok(bytes) => ([(header::CONTENT_TYPE, "application/json")], bytes).into_response(),
@@ -75,7 +69,7 @@ impl GraphServer {
         &'a self,
         body: Bytes,
         operation: BrowserOperation,
-        identity: (&'a AuthenticatedWebCaller<'a>, &'a BrokerVerifier, &'a str),
+        principal: &'a Principal,
         backend: &'a BrokerProjectAccess,
         sources: &'a crate::source_server::SourceServer,
         original: &'a RequestContext<'a>,
@@ -88,7 +82,7 @@ impl GraphServer {
                 | BrowserOperation::ImportedSearch
         ) {
             return self
-                .read_imported_broker(body, operation, identity, sources, original)
+                .read_imported_broker(body, operation, principal, sources, original)
                 .await;
         }
         let state = &self.0;
@@ -108,8 +102,7 @@ impl GraphServer {
             .live
             .snapshot()
             .map_err(|error| ReadFailure::Project(ReadError::Operation(error)))?;
-        let authority = ProjectRecordAuthority::new(state.auth.issuer());
-        let (caller, verifier, provider) = identity;
+        let issuer = state.auth.issuer();
         if matches!(operation, BrowserOperation::Contexts) {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -131,29 +124,22 @@ impl GraphServer {
                     Err(error) => return Err(ReadFailure::Project(error)),
                 }
             }
-            let mut admissions = Vec::new();
             let mut contexts = Vec::new();
             let mut admitted = Vec::new();
             let mut admitted_indices = Vec::new();
             let mut current = None;
             for (index, capture) in &captures {
-                let admission = match authority
-                    .admit_broker_read(BrokerRecordRead {
-                        caller: BrokerProjectCaller::Web(caller),
-                        verifier,
+                match issuer
+                    .broker_project(
+                        principal,
                         backend,
+                        capture.project(),
+                        Permission::Read(Module::Ast),
                         original,
-                        scope: BrokerProjectScope {
-                            installation: state.auth.installation(),
-                            project: capture.project(),
-                            providers: &[],
-                        },
-                        provider,
-                        module: ProjectReadModule::Ast,
-                    })
+                    )
                     .await
                 {
-                    Ok(admission) => admission,
+                    Ok(_) => {}
                     Err(
                         BrokerProjectError::Denied
                         | BrokerProjectError::Authority(AuthError::Denied),
@@ -177,15 +163,6 @@ impl GraphServer {
                 });
                 admitted.push(capture);
                 admitted_indices.push(*index);
-                admissions.push(admission);
-            }
-            for (admission, capture) in admissions.iter().zip(&admitted) {
-                admission
-                    .recheck()
-                    .map_err(|error| ReadFailure::Project(ReadError::Authentication(error)))?;
-                capture
-                    .check(&state.policy, &access.config, &access.live)
-                    .map_err(ReadFailure::Project)?;
             }
             #[derive(Serialize)]
             struct Output<'a> {
@@ -207,10 +184,7 @@ impl GraphServer {
                 },
                 state.policy.content.max_output_bytes,
             )?;
-            for (admission, capture) in admissions.iter().zip(&admitted) {
-                admission
-                    .recheck()
-                    .map_err(|error| ReadFailure::Project(ReadError::Authentication(error)))?;
+            for capture in &admitted {
                 capture
                     .check(&state.policy, &access.config, &access.live)
                     .map_err(ReadFailure::Project)?;
@@ -285,25 +259,16 @@ impl GraphServer {
                 .check(&state.policy, &access.config, &access.live)
                 .map_err(ReadFailure::Project)?;
         }
-        let admission = authority
-            .admit_broker_read(BrokerRecordRead {
-                caller: BrokerProjectCaller::Web(caller),
-                verifier,
+        let admission = issuer
+            .broker_project(
+                principal,
                 backend,
+                capture.project(),
+                Permission::Read(Module::Ast),
                 original,
-                scope: BrokerProjectScope {
-                    installation: state.auth.installation(),
-                    project: capture.project(),
-                    providers: &[],
-                },
-                provider,
-                module: ProjectReadModule::Ast,
-            })
+            )
             .await
             .map_err(ReadFailure::Broker)?;
-        admission
-            .recheck()
-            .map_err(|error| ReadFailure::Project(ReadError::Authentication(error)))?;
         if let Some(search) = search {
             let selected = (paths.clone(), *id, version.clone());
             let mode = search.get("mode").and_then(serde_json::Value::as_str);
@@ -321,26 +286,23 @@ impl GraphServer {
                         let value = super::search::copied(
                             sources.ast_search_context().map_err(ReadFailure::Query)?,
                             &pin,
-                            super::search::Authority::Web(caller, &admission),
+                            super::search::Authority::Project(&admission),
                             original,
                             input,
                         )
                         .await?;
-                        self.recheck_project_search(&search_capture, &admission, original)
+                        self.recheck_project_search(&search_capture, original)
                             .map_err(ReadFailure::Query)?;
                         value
                     }
                 }
             } else {
                 sources
-                    .ast_search_web(&selected, search, caller, &admission, original)
+                    .ast_search(&selected, search, &admission, original)
                     .await
                     .map_err(ReadFailure::Query)?
             };
             let bytes = encode(&result, state.policy.content.max_output_bytes)?;
-            admission
-                .recheck()
-                .map_err(|e| ReadFailure::Project(ReadError::Authentication(e)))?;
             capture
                 .check(&state.policy, &access.config, &access.live)
                 .map_err(ReadFailure::Project)?;
@@ -397,9 +359,6 @@ impl GraphServer {
             () = state.stop.cancelled() => return Err(ReadFailure::Context),
             () = tokio::time::sleep_until(deadline.into()) => return Err(ReadFailure::Context),
         };
-        admission
-            .recheck()
-            .map_err(|error| ReadFailure::Project(ReadError::Authentication(error)))?;
         if requires_graph {
             capture
                 .check(&state.policy, &access.config, &access.live)

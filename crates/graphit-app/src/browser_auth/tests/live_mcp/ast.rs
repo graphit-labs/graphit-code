@@ -1,12 +1,8 @@
 //! Real selected AST reads and the existing CXX query closure under cancellation.
 use super::*;
-use graphit_auth::{
-    ProjectReadModule, ProjectRecordAuthority,
-    broker::project_access::{BrokerProjectCaller, BrokerProjectScope, BrokerRecordRead},
-};
 use graphit_core::{
-    artifact_store::PublicationScope, project_identity::ProjectId, project_paths::ProjectPaths,
-    version_context::VersionContext,
+    artifact_store::PublicationScope, module_settings::Module, project_identity::ProjectId,
+    project_paths::ProjectPaths, version_context::VersionContext,
 };
 use rmcp::{
     model::{CallToolRequest, ClientRequest, ServerResult},
@@ -92,38 +88,16 @@ async fn ast_case(
     )
     .unwrap();
     let rendered = render_mcp_agent(&mut original);
-    let bearer = zeroize::Zeroizing::new(entry.credentials.lock().await.access_token().to_owned());
-    let flow = fixture
+    let principal = fixture
         .service
         .0
-        .flow(entry.provider)
-        .unwrap_or_else(|_| panic!("AST Web flow"));
-    let (provider, verifier) = &fixture.service.0.providers[entry.provider];
-    let caller = flow
-        .verify_access(
-            &entry.registered,
-            &bearer,
-            BrokerRequestContext::new(original.snapshot()),
-        )
+        .principal(&entry, resources.auth.issuer(), original.snapshot())
         .await
-        .unwrap();
-    let identity = (&caller, verifier.as_ref(), provider.as_str());
+        .unwrap_or_else(|_| panic!("signed-in Web user"));
+    let identity = &principal;
+    let bearer = principal.identity().unwrap().bearer_for_broker().to_owned();
     let issuer = resources.auth.issuer();
-    let scope = crate::foreground_user_memory::capture(
-        issuer,
-        resources.auth.installation(),
-        &caller,
-        verifier,
-        &original,
-    )
-    .unwrap();
-    let user_read = issuer
-        .admit_web_user_knowledge_read(&caller, verifier, &original, provider, &scope)
-        .unwrap();
-    let user_write = issuer
-        .admit_web_user_knowledge_write(&caller, verifier, &original, provider, &scope)
-        .unwrap();
-    let access = Access::user(&user_read, Some(&user_write)).unwrap();
+    let access = Access::user(&principal, &original).unwrap();
     let backend = task::backend(&format!(
         "{}/v1/project/access/authorize",
         fixture.issuer.origin
@@ -137,15 +111,7 @@ async fn ast_case(
         id: project.1.to_string(),
         version: project.2.version().into(),
     };
-    let hub = issuer
-        .admit_web_installed_hub_read(
-            &caller,
-            verifier,
-            &original,
-            provider,
-            resources.auth.installation(),
-        )
-        .unwrap();
+    principal.authorize_imported(Module::Hub).unwrap();
     let version =
         graphit_hub::ConcreteVersion::new("packaged-v1", resources.policy.role_reference).unwrap();
     let registry = sources.policy().registry.load().unwrap();
@@ -162,7 +128,6 @@ async fn ast_case(
         .find(|entry| entry.target == graphit_hub::InstallationTarget::GlobalNative)
         .unwrap();
     let imported = crate::live_agent_catalog::selection(&installed.original_source);
-    hub.recheck().unwrap();
     let selections = [selected.clone(), imported.clone()];
     let live = history();
     let created = live
@@ -183,28 +148,25 @@ async fn ast_case(
             },
         )
         .unwrap();
-    let selectors =
-        crate::live_agent_ast::select_contexts(&resources, &hub, sources, created.artifacts.iter())
-            .unwrap();
+    let selectors = crate::live_agent_ast::select_contexts(
+        &resources,
+        &principal,
+        sources,
+        created.artifacts.iter(),
+    )
+    .unwrap();
     let project_scope = PublicationScope::project(&project.0, project.1).unwrap();
-    let authority = ProjectRecordAuthority::new(issuer);
-    let ast_read = authority
-        .admit_broker_read(BrokerRecordRead {
-            caller: BrokerProjectCaller::Web(&caller),
-            verifier,
-            backend: &backend,
-            original: &original,
-            scope: BrokerProjectScope {
-                installation: resources.auth.installation(),
-                project: graphit_auth::ProjectSelection {
-                    scope: &project_scope,
-                    version: &project.2,
-                },
-                providers: &[],
+    let ast_read = issuer
+        .broker_project(
+            &principal,
+            &backend,
+            graphit_auth::ProjectSelection {
+                scope: &project_scope,
+                version: &project.2,
             },
-            provider,
-            module: ProjectReadModule::Ast,
-        })
+            graphit_auth::Permission::Read(Module::Ast),
+            &original,
+        )
         .await
         .unwrap_or_else(|_| panic!("real PROJECT ReadAst"));
     let graph = sources.graph_server();
@@ -222,15 +184,7 @@ async fn ast_case(
     )
     .await
     .unwrap();
-    let imported_read = issuer
-        .admit_web_imported_ast_read(
-            &caller,
-            verifier,
-            &original,
-            provider,
-            resources.auth.installation(),
-        )
-        .unwrap();
+    principal.authorize_imported(Module::Ast).unwrap();
     let prepared_imported = crate::live_agent_ast::capture_local_imported(
         selectors
             .iter()
@@ -238,7 +192,8 @@ async fn ast_case(
             .unwrap(),
         &graph,
         sources,
-        &imported_read,
+        &principal,
+        &original,
     )
     .await
     .unwrap();
@@ -295,7 +250,7 @@ async fn ast_case(
             session: &session,
             read_contexts: &stored.contexts,
             turn: &turn,
-            identity,
+            principal: identity,
             original: &original,
         })
         .await

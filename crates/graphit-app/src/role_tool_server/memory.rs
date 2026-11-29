@@ -1,7 +1,6 @@
 use super::{State, ToolResult, catalog::Operation, error, parse};
-use graphit_auth::{
-    ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation, VerifiedRoleGrant,
-};
+use graphit_auth::{Permission, Principal, authorize};
+use graphit_core::module_settings::Module;
 use graphit_hub::policy::RequestContext;
 use graphit_records::{
     memory_attributes::{MemoryAttributes, MemoryClass},
@@ -115,7 +114,6 @@ fn failure(v: MemoryStoreError) -> Value {
         }
         MemoryStoreError::Auth(_) => error("authentication_or_permission_denied"),
         MemoryStoreError::Request(_) => error("request_cancelled_or_expired"),
-        MemoryStoreError::DifferentRequest => error("different_original_request"),
         MemoryStoreError::WrongAdmission => error("wrong_admission"),
         MemoryStoreError::NotFound => error("memory_not_found"),
         MemoryStoreError::LexicalIndexUnavailable(_) => error("lexical_index_unavailable"),
@@ -137,32 +135,31 @@ pub(super) fn request_published_rescan(
     }
 }
 
-pub(super) async fn execute<'a>(
+pub(super) async fn execute(
     state: &State,
-    authority: &'a ProjectRecordAuthority<'_>,
-    grant: &'a VerifiedRoleGrant<'a>,
+    grant: &Principal,
     operation: Operation,
     input: Option<Value>,
-    original: &'a RequestContext<'a>,
+    original: &RequestContext<'_>,
     rescan: Option<&graphit_daemon::supervisor::ProjectRescanHandle>,
 ) -> ToolResult {
     if operation.write() {
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         {
-            let _ = (state, authority, grant, input, original, rescan);
+            let _ = (state, grant, input, original, rescan);
             return Err(error("native_write_unavailable"));
         }
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         {
-            let admission = authority
-                .admit_write(grant, original, ProjectWriteOperation::Memory)
+            authorize(grant, Permission::WriteMemory)
                 .map_err(|_| error("authentication_or_permission_denied"))?;
+            let admission = grant;
             let result = match operation {
                 Operation::MemoryInsert => {
                     let v: Insert = parse(input)?;
                     NativeMemoryStore::create(
                         original.snapshot(),
-                        &admission,
+                        admission,
                         CreateMemory {
                             title: v.title,
                             body: v.body,
@@ -182,7 +179,7 @@ pub(super) async fn execute<'a>(
                     let v: Update = parse(input)?;
                     NativeMemoryStore::update(
                         original.snapshot(),
-                        &admission,
+                        admission,
                         v.id,
                         UpdateMemory {
                             title: v.title,
@@ -201,7 +198,7 @@ pub(super) async fn execute<'a>(
                     let v: Change = parse(input)?;
                     NativeMemoryStore::delete(
                         original.snapshot(),
-                        &admission,
+                        admission,
                         v.id,
                         state.policy.memory_write,
                     )
@@ -214,15 +211,15 @@ pub(super) async fn execute<'a>(
             return Ok(json!({"id":result.id,"revision":result.revision}));
         }
     }
-    let admission = authority
-        .admit_read(grant, original, ProjectReadModule::Memory)
+    authorize(grant, Permission::Read(Module::Memory))
         .map_err(|_| error("authentication_or_permission_denied"))?;
+    let admission = grant;
     let value = match operation {
         Operation::MemoryGet => {
             let v: Get = parse(input)?;
             match NativeMemoryStore::get(
                 original.snapshot(),
-                &admission,
+                admission,
                 v.id,
                 state.policy.memory_read,
             )
@@ -239,7 +236,7 @@ pub(super) async fn execute<'a>(
             let v: Get = parse(input)?;
             match NativeMemoryStore::history(
                 original.snapshot(),
-                &admission,
+                admission,
                 v.id,
                 state.policy.memory_read,
             )
@@ -256,7 +253,7 @@ pub(super) async fn execute<'a>(
             let v: Search = parse(input)?;
             match NativeMemoryStore::search_lexical(
                 original.snapshot(),
-                &admission,
+                admission,
                 MemoryLexicalQuery {
                     text: v.text,
                     filter: v.filter.into(),
@@ -285,7 +282,7 @@ pub(super) async fn execute<'a>(
             let filter: MemoryListFilter = parse::<Filter>(input)?.into();
             match NativeMemoryStore::list(
                 original.snapshot(),
-                &admission,
+                admission,
                 filter,
                 state.policy.memory_read,
             )
@@ -301,8 +298,5 @@ pub(super) async fn execute<'a>(
         }
         _ => return Err(error("unknown_tool")),
     };
-    admission
-        .recheck()
-        .map_err(|_| error("authentication_or_permission_denied"))?;
     Ok(value)
 }

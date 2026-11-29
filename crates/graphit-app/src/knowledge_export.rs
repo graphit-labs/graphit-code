@@ -1,11 +1,8 @@
 //! Authenticated text export of a complete Knowledge Source to a fresh directory.
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
-use graphit_auth::{
-    AuthError, AuthenticatedCaller, ExternalEffect, Obligation, Permission, ProjectReadAdmission,
-    ProjectReadModule, ProjectRecordAuthority, RoleIssuer, ScopeInput,
-};
-use graphit_core::{artifact_store::PublicationScope, file_io::SnapshotContext};
+use graphit_auth::{AuthError, ExternalEffect, Permission, Principal, authorize};
+use graphit_core::{file_io::SnapshotContext, module_settings::Module};
 use graphit_data::{
     knowledge_index::{KnowledgeDocument, KnowledgeGeneration, KnowledgeIndexReadLimits},
     knowledge_search::{
@@ -122,26 +119,11 @@ impl Error for KnowledgeTextExportError {
     }
 }
 
-fn check_access(
-    original: &RequestContext<'_>,
-    admission: &ProjectReadAdmission<'_>,
-    caller: &AuthenticatedCaller<'_>,
-) -> Result<(), KnowledgeTextExportError> {
+fn check_access(original: &RequestContext<'_>) -> Result<(), KnowledgeTextExportError> {
     original
         .snapshot()
         .check()
-        .map_err(KnowledgeTextExportError::Request)?;
-    admission
-        .recheck()
-        .map_err(KnowledgeTextExportError::Authorization)?;
-    if caller
-        .authorize(Permission::External(ExternalEffect::PublishedFilesystem))
-        .map_err(KnowledgeTextExportError::Authorization)?
-        != Obligation::Unconditional
-    {
-        return Err(KnowledgeTextExportError::Authorization(AuthError::Denied));
-    }
-    Ok(())
+        .map_err(KnowledgeTextExportError::Request)
 }
 
 fn destination_parent(destination: &Path) -> Result<&Path, KnowledgeTextExportError> {
@@ -163,27 +145,23 @@ fn destination_parent(destination: &Path) -> Result<&Path, KnowledgeTextExportEr
 /// Export one complete Source using real PROJECT ReadKnowledge and unconditional
 /// PublishedFilesystem authority. The absolute output may be outside the project.
 /// Existing outputs are preserved by an exclusive atomic rename, never replaced.
-pub async fn export_text_authenticated<'a>(
-    issuer: &'a RoleIssuer,
-    caller: &'a AuthenticatedCaller<'a>,
-    scope: ScopeInput<'a>,
-    original: &'a RequestContext<'a>,
+pub async fn export_text_authenticated(
+    principal: &Principal,
+    original: &RequestContext<'_>,
     request: KnowledgeTextExportRequest<'_>,
     policy: &KnowledgeTextExportPolicy,
 ) -> Result<KnowledgeTextExportOutcome, KnowledgeTextExportError> {
-    original
-        .snapshot()
-        .check()
-        .map_err(KnowledgeTextExportError::Request)?;
-    let authority = ProjectRecordAuthority::new(issuer);
-    let admission = authority
-        .admit_authenticated_read(caller, original, scope, ProjectReadModule::Knowledge)
+    check_access(original)?;
+    principal
+        .project()
+        .and_then(|_| authorize(principal, Permission::Read(Module::Knowledge)))
+        .and_then(|()| check_external(principal))
         .map_err(KnowledgeTextExportError::Authorization)?;
-    check_access(original, &admission, caller)?;
-    let read = capture_native_knowledge_search(original.snapshot(), &admission, policy.index)
+    let admission = principal;
+    let read = capture_native_knowledge_search(original.snapshot(), admission, policy.index)
         .await
         .map_err(KnowledgeTextExportError::Index)?;
-    check_access(original, &admission, caller)?;
+    check_access(original)?;
     let capture = match read {
         KnowledgeSearchRead::NoCorpus => return Ok(KnowledgeTextExportOutcome::NoCorpus),
         KnowledgeSearchRead::Published(capture) => capture,
@@ -191,18 +169,18 @@ pub async fn export_text_authenticated<'a>(
     let generation = capture.generation().clone();
     let mut stage = None;
     while let Some(documents) = capture
-        .next_documents(original.snapshot(), &admission)
+        .next_documents(original.snapshot(), admission)
         .await
         .map_err(KnowledgeTextExportError::Index)?
     {
-        check_access(original, &admission, caller)?;
+        check_access(original)?;
         for document in documents {
-            check_access(original, &admission, caller)?;
+            check_access(original)?;
             if stage.is_none() {
                 capture
                     .validate_export_destination(
                         original.snapshot(),
-                        &admission,
+                        admission,
                         request.destination,
                     )
                     .map_err(KnowledgeTextExportError::Index)?;
@@ -211,42 +189,27 @@ pub async fn export_text_authenticated<'a>(
         }
     }
     // Some(empty) is not EOF; only None completes this retained Source stream.
-    check_access(original, &admission, caller)?;
+    check_access(original)?;
     finish_text(stage, original, request, generation, || {
-        check_access(original, &admission, caller)
+        check_access(original)
     })
 }
 
-/// Exact installed Knowledge selection and its physical read policy; no PROJECT selection.
-pub struct ImportedKnowledgeTextSource<'a> {
-    pub installation: &'a PublicationScope,
-    pub input: ImportedKnowledgeInput<'a>,
-}
-
-/// Admit the same authenticated caller in the installation and stream the exact
-/// imported Source pin. No PROJECT authority, NN open or physical dataset clone.
+/// Stream the exact imported Source pin of the installation for an authenticated caller.
+/// No PROJECT authority, NN open or physical dataset clone.
 pub async fn export_imported_text_authenticated<'a>(
-    issuer: &'a RoleIssuer,
-    caller: &'a AuthenticatedCaller<'a>,
-    source: ImportedKnowledgeTextSource<'a>,
+    principal: &'a Principal,
+    input: ImportedKnowledgeInput<'a>,
     original: &'a RequestContext<'a>,
     request: KnowledgeTextExportRequest<'_>,
     policy: &KnowledgeTextExportPolicy,
 ) -> Result<KnowledgeTextExportOutcome, KnowledgeTextExportError> {
-    original
-        .snapshot()
-        .check()
-        .map_err(KnowledgeTextExportError::Request)?;
-    if !std::ptr::eq(caller.request(), original) {
-        return Err(KnowledgeTextExportError::Authorization(AuthError::Denied));
-    }
-    check_external(original, caller)?;
-    let admission = issuer
-        .admit_authenticated_imported_knowledge_read(caller, source.installation)
-        .map_err(KnowledgeTextExportError::Authorization)?;
+    check_access(original)?;
+    check_external(principal).map_err(KnowledgeTextExportError::Authorization)?;
     let opened = open_imported_knowledge(
-        &admission,
-        source.input,
+        original.snapshot(),
+        principal,
+        input,
         ImportedKnowledgeReadLimits {
             index: policy.index,
         },
@@ -257,10 +220,7 @@ pub async fn export_imported_text_authenticated<'a>(
     })?;
     let reader = match opened {
         ImportedKnowledgeOpen::RegistryAbsent => {
-            admission
-                .recheck()
-                .map_err(KnowledgeTextExportError::Authorization)?;
-            check_external(original, caller)?;
+            check_access(original)?;
             return Ok(KnowledgeTextExportOutcome::RegistryAbsent);
         }
         ImportedKnowledgeOpen::Published(reader) => reader,
@@ -271,7 +231,7 @@ pub async fn export_imported_text_authenticated<'a>(
         .map_err(KnowledgeTextExportError::Imported)?;
     let generation = capture.source_generation().clone();
     let recheck = || {
-        check_external(original, caller)?;
+        check_access(original)?;
         capture
             .recheck()
             .map_err(KnowledgeTextExportError::Imported)
@@ -302,22 +262,11 @@ pub async fn export_imported_text_authenticated<'a>(
     finish_text(stage, original, request, generation, recheck)
 }
 
-fn check_external(
-    original: &RequestContext<'_>,
-    caller: &AuthenticatedCaller<'_>,
-) -> Result<(), KnowledgeTextExportError> {
-    original
-        .snapshot()
-        .check()
-        .map_err(KnowledgeTextExportError::Request)?;
-    if caller
-        .authorize(Permission::External(ExternalEffect::PublishedFilesystem))
-        .map_err(KnowledgeTextExportError::Authorization)?
-        != Obligation::Unconditional
-    {
-        return Err(KnowledgeTextExportError::Authorization(AuthError::Denied));
-    }
-    Ok(())
+fn check_external(principal: &Principal) -> Result<(), AuthError> {
+    authorize(
+        principal,
+        Permission::External(ExternalEffect::PublishedFilesystem),
+    )
 }
 
 fn stage_document<'a>(

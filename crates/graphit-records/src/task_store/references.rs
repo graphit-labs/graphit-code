@@ -1,6 +1,7 @@
 //! Typed authored state and immutable generations in the actual Task corpus.
 use super::{TaskStoreError, TaskStoreReadLimits, model::*};
 use crate::{reference_projection as kernel, task_spec::TaskId};
+use graphit_auth::Principal;
 use graphit_core::{file_io::SnapshotContext, project_identity::ProjectId};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroUsize;
@@ -693,7 +694,7 @@ fn page_edge(
 impl super::NativeTaskStore {
     pub async fn references(
         original: &std::sync::Arc<SnapshotContext>,
-        admission: &graphit_auth::ProjectReadAdmission<'_>,
+        admission: &Principal,
         query: TaskReferencesQuery,
         limits: TaskStoreReadLimits,
     ) -> Result<TaskReferencesRead, TaskStoreError> {
@@ -1155,7 +1156,7 @@ impl super::NativeTaskStore {
     /// Query Task/Session source backlinks without granting access to the target.
     pub async fn reference_backlinks(
         original: &std::sync::Arc<SnapshotContext>,
-        admission: &graphit_auth::ProjectReadAdmission<'_>,
+        admission: &Principal,
         query: TaskReferenceBacklinksQuery,
         limits: TaskStoreReadLimits,
     ) -> Result<TaskReferenceBacklinksRead, TaskStoreError> {
@@ -1310,7 +1311,6 @@ impl super::NativeTaskStore {
 mod tests {
     use super::super::{NativeTaskStore, rows, test_fixture::*, write};
     use super::*;
-    use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};
     use graphit_core::file_lock::Cancellation;
     use std::{num::NonZeroU128, sync::Arc};
     fn limits() -> TaskStoreReadLimits {
@@ -1344,26 +1344,13 @@ mod tests {
         }
     }
     macro_rules! admission {
-        ($f:ident,$ctx:ident,$issuer:ident,$authority:ident,$write:ident,$read:ident) => {
-            let $issuer = $f.issuer(&$ctx);
-            let secret =
-                std::fs::read_to_string($f.installation.owner_root().join("daemon/mcp.key"))
-                    .unwrap();
-            let caller = $issuer.authenticate_runtime(&secret, &$ctx).unwrap();
-            let $authority = ProjectRecordAuthority::new(&$issuer);
-            let $write = $authority
-                .admit_authenticated_write(&caller, &$ctx, $f.scope(), ProjectWriteOperation::Task)
-                .unwrap();
-            let $read = $authority
-                .admit_authenticated_read(&caller, &$ctx, $f.scope(), ProjectReadModule::Task)
-                .unwrap();
+        ($f:ident,$ctx:ident,$issuer:ident,$write:ident,$read:ident) => {
+            let $issuer = $f.issuer();
+            let $write = $f.principal(&$issuer);
+            let $read = $write.clone();
         };
     }
-    async fn publish(
-        original: &Arc<SnapshotContext>,
-        admission: &graphit_auth::ProjectWriteAdmission<'_>,
-        row: rows::Row,
-    ) {
+    async fn publish(original: &Arc<SnapshotContext>, admission: &Principal, row: rows::Row) {
         let captured = write::acquire(original, admission, write_limits(), false)
             .await
             .unwrap();
@@ -1377,7 +1364,7 @@ mod tests {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx, "main");
-        admission!(f, ctx, issuer, authority, write, read);
+        admission!(f, ctx, issuer, write, read);
         let session = NativeTaskStore::create_session(
             ctx.snapshot(),
             &write,
@@ -1387,20 +1374,9 @@ mod tests {
         )
         .await
         .unwrap();
-        let secret =
-            std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-        let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-        let coordinate = authority
-            .admit_authenticated_write(
-                &caller,
-                &ctx,
-                f.scope(),
-                ProjectWriteOperation::CoordinateTask,
-            )
-            .unwrap();
         NativeTaskStore::add_note(
             ctx.snapshot(),
-            &coordinate,
+            &write,
             session.id.into(),
             Note {
                 kind: NoteKind::Progress,
@@ -1455,7 +1431,7 @@ mod tests {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx, "main");
-        admission!(f, ctx, issuer, authority, write, read);
+        admission!(f, ctx, issuer, write, read);
         let mut session = NativeTaskStore::create_session(
             ctx.snapshot(),
             &write,
@@ -1520,7 +1496,7 @@ mod tests {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx, "main");
-        admission!(f, ctx, issuer, authority, write, read);
+        admission!(f, ctx, issuer, write, read);
         let entries = [kernel::AuthoredReferenceEntry::Tuple(
             kernel::ReferenceCandidate {
                 target_type: "memory",
@@ -1575,7 +1551,7 @@ mod tests {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx, "main");
-        admission!(f, ctx, issuer, authority, write, read);
+        admission!(f, ctx, issuer, write, read);
         let session = NativeTaskStore::create_session(
             ctx.snapshot(),
             &write,
@@ -1628,7 +1604,7 @@ mod tests {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx, "main");
-        admission!(f, ctx, issuer, authority, write, read);
+        admission!(f, ctx, issuer, write, read);
         let session = NativeTaskStore::create_session(
             ctx.snapshot(),
             &write,
@@ -1709,7 +1685,7 @@ mod tests {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx, "main");
-        admission!(f, ctx, issuer, authority, write, read);
+        admission!(f, ctx, issuer, write, read);
         let session = NativeTaskStore::create_session(
             ctx.snapshot(),
             &write,
@@ -1783,7 +1759,7 @@ mod tests {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx, "main");
-        admission!(f, ctx, issuer, authority, write, read);
+        admission!(f, ctx, issuer, write, read);
         let session = NativeTaskStore::create_session(
             ctx.snapshot(),
             &write,
@@ -1871,38 +1847,14 @@ mod tests {
         assert_eq!(saved.record, session);
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn references_actual_read_admission_revocation_and_cancellation_rechecked_mid_scan() {
+    async fn references_cancellation_rechecked_mid_scan() {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx, "main");
-        let issuer = f.issuer(&ctx);
-        let (_, reference, _) = f.issue(&issuer, &ctx);
-        let secret =
-            std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-        let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-        let admin = issuer.bootstrap_admin(&caller).unwrap();
-        let parent = issuer.admin_parent(&caller, &admin).unwrap();
-        let run = issuer
-            .start_run(&parent, &f.scope(), std::time::Duration::from_secs(120))
-            .unwrap();
-        let permissions = [
-            graphit_auth::Permission::Read(graphit_core::module_settings::Module::Task),
-            graphit_auth::Permission::WriteTask,
-        ];
-        let bearer = issuer
-            .issue(&parent, &run, &reference, &permissions, &f.scope())
-            .unwrap();
-        let grant = issuer
-            .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-            .unwrap();
-        let authority = ProjectRecordAuthority::new(&issuer);
-        let write = authority
-            .admit_write(&grant, &ctx, ProjectWriteOperation::Task)
-            .unwrap();
-        let read = authority
-            .admit_read(&grant, &ctx, ProjectReadModule::Task)
-            .unwrap();
-        let session = NativeTaskStore::create_session(
+        let issuer = f.issuer();
+        let write = f.principal(&issuer);
+        let read = write.clone();
+        NativeTaskStore::create_session(
             ctx.snapshot(),
             &write,
             input(),
@@ -1911,54 +1863,6 @@ mod tests {
         )
         .await
         .unwrap();
-        let captured = super::super::native::read_pin(ctx.snapshot(), &read)
-            .await
-            .unwrap()
-            .unwrap();
-        let before = || {
-            super::super::native::check_read(ctx.snapshot(), &read)?;
-            ctx.snapshot().check()?;
-            Ok(())
-        };
-        let error = reference_scan(
-            &captured.pin,
-            "kind = 'session'",
-            ctx.snapshot(),
-            limits(),
-            &before,
-            |_| {
-                issuer.revoke(&parent, &bearer).unwrap();
-                Ok(())
-            },
-        )
-        .await
-        .unwrap_err();
-        assert!(matches!(error, TaskStoreError::Auth(_)));
-        assert!(
-            NativeTaskStore::references(ctx.snapshot(), &read, query(session.id), limits())
-                .await
-                .is_err()
-        );
-        assert!(matches!(
-            NativeTaskStore::reference_backlinks(
-                ctx.snapshot(),
-                &read,
-                backlinks_query(),
-                limits()
-            )
-            .await,
-            Err(TaskStoreError::Auth(_))
-        ));
-        drop(captured);
-        let bearer = issuer
-            .issue(&parent, &run, &reference, &permissions, &f.scope())
-            .unwrap();
-        let grant = issuer
-            .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-            .unwrap();
-        let read = authority
-            .admit_read(&grant, &ctx, ProjectReadModule::Task)
-            .unwrap();
         let captured = super::super::native::read_pin(ctx.snapshot(), &read)
             .await
             .unwrap()
@@ -1983,10 +1887,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(matches!(
-            error,
-            TaskStoreError::Request(_) | TaskStoreError::Auth(_)
-        ));
+        assert!(matches!(error, TaskStoreError::Request(_)));
         assert!(observed);
     }
 }

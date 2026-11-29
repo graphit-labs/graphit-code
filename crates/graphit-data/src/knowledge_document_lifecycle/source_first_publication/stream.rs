@@ -14,20 +14,18 @@ use tokio::sync::mpsc;
 /// staged SDK files may remain. An initiated commit is always awaited.
 pub async fn publish_native_knowledge_source_stream(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     source: &CapturedSourceReader,
     input: SendableRecordBatchStream,
     limits: KnowledgeIndexWriteLimits,
 ) -> Result<(KnowledgeFirstPublication, RecoveryKey), KnowledgeSourceFirstPublicationError> {
-    publish_stream(original, read, write, source, input, None, limits).await
+    publish_stream(original, principal, source, input, None, limits).await
 }
 
 /// First publication of one byte-exact captured FILE, available before corpus EOF.
 pub async fn publish_native_knowledge_source_file(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     source: &CapturedSourceReader,
     batch: arrow_array::RecordBatch,
     limits: KnowledgeIndexWriteLimits,
@@ -36,13 +34,12 @@ pub async fn publish_native_knowledge_source_file(
         index::physical_schema(),
         stream::iter([Ok(batch.clone())]),
     ));
-    publish_stream(original, read, write, source, input, Some(&batch), limits).await
+    publish_stream(original, principal, source, input, Some(&batch), limits).await
 }
 
 async fn publish_stream(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     source: &CapturedSourceReader,
     mut input: SendableRecordBatchStream,
     file: Option<&arrow_array::RecordBatch>,
@@ -51,24 +48,26 @@ async fn publish_stream(
     use KnowledgeSourcePublicationEffect as Effect;
     use KnowledgeSourcePublicationPhase as Phase;
     let fail = |phase, cause| failure(phase, Effect::BeforeCommit, None, None, cause);
-    check_authority(original, read, write).map_err(|e| fail(Phase::Admission, e))?;
+    check_authority(original, principal).map_err(|e| fail(Phase::Admission, e))?;
     if input.schema() != index::physical_schema() {
         return Err(fail(
             Phase::Image,
             KnowledgeIndexError::InvalidField("schema"),
         ));
     }
-    let target = acquire_target(original, read, write, &|_| {}).await?;
-    let before = || check_authority(original, read, write);
-    check_physical(original, read, write, source, file)
-        .map_err(|e| fail(Phase::SourceBeforePrepare, e))?;
-    let project = write
+    let target = acquire_target(original, principal, &|_| {}).await?;
+    let before = || Ok(original.check()?);
+    check_physical(original, source, file).map_err(|e| fail(Phase::SourceBeforePrepare, e))?;
+    let project = principal
         .project()
         .map_err(KnowledgeIndexError::from)
         .map_err(|e| fail(Phase::Admission, e))?;
     let graphit_core::artifact_store::StoreOwner::Project { project_id } = project.scope.owner()
     else {
-        return Err(fail(Phase::Admission, KnowledgeIndexError::WrongAdmission));
+        return Err(fail(
+            Phase::Admission,
+            KnowledgeIndexError::Auth(AuthError::Denied),
+        ));
     };
     // Admissions cannot be detached into the SDK's 'static ordinary stream.
     // A joined producer holds them and the real writer; only owned batches cross.
@@ -126,7 +125,7 @@ async fn publish_stream(
             if !seen_batch {
                 return Err(KnowledgeIndexError::InvalidField("stream_empty"));
             }
-            check_physical(original, read, write, source, file)
+            check_physical(original, source, file)
         }
         .await;
         let local_cause = result.err();
@@ -157,17 +156,7 @@ async fn publish_stream(
         .into_properties()
         .map_err(|cause| fail(Phase::Image, cause))?;
     prepared.set_transaction_properties(properties);
-    finish_prepared(
-        original,
-        read,
-        write,
-        source,
-        target,
-        prepared,
-        file,
-        &|_| {},
-    )
-    .await
+    finish_prepared(original, source, target, prepared, file, &|_| {}).await
 }
 
 // Waiting for an ordinary producer or backpressure must still observe the same

@@ -1,7 +1,7 @@
 //! PROJECT Memory retrieval over the existing Source owner and borrowed model.
 use super::*;
 use crate::embedding_service::EmbeddingServiceError;
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ServicePurpose};
+use graphit_auth::{Permission, ServicePurpose, authorize};
 use graphit_core::{module_settings::Module, native_path::NativePath};
 use graphit_daemon::model_service::{
     MemoryEmbeddingCause, MemoryEmbeddingFailure, MemoryEmbeddingModel,
@@ -179,7 +179,6 @@ impl SearchError {
                 let code = match &cause {
                     MemoryStoreError::Auth(_) => "access_denied",
                     MemoryStoreError::Request(_) => "request_cancelled_or_expired",
-                    MemoryStoreError::DifferentRequest => "different_original_request",
                     MemoryStoreError::WrongAdmission => "wrong_admission",
                     MemoryStoreError::LexicalIndexUnavailable(_) => "lexical_index_unavailable",
                     MemoryStoreError::Invalid(_) | MemoryStoreError::Limit(_) => {
@@ -337,31 +336,22 @@ async fn execute(
     let original = request.snapshot();
     let issuer = state.auth.issuer();
     let caller = if local {
-        issuer.authenticate_local(credential, &request)
+        issuer.authenticate_local(credential)
     } else {
-        issuer.authenticate_runtime(credential, &request)
+        issuer.authenticate_runtime(credential)
     }
     .map_err(SearchError::Auth)?;
     let (paths, id, version) = selection;
     let live = PublicationScope::project(paths, *id)?;
-
-    let scope = ScopeInput {
-        installation: state.auth.installation(),
-        project: Some(ProjectSelection {
+    let read = caller
+        .with_project(ProjectSelection {
             scope: &live,
             version,
-        }),
-        providers: &[],
-        binding: state.policy.binding,
-        global_version: "",
-    };
-    let authority = ProjectRecordAuthority::new(issuer);
-    let read = authority
-        .admit_authenticated_read(&caller, &request, scope, ProjectReadModule::Memory)
+        })
         .map_err(SearchError::Auth)?;
+    authorize(&read, Permission::Read(Module::Memory)).map_err(SearchError::Auth)?;
     let limits = read_limits(state)?;
     let check_read = || -> Result<(), SearchError> {
-        read.recheck().map_err(SearchError::Auth)?;
         original.check()?;
         Ok(())
     };
@@ -397,14 +387,12 @@ async fn execute(
                 json!({"kind":"unavailable","reason":{"kind":"model_disabled"}})
             } else if let Some(resources) = state.semantic_model()? {
                 enabled.ok_or(io::ErrorKind::NotConnected)?;
-                read.recheck().map_err(SearchError::Auth)?;
-                let mut service = issuer
-                    .capture_service(&caller, ServicePurpose::Embedding)
+                let service = issuer
+                    .service(&read, ServicePurpose::Embedding)
                     .map_err(SearchError::Service)?;
-                let metadata =
-                    crate::embedding_service::metadata(&mut service, &resources.execution())
-                        .await
-                        .map_err(SearchError::Model)?;
+                let metadata = crate::embedding_service::metadata(&service, &resources.execution())
+                    .await
+                    .map_err(SearchError::Model)?;
                 let identity =
                     crate::foreground_memory_jobs::MemoryJobResources::memory_identity(&metadata)
                         .map_err(SearchError::Store)?;
@@ -425,12 +413,10 @@ async fn execute(
                                 |operation| {
                                     let resources = &resources;
                                     let metadata = &metadata;
-                                    let caller = &caller;
+                                    let service = &service;
                                     async move {
-                                        let mut service = issuer
-                                            .capture_service(caller, ServicePurpose::Embedding)?;
                                         resources
-                                            .embed(&mut service, metadata, operation)
+                                            .embed(service, metadata, operation)
                                             .await
                                             .map(|result| result.vectors)
                                     }
@@ -453,12 +439,10 @@ async fn execute(
                                 |operation| {
                                     let resources = &resources;
                                     let metadata = &metadata;
-                                    let caller = &caller;
+                                    let service = &service;
                                     async move {
-                                        let mut service = issuer
-                                            .capture_service(caller, ServicePurpose::Embedding)?;
                                         resources
-                                            .embed(&mut service, metadata, operation)
+                                            .embed(service, metadata, operation)
                                             .await
                                             .map(|result| result.vectors)
                                     }
@@ -469,7 +453,7 @@ async fn execute(
                 };
                 return delivery(state, mode, value, || {
                     check_read()?;
-                    service.mode().map(|_| ()).map_err(SearchError::Service)
+                    service.check().map_err(SearchError::Service)
                 });
             } else {
                 json!({"kind":"unavailable","reason":{"kind":"model_unavailable"}})

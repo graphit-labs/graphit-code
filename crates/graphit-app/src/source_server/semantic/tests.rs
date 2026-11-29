@@ -23,10 +23,9 @@ use graphit_ast::{
     indexed_source::MissingSourceReason,
     native_nn_physical_source::capture_native_nn_physical_source, source_inspection::IndexedSource,
 };
-use graphit_auth::ProjectRecordAuthority;
 use graphit_auth::ServicePurpose;
 use graphit_auth::{
-    Permission, ServiceOrigin, ServiceRuleInput,
+    Permission,
     profile::{LocalDevice, LocalExecution},
 };
 use graphit_core::{
@@ -63,54 +62,13 @@ struct Fixture {
 }
 impl Fixture {
     fn local_profile(source: &super::super::test_fixture::Fixture) {
-        use graphit_auth::{
-            profile::{
-                AiService, LocalCredentials, ProfileCredentials, ProfileData, ProfileExpectation,
-                ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
-            },
-            store::AuthStore,
+        use graphit_auth::profile::{
+            AiService, LocalCredentials, ProfileCredentials, ProfileData, ProviderConfig,
+            ProviderKind, S3Location, S3Source, Secret,
         };
-        use graphit_core::auth_document::{AuthDocumentLimits, AuthDocumentStore};
-        let cancel = Cancellation::default();
-        let request = RequestContext::new(
-            source.server.0.policy.content,
-            &cancel,
-            Instant::now() + Duration::from_secs(30),
-        )
-        .unwrap();
-        let installation = source.auth.installation();
-        let graphit_core::artifact_store::StoreOwner::Installation { installation_id } =
-            installation.owner()
-        else {
-            panic!("actual installation")
-        };
-        let scope = PublicationScope::installation(
-            &source.paths,
-            installation_id.clone(),
-            installation.allowed_roots().map(ToOwned::to_owned),
-        )
-        .unwrap();
-        let store = AuthStore::new(
-            AuthDocumentStore::new(
-                scope.owner_root().to_owned(),
-                AuthDocumentLimits::new(1048576).unwrap(),
-                request.snapshot(),
-            )
-            .unwrap(),
-            ProfileLimits {
-                bytes: 1048576,
-                nodes: 65536,
-                scalar_bytes: 65536,
-                collection_entries: 1024,
-                providers: 16,
-                profiles: 16,
-            },
-            &request,
-        )
-        .unwrap();
-        let observed = store.load(&request).unwrap();
+        let store = source.auth.issuer().store();
         let outcome = store
-            .mutate(observed, &request, |doc, request| {
+            .mutate(|doc| {
                 doc.add_provider(
                     "cpu".into(),
                     ProviderConfig {
@@ -131,15 +89,8 @@ impl Fixture {
                             source: S3Source::LocalCredentials,
                         },
                     },
-                    doc.revision(),
                     1,
-                    request,
                 )?;
-                let expected = ProfileExpectation {
-                    document_revision: doc.revision(),
-                    provider_revision: doc.provider("cpu").unwrap().revision(),
-                    profile_revision: None,
-                };
                 doc.replace_profile_data(
                     ProfileData {
                         name: "local".into(),
@@ -158,38 +109,21 @@ impl Fixture {
                             s3: None,
                         }),
                     },
-                    expected,
                     1,
-                    request,
                 )?;
-                doc.activate("local", doc.revision(), request)?;
+                doc.activate("local")?;
                 Ok(())
             })
             .unwrap();
-        assert_eq!(
-            outcome,
-            graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-        );
+        assert_eq!(outcome, graphit_auth::store::AuthPublicationEffect::Applied);
     }
 
     async fn new(permissions: &[Permission]) -> Self {
-        let execution = LocalExecution {
-            device: LocalDevice::Cpu,
-            device_id: 0,
-        };
-        let rules =
-            [ServiceOrigin::Runtime, ServiceOrigin::Local].map(|origin| ServiceRuleInput::Local {
-                origin,
-                provider: "cpu",
-                purpose: ServicePurpose::Embedding,
-                execution,
-            });
-        let mut source = super::super::test_fixture::fixture_with_projects_and_rules(
+        let mut source = super::super::test_fixture::fixture_with_projects(
             permissions,
             Brand::default(),
             NativeBinding::KiroV3,
             &["first-project", "second-project"],
-            &rules,
         );
         Self::local_profile(&source);
         let ast = source.paths.root().join("ast");
@@ -481,15 +415,14 @@ impl Fixture {
             .source
             .auth
             .issuer()
-            .authenticate_runtime(&self.source.raw, &request)
+            .authenticate_runtime(&self.source.raw)
             .unwrap();
-        let mut service = self
+        let service = self
             .source
             .auth
             .issuer()
-            .capture_service(&caller, ServicePurpose::Embedding)
+            .service(&caller, ServicePurpose::Embedding)
             .unwrap();
-        let lease = service.local().unwrap();
         let projection: Vec<_> = projections
             .iter()
             .map(|projection| match projection {
@@ -504,7 +437,8 @@ impl Fixture {
             .unwrap()
             .client
             .embed(
-                &lease,
+                &service,
+                request.snapshot(),
                 self.source.auth.runtime(),
                 &self.resources.local.as_ref().unwrap().expected,
                 graphit_daemon::model_service::EmbedOperation {
@@ -618,15 +552,14 @@ impl Fixture {
             .source
             .auth
             .issuer()
-            .authenticate_runtime(&self.source.raw, &request)
+            .authenticate_runtime(&self.source.raw)
             .unwrap();
-        let mut service = self
+        let service = self
             .source
             .auth
             .issuer()
-            .capture_service(&caller, ServicePurpose::Embedding)
+            .service(&caller, ServicePurpose::Embedding)
             .unwrap();
-        let lease = service.local().unwrap();
         let output = self
             .resources
             .local
@@ -634,7 +567,8 @@ impl Fixture {
             .unwrap()
             .client
             .embed(
-                &lease,
+                &service,
+                request.snapshot(),
                 self.source.auth.runtime(),
                 &self.resources.local.as_ref().unwrap().expected,
                 graphit_daemon::model_service::EmbedOperation {
@@ -1553,7 +1487,8 @@ async fn actual_json_code_document_nn_mcp_query_retains_data_keys_and_names() {
     f.close().await;
 }
 
-// Test setup derives a real Native admission for the production admitted kernel.
+// Test setup authenticates the caller and selects its PROJECT for the production kernel.
+#[allow(clippy::too_many_arguments)]
 async fn execute(
     state: &State,
     selection: &(
@@ -1569,44 +1504,18 @@ async fn execute(
 ) -> Result<Value, SemanticError> {
     let request =
         RequestContext::new(state.policy.content, cancel, deadline).map_err(io::Error::other)?;
-    let issuer = state.auth.issuer();
-    let caller = if local {
-        issuer.authenticate_local(credential, &request)
-    } else {
-        issuer.authenticate_runtime(credential, &request)
-    }
-    .map_err(SemanticError::Authentication)?;
+    let caller = state
+        .authenticate(credential, local)
+        .map_err(SemanticError::Authentication)?;
     let (paths, id, version) = selection;
     let live = PublicationScope::project(paths, *id)?;
-
-    let project = ProjectSelection {
-        scope: &live,
-        version,
-    };
-    let authority = ProjectRecordAuthority::new(issuer);
-    let read = authority
-        .admit_authenticated_read(
-            &caller,
-            &request,
-            ScopeInput {
-                installation: state.auth.installation(),
-                project: Some(project),
-                providers: &[],
-                binding: state.policy.binding,
-                global_version: "",
-            },
-            ProjectReadModule::Ast,
-        )
+    let read = caller
+        .with_project(ProjectSelection {
+            scope: &live,
+            version,
+        })
         .map_err(SemanticError::Authentication)?;
-    Box::pin(execute_admitted(
-        state,
-        selection,
-        input,
-        &request,
-        &read,
-        EmbeddingCaller::Native(&caller),
-    ))
-    .await
+    Box::pin(execute_admitted(state, selection, input, &request, &read)).await
 }
 
 #[cfg(target_os = "linux")]

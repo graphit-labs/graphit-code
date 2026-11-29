@@ -9,10 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use graphit_auth::{
-    ProjectRecordAuthority, ScopeInput, ServiceBindingView, ServiceCredentialLease, ServiceMode,
-    ServiceSelection, ServiceUseError,
-};
+use graphit_auth::{Service, ServiceBinding, ServicePurpose, ServiceUseError};
 use graphit_core::{
     artifact_store::PublicationScope,
     config::{ConfigKey, ConfigSnapshot},
@@ -21,20 +18,16 @@ use graphit_core::{
 };
 use graphit_daemon::{
     auth_startup::DaemonAuth,
-    broker_verifiers::{BrokerVerifierCache, BrokerVerifierCacheError},
     now_subscription::{
         NowRemoteCode, NowSubscriptionConfig, NowSubscriptionError, start_now_subscription,
     },
-    project_now::{ProjectNowError, ProjectNowLimits, read_project_now, read_project_now_role},
+    project_now::{ProjectNowError, ProjectNowLimits, read_project_now},
 };
 use graphit_http::{
     client::{ClientPolicy, Limits},
     websocket::{WebSocketClient, WebSocketLimits},
 };
-use graphit_hub::{
-    native::RoleCredentialReference,
-    policy::{RequestContext, ResourceSetting},
-};
+use graphit_hub::policy::{RequestContext, ResourceSetting};
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock, Tool};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
@@ -153,7 +146,6 @@ struct Shared {
     source: SourcePolicy,
     task: crate::task_server::TaskPolicy,
     policy: Policy,
-    verifiers: Option<Arc<BrokerVerifierCache>>,
     tools: [Tool; 2],
     stop: CancellationToken,
     jobs: Mutex<Jobs>,
@@ -184,7 +176,6 @@ impl NowService {
         projects: Arc<Projects>,
         source: SourcePolicy,
         config: &ConfigSnapshot,
-        verifiers: Option<Arc<BrokerVerifierCache>>,
         stop: CancellationToken,
     ) -> io::Result<Self> {
         let hub = &source.native_install.hub;
@@ -256,7 +247,6 @@ impl NowService {
             source,
             task,
             policy,
-            verifiers,
             tools,
             stop,
             jobs: Mutex::new(Jobs::default()),
@@ -447,7 +437,7 @@ impl NowService {
         let issuer = self.0.auth.issuer();
         let snapshot = self.0.live_projects.snapshot().map_err(Failure::Scope)?;
         let projects = &snapshot.projects;
-        let selected = if mode == Mode::Local || matches!(credential.origin, Origin::Role(_)) {
+        let selected = if mode == Mode::Local || matches!(credential.origin, Origin::Role) {
             if let Some(previous) = role_selection {
                 let index = projects
                     .iter()
@@ -507,108 +497,50 @@ impl NowService {
                 Ok::<_, Failure>(scope)
             })
             .transpose()?;
-        let scope = ScopeInput {
-            installation: self.0.auth.installation(),
-            project: captured.as_ref().zip(selected).map(|(scope, index)| {
-                graphit_auth::ProjectSelection {
+        let project =
+            captured
+                .as_ref()
+                .zip(selected)
+                .map(|(scope, index)| graphit_auth::ProjectSelection {
                     scope,
                     version: &projects[index].2,
-                }
-            }),
-            providers: &[],
-            binding: credential.role_binding.unwrap_or(self.0.source.binding),
-            global_version: "",
-        };
-        let authority = ProjectRecordAuthority::new(issuer);
-        match &credential.origin {
-            Origin::Role(encoded) => {
-                let reference = RoleCredentialReference::decode(
-                    encoded.as_bytes(),
-                    self.0.source.content.max_input_bytes,
-                    self.0.task.role_reference,
-                    original,
-                )
-                .map_err(|_| Failure::Authentication)?;
-                let grant = issuer
-                    .verify(&credential.bearer, &reference, scope, original)
-                    .map_err(|_| Failure::Authentication)?;
-                let result = if mode == Mode::Local {
-                    let now = read_project_now_role(
-                        &authority,
-                        &grant,
-                        original,
-                        scope,
-                        self.0.policy.heads,
-                    )
-                    .await
-                    .map_err(Failure::Local)?;
-                    serde_json::to_value(now).map_err(Failure::Encode)?
-                } else {
-                    let provider = input.provider.as_deref().ok_or(Failure::Input)?;
-                    let selection = issuer
-                        .capture_role_presence_read_service(&grant, provider)
-                        .map_err(Failure::Service)?;
-                    self.remote(selection, input, original, stream).await?
-                };
-                grant.actor().map_err(|_| Failure::Authentication)?;
-                original.check().map_err(Failure::Request)?;
-                Ok(result)
-            }
-            Origin::Runtime | Origin::Local => {
-                let caller = match credential.origin {
-                    Origin::Runtime => issuer.authenticate_runtime(&credential.bearer, original),
-                    _ => issuer.authenticate_local(&credential.bearer, original),
-                }
-                .map_err(|_| Failure::Authentication)?;
-                let result = if mode == Mode::Local {
-                    let now =
-                        read_project_now(&authority, &caller, original, scope, self.0.policy.heads)
-                            .await
-                            .map_err(Failure::Local)?;
-                    serde_json::to_value(now).map_err(Failure::Encode)?
-                } else {
-                    let provider = input.provider.as_deref().ok_or(Failure::Input)?;
-                    let selection = issuer
-                        .capture_presence_read_service(&caller, provider)
-                        .map_err(Failure::Service)?;
-                    self.remote(selection, input, original, stream).await?
-                };
-                caller.actor().map_err(|_| Failure::Authentication)?;
-                original.check().map_err(Failure::Request)?;
-                Ok(result)
-            }
+                });
+        let caller = match &credential.origin {
+            Origin::Role => issuer.verify_role(&credential.bearer),
+            Origin::Runtime => issuer.authenticate_runtime(&credential.bearer),
+            Origin::Local => issuer.authenticate_local(&credential.bearer),
         }
+        .map_err(|_| Failure::Authentication)?;
+        let result = if mode == Mode::Local {
+            let reader = caller
+                .with_project(project.ok_or(Failure::Input)?)
+                .map_err(|_| Failure::Denied)?;
+            let now = read_project_now(&reader, original, self.0.policy.heads)
+                .await
+                .map_err(Failure::Local)?;
+            serde_json::to_value(now).map_err(Failure::Encode)?
+        } else {
+            if let Some(project) = project {
+                // A role stays bound to the PROJECT it was minted for.
+                caller.with_project(project).map_err(|_| Failure::Denied)?;
+            }
+            let provider = input.provider.as_deref().ok_or(Failure::Input)?;
+            let service = issuer
+                .provider_service(&caller, ServicePurpose::PresenceRead, provider)
+                .map_err(Failure::Service)?;
+            self.receive(&service, input, original, stream).await?
+        };
+        original.check().map_err(Failure::Request)?;
+        Ok(result)
     }
-    async fn remote(
+    async fn receive(
         &self,
-        mut selection: ServiceSelection<'_>,
+        service: &Service,
         input: &Arguments,
         original: &RequestContext<'_>,
         stream: Option<mpsc::Sender<Result<Bytes, Failure>>>,
     ) -> Result<Value, Failure> {
-        if selection.mode().map_err(Failure::Service)? == ServiceMode::BrokerNative {
-            let cache = self.0.verifiers.as_ref().ok_or(Failure::Unavailable)?;
-            let verifier = cache.get(&mut selection).map_err(Failure::Verifier)?;
-            let lease = selection
-                .native_credential(&verifier)
-                .await
-                .map_err(Failure::Service)?;
-            self.receive(&lease, input, original, stream).await
-        } else {
-            let lease = selection.credential().map_err(Failure::Service)?;
-            self.receive(&lease, input, original, stream).await
-        }
-    }
-    async fn receive<'a>(
-        &self,
-        lease: &ServiceCredentialLease<'a>,
-        input: &Arguments,
-        original: &RequestContext<'a>,
-        stream: Option<mpsc::Sender<Result<Bytes, Failure>>>,
-    ) -> Result<Value, Failure> {
-        let ServiceBindingView::Broker { endpoint, .. } =
-            lease.binding().map_err(Failure::Service)?
-        else {
+        let ServiceBinding::Broker { endpoint, .. } = service.binding() else {
             return Err(Failure::Denied);
         };
         let client = WebSocketClient::new(
@@ -629,7 +561,7 @@ impl NowService {
             command_bytes: self.0.policy.websocket.send_bytes,
             snapshot_bytes: self.0.policy.websocket.message_bytes,
         };
-        let mut subscriber = start_now_subscription(&client, lease, original, config)
+        let mut subscriber = start_now_subscription(&client, service, original, config)
             .await
             .map_err(Failure::Subscription)?;
         let result = async {
@@ -654,12 +586,12 @@ impl NowService {
                             result = send.reserve(), if pending.is_some() => {
                                 let permit = result.map_err(|_| Failure::Cancelled)?;
                                 original.check().map_err(Failure::Request)?;
-                                lease.check().map_err(Failure::Service)?;
+                                service.check().map_err(Failure::Service)?;
                                 let mut bytes = encode(&pending, self.0.source.content.max_output_bytes)?;
                                 pending.take();
                                 bytes.push(b'\n');
                                 original.check().map_err(Failure::Request)?;
-                                lease.check().map_err(Failure::Service)?;
+                                service.check().map_err(Failure::Service)?;
                                 permit.send(Ok(Bytes::from(bytes)));
                             }
                             result = &mut next => {
@@ -675,7 +607,7 @@ impl NowService {
         result.and_then(|value| {
             closed?;
             original.check().map_err(Failure::Request)?;
-            lease.check().map_err(Failure::Service)?;
+            service.check().map_err(Failure::Service)?;
             Ok(value)
         })
     }
@@ -692,7 +624,6 @@ enum Failure {
     Scope(io::Error),
     Service(ServiceUseError),
     Subscription(NowSubscriptionError),
-    Verifier(BrokerVerifierCacheError),
     Local(ProjectNowError),
     Encode(serde_json::Error),
 }
@@ -725,7 +656,6 @@ impl Failure {
             Self::Service(ServiceUseError::Auth(_)) => "now_permission_denied",
             Self::Service(_) => "now_service_unavailable",
             Self::Subscription(_) => "now_subscription_failed",
-            Self::Verifier(_) => "now_verifier_unavailable",
             Self::Local(_) => "now_local_unavailable",
             Self::Scope(_) => "now_scope_unavailable",
             Self::Encode(_) => "now_encoding_failed",
@@ -945,7 +875,6 @@ impl std::error::Error for Failure {
             Self::Request(e) | Self::Scope(e) => Some(e),
             Self::Service(e) => Some(e),
             Self::Subscription(e) => Some(e),
-            Self::Verifier(e) => Some(e),
             Self::Local(e) => Some(e),
             Self::Encode(e) => Some(e),
             _ => None,

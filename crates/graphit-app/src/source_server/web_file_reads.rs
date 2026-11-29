@@ -1,16 +1,10 @@
-//! FILE read ingress. Web proofs are retained through the existing SDK readers.
+//! FILE read ingress for signed-in Web users.
 use super::{SourceServer, State};
-use crate::remote_file_install::{FileSelection, FileTransport, client::Transport};
+use crate::remote_file_install::{FileSelection, FileTransport};
 use graphit_auth::{
-    InstalledHubReadAdmission, ProjectReadModule, ProjectRecordAuthority, ProjectSelection,
-    broker::{
-        BrokerVerifier,
-        oauth::web::AuthenticatedWebCaller,
-        project_access::{
-            BrokerProjectAccess, BrokerProjectCaller, BrokerProjectScope, BrokerRecordRead,
-        },
-    },
+    Permission, Principal, ProjectSelection, broker::project_access::BrokerProjectAccess,
 };
+use graphit_core::module_settings::Module;
 use graphit_core::{
     artifact_store::{ArtifactStore, PublicationScope, StoreOwner},
     project_identity::ProjectIdentityStore,
@@ -31,13 +25,11 @@ fn denied(error: impl std::error::Error + Send + Sync + 'static) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, error)
 }
 impl SourceServer {
-    pub(crate) async fn web_file_read<'a>(
-        &'a self,
-        caller: &'a AuthenticatedWebCaller<'a>,
-        verifier: &'a BrokerVerifier,
-        provider: &'a str,
-        backend: &'a BrokerProjectAccess,
-        original: &'a RequestContext<'a>,
+    pub(crate) async fn web_file_read(
+        &self,
+        read: &Principal,
+        backend: &BrokerProjectAccess,
+        original: &RequestContext<'_>,
         query: Query,
     ) -> io::Result<Vec<u8>> {
         let state = &self.0;
@@ -45,15 +37,10 @@ impl SourceServer {
         query.validate(policy)?;
         original.check()?;
         let issuer = state.auth.issuer();
-        let read = issuer
-            .admit_web_installed_hub_read(
-                caller,
-                verifier,
-                original,
-                provider,
-                state.auth.installation(),
-            )
-            .map_err(denied)?;
+        read.authorize_imported(Module::Hub).map_err(denied)?;
+        if read.identity().is_none() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let projects = state.live_projects.snapshot()?;
         let selected = match query.scope() {
             Some(Scope::Project {
@@ -84,31 +71,21 @@ impl SourceServer {
         let project = selected
             .map(|(paths, id, _)| PublicationScope::project(paths, *id))
             .transpose()?;
-        let authority = ProjectRecordAuthority::new(issuer);
-        let project_read = match (selected, project.as_ref()) {
-            (Some((_, _, version)), Some(project)) => Some(
-                authority
-                    .admit_broker_read(BrokerRecordRead {
-                        caller: BrokerProjectCaller::Web(caller),
-                        verifier,
-                        backend,
-                        original,
-                        scope: BrokerProjectScope {
-                            installation: state.auth.installation(),
-                            project: ProjectSelection {
-                                scope: project,
-                                version,
-                            },
-                            providers: &[],
-                        },
-                        provider,
-                        module: ProjectReadModule::Hub,
-                    })
-                    .await
-                    .map_err(denied)?,
-            ),
-            _ => None,
-        };
+        if let (Some((_, _, version)), Some(project)) = (selected, project.as_ref()) {
+            issuer
+                .broker_project(
+                    read,
+                    backend,
+                    ProjectSelection {
+                        scope: project,
+                        version,
+                    },
+                    Permission::Read(Module::Hub),
+                    original,
+                )
+                .await
+                .map_err(denied)?;
+        }
         let live = read.installation();
         let StoreOwner::Installation { installation_id } = live.owner() else {
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -119,16 +96,12 @@ impl SourceServer {
             if state.stop.is_cancelled() {
                 return Err(io::ErrorKind::NotConnected.into());
             }
-            read.recheck().map_err(denied)?;
             if live.owner_root() != state.policy.installation.root()
                 || global_cache
                     && (state.policy.registry.path().parent() != Some(live.owner_root())
                         || !matches!(state.policy.registry.scope(), HubScope::Global { installation_id: id } if id == installation_id.as_str()))
             {
                 return Err(io::ErrorKind::PermissionDenied.into());
-            }
-            if let Some(project_read) = &project_read {
-                read.check_project_source(project_read).map_err(denied)?;
             }
             if let Some((paths, id, version)) = selected
                 && !state.live_projects.is_active(paths, *id, version)?
@@ -159,7 +132,7 @@ impl SourceServer {
             PublicationScope::publication_slot,
         );
         let result = match query {
-            Query::Remote(input) => remote(state, &read, input, &before).await?,
+            Query::Remote(input) => remote(state, read, original, input, &before).await?,
             Query::Installed(input) => {
                 let scope = PublicationScope::installation(
                     &state.policy.installation,
@@ -169,7 +142,7 @@ impl SourceServer {
                 let cache = ArtifactStore::new(scope, policy.artifacts());
                 installed::content(
                     state,
-                    &read,
+                    (read, original),
                     registry.as_ref().ok_or(io::ErrorKind::InvalidInput)?,
                     &cache,
                     (slot, input),
@@ -180,7 +153,7 @@ impl SourceServer {
             Query::List(input) => {
                 listing::read(
                     state,
-                    &read,
+                    (read, original),
                     registry.as_ref().ok_or(io::ErrorKind::InvalidInput)?,
                     (slot, input),
                     &before,
@@ -199,26 +172,17 @@ impl SourceServer {
 }
 async fn remote(
     state: &State,
-    read: &InstalledHubReadAdmission<'_>,
+    read: &Principal,
+    original: &RequestContext<'_>,
     input: crate::remote_file_install::client::RemoteContentArguments,
     before: &(dyn Fn() -> io::Result<()> + Sync),
 ) -> io::Result<Value> {
     let policy = &state.policy.native_install.hub;
-    let issuer = state.auth.issuer();
-    let mut service = match input.selection.transport {
-        Transport::Broker => issuer.capture_installed_hub_service(read, &input.selection.provider),
-        Transport::Standalone => issuer.capture_installed_hub_standalone_s3_service(
-            read,
-            &input.selection.provider,
-            input.selection.profile.as_deref(),
-        ),
-    }
-    .map_err(denied)?;
-    let lease = service.credential().map_err(denied)?;
-    let subject = lease
-        .user_subject()
-        .map_err(denied)?
-        .ok_or(io::ErrorKind::PermissionDenied)?;
+    let service = crate::remote_file_install::origin_service(
+        state.auth.issuer(),
+        read,
+        &super::file_installation::remote_origin(&input.selection),
+    )?;
     let producer = input
         .selection
         .producer
@@ -226,8 +190,9 @@ async fn remote(
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     before()?;
     let transport = FileTransport::open(
-        &lease,
-        Some(subject),
+        &service,
+        read,
+        original,
         producer,
         &state.native_http,
         state.native_allow_loopback_http,
@@ -266,7 +231,7 @@ async fn remote(
     };
     before()?;
     transport.check()?;
-    lease.check().map_err(denied)?;
+    service.check().map_err(denied)?;
     Ok(
         json!({"status":"ok","source":"remote","producer":producer,"artifact_type":input.selection.kind.artifact_type(),"id":input.selection.id,"version":resolved.version,"content":content,"cache":"ephemeral"}),
     )

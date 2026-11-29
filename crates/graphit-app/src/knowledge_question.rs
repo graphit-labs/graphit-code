@@ -6,7 +6,7 @@ use graphit_ai::{
         CodexCompletionRun, CompletionFailure, CompletionLimits, CompletionOutcome,
     },
 };
-use graphit_auth::{AuthError, ProjectReadAdmission, ProjectReadModule};
+use graphit_auth::{AuthError, Permission, Principal, authorize};
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::knowledge_index::{
     KnowledgeDocument, KnowledgeGeneration, KnowledgeHead, KnowledgeIndexError,
@@ -72,8 +72,6 @@ pub enum KnowledgeQuestionError {
     Instruction(Box<graphit_runtime::instructions::InstructionError>),
     Allocation(TryReserveError),
     Limit(&'static str),
-    InvalidAdmission,
-    ForeignRequest,
     InvalidSelection,
     InvalidQuestion,
     InvalidAttemptLimit,
@@ -92,8 +90,6 @@ impl KnowledgeQuestionError {
             Self::Instruction(_) => "instruction rendering",
             Self::Allocation(_) => "allocation",
             Self::Limit(_) => "limit",
-            Self::InvalidAdmission => "admission class",
-            Self::ForeignRequest => "foreign request",
             Self::InvalidSelection => "page selection",
             Self::InvalidQuestion => "question",
             Self::InvalidAttemptLimit => "attempt limit",
@@ -180,22 +176,14 @@ impl<'n> From<KnowledgeQuestionError> for KnowledgeQuestionFailure<'n> {
 
 pub(crate) fn check_read(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
 ) -> Result<(), KnowledgeQuestionError> {
     original.check().map_err(KnowledgeQuestionError::Request)?;
-    if read.module() != ProjectReadModule::Knowledge {
-        return Err(KnowledgeQuestionError::InvalidAdmission);
-    }
-    read.recheck().map_err(KnowledgeQuestionError::Auth)?;
-    if !Arc::ptr_eq(
-        original,
-        read.request()
-            .map_err(KnowledgeQuestionError::Auth)?
-            .snapshot(),
-    ) {
-        return Err(KnowledgeQuestionError::ForeignRequest);
-    }
-    Ok(())
+    authorize(
+        read,
+        Permission::Read(graphit_core::module_settings::Module::Knowledge),
+    )
+    .map_err(KnowledgeQuestionError::Auth)
 }
 
 #[derive(Serialize)]
@@ -351,14 +339,14 @@ struct PreparedKnowledgeExecution<R> {
     prompt: String,
     run: R,
 }
-pub struct PreparedKnowledgeQuestion<'n, 'r, 'p> {
+pub struct PreparedKnowledgeQuestion<'n, 'r> {
     original: &'n Arc<SnapshotContext>,
-    read: &'r ProjectReadAdmission<'p>,
+    read: &'r Principal,
     preparation: Preparation<CodexCompletionRun<'n>>,
 }
-pub(crate) struct PreparedDocumentaryQuestion<'n, 'r, 'p> {
+pub(crate) struct PreparedDocumentaryQuestion<'n, 'r> {
     original: &'n Arc<SnapshotContext>,
-    read: &'r ProjectReadAdmission<'p>,
+    read: &'r Principal,
     preparation: Preparation<()>,
 }
 /// Moving these observed fields drops bodies and summaries before native execution.
@@ -380,7 +368,7 @@ pub(crate) enum DocumentaryQuestionContent {
         prompt: String,
     },
 }
-impl PreparedDocumentaryQuestion<'_, '_, '_> {
+impl PreparedDocumentaryQuestion<'_, '_> {
     pub(crate) fn documents(&self) -> Option<&[KnowledgeDocument]> {
         match &self.preparation {
             Preparation::Ready(ready) => Some(&ready.documents),
@@ -422,16 +410,16 @@ impl PreparedDocumentaryQuestion<'_, '_, '_> {
     clippy::too_many_arguments,
     reason = "The question retains its authorized context, existing limits and rendered instruction"
 )]
-pub(crate) async fn prepare_documentary_question<'n, 'r, 'p>(
+pub(crate) async fn prepare_documentary_question<'n, 'r>(
     original: &'n Arc<SnapshotContext>,
-    read: &'r ProjectReadAdmission<'p>,
+    read: &'r Principal,
     query: &str,
     selected_slugs: &[&str],
     requested_model: &str,
     model_id_bytes: usize,
     limits: KnowledgeQuestionLimits,
     instruction: &str,
-) -> Result<PreparedDocumentaryQuestion<'n, 'r, 'p>, KnowledgeQuestionError> {
+) -> Result<PreparedDocumentaryQuestion<'n, 'r>, KnowledgeQuestionError> {
     check_read(original, read)?;
     original
         .required_deadline()
@@ -447,7 +435,7 @@ pub(crate) async fn prepare_documentary_question<'n, 'r, 'p>(
         preparation,
     })
 }
-impl PreparedKnowledgeQuestion<'_, '_, '_> {
+impl PreparedKnowledgeQuestion<'_, '_> {
     /// Borrow metadata from the same authorized read without cloning bodies.
     pub fn documents(&self) -> Option<&[KnowledgeDocument]> {
         match &self.preparation {
@@ -458,7 +446,7 @@ impl PreparedKnowledgeQuestion<'_, '_, '_> {
 }
 async fn prepare_corpus(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
     query: &str,
     selected_slugs: &[&str],
     limits: KnowledgeQuestionLimits,
@@ -505,7 +493,7 @@ fn selection_error(error: KnowledgeSearchError) -> KnowledgeQuestionError {
 }
 fn selected_preparation(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
     query: &str,
     selected: KnowledgeSelectedDocuments,
     limits: KnowledgeQuestionLimits,
@@ -551,28 +539,28 @@ fn selected_preparation(
     })))
 }
 /// Consume only documents selected by the authorized search capture, without reopening latest.
-pub(crate) fn prepare_selected_documentary_question<'n, 'r, 'p>(
+pub(crate) fn prepare_selected_documentary_question<'n, 'r>(
     original: &'n Arc<SnapshotContext>,
-    read: &'r ProjectReadAdmission<'p>,
+    read: &'r Principal,
     query: &str,
     selected: KnowledgeSelectedDocuments,
     limits: KnowledgeQuestionLimits,
     instruction: &str,
-) -> Result<PreparedDocumentaryQuestion<'n, 'r, 'p>, KnowledgeQuestionError> {
+) -> Result<PreparedDocumentaryQuestion<'n, 'r>, KnowledgeQuestionError> {
     Ok(PreparedDocumentaryQuestion {
         original,
         read,
         preparation: selected_preparation(original, read, query, selected, limits, instruction)?,
     })
 }
-pub async fn prepare_knowledge_codex<'n, 'r, 'p>(
+pub async fn prepare_knowledge_codex<'n, 'r>(
     original: &'n Arc<SnapshotContext>,
-    read: &'r ProjectReadAdmission<'p>,
+    read: &'r Principal,
     query: &str,
     selected_slugs: &[&str],
     model: KnowledgeQuestionModel<'n>,
     limits: KnowledgeQuestionLimits,
-) -> Result<PreparedKnowledgeQuestion<'n, 'r, 'p>, KnowledgeQuestionFailure<'n>> {
+) -> Result<PreparedKnowledgeQuestion<'n, 'r>, KnowledgeQuestionFailure<'n>> {
     check_read(original, read)?;
     if model.completion_limits.max_graphit_attempts != 1 {
         return Err(KnowledgeQuestionError::InvalidAttemptLimit.into());
@@ -600,12 +588,12 @@ pub async fn prepare_knowledge_codex<'n, 'r, 'p>(
     };
     prepared.into_codex(model)
 }
-impl<'n, 'r, 'p> PreparedDocumentaryQuestion<'n, 'r, 'p> {
+impl<'n, 'r> PreparedDocumentaryQuestion<'n, 'r> {
     /// Add the native completion policy to data already read from its authorized pin.
     pub(crate) fn into_codex(
         self,
         model: KnowledgeQuestionModel<'n>,
-    ) -> Result<PreparedKnowledgeQuestion<'n, 'r, 'p>, KnowledgeQuestionFailure<'n>> {
+    ) -> Result<PreparedKnowledgeQuestion<'n, 'r>, KnowledgeQuestionFailure<'n>> {
         check_read(self.original, self.read)?;
         if model.completion_limits.max_graphit_attempts != 1 {
             return Err(KnowledgeQuestionError::InvalidAttemptLimit.into());
@@ -647,7 +635,7 @@ impl<'n, 'r, 'p> PreparedDocumentaryQuestion<'n, 'r, 'p> {
         })
     }
 }
-impl<'n> PreparedKnowledgeQuestion<'n, '_, '_> {
+impl<'n> PreparedKnowledgeQuestion<'n, '_> {
     /// Finish an observed empty state without installing a placeholder transport.
     pub(crate) fn complete_without_execution(
         self,
@@ -733,7 +721,7 @@ impl<'n> PreparedKnowledgeQuestion<'n, '_, '_> {
 /// The stateless path uses the same preparation and execution, without re-reading Data.
 pub async fn ask_knowledge_codex<'n, F, Fut>(
     original: &'n Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
     query: &str,
     selected_slugs: &[&str],
     model: KnowledgeQuestionModel<'n>,

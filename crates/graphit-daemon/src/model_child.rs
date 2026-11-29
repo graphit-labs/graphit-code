@@ -16,7 +16,6 @@ use graphit_core::{
         CopyLimits, CopyPolicy, RetainedBytesLimits, RetainedFileSet, SnapshotContext,
         SnapshotPolicy, SourceReadLimits,
     },
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
     brand::Brand,
     config::{ConfigSnapshot, ConfigStore},
     file_lock::Cancellation,
@@ -331,9 +330,10 @@ impl GlobalModelConfig {
                     .map_err(ModelServiceError::io)?,
             )
             .map_err(ModelServiceError::configuration)?;
-            let auth = capture_auth(&paths, &policy, &context)?;
+            let auth = capture_auth(&paths, &policy)?;
+            context.check().map_err(ModelServiceError::io)?;
             let provider = if auth.was_present() {
-                match auth.document().active(&context) {
+                match auth.document().active() {
                     Ok((provider, _)) => provider,
                     Err(ProfileError::NoActive) => return Ok(None),
                     Err(error) => {
@@ -412,7 +412,6 @@ impl GlobalModelConfig {
 fn capture_auth(
     paths: &InstallationPaths,
     policy: &HubResourcePolicy,
-    original: &RequestContext<'_>,
 ) -> ModelResult<graphit_auth::store::AuthSnapshot> {
     let number = |setting| {
         usize::try_from(policy.limit(setting).value).map_err(ModelServiceError::configuration)
@@ -420,14 +419,8 @@ fn capture_auth(
     let bytes = number(ResourceSetting::ContentInputBytes)?;
     let scalar = number(ResourceSetting::ContentScalarBytes)?;
     let entries = number(ResourceSetting::ContentCollectionEntries)?;
-    let physical = AuthDocumentStore::new(
-        paths.root().to_owned(),
-        AuthDocumentLimits::new(bytes).map_err(ModelServiceError::configuration)?,
-        original.snapshot(),
-    )
-    .map_err(ModelServiceError::configuration)?;
     let store = AuthStore::new(
-        physical,
+        paths.root(),
         ProfileLimits {
             bytes,
             nodes: number(ResourceSetting::ContentNodes)?,
@@ -436,11 +429,10 @@ fn capture_auth(
             providers: entries,
             profiles: entries,
         },
-        original,
     )
     .map_err(ModelServiceError::configuration)?;
     store
-        .load(original)
+        .load()
         .map_err(|e| ModelServiceError::caused(ModelErrorKind::Authentication, e))
 }
 

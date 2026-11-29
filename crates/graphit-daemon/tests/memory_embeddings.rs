@@ -13,9 +13,7 @@ use graphit_ai::{
     context::InferenceContext, embedding::EmbeddingLimits, native_embedding::NativeSdkRoot,
     native_rerank::NativeRerankLimits,
 };
-use graphit_auth::{
-    ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation, ServicePurpose,
-};
+use graphit_auth::ServicePurpose;
 use graphit_core::file_lock::Cancellation;
 use graphit_daemon::model_child as child_api;
 use graphit_daemon::model_service as model_api;
@@ -80,25 +78,11 @@ async fn actual_memory_gemma_rpc_index_query_identity_and_partial_failure() {
     let cancel = Cancellation::default();
     let ctx = auth::request_until(&cancel, Instant::now() + Duration::from_secs(600));
     let f = auth::Fixture::new(&ctx, "main");
-    let (issuer, store) = f.issuer(&ctx);
-    let key = f.runtime().check(ctx.snapshot()).unwrap();
-    let caller = issuer
-        .authenticate_runtime(
-            std::str::from_utf8(key.secret(ctx.snapshot()).unwrap()).unwrap(),
-            &ctx,
-        )
+    let (issuer, store) = f.issuer();
+    let read = f.principal(&issuer);
+    let lease = issuer
+        .service(&issuer.installation_principal(), ServicePurpose::Embedding)
         .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Memory)
-        .unwrap();
-    let write = authority
-        .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Memory)
-        .unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = selection.local().unwrap();
     let config = model
         .config(
             &[("a", 768), ("mrl", 128)],
@@ -142,7 +126,8 @@ async fn actual_memory_gemma_rpc_index_query_identity_and_partial_failure() {
     let client = ModelServiceClient::new(limits).unwrap();
     let consumer_inference = auth::LocalInference {
         client: &client,
-        lease: &lease,
+        service: &lease,
+        original: ctx.snapshot(),
         runtime: f.runtime(),
         expected: &a,
     };
@@ -157,7 +142,6 @@ async fn actual_memory_gemma_rpc_index_query_identity_and_partial_failure() {
     let absent = boxed_phase(|| {
         consumer.index(
             &read,
-            &write,
             auth::read_limits(),
             auth::write_limits(),
             consumer_inference.limits(),
@@ -188,32 +172,6 @@ async fn actual_memory_gemma_rpc_index_query_identity_and_partial_failure() {
         MemorySemanticSearchRead::NoCorpus
     ));
     let other = auth::request_until(&cancel, ctx.snapshot().required_deadline().unwrap());
-    assert!(matches!(
-        MemoryEmbeddingModel::new(other.snapshot(), consumer_inference.identity(), std::time::Duration::from_secs(120))
-            .unwrap()
-            .index(&read, &write, auth::read_limits(), auth::write_limits(), consumer_inference.limits(), |operation| {
-                consumer_inference.infer(operation, async { Err::<TcpStream, _>(io::Error::other("foreign request must not connect")) })
-            }).await
-            .err()
-            .unwrap()
-            .cause,
-        MemoryEmbeddingCause::Store(ref e) if matches!(**e, MemoryStoreError::DifferentRequest)
-    ));
-    let fresh_key = f.runtime().check(other.snapshot()).unwrap();
-    let fresh_caller = issuer
-        .authenticate_runtime(
-            std::str::from_utf8(fresh_key.secret(other.snapshot()).unwrap()).unwrap(),
-            &other,
-        )
-        .unwrap();
-    let fresh_write = authority
-        .admit_authenticated_write(
-            &fresh_caller,
-            &other,
-            f.scope(),
-            ProjectWriteOperation::Memory,
-        )
-        .unwrap();
     // Obtain schema through the real Records codec and real native model output.
     // Slice to zero rows before publishing: no probe Memory or embedding is persisted.
     let schema_memory = Memory {
@@ -236,6 +194,7 @@ async fn actual_memory_gemma_rpc_index_query_identity_and_partial_failure() {
     let output = client
         .embed(
             &lease,
+            ctx.snapshot(),
             f.runtime(),
             &a,
             graphit_daemon::model_service::EmbedOperation {
@@ -273,7 +232,6 @@ async fn actual_memory_gemma_rpc_index_query_identity_and_partial_failure() {
     assert!(matches!(
         boxed_phase(|| consumer.index(
             &read,
-            &write,
             auth::read_limits(),
             auth::write_limits(),
             consumer_inference.limits(),
@@ -305,13 +263,14 @@ async fn actual_memory_gemma_rpc_index_query_identity_and_partial_failure() {
         MemorySemanticSearchRead::PublishedEmpty { .. }
     ));
     let first =
-        NativeMemoryStore::create(ctx.snapshot(), &write, input("Paris"), auth::write_limits())
+        NativeMemoryStore::create(ctx.snapshot(), &read, input("Paris"), auth::write_limits())
             .await
             .unwrap();
     for expected in [&mrl, &a] {
         let consumer_inference = auth::LocalInference {
             client: &client,
-            lease: &lease,
+            service: &lease,
+            original: ctx.snapshot(),
             runtime: f.runtime(),
             expected,
         };
@@ -325,7 +284,6 @@ async fn actual_memory_gemma_rpc_index_query_identity_and_partial_failure() {
         let indexed = boxed_phase(|| {
             consumer.index(
                 &read,
-                &write,
                 auth::read_limits(),
                 auth::write_limits(),
                 consumer_inference.limits(),
@@ -357,7 +315,7 @@ async fn actual_memory_gemma_rpc_index_query_identity_and_partial_failure() {
         assert!(matches!(
             NativeMemoryStore::resolve_embeddings(
                 other.snapshot(),
-                &fresh_write,
+                &read,
                 &publication.recovery_key,
             )
             .await
@@ -428,7 +386,8 @@ async fn actual_memory_gemma_rpc_index_query_identity_and_partial_failure() {
         .unwrap();
     let consumer_inference = auth::LocalInference {
         client: &client,
-        lease: &lease,
+        service: &lease,
+        original: ctx.snapshot(),
         runtime: f.runtime(),
         expected: &b,
     };
@@ -455,14 +414,9 @@ async fn actual_memory_gemma_rpc_index_query_identity_and_partial_failure() {
         }
     ));
     task.await.unwrap().unwrap();
-    NativeMemoryStore::create(
-        ctx.snapshot(),
-        &write,
-        input("France"),
-        auth::write_limits(),
-    )
-    .await
-    .unwrap();
+    NativeMemoryStore::create(ctx.snapshot(), &read, input("France"), auth::write_limits())
+        .await
+        .unwrap();
     let mut read_limits = auth::read_limits();
     read_limits.batch_rows = NonZeroU32::new(1).unwrap();
     let memory_path = f.project.runtime_root().join("memory");
@@ -472,7 +426,6 @@ async fn actual_memory_gemma_rpc_index_query_identity_and_partial_failure() {
     let store_failed = boxed_phase(|| {
         consumer.index(
             &read,
-            &write,
             read_limits,
             auth::write_limits(),
             consumer_inference.limits(),
@@ -504,7 +457,7 @@ async fn actual_memory_gemma_rpc_index_query_identity_and_partial_failure() {
     assert_eq!(store_attempts, 2);
     // The first Memory is already covered after the partial store failure.
     // Keep two real pending documents for the partial transport-failure case.
-    NativeMemoryStore::create(ctx.snapshot(), &write, input("Lyon"), auth::write_limits())
+    NativeMemoryStore::create(ctx.snapshot(), &read, input("Lyon"), auth::write_limits())
         .await
         .unwrap();
     let (address, _, task) = rpc::server(service.clone(), secret(&f, ctx.snapshot()), limits);
@@ -512,7 +465,6 @@ async fn actual_memory_gemma_rpc_index_query_identity_and_partial_failure() {
     let failed = boxed_phase(|| {
         consumer.index(
             &read,
-            &write,
             read_limits,
             auth::write_limits(),
             consumer_inference.limits(),
@@ -544,7 +496,6 @@ async fn actual_memory_gemma_rpc_index_query_identity_and_partial_failure() {
     boxed_phase(|| {
         consumer.index(
             &read,
-            &write,
             auth::read_limits(),
             auth::write_limits(),
             consumer_inference.limits(),
@@ -579,23 +530,14 @@ async fn actual_memory_gemma_rpc_index_query_identity_and_partial_failure() {
     task.await.unwrap().unwrap();
     let short_cancel = Cancellation::default();
     let short = auth::request_until(&short_cancel, Instant::now() + Duration::from_secs(2));
-    let short_key = f.runtime().check(short.snapshot()).unwrap();
-    let short_caller = issuer
-        .authenticate_runtime(
-            std::str::from_utf8(short_key.secret(short.snapshot()).unwrap()).unwrap(),
-            &short,
-        )
+    let short_read = f.principal(&issuer);
+    let short_lease = issuer
+        .service(&issuer.installation_principal(), ServicePurpose::Embedding)
         .unwrap();
-    let short_read = authority
-        .admit_authenticated_read(&short_caller, &short, f.scope(), ProjectReadModule::Memory)
-        .unwrap();
-    let mut short_selection = issuer
-        .capture_service(&short_caller, ServicePurpose::Embedding)
-        .unwrap();
-    let short_lease = short_selection.local().unwrap();
     let short_consumer_inference = auth::LocalInference {
         client: &client,
-        lease: &short_lease,
+        service: &short_lease,
+        original: short.snapshot(),
         runtime: f.runtime(),
         expected: &b,
     };
@@ -624,37 +566,15 @@ async fn actual_memory_gemma_rpc_index_query_identity_and_partial_failure() {
     assert!(
         matches!(error.cause, MemoryEmbeddingCause::Store(ref e) if matches!(**e, MemoryStoreError::Request(ref request) if request.kind() == io::ErrorKind::TimedOut))
     );
-    auth::revoke_service(&store, &ctx);
-    let denied_connect = std::sync::atomic::AtomicBool::new(false);
-    let error = boxed_phase(|| {
-        consumer.query(
-            &read,
-            "Paris".into(),
-            options(),
-            auth::read_limits(),
-            |operation| {
-                consumer_inference.infer(operation, async {
-                    denied_connect.store(true, std::sync::atomic::Ordering::SeqCst);
-                    Err::<TcpStream, _>(io::Error::other("must not connect after denial"))
-                })
-            },
-        )
-    })
-    .await
-    .unwrap_err();
-    assert!(
-        matches!(
-            error.cause,
-            MemoryEmbeddingCause::Service(ref e) if e.kind() == ModelErrorKind::Authentication
-        ),
-        "{error:?}"
-    );
-    assert!(!denied_connect.load(std::sync::atomic::Ordering::SeqCst));
+    auth::revoke_service(&store);
+    assert!(matches!(
+        issuer.service(&issuer.installation_principal(), ServicePurpose::Embedding),
+        Err(graphit_auth::ServiceUseError::Disabled)
+    ));
     cancel.cancel();
     let error = boxed_phase(|| {
         consumer.index(
             &read,
-            &write,
             auth::read_limits(),
             auth::write_limits(),
             consumer_inference.limits(),
@@ -685,18 +605,8 @@ async fn partition_memories(
     ctx: &graphit_hub::policy::RequestContext<'_>,
 ) -> (auth::Fixture, graphit_auth::RoleIssuer, Vec<Memory>) {
     let fixture = auth::Fixture::new(ctx, "main");
-    let (issuer, _) = fixture.issuer(ctx);
-    let key = fixture.runtime().check(ctx.snapshot()).unwrap();
-    let caller = issuer
-        .authenticate_runtime(
-            std::str::from_utf8(key.secret(ctx.snapshot()).unwrap()).unwrap(),
-            ctx,
-        )
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let write = authority
-        .admit_authenticated_write(&caller, ctx, fixture.scope(), ProjectWriteOperation::Memory)
-        .unwrap();
+    let (issuer, _) = fixture.issuer();
+    let write = fixture.principal(&issuer);
     let mut memories = Vec::new();
     for (key, title) in [
         ("partition-one", "ação A"),
@@ -712,7 +622,6 @@ async fn partition_memories(
         );
     }
     drop(write);
-    drop(caller);
     (fixture, issuer, memories)
 }
 
@@ -725,25 +634,11 @@ async fn actual_memory_rpc_partition_boundaries() {
     let cancel = Cancellation::default();
     let ctx = auth::request_until(&cancel, Instant::now() + Duration::from_secs(600));
     let f = auth::Fixture::new(&ctx, "main");
-    let (issuer, _store) = f.issuer(&ctx);
-    let key = f.runtime().check(ctx.snapshot()).unwrap();
-    let caller = issuer
-        .authenticate_runtime(
-            std::str::from_utf8(key.secret(ctx.snapshot()).unwrap()).unwrap(),
-            &ctx,
-        )
+    let (issuer, _store) = f.issuer();
+    let read = f.principal(&issuer);
+    let lease = issuer
+        .service(&issuer.installation_principal(), ServicePurpose::Embedding)
         .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Memory)
-        .unwrap();
-    let write = authority
-        .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Memory)
-        .unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = selection.local().unwrap();
     let config = model
         .config(
             &[("a", 768), ("mrl", 128)],
@@ -772,7 +667,8 @@ async fn actual_memory_rpc_partition_boundaries() {
     let client = ModelServiceClient::new(limits).unwrap();
     let consumer_inference = auth::LocalInference {
         client: &client,
-        lease: &lease,
+        service: &lease,
+        original: ctx.snapshot(),
         runtime: f.runtime(),
         expected: &a,
     };
@@ -792,7 +688,7 @@ async fn actual_memory_rpc_partition_boundaries() {
         let mut item = input(key);
         item.title = title.into();
         ids.push(
-            NativeMemoryStore::create(ctx.snapshot(), &write, item, auth::write_limits())
+            NativeMemoryStore::create(ctx.snapshot(), &read, item, auth::write_limits())
                 .await
                 .unwrap()
                 .id,
@@ -846,6 +742,7 @@ async fn actual_memory_rpc_partition_boundaries() {
     let baseline = client
         .embed(
             &lease,
+            ctx.snapshot(),
             f.runtime(),
             &a,
             graphit_daemon::model_service::EmbedOperation {
@@ -867,7 +764,8 @@ async fn actual_memory_rpc_partition_boundaries() {
     let bounded_client = ModelServiceClient::new(bounds).unwrap();
     let bounded_inference = auth::LocalInference {
         client: &bounded_client,
-        lease: &lease,
+        service: &lease,
+        original: ctx.snapshot(),
         runtime: f.runtime(),
         expected: &a,
     };
@@ -885,7 +783,6 @@ async fn actual_memory_rpc_partition_boundaries() {
     let failed = bounded
         .index(
             &read,
-            &write,
             auth::read_limits(),
             auth::write_limits(),
             bounds,
@@ -922,35 +819,13 @@ async fn actual_memory_rpc_partition_boundaries() {
     ] {
         // Each ceiling must see pending documents, independent of preceding CAS effects.
         let (corpus_owner, corpus_issuer, memories) = partition_memories(&ctx).await;
-        let corpus_key = corpus_owner.runtime().check(ctx.snapshot()).unwrap();
-        let corpus_caller = corpus_issuer
-            .authenticate_runtime(
-                std::str::from_utf8(corpus_key.secret(ctx.snapshot()).unwrap()).unwrap(),
-                &ctx,
-            )
-            .unwrap();
-        let corpus_authority = ProjectRecordAuthority::new(&corpus_issuer);
-        let read = corpus_authority
-            .admit_authenticated_read(
-                &corpus_caller,
-                &ctx,
-                corpus_owner.scope(),
-                ProjectReadModule::Memory,
-            )
-            .unwrap();
-        let write = corpus_authority
-            .admit_authenticated_write(
-                &corpus_caller,
-                &ctx,
-                corpus_owner.scope(),
-                ProjectWriteOperation::Memory,
-            )
-            .unwrap();
+        let read = corpus_owner.principal(&corpus_issuer);
         let ids = memories.iter().map(|memory| memory.id).collect::<Vec<_>>();
         let bounded_client = ModelServiceClient::new(bounds).unwrap();
         let bounded_inference = auth::LocalInference {
             client: &bounded_client,
-            lease: &lease,
+            service: &lease,
+            original: ctx.snapshot(),
             runtime: f.runtime(),
             expected: &a,
         };
@@ -964,7 +839,6 @@ async fn actual_memory_rpc_partition_boundaries() {
         let indexed = bounded
             .index(
                 &read,
-                &write,
                 auth::read_limits(),
                 auth::write_limits(),
                 bounds,
@@ -1047,34 +921,12 @@ async fn actual_memory_rpc_partition_boundaries() {
         RpcLimits::new(131072, 32, 65536, 127).unwrap(),
     ] {
         let (corpus_owner, corpus_issuer, _) = partition_memories(&ctx).await;
-        let corpus_key = corpus_owner.runtime().check(ctx.snapshot()).unwrap();
-        let corpus_caller = corpus_issuer
-            .authenticate_runtime(
-                std::str::from_utf8(corpus_key.secret(ctx.snapshot()).unwrap()).unwrap(),
-                &ctx,
-            )
-            .unwrap();
-        let corpus_authority = ProjectRecordAuthority::new(&corpus_issuer);
-        let read = corpus_authority
-            .admit_authenticated_read(
-                &corpus_caller,
-                &ctx,
-                corpus_owner.scope(),
-                ProjectReadModule::Memory,
-            )
-            .unwrap();
-        let write = corpus_authority
-            .admit_authenticated_write(
-                &corpus_caller,
-                &ctx,
-                corpus_owner.scope(),
-                ProjectWriteOperation::Memory,
-            )
-            .unwrap();
+        let read = corpus_owner.principal(&corpus_issuer);
         let bounded_client = ModelServiceClient::new(bounds).unwrap();
         let bounded_inference = auth::LocalInference {
             client: &bounded_client,
-            lease: &lease,
+            service: &lease,
+            original: ctx.snapshot(),
             runtime: f.runtime(),
             expected: &a,
         };
@@ -1088,7 +940,6 @@ async fn actual_memory_rpc_partition_boundaries() {
         let failed = bounded
             .index(
                 &read,
-                &write,
                 auth::read_limits(),
                 auth::write_limits(),
                 bounds,
@@ -1112,34 +963,11 @@ async fn actual_memory_rpc_partition_boundaries() {
         assert_eq!(calls, 0);
     }
     let (corpus_owner, corpus_issuer, memories) = partition_memories(&ctx).await;
-    let corpus_key = corpus_owner.runtime().check(ctx.snapshot()).unwrap();
-    let corpus_caller = corpus_issuer
-        .authenticate_runtime(
-            std::str::from_utf8(corpus_key.secret(ctx.snapshot()).unwrap()).unwrap(),
-            &ctx,
-        )
-        .unwrap();
-    let corpus_authority = ProjectRecordAuthority::new(&corpus_issuer);
-    let read = corpus_authority
-        .admit_authenticated_read(
-            &corpus_caller,
-            &ctx,
-            corpus_owner.scope(),
-            ProjectReadModule::Memory,
-        )
-        .unwrap();
-    let write = corpus_authority
-        .admit_authenticated_write(
-            &corpus_caller,
-            &ctx,
-            corpus_owner.scope(),
-            ProjectWriteOperation::Memory,
-        )
-        .unwrap();
+    let read = corpus_owner.principal(&corpus_issuer);
     let ids = memories.iter().map(|memory| memory.id).collect::<Vec<_>>();
     let mut large = input("partition-oversized-after-prefix");
     large.body = "z".repeat(text_bytes * 3);
-    let large = NativeMemoryStore::create(ctx.snapshot(), &write, large, auth::write_limits())
+    let large = NativeMemoryStore::create(ctx.snapshot(), &read, large, auth::write_limits())
         .await
         .unwrap();
     assert!(ids.iter().all(|id| *id < large.id));
@@ -1147,7 +975,8 @@ async fn actual_memory_rpc_partition_boundaries() {
     let bounded_client = ModelServiceClient::new(bounds).unwrap();
     let bounded_inference = auth::LocalInference {
         client: &bounded_client,
-        lease: &lease,
+        service: &lease,
+        original: ctx.snapshot(),
         runtime: f.runtime(),
         expected: &a,
     };
@@ -1161,7 +990,6 @@ async fn actual_memory_rpc_partition_boundaries() {
     let failed = bounded
         .index(
             &read,
-            &write,
             auth::read_limits(),
             auth::write_limits(),
             bounds,
@@ -1205,29 +1033,15 @@ async fn actual_gguf_memory_hybrid_rpc_uses_borrowed_owners_and_queries_fully_co
     let cancel = Cancellation::default();
     let setup = auth::request_until(&cancel, Instant::now() + Duration::from_secs(120));
     let f = auth::Fixture::new(&setup, "main");
-    let (issuer, store) = f.issuer(&setup);
+    let (issuer, store) = f.issuer();
     let ctx =
         graphit_hub::policy::RequestContext::service(setup.content_limits(), &cancel).unwrap();
     let original = Arc::clone(ctx.snapshot());
     assert_eq!(original.deadline(), None);
-    let key = f.runtime().check(ctx.snapshot()).unwrap();
-    let caller = issuer
-        .authenticate_runtime(
-            std::str::from_utf8(key.secret(ctx.snapshot()).unwrap()).unwrap(),
-            &ctx,
-        )
+    let read = f.principal(&issuer);
+    let lease = issuer
+        .service(&issuer.installation_principal(), ServicePurpose::Embedding)
         .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Memory)
-        .unwrap();
-    let write = authority
-        .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Memory)
-        .unwrap();
-    let mut selection = issuer
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = selection.local().unwrap();
     let mut fixture = model_fixture::Fixture::actual(model_api::TaskKind::Embedding);
     fixture.body["recipe"]["dimensions"] = serde_json::json!(128);
     let config = fixture.config(&["tiny"]);
@@ -1243,7 +1057,8 @@ async fn actual_gguf_memory_hybrid_rpc_uses_borrowed_owners_and_queries_fully_co
     let rpc_timeout = Duration::from_secs(5);
     let consumer_inference = auth::LocalInference {
         client: &client,
-        lease: &lease,
+        service: &lease,
+        original: ctx.snapshot(),
         runtime: f.runtime(),
         expected: &expected,
     };
@@ -1279,7 +1094,7 @@ async fn actual_gguf_memory_hybrid_rpc_uses_borrowed_owners_and_queries_fully_co
     let mut tiny_row = auth::write_limits();
     tiny_row.max_row_bytes = NonZeroUsize::MIN;
     assert!(matches!(
-        NativeMemoryStore::create(ctx.snapshot(), &write, input("empty-birth"), tiny_row).await,
+        NativeMemoryStore::create(ctx.snapshot(), &read, input("empty-birth"), tiny_row).await,
         Err(MemoryStoreError::Limit(_))
     ));
     let empty = consumer
@@ -1304,7 +1119,7 @@ async fn actual_gguf_memory_hybrid_rpc_uses_borrowed_owners_and_queries_fully_co
     assert!(!polled.load(std::sync::atomic::Ordering::SeqCst));
     let memory = NativeMemoryStore::create(
         ctx.snapshot(),
-        &write,
+        &read,
         input("tiny-paris"),
         auth::write_limits(),
     )
@@ -1313,7 +1128,7 @@ async fn actual_gguf_memory_hybrid_rpc_uses_borrowed_owners_and_queries_fully_co
     let mut second_input = input("tiny-second");
     second_input.attributes.mandatory = true;
     let second =
-        NativeMemoryStore::create(ctx.snapshot(), &write, second_input, auth::write_limits())
+        NativeMemoryStore::create(ctx.snapshot(), &read, second_input, auth::write_limits())
             .await
             .unwrap();
     // This case tests fresh five-second Memory operations, independently of cold SDK loading.
@@ -1321,6 +1136,7 @@ async fn actual_gguf_memory_hybrid_rpc_uses_borrowed_owners_and_queries_fully_co
     let warmed = client
         .embed(
             &lease,
+            ctx.snapshot(),
             f.runtime(),
             &expected,
             EmbedOperation {
@@ -1344,7 +1160,6 @@ async fn actual_gguf_memory_hybrid_rpc_uses_borrowed_owners_and_queries_fully_co
     let indexed = consumer
         .index(
             &read,
-            &write,
             auth::read_limits(),
             auth::write_limits(),
             consumer_inference.limits(),
@@ -1384,7 +1199,6 @@ async fn actual_gguf_memory_hybrid_rpc_uses_borrowed_owners_and_queries_fully_co
     )
     .await;
     original.check().unwrap();
-    assert!(Arc::ptr_eq(&original, lease.original().unwrap().snapshot()));
     let MemoryEmbeddingCorpusRead::Published(mut covered) = NativeMemoryStore::capture_embeddings(
         ctx.snapshot(),
         &read,
@@ -1429,30 +1243,13 @@ async fn actual_gguf_memory_hybrid_rpc_uses_borrowed_owners_and_queries_fully_co
     assert_eq!(hits[0].score, 2.0 / 61.0);
     connection.cancel();
     task.await.unwrap().unwrap();
-    assert!(Arc::ptr_eq(&original, lease.original().unwrap().snapshot()));
     assert_eq!(original.deadline(), None);
-    auth::revoke_service(&store, &setup);
+    auth::revoke_service(&store);
+    assert!(matches!(
+        issuer.service(&issuer.installation_principal(), ServicePurpose::Embedding),
+        Err(graphit_auth::ServiceUseError::Disabled)
+    ));
     let denied_connect = std::sync::atomic::AtomicBool::new(false);
-    let denied = consumer
-        .query(
-            &read,
-            "Paris".into(),
-            options(),
-            auth::read_limits(),
-            |operation| {
-                consumer_inference.infer(operation, async {
-                    denied_connect.store(true, std::sync::atomic::Ordering::SeqCst);
-                    Err::<TcpStream, _>(io::Error::other("revoked lease must not connect"))
-                })
-            },
-        )
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(denied.cause, MemoryEmbeddingCause::Service(ref error)
-        if error.kind() == ModelErrorKind::Authentication)
-    );
-    assert!(!denied_connect.load(std::sync::atomic::Ordering::SeqCst));
     cancel.cancel();
     let cancelled = consumer
         .query(

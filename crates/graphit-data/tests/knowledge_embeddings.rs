@@ -5,7 +5,7 @@ use arrow_array::RecordBatchIterator;
 
 #[tokio::test]
 async fn complete_capture_partial_attach_nn_noop_and_model_reindex() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     assert!(matches!(
         capture_knowledge_embedding_corpus(ctx.snapshot(), &read, read_limits())
             .await
@@ -285,27 +285,17 @@ async fn complete_capture_partial_attach_nn_noop_and_model_reindex() {
 
 #[tokio::test]
 async fn named_vector_publication_preserves_default_and_binds_delta_recovery() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     let source = publish_source(&ctx, &write, &["a"]).await;
     let named_version =
         VersionContext::select(&f.paths, Checkout::NonGit, "first", None, "").unwrap();
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue_for(&issuer, &parent, &named_version);
-    let named_grant = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &reference,
-            f.scope_for(&named_version),
-            &ctx,
-        )
+    let named_read = issuer
+        .installation_principal()
+        .with_project(f.scope_for(&named_version))
         .unwrap();
-    let named_read = authority
-        .admit_read(&named_grant, &ctx, ProjectReadModule::Knowledge)
-        .unwrap();
-    let named_write = authority
-        .admit_write(&named_grant, &ctx, ProjectWriteOperation::Knowledge)
+    let named_write = issuer
+        .installation_principal()
+        .with_project(f.scope_for(&named_version))
         .unwrap();
     let captured = capture(&ctx, &named_read).await;
     assert!(captured.semantic_generation().is_none());
@@ -370,7 +360,7 @@ async fn named_vector_publication_preserves_default_and_binds_delta_recovery() {
 
 #[tokio::test]
 async fn independent_branch_widths_keep_main_and_old_pins() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["a"]).await;
     let main0 = capture(&ctx, &read).await;
     let id2 = identity(7, 2);
@@ -389,23 +379,13 @@ async fn independent_branch_widths_keep_main_and_old_pins() {
     );
     let named_version =
         VersionContext::select(&f.paths, Checkout::NonGit, "development", None, "").unwrap();
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue_for(&issuer, &parent, &named_version);
-    let named_grant = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &reference,
-            f.scope_for(&named_version),
-            &ctx,
-        )
+    let named_read = issuer
+        .installation_principal()
+        .with_project(f.scope_for(&named_version))
         .unwrap();
-    let named_read = authority
-        .admit_read(&named_grant, &ctx, ProjectReadModule::Knowledge)
-        .unwrap();
-    let named_write = authority
-        .admit_write(&named_grant, &ctx, ProjectWriteOperation::Knowledge)
+    let named_write = issuer
+        .installation_principal()
+        .with_project(f.scope_for(&named_version))
         .unwrap();
     let inherited = capture(&ctx, &named_read).await;
     assert!(
@@ -512,7 +492,7 @@ async fn independent_branch_widths_keep_main_and_old_pins() {
 
 #[tokio::test]
 async fn reset_same_path_version_rows_invalidates_capture_physically() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     let _source = publish_source(&ctx, &write, &["a"]).await;
     let first = capture(&ctx, &read).await;
     let id = identity(7, 2);
@@ -611,7 +591,7 @@ async fn reset_same_path_version_rows_invalidates_capture_physically() {
 
 #[tokio::test]
 async fn source_change_removed_slug_reindex_and_competing_writers() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     let source = publish_source(&ctx, &write, &["a", "b"]).await;
     let initial = capture(&ctx, &read).await;
     let id = identity(7, 2);
@@ -750,7 +730,7 @@ async fn source_change_removed_slug_reindex_and_competing_writers() {
 
 #[tokio::test]
 async fn empty_corpus_invalid_inputs_distance_and_original_request() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &[]).await;
     let empty = capture(&ctx, &read).await;
     let id = identity(7, 2);
@@ -775,22 +755,16 @@ async fn empty_corpus_invalid_inputs_distance_and_original_request() {
         KnowledgeEmbeddingIdentity::new([0; 32], NonZeroU32::new(u32::MAX).unwrap(), "r".into())
             .is_err()
     );
-    let foreign_cancel = Cancellation::default();
-    let foreign = request(&foreign_cancel);
-    assert!(matches!(
-        capture_knowledge_embedding_corpus(foreign.snapshot(), &read, read_limits()).await,
-        Err(KnowledgeEmbeddingError::Index(
-            KnowledgeIndexError::DifferentRequest
-        ))
-    ));
-    let wrong = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Memory)
+    let wrong = f
+        .issuer_permissions(&[Permission::Read(Module::Memory)])
+        .installation_principal()
+        .with_project(f.scope())
         .unwrap();
     assert!(matches!(
         capture_knowledge_embedding_corpus(ctx.snapshot(), &wrong, read_limits()).await,
-        Err(KnowledgeEmbeddingError::Index(
-            KnowledgeIndexError::WrongAdmission
-        ))
+        Err(KnowledgeEmbeddingError::Index(KnowledgeIndexError::Auth(
+            AuthError::Denied
+        )))
     ));
     assert!(matches!(
         publish_knowledge_embeddings(
@@ -815,7 +789,7 @@ async fn empty_corpus_invalid_inputs_distance_and_original_request() {
 
 #[tokio::test]
 async fn functional_write_bounds_and_real_nonfinite_l2_result() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["aa", "bb"]).await;
     let captured = capture(&ctx, &read).await;
     let id = identity(7, 2);
@@ -906,7 +880,7 @@ async fn functional_write_bounds_and_real_nonfinite_l2_result() {
 
 #[tokio::test]
 async fn last_source_slug_removed_is_empty_without_another_semantic_cleanup() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     let source = publish_source(&ctx, &write, &["a"]).await;
     let id = identity(7, 2);
     let first = capture(&ctx, &read).await;
@@ -990,97 +964,8 @@ async fn last_source_slug_removed_is_empty_without_another_semantic_cleanup() {
 }
 
 #[tokio::test]
-async fn revoked_admissions_deny_capture_publication_and_query() {
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)
-        .unwrap();
-    publish_source(&ctx, &write, &["a"]).await;
-    let captured = capture(&ctx, &read).await;
-    let id = identity(7, 2);
-    issuer.revoke(&parent, &bearer).unwrap();
-    assert!(matches!(
-        read_native_knowledge_heads(
-            ctx.snapshot(),
-            &read,
-            KnowledgeHeadReadLimits {
-                batch_rows: NonZeroU32::new(1).unwrap(),
-                max_slug_bytes: n(256),
-            },
-        )
-        .await,
-        Err(KnowledgeIndexError::Auth(AuthError::Denied))
-    ));
-    assert!(matches!(
-        graphit_data::knowledge_search::capture_native_knowledge_search(
-            ctx.snapshot(),
-            &read,
-            read_limits(),
-        )
-        .await,
-        Err(graphit_data::knowledge_search::KnowledgeSearchError::Data(
-            KnowledgeIndexError::Auth(AuthError::Denied)
-        ))
-    ));
-    assert!(matches!(
-        capture_knowledge_embedding_corpus(ctx.snapshot(), &read, read_limits()).await,
-        Err(KnowledgeEmbeddingError::Index(KnowledgeIndexError::Auth(
-            AuthError::Denied
-        )))
-    ));
-    assert!(matches!(
-        publish_knowledge_embeddings(
-            ctx.snapshot(),
-            &write,
-            &captured,
-            &id,
-            &[row("a", 1, &[1., 0.])],
-            KnowledgeEmbeddingWriteMode::Attach,
-            write_limits()
-        )
-        .await,
-        Err(KnowledgeEmbeddingError::Index(KnowledgeIndexError::Auth(
-            AuthError::Denied
-        )))
-    ));
-    assert!(matches!(
-        query_knowledge_embeddings(
-            ctx.snapshot(),
-            &read,
-            &captured,
-            &id,
-            &[input("a", 1)],
-            KnowledgeEmbeddingQuery {
-                vector: &[1., 0.],
-                top_k: n(1),
-                metric: KnowledgeEmbeddingMetric::L2
-            }
-        )
-        .await,
-        Err(KnowledgeEmbeddingError::Index(KnowledgeIndexError::Auth(
-            AuthError::Denied
-        )))
-    ));
-    assert_source_without_vectors(&f).await;
-}
-
-#[tokio::test]
 async fn recovery_observes_absent_transaction_then_foreign_winner_and_rejects_corruption() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["a"]).await;
     let id = identity(7, 2);
     let first = capture(&ctx, &read).await;
@@ -1180,20 +1065,14 @@ async fn read_only_grant_queries_without_authorizing_publication() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
+    let issuer = f.issuer();
+    let write = issuer
+        .installation_principal()
+        .with_project(f.scope())
         .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)
-        .unwrap();
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
+    let read = issuer
+        .installation_principal()
+        .with_project(f.scope())
         .unwrap();
     publish_source(&ctx, &write, &["a"]).await;
     let id = identity(7, 2);
@@ -1211,27 +1090,25 @@ async fn read_only_grant_queries_without_authorizing_publication() {
         .await
         .unwrap(),
     );
-    let run = issuer
-        .start_run(&parent, &f.scope(), Duration::from_secs(3600))
-        .unwrap();
-    let bearer = issuer
-        .issue(
-            &parent,
-            &run,
-            &reference,
-            &[Permission::Read(Module::Knowledge)],
-            &f.scope(),
-        )
-        .unwrap();
-    let read_grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let readonly = authority
-        .admit_read(&read_grant, &ctx, ProjectReadModule::Knowledge)
+    let readonly = f
+        .issuer_permissions(&[Permission::Read(Module::Knowledge)])
+        .installation_principal()
+        .with_project(f.scope())
         .unwrap();
     assert!(matches!(
-        authority.admit_write(&read_grant, &ctx, ProjectWriteOperation::Knowledge),
-        Err(AuthError::Denied)
+        publish_knowledge_embeddings(
+            ctx.snapshot(),
+            &readonly,
+            &before,
+            &id,
+            &[row("a", 2, &[0., 1.])],
+            KnowledgeEmbeddingWriteMode::Attach,
+            write_limits(),
+        )
+        .await,
+        Err(KnowledgeEmbeddingError::Index(KnowledgeIndexError::Auth(
+            AuthError::Denied
+        )))
     ));
     let captured = capture(&ctx, &readonly).await;
     assert!(matches!(
@@ -1255,7 +1132,7 @@ async fn read_only_grant_queries_without_authorizing_publication() {
 
 #[tokio::test]
 async fn persisted_malformed_vectors_duplicates_and_identity_never_become_absence() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["a", "b"]).await;
     let id = identity(7, 2);
     let before = capture(&ctx, &read).await;
@@ -1344,24 +1221,10 @@ async fn original_deadline_is_preserved_on_domain_boundaries() {
     let preparation_cancel = Cancellation::default();
     let preparation = request(&preparation_cancel);
     let f = Fixture::new(&preparation);
-    let issuer = f.issuer(&preparation);
-    let caller = issuer
-        .authenticate_runtime(&f.secret(), &preparation)
-        .unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &reference,
-            f.scope(),
-            &preparation,
-        )
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let write = authority
-        .admit_write(&grant, &preparation, ProjectWriteOperation::Knowledge)
+    let issuer = f.issuer();
+    let write = issuer
+        .installation_principal()
+        .with_project(f.scope())
         .unwrap();
     publish_source(&preparation, &write, &["a"]).await;
     let cancel = Cancellation::default();
@@ -1382,14 +1245,13 @@ async fn original_deadline_is_preserved_on_domain_boundaries() {
     )
     .unwrap();
     ctx.snapshot().set_test_clock(Arc::clone(&clock)).unwrap();
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
+    let read = issuer
+        .installation_principal()
+        .with_project(f.scope())
         .unwrap();
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)
+    let write = issuer
+        .installation_principal()
+        .with_project(f.scope())
         .unwrap();
     let captured = capture(&ctx, &read).await;
     let id = identity(7, 2);
@@ -1443,7 +1305,7 @@ async fn original_deadline_is_preserved_on_domain_boundaries() {
 async fn semantic_cursor_requires_eof_and_emits_only_active_bounded_batches() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<KnowledgeEmbeddingCapture>();
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     use graphit_data::knowledge_references::{
         KnowledgeDocumentState, KnowledgeReferenceFields, KnowledgeReferenceNamespace,
         KnowledgeReferenceScope, prepare_knowledge_references,
@@ -1573,7 +1435,7 @@ async fn semantic_cursor_requires_eof_and_emits_only_active_bounded_batches() {
 #[tokio::test]
 async fn semantic_cursor_metadata_preflight_rejects_late_corruption_and_duplicates() {
     for defect in ["state", "duplicate", "complete"] {
-        setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+        setup!(cancel, ctx, f, issuer, read, write);
         let source = publish_source(&ctx, &write, &["a", "b", "c"]).await;
         let limits = read_limits();
         if defect != "complete" {
@@ -1629,68 +1491,38 @@ async fn semantic_cursor_metadata_preflight_rejects_late_corruption_and_duplicat
 }
 
 #[tokio::test]
-async fn semantic_cursor_between_batches_preserves_cancel_and_real_revoke_causes() {
-    for revoke in [false, true] {
-        let cancel = Cancellation::default();
-        let ctx = request(&cancel);
-        let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-        let admin = issuer.bootstrap_admin(&caller).unwrap();
-        let parent = issuer.admin_parent(&caller, &admin).unwrap();
-        let (bearer, reference) = f.issue(&issuer, &parent);
-        let grant = issuer
-            .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-            .unwrap();
-        let authority = ProjectRecordAuthority::new(&issuer);
-        let read = authority
-            .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
-            .unwrap();
-        let write = authority
-            .admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)
-            .unwrap();
-        publish_source(&ctx, &write, &["a", "b"]).await;
-        let KnowledgeEmbeddingRead::Published(corpus) =
-            capture_knowledge_embedding_corpus(ctx.snapshot(), &read, read_limits())
-                .await
-                .unwrap()
-        else {
-            panic!("actual source")
-        };
-        let first = corpus
-            .next_documents(ctx.snapshot(), &read)
+async fn semantic_cursor_between_batches_preserves_cancel_cause() {
+    setup!(cancel, ctx, f, issuer, read, write);
+    publish_source(&ctx, &write, &["a", "b"]).await;
+    let KnowledgeEmbeddingRead::Published(corpus) =
+        capture_knowledge_embedding_corpus(ctx.snapshot(), &read, read_limits())
             .await
             .unwrap()
-            .unwrap();
-        assert_eq!(first.len(), 1); // prove a real first batch was delivered
-        if revoke {
-            issuer.revoke(&parent, &bearer).unwrap();
-        } else {
-            cancel.cancel();
-        }
-        let error = corpus
-            .next_documents(ctx.snapshot(), &read)
-            .await
-            .unwrap_err();
-        if revoke {
-            assert!(matches!(
-                error,
-                KnowledgeEmbeddingError::Index(KnowledgeIndexError::Auth(AuthError::Denied))
-            ));
-        } else {
-            assert!(
-                matches!(error, KnowledgeEmbeddingError::Index(KnowledgeIndexError::Request(ref cause))
-                if cause.kind() == std::io::ErrorKind::Interrupted)
-            );
-        }
-        assert!(std::error::Error::source(&error).is_some());
-        assert_source_without_vectors(&f).await;
-    }
+    else {
+        panic!("actual source")
+    };
+    let first = corpus
+        .next_documents(ctx.snapshot(), &read)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.len(), 1); // prove a real first batch was delivered
+    cancel.cancel();
+    let error = corpus
+        .next_documents(ctx.snapshot(), &read)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, KnowledgeEmbeddingError::Index(KnowledgeIndexError::Request(ref cause))
+        if cause.kind() == std::io::ErrorKind::Interrupted)
+    );
+    assert!(std::error::Error::source(&error).is_some());
+    assert_source_without_vectors(&f).await;
 }
 
 #[tokio::test]
 async fn semantic_cursor_dropped_inflight_read_cannot_resume_or_publish_a_prefix() {
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["a", "b"]).await;
     let KnowledgeEmbeddingRead::Published(corpus) =
         capture_knowledge_embedding_corpus(ctx.snapshot(), &read, read_limits())
@@ -1729,7 +1561,7 @@ async fn semantic_cursor_dropped_inflight_read_cannot_resume_or_publish_a_prefix
 #[tokio::test]
 async fn vector_search_fuses_complete_pinned_rankings_before_top_k_and_binds_nn_cursor() {
     use graphit_data::knowledge_search::*;
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["a", "b", "c", "d"]).await;
     let empty_nn = capture(&ctx, &read).await;
     let id = identity(7, 2);
@@ -2134,7 +1966,7 @@ async fn vector_search_fuses_complete_pinned_rankings_before_top_k_and_binds_nn_
 async fn vector_search_requires_real_source_eof_and_verified_empty_without_query_vector() {
     use graphit_data::knowledge_search::*;
     for empty in [false, true] {
-        setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+        setup!(cancel, ctx, f, issuer, read, write);
         publish_source(&ctx, &write, if empty { &[] } else { &["a"] }).await;
         let KnowledgeEmbeddingRead::Published(raw) =
             capture_knowledge_embedding_corpus(ctx.snapshot(), &read, read_limits())
@@ -2225,7 +2057,7 @@ async fn vector_search_requires_real_source_eof_and_verified_empty_without_query
 #[tokio::test]
 async fn native_capture_single_clone_preserves_pin_and_requires_source_eof() {
     use graphit_data::lance_branch_store::BranchSnapshot;
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["a", "b"]).await;
     let id = identity(7, 2);
     let initial = capture(&ctx, &read).await;
@@ -2335,7 +2167,7 @@ async fn native_capture_single_clone_preserves_pin_and_requires_source_eof() {
 async fn embedding_source_search_uses_retained_pin_without_model_identity_and_binds_nn_generation()
 {
     use graphit_data::knowledge_search::*;
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     publish_source(&ctx, &write, &["a", "b"]).await;
     let KnowledgeEmbeddingRead::Published(raw) =
         capture_knowledge_embedding_corpus(ctx.snapshot(), &read, read_limits())
@@ -2450,7 +2282,7 @@ async fn embedding_source_search_uses_retained_pin_without_model_identity_and_bi
 #[tokio::test]
 async fn native_source_clone_handles_empty_corpus_without_model_identity() {
     for empty in [true, false] {
-        setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+        setup!(cancel, ctx, f, issuer, read, write);
         publish_source(&ctx, &write, if empty { &[] } else { &["a"] }).await;
         let KnowledgeEmbeddingRead::Published(raw) =
             capture_knowledge_embedding_corpus(ctx.snapshot(), &read, read_limits())
@@ -2472,14 +2304,6 @@ async fn native_source_clone_handles_empty_corpus_without_model_identity() {
             .unwrap()
             .is_some()
         {}
-        let foreign_cancel = Cancellation::default();
-        let foreign = request(&foreign_cancel);
-        assert!(matches!(
-            raw.spawn_source_clone(foreign.snapshot(), &read, tempfile::tempdir().unwrap()),
-            Err(KnowledgeEmbeddingError::Index(
-                KnowledgeIndexError::DifferentRequest
-            ))
-        ));
         let cloned = raw
             .spawn_source_clone(ctx.snapshot(), &read, tempfile::tempdir().unwrap())
             .unwrap()
@@ -2515,7 +2339,7 @@ async fn selected_documents_share_pins_keep_literal_selection_and_leave_current_
         capture_native_knowledge_search,
     };
     for all_removed in [false, true] {
-        setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+        setup!(cancel, ctx, f, issuer, read, write);
         let literal = "# Selected\r\n\r\n**ação** 日本語 🦀\nbody-tail\n";
         let mut pages = [page("a", &[]), page("b", &[]), page("c", &[])];
         for page in &mut pages {
@@ -2675,20 +2499,6 @@ async fn selected_documents_share_pins_keep_literal_selection_and_leave_current_
                 "document cursor not complete"
             ))
         ));
-        let foreign_cancel = Cancellation::default();
-        let foreign = request(&foreign_cancel);
-        assert!(
-            lexical
-                .read_selected_documents(foreign.snapshot(), &read, &wanted)
-                .await
-                .is_err()
-        );
-        assert!(
-            embedding
-                .read_selected_documents(foreign.snapshot(), &read, &wanted)
-                .await
-                .is_err()
-        );
         // A genuine SDK replacement publishes a new default; both retained
         // captures continue reading their own documentary generation.
         let store = graphit_data::lance_module_store::LanceModuleStore::open(
@@ -2755,7 +2565,7 @@ async fn selected_documents_enforce_actual_identifier_boundary_in_both_captures(
     use graphit_data::knowledge_search::{
         KnowledgeSearchError as E, KnowledgeSearchRead, capture_native_knowledge_search,
     };
-    setup!(cancel, ctx, f, issuer, authority, read, write, grant);
+    setup!(cancel, ctx, f, issuer, read, write);
     let slug = "s".repeat(128);
     publish_source(&ctx, &write, &[&slug]).await;
     let mut limits = read_limits();

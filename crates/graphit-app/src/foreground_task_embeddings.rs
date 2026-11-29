@@ -1,8 +1,6 @@
 //! Task embeddings attach to current searchable records in finite background batches.
 use crate::foreground_memory_jobs::{MemoryJobResources, background_embedding_request};
-use graphit_auth::{
-    ProjectReadModule, ProjectRecordAuthority, ProjectSelection, ProjectWriteOperation, ScopeInput,
-};
+use graphit_auth::ProjectSelection;
 use graphit_core::{
     artifact_store::PublicationScope, file_lock::Cancellation, project_paths::ProjectPaths,
 };
@@ -33,39 +31,14 @@ impl MemoryJobResources {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let captured = PublicationScope::project(project, selected.id)?;
-
-        let scope = ScopeInput {
-            installation: self.auth.installation(),
-            project: Some(ProjectSelection {
-                scope: &captured,
-                version: &selected.version,
-            }),
-            providers: &[],
-            binding: self.binding,
-            global_version: "",
-        };
-        let runtime = self
-            .auth
-            .runtime()
-            .check(request.snapshot())
-            .map_err(io::Error::other)?;
-        let credential = std::str::from_utf8(
-            runtime
-                .secret(request.snapshot())
-                .map_err(io::Error::other)?,
-        )
-        .map_err(io::Error::other)?;
-        let caller = self
+        let principal = self
             .auth
             .issuer()
-            .authenticate_runtime(credential, &request)
-            .map_err(io::Error::other)?;
-        let authority = ProjectRecordAuthority::new(self.auth.issuer());
-        let read = authority
-            .admit_authenticated_read(&caller, &request, scope, ProjectReadModule::Task)
-            .map_err(io::Error::other)?;
-        let write = authority
-            .admit_authenticated_write(&caller, &request, scope, ProjectWriteOperation::Task)
+            .installation_principal()
+            .with_project(ProjectSelection {
+                scope: &captured,
+                version: &selected.version,
+            })
             .map_err(io::Error::other)?;
         let model_request =
             background_embedding_request(&self.policy, request.snapshot(), cancellation)?;
@@ -87,15 +60,19 @@ impl MemoryJobResources {
         )
         .ok_or(io::ErrorKind::InvalidInput)?;
         let policy = crate::foreground_tasks::task_policy(&self.policy, self.binding)?;
-        let corpus =
-            NativeTaskStore::capture_embeddings(request.snapshot(), &read, identity, policy.read)
-                .await
-                .map_err(io::Error::other)?;
+        let corpus = NativeTaskStore::capture_embeddings(
+            request.snapshot(),
+            &principal,
+            identity,
+            policy.read,
+        )
+        .await
+        .map_err(io::Error::other)?;
         let TaskEmbeddingCorpusRead::Published(mut corpus) = corpus else {
             return Ok(());
         };
         while let Some(documents) = corpus
-            .next_documents(request.snapshot(), &read, batch_size)
+            .next_documents(request.snapshot(), &principal, batch_size)
             .await
             .map_err(io::Error::other)?
         {
@@ -155,7 +132,7 @@ impl MemoryJobResources {
                     .collect();
                 NativeTaskStore::attach_embeddings(
                     request.snapshot(),
-                    &write,
+                    &principal,
                     attachments,
                     policy.write,
                 )

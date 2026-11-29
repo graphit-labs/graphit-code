@@ -1,8 +1,7 @@
 //! Request-scoped binding of installed remote metadata to the maintained native SDKs.
 use futures_util::TryStreamExt;
 use graphit_auth::{
-    AuthError, ImportedAstReadAdmission, ImportedKnowledgeReadAdmission, ServiceBindingView,
-    ServiceCredentialLease, ServicePurpose, ServiceUseError,
+    AuthError, Principal, Service, ServiceBinding, ServicePurpose, ServiceUseError,
 };
 use graphit_core::{
     artifact_store::{PublicationScope, StoreOwner},
@@ -28,41 +27,6 @@ use object_store::{ObjectStore, ObjectStoreExt, path::Path};
 use sha2::{Digest, Sha256};
 use std::{error::Error, fmt, future::Future, io, sync::Arc};
 use url::Url;
-
-/// Borrows the existing module admission; it neither creates nor restores authority.
-#[derive(Clone, Copy)]
-pub(crate) enum ReadAdmission<'a> {
-    Ast(&'a ImportedAstReadAdmission<'a>),
-    Knowledge(&'a ImportedKnowledgeReadAdmission<'a>),
-}
-impl<'a> ReadAdmission<'a> {
-    pub(crate) fn request(self) -> &'a RequestContext<'a> {
-        match self {
-            Self::Ast(read) => read.request(),
-            Self::Knowledge(read) => read.request(),
-        }
-    }
-    fn installation(self) -> &'a PublicationScope {
-        match self {
-            Self::Ast(read) => read.installation(),
-            Self::Knowledge(read) => read.installation(),
-        }
-    }
-    fn kind(self) -> ArtifactType {
-        match self {
-            Self::Ast(_) => ArtifactType::Ast,
-            Self::Knowledge(_) => ArtifactType::Knowledge,
-        }
-    }
-    fn recheck(self) -> Result<(), ErrorKind> {
-        self.request().snapshot().check()?;
-        match self {
-            Self::Ast(read) => read.recheck(),
-            Self::Knowledge(read) => read.recheck(),
-        }
-        .map_err(ErrorKind::Auth)
-    }
-}
 
 #[derive(Debug)]
 pub(crate) enum ErrorKind {
@@ -107,7 +71,7 @@ impl ErrorKind {
                 S::INTERNAL_SERVER_ERROR
             }
             Self::Auth(AuthError::Request) => S::REQUEST_TIMEOUT,
-            Self::Auth(AuthError::State | AuthError::Io) => S::INTERNAL_SERVER_ERROR,
+            Self::Auth(AuthError::Unavailable) => S::INTERNAL_SERVER_ERROR,
             Self::Auth(_) | Self::Service(_) => S::FORBIDDEN,
             Self::Credentials(C::Authorization(_) | C::Expired) => S::FORBIDDEN,
             Self::Credentials(C::Http(status)) if matches!(status.as_u16(), 401 | 403) => {
@@ -141,7 +105,7 @@ impl ErrorKind {
                 "invalid_knowledge_corpus"
             }
             Self::Auth(AuthError::Request) => "request_cancelled_or_expired",
-            Self::Auth(AuthError::State | AuthError::Io) => "authentication_store_failure",
+            Self::Auth(AuthError::Unavailable) => "authentication_store_failure",
             Self::Auth(_) | Self::Service(_) => "authentication_or_permission_denied",
             Self::Operation(error)
                 if matches!(
@@ -222,25 +186,36 @@ impl From<ServiceUseError> for ErrorKind {
     }
 }
 
-/// The retained registry tuple is data. Each operation still needs its admission/lease.
+/// The retained registry tuple is data; the caller's principal was authorized at capture.
 pub(crate) struct Selection<'a> {
-    read: ReadAdmission<'a>,
+    installation: &'a PublicationScope,
+    request: &'a RequestContext<'a>,
     registry: &'a HubRegistry,
     installed: Installation,
 }
 impl<'a> Selection<'a> {
     /// `None` leaves the separately supported local Native backend to its own reader.
     pub(crate) fn capture(
-        read: ReadAdmission<'a>,
+        principal: &'a Principal,
+        kind: ArtifactType,
+        request: &'a RequestContext<'a>,
         registry: &'a HubRegistry,
         id: &ArtifactId,
         version: &ConcreteVersion,
     ) -> Result<Option<Self>, ErrorKind> {
-        read.recheck()?;
-        validate_registry(read, registry)?;
+        let module = match kind {
+            ArtifactType::Ast => graphit_core::module_settings::Module::Ast,
+            ArtifactType::Knowledge => graphit_core::module_settings::Module::Knowledge,
+            _ => return Err(ErrorKind::InvalidInstallation),
+        };
+        principal
+            .authorize_imported(module)
+            .map_err(ErrorKind::Auth)?;
+        request.snapshot().check()?;
+        let installation = principal.installation();
+        validate_registry(installation, registry)?;
         let document = registry.load()?;
-        read.recheck()?;
-        let Some(artifact) = document.get_version(read.kind(), id.as_str(), version) else {
+        let Some(artifact) = document.get_version(kind, id.as_str(), version) else {
             return Ok(None);
         };
         let mut entries = artifact.installations.iter().filter(|entry| {
@@ -260,13 +235,12 @@ impl<'a> Selection<'a> {
         {
             return Err(ErrorKind::InvalidInstallation);
         }
-        let selection = Self {
-            read,
+        Ok(Some(Self {
+            installation,
+            request,
             registry,
             installed: installed.clone(),
-        };
-        selection.recheck()?;
-        Ok(Some(selection))
+        }))
     }
     pub(crate) fn record(&self) -> &RemoteNativeRecord {
         match &self.installed.backend {
@@ -278,13 +252,13 @@ impl<'a> Selection<'a> {
         &self.installed.original_source
     }
     pub(crate) fn request(&self) -> &'a RequestContext<'a> {
-        self.read.request()
+        self.request
     }
+    /// The installation is still registered and the request is still live.
     pub(crate) fn recheck(&self) -> Result<(), ErrorKind> {
-        self.read.recheck()?;
-        validate_registry(self.read, self.registry)?;
+        self.request.snapshot().check()?;
+        validate_registry(self.installation, self.registry)?;
         let document = self.registry.load()?;
-        self.read.recheck()?;
         let source = self.source();
         let current = document
             .get_version(
@@ -303,14 +277,11 @@ impl<'a> Selection<'a> {
         }
         Ok(())
     }
-    pub(crate) fn check(&self, lease: &ServiceCredentialLease<'_>) -> Result<(), ErrorKind> {
+    pub(crate) fn check(&self, service: &Service) -> Result<(), ErrorKind> {
         self.recheck()?;
-        lease.check()?;
-        if !Arc::ptr_eq(self.request().snapshot(), lease.original()?.snapshot()) {
-            return Err(ErrorKind::InvalidBinding);
-        }
-        match lease.binding()? {
-            ServiceBindingView::Broker {
+        service.check()?;
+        match service.binding() {
+            ServiceBinding::Broker {
                 provider,
                 purpose: ServicePurpose::HubRead,
                 ..
@@ -320,8 +291,7 @@ impl<'a> Selection<'a> {
     }
 }
 
-fn validate_registry(read: ReadAdmission<'_>, registry: &HubRegistry) -> Result<(), ErrorKind> {
-    let scope = read.installation();
+fn validate_registry(scope: &PublicationScope, registry: &HubRegistry) -> Result<(), ErrorKind> {
     let StoreOwner::Installation { installation_id } = scope.owner() else {
         return Err(ErrorKind::InvalidInstallation);
     };
@@ -330,7 +300,6 @@ fn validate_registry(read: ReadAdmission<'_>, registry: &HubRegistry) -> Result<
     {
         return Err(ErrorKind::InvalidInstallation);
     }
-    read.recheck()?;
     Ok(())
 }
 
@@ -351,7 +320,7 @@ pub(crate) fn admitted_session(bucket: &str, store: &Arc<dyn ObjectStore>) -> Ar
     ))
 }
 
-/// Immutable data handles only. The caller retains and checks the current lease.
+/// Immutable data handles only. The caller retains and checks the current service.
 pub(crate) struct Mount {
     pub(crate) root: NativeRoot,
     store: Arc<dyn ObjectStore>,
@@ -362,11 +331,11 @@ pub(crate) struct Mount {
 impl Mount {
     pub(crate) async fn open(
         selected: &Selection<'_>,
-        lease: &ServiceCredentialLease<'_>,
+        service: &Service,
         store: Arc<dyn ObjectStore>,
         limits: MetadataLimits,
     ) -> Result<Self, ErrorKind> {
-        selected.check(lease)?;
+        selected.check(service)?;
         let source = selected.source();
         let record = selected.record();
         let release = release_prefix(
@@ -390,7 +359,7 @@ impl Mount {
             original,
         )
         .await?;
-        selected.check(lease)?;
+        selected.check(service)?;
         if <[u8; 32]>::from(Sha256::digest(&bytes)) != *record.root_digest() {
             return Err(ErrorKind::RootDigest);
         }
@@ -403,7 +372,7 @@ impl Mount {
         {
             return Err(ErrorKind::InvalidInstallation);
         }
-        selected.check(lease)?;
+        selected.check(service)?;
         let session = admitted_session(record.bucket(), &store);
         Ok(Self {
             root,
@@ -416,25 +385,25 @@ impl Mount {
     pub(crate) async fn source(
         &self,
         selected: &Selection<'_>,
-        lease: &ServiceCredentialLease<'_>,
+        service: &Service,
     ) -> Result<Option<ModuleSnapshot>, ErrorKind> {
-        self.open_lance(selected, lease, NativeRole::Source).await
+        self.open_lance(selected, service, NativeRole::Source).await
     }
     pub(crate) async fn wiki(
         &self,
         selected: &Selection<'_>,
-        lease: &ServiceCredentialLease<'_>,
+        service: &Service,
     ) -> Result<ModuleSnapshot, ErrorKind> {
-        self.open_lance(selected, lease, NativeRole::Wiki)
+        self.open_lance(selected, service, NativeRole::Wiki)
             .await?
             .ok_or(ErrorKind::UnsupportedComponent)
     }
     pub(crate) async fn entity_search(
         &self,
         selected: &Selection<'_>,
-        lease: &ServiceCredentialLease<'_>,
+        service: &Service,
     ) -> Result<Option<graphit_data::lance_branch_store::BranchSnapshot>, ErrorKind> {
-        selected.check(lease)?;
+        selected.check(service)?;
         let Some(component) = self
             .root
             .components()
@@ -468,7 +437,7 @@ impl Mount {
             .map_err(|error| ErrorKind::Embedding(Box::new(error.into())))
         })
         .await?;
-        selected.check(lease)?;
+        selected.check(service)?;
         if location.version != *dataset_version
             || location.path
                 != Path::parse(format!("{path}/{}", manifest_path.as_str()))
@@ -478,7 +447,7 @@ impl Mount {
         }
         let digest =
             hash_object(&self.store, &location.path, selected.request().snapshot()).await?;
-        selected.check(lease)?;
+        selected.check(service)?;
         if digest != *manifest_sha256 {
             return Err(ErrorKind::ManifestDigest);
         }
@@ -488,9 +457,9 @@ impl Mount {
     pub(crate) async fn semantic(
         &self,
         selected: &Selection<'_>,
-        lease: &ServiceCredentialLease<'_>,
+        service: &Service,
     ) -> Result<Option<graphit_data::lance_branch_store::BranchSnapshot>, ErrorKind> {
-        selected.check(lease)?;
+        selected.check(service)?;
         let Some(component) = self
             .root
             .components()
@@ -524,7 +493,7 @@ impl Mount {
             .map_err(|error| ErrorKind::Embedding(Box::new(error.into())))
         })
         .await?;
-        selected.check(lease)?;
+        selected.check(service)?;
         if location.version != *dataset_version
             || location.path
                 != Path::parse(format!("{path}/{}", manifest_path.as_str()))
@@ -534,7 +503,7 @@ impl Mount {
         }
         let digest =
             hash_object(&self.store, &location.path, selected.request().snapshot()).await?;
-        selected.check(lease)?;
+        selected.check(service)?;
         if digest != *manifest_sha256 {
             return Err(ErrorKind::ManifestDigest);
         }
@@ -545,10 +514,10 @@ impl Mount {
     pub(crate) async fn graph(
         &self,
         selected: &Selection<'_>,
-        lease: &ServiceCredentialLease<'_>,
+        service: &Service,
         policy: graphit_data::LocalGraphPolicy,
     ) -> Result<Arc<graphit_data::remote_graph::RemoteIcebugGraph>, ErrorKind> {
-        selected.check(lease)?;
+        selected.check(service)?;
         let component = self
             .root
             .components()
@@ -574,16 +543,16 @@ impl Mount {
         )
         .await
         .map_err(ErrorKind::Graph)?;
-        selected.check(lease)?;
+        selected.check(service)?;
         Ok(Arc::new(graph))
     }
     async fn open_lance(
         &self,
         selected: &Selection<'_>,
-        lease: &ServiceCredentialLease<'_>,
+        service: &Service,
         role: NativeRole,
     ) -> Result<Option<ModuleSnapshot>, ErrorKind> {
-        selected.check(lease)?;
+        selected.check(service)?;
         let Some(component) = self.root.components().iter().find(|v| v.role == role) else {
             return Ok(None);
         };
@@ -635,7 +604,7 @@ impl Mount {
             .await?;
             (store.snapshot(), location)
         };
-        selected.check(lease)?;
+        selected.check(service)?;
         if location.version != *dataset_version
             || location.path
                 != Path::parse(format!("{path}/{}", manifest_path.as_str()))
@@ -645,7 +614,7 @@ impl Mount {
         }
         let digest =
             hash_object(&self.store, &location.path, selected.request().snapshot()).await?;
-        selected.check(lease)?;
+        selected.check(service)?;
         if digest != *manifest_sha256 {
             return Err(ErrorKind::ManifestDigest);
         }

@@ -3,10 +3,10 @@ use crate::native_install_http::NativeInstallPolicy;
 use graphit_auth::{
     Permission,
     profile::{
-        AiService, LocalCredentials, ProfileCredentials, ProfileData, ProfileExpectation,
-        ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
+        AiService, LocalCredentials, ProfileCredentials, ProfileData, ProviderConfig, ProviderKind,
+        S3Location, S3Source, Secret,
     },
-    store::AuthStore,
+    store::AuthPublicationEffect,
 };
 #[cfg(target_os = "linux")]
 use graphit_core::artifact_store::PublicationScope;
@@ -15,7 +15,6 @@ use graphit_core::{
         CapturedSourceReader, CopyLimits, CopyPolicy, RetainedBytesLimits, RetainedFileSet,
         SnapshotPolicy, SourceReadLimits, StoreOwner,
     },
-    auth_document::{AuthDocumentLimits, AuthDocumentStore, publication::AuthPublicationEffect},
     brand::Brand,
     config::ConfigSnapshot,
     installation_identity::InstallationIdentityStore,
@@ -71,19 +70,6 @@ pub(crate) fn gate_next_native_job(
     (observed, release)
 }
 
-fn documents() -> AuthDocumentLimits {
-    AuthDocumentLimits::new(65536).unwrap()
-}
-fn profiles() -> graphit_auth::profile::ProfileLimits {
-    graphit_auth::profile::ProfileLimits {
-        bytes: 65536,
-        nodes: 4096,
-        scalar_bytes: 4096,
-        collection_entries: 64,
-        providers: 16,
-        profiles: 16,
-    }
-}
 fn fixture(read_permission: bool) -> (source_fixture::Fixture, GraphServer) {
     let permissions = if read_permission {
         vec![Permission::Read(Module::Ast)]
@@ -102,7 +88,6 @@ fn fixture_with_permissions(
         Brand::default(),
         NativeBinding::KiroV3,
         &["project"],
-        &[],
     );
     fixture_from(fixture)
 }
@@ -729,14 +714,12 @@ async fn denied_read_before_unavailable_origin_keeps_snapshot_pin_and_original_c
     let projection = s.0.policy.registry.limits().projection();
     let id = ArtifactId::new("actual-graph", projection).unwrap();
     let version = ConcreteVersion::new("release-1", projection).unwrap();
-    let graph = open_imported_graph_runtime(
-        f.auth.issuer(),
-        &f.raw,
+    let graph = graphit_ast::imported_graph::open_imported_graph(
+        &f.auth.issuer().authenticate_runtime(&f.raw).unwrap(),
         ImportedGraphInput {
             registry: &s.0.policy.registry,
             id: &id,
             version: &version,
-            installation: f.auth.installation(),
             file_policy: &s.0.policy.file,
             read_limits: s.0.policy.read,
             graph_policy: s.0.policy.native_install.graph,
@@ -771,10 +754,7 @@ async fn denied_read_before_unavailable_origin_keeps_snapshot_pin_and_original_c
 async fn local_key_admission_is_real_and_rechecked_before_delivery() {
     let (f, s) = fixture(true);
     install(&f, &s, "release-1", "local");
-    let cancel = Cancellation::default();
-    let request =
-        RequestContext::new(content(), &cancel, Instant::now() + Duration::from_secs(30)).unwrap();
-    publish_local(&f.auth, &f.paths, &request);
+    publish_local(&f.auth, &f.paths);
     let (url, served) = socket(&s).await;
     let input = json!({"id":"actual-graph","version":"release-1"});
     let response = json_client()
@@ -953,14 +933,12 @@ async fn mismatched_registry_and_corrupt_parquet_are_causal() {
     let projection = s.0.policy.registry.limits().projection();
     let id = ArtifactId::new("actual-graph", projection).unwrap();
     let version = ConcreteVersion::new("release-1", projection).unwrap();
-    let foreign_result = open_imported_graph_runtime(
-        f.auth.issuer(),
-        &f.raw,
+    let foreign_result = graphit_ast::imported_graph::open_imported_graph(
+        &f.auth.issuer().authenticate_runtime(&f.raw).unwrap(),
         ImportedGraphInput {
             registry: &foreign.0.policy.registry,
             id: &id,
             version: &version,
-            installation: f.auth.installation(),
             file_policy: &s.0.policy.file,
             read_limits: s.0.policy.read,
             graph_policy: s.0.policy.native_install.graph,
@@ -987,7 +965,7 @@ async fn mismatched_registry_and_corrupt_parquet_are_causal() {
     ));
 }
 
-fn publish_local(auth: &DaemonAuth, paths: &InstallationPaths, ctx: &RequestContext<'_>) {
+fn publish_local(auth: &DaemonAuth, paths: &InstallationPaths) {
     let id = InstallationIdentityStore::new(paths)
         .unwrap()
         .load()
@@ -995,15 +973,10 @@ fn publish_local(auth: &DaemonAuth, paths: &InstallationPaths, ctx: &RequestCont
         .unit_id()
         .unwrap()
         .clone();
-    let store = AuthStore::new(
-        AuthDocumentStore::new(paths.root().to_owned(), documents(), ctx.snapshot()).unwrap(),
-        profiles(),
-        ctx,
-    )
-    .unwrap();
-    let before = store.load(ctx).unwrap();
-    let result = store
-        .mutate(before, ctx, |doc, ctx| {
+    let result = auth
+        .issuer()
+        .store()
+        .mutate(|doc| {
             doc.add_provider(
                 "local".into(),
                 ProviderConfig {
@@ -1021,15 +994,8 @@ fn publish_local(auth: &DaemonAuth, paths: &InstallationPaths, ctx: &RequestCont
                         source: S3Source::LocalCredentials,
                     },
                 },
-                doc.revision(),
                 1,
-                ctx,
             )?;
-            let expected = ProfileExpectation {
-                document_revision: doc.revision(),
-                provider_revision: doc.provider("local").unwrap().revision(),
-                profile_revision: None,
-            };
             doc.replace_profile_data(
                 ProfileData {
                     name: "actual-local".into(),
@@ -1046,11 +1012,9 @@ fn publish_local(auth: &DaemonAuth, paths: &InstallationPaths, ctx: &RequestCont
                         s3: None,
                     }),
                 },
-                expected,
                 1,
-                ctx,
             )?;
-            doc.activate("actual-local", doc.revision(), ctx)?;
+            doc.activate("actual-local")?;
             Ok(())
         })
         .unwrap();
@@ -1065,14 +1029,7 @@ async fn query_http_native_members_versions_parameters_and_typed_entities() {
     let (f, s) = fixture(true);
     let observer = s.query_catalog().test_observer();
     let mut prepared_counts = None;
-    let local_cancel = Cancellation::default();
-    let local_request = RequestContext::new(
-        content(),
-        &local_cancel,
-        Instant::now() + Duration::from_secs(30),
-    )
-    .unwrap();
-    publish_local(&f.auth, &f.paths, &local_request);
+    publish_local(&f.auth, &f.paths);
     install_with_members(&f, &s, "query-1", "primeira", true);
     install_with_members(&f, &s, "query-2", "segunda", true);
     let (url, served) = socket(&s).await;
@@ -1360,14 +1317,13 @@ pub(crate) async fn web_fixture() -> (source_fixture::Fixture, GraphServer, std:
 }
 #[cfg(target_os = "linux")]
 pub(crate) async fn web_import_fixture() -> (source_fixture::Fixture, GraphServer) {
-    let fixture = source_fixture::fixture_with_imported_ast_provider(
+    let fixture = source_fixture::fixture_with_web_read_providers(
         &[Permission::Read(Module::Ast)],
         &[Permission::ManageAuthProfiles],
         Brand::default(),
         NativeBinding::KiroV3,
         &["project"],
-        &[],
-        Some("broker"),
+        &["broker"],
     );
     let (fixture, server, _) = project_fixture_from(fixture_from(fixture)).await;
     entity_source::publish_entity_payload(
@@ -1694,7 +1650,7 @@ async fn project_http_permission_denial_precedes_absent_publication_and_bad_cred
 #[cfg(target_os = "linux")]
 pub(crate) fn browser_provider(server: &GraphServer, raw: &str, endpoint: &str) -> u64 {
     use graphit_auth::profile::BrokerService;
-    use graphit_auth::profile_manager::{NativeProfileManager, ProfileManagerAuthority};
+    use graphit_auth::profile_manager::NativeProfileManager;
     let cancel = Cancellation::default();
     let original = RequestContext::new(
         server.0.policy.content,
@@ -1703,13 +1659,9 @@ pub(crate) fn browser_provider(server: &GraphServer, raw: &str, endpoint: &str) 
     )
     .unwrap();
     let issuer = server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(raw, &original).unwrap();
-    let session = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &session).unwrap();
-    let manager = NativeProfileManager::new(issuer);
-    let snapshot = manager
-        .begin(ProfileManagerAuthority::Admin(&parent))
-        .unwrap();
+    let caller = issuer.authenticate_runtime(raw).unwrap();
+    let manager = NativeProfileManager::new(issuer, &caller, &original).unwrap();
+    let snapshot = manager.snapshot().unwrap();
     if let Some(provider) = snapshot
         .providers()
         .find(|provider| provider.name() == "broker")
@@ -1719,10 +1671,8 @@ pub(crate) fn browser_provider(server: &GraphServer, raw: &str, endpoint: &str) 
         );
         return provider.revision();
     }
-    let revision = snapshot.revision();
     let publication = manager
         .add_provider(
-            snapshot,
             "broker".into(),
             ProviderConfig {
                 kind: ProviderKind::Broker(BrokerService {
@@ -1740,15 +1690,13 @@ pub(crate) fn browser_provider(server: &GraphServer, raw: &str, endpoint: &str) 
                     source: S3Source::BrokerScope,
                 },
             },
-            revision,
             1,
         )
         .unwrap();
     assert_eq!(publication, AuthPublicationEffect::Applied);
-    let snapshot = manager
-        .begin(ProfileManagerAuthority::Admin(&parent))
-        .unwrap();
-    snapshot
+    manager
+        .snapshot()
+        .unwrap()
         .providers()
         .find(|p| p.name() == "broker")
         .unwrap()

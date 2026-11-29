@@ -1,15 +1,7 @@
 use super::*;
 use clap::Parser;
-use graphit_auth::{
-    AdminSessionPolicy, IssuerAuthorityPolicy, IssuerLimits, Permission, ServiceAdmissionLimits,
-    ServiceAuthorityInput, SourceAuthorityPolicy, TtlPolicy, profile::ProfileLimits,
-};
-use graphit_core::{
-    auth_document::{AuthDocumentLimits, publication::AuthPublicationEffect},
-    brand::Brand,
-    file_lock::Cancellation,
-    project_paths::InstallationPaths,
-};
+use graphit_auth::{AuthPolicy, Permission, profile::ProfileLimits};
+use graphit_core::{brand::Brand, file_lock::Cancellation, project_paths::InstallationPaths};
 use graphit_daemon::auth_startup::{DaemonAuth, StartupPolicy};
 use graphit_hub::{native::ContentLimits, policy::RequestContext};
 use std::time::{Duration, Instant};
@@ -40,21 +32,7 @@ pub(super) fn request(cancel: &Cancellation, deadline: Instant) -> RequestContex
     .unwrap()
 }
 fn policy(admin: bool) -> StartupPolicy {
-    let administrative = if admin {
-        vec![Permission::ManageAuthProfiles]
-    } else {
-        vec![]
-    };
-    let origin = |administrative| SourceAuthorityPolicy {
-        ordinary: &[],
-        administrative,
-        sessions: AdminSessionPolicy {
-            lifetime: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-        },
-    };
     StartupPolicy {
-        document: AuthDocumentLimits::new(65536).unwrap(),
         profiles: ProfileLimits {
             bytes: 65536,
             nodes: 4096,
@@ -63,28 +41,13 @@ fn policy(admin: bool) -> StartupPolicy {
             providers: 16,
             profiles: 16,
         },
-        authority: IssuerAuthorityPolicy::new(
-            origin(&administrative),
-            origin(&[]),
-            IssuerLimits {
-                max_permissions: 64,
-                max_scope_bytes: 65536,
-                max_parent_bearer_bytes: 1024,
+        authority: AuthPolicy {
+            runtime: if admin {
+                vec![Permission::ManageAuthProfiles]
+            } else {
+                vec![]
             },
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 8192,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap(),
-        ttl: TtlPolicy {
-            ttl: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-            refresh_margin: Duration::from_secs(120),
+            ..AuthPolicy::default()
         },
     }
 }
@@ -105,7 +68,7 @@ impl Fixture {
         .unwrap();
         let cancel = Cancellation::default();
         let original = request(&cancel, Instant::now() + Duration::from_secs(30));
-        let auth = DaemonAuth::start(&paths, &[], policy(admin), &original).unwrap();
+        let auth = DaemonAuth::start(&paths, policy(admin), &original).unwrap();
         Self {
             _directory: directory,
             paths,
@@ -115,22 +78,10 @@ impl Fixture {
     fn run(&self, arguments: &[&str], now: i64) -> Result<CommandResult, CommandError> {
         let cancel = Cancellation::default();
         let original = request(&cancel, Instant::now() + Duration::from_secs(30));
-        let key = self.auth.runtime().check(original.snapshot()).unwrap();
-        let raw = std::str::from_utf8(key.secret(original.snapshot()).unwrap()).unwrap();
-        let caller = self
-            .auth
-            .issuer()
-            .authenticate_runtime(raw, &original)
-            .unwrap();
-        let session = self.auth.issuer().bootstrap_admin(&caller).unwrap();
-        let parent = self.auth.issuer().admin_parent(&caller, &session).unwrap();
-        let manager = NativeProfileManager::new(self.auth.issuer());
-        execute(
-            command(arguments),
-            &manager,
-            ProfileManagerAuthority::Admin(&parent),
-            now,
-        )
+        let caller = self.auth.issuer().installation_principal();
+        let manager = NativeProfileManager::new(self.auth.issuer(), &caller, &original)
+            .map_err(|error| CommandError::Profile(error.into()))?;
+        execute(command(arguments), &manager, now)
     }
     pub(super) fn read(&self, arguments: &[&str]) -> Value {
         match self.run(arguments, 20).unwrap() {
@@ -147,12 +98,7 @@ impl Fixture {
         }
     }
     fn authenticate_local(&self, key: &str) -> Result<(), graphit_auth::AuthError> {
-        let cancel = Cancellation::default();
-        let original = request(&cancel, Instant::now() + Duration::from_secs(30));
-        self.auth
-            .issuer()
-            .authenticate_local(key, &original)
-            .map(|_| ())
+        self.auth.issuer().authenticate_local(key).map(|_| ())
     }
     pub(super) fn bytes(&self) -> Option<Vec<u8>> {
         std::fs::read(self.paths.global_path(&["auth.json"]).unwrap()).ok()
@@ -551,28 +497,6 @@ fn provider_removal_requires_explicit_intent_and_actual_cascade() {
     );
 }
 #[test]
-fn expected_revision_conflict_does_not_write() {
-    let f = Fixture::new(true);
-    f.publish(&["provider", "add", "local", "--type", "local"], 1);
-    let before = f.bytes();
-    assert!(matches!(
-        f.run(
-            &[
-                "provider",
-                "update",
-                "local",
-                "--expected-revision",
-                "1",
-                "--embedding-mode",
-                "disabled"
-            ],
-            2
-        ),
-        Err(CommandError::Conflict)
-    ));
-    assert_eq!(f.bytes(), before);
-}
-#[test]
 fn runtime_identity_without_administrative_permission_is_denied() {
     let f = Fixture::new(false);
     let before = f.bytes();
@@ -581,54 +505,6 @@ fn runtime_identity_without_administrative_permission_is_denied() {
         Err(CommandError::Profile(_))
     ));
     assert_eq!(f.bytes(), before);
-}
-#[test]
-fn cancellation_and_deadline_preserve_the_captured_original() {
-    let f = Fixture::new(true);
-    for canceled in [true, false] {
-        let cancel = Cancellation::default();
-        let original = request(&cancel, Instant::now() + Duration::from_millis(100));
-        let key = f.auth.runtime().check(original.snapshot()).unwrap();
-        let raw = std::str::from_utf8(key.secret(original.snapshot()).unwrap()).unwrap();
-        let caller = f
-            .auth
-            .issuer()
-            .authenticate_runtime(raw, &original)
-            .unwrap();
-        let session = f.auth.issuer().bootstrap_admin(&caller).unwrap();
-        let parent = f.auth.issuer().admin_parent(&caller, &session).unwrap();
-        let manager = NativeProfileManager::new(f.auth.issuer());
-        if canceled {
-            cancel.cancel();
-        } else {
-            std::thread::sleep(
-                original
-                    .snapshot()
-                    .required_deadline()
-                    .unwrap()
-                    .saturating_duration_since(Instant::now()),
-            );
-        }
-        assert_eq!(
-            original.snapshot().check().unwrap_err().kind(),
-            if canceled {
-                std::io::ErrorKind::Interrupted
-            } else {
-                std::io::ErrorKind::TimedOut
-            }
-        );
-        let before = f.bytes();
-        assert!(matches!(
-            execute(
-                command(&["provider", "add", "local", "--type", "local"]),
-                &manager,
-                ProfileManagerAuthority::Admin(&parent),
-                1
-            ),
-            Err(CommandError::Profile(_))
-        ));
-        assert_eq!(f.bytes(), before);
-    }
 }
 #[test]
 fn conflicting_and_unknown_arguments_are_errors() {

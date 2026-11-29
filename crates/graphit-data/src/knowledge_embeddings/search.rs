@@ -4,7 +4,6 @@ use crate::knowledge_search::{KnowledgeSearchError as E, validate_membership_cou
 use tracing::Instrument;
 
 pub(crate) struct LexicalSourceCapture {
-    original: Arc<SnapshotContext>,
     scope: PublicationScope,
     branch: Option<String>,
     source: BranchSnapshot,
@@ -17,7 +16,7 @@ pub(crate) struct LexicalSourceCapture {
 impl LexicalSourceCapture {
     pub(crate) async fn capture(
         original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
+        read: &Principal,
         limits: KnowledgeIndexReadLimits,
     ) -> Result<Option<Self>, E> {
         let project = index::check_read_project(original, read)?;
@@ -30,9 +29,7 @@ impl LexicalSourceCapture {
             return Ok(None);
         };
         let before = || -> std::result::Result<(), E> {
-            index::check_read(original, read)?;
-
-            Ok(())
+            Ok(original.check().map_err(index::KnowledgeIndexError::from)?)
         };
         before()?;
         let uri = corpus.uri.clone();
@@ -44,7 +41,7 @@ impl LexicalSourceCapture {
         index::semantic::dimensions(pin.schema())?;
         let source = pin;
         let graphit_core::artifact_store::StoreOwner::Project { project_id } = scope.owner() else {
-            return Err(index::KnowledgeIndexError::WrongAdmission.into());
+            return Err(index::KnowledgeIndexError::Auth(AuthError::Denied).into());
         };
         let (slugs, source_rows) =
             validate_membership_counted(original, source.scan(), limits, Some(*project_id), before)
@@ -53,7 +50,6 @@ impl LexicalSourceCapture {
         before()?;
         let generation = index::generation(&uri, &source);
         Ok(Some(Self {
-            original: Arc::clone(original),
             scope: project.scope.clone(),
             branch: selected,
             source,
@@ -71,17 +67,10 @@ impl LexicalSourceCapture {
             }),
         }))
     }
-    pub(crate) fn check(
-        &self,
-        original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
-    ) -> Result<(), E> {
+    pub(crate) fn check(&self, original: &Arc<SnapshotContext>, read: &Principal) -> Result<(), E> {
         let project = index::check_read_project(original, read)?;
-        if !Arc::ptr_eq(original, &self.original) {
-            return Err(index::KnowledgeIndexError::DifferentRequest.into());
-        }
         if project.scope != &self.scope || branch(project.version.lance_branch()) != self.branch {
-            return Err(index::KnowledgeIndexError::WrongAdmission.into());
+            return Err(index::KnowledgeIndexError::Auth(AuthError::Denied).into());
         }
 
         Ok(())
@@ -89,7 +78,7 @@ impl LexicalSourceCapture {
     pub(crate) fn validate_export_destination(
         &self,
         original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
+        read: &Principal,
         destination: &Path,
     ) -> Result<(), E> {
         self.check(original, read)?;
@@ -97,15 +86,16 @@ impl LexicalSourceCapture {
             super::readonly::local_corpus(&self.generation.corpus_uri).map_err(E::Capture)?;
         crate::knowledge_search::validate_knowledge_export_destination_path(&root, destination)
             .map_err(index::KnowledgeIndexError::Request)?;
-        self.check(original, read)
+        Ok(())
     }
     pub(crate) async fn next_documents(
         &self,
         original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
+        read: &Principal,
     ) -> Result<Option<Vec<KnowledgeDocument>>, E> {
-        let mut check = || self.check(original, read);
-        check()?;
+        self.check(original, read)?;
+        let mut check =
+            || -> Result<(), E> { Ok(original.check().map_err(index::KnowledgeIndexError::from)?) };
         let view = EmbeddingReadView {
             semantic: None,
             source_slugs: &self.slugs,
@@ -126,14 +116,14 @@ impl LexicalSourceCapture {
     }
     pub(crate) fn project(
         &self,
-        read: &ProjectReadAdmission<'_>,
+        read: &Principal,
     ) -> Result<graphit_core::project_identity::ProjectId, E> {
         let scope = read
             .project()
             .map_err(index::KnowledgeIndexError::from)?
             .scope;
         let graphit_core::artifact_store::StoreOwner::Project { project_id } = scope.owner() else {
-            return Err(index::KnowledgeIndexError::WrongAdmission.into());
+            return Err(index::KnowledgeIndexError::Auth(AuthError::Denied).into());
         };
         Ok(*project_id)
     }
@@ -143,14 +133,15 @@ impl LexicalSourceCapture {
 /// Models availability belongs to the caller; no identity or query vector is needed.
 pub async fn query_native_knowledge_embedding_source_search(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
     capture: &KnowledgeEmbeddingCapture,
     query: crate::knowledge_search::KnowledgeLexicalQuery<'_>,
     limits: crate::knowledge_search::KnowledgeSearchLimits,
     preview: impl FnMut(&str, &str, usize) -> Result<crate::knowledge_search::KnowledgeSearchPreview, E>,
 ) -> Result<crate::knowledge_search::KnowledgeSearchPage, E> {
-    let check = || capture.read(original, read).map_err(E::Capture);
-    check()?;
+    capture.read(original, read).map_err(E::Capture)?;
+    let check =
+        || -> Result<(), E> { Ok(original.check().map_err(index::KnowledgeIndexError::from)?) };
     source_search_guarded(
         original,
         capture.view(),
@@ -207,7 +198,7 @@ pub(super) async fn source_search_guarded(
 #[allow(clippy::too_many_arguments)]
 pub async fn query_native_knowledge_vector_search(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
     capture: &KnowledgeEmbeddingCapture,
     identity: &KnowledgeEmbeddingIdentity,
     current_inputs: &[KnowledgeEmbeddingInput<'_>],
@@ -215,8 +206,9 @@ pub async fn query_native_knowledge_vector_search(
     limits: crate::knowledge_search::KnowledgeSearchLimits,
     preview: impl FnMut(&str, &str, usize) -> Result<crate::knowledge_search::KnowledgeSearchPreview, E>,
 ) -> Result<crate::knowledge_search::KnowledgeVectorSearchPage, E> {
-    let check = || capture.read(original, read).map_err(E::Capture);
-    check()?;
+    capture.read(original, read).map_err(E::Capture)?;
+    let check =
+        || -> Result<(), E> { Ok(original.check().map_err(index::KnowledgeIndexError::from)?) };
     vector_search_guarded(
         original,
         capture.view(),

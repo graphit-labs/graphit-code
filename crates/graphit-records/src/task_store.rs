@@ -49,7 +49,7 @@ pub struct TaskStoreWriteLimits {
     pub read: TaskStoreReadLimits,
     pub references: TaskReferencesInputLimits,
 }
-/// Stateless service. Every operation requires a fresh original admission.
+/// Stateless service. Every operation takes the caller's principal and original request.
 pub struct NativeTaskStore;
 #[derive(Debug)]
 pub enum TaskStoreError {
@@ -65,7 +65,6 @@ pub enum TaskStoreError {
     Commit(DeltaCommitFailure),
     WriterAcquisition(tokio::task::JoinError),
     Invalid(&'static str),
-    DifferentRequest,
     WrongAdmission,
     IncompleteCorpus,
     MissingSession,
@@ -122,8 +121,6 @@ macro_rules! error_from {
 error_from!(Auth, AuthError);
 error_from!(Request, io::Error);
 impl crate::storage::StoreFault for TaskStoreError {
-    const WRONG_ADMISSION: Self = Self::WrongAdmission;
-    const DIFFERENT_REQUEST: Self = Self::DifferentRequest;
     fn invalid(reason: &'static str) -> Self {
         Self::Invalid(reason)
     }

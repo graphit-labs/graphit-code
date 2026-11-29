@@ -2,7 +2,6 @@
 use crate::knowledge_reference_fixture as support;
 use arrow_array::{Array, RecordBatch, StringArray, UInt8Array};
 use futures::TryStreamExt;
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};
 use graphit_core::{
     file_lock::Cancellation,
     project_paths::{InstallationPaths, ProjectPaths},
@@ -77,11 +76,8 @@ async fn mixed_full18_materializes_observed_pin_preserves_parent_then_public_upd
     let cancel = Cancellation::default();
     let ctx = request_deadline(&cancel, Instant::now() + Duration::from_secs(600));
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let issuer = f.issuer();
+    let write = f.principal();
     let docs = [page("a", &["a", "b", "", "a"]), page("removed", &[])];
     let rows = h::prepare(ctx.snapshot(), &docs, &[], hlimits())?;
     let ns = KnowledgeReferenceNamespace {
@@ -125,15 +121,7 @@ async fn mixed_full18_materializes_observed_pin_preserves_parent_then_public_upd
     let mut all = image(&initial).await?;
     // Seed a real ordinary None row without depending on the new firstpub leaf.
     let unknown = Fixture::new(&ctx);
-    let issuer2 = unknown.issuer(&ctx);
-    let caller2 = issuer2.authenticate_runtime(&unknown.secret(), &ctx)?;
-    let auth2 = ProjectRecordAuthority::new(&issuer2);
-    let write2 = auth2.admit_authenticated_write(
-        &caller2,
-        &ctx,
-        unknown.scope(),
-        ProjectWriteOperation::Knowledge,
-    )?;
+    let write2 = unknown.principal();
     let b = h::prepare(ctx.snapshot(), &[page("b", &["a"])], &[], hlimits())?;
     let bfirst = publish_native_authored(ctx.snapshot(), &write2, &b, write_limits())
         .await?
@@ -160,17 +148,15 @@ async fn mixed_full18_materializes_observed_pin_preserves_parent_then_public_upd
     let selected = branch(&f, "feature β");
     let encoded = selected.lance_branch();
     let scope = f.scope_for(&selected);
-    let read = auth.admit_authenticated_read(&caller, &ctx, scope, ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, scope, ProjectWriteOperation::Knowledge)?;
+    let read = issuer.installation_principal().with_project(scope)?;
+    let write = issuer.installation_principal().with_project(scope)?;
     let inherited_pin =
         BranchSnapshot::capture_observed(&parent.corpus_uri, Some(&encoded), None).await?;
     let expected = generation(&parent.corpus_uri, &inherited_pin);
     let KnowledgeBranchMaterialization::Materialized {
         generation: actual,
         inherited,
-    } = materialize_native_knowledge_branch(ctx.snapshot(), &read, &write, &expected, limits())
-        .await?
+    } = materialize_native_knowledge_branch(ctx.snapshot(), &write, &expected, limits()).await?
     else {
         panic!()
     };
@@ -203,14 +189,13 @@ async fn mixed_full18_materializes_observed_pin_preserves_parent_then_public_upd
     assert_eq!(refs.warnings.len(), 1);
     assert_eq!(refs.outgoing.unwrap().total, 4);
     assert!(
-        matches!(materialize_native_knowledge_branch(ctx.snapshot(),&read,&write,&actual,limits()).await?,KnowledgeBranchMaterialization::Unchanged{generation} if generation==actual)
+        matches!(materialize_native_knowledge_branch(ctx.snapshot(),&write,&actual,limits()).await?,KnowledgeBranchMaterialization::Unchanged{generation} if generation==actual)
     );
     let mut changed = page("b", &["a"]);
     changed.body = Some("named-only publication");
     let rows = h::prepare(ctx.snapshot(), &[changed], &[], hlimits())?;
     let result = update_existing_native_knowledge_documents(
         ctx.snapshot(),
-        &read,
         &write,
         &actual,
         &rows,
@@ -239,13 +224,8 @@ async fn no_corpus_true_empty_and_stale_expected_are_checked_even_for_noop()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let issuer = f.issuer();
+    let write = f.principal();
     let expected = KnowledgeGeneration {
         corpus_uri: "ordinary observation".into(),
         version: 1,
@@ -253,8 +233,7 @@ async fn no_corpus_true_empty_and_stale_expected_are_checked_even_for_noop()
         inherited_target: None,
     };
     assert!(matches!(
-        materialize_native_knowledge_branch(ctx.snapshot(), &read, &write, &expected, limits())
-            .await,
+        materialize_native_knowledge_branch(ctx.snapshot(), &write, &expected, limits()).await,
         Err(KnowledgeBranchMaterializationError::NoCorpus)
     ));
     assert!(
@@ -268,7 +247,7 @@ async fn no_corpus_true_empty_and_stale_expected_are_checked_even_for_noop()
         .await?
         .default;
     assert!(
-        matches!(materialize_native_knowledge_branch(ctx.snapshot(),&read,&write,&first,limits()).await?,KnowledgeBranchMaterialization::Unchanged{generation} if generation==first)
+        matches!(materialize_native_knowledge_branch(ctx.snapshot(),&write,&first,limits()).await?,KnowledgeBranchMaterialization::Unchanged{generation} if generation==first)
     );
     for stale in [
         KnowledgeGeneration {
@@ -289,16 +268,14 @@ async fn no_corpus_true_empty_and_stale_expected_are_checked_even_for_noop()
         },
     ] {
         assert!(
-            matches!(materialize_native_knowledge_branch(ctx.snapshot(),&read,&write,&stale,limits()).await,
+            matches!(materialize_native_knowledge_branch(ctx.snapshot(),&write,&stale,limits()).await,
             Err(KnowledgeBranchMaterializationError::GenerationChanged{observed}) if observed==first)
         );
     }
     let selected = branch(&f, "empty");
     let name = selected.lance_branch();
     let scope = f.scope_for(&selected);
-    let read = auth.admit_authenticated_read(&caller, &ctx, scope, ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, scope, ProjectWriteOperation::Knowledge)?;
+    let write = issuer.installation_principal().with_project(scope)?;
     let expected = generation(
         &first.corpus_uri,
         &BranchSnapshot::capture_observed(&first.corpus_uri, Some(&name), None).await?,
@@ -306,7 +283,7 @@ async fn no_corpus_true_empty_and_stale_expected_are_checked_even_for_noop()
     let pass_through = limits();
 
     let KnowledgeBranchMaterialization::Materialized { generation, .. } =
-        materialize_native_knowledge_branch(ctx.snapshot(), &read, &write, &expected, pass_through)
+        materialize_native_knowledge_branch(ctx.snapshot(), &write, &expected, pass_through)
             .await?
     else {
         panic!()
@@ -326,15 +303,8 @@ async fn complete_eof_rejects_late_corruption_duplicate_removed_and_exact_limits
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let write = auth.admit_authenticated_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            ProjectWriteOperation::Knowledge,
-        )?;
+        let issuer = f.issuer();
+        let write = f.principal();
         let raw = "é".repeat(32);
         let targets = [raw.as_str(), "", "a"];
         let docs = [page("a", &targets), page("last", &[])];
@@ -399,10 +369,7 @@ async fn complete_eof_rejects_late_corruption_duplicate_removed_and_exact_limits
         let selected = branch(&f, damage);
         let name = selected.lance_branch();
         let scope = f.scope_for(&selected);
-        let read =
-            auth.admit_authenticated_read(&caller, &ctx, scope, ProjectReadModule::Knowledge)?;
-        let write =
-            auth.admit_authenticated_write(&caller, &ctx, scope, ProjectWriteOperation::Knowledge)?;
+        let write = issuer.installation_principal().with_project(scope)?;
         let expected = generation(
             &first.corpus_uri,
             &BranchSnapshot::capture_observed(&first.corpus_uri, Some(&name), None).await?,
@@ -411,14 +378,7 @@ async fn complete_eof_rejects_late_corruption_duplicate_removed_and_exact_limits
             let mut below = limits();
             below.read.content.max_identifier_bytes = n(63);
             assert!(matches!(
-                materialize_native_knowledge_branch(
-                    ctx.snapshot(),
-                    &read,
-                    &write,
-                    &expected,
-                    below
-                )
-                .await,
+                materialize_native_knowledge_branch(ctx.snapshot(), &write, &expected, below).await,
                 Err(KnowledgeBranchMaterializationError::Data(
                     KnowledgeIndexError::LimitExceeded("identifier_bytes")
                 ))
@@ -431,18 +391,12 @@ async fn complete_eof_rejects_late_corruption_duplicate_removed_and_exact_limits
             );
             let mut l = limits();
             l.read.content.max_identifier_bytes = n(64);
-            materialize_native_knowledge_branch(ctx.snapshot(), &read, &write, &expected, l)
-                .await?;
+            materialize_native_knowledge_branch(ctx.snapshot(), &write, &expected, l).await?;
         } else {
-            let error = materialize_native_knowledge_branch(
-                ctx.snapshot(),
-                &read,
-                &write,
-                &expected,
-                limits(),
-            )
-            .await
-            .unwrap_err();
+            let error =
+                materialize_native_knowledge_branch(ctx.snapshot(), &write, &expected, limits())
+                    .await
+                    .unwrap_err();
             assert!(matches!(
                 error,
                 KnowledgeBranchMaterializationError::Data(_)
@@ -458,146 +412,47 @@ async fn complete_eof_rejects_late_corruption_duplicate_removed_and_exact_limits
     Ok(())
 }
 #[tokio::test]
-async fn genuine_admissions_scopes_revoke_serialization_and_wait_cancellation()
--> Result<(), Box<dyn Error>> {
+async fn permissions_serialization_and_wait_cancellation() -> Result<(), Box<dyn Error>> {
     use graphit_auth::{AuthError, Permission};
     use graphit_core::module_settings::Module;
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer_permissions(
-        &ctx,
-        &[
-            Permission::Read(Module::Knowledge),
-            Permission::MutateModule(Module::Knowledge),
-            Permission::Read(Module::Task),
-            Permission::WriteMemory,
-            Permission::ManageAuthProfiles,
-            Permission::ManageAccessGrants,
-            Permission::Delegate,
-        ],
-    );
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let admin = issuer.bootstrap_admin(&caller)?;
-    let parent = issuer.admin_parent(&caller, &admin)?;
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer.verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read = auth.admit_read(&grant, &ctx, ProjectReadModule::Knowledge)?;
-    let write = auth.admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)?;
+    let issuer = f.issuer();
+    let write = f.principal();
     let rows = h::prepare(ctx.snapshot(), &[page("a", &[])], &[], hlimits())?;
     let first = publish_native_authored(ctx.snapshot(), &write, &rows, write_limits())
         .await?
         .default;
-    let wrong_read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Task)?;
-    assert!(matches!(
-        materialize_native_knowledge_branch(ctx.snapshot(), &wrong_read, &write, &first, limits())
-            .await,
-        Err(KnowledgeBranchMaterializationError::Data(
-            KnowledgeIndexError::WrongAdmission
-        ))
-    ));
-    let wrong_write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Memory)?;
-    assert!(matches!(
-        materialize_native_knowledge_branch(ctx.snapshot(), &read, &wrong_write, &first, limits())
-            .await,
-        Err(KnowledgeBranchMaterializationError::Data(
-            KnowledgeIndexError::WrongAdmission
-        ))
-    ));
-    let other_cancel = Cancellation::default();
-    let other = request(&other_cancel);
-    assert!(matches!(
-        materialize_native_knowledge_branch(other.snapshot(), &read, &write, &first, limits())
-            .await,
-        Err(KnowledgeBranchMaterializationError::Data(
-            KnowledgeIndexError::DifferentRequest
-        ))
-    ));
-    let foreign = Fixture::new(&ctx);
-    let foreign_issuer = foreign.issuer(&ctx);
-    let foreign_caller = foreign_issuer.authenticate_runtime(&foreign.secret(), &ctx)?;
-    let foreign_auth = ProjectRecordAuthority::new(&foreign_issuer);
-    let foreign_read = foreign_auth.admit_authenticated_read(
-        &foreign_caller,
-        &ctx,
-        foreign.scope(),
-        ProjectReadModule::Knowledge,
-    )?;
-    assert!(matches!(
-        materialize_native_knowledge_branch(
-            ctx.snapshot(),
-            &foreign_read,
-            &write,
-            &first,
-            limits()
-        )
-        .await,
-        Err(KnowledgeBranchMaterializationError::ScopeMismatch)
-    ));
-    let install = InstallationPaths::resolve(
-        f.project.brand().clone(),
-        f.project.owner_root(),
-        None,
-        Some(f.realm().owner_root()),
-    )?;
-    let paths = ProjectPaths::at(f.project.owner_root(), &install)?;
-    let other_project = graphit_core::artifact_store::PublicationScope::project(
-        &paths,
-        "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse()?,
-    )?;
-
-    let mut other_scope = f.scope();
-    other_scope.project = Some(graphit_auth::ProjectSelection {
-        scope: &other_project,
-        version: f.scope().project.unwrap().version,
-    });
-    let different_id_read =
-        auth.admit_authenticated_read(&caller, &ctx, other_scope, ProjectReadModule::Knowledge)?;
-    assert!(matches!(
-        materialize_native_knowledge_branch(
-            ctx.snapshot(),
-            &different_id_read,
-            &write,
-            &first,
-            limits()
-        )
-        .await,
-        Err(KnowledgeBranchMaterializationError::ScopeMismatch)
-    ));
+    for permissions in [
+        vec![Permission::Read(Module::Knowledge)],
+        vec![Permission::MutateModule(Module::Knowledge)],
+    ] {
+        let partial = f
+            .issuer_permissions(&permissions)
+            .installation_principal()
+            .with_project(f.scope())?;
+        let error = materialize_native_knowledge_branch(ctx.snapshot(), &partial, &first, limits())
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            KnowledgeBranchMaterializationError::Data(KnowledgeIndexError::Auth(AuthError::Denied))
+        ));
+        assert!(error.source().is_some());
+    }
     let selected = branch(&f, "serial");
     let name = selected.lance_branch();
-    let scope = f.scope_for(&selected);
-    let named_read =
-        auth.admit_authenticated_read(&caller, &ctx, scope, ProjectReadModule::Knowledge)?;
-    let named_write =
-        auth.admit_authenticated_write(&caller, &ctx, scope, ProjectWriteOperation::Knowledge)?;
-    assert!(matches!(
-        materialize_native_knowledge_branch(ctx.snapshot(), &named_read, &write, &first, limits())
-            .await,
-        Err(KnowledgeBranchMaterializationError::ScopeMismatch)
-    ));
+    let named_write = issuer
+        .installation_principal()
+        .with_project(f.scope_for(&selected))?;
     let expected = generation(
         &first.corpus_uri,
         &BranchSnapshot::capture_observed(&first.corpus_uri, Some(&name), None).await?,
     );
     let (a, b) = tokio::join!(
-        materialize_native_knowledge_branch(
-            ctx.snapshot(),
-            &named_read,
-            &named_write,
-            &expected,
-            limits()
-        ),
-        materialize_native_knowledge_branch(
-            ctx.snapshot(),
-            &named_read,
-            &named_write,
-            &expected,
-            limits()
-        )
+        materialize_native_knowledge_branch(ctx.snapshot(), &named_write, &expected, limits()),
+        materialize_native_knowledge_branch(ctx.snapshot(), &named_write, &expected, limits())
     );
     assert!(matches!(
         (&a, &b),
@@ -609,39 +464,6 @@ async fn genuine_admissions_scopes_revoke_serialization_and_wait_cancellation()
             Ok(KnowledgeBranchMaterialization::Materialized { .. })
         )
     ));
-    for permissions in [
-        vec![Permission::Read(Module::Knowledge)],
-        vec![Permission::MutateModule(Module::Knowledge)],
-    ] {
-        let run = issuer.start_run(&parent, &f.scope(), Duration::from_secs(900))?;
-        let bearer = issuer.issue(&parent, &run, &reference, &permissions, &f.scope())?;
-        let g = issuer.verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)?;
-        if permissions == [Permission::Read(Module::Knowledge)] {
-            assert!(
-                auth.admit_write(&g, &ctx, ProjectWriteOperation::Knowledge)
-                    .is_err()
-            );
-        } else {
-            assert!(
-                auth.admit_read(&g, &ctx, ProjectReadModule::Knowledge)
-                    .is_err()
-            );
-        }
-    }
-    issuer.revoke(&parent, &bearer)?;
-    let error =
-        materialize_native_knowledge_branch(ctx.snapshot(), &read, &write, &first, limits())
-            .await
-            .unwrap_err();
-    assert!(matches!(
-        error,
-        KnowledgeBranchMaterializationError::Data(KnowledgeIndexError::Auth(AuthError::Denied))
-    ));
-    assert!(error.source().is_some());
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
     let artifacts = {
         let path = f
             .project
@@ -657,7 +479,7 @@ async fn genuine_admissions_scopes_revoke_serialization_and_wait_cancellation()
         (ctx.snapshot()).cancellation(),
     )?;
     let (result, _) = tokio::join!(
-        materialize_native_knowledge_branch(ctx.snapshot(), &read, &write, &first, limits()),
+        materialize_native_knowledge_branch(ctx.snapshot(), &write, &first, limits()),
         async {
             tokio::time::sleep(Duration::from_millis(25)).await;
             cancel.cancel();
@@ -682,13 +504,7 @@ async fn schema16_is_rejected() -> Result<(), Box<dyn Error>> {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let write = f.principal();
     std::fs::create_dir_all(f.project.runtime_root().join("knowledge"))?;
     let path = f.project.runtime_root().join("knowledge/index.lance");
     let uri = path.to_str().unwrap().to_owned();
@@ -704,10 +520,9 @@ async fn schema16_is_rejected() -> Result<(), Box<dyn Error>> {
         physical_branch: None,
         inherited_target: None,
     };
-    let error =
-        materialize_native_knowledge_branch(ctx.snapshot(), &read, &write, &expected, limits())
-            .await
-            .unwrap_err();
+    let error = materialize_native_knowledge_branch(ctx.snapshot(), &write, &expected, limits())
+        .await
+        .unwrap_err();
     assert!(matches!(
         error,
         KnowledgeBranchMaterializationError::Data(KnowledgeIndexError::InvalidField("schema"))

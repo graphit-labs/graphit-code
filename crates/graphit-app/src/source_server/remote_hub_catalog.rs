@@ -5,7 +5,7 @@ use crate::remote_hub_catalog::{
     self as catalog,
     client::{ProjectsArguments, SearchArguments},
 };
-use graphit_auth::{Obligation, Permission, ServiceMode};
+use graphit_auth::{Permission, authorize};
 use graphit_core::module_settings::Module;
 
 pub(super) const TOOL: &str = "graphit_hub_projects";
@@ -79,86 +79,31 @@ async fn execute(
         }
     };
     let issuer = state.auth.issuer();
-    let caller = issuer
-        .authenticate_runtime(credential, request)
-        .map_err(denied)?;
-    if caller
-        .authorize(Permission::Read(Module::Hub))
-        .map_err(denied)?
-        != Obligation::Unconditional
-    {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    let mut service = match transport {
-        Transport::Broker => issuer.capture_hub_service(&caller, provider),
-        Transport::Standalone => issuer.capture_standalone_s3_service(&caller, provider, profile),
-    }
-    .map_err(denied)?;
-    let verifier = if service.mode().map_err(denied)? == ServiceMode::BrokerNative {
-        Some(
-            state
-                .native_verifiers
-                .as_ref()
-                .ok_or(io::ErrorKind::NotConnected)?
-                .get(&mut service)
-                .map_err(io::Error::other)?,
-        )
-    } else {
-        None
+    let caller = issuer.authenticate_runtime(credential).map_err(denied)?;
+    authorize(&caller, Permission::Read(Module::Hub)).map_err(denied)?;
+    let origin = match transport {
+        Transport::Broker => graphit_hub::RemoteFileOrigin::Broker {
+            provider: provider.to_owned(),
+        },
+        Transport::Standalone => graphit_hub::RemoteFileOrigin::Standalone {
+            provider: provider.to_owned(),
+            profile: profile.map(str::to_owned),
+        },
     };
-    let lease = match verifier.as_deref() {
-        Some(verifier) => service.native_credential(verifier).await.map_err(denied)?,
-        None => service.credential().map_err(denied)?,
-    };
-    let mut identity = identity_provider
-        .map(|provider| issuer.capture_hub_service(&caller, provider))
-        .transpose()
-        .map_err(denied)?;
-    let identity_verifier = if let Some(identity) = identity.as_mut() {
-        if identity.mode().map_err(denied)? != ServiceMode::BrokerNative {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        Some(
-            state
-                .native_verifiers
-                .as_ref()
-                .ok_or(io::ErrorKind::NotConnected)?
-                .get(identity)
-                .map_err(io::Error::other)?,
-        )
-    } else {
-        None
-    };
-    let identity_lease = match (identity.as_mut(), identity_verifier.as_deref()) {
-        (Some(identity), Some(verifier)) => {
-            Some(identity.native_credential(verifier).await.map_err(denied)?)
-        }
-        _ => None,
-    };
-    let subject = match &identity_lease {
-        Some(identity) => identity.user_subject().map_err(denied)?,
-        None => lease.user_subject().map_err(denied)?,
-    };
-    let before = || -> io::Result<()> {
-        request.check()?;
-        if issuer
-            .authenticate_runtime(credential, request)
-            .map_err(denied)?
-            .authorize(Permission::Read(Module::Hub))
-            .map_err(denied)?
-            != Obligation::Unconditional
-        {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        if let Some(identity) = &identity_lease {
-            identity.check().map_err(denied)?;
-        }
-        Ok(())
-    };
-    before()?;
+    let service = crate::remote_file_install::origin_service(issuer, &caller, &origin)?;
+    let principal = crate::remote_file_install::identity_principal(
+        issuer,
+        &caller,
+        identity_provider,
+        state.native_verifiers.as_deref(),
+        request,
+    )
+    .await?;
+    let before = || request.check();
     let capture = catalog::Catalog {
-        lease: &lease,
-        subject,
+        service: &service,
+        principal: &principal,
+        original: request,
         policy,
         http: &state.native_http,
         allow_loopback_http: state.native_allow_loopback_http,

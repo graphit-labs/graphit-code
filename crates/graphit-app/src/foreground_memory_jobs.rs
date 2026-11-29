@@ -6,8 +6,7 @@ use crate::embedding_service::{
 use crate::models::DEFAULT_SLOT;
 use graphit_ai::embedding::EmbeddingLimits;
 use graphit_auth::{
-    ProjectReadModule, ProjectRecordAuthority, ProjectSelection, ProjectWriteOperation, ScopeInput,
-    ServicePurpose,
+    ProjectSelection, Service, ServiceBinding, ServicePurpose,
     profile::{AiService, ProviderKind, ProviderRecord},
 };
 use graphit_core::{
@@ -130,22 +129,22 @@ pub(super) fn expected_selection(
 
 pub(super) fn expected_local_model(
     installation: &InstallationPaths,
-    lease: &graphit_auth::LocalServiceLease<'_>,
+    service: &Service,
+    original: &Arc<graphit_core::file_io::SnapshotContext>,
 ) -> io::Result<Option<ExpectedModel>> {
-    let (provider, task, execution) = match lease.binding().map_err(io::Error::other)? {
-        graphit_auth::ServiceBindingView::Local {
+    let (provider, task, execution) = match service.binding() {
+        ServiceBinding::Local {
             provider,
             purpose: ServicePurpose::Embedding,
             execution,
-        } => (provider, TaskKind::Embedding, execution),
-        graphit_auth::ServiceBindingView::Local {
+        } => (provider.as_str(), TaskKind::Embedding, *execution),
+        ServiceBinding::Local {
             provider,
             purpose: ServicePurpose::Rerank,
             execution,
-        } => (provider, TaskKind::Rerank, execution),
+        } => (provider.as_str(), TaskKind::Rerank, *execution),
         _ => return Err(io::ErrorKind::PermissionDenied.into()),
     };
-    let original = lease.original().map_err(io::Error::other)?.snapshot();
     let settings = global_model_settings(installation, original)?;
     let slot = match task {
         TaskKind::Embedding => DEFAULT_SLOT,
@@ -156,7 +155,6 @@ pub(super) fn expected_local_model(
         .iter()
         .find(|configured| configured.name == slot)
     else {
-        lease.check().map_err(io::Error::other)?;
         return Ok(None);
     };
     if configured.selection.task != task {
@@ -170,7 +168,6 @@ pub(super) fn expected_local_model(
         rerank: (task == TaskKind::Rerank).then_some(execution),
     };
     let resolved = resolve_model_settings(installation, settings, selection, original)?;
-    lease.check().map_err(io::Error::other)?;
     ExpectedModel::new(&resolved, slot, provider)
         .map(Some)
         .map_err(io::Error::other)
@@ -429,36 +426,41 @@ impl MemoryJobResources {
         }
         limits
     }
+    /// The installation's own embedding service, for daemon maintenance jobs.
+    fn runtime_service(&self) -> Result<Service, EmbeddingServiceError> {
+        let caller = self.auth.issuer().installation_principal();
+        Ok(self
+            .auth
+            .issuer()
+            .service(&caller, ServicePurpose::Embedding)?)
+    }
     pub async fn metadata(
         &self,
         request: &RequestContext<'_>,
     ) -> Result<EmbeddingMetadata, EmbeddingServiceError> {
-        let key = self
-            .auth
-            .runtime()
-            .check(request.snapshot())
-            .map_err(io::Error::other)?;
-        let credential =
-            std::str::from_utf8(key.secret(request.snapshot()).map_err(io::Error::other)?)
-                .map_err(io::Error::other)?;
-        let caller = self
-            .auth
-            .issuer()
-            .authenticate_runtime(credential, request)
-            .map_err(|error| EmbeddingServiceError::Operation(io::Error::other(error)))?;
-        let mut service = self
-            .auth
-            .issuer()
-            .capture_service(&caller, ServicePurpose::Embedding)?;
-        embedding_service::metadata(&mut service, &self.execution()).await
+        request.check().map_err(io::Error::other)?;
+        let service = self.runtime_service()?;
+        embedding_service::metadata(&service, &self.execution()).await
     }
+    /// One request-scoped operation; dropping its future cancels it.
     pub async fn embed(
         &self,
-        service: &mut graphit_auth::ServiceSelection<'_>,
+        service: &Service,
         metadata: &EmbeddingMetadata,
         operation: EmbedOperation,
     ) -> Result<EmbeddingResult, EmbeddingServiceError> {
         embedding_service::embed(service, &self.execution(), metadata, operation).await
+    }
+    /// One operation under the caller's `original` cancellation.
+    pub async fn embed_within(
+        &self,
+        original: &graphit_core::file_io::SnapshotContext,
+        service: &Service,
+        metadata: &EmbeddingMetadata,
+        operation: EmbedOperation,
+    ) -> Result<EmbeddingResult, EmbeddingServiceError> {
+        embedding_service::embed_within(original, service, &self.execution(), metadata, operation)
+            .await
     }
     /// Execute one finite indexing batch under a fresh runtime service
     /// admission while retaining the caller's original corpus cancellation.
@@ -472,30 +474,10 @@ impl MemoryJobResources {
         if let Some(parent) = original.deadline() {
             operation.deadline = operation.deadline.min(parent);
         }
-        let request = RequestContext::new(
-            self.policy.content(),
-            original.cancellation(),
-            operation.deadline,
-        )
-        .map_err(io::Error::other)?;
-        let key = self
-            .auth
-            .runtime()
-            .check(request.snapshot())
-            .map_err(io::Error::other)?;
-        let credential =
-            std::str::from_utf8(key.secret(request.snapshot()).map_err(io::Error::other)?)
-                .map_err(io::Error::other)?;
-        let caller = self
-            .auth
-            .issuer()
-            .authenticate_runtime(credential, &request)
-            .map_err(|error| EmbeddingServiceError::Operation(io::Error::other(error)))?;
-        let mut service = self
-            .auth
-            .issuer()
-            .capture_service(&caller, ServicePurpose::Embedding)?;
-        let output = self.embed(&mut service, metadata, operation).await?;
+        let service = self.runtime_service()?;
+        let output = self
+            .embed_within(original, &service, metadata, operation)
+            .await?;
         original.check()?;
         Ok(output.vectors)
     }
@@ -514,39 +496,14 @@ impl MemoryJobResources {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let captured = PublicationScope::project(project, selected.id)?;
-
-        let scope = ScopeInput {
-            installation: self.auth.installation(),
-            project: Some(ProjectSelection {
-                scope: &captured,
-                version: &selected.version,
-            }),
-            providers: &[],
-            binding: self.binding,
-            global_version: "",
-        };
-        let runtime = self
-            .auth
-            .runtime()
-            .check(request.snapshot())
-            .map_err(io::Error::other)?;
-        let credential = std::str::from_utf8(
-            runtime
-                .secret(request.snapshot())
-                .map_err(io::Error::other)?,
-        )
-        .map_err(io::Error::other)?;
-        let caller = self
+        let principal = self
             .auth
             .issuer()
-            .authenticate_runtime(credential, &request)
-            .map_err(io::Error::other)?;
-        let authority = ProjectRecordAuthority::new(self.auth.issuer());
-        let read = authority
-            .admit_authenticated_read(&caller, &request, scope, ProjectReadModule::Memory)
-            .map_err(io::Error::other)?;
-        let write = authority
-            .admit_authenticated_write(&caller, &request, scope, ProjectWriteOperation::Memory)
+            .installation_principal()
+            .with_project(ProjectSelection {
+                scope: &captured,
+                version: &selected.version,
+            })
             .map_err(io::Error::other)?;
         let model_request =
             background_embedding_request(&self.policy, request.snapshot(), cancellation)?;
@@ -592,7 +549,7 @@ impl MemoryJobResources {
         )
         .map_err(io::Error::other)?;
         model
-            .index(&read, &write, read_limits, write_limits, rpc, |operation| {
+            .index(&principal, read_limits, write_limits, rpc, |operation| {
                 self.embed_batch(request.snapshot(), &metadata, operation)
             })
             .await
@@ -966,18 +923,16 @@ mod background_deadline_tests {
 
     #[test]
     fn nested_store_interruption_preserves_memory_batch_failure() {
-        use graphit_auth::{ServiceUseError, store::AuthStoreError};
-        use graphit_core::auth_document::AuthDocumentError;
+        use graphit_auth::{ServiceUseError, profile::ProfileError};
         use graphit_daemon::model_service::{MemoryEmbeddingCause, MemoryEmbeddingFailure};
         for (cause, kind) in [
-            (AuthDocumentError::Cancelled, io::ErrorKind::Interrupted),
-            (AuthDocumentError::Deadline, io::ErrorKind::TimedOut),
-            (AuthDocumentError::Denied, io::ErrorKind::Other),
-            (AuthDocumentError::Conflict, io::ErrorKind::Other),
+            (ProfileError::Cancelled, io::ErrorKind::Interrupted),
+            (ProfileError::Deadline, io::ErrorKind::TimedOut),
+            (ProfileError::Conflict, io::ErrorKind::Other),
         ] {
             let error = memory_embedding_failure_into_io(MemoryEmbeddingFailure {
                 cause: MemoryEmbeddingCause::Service(EmbeddingServiceError::Service(
-                    ServiceUseError::Store(AuthStoreError::Core(cause)),
+                    ServiceUseError::Profile(cause),
                 )),
                 last_attachment: None,
             });
@@ -989,7 +944,7 @@ mod background_deadline_tests {
                 .unwrap();
             assert!(matches!(
                 &failure.cause,
-                MemoryEmbeddingCause::Service(EmbeddingServiceError::Service(ServiceUseError::Store(AuthStoreError::Core(actual)))) if *actual == cause
+                MemoryEmbeddingCause::Service(EmbeddingServiceError::Service(ServiceUseError::Profile(actual))) if *actual == cause
             ));
         }
         for kind in [

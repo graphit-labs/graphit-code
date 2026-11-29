@@ -5,13 +5,8 @@ use crate::managed_roles::{
     self, CompiledDefinition, InstallRequest, InstallResources, ManagedRoleName,
 };
 use graphit_ai::cli_provider::CliCompletionProvider;
-use graphit_auth::{
-    AdminSessionHandle, ExternalEffect, Permission, ProjectSelection, RunHandle, ScopeInput,
-};
-use graphit_core::{
-    artifact_store::{ArtifactStore, PublicationScope},
-    file_lock::Cancellation,
-};
+use graphit_auth::{ExternalEffect, Permission, ProjectSelection, RunId, authorize};
+use graphit_core::artifact_store::{ArtifactStore, PublicationScope};
 use graphit_hub::{NativeBinding, native::role_publication, policy::RequestContext};
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path, time::Instant};
@@ -39,8 +34,7 @@ pub struct RunExecution {
     pub residual: Option<RunResidual>,
 }
 pub struct RunResidual {
-    pub session: AdminSessionHandle,
-    pub run: RunHandle,
+    pub run: RunId,
     native: Option<native::NativeCleanup>,
 }
 /// The retained Runtime caller authorizes the native effect; Role tools get only their own run.
@@ -105,22 +99,16 @@ pub(crate) async fn execute_with_program(
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let caller = issuer
-            .authenticate_runtime(credential, original)
-            .map_err(io::Error::other)?;
-        let session = issuer.bootstrap_admin(&caller).map_err(io::Error::other)?;
         let parent = issuer
-            .admin_parent(&caller, &session)
+            .authenticate_runtime(credential)
             .map_err(io::Error::other)?;
-        parent
-            .authorize(Permission::External(ExternalEffect::NativeLaunch))
-            .map_err(io::Error::other)?;
-        parent
-            .authorize(Permission::Configure)
-            .map_err(io::Error::other)?;
-        parent
-            .authorize(Permission::External(ExternalEffect::PublishedFilesystem))
-            .map_err(io::Error::other)?;
+        for permission in [
+            Permission::External(ExternalEffect::NativeLaunch),
+            Permission::Configure,
+            Permission::External(ExternalEffect::PublishedFilesystem),
+        ] {
+            authorize(&parent, permission).map_err(io::Error::other)?;
+        }
         let (paths, id, version) =
             managed_roles::select_project(resources.projects, resources.current, &input.install)?;
         let scope = PublicationScope::project(paths, *id)?;
@@ -142,9 +130,7 @@ pub(crate) async fn execute_with_program(
             issuer,
             original,
         )?;
-        let reference = issuer
-            .configure_tool_owned_definition(&parent, definition)
-            .map_err(io::Error::other)?;
+        let reference = definition.reference().clone();
         let hub = &resources.policy.native_install.hub;
         let store = ArtifactStore::new(scope.clone(), hub.artifacts());
         let profile = paths.root().join(&native.relative_entry);
@@ -154,24 +140,9 @@ pub(crate) async fn execute_with_program(
             native,
             &reference,
             original,
-            || {
-                parent
-                    .authorize(Permission::External(ExternalEffect::PublishedFilesystem))
-                    .map_err(io::Error::other)?;
-                original.snapshot().check()
-            },
+            || original.snapshot().check(),
         )
         .map_err(io::Error::other)?;
-        let scope_input = ScopeInput {
-            installation: resources.auth.installation(),
-            project: Some(ProjectSelection {
-                scope: &scope,
-                version,
-            }),
-            providers: &[],
-            binding,
-            global_version: "",
-        };
         let encoded = Zeroizing::new(
             reference
                 .encode(content.max_input_bytes, original)
@@ -201,30 +172,19 @@ pub(crate) async fn execute_with_program(
         )
         .map_err(|cause| io::Error::new(io::ErrorKind::InvalidInput, cause))?;
 
-        let run = issuer
-            .start_run(
+        let issued = issuer
+            .issue_role(
                 &parent,
-                &scope_input,
+                &definition,
+                ProjectSelection {
+                    scope: &scope,
+                    version,
+                },
+                &managed_roles::permissions(input.role.role()),
                 deadline.saturating_duration_since(std::time::Instant::now()),
             )
             .map_err(io::Error::other)?;
-        let bearer = match issuer.issue(
-            &parent,
-            &run,
-            &reference,
-            &managed_roles::permissions(input.role.role()),
-            &scope_input,
-        ) {
-            Ok(bearer) => bearer,
-            Err(error) => {
-                execution.residual = Some(RunResidual {
-                    session,
-                    run,
-                    native: None,
-                });
-                return Err(io::Error::other(error));
-            }
-        };
+        let (run, bearer) = (issued.run, issued.bearer);
         let mut environment: Vec<_> = std::env::vars_os()
             .filter(|(key, _)| {
                 ![
@@ -254,7 +214,6 @@ pub(crate) async fn execute_with_program(
             ("PATH".into(), native_path),
         ]);
         Ok((
-            session,
             run,
             environment,
             name,
@@ -263,24 +222,10 @@ pub(crate) async fn execute_with_program(
             bearer,
             Zeroizing::new(reference_text),
             reference,
-            scope,
-            version,
         ))
     })();
     match setup {
-        Ok((
-            session,
-            run,
-            environment,
-            name,
-            instructions,
-            profile,
-            bearer,
-            reference,
-            role_reference,
-            scope,
-            version,
-        )) => {
+        Ok((run, environment, name, instructions, profile, bearer, reference, role_reference)) => {
             let content = resources.policy.content;
             let mut native_cleanup = None;
             let result = async {
@@ -295,21 +240,7 @@ pub(crate) async fn execute_with_program(
                     .position(|candidate| std::ptr::eq(candidate, project))
                     .ok_or(io::ErrorKind::InvalidInput)?;
                 let grant = issuer
-                    .verify(
-                        bearer.expose_for_transport(),
-                        &role_reference,
-                        ScopeInput {
-                            installation: resources.auth.installation(),
-                            project: Some(ProjectSelection {
-                                scope: &scope,
-                                version,
-                            }),
-                            providers: &[],
-                            binding,
-                            global_version: "",
-                        },
-                        original,
-                    )
+                    .verify_role(bearer.expose_for_transport())
                     .map_err(io::Error::other)?;
                 let prompt = context::prompt(
                     &resources,
@@ -320,44 +251,8 @@ pub(crate) async fn execute_with_program(
                     &grant,
                 )
                 .await?;
-                issuer
-                    .verify(
-                        bearer.expose_for_transport(),
-                        &role_reference,
-                        ScopeInput {
-                            installation: resources.auth.installation(),
-                            project: Some(ProjectSelection {
-                                scope: &scope,
-                                version,
-                            }),
-                            providers: &[],
-                            binding,
-                            global_version: "",
-                        },
-                        original,
-                    )
-                    .map_err(io::Error::other)?;
                 original.snapshot().check()?;
-                let recheck = || {
-                    issuer
-                        .verify(
-                            bearer.expose_for_transport(),
-                            &role_reference,
-                            ScopeInput {
-                                installation: resources.auth.installation(),
-                                project: Some(ProjectSelection {
-                                    scope: &scope,
-                                    version,
-                                }),
-                                providers: &[],
-                                binding,
-                                global_version: "",
-                            },
-                            original,
-                        )
-                        .map(|_| ())
-                        .map_err(io::Error::other)
-                };
+                let recheck = || original.snapshot().check();
                 native::run(
                     original.snapshot(),
                     native::NativeInput {
@@ -385,26 +280,6 @@ pub(crate) async fn execute_with_program(
                     if execution.native.is_some() {
                         execution.outcome.failure = Some("native Role run failed".into());
                     }
-                    let checked = issuer.verify(
-                        bearer.expose_for_transport(),
-                        &role_reference,
-                        ScopeInput {
-                            installation: resources.auth.installation(),
-                            project: Some(ProjectSelection {
-                                scope: &scope,
-                                version,
-                            }),
-                            providers: &[],
-                            binding,
-                            global_version: "",
-                        },
-                        original,
-                    );
-                    if let Err(error) = checked {
-                        execution
-                            .cause
-                            .get_or_insert_with(|| io::Error::other(error));
-                    }
                     execution.outcome.answer = native.answer.map(|answer| {
                         answer
                             .replace(bearer.expose_for_transport(), "[redacted]")
@@ -414,7 +289,6 @@ pub(crate) async fn execute_with_program(
                 Err(error) => execution.cause = Some(error),
             }
             execution.residual = Some(RunResidual {
-                session,
                 run,
                 native: native_cleanup,
             });
@@ -425,12 +299,7 @@ pub(crate) async fn execute_with_program(
     }
     if let Some(mut residual) = execution.residual.take() {
         let (closed, cause) = residual
-            .close(
-                resources.auth,
-                credential,
-                resources.policy.content,
-                resources.policy.timeout,
-            )
+            .close(resources.auth, resources.policy.timeout)
             .await;
         if let Some(cause) = cause {
             execution.cause.get_or_insert(cause);
@@ -452,8 +321,6 @@ impl RunResidual {
     pub(crate) async fn close(
         &mut self,
         auth: &graphit_daemon::auth_startup::DaemonAuth,
-        credential: &str,
-        content: graphit_hub::native::ContentLimits,
         timeout: std::time::Duration,
     ) -> (bool, Option<io::Error>) {
         let Some(deadline) = Instant::now().checked_add(timeout) else {
@@ -468,22 +335,7 @@ impl RunResidual {
             }
             self.native = None;
         }
-        let cancel = Cancellation::default();
-        let closed = (|| -> io::Result<()> {
-            let cleanup =
-                RequestContext::new(content, &cancel, deadline).map_err(io::Error::other)?;
-            let caller = auth
-                .issuer()
-                .authenticate_runtime(credential, &cleanup)
-                .map_err(io::Error::other)?;
-            let parent = auth
-                .issuer()
-                .admin_parent(&caller, &self.session)
-                .map_err(io::Error::other)?;
-            auth.issuer()
-                .close_run(&parent, &self.run)
-                .map_err(io::Error::other)
-        })();
+        let closed = auth.issuer().close_run(self.run).map_err(io::Error::other);
         let known = closed.is_ok();
         if let Err(cause) = closed {
             first.get_or_insert(cause);

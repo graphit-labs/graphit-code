@@ -6,7 +6,7 @@ use crate::{
     },
     session_hook_entry::{Engine, Event, binding_event},
 };
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority};
+use graphit_auth::Permission;
 use graphit_core::{
     config::{ConfigSnapshot, ConfigSource, ConfigStore},
     module_settings::{Module, ModuleSettings},
@@ -326,18 +326,9 @@ async fn execute(
             .validate(&original)
             .map_err(|error| error.to_string())?;
     }
-    let caller = if local {
-        state
-            .auth
-            .issuer()
-            .authenticate_local(credential, &original)
-    } else {
-        state
-            .auth
-            .issuer()
-            .authenticate_runtime(credential, &original)
-    }
-    .map_err(|_| "Session hook authentication denied")?;
+    let caller = state
+        .authenticate(credential, local)
+        .map_err(|_| "Session hook authentication denied")?;
     let policy = state
         .hook
         .as_ref()
@@ -354,18 +345,13 @@ async fn execute(
         .map_err(|_| "Session hook boundary unsupported")?;
     // Quiet native boundaries carry no record context and must not open any corpus.
     if !delivers_context {
-        caller
-            .check()
-            .map_err(|_| "Session hook authentication changed")?;
-
         if modules.enabled(Module::Hooks)
             && matches!(
                 event,
                 graphit_runtime::HookEvent::Stop | graphit_runtime::HookEvent::SessionEnd
             )
         {
-            caller
-                .authorize(graphit_auth::Permission::Configure)
+            graphit_auth::authorize(&caller, Permission::Configure)
                 .map_err(|_| "Session hook rescan permission denied")?;
             state
                 .role_tools
@@ -393,15 +379,7 @@ async fn execute(
     if modules.enabled(Module::Hooks)
         && matches!(event, graphit_runtime::HookEvent::UserPromptSubmit)
     {
-        caller
-            .check()
-            .map_err(|_| "Session hook authentication changed")?;
-
-        record_human_activity(state, paths, *id, version, &original, cancel, || {
-            caller
-                .check()
-                .map_err(|_| "Session hook authentication changed".to_owned())
-        })?;
+        record_human_activity(state, paths, *id, version, &original, cancel)?;
     }
     // PostInvocation can carry a short delivery reminder into the next call.
     // Keep the full context route for explicitly selected Task records.
@@ -437,85 +415,36 @@ async fn execute(
         };
         let encoded = graphit_runtime::encode(binding, event, message, &output)
             .map_err(|_| "Session hook output failed")?;
-        caller
-            .check()
-            .map_err(|_| "Session hook authentication changed")?;
         return String::from_utf8(encoded.into_bytes())
             .map_err(|_| "Session hook output is not UTF8".into());
     }
-    let issuer = state.auth.issuer();
     let user_enabled = modules.enabled(Module::Hooks) && modules.enabled(Module::Memory);
-    let local_user = user_enabled
-        && caller
-            .uses_local_user_memory()
-            .map_err(|_| "Session hook USER Native profile unavailable")?;
-    let user_selected = user_enabled
-        && (!local_user || caller.authorize(graphit_auth::Permission::ReadUser).is_ok());
-    let verifier = if user_selected && !local_user {
-        let (binding, revision) = caller
-            .native_provider()
-            .map_err(|_| "Session hook USER Native profile unavailable")?;
-        Some(
-            state
-                .native_verifiers
-                .as_ref()
-                .ok_or("Session hook USER Native verifier unavailable")?
-                .get_native(&binding, revision)
-                .map_err(|_| "Session hook USER Native verifier failed")?,
-        )
-    } else {
-        None
-    };
-    let caller = if let Some(verifier) = &verifier {
-        issuer
-            .prepare_native_record_access(&caller)
+    // A local USER namespace is already on the caller; a Broker USER needs the Native login.
+    let local_user = user_enabled && caller.user().is_ok();
+    let user_selected = user_enabled && (!local_user || caller.has(Permission::ReadUser));
+    let caller = if user_selected && !local_user {
+        state
+            .native_principal(&caller, &original)
             .await
-            .map_err(|_| "Session hook USER Native refresh failed")?;
-        caller
-            .authenticate_native(verifier)
-            .await
-            .map_err(|_| "Session hook USER Native authentication failed")?
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::InvalidData => "Session hook USER Native profile unavailable",
+                io::ErrorKind::NotConnected => "Session hook USER Native verifier unavailable",
+                _ => "Session hook USER Native authentication failed",
+            })?
     } else {
         caller
     };
-    let user_live = if user_selected {
-        Some(
-            caller
-                .user_memory_scope()
-                .map_err(|_| "Session hook USER capture failed")?,
-        )
+    let user_admission = if user_selected {
+        graphit_auth::authorize(&caller, Permission::ReadUser)
+            .and_then(|()| graphit_auth::authorize(&caller, Permission::Read(Module::Memory)))
+            .map_err(|_| "Session hook USER Memory permission denied")?;
+        Some(&caller)
     } else {
         None
     };
-    let user_admission = user_live
-        .as_ref()
-        .map(|live| {
-            state
-                .auth
-                .issuer()
-                .admit_authenticated_user_memory_read(&caller, &original, live)
-                .map_err(|_| "Session hook USER Memory permission denied")
-        })
-        .transpose()?;
-    let authority = ProjectRecordAuthority::new(state.auth.issuer());
     let admission = if modules.enabled(Module::Hooks) && modules.enabled(Module::Memory) {
         Some(
-            authority
-                .admit_authenticated_read(
-                    &caller,
-                    &original,
-                    ScopeInput {
-                        installation: state.auth.installation(),
-                        project: Some(ProjectSelection {
-                            scope: &live,
-                            version,
-                        }),
-                        providers: &[],
-                        binding: state.policy.binding,
-                        global_version: "",
-                    },
-                    ProjectReadModule::Memory,
-                )
+            super::project_principal(&caller, &live, version, Permission::Read(Module::Memory))
                 .map_err(|_| "Session hook Memory permission denied")?,
         )
     } else {
@@ -526,28 +455,13 @@ async fn execute(
         && input.task_context.is_some()
     {
         Some(
-            authority
-                .admit_authenticated_read(
-                    &caller,
-                    &original,
-                    ScopeInput {
-                        installation: state.auth.installation(),
-                        project: Some(ProjectSelection {
-                            scope: &live,
-                            version,
-                        }),
-                        providers: &[],
-                        binding: state.policy.binding,
-                        global_version: "",
-                    },
-                    ProjectReadModule::Task,
-                )
+            super::project_principal(&caller, &live, version, Permission::Read(Module::Task))
                 .map_err(|_| "Session hook Task permission denied")?,
         )
     } else {
         None
     };
-    let user_memory: Option<UserMemoryListRead> = if let Some(admission) = &user_admission {
+    let user_memory: Option<UserMemoryListRead> = if let Some(admission) = user_admission {
         Some(
             NativeUserMemoryStore::list(
                 original.snapshot(),
@@ -609,15 +523,6 @@ async fn execute(
     )
     .await
     .map_err(|error| error.to_string())?;
-    caller
-        .check()
-        .map_err(|_| "Session hook authentication changed")?;
-
-    if let Some(admission) = &user_admission {
-        admission
-            .recheck()
-            .map_err(|_| "Session hook USER authority changed")?;
-    }
     original
         .snapshot()
         .check()
@@ -632,7 +537,6 @@ fn record_human_activity(
     version: &graphit_core::version_context::VersionContext,
     original: &RequestContext<'_>,
     cancel: &Cancellation,
-    recheck: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     if state.stop.is_cancelled() {
         return Err("Session hook Source stopped".into());
@@ -679,7 +583,6 @@ fn record_human_activity(
         if state.stop.is_cancelled() {
             return Err("Session hook Source stopped".into());
         }
-        recheck()?;
         if !matches!(state.live_projects.is_active(paths, id, version), Ok(true)) {
             return Err("Session hook PROJECT selection retired or unavailable".into());
         }

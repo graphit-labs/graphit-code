@@ -2853,31 +2853,13 @@ async fn compiled_memory_index_project_no_corpus_preserves_versions_and_user_bou
 fn activate_memory_index_native_profile(f: &Fixture, broker: &memory_index_auth::Broker) -> Result {
     use graphit_auth::{
         profile::{
-            AiService, BrokerService, OidcTokens, ProfileCredentials, ProfileData,
-            ProfileExpectation, ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source,
-            Secret,
+            AiService, BrokerService, OidcTokens, ProfileCredentials, ProfileData, ProfileLimits,
+            ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
         },
-        store::AuthStore,
+        store::{AuthPublicationEffect, AuthStore},
     };
-    use graphit_core::auth_document::{
-        AuthDocumentLimits, AuthDocumentStore, publication::AuthPublicationEffect,
-    };
-    let config = ConfigSnapshot::new(
-        f.paths.brand(),
-        [
-            HubResourcePolicy::distribution_defaults(f.paths.brand())?,
-            ConfigStore::global(&f.paths)?.load()?,
-        ],
-    )?;
-    let policy = HubResourcePolicy::resolve(&config)?;
-    let cancellation = Cancellation::default();
-    let request = policy.request_context(Instant::now(), &cancellation)?;
     let store = AuthStore::new(
-        AuthDocumentStore::new(
-            f.paths.root().to_owned(),
-            AuthDocumentLimits::new(1048576)?,
-            request.snapshot(),
-        )?,
+        f.paths.root().to_owned(),
         ProfileLimits {
             bytes: 1048576,
             nodes: 65536,
@@ -2886,7 +2868,6 @@ fn activate_memory_index_native_profile(f: &Fixture, broker: &memory_index_auth:
             providers: 16,
             profiles: 16,
         },
-        &request,
     )?;
     let provider = ProviderConfig {
         kind: ProviderKind::Broker(BrokerService {
@@ -2927,26 +2908,18 @@ fn activate_memory_index_native_profile(f: &Fixture, broker: &memory_index_auth:
             },
         },
     };
-    let published = store.mutate(store.load(&request)?, &request, |doc, request| {
+    let published = store.mutate(|doc| {
         if doc.provider("service").is_none() {
-            doc.add_provider("service".into(), provider, doc.revision(), 1, request)?;
+            doc.add_provider("service".into(), provider, 1)?;
         }
-        let expected = ProfileExpectation {
-            document_revision: doc.revision(),
-            provider_revision: doc
-                .provider("service")
-                .expect("provider just published")
-                .revision(),
-            profile_revision: doc.profile("native").map(|profile| profile.revision()),
-        };
         let updated = doc
             .profile("native")
             .map_or(1, |profile| profile.updated_at() + 1);
-        doc.replace_profile_data(data, expected, updated, request)?;
-        doc.activate("native", doc.revision(), request)
+        doc.replace_profile_data(data, updated)?;
+        doc.activate("native")
     })?;
     assert_eq!(published, AuthPublicationEffect::Applied);
-    store.load(&request).map_err(|error| {
+    store.load().map_err(|error| {
         io::Error::other(format!(
             "Memory profile fixture SDK roundtrip failed: {error}"
         ))

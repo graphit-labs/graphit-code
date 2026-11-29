@@ -3,7 +3,7 @@ use super::{
     NativeTaskStore, TaskStoreError, TaskStoreReadLimits, TaskStoreWriteLimits, model::*, native,
     public_search, write,
 };
-use graphit_auth::{ProjectWriteAdmission, ProjectWriteOperation};
+use graphit_auth::{Permission, Principal};
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::lance_branch_store::{
     BranchError, BranchSnapshot, DeltaRecoveryKey, DeltaResolution, JsonFtsIndexState,
@@ -21,18 +21,21 @@ fn generation(pin: &BranchSnapshot) -> TaskGeneration {
 
 async fn acquire(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     limits: TaskStoreWriteLimits,
 ) -> Result<Option<write::WritePin>, TaskStoreError> {
-    native::require_operation(admission, &[ProjectWriteOperation::Task])?;
+    native::require(admission, &[Permission::WriteTask])?;
     native::check_write(original, admission)?;
     let project = admission.project()?;
-    let selected = native::selection(admission.record_storage().await?, project.scope)?;
+    let selected = native::selection(
+        crate::task_store::native::storage(admission).await?,
+        project.scope,
+    )?;
     acquire_selected(original, admission, limits, selected).await
 }
 async fn acquire_selected(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     limits: TaskStoreWriteLimits,
     selected: native::Selection,
 ) -> Result<Option<write::WritePin>, TaskStoreError> {
@@ -132,7 +135,7 @@ impl NativeTaskStore {
     /// Publish a new safe JSON index explicitly; an occupied name remains an SDK error.
     pub async fn create_lexical_index(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         limits: TaskStoreWriteLimits,
     ) -> Result<TaskLexicalIndexCreation, TaskStoreError> {
         let Some(capture) = acquire(original, admission, limits).await? else {
@@ -160,16 +163,19 @@ impl NativeTaskStore {
     /// Observe the actual transaction under fresh write authority, without replay or birth.
     pub async fn resolve_lexical_index(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         key: &DeltaRecoveryKey,
         limits: TaskStoreWriteLimits,
     ) -> Result<DeltaResolution, TaskStoreError> {
-        native::require_operation(admission, &[ProjectWriteOperation::Task])?;
+        native::require(admission, &[Permission::WriteTask])?;
         native::check_write(original, admission)?;
         let project = admission.project()?;
         let branch = project.version.lance_branch();
         let physical = (!branch.is_empty()).then_some(branch.as_str());
-        let selected = native::selection(admission.record_storage().await?, project.scope)?;
+        let selected = native::selection(
+            crate::task_store::native::storage(admission).await?,
+            project.scope,
+        )?;
         if key.corpus_uri() != selected.uri() || key.physical_branch() != physical {
             return Err(BranchError::RecoveryBinding.into());
         }

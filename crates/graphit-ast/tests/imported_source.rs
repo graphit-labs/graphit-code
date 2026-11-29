@@ -1,28 +1,22 @@
 use arrow_array::{ArrayRef, RecordBatch, StringArray};
 use graphit_ast::{
-    imported_source::{
-        ImportedSourceError, ImportedSourceInput, inspect_imported_source_local,
-        inspect_imported_source_runtime,
-    },
+    imported_source::{ImportedSourceError, ImportedSourceInput, inspect_imported_source},
     indexed_source::{IndexedSourceError, source_schema},
-    source_inspection::{SourceInspectionError, SourceOrigin},
+    source_inspection::{SourceInspection, SourceInspectionError, SourceOrigin},
 };
 use graphit_auth::{
-    AdminSessionPolicy, AuthError, IssuerAuthorityPolicy, IssuerLimits, Permission,
-    ProjectSelection, RoleIssuer, ServiceAdmissionLimits, ServiceAuthorityInput,
-    SourceAuthorityPolicy, TtlPolicy,
+    AuthError, AuthPolicy, Permission, Principal, ProjectSelection, RoleIssuer,
     profile::{
-        AiService, LocalCredentials, ProfileCredentials, ProfileData, ProfileExpectation,
-        ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
+        AiService, LocalCredentials, ProfileCredentials, ProfileData, ProfileLimits,
+        ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
     },
-    store::AuthStore,
+    store::{AuthPublicationEffect, AuthStore},
 };
 use graphit_core::{
     artifact_store::{
         ArtifactLimits, CopyLimits, CopyPolicy, PublicationScope, RetainedBytesLimits,
         RetainedFileSet, SnapshotPolicy, SourceReadLimits,
     },
-    auth_document::{AuthDocumentLimits, AuthDocumentStore, publication::AuthPublicationEffect},
     brand::Brand,
     file_lock::Cancellation,
     git_checkout::GitCheckout,
@@ -89,46 +83,6 @@ fn file_policy() -> SnapshotPolicy {
 fn read_limits() -> SourceReadLimits {
     SourceReadLimits::new(65536, 4096, 1048576).unwrap()
 }
-fn issuer_limits() -> IssuerLimits {
-    IssuerLimits {
-        max_permissions: 64,
-        max_scope_bytes: 65536,
-        max_parent_bearer_bytes: 4096,
-    }
-}
-fn authority(read: bool) -> IssuerAuthorityPolicy {
-    let ordinary = if read {
-        vec![Permission::Read(Module::Ast)]
-    } else {
-        vec![]
-    };
-    let administrative = [
-        Permission::Read(Module::Ast),
-        Permission::ManageAccessGrants,
-    ];
-    let source = || SourceAuthorityPolicy {
-        ordinary: &ordinary,
-        administrative: &administrative,
-        sessions: AdminSessionPolicy {
-            lifetime: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-        },
-    };
-    IssuerAuthorityPolicy::new(
-        source(),
-        source(),
-        issuer_limits(),
-        ServiceAuthorityInput {
-            rules: &[],
-            limits: ServiceAdmissionLimits {
-                max_rules: 16,
-                max_binding_bytes: 8192,
-            },
-            native_refresh_margin: Duration::ZERO,
-        },
-    )
-    .unwrap()
-}
 struct ProjectFixture {
     root: PathBuf,
     scope: PublicationScope,
@@ -142,7 +96,6 @@ struct Fixture {
     installation: PublicationScope,
 
     projects: Vec<ProjectFixture>,
-    raw: String,
     _temp: TempDir,
 }
 impl Fixture {
@@ -183,44 +136,28 @@ impl Fixture {
         let installation =
             PublicationScope::installation(&paths, identity.unit_id().clone(), roots.clone())?;
 
-        let store_scope = PublicationScope::installation(
-            &paths,
-            identity.unit_id().clone(),
-            [paths.root().to_path_buf()],
-        )?;
         let store = Arc::new(AuthStore::new(
-            AuthDocumentStore::new(
-                store_scope.owner_root().to_path_buf(),
-                AuthDocumentLimits::new(65536)?,
-                original,
-            )?,
-            ProfileLimits {
-                bytes: 65536,
-                nodes: 4096,
-                scalar_bytes: 4096,
-                collection_entries: 64,
-                providers: 16,
-                profiles: 16,
-            },
-            ctx,
+            installation.owner_root(),
+            ProfileLimits::default(),
         )?);
         if local {
-            publish_local(&store, ctx)?;
+            publish_local(&store)?;
         }
+        let permissions = if read {
+            vec![Permission::Read(Module::Ast)]
+        } else {
+            vec![]
+        };
         let issuer = RoleIssuer::new(
             &installation,
-            Arc::clone(&runtime),
+            runtime,
             store,
-            authority(read),
-            TtlPolicy {
-                ttl: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-                refresh_margin: Duration::from_secs(120),
+            AuthPolicy {
+                runtime: permissions.clone(),
+                local: permissions,
+                ..AuthPolicy::default()
             },
-            ctx,
         )?;
-        let checked = runtime.check(original)?;
-        let raw = String::from_utf8(checked.secret(original)?.to_vec())?;
         Ok(Self {
             issuer,
             registry: HubRegistry::global(&paths, identity.unit_id(), hub_limits())?,
@@ -228,9 +165,16 @@ impl Fixture {
             installation,
 
             projects,
-            raw,
             _temp: temp,
         })
+    }
+    /// The installation owner (daemon or runtime-key caller).
+    fn runtime(&self) -> Principal {
+        self.issuer.installation_principal()
+    }
+    /// The active Local profile's MCP caller.
+    fn local(&self) -> Principal {
+        self.issuer.authenticate_local("test-local-key").unwrap()
     }
 
     fn input<'a, 'r>(
@@ -248,7 +192,6 @@ impl Fixture {
             registry: &self.registry,
             id: source.id(),
             version: source.version(),
-            installation: &self.installation,
             fallback: fallback.map(|index| {
                 let p = &self.projects[index];
                 ProjectSelection {
@@ -343,9 +286,8 @@ fn hub_limits() -> HubLimits {
     )
     .unwrap()
 }
-fn publish_local(store: &AuthStore, ctx: &RequestContext<'_>) -> TestResult {
-    let before = store.load(ctx)?;
-    let result = store.mutate(before, ctx, |doc, ctx| {
+fn publish_local(store: &AuthStore) -> TestResult {
+    let result = store.mutate(|doc| {
         doc.add_provider(
             "local".into(),
             ProviderConfig {
@@ -363,15 +305,8 @@ fn publish_local(store: &AuthStore, ctx: &RequestContext<'_>) -> TestResult {
                     source: S3Source::LocalCredentials,
                 },
             },
-            doc.revision(),
             1,
-            ctx,
         )?;
-        let expected = ProfileExpectation {
-            document_revision: doc.revision(),
-            provider_revision: doc.provider("local").unwrap().revision(),
-            profile_revision: None,
-        };
         doc.replace_profile_data(
             ProfileData {
                 name: "actual-local".into(),
@@ -388,15 +323,18 @@ fn publish_local(store: &AuthStore, ctx: &RequestContext<'_>) -> TestResult {
                     s3: None,
                 }),
             },
-            expected,
             1,
-            ctx,
         )?;
-        doc.activate("actual-local", doc.revision(), ctx)?;
-        Ok(())
+        doc.activate("actual-local")
     })?;
     assert_eq!(result, AuthPublicationEffect::Applied);
     Ok(())
+}
+async fn inspect(
+    principal: &Principal,
+    input: ImportedSourceInput<'_, '_>,
+) -> Result<SourceInspection, ImportedSourceError> {
+    inspect_imported_source(principal, input, None).await
 }
 fn batch(rows: &[(&str, Option<&str>)]) -> RecordBatch {
     let columns: Vec<ArrayRef> = vec![
@@ -445,9 +383,8 @@ async fn service_original_keeps_imported_source_authority_and_cancellation() -> 
     let selection = Request::default();
     let policy = file_policy();
     assert!(ctx.snapshot().deadline().is_none());
-    let found = inspect_imported_source_runtime(
-        &fixture.issuer,
-        &fixture.raw,
+    let found = inspect(
+        &fixture.runtime(),
         fixture.input(&ctx, &source, &selection, &policy, None),
     )
     .await?;
@@ -455,9 +392,8 @@ async fn service_original_keeps_imported_source_authority_and_cancellation() -> 
     assert_eq!(found.selection.source, "retained service source");
     cancel.cancel();
     assert!(
-        inspect_imported_source_runtime(
-            &fixture.issuer,
-            &fixture.raw,
+        inspect(
+            &fixture.runtime(),
             fixture.input(&ctx, &source, &selection, &policy, None),
         )
         .await
@@ -483,12 +419,11 @@ async fn exact_namespaces_origins_and_global_native_target() -> TestResult {
         f.register(&source, &ctx)?;
         let before = store.snapshot().version();
         let input = f.input(&ctx, &source, &selection, &policy, None);
-        let found = inspect_imported_source_runtime(&f.issuer, &f.raw, input).await?;
+        let found = inspect(&f.runtime(), input).await?;
         assert_eq!(found.origin, SourceOrigin::Indexed);
         assert_eq!(found.selection.source, text);
-        let local = inspect_imported_source_local(
-            &f.issuer,
-            "test-local-key",
+        let local = inspect(
+            &f.local(),
             f.input(&ctx, &source, &selection, &policy, None),
         )
         .await?;
@@ -539,9 +474,8 @@ async fn empty_raw_wins_and_only_explicit_misses_use_independent_fallback() -> T
         }
         f.register(&source, &ctx)?;
         let default = Request::default();
-        let result = inspect_imported_source_runtime(
-            &f.issuer,
-            &f.raw,
+        let result = inspect(
+            &f.runtime(),
             f.input(&ctx, &source, &default, &policy, None),
         )
         .await;
@@ -554,18 +488,16 @@ async fn empty_raw_wins_and_only_explicit_misses_use_independent_fallback() -> T
                 result,
                 Err(ImportedSourceError::SourceUnavailable)
             ));
-            let result = inspect_imported_source_runtime(
-                &f.issuer,
-                &f.raw,
+            let result = inspect(
+                &f.runtime(),
                 f.input(&ctx, &source, &selection, &policy, Some(0)),
             )
             .await?;
             assert_eq!(result.origin, SourceOrigin::Physical);
             assert_eq!(result.selection.source, "   2: physical");
             assert!(matches!(
-                inspect_imported_source_runtime(
-                    &f.issuer,
-                    &f.raw,
+                inspect(
+                    &f.runtime(),
                     f.input(&ctx, &source, &selection, &policy, Some(1))
                 )
                 .await,
@@ -590,23 +522,18 @@ async fn wrong_version_and_paths_do_not_select_other_installations() -> TestResu
     let mut input = f.input(&ctx, &source, &selection, &policy, None);
     input.version = &version;
     assert!(matches!(
-        inspect_imported_source_runtime(&f.issuer, &f.raw, input).await,
+        inspect(&f.runtime(), input).await,
         Err(ImportedSourceError::InstallationNotFound)
     ));
     for path in ["", "../file.any", "/file.any"] {
         let mut input = f.input(&ctx, &source, &selection, &policy, None);
         input.requested_relative = Path::new(path);
-        assert!(
-            inspect_imported_source_runtime(&f.issuer, &f.raw, input)
-                .await
-                .is_err()
-        );
+        assert!(inspect(&f.runtime(), input).await.is_err());
     }
     // Root absence is a broken origin, never permission for a disk fallback.
     assert!(matches!(
-        inspect_imported_source_runtime(
-            &f.issuer,
-            &f.raw,
+        inspect(
+            &f.runtime(),
             f.input(&ctx, &source, &selection, &policy, Some(0))
         )
         .await,
@@ -631,9 +558,8 @@ async fn schema_corruption_and_duplicate_rows_never_fall_back() -> TestResult {
     .await?;
     f.register(&source, &ctx)?;
     assert!(matches!(
-        inspect_imported_source_runtime(
-            &f.issuer,
-            &f.raw,
+        inspect(
+            &f.runtime(),
             f.input(&ctx, &source, &selection, &policy, Some(0))
         )
         .await,
@@ -645,9 +571,8 @@ async fn schema_corruption_and_duplicate_rows_never_fall_back() -> TestResult {
     fs::create_dir_all(bad.directory().as_path().join("graph.icebug/source.lance"))?;
     f.register(&bad, &ctx)?;
     assert!(matches!(
-        inspect_imported_source_runtime(
-            &f.issuer,
-            &f.raw,
+        inspect(
+            &f.runtime(),
             f.input(&ctx, &bad, &selection, &policy, Some(0))
         )
         .await,
@@ -673,9 +598,8 @@ async fn schema_corruption_and_duplicate_rows_never_fall_back() -> TestResult {
     .await?;
     f.register(&wrong, &ctx)?;
     assert!(matches!(
-        inspect_imported_source_runtime(
-            &f.issuer,
-            &f.raw,
+        inspect(
+            &f.runtime(),
             f.input(&ctx, &wrong, &selection, &policy, Some(0))
         )
         .await,
@@ -695,27 +619,16 @@ async fn auth_precedes_malformed_registry_and_origin_access() -> TestResult {
     let selection = Request::default();
     let policy = file_policy();
     assert!(matches!(
-        inspect_imported_source_runtime(
-            &f.issuer,
-            "invalid",
-            f.input(&ctx, &source, &selection, &policy, None)
-        )
-        .await,
-        Err(ImportedSourceError::Authentication(_))
-    ));
-    assert!(matches!(
-        inspect_imported_source_runtime(
-            &f.issuer,
-            &f.raw,
+        inspect(
+            &f.runtime(),
             f.input(&ctx, &source, &selection, &policy, None)
         )
         .await,
         Err(ImportedSourceError::Authentication(AuthError::Denied))
     ));
     assert!(matches!(
-        inspect_imported_source_local(
-            &f.issuer,
-            "test-local-key",
+        inspect(
+            &f.local(),
             f.input(&ctx, &source, &selection, &policy, None)
         )
         .await,
@@ -739,9 +652,8 @@ async fn original_cancellation_and_deadline_and_invalid_selection_are_errors() -
         ..Request::default()
     };
     assert!(matches!(
-        inspect_imported_source_runtime(
-            &f.issuer,
-            &f.raw,
+        inspect(
+            &f.runtime(),
             f.input(&ctx, &source, &invalid, &policy, None)
         )
         .await,
@@ -751,36 +663,26 @@ async fn original_cancellation_and_deadline_and_invalid_selection_are_errors() -
     ));
     let valid = Request::default();
     assert_eq!(
-        inspect_imported_source_runtime(
-            &f.issuer,
-            &f.raw,
-            f.input(&ctx, &source, &valid, &policy, None)
-        )
-        .await?
-        .origin,
+        inspect(&f.runtime(), f.input(&ctx, &source, &valid, &policy, None))
+            .await?
+            .origin,
         SourceOrigin::Indexed,
     );
     let deadline = Instant::now() + Duration::from_millis(50);
     let expired = request_until(&cancel, deadline);
     tokio::time::sleep_until(deadline.into()).await;
     assert!(matches!(
-        inspect_imported_source_runtime(
-            &f.issuer,
-            &f.raw,
+        inspect(
+            &f.runtime(),
             f.input(&expired, &source, &valid, &policy, None)
         )
         .await,
-        Err(ImportedSourceError::Authentication(AuthError::Request))
+        Err(ImportedSourceError::Operation(_))
     ));
     cancel.cancel();
     assert!(matches!(
-        inspect_imported_source_runtime(
-            &f.issuer,
-            &f.raw,
-            f.input(&ctx, &source, &valid, &policy, None)
-        )
-        .await,
-        Err(ImportedSourceError::Authentication(AuthError::Request))
+        inspect(&f.runtime(), f.input(&ctx, &source, &valid, &policy, None)).await,
+        Err(ImportedSourceError::Operation(_))
     ));
     Ok(())
 }
@@ -798,9 +700,8 @@ async fn configured_origin_links_are_followed_and_wrong_payload_kind_is_error() 
     fs::create_dir_all(source.directory().as_path().parent().unwrap())?;
     std::os::unix::fs::symlink(&f.projects[0].root, source.directory().as_path())?;
     f.register(&source, &ctx)?;
-    let linked = inspect_imported_source_runtime(
-        &f.issuer,
-        &f.raw,
+    let linked = inspect(
+        &f.runtime(),
         f.input(&ctx, &source, &selection, &policy, Some(0)),
     )
     .await?;
@@ -813,9 +714,8 @@ async fn configured_origin_links_are_followed_and_wrong_payload_kind_is_error() 
         graph_symlink.directory().as_path().join("graph.icebug"),
     )?;
     f.register(&graph_symlink, &ctx)?;
-    let linked = inspect_imported_source_runtime(
-        &f.issuer,
-        &f.raw,
+    let linked = inspect(
+        &f.runtime(),
         f.input(&ctx, &graph_symlink, &selection, &policy, Some(0)),
     )
     .await?;
@@ -831,9 +731,8 @@ async fn configured_origin_links_are_followed_and_wrong_payload_kind_is_error() 
         "file",
     )?;
     f.register(&source, &ctx)?;
-    let error = match inspect_imported_source_runtime(
-        &f.issuer,
-        &f.raw,
+    let error = match inspect(
+        &f.runtime(),
         f.input(&ctx, &source, &selection, &policy, Some(0)),
     )
     .await
@@ -894,9 +793,8 @@ async fn selectors_match_for_indexed_and_physical_files_and_misses_create_nothin
     ] {
         let expected = graphit_core::text_slice::apply(text, &selection).unwrap();
         for (source, fallback) in [(&indexed, None), (&physical, Some(0))] {
-            let result = inspect_imported_source_runtime(
-                &f.issuer,
-                &f.raw,
+            let result = inspect(
+                &f.runtime(),
                 f.input(&ctx, source, &selection, &policy, fallback),
             )
             .await?;
@@ -912,22 +810,14 @@ async fn selectors_match_for_indexed_and_physical_files_and_misses_create_nothin
     );
     fs::write(f.projects[0].root.join("file.any"), [0xff, 0xfe])?;
     assert!(matches!(
-        inspect_imported_source_runtime(
-            &f.issuer,
-            &f.raw,
+        inspect(
+            &f.runtime(),
             f.input(&ctx, &physical, &Request::default(), &policy, Some(0))
         )
         .await,
         Err(ImportedSourceError::Inspection(
             SourceInspectionError::InvalidUtf8(_)
         ))
-    ));
-    let default = Request::default();
-    let mut foreign = f.input(&ctx, &indexed, &default, &policy, None);
-    foreign.installation = &f.projects[0].scope;
-    assert!(matches!(
-        inspect_imported_source_runtime(&f.issuer, &f.raw, foreign).await,
-        Err(ImportedSourceError::InvalidInstallation)
     ));
     Ok(())
 }
@@ -947,9 +837,8 @@ async fn multiple_installed_versions_select_exact_corpus_without_replacing_other
     let selection = Request::default();
     let policy = file_policy();
     for (source, expected) in [(&one, "version one"), (&two, "version two")] {
-        let result = inspect_imported_source_runtime(
-            &f.issuer,
-            &f.raw,
+        let result = inspect(
+            &f.runtime(),
             f.input(&ctx, source, &selection, &policy, None),
         )
         .await?;
@@ -958,9 +847,8 @@ async fn multiple_installed_versions_select_exact_corpus_without_replacing_other
     }
     let missing = f.source(2, "same/artifact", "v3")?;
     assert!(matches!(
-        inspect_imported_source_runtime(
-            &f.issuer,
-            &f.raw,
+        inspect(
+            &f.runtime(),
             f.input(&ctx, &missing, &selection, &policy, None)
         )
         .await,

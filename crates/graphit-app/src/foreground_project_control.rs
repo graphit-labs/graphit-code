@@ -96,18 +96,19 @@ impl ProjectControl {
     /// the owner independently recaptures and compares its current binding.
     pub async fn ensure_local_model(
         &self,
-        lease: &graphit_auth::LocalServiceLease<'_>,
+        service: &graphit_auth::Service,
+        original: &Arc<graphit_core::file_io::SnapshotContext>,
     ) -> std::io::Result<LocalModelResources> {
-        use graphit_auth::{ServiceBindingView, ServicePurpose};
-        let (provider, purpose, execution) = match lease.binding().map_err(std::io::Error::other)? {
-            ServiceBindingView::Local {
+        use graphit_auth::{ServiceBinding, ServicePurpose};
+        let (provider, purpose, execution) = match service.binding() {
+            ServiceBinding::Local {
                 provider,
                 purpose: purpose @ (ServicePurpose::Embedding | ServicePurpose::Rerank),
                 execution,
-            } => (provider.to_owned(), purpose, execution),
+            } => (provider.clone(), *purpose, *execution),
             _ => return Err(std::io::ErrorKind::PermissionDenied.into()),
         };
-        let original = Arc::clone(lease.original().map_err(std::io::Error::other)?.snapshot());
+        let original = Arc::clone(original);
         let deadline = original.required_deadline()?;
         let (response, received) = oneshot::channel();
         let pending = PendingLocalModel {
@@ -131,7 +132,6 @@ impl ProjectControl {
             () = self.0.stop.cancelled() => return Err(std::io::ErrorKind::Interrupted.into()),
             () = tokio::time::sleep_until(deadline.into()) => return Err(std::io::ErrorKind::TimedOut.into()),
         };
-        lease.check().map_err(std::io::Error::other)?;
         original.check()?;
         result
     }

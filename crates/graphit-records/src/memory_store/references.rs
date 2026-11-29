@@ -4,7 +4,7 @@ use super::{
 };
 use crate::reference_projection::ReferenceTargetKind;
 use arrow_array::RecordBatch;
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::{file_io::SnapshotContext, project_identity::ProjectId};
 use graphit_data::{lance_branch_store::BranchSnapshot, lance_module_store::StoreError};
 use serde::{Deserialize, Serialize};
@@ -56,7 +56,7 @@ struct Binding {
     outgoing: Option<MemoryId>,
     incoming: Option<MemoryReferenceTarget>,
 }
-/// Opaque continuation text. A continuation always needs a fresh live admission.
+/// Opaque continuation text. A continuation is checked again against the caller's principal.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct MemoryReferencesCursor(#[serde(with = "graphit_core::opaque_cursor")] Box<CursorFields>);
@@ -658,7 +658,7 @@ impl NativeMemoryStore {
     /// Read only the authorized PROJECT Memory source from one observed SDK pin.
     pub async fn references(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
         query: MemoryReferencesQuery,
         limits: MemoryStoreReadLimits,
     ) -> Result<MemoryReferencesRead, MemoryStoreError> {

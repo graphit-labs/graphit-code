@@ -153,24 +153,12 @@ async fn task_local_gguf_document_query_preserves_recipe_and_reuses_vectors() {
         let captured = PublicationScope::project(project, *id).unwrap();
 
         let issuer = foreground.auth.issuer();
-        let caller = issuer.authenticate_runtime(&raw, &request).unwrap();
-        let authority = ProjectRecordAuthority::new(issuer);
-        let read = authority
-            .admit_authenticated_read(
-                &caller,
-                &request,
-                ScopeInput {
-                    installation: foreground.auth.installation(),
-                    project: Some(ProjectSelection {
-                        scope: &captured,
-                        version,
-                    }),
-                    providers: &[],
-                    binding: NativeBinding::KiroV3,
-                    global_version: "",
-                },
-                ProjectReadModule::Task,
-            )
+        let caller = issuer.authenticate_runtime(&raw).unwrap();
+        let read = caller
+            .with_project(ProjectSelection {
+                scope: &captured,
+                version,
+            })
             .unwrap();
         let policy =
             crate::foreground_tasks::task_policy(&fixture.policy, NativeBinding::KiroV3).unwrap();

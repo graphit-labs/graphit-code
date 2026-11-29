@@ -3,14 +3,8 @@ use crate::{
     native_install::{self, InstallExecution, InstallOutcome, InstallRequest, InstallResources},
     native_install_http::NativeInstallPolicy,
 };
-use graphit_auth::{
-    AdminSessionPolicy, ExternalEffect, IssuerAuthorityPolicy, IssuerLimits, Permission,
-    ServiceAdmissionLimits, ServiceAuthorityInput, SourceAuthorityPolicy, TtlPolicy,
-    profile::ProfileLimits,
-};
-use graphit_core::{
-    artifact_store::StoreOwner, auth_document::AuthDocumentLimits, project_paths::InstallationPaths,
-};
+use graphit_auth::{AuthPolicy, ExternalEffect, Permission, profile::ProfileLimits};
+use graphit_core::{artifact_store::StoreOwner, project_paths::InstallationPaths};
 use graphit_daemon::auth_startup::{AuthStartupFailure, DaemonAuth, StartupPolicy};
 use graphit_hub::{
     policy::{HubResourcePolicy, RequestContext, ResourceSetting},
@@ -19,7 +13,6 @@ use graphit_hub::{
 use std::{
     fmt,
     io::{self, Write},
-    time::Duration,
 };
 
 enum Cause {
@@ -58,45 +51,10 @@ fn number(policy: &HubResourcePolicy, setting: ResourceSetting) -> io::Result<us
     usize::try_from(policy.limit(setting).value).map_err(io::Error::other)
 }
 fn startup(policy: &HubResourcePolicy) -> io::Result<StartupPolicy> {
-    let paths = number(policy, ResourceSetting::ContentInputBytes)?;
     let bytes = number(policy, ResourceSetting::ContentInputBytes)?;
     let scalar = number(policy, ResourceSetting::ContentScalarBytes)?;
     let entries = number(policy, ResourceSetting::ContentCollectionEntries)?;
-    let source = || SourceAuthorityPolicy {
-        ordinary: &[],
-        administrative: &[],
-        sessions: AdminSessionPolicy {
-            lifetime: Duration::from_secs(15 * 60),
-            maximum: Duration::from_secs(60 * 60),
-        },
-    };
-    let authority = IssuerAuthorityPolicy::new(
-        source(),
-        source(),
-        IssuerLimits {
-            max_permissions: entries,
-            max_scope_bytes: paths,
-            max_parent_bearer_bytes: scalar,
-        },
-        ServiceAuthorityInput {
-            rules: &[],
-            limits: ServiceAdmissionLimits {
-                max_rules: entries,
-                max_binding_bytes: paths,
-            },
-            native_refresh_margin: Duration::ZERO,
-        },
-    )
-    .and_then(|policy| {
-        policy.with_native_installation_permissions(&[
-            Permission::Configure,
-            Permission::ManageCache,
-            Permission::External(ExternalEffect::PublishedFilesystem),
-        ])
-    })
-    .map_err(io::Error::other)?;
     Ok(StartupPolicy {
-        document: AuthDocumentLimits::new(bytes).map_err(io::Error::other)?,
         profiles: ProfileLimits {
             bytes,
             nodes: number(policy, ResourceSetting::ContentNodes)?,
@@ -105,11 +63,13 @@ fn startup(policy: &HubResourcePolicy) -> io::Result<StartupPolicy> {
             providers: entries,
             profiles: entries,
         },
-        authority,
-        ttl: TtlPolicy {
-            ttl: Duration::from_secs(30 * 60),
-            maximum: Duration::from_secs(24 * 60 * 60),
-            refresh_margin: Duration::from_secs(60),
+        authority: AuthPolicy {
+            native: vec![
+                Permission::Configure,
+                Permission::ManageCache,
+                Permission::External(ExternalEffect::PublishedFilesystem),
+            ],
+            ..AuthPolicy::default()
         },
     })
 }
@@ -122,7 +82,7 @@ pub async fn execute(
 ) -> Result<InstallExecution, InstallEntryFailure> {
     original.snapshot().check()?;
     let auth =
-        DaemonAuth::start(installation, &[], startup(&policy.hub)?, original).map_err(|cause| {
+        DaemonAuth::start(installation, startup(&policy.hub)?, original).map_err(|cause| {
             InstallEntryFailure {
                 cause: Cause::Startup(cause),
             }

@@ -8,17 +8,12 @@ use graphit_app::{
     project_hook_install,
     source_server::SourcePolicy,
 };
-use graphit_auth::{
-    AdminSessionPolicy, ExternalEffect, IssuerAuthorityPolicy, IssuerLimits, Permission,
-    ServiceAdmissionLimits, ServiceAuthorityInput, SourceAuthorityPolicy, TtlPolicy,
-    profile::ProfileLimits,
-};
+use graphit_auth::{AuthPolicy, ExternalEffect, Permission, profile::ProfileLimits};
 use graphit_core::{
     artifact_store::{
         CopyLimits, CopyPolicy, RetainedBytesLimits, RetainedFileSet, SnapshotPolicy,
         SourceReadLimits, StoreOwner,
     },
-    auth_document::AuthDocumentLimits,
     brand::Brand,
     config::ConfigSnapshot,
     file_lock::Cancellation,
@@ -158,37 +153,14 @@ impl Fixture {
         if publish {
             permissions.push(Permission::External(ExternalEffect::PublishedFilesystem));
         }
-        let source = || SourceAuthorityPolicy {
-            ordinary: &permissions,
-            administrative: &permissions,
-            sessions: AdminSessionPolicy {
-                lifetime: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-            },
+        let authority = AuthPolicy {
+            runtime: permissions.to_vec(),
+            local: permissions.to_vec(),
+            ..AuthPolicy::default()
         };
-        let authority = IssuerAuthorityPolicy::new(
-            source(),
-            source(),
-            IssuerLimits {
-                max_permissions: 64,
-                max_scope_bytes: 65536,
-                max_parent_bearer_bytes: 4096,
-            },
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 8192,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap();
         let auth = DaemonAuth::start(
             &paths,
-            &projects,
             StartupPolicy {
-                document: AuthDocumentLimits::new(65536).unwrap(),
                 profiles: ProfileLimits {
                     bytes: 65536,
                     nodes: 4096,
@@ -198,11 +170,6 @@ impl Fixture {
                     profiles: 16,
                 },
                 authority,
-                ttl: TtlPolicy {
-                    ttl: Duration::from_secs(900),
-                    maximum: Duration::from_secs(3600),
-                    refresh_margin: Duration::from_secs(120),
-                },
             },
             &ctx,
         )

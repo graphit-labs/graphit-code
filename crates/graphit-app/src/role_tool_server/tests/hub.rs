@@ -98,14 +98,14 @@ async fn role_hub_installed_metadata_pages_scope_binding_and_safe_projection() {
             .join("unopened-payload")
             .exists()
     );
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Scout,
         &[Permission::Read(Module::Hub)],
         Duration::from_secs(90),
     );
-    let (_other_session, _other_run, denied_ref, denied_bearer) = credential(
+    let (_other_run, denied_ref, denied_bearer) = credential(
         &server,
         &raw,
         Role::Tracker,
@@ -292,14 +292,14 @@ async fn role_hub_local_content_reads_owned_resources_and_links_without_network(
             InstalledBackend::Native,
         );
     }
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Scout,
         &[Permission::Read(Module::Hub)],
         Duration::from_secs(90),
     );
-    let (_denied_session, _denied_run, denied_reference, denied_bearer) = credential(
+    let (_denied_run, denied_reference, denied_bearer) = credential(
         &server,
         &raw,
         Role::Tracker,
@@ -425,100 +425,67 @@ async fn role_hub_local_content_reads_owned_resources_and_links_without_network(
 }
 
 fn install_broker_profile(server: &RoleToolServer, ready: &Value, disabled: bool) {
-    use graphit_auth::{
-        profile::{
-            AiService, BrokerService, OidcTokens, ProfileCredentials, ProfileData,
-            ProfileExpectation, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
-        },
-        store::AuthStore,
+    use graphit_auth::profile::{
+        AiService, BrokerService, OidcTokens, ProfileCredentials, ProfileData, ProviderConfig,
+        ProviderKind, S3Location, S3Source, Secret,
     };
-    use graphit_core::auth_document::AuthDocumentStore;
-    let cancel = Cancellation::default();
-    let original = request(&cancel, server.0.task.content);
-    let store = AuthStore::new(
-        AuthDocumentStore::new(
-            server.0.policy.source.installation.root().to_owned(),
-            AuthDocumentLimits::new(65536).unwrap(),
-            original.snapshot(),
-        )
-        .unwrap(),
-        ProfileLimits {
-            bytes: 65536,
-            nodes: 4096,
-            scalar_bytes: 4096,
-            collection_entries: 64,
-            providers: 16,
-            profiles: 16,
-        },
-        &original,
-    )
-    .unwrap();
     let text = |field| ready[field].as_str().expect("private Broker field");
-    let outcome = store
-        .mutate(
-            store.load(&original).unwrap(),
-            &original,
-            |doc, original| {
-                if doc.provider("broker").is_none() {
-                    doc.add_provider(
-                        "broker".into(),
-                        ProviderConfig {
-                            kind: ProviderKind::Broker(BrokerService {
-                                endpoint: text("endpoint").into(),
-                                mcp_resource: Some(text("resource").into()),
-                                allow_anonymous: false,
-                            }),
-                            embedding: AiService::Disabled,
-                            rerank: AiService::Disabled,
-                            s3: S3Location {
-                                bucket: None,
-                                region: None,
-                                endpoint: None,
-                                prefix: None,
-                                source: S3Source::BrokerScope,
-                            },
-                        },
-                        doc.revision(),
-                        1,
-                        original,
-                    )?;
-                }
-                let expectation = ProfileExpectation {
-                    document_revision: doc.revision(),
-                    provider_revision: doc.provider("broker").unwrap().revision(),
-                    profile_revision: doc.profile("role-hub").map(|p| p.revision()),
-                };
-                let updated = doc.profile("role-hub").map_or(1, |p| p.updated_at() + 1);
-                doc.replace_profile_data(
-                    ProfileData {
-                        name: "role-hub".into(),
-                        provider: "broker".into(),
-                        username: "display-only".into(),
-                        organization: None,
-                        teams: vec![],
-                        credentials: ProfileCredentials::Broker {
-                            issuer: text("issuer").into(),
-                            subject: text("subject").into(),
-                            s3_disabled: disabled,
-                            tokens: OidcTokens {
-                                access_token: Secret::new(text("access_bearer").to_owned().into()),
-                                refresh_token: None,
-                                id_token: Secret::new("historical-fixture-login-metadata".into()),
-                                expires_at: ready["expires_at"].as_i64().unwrap(),
-                            },
+    let outcome = server
+        .0
+        .auth
+        .issuer()
+        .store()
+        .mutate(|doc| {
+            if doc.provider("broker").is_none() {
+                doc.add_provider(
+                    "broker".into(),
+                    ProviderConfig {
+                        kind: ProviderKind::Broker(BrokerService {
+                            endpoint: text("endpoint").into(),
+                            mcp_resource: Some(text("resource").into()),
+                            allow_anonymous: false,
+                        }),
+                        embedding: AiService::Disabled,
+                        rerank: AiService::Disabled,
+                        s3: S3Location {
+                            bucket: None,
+                            region: None,
+                            endpoint: None,
+                            prefix: None,
+                            source: S3Source::BrokerScope,
                         },
                     },
-                    expectation,
-                    updated,
-                    original,
+                    1,
                 )?;
-                doc.activate("role-hub", doc.revision(), original)
-            },
-        )
+            }
+            let updated = doc.profile("role-hub").map_or(1, |p| p.updated_at() + 1);
+            doc.replace_profile_data(
+                ProfileData {
+                    name: "role-hub".into(),
+                    provider: "broker".into(),
+                    username: "display-only".into(),
+                    organization: None,
+                    teams: vec![],
+                    credentials: ProfileCredentials::Broker {
+                        issuer: text("issuer").into(),
+                        subject: text("subject").into(),
+                        s3_disabled: disabled,
+                        tokens: OidcTokens {
+                            access_token: Secret::new(text("access_bearer").to_owned().into()),
+                            refresh_token: None,
+                            id_token: Secret::new("historical-fixture-login-metadata".into()),
+                            expires_at: ready["expires_at"].as_i64().unwrap(),
+                        },
+                    },
+                },
+                updated,
+            )?;
+            doc.activate("role-hub")
+        })
         .unwrap();
     assert_eq!(
         outcome,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied,
+        graphit_auth::store::AuthPublicationEffect::Applied,
         "actual profile publication"
     );
 }
@@ -541,7 +508,7 @@ async fn publish_file_kernel(
         Instant::now() + Duration::from_secs(90),
     )
     .unwrap();
-    let (paths, id, version) = &producer_source.projects[0];
+    let (paths, id, _) = &producer_source.projects[0];
     let producer = *id;
     let policy = &server.0.policy.source.native_install.hub;
     let source = SourceRef::resources(
@@ -558,40 +525,13 @@ async fn publish_file_kernel(
     let live = PublicationScope::project(paths, *id).unwrap();
 
     let issuer = server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(raw, &original).unwrap();
-    let source_issuer = producer_source.auth.issuer();
-    let source_caller = source_issuer
-        .authenticate_runtime(&producer_source.raw, &original)
+    let caller = issuer.authenticate_runtime(raw).unwrap();
+    let lease = issuer
+        .provider_service(&caller, graphit_auth::ServicePurpose::HubWrite, "broker")
         .unwrap();
-    let authority = ProjectRecordAuthority::new(source_issuer);
-    let read = authority
-        .admit_authenticated_read(
-            &source_caller,
-            &original,
-            graphit_auth::ScopeInput {
-                installation: producer_source.auth.installation(),
-                project: Some(graphit_auth::ProjectSelection {
-                    scope: &live,
-                    version,
-                }),
-                providers: &[],
-                binding: producer_source.server.policy().binding,
-                global_version: "",
-            },
-            graphit_auth::ProjectReadModule::Hub,
-        )
-        .unwrap();
-    let mut service = issuer.capture_hub_write_service(&caller, "broker").unwrap();
-    let verifier = server
-        .0
-        .hub_verifiers
-        .as_ref()
-        .unwrap()
-        .get(&mut service)
-        .unwrap();
-    let lease = service.native_credential(&verifier).await.unwrap();
     let storage = crate::native_storage_credentials::broker_credentials(
         &lease,
+        &original,
         producer,
         server.0.hub_http.as_ref().unwrap(),
         true,
@@ -600,7 +540,6 @@ async fn publish_file_kernel(
     .unwrap();
     let before = || -> io::Result<()> {
         original.check()?;
-        read.recheck().map_err(io::Error::other)?;
         lease.check().map_err(io::Error::other)?;
         storage.check().map_err(io::Error::from)
     };
@@ -807,10 +746,7 @@ async fn install_file_through_source(
 async fn role_hub_file_metadata_uses_current_role_service_and_real_broker_project_grant() {
     use crate::browser_auth::tests::remote_native_web::BrokerProcess;
     use futures_util::FutureExt;
-    use graphit_auth::{
-        CredentialSource, ExternalEffect, RemoteServiceBindingInput, ServiceOrigin, ServicePurpose,
-        ServiceRuleInput,
-    };
+    use graphit_auth::ExternalEffect;
     let binary = std::env::var_os("GRAPHIT_BROKER_HUB_STORAGE_FIXTURE_BIN")
         .expect("owned Broker fixture path");
     let producer_source = crate::source_server::test_fixture::fixture_with_projects_and_authority(
@@ -819,16 +755,13 @@ async fn role_hub_file_metadata_uses_current_role_service_and_real_broker_projec
         Brand::default(),
         NativeBinding::KiroV3,
         &["producer"],
-        &[],
     );
     let producer = producer_source.projects[0].1;
     let broker = BrokerProcess::start(std::path::Path::new(&binary), &producer.to_string()).await;
     let result=Box::pin(std::panic::AssertUnwindSafe(async{
         let ready=&broker.ready;
         let remote=Permission::External(ExternalEffect::RemoteRequest);
-        let rules=[ServicePurpose::HubRead,ServicePurpose::HubWrite].map(|purpose|ServiceRuleInput::Remote{origin:ServiceOrigin::Runtime,binding:RemoteServiceBindingInput::Broker{provider:"broker",purpose,endpoint:ready["endpoint"].as_str().unwrap(),resource:Some(ready["resource"].as_str().unwrap())},credential:CredentialSource::NativeAccess,incoming:None});
-        let mut source=crate::source_server::test_fixture::fixture_with_projects_and_authority(
-            &[Permission::Delegate,Permission::Read(Module::Hub),remote],&[Permission::Delegate,Permission::Read(Module::Hub),remote,Permission::ManageAuthProfiles,Permission::ManageAccessGrants,Permission::Configure,Permission::ManageCache,Permission::External(ExternalEffect::PublishedFilesystem)],Brand::default(),NativeBinding::KiroV3,&["consumer"],&rules);
+        let mut source=crate::source_server::test_fixture::fixture_with_projects_and_authority(&[Permission::Delegate,Permission::Read(Module::Hub),remote], &[Permission::Delegate,Permission::Read(Module::Hub),remote,Permission::ManageAuthProfiles,Permission::ManageAccessGrants,Permission::Configure,Permission::ManageCache,Permission::External(ExternalEffect::PublishedFilesystem)], Brand::default(), NativeBinding::KiroV3, &["consumer"]);
         let outcome=Box::pin(std::panic::AssertUnwindSafe(async{
             let mut policy=source.server.policy().clone();policy.content=policy.native_install.hub.content();
             let content=policy.content;
@@ -859,10 +792,10 @@ async fn role_hub_file_metadata_uses_current_role_service_and_real_broker_projec
             let mut render=graphit_hub::native::RenderContext::new(content,definition_original.cancellation(),definition_original.snapshot().required_deadline().unwrap()).unwrap();
             graphit_hub::native::AgentDescriptor::parse(&agent_body,&mut render).unwrap();
             let permissions=[Permission::Read(Module::Hub),remote];
-            let definition=RoleDefinition::new(Role::Coordinator,&agent_source,NativeBinding::KiroV3,&permissions,Sha256::digest(&agent_body).into(),IssuerLimits{max_permissions:64,max_scope_bytes:65536,max_parent_bearer_bytes:4096}).unwrap();
-            let (_session,_run,reference,bearer)=credential_with_definition(&server,&source.raw,0,definition,&permissions,Duration::from_secs(90));
+            let definition=RoleDefinition::new(Role::Coordinator,&agent_source,NativeBinding::KiroV3,&permissions,Sha256::digest(&agent_body).into()).unwrap();
+            let (_run,reference,bearer)=credential_with_definition(&server,&source.raw,0,definition,&permissions,Duration::from_secs(90));
             assert!(matches!(reference.source(),graphit_hub::native::RoleSource::HubArtifact(_)));
-            let (_restricted_session,_restricted_run,restricted_ref,restricted_bearer)=credential(&server,&source.raw,Role::Scout,&[Permission::Read(Module::Hub)],Duration::from_secs(90));
+            let (_restricted_run,restricted_ref,restricted_bearer)=credential(&server,&source.raw,Role::Scout,&[Permission::Read(Module::Hub)],Duration::from_secs(90));
             let (uri,serving)=serve(&server).await;
             let client=connect(&uri,role_credential(&reference,&bearer,server.0.task.content)).await;
             let restricted=connect(&uri,role_credential(&restricted_ref,&restricted_bearer,server.0.task.content)).await;

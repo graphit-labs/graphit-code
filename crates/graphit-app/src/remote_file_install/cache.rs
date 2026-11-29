@@ -26,7 +26,7 @@ impl FileTransport<'_, '_> {
         }
         let key = cache_key(source)?;
         store.limits().validate_key(&key)?;
-        let original = Arc::clone(self.lease.original().map_err(io::Error::other)?.snapshot());
+        let original = Arc::clone(self.original.snapshot());
         let verified = writer(store, &original)?
             .verify_owned_copy(&key, destination, NodeKind::Directory)
             .map_err(|error| io::Error::new(error.kind(), error))?;
@@ -56,7 +56,7 @@ impl FileTransport<'_, '_> {
         let destination = source.directory().as_path();
         let key = cache_key(source)?;
         store.limits().validate_key(&key)?;
-        let original = Arc::clone(self.lease.original().map_err(io::Error::other)?.snapshot());
+        let original = Arc::clone(self.original.snapshot());
         let cached = writer(store, &original)?
             .verify_owned_copy(&key, destination, NodeKind::Directory)
             .map_err(|error| io::Error::new(error.kind(), error))?;
@@ -91,7 +91,7 @@ impl FileTransport<'_, '_> {
         let destination = source.directory().as_path();
         let key = cache_key(source)?;
         store.limits().validate_key(&key)?;
-        let original = Arc::clone(self.lease.original().map_err(io::Error::other)?.snapshot());
+        let original = Arc::clone(self.original.snapshot());
         let mut writer = writer(store, &original)?;
         self.check()?;
         check()?;

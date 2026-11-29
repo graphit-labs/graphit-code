@@ -1,23 +1,23 @@
-//! Local desktop reads retain the real installation caller and native admissions.
+//! Local desktop reads by the installation owner or an active Local profile.
 use super::*;
-use graphit_auth::AuthenticatedCaller;
 
 impl TaskServer {
-    pub(crate) async fn read_local<'a>(
-        &'a self,
+    pub(crate) async fn read_local(
+        &self,
         arguments: Arguments,
         operation: &str,
-        caller: &'a AuthenticatedCaller<'a>,
-        original: &'a RequestContext<'a>,
+        caller: &Principal,
+        original: &RequestContext<'_>,
     ) -> Result<BrowserReadOutput, ReadFailure> {
         let fail = |code| ReadFailure::task(Failure::new(code));
+        let denied = |e| ReadFailure::task(Failure::auth(e));
         let snapshot = self.record_snapshot()?;
         let module = if operation.starts_with("memory_") {
-            ProjectReadModule::Memory
+            Module::Memory
         } else if operation.starts_with("knowledge_") {
-            ProjectReadModule::Knowledge
+            Module::Knowledge
         } else {
-            ProjectReadModule::Task
+            Module::Task
         };
         if matches!(
             operation,
@@ -36,11 +36,10 @@ impl TaskServer {
                 return Err(fail("invalid_arguments"));
             }
             let module = match operation {
-                "ast_contexts" => ProjectReadModule::Ast,
-                "hub_contexts" => ProjectReadModule::Hub,
+                "ast_contexts" => Module::Ast,
+                "hub_contexts" => Module::Hub,
                 _ => module,
             };
-            let authority = ProjectRecordAuthority::new(self.0.auth.issuer());
             let mut contexts = Vec::new();
             let mut current = None;
             for (index, (paths, id, version)) in snapshot.projects.iter().enumerate() {
@@ -54,26 +53,13 @@ impl TaskServer {
                 }
                 let project = PublicationScope::project(paths, *id)
                     .map_err(|_| fail("selection_unavailable"))?;
-                let admission = authority
-                    .admit_authenticated_read(
-                        caller,
-                        original,
-                        ScopeInput {
-                            installation: self.0.auth.installation(),
-                            project: Some(ProjectSelection {
-                                scope: &project,
-                                version,
-                            }),
-                            providers: &[],
-                            binding: self.0.policy.binding,
-                            global_version: "",
-                        },
-                        module,
-                    )
-                    .map_err(|e| ReadFailure::task(Failure::auth(e)))?;
-                admission
-                    .recheck()
-                    .map_err(|e| ReadFailure::task(Failure::auth(e)))?;
+                let admission = caller
+                    .with_project(ProjectSelection {
+                        scope: &project,
+                        version,
+                    })
+                    .map_err(denied)?;
+                authorize(&admission, Permission::Read(module)).map_err(denied)?;
                 if contexts.len() >= self.0.policy.content.max_collection_entries {
                     return Err(fail("response_limit"));
                 }
@@ -117,17 +103,12 @@ impl TaskServer {
         }
         let project =
             PublicationScope::project(paths, *id).map_err(|_| fail("selection_unavailable"))?;
-        let scope = || ScopeInput {
-            installation: self.0.auth.installation(),
-            project: Some(ProjectSelection {
+        let principal = caller
+            .with_project(ProjectSelection {
                 scope: &project,
                 version,
-            }),
-            providers: &[],
-            binding: self.0.policy.binding,
-            global_version: "",
-        };
-        let authority = ProjectRecordAuthority::new(self.0.auth.issuer());
+            })
+            .map_err(denied)?;
         let selection = codec::AdmittedSelection {
             project_dir: graphit_core::native_path::NativePath::new(paths.root().to_owned())
                 .map_err(|_| fail("invalid_selection"))?,
@@ -149,7 +130,7 @@ impl TaskServer {
                     batch_rows,
                 },
             };
-            let snapshot = read_project_now(&authority, caller, original, scope(), limits)
+            let snapshot = read_project_now(&principal, original, limits)
                 .await
                 .map_err(|_| fail("activity_unavailable"))?;
             let value = json!({"selection": selection, "snapshot": snapshot});
@@ -169,10 +150,8 @@ impl TaskServer {
                 &key,
                 operation == "index_run",
                 input,
-                self.0.auth.issuer(),
-                caller,
+                &principal,
                 original,
-                scope(),
                 &self.0.policy,
             )
             .await
@@ -185,17 +164,10 @@ impl TaskServer {
                 serde_json::from_value(input.ok_or_else(|| fail("invalid_arguments"))?)
                     .map_err(|_| fail("invalid_arguments"))?;
             if let crate::foreground_memory::Query::Mutation(input) = query {
-                let admission = authority
-                    .admit_authenticated_write(
-                        caller,
-                        original,
-                        scope(),
-                        graphit_auth::ProjectWriteOperation::Memory,
-                    )
-                    .map_err(|e| ReadFailure::task(Failure::auth(e)))?;
+                authorize(&principal, Permission::WriteMemory).map_err(denied)?;
                 let result = Box::pin(crate::foreground_memory::mutation::project(
                     original.snapshot(),
-                    &admission,
+                    &principal,
                     &self.0.policy,
                     *input,
                 ))
@@ -214,15 +186,14 @@ impl TaskServer {
                     .map(BrowserReadOutput::MemoryWrite)
                     .map_err(ReadFailure::memory);
             }
-            let admission = authority
-                .admit_authenticated_read(caller, original, scope(), module)
-                .map_err(|e| ReadFailure::task(Failure::auth(e)))?;
+            authorize(&principal, Permission::Read(module)).map_err(denied)?;
+            let admission = &principal;
             let bytes = match query {
                 crate::foreground_memory::Query::Search(input) => {
                     let resources = self.memory_model().map_err(|_| fail("model_failure"))?;
                     Box::pin(crate::foreground_memory::search::project(
                         original,
-                        &admission,
+                        admission,
                         &self.0.policy,
                         &selection,
                         input,
@@ -233,7 +204,7 @@ impl TaskServer {
                 }
                 query => Box::pin(crate::foreground_memory::read(
                     original.snapshot(),
-                    &admission,
+                    admission,
                     &self.0.policy,
                     &selection,
                     query,
@@ -241,14 +212,10 @@ impl TaskServer {
                 .await
                 .map_err(ReadFailure::memory)?,
             };
-            admission
-                .recheck()
-                .map_err(|e| ReadFailure::task(Failure::auth(e)))?;
             return Ok(BrowserReadOutput::Encoded(bytes));
         }
-        let admission = authority
-            .admit_authenticated_read(caller, original, scope(), module)
-            .map_err(|e| ReadFailure::task(Failure::auth(e)))?;
+        authorize(&principal, Permission::Read(module)).map_err(denied)?;
+        let admission = principal;
         if operation == "task_references" || operation == "knowledge_references" {
             let value = crate::role_tool_server::references::read_admitted(
                 &admission,
@@ -297,7 +264,6 @@ impl TaskServer {
             BrowserReadOutput::Encoded(
                 crate::foreground_knowledge::read(
                     original,
-                    crate::foreground_knowledge::search::ReadIdentity::Native(caller),
                     &admission,
                     &self.0.policy,
                     &selection,
@@ -332,24 +298,28 @@ impl TaskServer {
                     self.0
                         .auth
                         .issuer()
-                        .capture_service(caller, graphit_auth::ServicePurpose::Embedding)
+                        .service(&admission, graphit_auth::ServicePurpose::Embedding)
                         .map_err(|_| fail("authentication_or_permission_denied"))?,
                 )
             } else {
                 None
             };
             let value = bounded_value(
-                execute_task_read(&self.0, paths, query, original, &admission, service)
-                    .await
-                    .map_err(ReadFailure::task)?,
+                execute_task_read(
+                    &self.0,
+                    paths,
+                    query,
+                    original,
+                    &admission,
+                    service.as_ref(),
+                )
+                .await
+                .map_err(ReadFailure::task)?,
                 self.0.policy.content.max_output_bytes,
             )
             .map_err(|_| fail("response_limit"))?;
             BrowserReadOutput::Json(value)
         };
-        admission
-            .recheck()
-            .map_err(|e| ReadFailure::task(Failure::auth(e)))?;
         original
             .check()
             .map_err(|_| fail("request_cancelled_or_expired"))?;

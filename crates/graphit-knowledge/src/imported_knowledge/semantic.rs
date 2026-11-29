@@ -68,7 +68,7 @@ impl<'a> CapturedImportedKnowledge<'a> {
         limits: KnowledgeIndexReadLimits,
     ) -> Result<CapturedImportedKnowledgeSemantic<'_, 'a>> {
         self.check_access().map_err(E::Reader)?;
-        let original = self.admission.request().snapshot();
+        let original = self.original;
         let check = || self.check_access();
         let semantic = native_knowledge_embedding_dimensions(self.snapshot.schema())
             .map_err(E::Embedding)?
@@ -100,11 +100,9 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
     }
     pub(super) fn recheck_pins(&self) -> Result<()> {
         let mut first_failure = None;
-        let result = self
-            .capture
-            .recheck_guarded(self.reader.admission.request().snapshot(), || {
-                external_failure(self.recheck(), &mut first_failure)
-            });
+        let result = self.capture.recheck_guarded(self.reader.original, || {
+            external_failure(self.recheck(), &mut first_failure)
+        });
         if let Some(error) = first_failure {
             return Err(E::Reader(error));
         }
@@ -128,11 +126,9 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
         let mut first_failure = None;
         let result = self
             .capture
-            .read_selected_documents_guarded(
-                self.reader.admission.request().snapshot(),
-                slugs,
-                || external_failure(self.recheck(), &mut first_failure),
-            )
+            .read_selected_documents_guarded(self.reader.original, slugs, || {
+                external_failure(self.recheck(), &mut first_failure)
+            })
             .await;
         if let Some(error) = first_failure {
             return Err(E::Reader(error));
@@ -148,7 +144,7 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
         let mut first_failure = None;
         let result = self
             .capture
-            .next_documents_guarded(self.reader.admission.request().snapshot(), || {
+            .next_documents_guarded(self.reader.original, || {
                 external_failure(self.recheck(), &mut first_failure)
             })
             .await;
@@ -176,9 +172,8 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
         let mut inputs = Vec::with_capacity(documents.len());
         for document in documents {
             self.recheck().map_err(E::Reader)?;
-            let text =
-                projection::document_text(self.reader.admission.request().snapshot(), &document)
-                    .map_err(E::Projection)?;
+            let text = projection::document_text(self.reader.original, &document)
+                .map_err(E::Projection)?;
             let input_fingerprint =
                 projection::fingerprint(&text, identity).map_err(E::Projection)?;
             inputs.push(ImportedKnowledgeEmbeddingInput {
@@ -196,7 +191,7 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
     ) -> Result<KnowledgeEmbeddingSearchReadiness> {
         let mut first_failure = None;
         let result = self.capture.search_readiness_guarded(
-            self.reader.admission.request().snapshot(),
+            self.reader.original,
             identity,
             current_inputs,
             || external_failure(self.recheck(), &mut first_failure),
@@ -216,7 +211,7 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
             return Err(E::Query(KnowledgeSearchError::InvalidQuery("query_bytes")));
         }
         let selection = crate::imported_reference_query::selection_binding(
-            self.reader.admission.request().snapshot(),
+            self.reader.original,
             &self.reader.installation,
             self.reader.input,
         )
@@ -254,7 +249,7 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
         };
         let mut first_failure = None;
         let result = query_knowledge_vector_snapshots_guarded(
-            self.reader.admission.request().snapshot(),
+            self.reader.original,
             &self.capture,
             identity,
             current_inputs,
@@ -263,7 +258,7 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
             || external_failure(self.recheck(), &mut first_failure),
             |body, summary, remaining| {
                 crate::search::render_preview(
-                    self.reader.admission.request().snapshot(),
+                    self.reader.original,
                     body,
                     summary,
                     preview_limits,
@@ -291,14 +286,14 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
         };
         let mut first_failure = None;
         let result = query_knowledge_embedding_snapshot_source_search_guarded(
-            self.reader.admission.request().snapshot(),
+            self.reader.original,
             &self.capture,
             query,
             limits,
             || external_failure(self.recheck(), &mut first_failure),
             |body, summary, remaining| {
                 crate::search::render_preview(
-                    self.reader.admission.request().snapshot(),
+                    self.reader.original,
                     body,
                     summary,
                     preview_limits,

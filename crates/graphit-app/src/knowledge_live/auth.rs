@@ -1,28 +1,19 @@
-//! Fresh Knowledge history admission; no conversion between Runtime and USER.
-use graphit_auth::{
-    AuthError, AuthenticatedCaller, Permission, UserKnowledgeReadAdmission,
-    UserKnowledgeWriteAdmission,
-};
+//! Knowledge history access for the installation owner or one USER namespace.
+use graphit_auth::{AuthError, Permission, Principal, authorize};
 use graphit_core::{
     artifact_store::{PublicationScope, StoreOwner},
     module_settings::Module,
 };
 use graphit_daemon::auth_startup::DaemonAuth;
 use graphit_hub::policy::RequestContext;
-use std::{io, sync::Arc};
-
-enum Authority<'a> {
-    Service(Box<AuthenticatedCaller<'a>>),
-    User {
-        read: &'a UserKnowledgeReadAdmission<'a>,
-        write: Option<&'a UserKnowledgeWriteAdmission<'a>>,
-    },
-}
+use std::io;
 
 pub(crate) struct Access<'a> {
     original: &'a RequestContext<'a>,
     scope: PublicationScope,
-    authority: Authority<'a>,
+    principal: Principal,
+    /// USER history needs the USER permissions in addition to Knowledge ones.
+    user: bool,
 }
 impl<'a> Access<'a> {
     pub(crate) fn service(
@@ -31,9 +22,9 @@ impl<'a> Access<'a> {
         original: &'a RequestContext<'a>,
     ) -> io::Result<Self> {
         original.check()?;
-        let caller = auth
+        let principal = auth
             .issuer()
-            .authenticate_runtime(credential, original)
+            .authenticate_runtime(credential)
             .map_err(auth_error)?;
         let scope = auth.installation();
         if !matches!(scope.owner(), StoreOwner::Installation { .. }) {
@@ -42,31 +33,25 @@ impl<'a> Access<'a> {
         let value = Self {
             original,
             scope: scope.clone(),
-            authority: Authority::Service(Box::new(caller)),
+            principal,
+            user: false,
         };
         value.read()?;
         Ok(value)
     }
     pub(crate) fn user(
-        read: &'a UserKnowledgeReadAdmission<'a>,
-        write: Option<&'a UserKnowledgeWriteAdmission<'a>>,
+        principal: &Principal,
+        original: &'a RequestContext<'a>,
     ) -> io::Result<Self> {
-        let original = read.request().map_err(auth_error)?;
-        let captured = read.user().map_err(auth_error)?;
-        if !matches!(captured.owner(), StoreOwner::User { .. }) {
+        let scope = principal.user().map_err(auth_error)?;
+        if !matches!(scope.owner(), StoreOwner::User { .. }) {
             return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        if let Some(write) = write {
-            let other = write.request().map_err(auth_error)?;
-            let write_scope = write.user().map_err(auth_error)?;
-            if !Arc::ptr_eq(original.snapshot(), other.snapshot()) || write_scope != captured {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
         }
         let value = Self {
             original,
-            scope: captured.clone(),
-            authority: Authority::User { read, write },
+            scope: scope.clone(),
+            principal: principal.clone(),
+            user: true,
         };
         value.read()?;
         Ok(value)
@@ -79,32 +64,17 @@ impl<'a> Access<'a> {
     }
     pub(crate) fn read(&self) -> io::Result<()> {
         self.original.check()?;
-        match &self.authority {
-            Authority::Service(caller) => {
-                caller
-                    .authorize(Permission::Read(Module::Knowledge))
-                    .map_err(auth_error)?;
-            }
-            Authority::User { read, .. } => read.recheck().map_err(auth_error)?,
+        if self.user {
+            authorize(&self.principal, Permission::ReadUser).map_err(auth_error)?;
         }
-        self.original.check()
+        authorize(&self.principal, Permission::Read(Module::Knowledge)).map_err(auth_error)
     }
     pub(crate) fn write(&self) -> io::Result<()> {
         self.read()?;
-        match &self.authority {
-            Authority::Service(caller) => {
-                caller
-                    .authorize(Permission::MutateModule(Module::Knowledge))
-                    .map_err(auth_error)?;
-            }
-            Authority::User { write, .. } => {
-                write
-                    .ok_or(io::ErrorKind::PermissionDenied)?
-                    .recheck()
-                    .map_err(auth_error)?;
-            }
+        if self.user {
+            authorize(&self.principal, Permission::MutateUser).map_err(auth_error)?;
         }
-        self.original.check()
+        authorize(&self.principal, Permission::MutateModule(Module::Knowledge)).map_err(auth_error)
     }
 }
 
@@ -112,9 +82,8 @@ fn auth_error(error: AuthError) -> io::Error {
     let kind = match error {
         AuthError::Denied | AuthError::Expired => io::ErrorKind::PermissionDenied,
         AuthError::Request => io::ErrorKind::Interrupted,
-        AuthError::Invalid | AuthError::InvalidSetting(_) => io::ErrorKind::InvalidInput,
-        AuthError::Limit => io::ErrorKind::FileTooLarge,
-        AuthError::Entropy | AuthError::State | AuthError::Io => io::ErrorKind::Other,
+        AuthError::Invalid => io::ErrorKind::InvalidInput,
+        AuthError::Unavailable => io::ErrorKind::Other,
     };
     io::Error::new(kind, error)
 }

@@ -1,27 +1,18 @@
 use super::{history, model::FoldAttributeObservation, native, revision, rows, write, *};
 use crate::memory_attributes::{MemoryAttributes, merge_attributes};
 use futures::TryStreamExt;
-use graphit_auth::{ProjectReadAdmission, ProjectWriteAdmission};
+use graphit_auth::Principal;
 use graphit_core::{file_io::SnapshotContext, project_identity::ProjectId};
 use graphit_data::{lance_branch_store::BranchSnapshot, lance_module_store::StoreError};
 use std::{collections::HashSet, sync::Arc};
 
+/// Automatic folds read Memory and write it under the fence.
 fn check_pair(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
 ) -> Result<(), MemoryStoreError> {
-    native::check_read(original, read)?;
-    native::WritePolicy::Fenced.check(original, write)?;
-    let r = read.project()?;
-    let w = write.project()?;
-    if native::project_id(r.scope)? != native::project_id(w.scope)?
-        || r.version.version() != w.version.version()
-        || r.scope.runtime_root() != w.scope.runtime_root()
-    {
-        return Err(MemoryStoreError::WrongAdmission);
-    }
-    Ok(())
+    native::check_read(original, admission)?;
+    native::WritePolicy::Fenced.check(original, admission)
 }
 
 pub(crate) fn validate_input(
@@ -216,7 +207,7 @@ pub(crate) fn delete_operation(
 async fn observe_fold(
     pin: &BranchSnapshot,
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     input: &FoldMemories,
     limits: MemoryStoreWriteLimits,
     before: impl Fn() -> Result<(), MemoryStoreError>,
@@ -286,12 +277,11 @@ async fn observe_fold(
 async fn commit(
     capture: &write::WritePin,
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     batches: Vec<arrow_array::RecordBatch>,
 ) -> Result<u64, MemoryStoreError> {
     let before = || {
-        check_pair(original, read, admission)?;
+        check_pair(original, admission)?;
         capture.check(original, admission)
     };
     before()?;
@@ -350,24 +340,23 @@ impl NativeMemoryStore {
     /// Preserve the actual derived survivor and archive all selected removals in one SDK delta.
     pub async fn automatic_fold(
         original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         input: FoldMemories,
         limits: MemoryStoreWriteLimits,
     ) -> Result<MemoryFoldReceipt, MemoryStoreError> {
-        check_pair(original, read, admission)?;
+        check_pair(original, admission)?;
         validate_input(original, &input, limits.max_input_bytes.get())?;
         let capture = write::acquire_with_check(
             original,
             admission,
             false,
             native::WritePolicy::Fenced,
-            || check_pair(original, read, admission),
+            || check_pair(original, admission),
         )
         .await?
         .ok_or(MemoryStoreError::NotFound)?;
         let before = || {
-            check_pair(original, read, admission)?;
+            check_pair(original, admission)?;
             capture.check(original, admission)
         };
         if let Some(receipt) =
@@ -442,7 +431,7 @@ impl NativeMemoryStore {
             rows::mutation_batch(&survivor.creation, &anchor, limits)?,
         );
         before()?;
-        let version = commit(&capture, original, read, admission, batches).await?;
+        let version = commit(&capture, original, admission, batches).await?;
         for effect in &mut removed {
             effect.sdk_version = Some(version);
         }
@@ -454,22 +443,21 @@ impl NativeMemoryStore {
     /// Observe the whole exact group; current live members are unnecessary after a committed fold.
     pub async fn reobserve_automatic_fold(
         original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         input: FoldMemories,
         limits: MemoryStoreWriteLimits,
     ) -> Result<Option<MemoryFoldReceipt>, MemoryStoreError> {
-        check_pair(original, read, admission)?;
+        check_pair(original, admission)?;
         validate_input(original, &input, limits.max_input_bytes.get())?;
         let Some(capture) =
-            native::read_pin_with_check(original, read, || check_pair(original, read, admission))
+            native::read_pin_with_check(original, admission, || check_pair(original, admission))
                 .await?
         else {
-            check_pair(original, read, admission)?;
+            check_pair(original, admission)?;
             return Ok(None);
         };
         let before = || {
-            check_pair(original, read, admission)?;
+            check_pair(original, admission)?;
             original.check()?;
             Ok(())
         };
@@ -478,13 +466,12 @@ impl NativeMemoryStore {
     /// Automatic bare deletion protects both flags and the final active record under the Writer.
     pub async fn automatic_delete(
         original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         id: MemoryId,
         input: DeleteMemory,
         limits: MemoryStoreWriteLimits,
     ) -> Result<AutomaticDeleteOutcome, MemoryStoreError> {
-        check_pair(original, read, admission)?;
+        check_pair(original, admission)?;
         let project = admission.project()?;
         let project_id = native::project_id(project.scope)?;
         let operation = MemoryMutation::AutomaticDelete(input);
@@ -499,12 +486,12 @@ impl NativeMemoryStore {
             admission,
             false,
             native::WritePolicy::Fenced,
-            || check_pair(original, read, admission),
+            || check_pair(original, admission),
         )
         .await?
         .ok_or(MemoryStoreError::NotFound)?;
         let before = || {
-            check_pair(original, read, admission)?;
+            check_pair(original, admission)?;
             capture.check(original, admission)
         };
         if let Some(found) = revision::lookup_attempt(
@@ -558,22 +545,21 @@ impl NativeMemoryStore {
             operation,
         )?;
         let batch = rows::mutation_batch(&chain.creation, &event, limits)?;
-        let version = commit(&capture, original, read, admission, vec![batch]).await?;
+        let version = commit(&capture, original, admission, vec![batch]).await?;
         Ok(AutomaticDeleteOutcome::Deleted(effect(
             &event,
             Some(version),
         )))
     }
-    /// Read-only exact observation, requiring current legitimate read and fenced write admissions.
+    /// Read-only exact observation, requiring Memory read and fenced write permissions.
     pub async fn reobserve_automatic_delete(
         original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         id: MemoryId,
         input: DeleteMemory,
         limits: MemoryStoreWriteLimits,
     ) -> Result<Option<AutomaticMemoryEffect>, MemoryStoreError> {
-        check_pair(original, read, admission)?;
+        check_pair(original, admission)?;
         let operation = MemoryMutation::AutomaticDelete(input);
         revision::validate(
             original,
@@ -582,14 +568,14 @@ impl NativeMemoryStore {
             limits.max_input_bytes.get(),
         )?;
         let Some(capture) =
-            native::read_pin_with_check(original, read, || check_pair(original, read, admission))
+            native::read_pin_with_check(original, admission, || check_pair(original, admission))
                 .await?
         else {
-            check_pair(original, read, admission)?;
+            check_pair(original, admission)?;
             return Ok(None);
         };
         let before = || {
-            check_pair(original, read, admission)?;
+            check_pair(original, admission)?;
             original.check()?;
             Ok(())
         };

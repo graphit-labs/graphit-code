@@ -32,7 +32,6 @@ hex.workspace = true
 aws-lc-rs = "=1.18.1"
 graphit-fs = { path = "../graphit-fs" }
 graphit-http = { path = "../graphit-http" }
-graphit-core = { path = "../graphit-core", features = ["auth-test-support"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 

@@ -1,4 +1,4 @@
-//! Readonly Live tools. Selectors and renderer declarations are never admissions.
+//! Readonly Live tools. Selectors and renderer declarations never grant access.
 #![cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 
 mod ast;
@@ -13,7 +13,7 @@ use crate::{
         ReadContextsSnapshot, Session, SessionState,
     },
     live_agent_read::{self, Command, Output, ReadContext},
-    reference_explorer::{self, Identity, Resources, SourceKey},
+    reference_explorer::{self, Resources, SourceKey},
 };
 use graphit_hub::policy::RequestContext;
 use rmcp::model::{CallToolRequestParams, CallToolResult, Tool};
@@ -27,7 +27,7 @@ pub(crate) const GET: &str = "graphit_knowledge_get";
 pub(crate) const SEARCH: &str = "graphit_knowledge_search";
 
 /// The Source resolver supplies this association from the selected installation.
-/// Both fields are data; the caller retains its captures and every call admits anew.
+/// Both fields are data; every call authorizes its own reads.
 pub(crate) struct SelectedContext<'a> {
     pub selection: &'a ArtifactSelection,
     pub source: &'a SourceKey,
@@ -36,7 +36,8 @@ pub(crate) struct SelectedContext<'a> {
 pub(crate) struct CallContext<'a> {
     pub resources: &'a Resources<'a>,
     pub backend: &'a graphit_auth::broker::project_access::BrokerProjectAccess,
-    pub identity: Identity<'a>,
+    /// The signed-in Web user who owns the run.
+    pub principal: &'a graphit_auth::Principal,
     pub original: &'a RequestContext<'a>,
     pub access: &'a Access<'a>,
     pub live: &'a LiveSessionService,
@@ -56,7 +57,6 @@ pub(crate) enum Error {
     Read(reference_explorer::Failure),
     Knowledge(foreground_knowledge::Failure),
     Live(LiveError),
-    Web(graphit_auth::broker::BrokerError),
     ContextChanged,
 }
 impl Error {
@@ -64,11 +64,6 @@ impl Error {
         let code = match self {
             Self::ContextChanged => "context_changed",
             Self::Read(error) => error.response().1,
-            Self::Web(error) => match error {
-                graphit_auth::broker::BrokerError::Cancelled => "cancelled",
-                graphit_auth::broker::BrokerError::Deadline => "deadline",
-                _ => "authentication_or_permission_denied",
-            },
             Self::Knowledge(error) => match error {
                 foreground_knowledge::Failure::Semantic(error) => {
                     foreground_knowledge::search::semantic_response(error).1
@@ -187,17 +182,7 @@ impl CallContext<'_> {
             return Err(io::Error::from(io::ErrorKind::Interrupted).into());
         }
         self.resources.check(self.original)?;
-        if !std::sync::Arc::ptr_eq(self.original.snapshot(), self.access.original().snapshot()) {
-            return Err(invalid("different_live_original"));
-        }
         self.access.read()?;
-        let (caller, verifier, _) = self.identity;
-        caller
-            .check(
-                verifier,
-                graphit_auth::broker::BrokerRequestContext::new(self.original.snapshot()),
-            )
-            .map_err(Error::Web)?;
         if !(self.allowed)() {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
         }
@@ -416,7 +401,7 @@ pub(crate) async fn call(
     let reader = ReadContext {
         resources: context.resources,
         backend: context.backend,
-        identity: context.identity,
+        principal: context.principal,
         original: context.original,
         access: context.access,
         live: context.live,

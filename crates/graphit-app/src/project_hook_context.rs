@@ -1,5 +1,5 @@
 //! Compose one readonly PROJECT hook context from captured inputs and real SDK admissions.
-use graphit_auth::{AuthError, ProjectReadAdmission};
+use graphit_auth::{AuthError, Principal};
 use graphit_core::{
     file_io::SnapshotContext,
     module_settings::{Module, ModuleSettings},
@@ -62,7 +62,6 @@ pub enum HookContextError {
     ReservedVariable,
     UnsupportedEvent,
     ProjectVersionMismatch,
-    ProjectScopeMismatch,
 }
 impl fmt::Debug for HookContextError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -85,7 +84,6 @@ impl fmt::Debug for HookContextError {
             Self::ReservedVariable => "HookContextError::ReservedVariable",
             Self::UnsupportedEvent => "HookContextError::UnsupportedEvent",
             Self::ProjectVersionMismatch => "HookContextError::ProjectVersionMismatch",
-            Self::ProjectScopeMismatch => "HookContextError::ProjectScopeMismatch",
         })
     }
 }
@@ -290,7 +288,7 @@ fn render(
 }
 
 fn check_version(
-    admission: &ProjectReadAdmission<'_>,
+    admission: &Principal,
     input: &ProjectHookInput<'_>,
 ) -> Result<(), HookContextError> {
     let version = admission
@@ -307,31 +305,13 @@ fn check_version(
     Ok(())
 }
 
-fn check_project_pair(
-    memory: &ProjectReadAdmission<'_>,
-    task: &ProjectReadAdmission<'_>,
-) -> Result<(), HookContextError> {
-    let memory = memory.project().map_err(HookContextError::Auth)?;
-    let task = task.project().map_err(HookContextError::Auth)?;
-    if memory.scope.owner() != task.scope.owner()
-        || memory.scope.owner_root() != task.scope.owner_root()
-        || memory.scope.runtime_root() != task.scope.runtime_root()
-        || memory.scope.brand().key() != task.scope.brand().key()
-        || memory.version.version() != task.version.version()
-        || memory.version.lance_branch() != task.version.lance_branch()
-    {
-        return Err(HookContextError::ProjectScopeMismatch);
-    }
-    Ok(())
-}
-
 /// Returns a complete native codec payload; the caller consumes its official channel.
 /// Kiro uses the current native V3 profile hooks.
 pub async fn render_project_hook(
     original: &RequestContext<'_>,
     input: ProjectHookInput<'_>,
-    memory: Option<(&ProjectReadAdmission<'_>, MemoryStoreReadLimits)>,
-    task: Option<(&ProjectReadAdmission<'_>, TaskStoreReadLimits)>,
+    memory: Option<(&Principal, MemoryStoreReadLimits)>,
+    task: Option<(&Principal, TaskStoreReadLimits)>,
 ) -> Result<EncodedOutput, HookContextError> {
     render_captured_hook(original, input, memory, task, None, None).await
 }
@@ -339,8 +319,8 @@ pub async fn render_project_hook(
 pub(crate) async fn render_captured_hook(
     original: &RequestContext<'_>,
     input: ProjectHookInput<'_>,
-    memory: Option<(&ProjectReadAdmission<'_>, MemoryStoreReadLimits)>,
-    task: Option<(&ProjectReadAdmission<'_>, TaskStoreReadLimits)>,
+    memory: Option<(&Principal, MemoryStoreReadLimits)>,
+    task: Option<(&Principal, TaskStoreReadLimits)>,
     user: Option<UserContext<'_>>,
     sources: Option<&crate::instruction_overrides::InstructionSources<'_>>,
 ) -> Result<EncodedOutput, HookContextError> {
@@ -387,14 +367,7 @@ pub(crate) async fn render_captured_hook(
     }) {
         return Err(HookContextError::ReservedVariable);
     }
-    if input.modules.enabled(Module::Memory) {
-        let (memory_admission, _) = memory.ok_or(HookContextError::MissingMemoryAdmission)?;
-        if input.task_context.is_some() && input.modules.enabled(Module::Task) {
-            let (task_admission, _) = task.ok_or(HookContextError::MissingTaskAdmission)?;
-            check_project_pair(memory_admission, task_admission)?;
-        }
-    }
-    let (task_state, task_json, task_admission) = if let Some(selection) = input.task_context {
+    let (task_state, task_json) = if let Some(selection) = input.task_context {
         if input.modules.enabled(Module::Task) {
             let (admission, limits) = task.ok_or(HookContextError::MissingTaskAdmission)?;
             check_version(admission, &input)?;
@@ -402,15 +375,14 @@ pub(crate) async fn render_captured_hook(
             (
                 "loaded",
                 encode_json(original.snapshot(), &context, &input)?,
-                Some(admission),
             )
         } else {
-            ("disabled", String::new(), None)
+            ("disabled", String::new())
         }
     } else {
-        ("unselected", String::new(), None)
+        ("unselected", String::new())
     };
-    let (state, memories, admission) = if input.modules.enabled(Module::Memory) {
+    let (state, memories) = if input.modules.enabled(Module::Memory) {
         let (admission, limits) = memory.ok_or(HookContextError::MissingMemoryAdmission)?;
         check_version(admission, &input)?;
         match NativeMemoryStore::list(
@@ -425,7 +397,7 @@ pub(crate) async fn render_captured_hook(
         .await
         .map_err(|e| HookContextError::Memory(Box::new(e)))?
         {
-            MemoryListRead::NoCorpus => ("no_corpus", Vec::new(), Some(admission)),
+            MemoryListRead::NoCorpus => ("no_corpus", Vec::new()),
             MemoryListRead::Published { memories, .. } => (
                 if memories.is_empty() {
                     "empty"
@@ -433,11 +405,10 @@ pub(crate) async fn render_captured_hook(
                     "loaded"
                 },
                 memories,
-                Some(admission),
             ),
         }
     } else {
-        ("disabled", Vec::new(), None)
+        ("disabled", Vec::new())
     };
     let (user_state, user_memories) = match user {
         None => ("unselected", &[][..]),
@@ -524,12 +495,6 @@ pub(crate) async fn render_captured_hook(
         &output,
     )
     .map_err(HookContextError::Output)?;
-    if let Some(admission) = admission {
-        admission.recheck().map_err(HookContextError::Auth)?;
-    }
-    if let Some(admission) = task_admission {
-        admission.recheck().map_err(HookContextError::Auth)?;
-    }
     original.remaining().map_err(HookContextError::Request)?;
     Ok(encoded)
 }

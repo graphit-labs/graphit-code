@@ -1,6 +1,6 @@
 use super::super::write::tests::fixture::*;
 use super::*;
-use graphit_auth::{Permission, ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};
+use graphit_auth::{Permission, Principal};
 use graphit_core::{file_lock::Cancellation, module_settings::Module};
 use graphit_hub::native::Role;
 use std::{cell::Cell, error::Error, num::NonZeroU128};
@@ -9,26 +9,10 @@ const PERMISSIONS: [Permission; 2] = [
     Permission::Read(Module::Memory),
     Permission::WriteFencedMemory,
 ];
+/// A Dream role principal: reads Memory and writes it under the fence.
 macro_rules! admissions {
-    ($f:ident,$ctx:ident,$issuer:ident,$authority:ident,$grant:ident,$read:ident,$write:ident,$bearer:ident,$credential:ident,$run:ident,$admin:ident) => {
-        let $issuer = $f.issuer(&$ctx);
-        let ($bearer, $credential, $run, $admin) =
-            $f.issue_role_for(&$issuer, &$ctx, $f.scope(), Role::Dream, &PERMISSIONS);
-        let $grant = $issuer
-            .verify(
-                $bearer.expose_for_transport(),
-                &$credential,
-                $f.scope(),
-                &$ctx,
-            )
-            .unwrap();
-        let $authority = ProjectRecordAuthority::new(&$issuer);
-        let $read = $authority
-            .admit_read(&$grant, &$ctx, ProjectReadModule::Memory)
-            .unwrap();
-        let $write = $authority
-            .admit_write(&$grant, &$ctx, ProjectWriteOperation::FencedMemory)
-            .unwrap();
+    ($f:ident,$p:ident) => {
+        let $p = $f.role(&$f.issuer(), Role::Dream, &PERMISSIONS);
     };
 }
 fn fenced(key: &str) -> FencedCreateMemory {
@@ -68,14 +52,13 @@ fn proposal(a: &Memory, b: &Memory) -> FoldMemories {
 async fn group_batches(
     capture: &write::WritePin,
     ctx: &graphit_hub::policy::RequestContext<'_>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    write: &Principal,
     input: &FoldMemories,
 ) -> Vec<arrow_array::RecordBatch> {
     let project = write.project().unwrap();
     let id = native::project_id(project.scope).unwrap();
     let before = || {
-        check_pair(ctx.snapshot(), read, write)?;
+        check_pair(ctx.snapshot(), write)?;
         capture.check(ctx.snapshot(), write)
     };
     let a = live_chain(
@@ -145,9 +128,7 @@ async fn automatic_real_sdk_predecessor_conflict_leaves_entire_group_unpublished
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, admission, bearer, credential, _run, _admin
-    );
+    admissions!(f, admission);
     let a =
         NativeMemoryStore::fenced_create(ctx.snapshot(), &admission, fenced("a"), write_limits())
             .await
@@ -157,7 +138,7 @@ async fn automatic_real_sdk_predecessor_conflict_leaves_entire_group_unpublished
             .await
             .unwrap();
     let input = proposal(&a, &b);
-    let creation = NativeMemoryStore::get(ctx.snapshot(), &read, a.id, read_limits())
+    let creation = NativeMemoryStore::get(ctx.snapshot(), &admission, a.id, read_limits())
         .await
         .unwrap()
         .unwrap()
@@ -167,7 +148,7 @@ async fn automatic_real_sdk_predecessor_conflict_leaves_entire_group_unpublished
         &admission,
         false,
         native::WritePolicy::Fenced,
-        || check_pair(ctx.snapshot(), &read, &admission),
+        || check_pair(ctx.snapshot(), &admission),
     )
     .await
     .unwrap()
@@ -175,7 +156,7 @@ async fn automatic_real_sdk_predecessor_conflict_leaves_entire_group_unpublished
     let pending = capture
         .pin
         .prepare_merge(
-            group_batches(&capture, &ctx, &read, &admission, &input).await,
+            group_batches(&capture, &ctx, &admission, &input).await,
             vec!["row_key".into()],
         )
         .await
@@ -196,7 +177,7 @@ async fn automatic_real_sdk_predecessor_conflict_leaves_entire_group_unpublished
         .await
         .unwrap();
     let result = write::publish_version(pending, || {
-        check_pair(ctx.snapshot(), &read, &admission)?;
+        check_pair(ctx.snapshot(), &admission)?;
         capture.check(ctx.snapshot(), &admission)
     })
     .await;
@@ -206,14 +187,14 @@ async fn automatic_real_sdk_predecessor_conflict_leaves_entire_group_unpublished
     assert_eq!(failure.recovery_key(), &recovery);
     assert!(failure.source().is_some());
     drop(capture);
-    let current = NativeMemoryStore::get(ctx.snapshot(), &read, a.id, read_limits())
+    let current = NativeMemoryStore::get(ctx.snapshot(), &admission, a.id, read_limits())
         .await
         .unwrap()
         .unwrap();
     let version = current.generation.sdk_version;
     assert_eq!(current.memory, a);
     assert_eq!(
-        NativeMemoryStore::get(ctx.snapshot(), &read, b.id, read_limits())
+        NativeMemoryStore::get(ctx.snapshot(), &admission, b.id, read_limits())
             .await
             .unwrap()
             .unwrap()
@@ -223,7 +204,6 @@ async fn automatic_real_sdk_predecessor_conflict_leaves_entire_group_unpublished
     assert!(
         NativeMemoryStore::reobserve_automatic_fold(
             ctx.snapshot(),
-            &read,
             &admission,
             input,
             write_limits()
@@ -233,7 +213,7 @@ async fn automatic_real_sdk_predecessor_conflict_leaves_entire_group_unpublished
         .is_none()
     );
     assert_eq!(
-        NativeMemoryStore::get(ctx.snapshot(), &read, a.id, read_limits())
+        NativeMemoryStore::get(ctx.snapshot(), &admission, a.id, read_limits())
             .await
             .unwrap()
             .unwrap()
@@ -244,14 +224,12 @@ async fn automatic_real_sdk_predecessor_conflict_leaves_entire_group_unpublished
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn automatic_real_confirmed_group_cancel_or_revoke_then_fresh_read_only_observation() {
-    for revoke in [false, true] {
+async fn automatic_real_confirmed_group_cancel_then_fresh_read_only_observation() {
+    {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx, "main");
-        admissions!(
-            f, ctx, issuer, authority, grant, read, admission, bearer, credential, run, admin
-        );
+        admissions!(f, admission);
         let a = NativeMemoryStore::fenced_create(
             ctx.snapshot(),
             &admission,
@@ -274,7 +252,7 @@ async fn automatic_real_confirmed_group_cancel_or_revoke_then_fresh_read_only_ob
             &admission,
             false,
             native::WritePolicy::Fenced,
-            || check_pair(ctx.snapshot(), &read, &admission),
+            || check_pair(ctx.snapshot(), &admission),
         )
         .await
         .unwrap()
@@ -282,27 +260,19 @@ async fn automatic_real_confirmed_group_cancel_or_revoke_then_fresh_read_only_ob
         let pending = capture
             .pin
             .prepare_merge(
-                group_batches(&capture, &ctx, &read, &admission, &input).await,
+                group_batches(&capture, &ctx, &admission, &input).await,
                 vec!["row_key".into()],
             )
             .await
             .unwrap();
         let version = capture.pin.version() + 1;
-        let secret =
-            std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-        let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-        let parent = issuer.admin_parent(&caller, &admin).unwrap();
         let checks = Cell::new(0);
         let result = write::publish_version(pending, || {
             checks.set(checks.get() + 1);
             if checks.get() == 2 {
-                if revoke {
-                    issuer.revoke(&parent, &bearer).unwrap();
-                } else {
-                    cancel.cancel();
-                }
+                cancel.cancel();
             }
-            check_pair(ctx.snapshot(), &read, &admission)?;
+            check_pair(ctx.snapshot(), &admission)?;
             capture.check(ctx.snapshot(), &admission)
         })
         .await;
@@ -314,49 +284,13 @@ async fn automatic_real_confirmed_group_cancel_or_revoke_then_fresh_read_only_ob
             panic!("actual confirmed group")
         };
         assert_eq!(confirmed, version);
-        assert!(if revoke {
-            matches!(cause.as_ref(), MemoryStoreError::Auth(_))
-        } else {
-            matches!(cause.as_ref(), MemoryStoreError::Request(_))
-        });
+        assert!(matches!(cause.as_ref(), MemoryStoreError::Request(_)));
         drop(capture);
         let fresh_cancel = Cancellation::default();
         let fresh = request(&fresh_cancel);
-        let fresh_bearer = if revoke {
-            assert!(
-                issuer
-                    .verify(
-                        bearer.expose_for_transport(),
-                        &credential,
-                        f.scope(),
-                        &fresh
-                    )
-                    .is_err()
-            );
-            issuer
-                .issue(&parent, &run, &credential, &PERMISSIONS, &f.scope())
-                .unwrap()
-        } else {
-            bearer
-        };
-        let fresh_grant = issuer
-            .verify(
-                fresh_bearer.expose_for_transport(),
-                &credential,
-                f.scope(),
-                &fresh,
-            )
-            .unwrap();
-        let fresh_read = authority
-            .admit_read(&fresh_grant, &fresh, ProjectReadModule::Memory)
-            .unwrap();
-        let fresh_write = authority
-            .admit_write(&fresh_grant, &fresh, ProjectWriteOperation::FencedMemory)
-            .unwrap();
         let observation = NativeMemoryStore::reobserve_automatic_fold(
             fresh.snapshot(),
-            &fresh_read,
-            &fresh_write,
+            &admission,
             input.clone(),
             write_limits(),
         )
@@ -368,7 +302,7 @@ async fn automatic_real_confirmed_group_cancel_or_revoke_then_fresh_read_only_ob
         assert!(observation.survivor.sdk_version.is_none());
         assert!(observation.removed[0].sdk_version.is_none());
         assert!(
-            NativeMemoryStore::get(fresh.snapshot(), &fresh_read, b.id, read_limits())
+            NativeMemoryStore::get(fresh.snapshot(), &admission, b.id, read_limits())
                 .await
                 .unwrap()
                 .is_none()
@@ -376,8 +310,7 @@ async fn automatic_real_confirmed_group_cancel_or_revoke_then_fresh_read_only_ob
         assert_eq!(
             NativeMemoryStore::automatic_fold(
                 fresh.snapshot(),
-                &fresh_read,
-                &fresh_write,
+                &admission,
                 input,
                 write_limits()
             )
@@ -386,7 +319,7 @@ async fn automatic_real_confirmed_group_cancel_or_revoke_then_fresh_read_only_ob
             observation
         );
         assert_eq!(
-            NativeMemoryStore::get(fresh.snapshot(), &fresh_read, a.id, read_limits())
+            NativeMemoryStore::get(fresh.snapshot(), &admission, a.id, read_limits())
                 .await
                 .unwrap()
                 .unwrap()
@@ -394,106 +327,5 @@ async fn automatic_real_confirmed_group_cancel_or_revoke_then_fresh_read_only_ob
                 .sdk_version,
             version
         );
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn automatic_capture_rechecks_independent_grants_after_acquisition_boundary() {
-    for writer_capture in [true, false] {
-        let cancel = Cancellation::default();
-        let ctx = request(&cancel);
-        let f = Fixture::new(&ctx, "main");
-        admissions!(
-            f,
-            ctx,
-            issuer,
-            authority,
-            grant,
-            _seed_read,
-            _seed_write,
-            _seed_bearer,
-            credential,
-            run,
-            admin
-        );
-        let secret =
-            std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-        let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-        let parent = issuer.admin_parent(&caller, &admin).unwrap();
-        let read_bearer = issuer
-            .issue(
-                &parent,
-                &run,
-                &credential,
-                &[Permission::Read(Module::Memory)],
-                &f.scope(),
-            )
-            .unwrap();
-        let write_bearer = issuer
-            .issue(
-                &parent,
-                &run,
-                &credential,
-                &[Permission::WriteFencedMemory],
-                &f.scope(),
-            )
-            .unwrap();
-        let read_grant = issuer
-            .verify(
-                read_bearer.expose_for_transport(),
-                &credential,
-                f.scope(),
-                &ctx,
-            )
-            .unwrap();
-        let write_grant = issuer
-            .verify(
-                write_bearer.expose_for_transport(),
-                &credential,
-                f.scope(),
-                &ctx,
-            )
-            .unwrap();
-        let read = authority
-            .admit_read(&read_grant, &ctx, ProjectReadModule::Memory)
-            .unwrap();
-        let admission = authority
-            .admit_write(&write_grant, &ctx, ProjectWriteOperation::FencedMemory)
-            .unwrap();
-        let checks = Cell::new(0);
-        let paired = || {
-            checks.set(checks.get() + 1);
-            if checks.get() == 2 {
-                issuer
-                    .revoke(
-                        &parent,
-                        if writer_capture {
-                            &read_bearer
-                        } else {
-                            &write_bearer
-                        },
-                    )
-                    .unwrap();
-            }
-            check_pair(ctx.snapshot(), &read, &admission)
-        };
-        let denied = if writer_capture {
-            write::acquire_with_check(
-                ctx.snapshot(),
-                &admission,
-                false,
-                native::WritePolicy::Fenced,
-                paired,
-            )
-            .await
-            .err()
-        } else {
-            native::read_pin_with_check(ctx.snapshot(), &read, paired)
-                .await
-                .err()
-        };
-        assert!(matches!(denied, Some(MemoryStoreError::Auth(_))));
-        assert_eq!(checks.get(), 2);
-        assert!(!f.project.runtime_root().join("memory").exists());
     }
 }

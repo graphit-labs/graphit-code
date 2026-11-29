@@ -65,7 +65,6 @@ async fn watcher_admits_file_delta_while_previous_nn_request_is_unanswered() -> 
             base: ConfigSnapshot::new(source.policy().installation.brand(), [])?,
             policy: owner.policy.clone(),
 
-            binding: NativeBinding::KiroV3,
             environment: vec![("PATH".into(), no_docker.path().as_os_str().to_owned())],
         },
         original.snapshot(),
@@ -353,14 +352,13 @@ async fn export_and_read_current_package(
     let selected_source = tokio::task::block_in_place(|| -> TestResult<String> {
         let id = ArtifactId::new("fixture/progressive-ast", projection)?;
         let version = ConcreteVersion::new("after-delta", projection)?;
-        let graph = graphit_ast::imported_graph::open_imported_graph_runtime(
-            auth.issuer(),
-            credential,
+        let principal = auth.issuer().authenticate_runtime(credential)?;
+        let graph = graphit_ast::imported_graph::open_imported_graph(
+            &principal,
             graphit_ast::imported_graph::ImportedGraphInput {
                 registry: &source.policy().registry,
                 id: &id,
                 version: &version,
-                installation: auth.installation(),
                 file_policy: &source.policy().file,
                 read_limits: source.policy().read,
                 graph_policy: source.policy().native_install.graph,
@@ -427,7 +425,6 @@ async fn progressive_first_file_and_incremental_mcp_reads_do_not_wait_for_eof_or
             base: ConfigSnapshot::new(source.policy().installation.brand(), [])?,
             policy: owner.policy.clone(),
 
-            binding: NativeBinding::KiroV3,
             environment: vec![("PATH".into(), no_docker.path().as_os_str().to_owned())],
         },
         original.snapshot(),
@@ -665,7 +662,6 @@ async fn progressive_oracle_targets_reconcile_intact_callers_on_subset_changes()
             base: ConfigSnapshot::new(source.policy().installation.brand(), [])?,
             policy: owner.policy.clone(),
 
-            binding: NativeBinding::KiroV3,
             environment: vec![("PATH".into(), no_docker.path().as_os_str().to_owned())],
         },
         original.snapshot(),
@@ -752,7 +748,6 @@ async fn structural_full_yields_between_files_and_prioritizes_a_later_delta_path
             base: ConfigSnapshot::new(source.policy().installation.brand(), [])?,
             policy: owner.policy.clone(),
 
-            binding: NativeBinding::KiroV3,
             environment: vec![("PATH".into(), no_docker.path().as_os_str().to_owned())],
         },
         original.snapshot(),

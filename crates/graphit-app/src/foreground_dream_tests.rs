@@ -1,8 +1,6 @@
 //! Real Foreground, Hub/Core publication, native Process/Codex wire and Auth/Records fixtures.
 use super::*;
-use graphit_auth::{
-    ProjectReadModule, ProjectRecordAuthority, ProjectSelection, ProjectWriteOperation, ScopeInput,
-};
+use graphit_auth::ProjectSelection;
 use graphit_core::{
     artifact_store::{
         ArtifactMode, ArtifactStore, PayloadMode, PayloadOverlay, PayloadPolicy, PayloadSelection,
@@ -378,54 +376,27 @@ async fn seed_project(
 ) -> Result<Vec<Memory>> {
     let stop = Cancellation::default();
     let original = owner.policy.request_context(Instant::now(), &stop)?;
-    let key = owner.auth.runtime().check(original.snapshot())?;
-    let raw = std::str::from_utf8(key.secret(original.snapshot())?)?;
     let issuer = owner.auth.issuer();
-    let caller = issuer.authenticate_runtime(raw, &original)?;
-    let session = issuer.bootstrap_admin(&caller)?;
-    let parent = issuer.admin_parent(&caller, &session)?;
     let definition = graphit_auth::RoleDefinition::tool_owned(
         Role::Scribe,
         owner.auth.installation().brand(),
         NativeBinding::Codex,
         &[Permission::WriteMemory],
         [42; 32],
-        IssuerLimits {
-            max_permissions: 32,
-            max_scope_bytes: 65536,
-            max_parent_bearer_bytes: 65536,
-        },
     )?;
-    let reference = issuer.configure_tool_owned_definition(&parent, definition)?;
     let (paths, id, version) = &owner.projects.as_ref().unwrap()[project_index];
     let captured = PublicationScope::project(paths, *id)?;
-
-    let scope = || ScopeInput {
-        installation: owner.auth.installation(),
-        project: Some(ProjectSelection {
+    let issued = issuer.issue_role(
+        &issuer.installation_principal(),
+        &definition,
+        ProjectSelection {
             scope: &captured,
             version,
-        }),
-        providers: &[],
-        binding: NativeBinding::Codex,
-        global_version: "",
-    };
-    let run = issuer.start_run(&parent, &scope(), Duration::from_secs(60))?;
-    let bearer = issuer.issue(
-        &parent,
-        &run,
-        &reference,
+        },
         &[Permission::WriteMemory],
-        &scope(),
+        Duration::from_secs(60),
     )?;
-    let grant = issuer.verify(
-        bearer.expose_for_transport(),
-        &reference,
-        scope(),
-        &original,
-    )?;
-    let authority = ProjectRecordAuthority::new(issuer);
-    let write = authority.admit_write(&grant, &original, ProjectWriteOperation::Memory)?;
+    let write = issuer.verify_role(issued.bearer.expose_for_transport())?;
     let (_, limits) = limits(owner);
     let mut records = Vec::new();
     for index in 0..count {
@@ -457,7 +428,7 @@ async fn seed_project(
             .await?,
         );
     }
-    issuer.close_run(&parent, &run)?;
+    issuer.close_run(issued.run)?;
     Ok(records)
 }
 async fn read(owner: &ForegroundSource) -> Result<Vec<Memory>> {
@@ -481,27 +452,15 @@ async fn read_records(
 ) -> Result<Vec<Memory>> {
     let stop = Cancellation::default();
     let original = policy.request_context(Instant::now(), &stop)?;
-    let key = auth.runtime().check(original.snapshot())?;
-    let caller = auth.issuer().authenticate_runtime(
-        std::str::from_utf8(key.secret(original.snapshot())?)?,
-        &original,
-    )?;
     let (paths, id, version) = project;
     let captured = PublicationScope::project(paths, *id)?;
-
-    let scope = ScopeInput {
-        installation: auth.installation(),
-        project: Some(ProjectSelection {
+    let admission = auth
+        .issuer()
+        .installation_principal()
+        .with_project(ProjectSelection {
             scope: &captured,
             version,
-        }),
-        providers: &[],
-        binding: NativeBinding::Codex,
-        global_version: "",
-    };
-    let authority = ProjectRecordAuthority::new(auth.issuer());
-    let admission =
-        authority.admit_authenticated_read(&caller, &original, scope, ProjectReadModule::Memory)?;
+        })?;
     match NativeMemoryStore::list(
         original.snapshot(),
         &admission,
@@ -843,7 +802,7 @@ async fn foreground_dream_partial_receipt_reissues_same_actor_under_real_limits(
     let memories = read(&owner).await?;
     assert_eq!(memories.len(), 3);
     let survivor = memories.iter().find(|m| m.title == "fixture-0").unwrap();
-    let (application, run, session, reference) = owner
+    let (application, _run, principal, _reference) = owner
         .dream
         .as_ref()
         .unwrap()
@@ -851,40 +810,9 @@ async fn foreground_dream_partial_receipt_reissues_same_actor_under_real_limits(
         .unwrap();
     assert!(!application.is_complete());
     assert_eq!(application.receipts().len(), 1);
-    let stop = Cancellation::default();
-    let original = owner.policy.request_context(Instant::now(), &stop)?;
-    let key = owner.auth.runtime().check(original.snapshot())?;
-    let issuer = owner.auth.issuer();
-    let caller = issuer.authenticate_runtime(
-        std::str::from_utf8(key.secret(original.snapshot())?)?,
-        &original,
-    )?;
-    let parent = issuer.admin_parent(&caller, session)?;
-    let (paths, id, version) = &owner.projects.as_ref().unwrap()[0];
-    let captured = PublicationScope::project(paths, *id)?;
-
-    let scope = || ScopeInput {
-        installation: owner.auth.installation(),
-        project: Some(ProjectSelection {
-            scope: &captured,
-            version,
-        }),
-        providers: &[],
-        binding: NativeBinding::Codex,
-        global_version: "",
-    };
-    let permissions = [
-        Permission::Read(Module::Memory),
-        Permission::WriteFencedMemory,
-    ];
-    let bearer = issuer.issue(&parent, run, reference, &permissions, &scope())?;
-    let grant = issuer.verify(bearer.expose_for_transport(), reference, scope(), &original)?;
-    let authority = ProjectRecordAuthority::new(issuer);
-    let admission =
-        authority.admit_write(&grant, &original, ProjectWriteOperation::FencedMemory)?;
     assert_eq!(
         survivor.updated_by,
-        admission.actor()?.identifier().to_string()
+        principal.actor().identifier().to_string()
     );
     assert_eq!(
         fs::read_to_string(f.temp.path().join("attempts.jsonl"))?
@@ -938,31 +866,6 @@ async fn foreground_dream_retry_budget_and_activity_during_native_are_real() -> 
     Ok(())
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn foreground_dream_deadline_keeps_auth_expiry_distinct_from_join() -> Result {
-    let mut f = Fixture::new()?;
-    f.duration = 1;
-    f.prepare().await?;
-    let mut owner = f.start("hold").await?;
-    let before = read(&owner).await?;
-    wait_attempt(&f, &mut owner, 1).await?;
-    assert!(owner.dream.as_mut().unwrap().next().await.is_err());
-    let failure = owner.shutdown().await.unwrap_err();
-    let cause = failure
-        .error
-        .get_ref()
-        .and_then(|e| e.downcast_ref::<graphit_auth::AuthError>())
-        .unwrap();
-    assert!(matches!(
-        cause,
-        graphit_auth::AuthError::Denied | graphit_auth::AuthError::Expired
-    ));
-    let owner = failure.owner.unwrap();
-    assert_eq!(read(&owner).await?, before);
-    owner.shutdown().await?;
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn foreground_dream_disabled_does_not_grant_fenced_memory() -> Result {
     use sha2::{Digest, Sha256};
     let f = Fixture::new()?;
@@ -978,14 +881,7 @@ async fn foreground_dream_disabled_does_not_grant_fenced_memory() -> Result {
         &original,
     )?;
     assert!(owner.dream.is_none());
-    let key = owner.auth.runtime().check(original.snapshot())?;
     let issuer = owner.auth.issuer();
-    let caller = issuer.authenticate_runtime(
-        std::str::from_utf8(key.secret(original.snapshot())?)?,
-        &original,
-    )?;
-    let session = issuer.bootstrap_admin(&caller)?;
-    let parent = issuer.admin_parent(&caller, &session)?;
     let graphit_core::artifact_store::StoreOwner::Installation { installation_id } =
         owner.auth.installation().owner()
     else {
@@ -1008,14 +904,23 @@ async fn foreground_dream_disabled_does_not_grant_fenced_memory() -> Result {
             Permission::WriteFencedMemory,
         ],
         Sha256::digest(body).into(),
-        IssuerLimits {
-            max_permissions: 32,
-            max_scope_bytes: 65536,
-            max_parent_bearer_bytes: 65536,
-        },
     )?;
+    let (paths, id, version) = &owner.projects.as_ref().unwrap()[0];
+    let captured = PublicationScope::project(paths, *id)?;
     assert!(matches!(
-        issuer.register_definition(&parent, definition),
+        issuer.issue_role(
+            &issuer.installation_principal(),
+            &definition,
+            ProjectSelection {
+                scope: &captured,
+                version,
+            },
+            &[
+                Permission::Read(Module::Memory),
+                Permission::WriteFencedMemory,
+            ],
+            Duration::from_secs(60),
+        ),
         Err(graphit_auth::AuthError::Denied)
     ));
     assert!(!f.temp.path().join("attempts.jsonl").exists());

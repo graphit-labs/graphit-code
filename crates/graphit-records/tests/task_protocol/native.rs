@@ -1,7 +1,7 @@
 #[path = "../task_store/fixture.rs"]
 pub(super) mod fixture;
 use fixture::*;
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};
+use graphit_auth::{AuthError, Permission};
 use graphit_core::file_lock::Cancellation;
 use graphit_records::{task_protocol::*, task_store::*};
 use serde_json::{Value, json};
@@ -13,25 +13,16 @@ macro_rules! setup {
         let cancellation = Cancellation::default();
         let $ctx = request(&cancellation);
         let $f = Fixture::new(&$ctx, "main");
-        let issuer = $f.issuer(&$ctx);
-        let (bearer, reference, _run) = $f.issue(&issuer, &$ctx);
-        let $grant = issuer
-            .verify(bearer.expose_for_transport(), &reference, $f.scope(), &$ctx)
-            .unwrap();
-        let $authority = ProjectRecordAuthority::new(&issuer);
-        let $read = $authority
-            .admit_read(&$grant, &$ctx, ProjectReadModule::Task)
-            .unwrap();
+        let $authority = $f.issuer();
+        let $grant = $f.principal(&$authority);
+        let $read = $grant.clone();
     };
 }
-/// Run one write request through its natural admission and return the JSON result.
+/// Run one write request as the fixture principal and return the JSON result.
 macro_rules! write {
     ($value:expr, $ctx:ident, $authority:ident, $grant:ident) => {{
         let request: WriteRequest = serde_json::from_value($value).unwrap();
-        let admission = $authority
-            .admit_write(&$grant, &$ctx, request.required_operation())
-            .unwrap();
-        execute_write(request, $ctx.snapshot(), &admission, write_limits())
+        execute_write(request, $ctx.snapshot(), &$grant, write_limits())
             .await
             .map(|response| serde_json::to_value(response).unwrap())
     }};
@@ -289,7 +280,7 @@ async fn admission_classes_and_invalid_saves_are_rejected() {
             .is_err()
         );
     }
-    // A note is admitted with the narrow own-task class; a save is not.
+    // A note is allowed with the narrow own-task permission; a save is not.
     let task = write!(
         json!({"operation":"save","input":{"kind":"task","session_id":session["id"],"title":"T"}}),
         ctx,
@@ -297,15 +288,17 @@ async fn admission_classes_and_invalid_saves_are_rejected() {
         grant
     )
     .unwrap();
-    let own = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::OwnTask)
-        .unwrap();
+    let own = f.role(
+        &authority,
+        graphit_hub::native::Role::Scribe,
+        &[Permission::WriteOwnTask],
+    );
     let save: WriteRequest =
         serde_json::from_value(json!({"operation":"save","input":{"id":task["id"],"title":"X"}}))
             .unwrap();
     assert!(matches!(
         execute_write(save, ctx.snapshot(), &own, write_limits()).await,
-        Err(TaskStoreError::WrongAdmission)
+        Err(TaskStoreError::Auth(AuthError::Denied))
     ));
     let note: WriteRequest =
         serde_json::from_value(json!({"operation":"note","input":{"id":task["id"],"body":"ok"}}))
@@ -313,15 +306,13 @@ async fn admission_classes_and_invalid_saves_are_rejected() {
     execute_write(note, ctx.snapshot(), &own, write_limits())
         .await
         .unwrap();
-    let broad = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Task)
-        .unwrap();
+    let broad = &grant;
     let note: WriteRequest = serde_json::from_value(
         json!({"operation":"note","input":{"id":session["id"],"kind":"lesson","body":"no"}}),
     )
     .unwrap();
     assert!(matches!(
-        execute_write(note, ctx.snapshot(), &broad, write_limits()).await,
+        execute_write(note, ctx.snapshot(), broad, write_limits()).await,
         Err(TaskStoreError::Invalid(_))
     ));
 }

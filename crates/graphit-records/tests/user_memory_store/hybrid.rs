@@ -37,8 +37,8 @@ fn published(
 }
 async fn cover(
     original: &Arc<graphit_core::file_io::SnapshotContext>,
-    read: &graphit_auth::UserReadAdmission<'_>,
-    write: &graphit_auth::UserWriteAdmission<'_>,
+    read: &graphit_auth::Principal,
+    write: &graphit_auth::Principal,
     vector: impl Fn(&MemoryEmbeddingDocument) -> Vec<f32>,
 ) {
     let UserMemoryEmbeddingCorpusRead::Published(mut corpus) =
@@ -72,7 +72,7 @@ async fn hybrid_user_absent_empty_zero_hits_and_two_channels_keep_user_generatio
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     assert_eq!(
         NativeUserMemoryStore::search_hybrid(
             ctx.snapshot(),
@@ -174,7 +174,7 @@ async fn hybrid_user_complete_channels_union_before_topk_find_below_channel_winn
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let mut records = Vec::new();
     for (key, body, mandatory, important) in [
         ("a", "needle", true, false),
@@ -247,7 +247,7 @@ async fn hybrid_user_equal_rrf_scores_sort_by_literal_memory_id() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     for key in ["one", "two"] {
         NativeUserMemoryStore::create(ctx.snapshot(), &write, input(key), write_limits())
             .await
@@ -302,7 +302,7 @@ async fn hybrid_user_archive_channel_revisions_share_current_head_and_deleted_fi
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let first =
         NativeUserMemoryStore::create(ctx.snapshot(), &write, input("archive"), write_limits())
             .await
@@ -388,7 +388,7 @@ async fn hybrid_user_missing_coverage_identity_and_fts_have_causal_outcomes() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     NativeUserMemoryStore::create(ctx.snapshot(), &write, input("cause"), write_limits())
         .await
         .unwrap();
@@ -455,27 +455,14 @@ async fn hybrid_user_missing_coverage_identity_and_fts_have_causal_outcomes() {
 }
 
 #[tokio::test]
-async fn hybrid_user_foreign_original_owner_and_late_corruption_are_errors() {
+async fn hybrid_user_foreign_owner_and_late_corruption_are_errors() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     NativeUserMemoryStore::create(ctx.snapshot(), &write, input("integrity"), write_limits())
         .await
         .unwrap();
-    let foreign = request(&cancel);
-    assert!(matches!(
-        NativeUserMemoryStore::search_hybrid(
-            foreign.snapshot(),
-            &read,
-            identity(1),
-            prepared("quartz", options(1)),
-            &[1., 0.],
-            read_limits()
-        )
-        .await,
-        Err(MemoryStoreError::DifferentRequest)
-    ));
     let good = integrity::physical_rows(&f).await;
     let mut foreign_owner = good.clone();
     foreign_owner[0] = integrity::replace_text(&good[0], "user_subject", "another principal");
@@ -523,51 +510,12 @@ async fn hybrid_user_foreign_original_owner_and_late_corruption_are_errors() {
 }
 
 #[tokio::test]
-async fn hybrid_user_guard_retired_provider_never_returns_healthy_empty() {
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
-    NativeUserMemoryStore::create(ctx.snapshot(), &write, input("retire"), write_limits())
-        .await
-        .unwrap();
-
-    let mutation = f
-        .store
-        .mutate(f.store.load(&ctx).unwrap(), &ctx, |doc, ctx| {
-            let p = doc.provider("service").unwrap();
-            let rev = p.revision();
-            let at = p.updated_at() + 1;
-            let config = p.config().clone();
-            doc.update_provider("service", config, doc.revision(), rev, at, ctx)
-        })
-        .unwrap();
-    assert_eq!(
-        mutation,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-    );
-
-    assert!(
-        NativeUserMemoryStore::search_hybrid(
-            ctx.snapshot(),
-            &read,
-            identity(1),
-            prepared("quartz", options(1)),
-            &[1., 0.],
-            read_limits()
-        )
-        .await
-        .is_err()
-    );
-}
-
-#[tokio::test]
 async fn hybrid_user_guard_expired_original_has_no_corpus_io() {
     let cancel = Cancellation::default();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     let ctx = request_until(&cancel, deadline);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, _write);
+    incoming!(f, ctx, read, _write);
     tokio::time::sleep(
         deadline.saturating_duration_since(std::time::Instant::now())
             + std::time::Duration::from_millis(20),

@@ -9,7 +9,7 @@ use super::{
 use crate::memory_store::lexical_search::HistoryView;
 use arrow_array::{Float32Array, ListArray, RecordBatch};
 use futures::TryStreamExt;
-use graphit_auth::ProjectWriteAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::{
     lance_branch_store::{BranchError, DeltaRecoveryKey, DeltaResolution, PreparedDelta},
@@ -65,15 +65,12 @@ impl NativeMemoryStore {
     /// Attach only documents actually emitted by this immutable capture, under a current writer pin.
     pub async fn attach_embeddings(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         capture: &MemoryEmbeddingCorpus,
         batch: Vec<MemoryEmbeddingAttachment>,
         limits: MemoryStoreWriteLimits,
     ) -> Result<MemoryEmbeddingAttachOutcome, MemoryStoreError> {
         native::check_write(original, admission)?;
-        if !Arc::ptr_eq(original, &capture.state.original) {
-            return Err(MemoryStoreError::DifferentRequest);
-        }
         original.check()?;
         let project = admission.project()?;
         let project_id = native::project_id(project.scope)?;
@@ -208,14 +205,17 @@ impl NativeMemoryStore {
     /// Observe the actual transaction without creating, materializing, replaying or repairing it.
     pub async fn resolve_embeddings(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         key: &DeltaRecoveryKey,
     ) -> Result<DeltaResolution, MemoryStoreError> {
         native::check_write(original, admission)?;
         let project = admission.project()?;
         let branch = project.version.lance_branch();
         let physical = (!branch.is_empty()).then_some(branch.as_str());
-        let selected = native::selection(admission.record_storage().await?, project.scope)?;
+        let selected = native::selection(
+            crate::memory_store::native::storage(admission).await?,
+            project.scope,
+        )?;
         if key.corpus_uri() != selected.uri() || key.physical_branch() != physical {
             return Err(BranchError::RecoveryBinding.into());
         }

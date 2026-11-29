@@ -12,7 +12,7 @@ use arrow_array::{
     builder::{Float32Builder, ListBuilder},
 };
 use futures::TryStreamExt;
-use graphit_auth::{ProjectReadAdmission, ProjectWriteAdmission, ProjectWriteOperation};
+use graphit_auth::{Permission, Principal};
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::{lance_branch_store::BranchSnapshot, lance_module_store::StoreError};
 use lance::dataset::scanner::DatasetRecordBatchStream;
@@ -133,7 +133,6 @@ pub enum TaskEmbeddingCorpusRead {
 /// One captured native source scan. Only association metadata and one source
 /// batch survive between inference calls; no document corpus or vectors do.
 pub struct TaskEmbeddingCorpus {
-    original: Arc<SnapshotContext>,
     read: native::ReadPin,
     generation: TaskGeneration,
     project_id: graphit_core::project_identity::ProjectId,
@@ -158,11 +157,8 @@ impl TaskEmbeddingCorpus {
     fn check_read(
         &self,
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
     ) -> Result<(), TaskStoreError> {
-        if !Arc::ptr_eq(original, &self.original) {
-            return Err(TaskStoreError::DifferentRequest);
-        }
         native::check_read(original, admission)?;
         let project = admission.project()?;
         if native::project_id(project.scope)? != self.project_id
@@ -176,17 +172,17 @@ impl TaskEmbeddingCorpus {
     async fn renew(
         &mut self,
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
     ) -> Result<(), TaskStoreError> {
         if !self.read.storage.transport_expired() {
             return Ok(());
         }
-        let storage = admission
-            .record_storage()
-            .await?
-            .ok_or(TaskStoreError::Invalid(
-                "Task embedding storage changed during capture",
-            ))?;
+        let storage =
+            crate::task_store::native::storage(admission)
+                .await?
+                .ok_or(TaskStoreError::Invalid(
+                    "Task embedding storage changed during capture",
+                ))?;
         let (pin, storage) =
             crate::storage::renew_snapshot(original, &self.read.pin, &self.read.storage, storage)
                 .await?;
@@ -236,7 +232,7 @@ impl TaskEmbeddingCorpus {
     pub async fn next_documents(
         &mut self,
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
         batch_size: NonZeroUsize,
     ) -> Result<Option<Vec<TaskEmbeddingDocument>>, TaskStoreError> {
         self.check_read(original, admission)?;
@@ -544,7 +540,7 @@ impl NativeTaskStore {
     /// outside this read cursor; every attachment still acquires a fresh writer.
     pub async fn capture_embeddings(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
         identity: TaskEmbeddingIdentity,
         limits: TaskStoreReadLimits,
     ) -> Result<TaskEmbeddingCorpusRead, TaskStoreError> {
@@ -571,7 +567,6 @@ impl NativeTaskStore {
         let project_version = project.version.version().to_owned();
         Ok(TaskEmbeddingCorpusRead::Published(Box::new(
             TaskEmbeddingCorpus {
-                original: Arc::clone(original),
                 generation: generation(&read.pin),
                 read,
                 project_id,
@@ -592,11 +587,11 @@ impl NativeTaskStore {
     /// fresh admitted pin, then merge with the existing strict SDK CAS.
     pub async fn attach_embeddings(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         attachments: Vec<TaskEmbeddingAttachment>,
         limits: TaskStoreWriteLimits,
     ) -> Result<TaskEmbeddingPublication, TaskStoreError> {
-        native::require_operation(admission, &[ProjectWriteOperation::Task])?;
+        native::require(admission, &[Permission::WriteTask])?;
         let capture = write::acquire_unmaterialized(original, admission, limits).await?;
         let before = || {
             native::check_write(original, admission)?;
@@ -728,7 +723,7 @@ impl NativeTaskStore {
     /// vectors are skipped, never a corpus-wide barrier. Hybrid uses rank fusion.
     pub async fn search_semantic(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
         identity: TaskEmbeddingIdentity,
         query_vector: &[f32],
         query: TaskLexicalQuery,
@@ -895,57 +890,18 @@ mod stream_boundary_tests {
     use super::super::{NewSession, NewTask, test_fixture};
     use super::*;
     use crate::reference_projection::AuthoredReferencesField;
-    use graphit_auth::{ProjectReadModule, ProjectRecordAuthority};
     use graphit_core::file_lock::Cancellation;
 
     #[tokio::test]
-    async fn task_embedding_streams_recheck_authority_after_cpu_callbacks() {
+    async fn task_embedding_streams_recheck_cancellation_after_cpu_callbacks() {
         for namespace in [false, true] {
             let cancellation = Cancellation::default();
             let request = test_fixture::request(&cancellation);
             let original = request.snapshot();
             let fixture = test_fixture::Fixture::new(&request, "main");
-            let issuer = fixture.issuer(&request);
-            let (_registered, reference, _registration_run) = fixture.issue(&issuer, &request);
-            let secret =
-                std::fs::read_to_string(fixture.installation.owner_root().join("daemon/mcp.key"))
-                    .unwrap();
-            let caller = issuer.authenticate_runtime(&secret, &request).unwrap();
-            let admin = issuer.bootstrap_admin(&caller).unwrap();
-            let parent = issuer.admin_parent(&caller, &admin).unwrap();
-            let scope = fixture.scope();
-            let run = issuer
-                .start_run(&parent, &scope, std::time::Duration::from_secs(3600))
-                .unwrap();
-            let bearer = issuer
-                .issue(
-                    &parent,
-                    &run,
-                    &reference,
-                    &[
-                        graphit_auth::Permission::Read(graphit_core::module_settings::Module::Task),
-                        graphit_auth::Permission::WriteTask,
-                        graphit_auth::Permission::WriteOwnTask,
-                        graphit_auth::Permission::CoordinateTask,
-                    ],
-                    &scope,
-                )
-                .unwrap();
-            let grant = issuer
-                .verify(
-                    bearer.expose_for_transport(),
-                    &reference,
-                    fixture.scope(),
-                    &request,
-                )
-                .unwrap();
-            let authority = ProjectRecordAuthority::new(&issuer);
-            let read = authority
-                .admit_read(&grant, &request, ProjectReadModule::Task)
-                .unwrap();
-            let write = authority
-                .admit_write(&grant, &request, ProjectWriteOperation::Task)
-                .unwrap();
+            let issuer = fixture.issuer();
+            let read = fixture.principal(&issuer);
+            let write = read.clone();
             let session = NativeTaskStore::create_session(
                 original,
                 &write,
@@ -1034,7 +990,7 @@ mod stream_boundary_tests {
                     None,
                     |_, vector| {
                         assert!(vector.is_some());
-                        issuer.revoke(&parent, &bearer).unwrap();
+                        cancellation.cancel();
                         visited = true;
                         Ok(())
                     },
@@ -1049,7 +1005,7 @@ mod stream_boundary_tests {
                     None,
                     before,
                     |_| {
-                        issuer.revoke(&parent, &bearer).unwrap();
+                        cancellation.cancel();
                         visited = true;
                         Ok(true)
                     },
@@ -1061,11 +1017,8 @@ mod stream_boundary_tests {
                 "the actual source/vector SDK stream reached its CPU callback"
             );
             assert!(
-                matches!(
-                    result,
-                    Err(TaskStoreError::Auth(_)) | Err(TaskStoreError::Request(_))
-                ),
-                "boundary revocation must fail before delivery: {result:?}"
+                matches!(result, Err(TaskStoreError::Request(_))),
+                "boundary cancellation must fail before delivery: {result:?}"
             );
         }
     }

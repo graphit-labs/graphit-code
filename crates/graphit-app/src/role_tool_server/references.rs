@@ -1,6 +1,7 @@
 //! Reads edges from the admitted source corpus; never resolves a foreign target.
 use super::{State, ToolResult, catalog::Operation, error, parse};
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, VerifiedRoleGrant};
+use graphit_auth::{Permission, Principal, authorize};
+use graphit_core::module_settings::Module;
 use graphit_data::knowledge_reference_query::{
     KnowledgeReferenceQueryError, KnowledgeReferencesCursor,
 };
@@ -54,24 +55,22 @@ struct Knowledge {
     outgoing_cursor: Option<KnowledgeReferencesCursor>,
     incoming_cursor: Option<KnowledgeReferencesCursor>,
 }
-pub(super) async fn read<'a>(
+pub(super) async fn read(
     state: &State,
-    authority: &'a ProjectRecordAuthority<'_>,
-    grant: &'a VerifiedRoleGrant<'a>,
+    grant: &Principal,
     operation: Operation,
     input: Option<Value>,
-    original: &'a RequestContext<'a>,
+    original: &RequestContext<'_>,
 ) -> ToolResult {
     let module = match operation {
-        Operation::TaskReferences => ProjectReadModule::Task,
-        Operation::KnowledgeReferences => ProjectReadModule::Knowledge,
+        Operation::TaskReferences => Module::Task,
+        Operation::KnowledgeReferences => Module::Knowledge,
         _ => return Err(error("unknown_tool")),
     };
-    let admission = authority
-        .admit_read(grant, original, module)
+    authorize(grant, Permission::Read(module))
         .map_err(|_| error("authentication_or_permission_denied"))?;
     let result = read_admitted(
-        &admission,
+        grant,
         operation == Operation::KnowledgeReferences,
         input,
         original,
@@ -79,9 +78,6 @@ pub(super) async fn read<'a>(
         state.policy.knowledge,
     )
     .await?;
-    admission
-        .recheck()
-        .map_err(|_| error("authentication_or_permission_denied"))?;
     original
         .check()
         .map_err(|_| error("request_cancelled_or_expired"))?;
@@ -89,7 +85,7 @@ pub(super) async fn read<'a>(
 }
 
 pub(crate) async fn read_admitted(
-    admission: &graphit_auth::ProjectReadAdmission<'_>,
+    admission: &Principal,
     knowledge: bool,
     input: Option<Value>,
     original: &RequestContext<'_>,
@@ -169,9 +165,6 @@ pub(crate) async fn read_admitted(
         }
         _ => unreachable!("operation checked before admission"),
     };
-    admission
-        .recheck()
-        .map_err(|_| error("authentication_or_permission_denied"))?;
     original
         .check()
         .map_err(|_| error("request_cancelled_or_expired"))?;

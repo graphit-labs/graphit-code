@@ -5,11 +5,9 @@ mod standalone;
 use crate::remote_file_install::client::Transport;
 use crate::remote_file_install::{access, wait};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use graphit_auth::{
-    ServiceBindingView, ServiceCredentialLease, ServicePurpose, VerifiedUserSubject,
-};
+use graphit_auth::{BrokerIdentity, Principal, Service, ServiceBinding, ServicePurpose};
 use graphit_core::project_identity::ProjectId;
-use graphit_hub::policy::HubResourcePolicy;
+use graphit_hub::policy::{HubResourcePolicy, RequestContext};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fmt, io};
@@ -108,8 +106,10 @@ fn check_name(name: &str, policy: &HubResourcePolicy) -> io::Result<()> {
     Ok(())
 }
 pub(crate) struct Catalog<'a, 'request> {
-    pub lease: &'a ServiceCredentialLease<'request>,
-    pub subject: Option<VerifiedUserSubject<'a>>,
+    pub service: &'a Service,
+    /// The caller `service` was selected for; its verified Broker identity selects ACLs.
+    pub principal: &'a Principal,
+    pub original: &'a RequestContext<'request>,
     pub policy: &'a HubResourcePolicy,
     pub http: &'a reqwest::Client,
     pub allow_loopback_http: bool,
@@ -120,8 +120,9 @@ pub(crate) async fn projects(
     input: &client::ProjectsArguments,
 ) -> io::Result<ProjectPage> {
     let Catalog {
-        lease,
-        subject,
+        service,
+        principal,
+        original,
         policy,
         http,
         allow_loopback_http,
@@ -130,18 +131,20 @@ pub(crate) async fn projects(
     let allow_loopback_http = *allow_loopback_http;
     input.validate(policy)?;
     before()?;
-    lease.check().map_err(io::Error::other)?;
-    match (input.transport, lease.binding().map_err(io::Error::other)?) {
+    service.check().map_err(io::Error::other)?;
+    let subject = principal.identity();
+    match (input.transport, service.binding()) {
         (
             Transport::Broker,
-            ServiceBindingView::Broker {
+            ServiceBinding::Broker {
                 purpose: ServicePurpose::HubRead,
                 ..
             },
         ) => {
             broker(
-                lease,
-                subject.as_ref(),
+                service,
+                original,
+                subject,
                 input,
                 policy,
                 http,
@@ -150,10 +153,11 @@ pub(crate) async fn projects(
             )
             .await
         }
-        (Transport::Standalone, ServiceBindingView::StandaloneS3 { .. }) => {
+        (Transport::Standalone, ServiceBinding::StandaloneS3 { .. }) => {
             standalone::projects(
-                lease,
-                subject.as_ref(),
+                service,
+                original,
+                subject,
                 input,
                 policy,
                 allow_loopback_http,
@@ -171,20 +175,22 @@ struct BrokerPage {
     projects: Vec<Project>,
     next_cursor: Option<String>,
 }
+#[allow(clippy::too_many_arguments)]
 async fn broker(
-    lease: &ServiceCredentialLease<'_>,
-    subject: Option<&VerifiedUserSubject<'_>>,
+    service: &Service,
+    original: &RequestContext<'_>,
+    subject: Option<&BrokerIdentity>,
     input: &client::ProjectsArguments,
     policy: &HubResourcePolicy,
     http: &reqwest::Client,
     allow_loopback_http: bool,
     before: &(dyn Fn() -> io::Result<()> + Sync),
 ) -> io::Result<ProjectPage> {
-    let ServiceBindingView::Broker {
+    let ServiceBinding::Broker {
         purpose: ServicePurpose::HubRead,
         endpoint,
         ..
-    } = lease.binding().map_err(io::Error::other)?
+    } = service.binding()
     else {
         return Err(io::ErrorKind::PermissionDenied.into());
     };
@@ -220,12 +226,11 @@ async fn broker(
             query.append_pair("cursor", token);
         }
     }
-    let original = lease.original().map_err(io::Error::other)?;
     let operation = async {
         before()?;
-        lease.check().map_err(io::Error::other)?;
+        service.check().map_err(io::Error::other)?;
         let mut request = http.get(url);
-        if let Some(credential) = lease.credential().map_err(io::Error::other)? {
+        if let Some(credential) = service.credential() {
             request = request.bearer_auth(credential);
         }
         let mut response = request.send().await.map_err(|e| {
@@ -239,7 +244,7 @@ async fn broker(
             )
         })?;
         before()?;
-        lease.check().map_err(io::Error::other)?;
+        service.check().map_err(io::Error::other)?;
         if !response.status().is_success() {
             return Err(match response.status() {
                 reqwest::StatusCode::CONFLICT => restart(),
@@ -269,7 +274,7 @@ async fn broker(
             )
         })? {
             before()?;
-            lease.check().map_err(io::Error::other)?;
+            service.check().map_err(io::Error::other)?;
             if chunk.len() > policy.content().max_input_bytes.saturating_sub(bytes.len()) {
                 return Err(io::ErrorKind::FileTooLarge.into());
             }
@@ -286,17 +291,10 @@ async fn broker(
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        if let Some(subject) = subject {
-            subject.check().map_err(io::Error::other)?;
-            if page.subject
-                != format!(
-                    "{}|{}",
-                    subject.issuer().map_err(io::Error::other)?,
-                    subject.subject().map_err(io::Error::other)?
-                )
-            {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
+        if let Some(subject) = subject
+            && page.subject != format!("{}|{}", subject.issuer, subject.subject)
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
         }
         let mut ids = BTreeSet::new();
         for project in &page.projects {
@@ -325,7 +323,7 @@ async fn broker(
             })
             .transpose()?;
         before()?;
-        lease.check().map_err(io::Error::other)?;
+        service.check().map_err(io::Error::other)?;
         Ok(ProjectPage {
             projects: page.projects,
             next_cursor: next,

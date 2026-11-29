@@ -22,7 +22,7 @@ fn search_input(mode: TaskSearchMode) -> TaskLexicalQuery {
 }
 async fn pending(
     ctx: &graphit_hub::policy::RequestContext<'_>,
-    read: &graphit_auth::ProjectReadAdmission<'_>,
+    read: &graphit_auth::Principal,
     identity: &TaskEmbeddingIdentity,
 ) -> Vec<TaskEmbeddingDocument> {
     let TaskEmbeddingCorpusRead::Published(mut corpus) =
@@ -44,7 +44,7 @@ async fn pending(
 }
 async fn attach(
     ctx: &graphit_hub::policy::RequestContext<'_>,
-    write: &graphit_auth::ProjectWriteAdmission<'_>,
+    write: &graphit_auth::Principal,
     document: TaskEmbeddingDocument,
     vector: Vec<f32>,
 ) -> TaskEmbeddingPublication {
@@ -73,7 +73,7 @@ async fn task_embeddings_progressive_reuse_freshness_hybrid_and_paging() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -341,7 +341,7 @@ async fn task_embeddings_typed_storage_comments_branch_and_cancel() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "feature");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -526,7 +526,7 @@ async fn task_embeddings_one_captured_scan_batches_skip_covered_and_leave_stale_
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -650,7 +650,7 @@ async fn task_embeddings_inherited_stream_continues_after_own_branch_materializa
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -681,18 +681,12 @@ async fn task_embeddings_inherited_stream_continues_after_own_branch_materializa
     let paths = ProjectPaths::at(&f.root, &installation).unwrap();
     let version =
         VersionContext::select(&paths, Checkout::NonGit, "embedding-inherited", None, "").unwrap();
-    let mut scope = f.scope();
-    scope.project.as_mut().unwrap().version = &version;
-    let (bearer, reference, _run) = f.issue_for(&issuer, &ctx, scope);
-    let feature_grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, scope, &ctx)
-        .unwrap();
-    let feature_read = authority
-        .admit_read(&feature_grant, &ctx, ProjectReadModule::Task)
-        .unwrap();
-    let feature_write = authority
-        .admit_write(&feature_grant, &ctx, ProjectWriteOperation::Task)
-        .unwrap();
+    let scope = ProjectSelection {
+        scope: &f.project,
+        version: &version,
+    };
+    let feature_read = issuer.installation_principal().with_project(scope).unwrap();
+    let feature_write = feature_read.clone();
     let model = identity(71);
     let TaskEmbeddingCorpusRead::Published(mut corpus) = NativeTaskStore::capture_embeddings(
         ctx.snapshot(),
@@ -786,7 +780,7 @@ async fn task_hybrid_fuses_all_candidates_and_counts_unique_tasks_before_top_k()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -942,7 +936,7 @@ async fn task_search_pages_keep_snapshot_with_new_requests_and_background_vector
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -1044,15 +1038,7 @@ async fn task_search_pages_keep_snapshot_with_new_requests_and_background_vector
     for (query, generation, total_hits, expected) in captures {
         let fresh_cancel = Cancellation::default();
         let fresh = request(&fresh_cancel);
-        admissions!(
-            f,
-            fresh,
-            new_issuer,
-            new_authority,
-            new_grant,
-            new_read,
-            _new_write
-        );
+        admissions!(f, new_issuer, new_read, _new_write);
         let result = if query.mode == TaskSearchMode::Fts {
             NativeTaskStore::search_lexical(
                 fresh.snapshot(),
@@ -1121,7 +1107,7 @@ async fn task_search_inherited_cursor_keeps_parent_snapshot_after_child_material
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -1168,18 +1154,12 @@ async fn task_search_inherited_cursor_keeps_parent_snapshot_after_child_material
         "",
     )
     .unwrap();
-    let mut scope = f.scope();
-    scope.project.as_mut().unwrap().version = &feature;
-    let (bearer, reference, _run) = f.issue_for(&issuer, &ctx, scope);
-    let feature_grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, scope, &ctx)
-        .unwrap();
-    let feature_read = authority
-        .admit_read(&feature_grant, &ctx, ProjectReadModule::Task)
-        .unwrap();
-    let feature_write = authority
-        .admit_write(&feature_grant, &ctx, ProjectWriteOperation::Task)
-        .unwrap();
+    let scope = ProjectSelection {
+        scope: &f.project,
+        version: &feature,
+    };
+    let feature_read = issuer.installation_principal().with_project(scope).unwrap();
+    let feature_write = feature_read.clone();
     let mut query = search_input(TaskSearchMode::Hybrid);
     query.top_k = NonZeroUsize::new(3).unwrap();
     let result = NativeTaskStore::search_semantic(
@@ -1233,14 +1213,10 @@ async fn task_search_inherited_cursor_keeps_parent_snapshot_after_child_material
     for expected in expected.into_iter().skip(1) {
         let fresh_cancel = Cancellation::default();
         let fresh = request(&fresh_cancel);
-        let fresh_issuer = f.issuer(&fresh);
-        let (raw, reference, _run) = f.issue_for(&fresh_issuer, &fresh, scope);
-        let fresh_grant = fresh_issuer
-            .verify(raw.expose_for_transport(), &reference, scope, &fresh)
-            .unwrap();
-        let fresh_authority = graphit_auth::ProjectRecordAuthority::new(&fresh_issuer);
-        let fresh_read = fresh_authority
-            .admit_read(&fresh_grant, &fresh, ProjectReadModule::Task)
+        let fresh_read = f
+            .issuer()
+            .installation_principal()
+            .with_project(scope)
             .unwrap();
         let result = NativeTaskStore::search_semantic(
             fresh.snapshot(),

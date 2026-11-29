@@ -262,15 +262,12 @@ async fn real_signature_admits_each_original_locally_without_userinfo() {
             .verify(&raw, BrokerRequestContext::new(&original))
             .await
             .unwrap();
-        caller
-            .check(&verifier, BrokerRequestContext::new(&original))
-            .unwrap();
-        assert_eq!(caller.subject(), "stable-subject");
-        assert_eq!(caller.username(), Some("fixture-user"));
-        assert_eq!(caller.organization(), Some("fixture-org"));
-        assert_eq!(caller.teams(), ["fixture-team"]);
-        assert_eq!(caller.issuer(), fixture.origin);
-        assert_eq!(caller.provider_revision(), 7);
+        assert_eq!(caller.subject, "stable-subject");
+        assert_eq!(caller.username.as_deref(), Some("fixture-user"));
+        assert_eq!(caller.organization.as_deref(), Some("fixture-org"));
+        assert_eq!(caller.teams, ["fixture-team"]);
+        assert_eq!(caller.issuer, fixture.origin);
+        assert_eq!(caller.provider_revision, 7);
         assert_eq!(caller.bearer_for_broker(), raw);
     }
     assert_eq!(fixture.count("/keys"), 1);
@@ -883,48 +880,6 @@ impl Clock for TestClock {
         *self.0.lock().unwrap()
     }
 }
-#[tokio::test]
-async fn local_proof_expiry_and_utc_rollback_cannot_extend_identity() {
-    let key = pair();
-    let fixture = Fixture::new(&key, "one").await;
-    let mut verifier = fixture.verifier(limits());
-    let start = Moment {
-        utc: SystemTime::now(),
-        mono: Instant::now(),
-    };
-    let clock = Arc::new(TestClock(Mutex::new(start)));
-    verifier.clock = clock.clone();
-    for (rollback, service) in [(true, false), (false, false), (true, true), (false, true)] {
-        *clock.0.lock().unwrap() = start;
-        let mut claims = fixture.claims();
-        claims["iat"] = json!(start.utc.duration_since(UNIX_EPOCH).unwrap().as_secs());
-        claims["exp"] = json!(start.utc.duration_since(UNIX_EPOCH).unwrap().as_secs() + 10);
-        let raw = token(&key, "one", &claims);
-        let original = if service {
-            SnapshotContext::service(Cancellation::default())
-        } else {
-            context(&Cancellation::default())
-        };
-        let caller = verifier
-            .verify(&raw, BrokerRequestContext::new(&original))
-            .await
-            .unwrap();
-        *clock.0.lock().unwrap() = Moment {
-            utc: if rollback {
-                start.utc - Duration::from_secs(100)
-            } else {
-                start.utc + Duration::from_secs(20)
-            },
-            mono: start.mono + Duration::from_secs(20),
-        };
-        assert_eq!(
-            caller.check(&verifier, BrokerRequestContext::new(&original)),
-            Err(BrokerError::InvalidToken)
-        );
-    }
-    assert_eq!(fixture.count("/userinfo"), 0);
-}
-
 #[test]
 fn invalid_policy_and_errors_are_static() {
     for bad in [
@@ -993,8 +948,8 @@ async fn access_profile_is_optional_and_userinfo_is_not_required_discovery() {
             .verify(&raw, BrokerRequestContext::new(&original))
             .await
             .unwrap();
-        assert_eq!(caller.username(), None);
-        assert_eq!(caller.subject(), "stable-subject");
+        assert_eq!(caller.username.as_deref(), None);
+        assert_eq!(caller.subject, "stable-subject");
     }
     assert_eq!(fixture.count("/userinfo"), 0);
 }
@@ -1019,14 +974,8 @@ async fn concurrent_key_rotation_reuses_fetched_keys_for_both_callers() {
         verifier.verify(&raw, BrokerRequestContext::new(&original_a)),
         verifier.verify(&raw, BrokerRequestContext::new(&original_b))
     );
-    first
-        .unwrap()
-        .check(&verifier, BrokerRequestContext::new(&original_a))
-        .unwrap();
-    second
-        .unwrap()
-        .check(&verifier, BrokerRequestContext::new(&original_b))
-        .unwrap();
+    first.unwrap();
+    second.unwrap();
     assert_eq!(fixture.count("/keys"), 2);
     assert_eq!(fixture.count("/userinfo"), 0);
 }

@@ -1,7 +1,7 @@
 //! Copilot prompt-mode JSONL over the existing Process owner; no SDK or TCP service.
 use crate::cli_codex_wire::{CodexWireLimits, audit_json_frame};
-use graphit_auth::{ProjectReadAdmission, ProjectReadModule};
-use graphit_core::file_io::SnapshotContext;
+use graphit_auth::{Permission, Principal, authorize};
+use graphit_core::{file_io::SnapshotContext, module_settings::Module};
 use graphit_process::{
     Chunk, Failure, IncrementalSink, Outcome, Request, Retention, SinkFailure, Stream,
 };
@@ -147,27 +147,10 @@ impl fmt::Display for CopilotFailure {
     }
 }
 impl Error for CopilotFailure {}
-fn check(
-    original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
-) -> Result<(), CopilotReason> {
+fn check(original: &SnapshotContext) -> Result<(), CopilotReason> {
     original
         .check()
-        .map_err(|e| CopilotReason::Context(e.kind()))?;
-    if admission.module() != ProjectReadModule::Knowledge {
-        return Err(CopilotReason::Admission);
-    }
-    let (_, request) = admission
-        .project_and_request()
-        .map_err(|_| match original.check() {
-            // Revalidation can outlive the check above while doing scoped I/O.
-            Err(error) => CopilotReason::Context(error.kind()),
-            Ok(()) => CopilotReason::Admission,
-        })?;
-    if !Arc::ptr_eq(original, request.snapshot()) {
-        return Err(CopilotReason::Admission);
-    }
-    Ok(())
+        .map_err(|e| CopilotReason::Context(e.kind()))
 }
 fn session_id(value: &str, maximum: usize) -> bool {
     value.len() <= maximum
@@ -195,9 +178,8 @@ struct Event<'a> {
     #[serde(default)]
     exit_code: Option<i32>,
 }
-struct Bridge<'a, 'r, S> {
+struct Bridge<'a, S> {
     original: &'a Arc<SnapshotContext>,
-    admission: &'a ProjectReadAdmission<'r>,
     sink: &'a mut S,
     limits: CopilotLimits,
     expected: Option<String>,
@@ -207,9 +189,9 @@ struct Bridge<'a, 'r, S> {
     ended: bool,
     failure: Option<CopilotReason>,
 }
-impl<S: CopilotSink> Bridge<'_, '_, S> {
+impl<S: CopilotSink> Bridge<'_, S> {
     fn check(&self) -> Result<(), CopilotReason> {
-        check(self.original, self.admission)?;
+        check(self.original)?;
         self.sink
             .recheck(self.original)
             .map_err(|e| CopilotReason::Sink(e.kind()))
@@ -386,7 +368,7 @@ impl<S: CopilotSink> Bridge<'_, '_, S> {
         Ok(false)
     }
 }
-impl<S: CopilotSink> IncrementalSink for Bridge<'_, '_, S> {
+impl<S: CopilotSink> IncrementalSink for Bridge<'_, S> {
     async fn push<'a>(
         &'a mut self,
         chunk: Chunk<'a>,
@@ -438,7 +420,7 @@ impl<S: CopilotSink> IncrementalSink for Bridge<'_, '_, S> {
 /// Run Copilot to completion under the original deadline and cancellation.
 pub async fn run_copilot<S: CopilotSink>(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    principal: &Principal,
     request: CopilotRequest,
     limits: CopilotLimits,
     sink: &mut S,
@@ -447,7 +429,9 @@ pub async fn run_copilot<S: CopilotSink>(
         receipt: Box::default(),
         reason,
     };
-    check(original, admission).map_err(fail)?;
+    check(original).map_err(fail)?;
+    authorize(principal, Permission::Read(Module::Knowledge))
+        .map_err(|_| fail(CopilotReason::Admission))?;
     sink.recheck(original)
         .map_err(|e| fail(CopilotReason::Sink(e.kind())))?;
     original
@@ -499,7 +483,6 @@ pub async fn run_copilot<S: CopilotSink>(
     command.stdin = Some(Zeroizing::new(prompt.into_bytes()));
     let mut bridge = Bridge {
         original,
-        admission,
         sink,
         limits,
         expected,

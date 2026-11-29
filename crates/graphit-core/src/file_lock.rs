@@ -93,17 +93,6 @@ impl FileLock {
         Self::wait(path, false, deadline, cancellation, try_lock)
     }
 
-    /// Shared variant of [`Self::acquire_in_existing_parent_until`].
-    pub(crate) fn acquire_shared_until(
-        path: &Path,
-        deadline: Option<Instant>,
-        cancellation: &Cancellation,
-    ) -> io::Result<Self> {
-        Self::wait(path, false, deadline, cancellation, |file| {
-            file.try_lock_shared().map_err(lock_error)
-        })
-    }
-
     fn held(file: File, path: &Path) -> Self {
         Self {
             file,
@@ -371,21 +360,6 @@ mod deadline_tests {
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
         assert!(FileLock::is_locked(&path).unwrap());
         drop(held);
-        assert!(!FileLock::is_locked(&path).unwrap());
-    }
-
-    #[test]
-    fn shared_holders_coexist_and_exclude_writers() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("shared.lock");
-        let first = FileLock::try_acquire(&path).unwrap();
-        drop(first);
-        let deadline = Some(Instant::now() + Duration::from_secs(1));
-        let cancellation = Cancellation::default();
-        let a = FileLock::acquire_shared_until(&path, deadline, &cancellation).unwrap();
-        let b = FileLock::acquire_shared_until(&path, deadline, &cancellation).unwrap();
-        assert!(FileLock::is_locked(&path).unwrap());
-        drop((a, b));
         assert!(!FileLock::is_locked(&path).unwrap());
     }
 }

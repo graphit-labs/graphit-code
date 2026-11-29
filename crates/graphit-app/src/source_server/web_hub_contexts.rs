@@ -1,29 +1,22 @@
 //! Local PROJECT discovery uses the Web caller's Hub authority.
 use super::SourceServer;
 use graphit_auth::{
-    AuthError, ProjectReadModule, ProjectRecordAuthority, ProjectSelection,
-    broker::{
-        BrokerVerifier,
-        oauth::web::AuthenticatedWebCaller,
-        project_access::{
-            BrokerProjectAccess, BrokerProjectCaller, BrokerProjectError, BrokerProjectScope,
-            BrokerRecordRead,
-        },
-    },
+    AuthError, Permission, Principal, ProjectSelection,
+    broker::project_access::{BrokerProjectAccess, BrokerProjectError},
 };
-use graphit_core::{artifact_store::PublicationScope, native_path::NativePath};
+use graphit_core::{
+    artifact_store::PublicationScope, module_settings::Module, native_path::NativePath,
+};
 use graphit_hub::policy::RequestContext;
 use serde_json::json;
 use std::io;
 
 impl SourceServer {
-    pub(crate) async fn web_hub_contexts<'a>(
-        &'a self,
-        caller: &'a AuthenticatedWebCaller<'a>,
-        verifier: &'a BrokerVerifier,
-        provider: &'a str,
-        backend: &'a BrokerProjectAccess,
-        original: &'a RequestContext<'a>,
+    pub(crate) async fn web_hub_contexts(
+        &self,
+        caller: &Principal,
+        backend: &BrokerProjectAccess,
+        original: &RequestContext<'_>,
     ) -> io::Result<Vec<u8>> {
         let state = &self.0;
         let check = || -> io::Result<()> {
@@ -42,30 +35,24 @@ impl SourceServer {
                 captures.push((index, PublicationScope::project(paths, *id)?));
             }
         }
-        let authority = ProjectRecordAuthority::new(state.auth.issuer());
+        let issuer = state.auth.issuer();
         let mut admissions = Vec::new();
         let mut contexts = Vec::new();
         let mut current = None;
         for (index, scope) in &captures {
             check()?;
             let (paths, id, version) = &snapshot.projects[*index];
-            let admission = match authority
-                .admit_broker_read(BrokerRecordRead {
-                    caller: BrokerProjectCaller::Web(caller),
-                    verifier,
+            match issuer
+                .broker_project(
+                    caller,
                     backend,
+                    ProjectSelection { scope, version },
+                    Permission::Read(Module::Hub),
                     original,
-                    provider,
-                    scope: BrokerProjectScope {
-                        installation: state.auth.installation(),
-                        project: ProjectSelection { scope, version },
-                        providers: &[],
-                    },
-                    module: ProjectReadModule::Hub,
-                })
+                )
                 .await
             {
-                Ok(admission) => admission,
+                Ok(_) => {}
                 Err(
                     BrokerProjectError::Denied | BrokerProjectError::Authority(AuthError::Denied),
                 ) => continue,
@@ -92,14 +79,11 @@ impl SourceServer {
                 "project_id": id,
                 "project_version": version.version(),
             }));
-            admissions.push((admission, *index));
+            admissions.push(*index);
         }
         let before = || -> io::Result<()> {
             check()?;
-            for (admission, index) in &admissions {
-                admission
-                    .recheck()
-                    .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error))?;
+            for index in &admissions {
                 let (paths, id, version) = &snapshot.projects[*index];
                 if !state.live_projects.is_active(paths, *id, version)? {
                     return Err(io::ErrorKind::NotFound.into());
@@ -118,9 +102,7 @@ impl SourceServer {
             contexts: &contexts,
             current: current.map(|index| &contexts[index]),
             projects: crate::live_project_selections::project_names(
-                admissions
-                    .iter()
-                    .map(|(_, index)| &snapshot.projects[*index]),
+                admissions.iter().map(|index| &snapshot.projects[*index]),
                 original.snapshot(),
             )?,
         })

@@ -1,4 +1,4 @@
-//! Direct text embeddings using the caller's real Auth lease and HTTP pool.
+//! Direct text embeddings using the caller's selected Auth service and HTTP pool.
 use crate::{
     context::InferenceContext,
     embedding::{EmbeddingError, EmbeddingInput, EmbeddingLimits, GuardedEmbeddingError},
@@ -6,9 +6,9 @@ use crate::{
     http_embedding::{EmbeddingApi, HttpEmbeddings},
 };
 use graphit_auth::{
-    ServiceBindingView, ServiceCredentialLease, ServicePurpose, ServiceUseError,
-    profile::DirectProtocol,
+    Service, ServiceBinding, ServicePurpose, ServiceUseError, profile::DirectProtocol,
 };
+use graphit_core::file_io::SnapshotContext;
 use graphit_http::client::{BoundedClient, NetworkEffect};
 use std::{fmt, io};
 
@@ -83,15 +83,16 @@ fn not_sent_embedding(source: EmbeddingError) -> DirectEmbeddingError {
     }
 }
 
-/// Selection and authentication stay with Auth; all borrowed data lives only for this future.
+/// Selection and authentication stay with Auth; cancellation and deadline come from `original`.
 pub async fn embed(
-    lease: &ServiceCredentialLease<'_>,
+    service: &Service,
+    original: &SnapshotContext,
     texts: &[&str],
     input: EmbeddingInput,
     client: &BoundedClient,
     limits: EmbeddingLimits,
 ) -> Result<Vec<Vec<f32>>, DirectEmbeddingError> {
-    let ServiceBindingView::Direct {
+    let ServiceBinding::Direct {
         purpose: ServicePurpose::Embedding,
         protocol,
         endpoint,
@@ -100,11 +101,12 @@ pub async fn embed(
         request_dimensions,
         batch_endpoint,
         ..
-    } = lease.binding().map_err(not_sent_service)?
+    } = service.binding()
     else {
         return Err(DirectEmbeddingError::UnsupportedBinding);
     };
-    if dimensions == 0
+    let protocol = *protocol;
+    if *dimensions == 0
         || !matches!(
             protocol,
             DirectProtocol::Cohere
@@ -118,10 +120,8 @@ pub async fn embed(
         return Err(DirectEmbeddingError::UnsupportedBinding);
     }
     let dimensions =
-        usize::try_from(dimensions).map_err(|_| not_sent_embedding(EmbeddingError::Limit))?;
-    let original = lease.original().map_err(not_sent_service)?;
+        usize::try_from(*dimensions).map_err(|_| not_sent_embedding(EmbeddingError::Limit))?;
     let deadline = original
-        .snapshot()
         .required_deadline()
         .map_err(DirectEmbeddingError::Context)?;
     let context = InferenceContext::new(original.cancellation(), deadline);
@@ -129,17 +129,15 @@ pub async fn embed(
         limits
             .validate_input(texts, dimensions, context)
             .map_err(not_sent_embedding)?;
-        let admitted = lease.check().map_err(not_sent_service);
         context
             .check()
             .map_err(|error| not_sent_embedding(error.into()))?;
-        admitted?;
+        service.check().map_err(not_sent_service)?;
         return Ok(Vec::new());
     }
-    let key = lease
+    let key = service
         .credential()
-        .map_err(not_sent_service)?
-        .ok_or_else(|| not_sent_service(ServiceUseError::MissingCredential))?;
+        .ok_or_else(|| not_sent_service(ServiceUseError::LoginRequired))?;
     let headers = crate::embedding::credential_headers(
         key,
         matches!(
@@ -149,7 +147,7 @@ pub async fn embed(
         limits,
     )
     .map_err(not_sent_embedding)?;
-    let mut gate = || lease.check();
+    let mut gate = || service.check();
     let result = match protocol {
         DirectProtocol::Cohere
         | DirectProtocol::Voyage
@@ -164,7 +162,7 @@ pub async fn embed(
                         .transpose()
                         .map_err(|_| not_sent_embedding(EmbeddingError::Limit))?;
                     if let Some(width) = request_dimensions {
-                        let native = match (protocol, model) {
+                        let native = match (protocol, model.as_str()) {
                             (DirectProtocol::OpenAi, "text-embedding-3-small") => 1536,
                             (DirectProtocol::OpenAi, "text-embedding-3-large") => 3072,
                             _ => return Err(not_sent_embedding(EmbeddingError::InvalidRequest)),
@@ -187,7 +185,9 @@ pub async fn embed(
             } else {
                 GoogleFamily::Gemini2
             };
-            let batch_endpoint = batch_endpoint.ok_or(DirectEmbeddingError::UnsupportedBinding)?;
+            let batch_endpoint = batch_endpoint
+                .as_deref()
+                .ok_or(DirectEmbeddingError::UnsupportedBinding)?;
             GoogleEmbeddings::new(
                 client,
                 GoogleEndpoints {
@@ -215,20 +215,5 @@ pub async fn embed(
             source: error.into(),
             effect,
         })?;
-    let admitted = lease
-        .check()
-        .map_err(|source| DirectEmbeddingError::Service { source, effect });
-    context
-        .check()
-        .map_err(|error| DirectEmbeddingError::Embedding {
-            source: error.into(),
-            effect,
-        })?;
-    match result {
-        Ok(batch) => {
-            admitted?;
-            Ok(batch.into_vectors())
-        }
-        Err(error) => Err(error.into()),
-    }
+    result.map(|batch| batch.into_vectors()).map_err(Into::into)
 }

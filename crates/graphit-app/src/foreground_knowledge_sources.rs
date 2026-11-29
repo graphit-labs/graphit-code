@@ -9,9 +9,7 @@ use crate::{
         index_knowledge_semantics_selection,
     },
 };
-use graphit_auth::{
-    ProjectReadModule, ProjectRecordAuthority, ProjectSelection, ProjectWriteOperation, ScopeInput,
-};
+use graphit_auth::{Principal, ProjectSelection};
 use graphit_core::{
     artifact_store::{ProjectSelectionLimits, PublicationScope, SourceReadLimits},
     config::ConfigSnapshot,
@@ -29,7 +27,7 @@ use graphit_data::{
         KnowledgeIndexWriteLimits,
     },
 };
-use graphit_hub::{NativeBinding, policy::HubResourcePolicy};
+use graphit_hub::policy::HubResourcePolicy;
 use graphit_knowledge::{
     compilation_fingerprint::CompilationFingerprintLimits,
     desired_corpus::{KnowledgeDesiredPreparationLimits, KnowledgeSourceCaptureLimits},
@@ -57,7 +55,6 @@ pub(super) struct KnowledgeSourceConfig {
     pub installation: Arc<InstallationPaths>,
     pub base: Arc<ConfigSnapshot>,
     pub policy: HubResourcePolicy,
-    pub binding: NativeBinding,
 }
 
 /// Only stable resources are retained; every operation creates its own admissions.
@@ -210,41 +207,7 @@ impl ForegroundKnowledgeSources {
             return Ok(None);
         }
         request.check()?;
-        let captured = PublicationScope::project(project, selected.id)?;
-
-        let scope = ScopeInput {
-            installation: self.auth.installation(),
-            project: Some(ProjectSelection {
-                scope: &captured,
-                version: &selected.version,
-            }),
-            providers: &[],
-            binding: self.config.binding,
-            global_version: "",
-        };
-        let runtime = self
-            .auth
-            .runtime()
-            .check(request.snapshot())
-            .map_err(io::Error::other)?;
-        let raw = std::str::from_utf8(
-            runtime
-                .secret(request.snapshot())
-                .map_err(io::Error::other)?,
-        )
-        .map_err(io::Error::other)?;
-        let caller = self
-            .auth
-            .issuer()
-            .authenticate_runtime(raw, &request)
-            .map_err(io::Error::other)?;
-        let authority = ProjectRecordAuthority::new(self.auth.issuer());
-        let read = authority
-            .admit_authenticated_read(&caller, &request, scope, ProjectReadModule::Knowledge)
-            .map_err(io::Error::other)?;
-        let write = authority
-            .admit_authenticated_write(&caller, &request, scope, ProjectWriteOperation::Knowledge)
-            .map_err(io::Error::other)?;
+        let principal = self.project_principal(project, selected)?;
         let changed = if first_or_controls {
             None
         } else {
@@ -272,8 +235,7 @@ impl ForegroundKnowledgeSources {
             };
             let mut documents = reconcile_knowledge_source_changes(
                 request.snapshot(),
-                &read,
-                &write,
+                &principal,
                 &config,
                 "document",
                 changes,
@@ -293,8 +255,7 @@ impl ForegroundKnowledgeSources {
                 // Resume from committed metadata after the delta; never reparse.
                 let resumed = reconcile_knowledge_source_changes(
                     request.snapshot(),
-                    &read,
-                    &write,
+                    &principal,
                     &config,
                     "document",
                     Some(&empty),
@@ -347,7 +308,6 @@ impl ForegroundKnowledgeSources {
                 selected,
                 background,
                 resources,
-                raw,
                 KnowledgeSemanticIndexLimits {
                     read: limits.index.read,
                     write: limits.index.write,
@@ -395,7 +355,6 @@ impl ForegroundKnowledgeSources {
         selected: &ProjectContext,
         background: &Cancellation,
         resources: &MemoryJobResources,
-        raw: &str,
         limits: KnowledgeSemanticIndexLimits,
         mut pending: tokio::sync::mpsc::UnboundedReceiver<String>,
     ) -> io::Result<KnowledgeSemanticStatus> {
@@ -418,35 +377,7 @@ impl ForegroundKnowledgeSources {
             // Check current authorization and the logical project/version selection
             // after the wait. All of these captures drop before the next recv.
             request.check()?;
-            let captured = PublicationScope::project(project, selected.id)?;
-
-            let scope = ScopeInput {
-                installation: self.auth.installation(),
-                project: Some(ProjectSelection {
-                    scope: &captured,
-                    version: &selected.version,
-                }),
-                providers: &[],
-                binding: self.config.binding,
-                global_version: "",
-            };
-            let caller = self
-                .auth
-                .issuer()
-                .authenticate_runtime(raw, &request)
-                .map_err(io::Error::other)?;
-            let authority = ProjectRecordAuthority::new(self.auth.issuer());
-            let read = authority
-                .admit_authenticated_read(&caller, &request, scope, ProjectReadModule::Knowledge)
-                .map_err(io::Error::other)?;
-            let write = authority
-                .admit_authenticated_write(
-                    &caller,
-                    &request,
-                    scope,
-                    ProjectWriteOperation::Knowledge,
-                )
-                .map_err(io::Error::other)?;
+            let principal = self.project_principal(project, selected)?;
             if metadata.is_none() {
                 let metadata_request = crate::foreground_memory_jobs::background_embedding_request(
                     &self.config.policy,
@@ -470,8 +401,7 @@ impl ForegroundKnowledgeSources {
             latest = Some(
                 index_knowledge_semantics_selection(
                     request.snapshot(),
-                    &read,
-                    &write,
+                    &principal,
                     &model,
                     KnowledgeSemanticIndexLimits {
                         read: limits.read,
@@ -488,6 +418,23 @@ impl ForegroundKnowledgeSources {
             Some(result) => KnowledgeSemanticStatus::Published(Box::new(result)),
             None => KnowledgeSemanticStatus::Unchanged,
         })
+    }
+
+    /// The installation owner acting in the selected project.
+    fn project_principal(
+        &self,
+        project: &ProjectPaths,
+        selected: &ProjectContext,
+    ) -> io::Result<Principal> {
+        let captured = PublicationScope::project(project, selected.id)?;
+        self.auth
+            .issuer()
+            .installation_principal()
+            .with_project(ProjectSelection {
+                scope: &captured,
+                version: &selected.version,
+            })
+            .map_err(io::Error::other)
     }
 
     fn operational_limits(&self) -> io::Result<KnowledgeDesiredReconciliationLimits> {

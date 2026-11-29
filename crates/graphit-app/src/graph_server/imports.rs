@@ -1,8 +1,8 @@
 //! Web imports use installation AST authority, independently of PROJECT grants.
 use super::*;
-use graphit_ast::imported_graph::{installed_ast_contexts, open_imported_graph_admitted};
-use graphit_ast::imported_source::{ImportedSourceInput, inspect_imported_source_web};
-use graphit_auth::broker::{BrokerVerifier, oauth::web::AuthenticatedWebCaller};
+use graphit_ast::imported_graph::{installed_ast_contexts, open_imported_graph};
+use graphit_ast::imported_source::{ImportedSourceInput, inspect_imported_source};
+use graphit_auth::Principal;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,12 +27,11 @@ impl GraphServer {
         &'a self,
         body: Bytes,
         operation: BrowserOperation,
-        identity: (&'a AuthenticatedWebCaller<'a>, &'a BrokerVerifier, &'a str),
+        read: &'a Principal,
         sources: &'a crate::source_server::SourceServer,
         original: &'a RequestContext<'a>,
     ) -> Result<Vec<u8>, ReadFailure> {
         let state = &self.0;
-        let (caller, verifier, provider) = identity;
         original
             .snapshot()
             .check()
@@ -40,16 +39,7 @@ impl GraphServer {
         if state.stop.is_cancelled() {
             return Err(ReadFailure::Context);
         }
-        let read = state
-            .auth
-            .issuer()
-            .admit_web_imported_ast_read(
-                caller,
-                verifier,
-                original,
-                provider,
-                state.auth.installation(),
-            )
+        read.authorize_imported(graphit_core::module_settings::Module::Ast)
             .map_err(|e| ReadFailure::Imported(ImportedGraphError::Authentication(e)))?;
         if matches!(operation, BrowserOperation::Imports) {
             #[derive(Deserialize)]
@@ -68,8 +58,6 @@ impl GraphServer {
                 &serde_json::json!({"imports":imports}),
                 state.policy.content.max_output_bytes,
             )?;
-            read.recheck()
-                .map_err(|e| ReadFailure::Imported(ImportedGraphError::Authentication(e)))?;
             original
                 .snapshot()
                 .check()
@@ -94,32 +82,34 @@ impl GraphServer {
                 ArtifactId::new(&input.source.id, projection).map_err(|_| ReadFailure::BadInput)?;
             let version = ConcreteVersion::new(&input.source.version, projection)
                 .map_err(|_| ReadFailure::BadInput)?;
-            if let Some(result) =
-                super::remote::search_admitted(state, sources, &read, &id, &version, &input.search)
-                    .await?
+            if let Some(result) = super::remote::search_admitted(
+                state,
+                sources,
+                read,
+                original,
+                &id,
+                &version,
+                &input.search,
+            )
+            .await?
             {
-                read.recheck().map_err(|error| {
-                    ReadFailure::Imported(ImportedGraphError::Authentication(error))
-                })?;
                 return encode(&result, state.policy.content.max_output_bytes);
             }
-            let graph = open_imported_graph_admitted(
-                &read,
+            let graph = open_imported_graph(
+                read,
                 ImportedGraphInput {
                     registry: &state.policy.registry,
                     id: &id,
                     version: &version,
-                    installation: read.installation(),
                     file_policy: &state.policy.file,
                     read_limits: state.policy.read,
                     graph_policy: state.policy.native_install.graph,
                     request: original,
                 },
             )?;
-            let result = super::search::imported(sources, &graph, &read, input.search).await?;
+            let result =
+                super::search::imported(sources, &graph, read, original, input.search).await?;
             graph.check_access()?;
-            read.recheck()
-                .map_err(|e| ReadFailure::Imported(ImportedGraphError::Authentication(e)))?;
             original.check().map_err(|_| ReadFailure::Context)?;
             if state.stop.is_cancelled() {
                 return Err(ReadFailure::Context);
@@ -154,7 +144,8 @@ impl GraphServer {
             .map_err(|_| ReadFailure::BadInput)?;
         if let Some(bytes) = super::remote::read_admitted(
             state,
-            &read,
+            read,
+            original,
             &id,
             &version,
             operation,
@@ -168,13 +159,12 @@ impl GraphServer {
         }
         let needs_graph = source.as_ref().is_none_or(|source| source.has_entity());
         let graph = if needs_graph {
-            Some(open_imported_graph_admitted(
-                &read,
+            Some(open_imported_graph(
+                read,
                 ImportedGraphInput {
                     registry: &state.policy.registry,
                     id: &id,
                     version: &version,
-                    installation: read.installation(),
                     file_policy: &state.policy.file,
                     read_limits: state.policy.read,
                     graph_policy: state.policy.native_install.graph,
@@ -250,13 +240,12 @@ impl GraphServer {
                 Some(JobOutput::Graph(_)) => return Err(ReadFailure::BadInput),
             };
             let selection = source.selection();
-            let result = inspect_imported_source_web(
-                &read,
+            let result = inspect_imported_source(
+                read,
                 ImportedSourceInput {
                     registry: &state.policy.registry,
                     id: &id,
                     version: &version,
-                    installation: read.installation(),
                     fallback: None,
                     requested_relative: std::path::Path::new(&source.path),
                     selection: &selection,
@@ -278,8 +267,6 @@ impl GraphServer {
         } else {
             return Err(ReadFailure::BadInput);
         };
-        read.recheck()
-            .map_err(|e| ReadFailure::Imported(ImportedGraphError::Authentication(e)))?;
         original
             .snapshot()
             .check()

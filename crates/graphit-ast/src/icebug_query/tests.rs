@@ -1533,18 +1533,13 @@ fn captured_paths_reject_non_unicode_and_preserve_unicode_parents() {
 }
 
 #[test]
-fn installed_reader_checks_actual_runtime_auth_registry_and_original_before_delivery() {
-    use crate::imported_graph::{
-        ImportedGraphError, ImportedGraphInput, open_imported_graph_runtime,
-    };
+fn installed_reader_requires_imported_ast_read_and_its_installation() {
+    use crate::imported_graph::{ImportedGraphError, ImportedGraphInput, open_imported_graph};
     use graphit_auth::{
-        AdminSessionPolicy, IssuerAuthorityPolicy, IssuerLimits, Permission, RoleIssuer,
-        ServiceAdmissionLimits, ServiceAuthorityInput, SourceAuthorityPolicy, TtlPolicy,
-        profile::ProfileLimits, store::AuthStore,
+        AuthPolicy, Permission, RoleIssuer, profile::ProfileLimits, store::AuthStore,
     };
     use graphit_core::{
         artifact_store::PublicationScope,
-        auth_document::{AuthDocumentLimits, AuthDocumentStore},
         installation_identity::InstallationIdentityStore,
         module_settings::Module,
         native_path::NativePath,
@@ -1598,80 +1593,22 @@ fn installed_reader_checks_actual_runtime_auth_registry_and_original_before_deli
         PublicationScope::installation(&paths, identity.unit_id().clone(), [installed.clone()])
             .unwrap();
 
-    let authscope = PublicationScope::installation(
-        &paths,
-        identity.unit_id().clone(),
-        [paths.root().to_path_buf()],
-    )
-    .unwrap();
-    let store = Arc::new(
-        AuthStore::new(
-            AuthDocumentStore::new(
-                authscope.owner_root().to_path_buf(),
-                AuthDocumentLimits::new(65536).unwrap(),
-                ctx,
-            )
-            .unwrap(),
-            ProfileLimits {
-                bytes: 65536,
-                nodes: 4096,
-                scalar_bytes: 4096,
-                collection_entries: 64,
-                providers: 16,
-                profiles: 16,
-            },
-            &request,
+    let issuer = |runtime: Vec<Permission>| {
+        let store = AuthStore::new(installation.owner_root(), ProfileLimits::default()).unwrap();
+        let policy = AuthPolicy {
+            runtime,
+            ..AuthPolicy::default()
+        };
+        RoleIssuer::new(
+            &installation,
+            Arc::clone(&runtime_key),
+            Arc::new(store),
+            policy,
         )
-        .unwrap(),
-    );
-    let allowed = [Permission::Read(Module::Ast)];
-    let policy = || SourceAuthorityPolicy {
-        ordinary: &allowed,
-        administrative: &allowed,
-        sessions: AdminSessionPolicy {
-            lifetime: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-        },
+        .unwrap()
     };
-    let issuer = RoleIssuer::new(
-        &installation,
-        Arc::clone(&runtime_key),
-        store,
-        IssuerAuthorityPolicy::new(
-            policy(),
-            policy(),
-            IssuerLimits {
-                max_permissions: 64,
-                max_scope_bytes: 65536,
-                max_parent_bearer_bytes: 4096,
-            },
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 8192,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap(),
-        TtlPolicy {
-            ttl: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-            refresh_margin: Duration::from_secs(120),
-        },
-        &request,
-    )
-    .unwrap();
-    let raw = String::from_utf8(
-        runtime_key
-            .check(ctx)
-            .unwrap()
-            .secret(ctx)
-            .unwrap()
-            .to_vec(),
-    )
-    .unwrap();
+    let reader = issuer(vec![Permission::Read(Module::Ast)]).installation_principal();
+    let outsider = issuer(Vec::new()).installation_principal();
     let config = ConfigSnapshot::new(&Brand::default(), []).unwrap();
     let registry = HubRegistry::global(
         &paths,
@@ -1728,7 +1665,6 @@ fn installed_reader_checks_actual_runtime_auth_registry_and_original_before_deli
         registry: &registry,
         id: &id,
         version: &version,
-        installation: &installation,
         file_policy: &file,
         read_limits: SourceReadLimits::new(1024 * 1024, 4096, 16 * 1024 * 1024).unwrap(),
         graph_policy: LocalGraphPolicy::resolve(&config, ctx).unwrap(),
@@ -1736,10 +1672,10 @@ fn installed_reader_checks_actual_runtime_auth_registry_and_original_before_deli
         request: &request,
     };
     assert!(matches!(
-        open_imported_graph_runtime(&issuer, "not-a-runtime-key", input()),
+        open_imported_graph(&outsider, input()),
         Err(ImportedGraphError::Authentication(_))
     ));
-    let graph = open_imported_graph_runtime(&issuer, &raw, input()).unwrap();
+    let graph = open_imported_graph(&reader, input()).unwrap();
     let runtime = runtime();
     let result = graph
         .query(
@@ -1759,11 +1695,6 @@ fn installed_reader_checks_actual_runtime_auth_registry_and_original_before_deli
         .query(runtime.handle(), "RETURN 1", &BTreeMap::new(), options())
         .unwrap();
     assert_eq!(result.rows[0][0]["value"], "1");
-    runtime_key.remove(ctx).unwrap();
-    assert!(matches!(
-        graph.query(runtime.handle(), "RETURN 1", &BTreeMap::new(), options()),
-        Err(ImportedGraphError::Authentication(_))
-    ));
 }
 
 #[test]

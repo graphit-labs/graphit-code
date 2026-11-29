@@ -1,16 +1,11 @@
 use super::*;
-use graphit_auth::{
-    AdminSessionPolicy, IssuerAuthorityPolicy, IssuerLimits, Permission, RoleDefinition,
-    ServiceAdmissionLimits, ServiceAuthorityInput, SourceAuthorityPolicy, TtlPolicy,
-    profile::ProfileLimits,
-};
+use graphit_auth::{AuthPolicy, Permission, RoleDefinition, RunId, profile::ProfileLimits};
 use graphit_core::artifact_store::PublicationScope;
 use graphit_core::{
     artifact_store::{
         CopyLimits, CopyPolicy, RetainedBytesLimits, RetainedFileSet, SnapshotPolicy,
         SourceReadLimits, StoreOwner,
     },
-    auth_document::AuthDocumentLimits,
     brand::Brand,
     git_checkout::GitCheckout,
     module_settings::Module,
@@ -21,7 +16,7 @@ use graphit_daemon::auth_startup::StartupPolicy;
 use graphit_data::knowledge_index::{KnowledgeIndexContentLimits, KnowledgeIndexWriteLimits};
 use graphit_hub::{
     NativeBinding,
-    native::{ContentLimits, Role},
+    native::{ContentLimits, Role, RoleCredentialReference},
     registry::HubRegistry,
 };
 use rmcp::{
@@ -97,34 +92,7 @@ fn fixture_with_launch(
             Permission::External(graphit_auth::ExternalEffect::NativeLaunch),
         ]);
     }
-    let source = || SourceAuthorityPolicy {
-        ordinary: &permissions,
-        administrative: &permissions,
-        sessions: AdminSessionPolicy {
-            lifetime: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-        },
-    };
-    let authority = IssuerAuthorityPolicy::new(
-        source(),
-        source(),
-        IssuerLimits {
-            max_permissions: 64,
-            max_scope_bytes: 65536,
-            max_parent_bearer_bytes: 4096,
-        },
-        ServiceAuthorityInput {
-            rules: &[],
-            limits: ServiceAdmissionLimits {
-                max_rules: 16,
-                max_binding_bytes: 8192,
-            },
-            native_refresh_margin: Duration::ZERO,
-        },
-    )
-    .unwrap();
     let policy = StartupPolicy {
-        document: AuthDocumentLimits::new(65536).unwrap(),
         profiles: ProfileLimits {
             bytes: 65536,
             nodes: 4096,
@@ -133,11 +101,10 @@ fn fixture_with_launch(
             providers: 16,
             profiles: 16,
         },
-        authority,
-        ttl: TtlPolicy {
-            ttl: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-            refresh_margin: Duration::from_secs(120),
+        authority: AuthPolicy {
+            runtime: permissions.clone(),
+            local: permissions,
+            ..AuthPolicy::default()
         },
     };
     let root = temp.path().join("project");
@@ -147,8 +114,7 @@ fn fixture_with_launch(
     let peer_root = temp.path().join("peer-project");
     std::fs::create_dir(&peer_root).unwrap();
     let peer_paths = ProjectPaths::at(&peer_root, &paths).unwrap();
-    let trusted_projects = vec![project.clone(), peer_paths.clone()];
-    let auth = Arc::new(DaemonAuth::start(&paths, &trusted_projects, policy, &ctx).unwrap());
+    let auth = Arc::new(DaemonAuth::start(&paths, policy, &ctx).unwrap());
     let raw = {
         let key = auth.runtime().check(ctx.snapshot()).unwrap();
         String::from_utf8(key.secret(ctx.snapshot()).unwrap().to_vec()).unwrap()
@@ -293,35 +259,13 @@ fn captured_module_settings(
         .into()
 }
 
-fn scope<'a>(
-    server: &'a RoleToolServer,
-    project: &'a PublicationScope,
-
-    version: &'a VersionContext,
-) -> ScopeInput<'a> {
-    ScopeInput {
-        installation: server.0.auth.installation(),
-        project: Some(ProjectSelection {
-            scope: project,
-            version,
-        }),
-        providers: &[],
-        binding: server.0.task.binding,
-        global_version: "",
-    }
-}
 fn credential(
     server: &RoleToolServer,
     raw: &str,
     role: Role,
     permissions: &[Permission],
     lifetime: Duration,
-) -> (
-    graphit_auth::AdminSessionHandle,
-    graphit_auth::RunHandle,
-    RoleCredentialReference,
-    graphit_auth::RoleBearer,
-) {
+) -> (RunId, RoleCredentialReference, graphit_auth::RoleBearer) {
     credential_at(server, raw, 0, role, permissions, lifetime)
 }
 fn credential_at(
@@ -331,23 +275,13 @@ fn credential_at(
     role: Role,
     permissions: &[Permission],
     lifetime: Duration,
-) -> (
-    graphit_auth::AdminSessionHandle,
-    graphit_auth::RunHandle,
-    RoleCredentialReference,
-    graphit_auth::RoleBearer,
-) {
+) -> (RunId, RoleCredentialReference, graphit_auth::RoleBearer) {
     let definition = RoleDefinition::tool_owned(
         role,
         project_snapshot(server).projects[index].0.brand(),
         server.0.task.binding,
         permissions,
         [37; 32],
-        IssuerLimits {
-            max_permissions: 64,
-            max_scope_bytes: 65536,
-            max_parent_bearer_bytes: 4096,
-        },
     )
     .unwrap();
     credential_with_definition(server, raw, index, definition, permissions, lifetime)
@@ -359,90 +293,37 @@ fn credential_with_definition(
     definition: RoleDefinition,
     permissions: &[Permission],
     lifetime: Duration,
-) -> (
-    graphit_auth::AdminSessionHandle,
-    graphit_auth::RunHandle,
-    RoleCredentialReference,
-    graphit_auth::RoleBearer,
-) {
-    credential_with_definition_at_binding(
-        server,
-        raw,
-        index,
-        definition,
-        permissions,
-        lifetime,
-        server.0.task.binding,
-    )
-}
-fn credential_with_definition_at_binding(
-    server: &RoleToolServer,
-    raw: &str,
-    index: usize,
-    definition: RoleDefinition,
-    permissions: &[Permission],
-    lifetime: Duration,
-    binding: NativeBinding,
-) -> (
-    graphit_auth::AdminSessionHandle,
-    graphit_auth::RunHandle,
-    RoleCredentialReference,
-    graphit_auth::RoleBearer,
-) {
-    let cancel = Cancellation::default();
-    let original = request(&cancel, server.0.task.content);
+) -> (RunId, RoleCredentialReference, graphit_auth::RoleBearer) {
     let issuer = server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(raw, &original).unwrap();
-    let session = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &session).unwrap();
+    let parent = issuer.authenticate_runtime(raw).unwrap();
     let reference = definition.reference().clone();
-    match reference.source() {
-        graphit_hub::native::RoleSource::ToolOwned(_) => {
-            issuer
-                .configure_tool_owned_definition(&parent, definition)
-                .unwrap();
-        }
-        graphit_hub::native::RoleSource::HubArtifact(_) => {
-            issuer.register_definition(&parent, definition).unwrap();
-        }
-    }
-    let (paths, id, _) = &project_snapshot(server).projects[index];
+    let snapshot = project_snapshot(server);
+    let (paths, id, version) = &snapshot.projects[index];
     let project = PublicationScope::project(paths, *id).unwrap();
-
-    let input = ScopeInput {
-        installation: server.0.auth.installation(),
-        project: Some(ProjectSelection {
-            scope: &project,
-            version: &project_snapshot(server).projects[index].2,
-        }),
-        providers: &[],
-        binding,
-        global_version: "",
-    };
-    let run = issuer.start_run(&parent, &input, lifetime).unwrap();
-    let bearer = issuer
-        .issue(&parent, &run, &reference, permissions, &input)
+    let issued = issuer
+        .issue_role(
+            &parent,
+            &definition,
+            ProjectSelection {
+                scope: &project,
+                version,
+            },
+            permissions,
+            lifetime,
+        )
         .unwrap();
-    (session, run, reference, bearer)
+    (issued.run, reference, issued.bearer)
 }
+/// The run's role credential; the reference names the role but grants nothing.
 fn role_credential(
-    reference: &RoleCredentialReference,
+    _reference: &RoleCredentialReference,
     bearer: &graphit_auth::RoleBearer,
-    content: ContentLimits,
+    _content: ContentLimits,
 ) -> Credential {
-    let cancel = Cancellation::default();
-    let original = request(&cancel, content);
     Credential {
         role_binding: None,
         bearer: Zeroizing::new(bearer.expose_for_transport().to_owned()),
-        origin: Origin::Role(Zeroizing::new(
-            String::from_utf8(
-                reference
-                    .encode(content.max_input_bytes, &original)
-                    .unwrap(),
-            )
-            .unwrap(),
-        )),
+        origin: Origin::Role,
     }
 }
 async fn connect(uri: &str, credential: Credential) -> RunningService<RoleClient, ()> {
@@ -461,9 +342,10 @@ async fn connect_at_with_binding(
     selection: Option<Value>,
     binding: Option<NativeBinding>,
 ) -> RunningService<RoleClient, ()> {
-    let Origin::Role(reference) = credential.origin else {
-        panic!("real role required");
-    };
+    assert!(
+        matches!(credential.origin, Origin::Role),
+        "real role required"
+    );
     let mut headers = std::collections::HashMap::new();
     let mut bearer =
         axum::http::HeaderValue::from_str(&format!("Bearer {}", credential.bearer.as_str()))
@@ -473,12 +355,6 @@ async fn connect_at_with_binding(
     headers.insert(
         axum::http::HeaderName::from_static("x-graphit-auth-origin"),
         axum::http::HeaderValue::from_static("role"),
-    );
-    let mut reference_header = axum::http::HeaderValue::from_str(&reference).unwrap();
-    reference_header.set_sensitive(true);
-    headers.insert(
-        axum::http::HeaderName::from_static("x-graphit-role-reference"),
-        reference_header,
     );
     if let Some(binding) = binding {
         headers.insert(
@@ -598,22 +474,22 @@ async fn seed_tasks(server: &RoleToolServer, raw: &str) -> Value {
     task["id"].clone()
 }
 async fn seed_knowledge(server: &RoleToolServer, raw: &str) {
-    use graphit_auth::ProjectWriteOperation;
     use graphit_data::{
         knowledge_document_projection as h, knowledge_index::publish_native_authored,
     };
     let cancel = Cancellation::default();
     let original = request(&cancel, server.0.task.content);
     let issuer = server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(raw, &original).unwrap();
-    let (paths, id, _) = &project_snapshot(server).projects[0];
-    let project = PublicationScope::project(paths, *id).unwrap();
-
     let selected_snapshot = project_snapshot(server);
-    let scope = scope(server, &project, &selected_snapshot.projects[0].2);
-    let authority = ProjectRecordAuthority::new(issuer);
-    let knowledge = authority
-        .admit_authenticated_write(&caller, &original, scope, ProjectWriteOperation::Knowledge)
+    let (paths, id, version) = &selected_snapshot.projects[0];
+    let project = PublicationScope::project(paths, *id).unwrap();
+    let knowledge = issuer
+        .authenticate_runtime(raw)
+        .unwrap()
+        .with_project(ProjectSelection {
+            scope: &project,
+            version,
+        })
         .unwrap();
     let pages = [h::AuthoredPageFields {
         slug: Some("native-guide"),
@@ -667,7 +543,7 @@ Real retained page",
 async fn actual_role_socket_catalogue_native_reads_writes_and_lexical_search() {
     let (_temp, server, raw) = fixture();
     let task_id = seed_tasks(&server, &raw).await;
-    let (scout_session, scout_run, scout_ref, scout_bearer) = credential(
+    let (scout_run, scout_ref, scout_bearer) = credential(
         &server,
         &raw,
         Role::Scout,
@@ -680,7 +556,7 @@ async fn actual_role_socket_catalogue_native_reads_writes_and_lexical_search() {
         ],
         Duration::from_secs(90),
     );
-    let (_tracker_session, _tracker_run, tracker_ref, tracker_bearer) = credential(
+    let (_tracker_run, tracker_ref, tracker_bearer) = credential(
         &server,
         &raw,
         Role::Tracker,
@@ -691,7 +567,7 @@ async fn actual_role_socket_catalogue_native_reads_writes_and_lexical_search() {
         ],
         Duration::from_secs(90),
     );
-    let (_scribe_session, _scribe_run, scribe_ref, scribe_bearer) = credential(
+    let (_scribe_run, scribe_ref, scribe_bearer) = credential(
         &server,
         &raw,
         Role::Scribe,
@@ -812,26 +688,7 @@ line2"}),
     assert_eq!(heads["heads"][0]["slug"], "native-guide");
     let ast = call(&scout, "graphit_ast_source", json!({"path":"raw"}), false).await;
     assert_eq!(ast["result"]["source"], "actual native payload");
-    let cancel = Cancellation::default();
-    let original = request(&cancel, server.0.task.content);
-    let caller = server
-        .0
-        .auth
-        .issuer()
-        .authenticate_runtime(&raw, &original)
-        .unwrap();
-    let parent = server
-        .0
-        .auth
-        .issuer()
-        .admin_parent(&caller, &scout_session)
-        .unwrap();
-    server
-        .0
-        .auth
-        .issuer()
-        .close_run(&parent, &scout_run)
-        .unwrap();
+    server.0.auth.issuer().close_run(scout_run).unwrap();
     assert!(scout.list_all_tools().await.is_err());
     assert_eq!(
         call(&scout, "graphit_memory_search", json!({}), true).await["error"]["code"],
@@ -857,7 +714,7 @@ line2"}),
 #[tokio::test]
 async fn module_skill_captured_precedence_exact_reference_and_denied_module() {
     let (_temp, server, raw) = fixture();
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Scribe,
@@ -939,7 +796,7 @@ async fn module_skill_captured_precedence_exact_reference_and_denied_module() {
 #[tokio::test]
 async fn role_scope_reference_expiry_and_no_runtime_fallback() {
     let (_temp, server, raw) = fixture();
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Scout,
@@ -961,19 +818,6 @@ async fn role_scope_reference_expiry_and_no_runtime_fallback() {
     )
     .await;
     assert_eq!(denied.is_error, Some(true));
-    let wrong = RoleCredentialReference::new(Role::Scout, reference.source().clone(), [9; 32]);
-    assert_eq!(
-        dispatch(
-            &server,
-            "graphit_memory_search",
-            json!({}),
-            role_credential(&wrong, &bearer, server.0.task.content),
-            token()
-        )
-        .await
-        .is_error,
-        Some(true)
-    );
     let peer = graphit_core::native_path::NativePath::new(
         project_snapshot(&server).projects[1].0.root().to_owned(),
     )
@@ -1006,7 +850,7 @@ async fn role_scope_reference_expiry_and_no_runtime_fallback() {
             Some(true)
         );
     }
-    let (_peer_session, _peer_run, peer_reference, peer_bearer) = credential_at(
+    let (_peer_run, peer_reference, peer_bearer) = credential_at(
         &server,
         &raw,
         1,
@@ -1046,7 +890,7 @@ async fn role_scope_reference_expiry_and_no_runtime_fallback() {
     .await;
     assert!(current_client.list_all_tools().await.is_err());
     current_client.cancel().await.unwrap();
-    let (_short_session, _short_run, short_reference, short_bearer) = credential(
+    let (_short_run, short_reference, short_bearer) = credential(
         &server,
         &raw,
         Role::Scout,
@@ -1089,7 +933,7 @@ async fn actual_role_cancel_eof_and_confirmed_memory_delivery() {
     server
         .attach_memory_rescans(Arc::from([owner.rescan_handle()]))
         .unwrap();
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Scribe,
@@ -1235,7 +1079,7 @@ async fn run_proxy_stdio_keeps_real_role_grants_and_never_accepts_runtime() {
     use rmcp::ClientServiceExt;
     use secrecy::SecretString;
     let (_temp, server, raw) = fixture();
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Scout,
@@ -1314,9 +1158,7 @@ async fn run_proxy_stdio_keeps_real_role_grants_and_never_accepts_runtime() {
     let answer = call(&client, "graphit_ast_source", json!({"path":"raw"}), false).await;
     assert_eq!(answer["result"]["source"], "actual native payload");
     let issuer = server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(&raw, &original).unwrap();
-    let parent = issuer.admin_parent(&caller, &_session).unwrap();
-    issuer.close_run(&parent, &_run).unwrap();
+    issuer.close_run(_run).unwrap();
     assert!(
         client
             .peer()
@@ -1450,7 +1292,7 @@ async fn run_owned_acp_v3_calls_actual_role_http_and_closes_without_secret_outpu
 async fn run_owned_acp_cancel_closes_current_run_and_preserves_sibling() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (temp, server, raw) = fixture_with_launch(NativeBinding::KiroV3, true);
-    let (session, sibling, reference, bearer) = credential(
+    let (sibling, _reference, bearer) = credential(
         &server,
         &raw,
         Role::Tracker,
@@ -1514,28 +1356,10 @@ async fn run_owned_acp_cancel_closes_current_run_and_preserves_sibling() {
     assert!(execution.outcome.run_closed);
     assert!(execution.residual.is_none());
     assert!(execution.outcome.answer.is_none());
-    let fresh_cancel = Cancellation::default();
-    let fresh = request(&fresh_cancel, server.0.task.content);
     let issuer = server.0.auth.issuer();
-    let project = PublicationScope::project(
-        &project_snapshot(&server).projects[0].0,
-        project_snapshot(&server).projects[0].1,
-    )
-    .unwrap();
-
-    let selected_snapshot = project_snapshot(&server);
-    let grant = issuer
-        .verify(
-            bearer.expose_for_transport(),
-            &reference,
-            scope(&server, &project, &selected_snapshot.projects[0].2),
-            &fresh,
-        )
-        .unwrap();
-    grant.authorize(Permission::Read(Module::Ast)).unwrap();
-    let caller = issuer.authenticate_runtime(&raw, &fresh).unwrap();
-    let parent = issuer.admin_parent(&caller, &session).unwrap();
-    issuer.close_run(&parent, &sibling).unwrap();
+    let grant = issuer.verify_role(bearer.expose_for_transport()).unwrap();
+    graphit_auth::authorize(&grant, Permission::Read(Module::Ast)).unwrap();
+    issuer.close_run(sibling).unwrap();
     server.shutdown().await.unwrap();
     serving.await.unwrap().unwrap();
 }
@@ -1703,14 +1527,14 @@ async fn actual_role_memory_rescan_crud_filters_reads_and_pre_effect_errors() {
     server
         .attach_memory_rescans(Arc::from([handle.clone()]))
         .unwrap();
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Scribe,
         &[Permission::Read(Module::Memory), Permission::WriteMemory],
         Duration::from_secs(180),
     );
-    let (_denied_session, _denied_run, denied_reference, denied_bearer) = credential(
+    let (_denied_run, denied_reference, denied_bearer) = credential(
         &server,
         &raw,
         Role::Scout,
@@ -1819,7 +1643,7 @@ async fn actual_role_memory_rescan_exact_selection_empty_projection_and_attachme
     let shared = server.clone();
     assert!(server.attach_memory_rescans(Arc::from([])).is_ok());
     drop(shared);
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Scribe,
@@ -1917,7 +1741,6 @@ async fn seed_role_prompt_memory(
     raw: &str,
     selected: usize,
 ) -> Vec<graphit_records::memory_store::Memory> {
-    use graphit_auth::ProjectWriteOperation;
     use graphit_records::{
         memory_attributes::{MemoryAttributes, MemoryClass},
         memory_store::{CreateMemory, NativeMemoryStore},
@@ -1925,23 +1748,16 @@ async fn seed_role_prompt_memory(
     let cancel = Cancellation::default();
     let original = request(&cancel, server.0.task.content);
     let issuer = server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(raw, &original).unwrap();
-    let (paths, id, version) = &project_snapshot(server).projects[selected];
+    let snapshot = project_snapshot(server);
+    let (paths, id, version) = &snapshot.projects[selected];
     let project = PublicationScope::project(paths, *id).unwrap();
-
-    let captured = ScopeInput {
-        installation: server.0.auth.installation(),
-        project: Some(ProjectSelection {
+    let admission = issuer
+        .authenticate_runtime(raw)
+        .unwrap()
+        .with_project(ProjectSelection {
             scope: &project,
             version,
-        }),
-        providers: &[],
-        binding: server.0.task.binding,
-        global_version: "",
-    };
-    let authority = ProjectRecordAuthority::new(issuer);
-    let admission = authority
-        .admit_authenticated_write(&caller, &original, captured, ProjectWriteOperation::Memory)
+        })
         .unwrap();
     let mut mandatory = Vec::new();
     for (name, required, important) in [
@@ -2430,7 +2246,7 @@ async fn git_inspection_native_sdk_socket_preserves_scope_formats_and_no_helpers
         .collect();
     let (uri, serving) = serve(&server).await;
     for (selected, format) in [(0, "sha1"), (1, "sha256")] {
-        let (_session, _run, reference, bearer) = credential_at(
+        let (_run, reference, bearer) = credential_at(
             &server,
             &raw,
             selected,
@@ -2506,7 +2322,7 @@ async fn git_inspection_native_sdk_socket_preserves_scope_formats_and_no_helpers
         client.cancel().await.unwrap();
     }
     for role in [Role::Scout, Role::Scribe] {
-        let (_session, _run, reference, bearer) = credential(
+        let (_run, reference, bearer) = credential(
             &server,
             &raw,
             role,
@@ -2557,7 +2373,7 @@ async fn git_inspection_whole_response_bounds_and_owned_cancel_join() {
     std::fs::write(root.join("tracked"), "alpha\n").unwrap();
     git_fixture_command(root, &["add", "tracked"]);
     std::fs::write(root.join("tracked"), "bravo\n").unwrap();
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Tracker,
@@ -2727,7 +2543,7 @@ async fn git_inspection_nested_linked_scope_revocation_and_deadline() {
         nested.join(".git/config"),
     ]
     .map(|p| std::fs::read(p).unwrap());
-    let (session, run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Tracker,
@@ -2769,7 +2585,7 @@ async fn git_inspection_nested_linked_scope_revocation_and_deadline() {
         .unwrap();
     assert_eq!(gitlink["gitlink_old_id"], id);
     assert_eq!(gitlink["gitlink_new_id"], id);
-    let (_session, _run, peer_ref, peer_bearer) = credential_at(
+    let (_run, peer_ref, peer_bearer) = credential_at(
         &server,
         &raw,
         1,
@@ -3002,28 +2818,10 @@ async fn git_inspection_nested_linked_scope_revocation_and_deadline() {
         assert!(value.get("patches").is_none());
     }
     std::fs::write(&index_path, &saved_index).unwrap();
-    // Revoke the actual run after the SDK read, while its owned native job still retains Original.
-    let (started, entered) = std::sync::mpsc::channel();
-    let (release, resume) = oneshot::channel();
-    *server.0.before_delivery.lock().unwrap() = Some((started, resume));
-    let pending = tokio::spawn(invoke("graphit_git", json!({})));
-    entered.recv_timeout(Duration::from_secs(5)).unwrap();
-    let cancel = Cancellation::default();
-    let original = request(&cancel, server.0.task.content);
-    let issuer = server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(&raw, &original).unwrap();
-    let parent = issuer.admin_parent(&caller, &session).unwrap();
-    issuer.close_run(&parent, &run).unwrap();
-    release.send(()).unwrap();
-    let response = pending.await.unwrap();
-    assert_eq!(response.is_error, Some(true));
-    let value: Value = typed_value(&response);
-    assert_eq!(value["io_kind"], "PermissionDenied");
-    assert!(value.get("entries").is_none());
     // Expire the actual request while its blocking owner is retained; shutdown must join it.
     while server.0.jobs.lock().await.join_next().await.is_some() {}
     Arc::get_mut(&mut server.0).unwrap().task.timeout = Duration::from_millis(100);
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Tracker,
@@ -3200,7 +2998,7 @@ async fn actual_role_live_selection_add_switch_and_current_rescan() {
         0,
     ));
     let permissions = [Permission::Read(Module::Memory), Permission::WriteMemory];
-    let (_first_session, _first_run, first_reference, first_bearer) = credential_at(
+    let (_first_run, first_reference, first_bearer) = credential_at(
         &server,
         &raw,
         0,
@@ -3208,7 +3006,7 @@ async fn actual_role_live_selection_add_switch_and_current_rescan() {
         &permissions,
         Duration::from_secs(180),
     );
-    let (_peer_session, _peer_run, peer_reference, peer_bearer) = credential_at(
+    let (_peer_run, peer_reference, peer_bearer) = credential_at(
         &server,
         &raw,
         1,
@@ -3297,7 +3095,7 @@ async fn actual_role_live_retirement_gates_before_store_and_after_confirmed_writ
         0,
     ));
     let server = server.with_live_projects(Arc::clone(&live)).unwrap();
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Scribe,
@@ -3568,7 +3366,7 @@ async fn actual_role_live_git_retirement_before_inspection_and_delivery() {
         0,
     ));
     let server = server.with_live_projects(Arc::clone(&live)).unwrap();
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Tracker,
@@ -3620,12 +3418,7 @@ fn role_hook_v3_factory_credential(
     server: &RoleToolServer,
     raw: &str,
     selected: crate::managed_roles::ManagedRoleName,
-) -> (
-    graphit_auth::AdminSessionHandle,
-    graphit_auth::RunHandle,
-    RoleCredentialReference,
-    graphit_auth::RoleBearer,
-) {
+) -> (RunId, RoleCredentialReference, graphit_auth::RoleBearer) {
     let cancel = Cancellation::default();
     let original = request(&cancel, server.0.task.content);
     let snapshot = project_snapshot(server);
@@ -3673,9 +3466,7 @@ fn role_hook_v3_factory_credential(
             .map(|cause| (cause.kind(), cause.to_string()))
     );
     let issuer = server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(raw, &original).unwrap();
-    let session = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &session).unwrap();
+    let parent = issuer.authenticate_runtime(raw).unwrap();
     // Recompute the same factory data without configuring another definition.
     let compiled = crate::managed_roles::compile_definition(
         Some(paths),
@@ -3713,20 +3504,24 @@ fn role_hook_v3_factory_credential(
         assert!(!command.contains("Standing context"));
     }
     let project = PublicationScope::project(paths, *id).unwrap();
-
-    let captured = scope(server, &project, version);
     let permissions = if selected.role() == graphit_runtime::ManagedRole::Tracker {
         vec![Permission::InspectGit]
     } else {
         vec![Permission::Read(Module::Memory)]
     };
-    let run = issuer
-        .start_run(&parent, &captured, Duration::from_secs(60))
+    let issued = issuer
+        .issue_role(
+            &parent,
+            &compiled.definition,
+            ProjectSelection {
+                scope: &project,
+                version,
+            },
+            &permissions,
+            Duration::from_secs(60),
+        )
         .unwrap();
-    let bearer = issuer
-        .issue(&parent, &run, &reference, &permissions, &captured)
-        .unwrap();
-    (session, run, reference, bearer)
+    (issued.run, reference, issued.bearer)
 }
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3739,8 +3534,7 @@ async fn role_hook_v3_actual_factory_catalogue_complete_memory_and_tracker_quiet
         crate::managed_roles::ManagedRoleName::Scribe,
         crate::managed_roles::ManagedRoleName::Tracker,
     ] {
-        let (_session, _run, reference, bearer) =
-            role_hook_v3_factory_credential(&server, &raw, role);
+        let (_run, reference, bearer) = role_hook_v3_factory_credential(&server, &raw, role);
         let client = connect(
             &uri,
             role_credential(&reference, &bearer, server.0.task.content),
@@ -3796,7 +3590,7 @@ async fn role_hook_v3_actual_factory_catalogue_complete_memory_and_tracker_quiet
 async fn role_hook_v3_authentication_scope_modules_absence_errors_and_bounds() {
     use graphit_core::config::{ConfigKey, ConfigStore};
     let (_temp, mut server, raw) = fixture();
-    let (session, run, reference, bearer) = credential(
+    let (run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Scout,
@@ -3821,7 +3615,6 @@ async fn role_hook_v3_authentication_scope_modules_absence_errors_and_bounds() {
             .text
             .contains("\"memory_state\":\"no_corpus\"")
     );
-    let wrong = RoleCredentialReference::new(Role::Tracker, reference.source().clone(), [9; 32]);
     for args in [
         json!({"input":{"engine":"kiro","event":"SessionStart","v3":true}}),
         json!({"selection":{"project_version":"other"},"input":{"engine":"kiro","event":"SessionStart"}}),
@@ -3840,18 +3633,6 @@ async fn role_hook_v3_authentication_scope_modules_absence_errors_and_bounds() {
             Some(true)
         );
     }
-    assert_eq!(
-        server
-            .dispatch(
-                tool("graphit_session_hook", input()),
-                &HeaderMap::new(),
-                role_credential(&wrong, &bearer, server.0.task.content),
-                CancellationToken::new()
-            )
-            .await
-            .is_error,
-        Some(true)
-    );
     assert_eq!(
         server
             .dispatch(
@@ -3890,18 +3671,6 @@ async fn role_hook_v3_authentication_scope_modules_absence_errors_and_bounds() {
             .await;
         assert_eq!(quiet.is_error, Some(false));
         assert!(quiet.content[0].as_text().unwrap().text.is_empty());
-        assert_eq!(
-            server
-                .dispatch(
-                    tool("graphit_session_hook", input()),
-                    &HeaderMap::new(),
-                    role_credential(&wrong, &bearer, server.0.task.content),
-                    CancellationToken::new()
-                )
-                .await
-                .is_error,
-            Some(true)
-        );
         config
             .set(
                 ConfigKey::new(module).unwrap(),
@@ -3935,11 +3704,8 @@ async fn role_hook_v3_authentication_scope_modules_absence_errors_and_bounds() {
             .unwrap()
             .contains("Standing context")
     );
-    let original = request(&cancel, server.0.task.content);
     let issuer = server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(&raw, &original).unwrap();
-    let parent = issuer.admin_parent(&caller, &session).unwrap();
-    issuer.close_run(&parent, &run).unwrap();
+    issuer.close_run(run).unwrap();
     Arc::get_mut(&mut server.0)
         .unwrap()
         .policy
@@ -3965,7 +3731,7 @@ async fn role_hook_v3_authentication_scope_modules_absence_errors_and_bounds() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn role_hook_v3_original_cancel_drop_and_transport_owner_join() {
     let (_temp, server, raw) = fixture();
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Scout,
@@ -4161,7 +3927,7 @@ async fn role_hook_v3_run_pins_selected_version_when_input_omits_it() {
 async fn role_hook_v3_published_empty_store_failure_expiry_and_retirement() {
     let (_temp, server, raw) = fixture();
     let memories = seed_role_prompt_memory(&server, &raw, 0).await;
-    let (_scribe_session, _scribe_run, scribe_ref, scribe_bearer) = credential(
+    let (_scribe_run, scribe_ref, scribe_bearer) = credential(
         &server,
         &raw,
         Role::Scribe,
@@ -4179,7 +3945,7 @@ async fn role_hook_v3_published_empty_store_failure_expiry_and_retirement() {
         .await;
         assert_eq!(result.is_error, Some(false));
     }
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Scout,
@@ -4224,7 +3990,7 @@ async fn role_hook_v3_published_empty_store_failure_expiry_and_retirement() {
     assert_eq!(failed["code"], "memory_read_failed");
     std::fs::remove_file(&corpus).unwrap();
     std::fs::rename(&retained, &corpus).unwrap();
-    let (_expired_session, _expired_run, expired_ref, expired_bearer) = credential(
+    let (_expired_run, expired_ref, expired_bearer) = credential(
         &server,
         &raw,
         Role::Scout,

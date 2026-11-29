@@ -1,9 +1,6 @@
 //! Transport selection and SDK access for the authoritative record table.
 use arrow_schema::Schema;
-use graphit_auth::{
-    AuthError, ProjectReadAdmission, ProjectReadModule, ProjectWriteAdmission,
-    ProjectWriteOperation, RemoteRecordStorage,
-};
+use graphit_auth::{AuthError, Permission, Principal, RecordStorageScope, RemoteRecordStorage};
 use graphit_core::{
     artifact_store::{PublicationScope, StoreOwner},
     file_io::SnapshotContext,
@@ -22,10 +19,8 @@ use std::{
     sync::Arc,
 };
 
-/// Error variants the Task and Memory stores share for admission and selection.
+/// Error variants the Task and Memory stores share for authority and selection.
 pub(crate) trait StoreFault: From<io::Error> + From<AuthError> {
-    const WRONG_ADMISSION: Self;
-    const DIFFERENT_REQUEST: Self;
     fn invalid(reason: &'static str) -> Self;
 }
 
@@ -45,41 +40,61 @@ pub(crate) fn literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-pub(crate) fn check_project_read<E: StoreFault>(
-    original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
-    module: ProjectReadModule,
+/// Fail unless the request is live and `principal` holds one of `any`.
+pub(crate) fn check<E: StoreFault>(
+    original: &SnapshotContext,
+    principal: &Principal,
+    any: &[Permission],
 ) -> Result<(), E> {
     original.check()?;
-    if admission.module() != module {
-        return Err(E::WRONG_ADMISSION);
+    if any.iter().any(|permission| principal.has(*permission)) {
+        Ok(())
+    } else {
+        Err(AuthError::Denied.into())
     }
-    if !Arc::ptr_eq(original, admission.request()?.snapshot()) {
-        return Err(E::DIFFERENT_REQUEST);
-    }
-    Ok(())
-}
-
-pub(crate) fn check_project_write<E: StoreFault>(
-    original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
-    allowed: &[ProjectWriteOperation],
-) -> Result<(), E> {
-    original.check()?;
-    if !allowed.contains(&admission.operation()) {
-        return Err(E::WRONG_ADMISSION);
-    }
-    if !Arc::ptr_eq(original, admission.request()?.snapshot()) {
-        return Err(E::DIFFERENT_REQUEST);
-    }
-    Ok(())
 }
 
 pub(crate) fn project_id<E: StoreFault>(scope: &PublicationScope) -> Result<ProjectId, E> {
     match scope.owner() {
         StoreOwner::Project { project_id } => Ok(*project_id),
-        _ => Err(E::WRONG_ADMISSION),
+        _ => Err(AuthError::Denied.into()),
     }
+}
+
+/// The remote corpus of `module` (`"memory"` or `"task"`) in the principal's project.
+pub(crate) async fn project_storage<E: StoreFault>(
+    principal: &Principal,
+    module: &'static str,
+) -> Result<Option<RemoteRecordStorage>, E> {
+    let project_id = project_id::<E>(principal.project()?.scope)?;
+    let storage = principal
+        .record_storage(RecordStorageScope::Project { project_id, module })
+        .await?;
+    if let Some(storage) = &storage {
+        storage.check()?;
+    }
+    Ok(storage)
+}
+
+/// The remote USER Memory corpus of the principal's USER namespace.
+pub(crate) async fn user_storage<E: StoreFault>(
+    principal: &Principal,
+) -> Result<Option<RemoteRecordStorage>, E> {
+    let StoreOwner::User {
+        installation_id, ..
+    } = principal.user()?.owner()
+    else {
+        return Err(AuthError::Denied.into());
+    };
+    let storage = principal
+        .record_storage(RecordStorageScope::User {
+            installation_id: installation_id.clone(),
+        })
+        .await?;
+    if let Some(storage) = &storage {
+        storage.check()?;
+    }
+    Ok(storage)
 }
 
 pub(crate) fn uri<E: StoreFault>(scope: &PublicationScope, relative: &Path) -> Result<String, E> {

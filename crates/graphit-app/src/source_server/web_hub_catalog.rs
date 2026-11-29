@@ -7,7 +7,8 @@ use crate::{
         client::{ProjectsArguments, SearchArguments},
     },
 };
-use graphit_auth::broker::{BrokerVerifier, oauth::web::AuthenticatedWebCaller};
+use graphit_auth::Principal;
+use graphit_core::module_settings::Module;
 use graphit_hub::policy::{HubResourcePolicy, RequestContext};
 use std::io;
 
@@ -51,53 +52,43 @@ fn denied(error: impl std::error::Error + Send + Sync + 'static) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, error)
 }
 impl SourceServer {
-    pub(crate) async fn web_remote_hub_catalog<'a>(
-        &'a self,
-        caller: &'a AuthenticatedWebCaller<'a>,
-        verifier: &'a BrokerVerifier,
-        web_provider: &'a str,
-        original: &'a RequestContext<'a>,
+    pub(crate) async fn web_remote_hub_catalog(
+        &self,
+        caller: &Principal,
+        original: &RequestContext<'_>,
         query: Query,
     ) -> io::Result<Vec<u8>> {
         let policy = &self.0.policy.native_install.hub;
         query.validate(policy)?;
         original.check()?;
-        let issuer = self.0.auth.issuer();
-        let read = issuer
-            .admit_web_installed_hub_read(
-                caller,
-                verifier,
-                original,
-                web_provider,
-                self.0.auth.installation(),
-            )
-            .map_err(denied)?;
-        let (transport, provider, profile) = query.transport();
-        let mut selection = match transport {
-            Transport::Broker => issuer.capture_installed_hub_service(&read, provider),
-            Transport::Standalone => {
-                issuer.capture_installed_hub_standalone_s3_service(&read, provider, profile)
-            }
+        caller.authorize_imported(Module::Hub).map_err(denied)?;
+        if caller.identity().is_none() {
+            return Err(io::ErrorKind::PermissionDenied.into());
         }
-        .map_err(denied)?;
-        let lease = selection.credential().map_err(denied)?;
-        let subject = lease
-            .user_subject()
-            .map_err(denied)?
-            .ok_or(io::ErrorKind::PermissionDenied)?;
+        let (transport, provider, profile) = query.transport();
+        let origin = match transport {
+            Transport::Broker => graphit_hub::RemoteFileOrigin::Broker {
+                provider: provider.to_owned(),
+            },
+            Transport::Standalone => graphit_hub::RemoteFileOrigin::Standalone {
+                provider: provider.to_owned(),
+                profile: profile.map(str::to_owned),
+            },
+        };
+        let service =
+            crate::remote_file_install::origin_service(self.0.auth.issuer(), caller, &origin)?;
         let before = || -> io::Result<()> {
             original.check()?;
             if self.0.stop.is_cancelled() {
                 return Err(io::ErrorKind::NotConnected.into());
             }
-            read.recheck().map_err(denied)?;
-            lease.check().map_err(denied)?;
-            Ok(())
+            service.check().map_err(denied)
         };
         before()?;
         let capture = catalog::Catalog {
-            lease: &lease,
-            subject: Some(subject),
+            service: &service,
+            principal: caller,
+            original,
             policy,
             http: &self.0.native_http,
             allow_loopback_http: self.0.native_allow_loopback_http,

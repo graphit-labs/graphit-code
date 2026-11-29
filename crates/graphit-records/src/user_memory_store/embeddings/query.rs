@@ -6,14 +6,14 @@ use crate::{
     },
     user_memory_store::{native, store},
 };
-use graphit_auth::UserReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use std::sync::Arc;
 
 impl NativeUserMemoryStore {
     pub async fn search_semantic(
         original: &Arc<SnapshotContext>,
-        admission: &UserReadAdmission<'_>,
+        admission: &Principal,
         identity: MemoryEmbeddingIdentity,
         query_vector: &[f32],
         options: MemorySemanticSearchOptions,
@@ -40,7 +40,7 @@ impl UserMemoryEmbeddingCorpus {
     pub async fn search_semantic(
         &mut self,
         original: &Arc<SnapshotContext>,
-        admission: &UserReadAdmission<'_>,
+        admission: &Principal,
         query_vector: &[f32],
         options: MemorySemanticSearchOptions,
     ) -> Result<UserMemorySemanticSearchRead, MemoryStoreError> {

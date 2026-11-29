@@ -1,14 +1,9 @@
 //! Lexical-only Native publication reaches the actual Source HTTP rerank consumer.
 use super::*;
+use graphit_auth::ExternalEffect;
 use graphit_auth::profile::{
-    AiService, DirectProtocol, LocalCredentials, ProfileCredentials, ProfileData,
-    ProfileExpectation, ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
-};
-use graphit_auth::store::AuthStore;
-use graphit_auth::{CredentialSource, ExternalEffect, RemoteServiceBindingInput};
-use graphit_core::{
-    artifact_store::StoreOwner,
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
+    AiService, DirectProtocol, LocalCredentials, ProfileCredentials, ProfileData, ProviderConfig,
+    ProviderKind, S3Location, S3Source, Secret,
 };
 
 #[allow(
@@ -22,43 +17,9 @@ const KEY: &str = "lexical-rerank-fixture-key";
 const QUERY: &str = "pub";
 
 fn profile(source: &super::super::super::test_fixture::Fixture, endpoint: &str) {
-    let cancel = Cancellation::default();
-    let request = RequestContext::new(
-        source.server.0.policy.content,
-        &cancel,
-        Instant::now() + Duration::from_secs(30),
-    )
-    .unwrap();
-    let installation = source.auth.installation();
-    let StoreOwner::Installation { installation_id } = installation.owner() else {
-        panic!("fixture installation")
-    };
-    let scope = PublicationScope::installation(
-        &source.paths,
-        installation_id.clone(),
-        installation.allowed_roots().map(ToOwned::to_owned),
-    )
-    .unwrap();
-    let store = AuthStore::new(
-        AuthDocumentStore::new(
-            scope.owner_root().to_owned(),
-            AuthDocumentLimits::new(1048576).unwrap(),
-            request.snapshot(),
-        )
-        .unwrap(),
-        ProfileLimits {
-            bytes: 1048576,
-            nodes: 65536,
-            scalar_bytes: 65536,
-            collection_entries: 1024,
-            providers: 16,
-            profiles: 16,
-        },
-        &request,
-    )
-    .unwrap();
+    let store = source.auth.issuer().store();
     let outcome = store
-        .mutate(store.load(&request).unwrap(), &request, |doc, request| {
+        .mutate(|doc| {
             doc.add_provider(
                 "lexical".into(),
                 ProviderConfig {
@@ -85,15 +46,8 @@ fn profile(source: &super::super::super::test_fixture::Fixture, endpoint: &str) 
                         source: S3Source::LocalCredentials,
                     },
                 },
-                doc.revision(),
                 1,
-                request,
             )?;
-            let expected = ProfileExpectation {
-                document_revision: doc.revision(),
-                provider_revision: doc.provider("lexical").unwrap().revision(),
-                profile_revision: None,
-            };
             doc.replace_profile_data(
                 ProfileData {
                     name: "lexical".into(),
@@ -110,18 +64,13 @@ fn profile(source: &super::super::super::test_fixture::Fixture, endpoint: &str) 
                         s3: None,
                     }),
                 },
-                expected,
                 1,
-                request,
             )?;
-            doc.activate("lexical", doc.revision(), request)?;
+            doc.activate("lexical")?;
             Ok(())
         })
         .unwrap();
-    assert_eq!(
-        outcome,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-    );
+    assert_eq!(outcome, graphit_auth::store::AuthPublicationEffect::Applied);
 }
 
 async fn publish(source: &super::super::super::test_fixture::Fixture) {
@@ -233,24 +182,7 @@ async fn native_source_http_reranks_lexical_unknown_extents_and_reports_endpoint
         wire::Reply { status: 503, body: "{\"error\":\"fixture unavailable\"}".into(), delay: Duration::ZERO },
     ], Instant::now() + Duration::from_secs(30)).await;
     let endpoint = format!("{}/lexical/rerank", wire.origin);
-    let rules = [ServiceRuleInput::Remote {
-        origin: ServiceOrigin::Runtime,
-        binding: RemoteServiceBindingInput::Direct {
-            provider: "lexical",
-            purpose: ServicePurpose::Rerank,
-            protocol: DirectProtocol::Cohere,
-            endpoint: &endpoint,
-            model: "lexical-model",
-            model_revision: "fixture-v1",
-            recipe: "lexical-fixture-v1",
-            dimensions: 0,
-            request_dimensions: None,
-            batch_endpoint: None,
-        },
-        credential: CredentialSource::DirectKey,
-        incoming: None,
-    }];
-    let source = super::super::super::test_fixture::fixture_with_projects_and_rules(
+    let source = super::super::super::test_fixture::fixture_with_projects(
         &[
             Permission::Read(Module::Ast),
             Permission::External(ExternalEffect::RemoteRequest),
@@ -258,7 +190,6 @@ async fn native_source_http_reranks_lexical_unknown_extents_and_reports_endpoint
         Brand::default(),
         NativeBinding::KiroV3,
         &["project"],
-        &rules,
     );
     profile(&source, &endpoint);
     let global = ConfigStore::global(&source.paths).unwrap();

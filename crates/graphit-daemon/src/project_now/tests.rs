@@ -1,18 +1,15 @@
 //! Native consumer tests use public SDK operations and temporary private storage.
 use super::*;
 use graphit_auth::{
-    AdminSessionPolicy, IssuerAuthorityPolicy, IssuerLimits, Permission, ProjectWriteAdmission,
-    ProjectWriteOperation, RoleDefinition, RoleIssuer, ServiceAdmissionLimits,
-    ServiceAuthorityInput, SourceAuthorityPolicy, TtlPolicy,
+    AuthPolicy, RoleDefinition, RoleIssuer,
     profile::{
-        AiService, LocalCredentials, ProfileCredentials, ProfileData, ProfileExpectation,
-        ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
+        AiService, LocalCredentials, ProfileCredentials, ProfileData, ProfileLimits,
+        ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
     },
-    store::AuthStore,
+    store::{AuthPublicationEffect, AuthStore},
 };
 use graphit_core::{
     artifact_store::PublicationScope,
-    auth_document::{AuthDocumentLimits, AuthDocumentStore, publication::AuthPublicationEffect},
     brand::Brand,
     file_lock::Cancellation,
     installation_identity::InstallationIdentityStore,
@@ -30,7 +27,7 @@ use graphit_data::{
 };
 use graphit_hub::{
     NativeBinding,
-    native::{ContentLimits, Role, RoleCredentialReference},
+    native::{ContentLimits, Role},
 };
 use graphit_records::{
     memory_attributes::{MemoryAttributes, MemoryClass},
@@ -44,6 +41,7 @@ use secrecy::SecretString;
 use std::{
     num::{NonZeroU32, NonZeroU128, NonZeroUsize},
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -123,8 +121,6 @@ struct Fixture {
     installation_paths: InstallationPaths,
     peer_root: PathBuf,
     runtime: Arc<RuntimeKeyOwner>,
-    installation: PublicationScope,
-
     project: PublicationScope,
 
     version: VersionContext,
@@ -134,13 +130,6 @@ struct Fixture {
 }
 impl Fixture {
     fn new(ctx: &RequestContext<'_>, permissions: &[Permission]) -> Self {
-        Self::with_administrative(ctx, permissions, &[])
-    }
-    fn with_administrative(
-        ctx: &RequestContext<'_>,
-        permissions: &[Permission],
-        administrative: &[Permission],
-    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("project");
         let peer_root = directory.path().join("peer-project");
@@ -183,79 +172,20 @@ impl Fixture {
         .unwrap();
         let project = PublicationScope::project(&paths, project_identity.id()).unwrap();
         let version = VersionContext::select(&paths, Checkout::NonGit, "main", None, "").unwrap();
-        let store_scope = PublicationScope::installation(
-            &install,
-            identity.unit_id().clone(),
-            [install.root().to_owned(), root.clone(), peer_root.clone()],
-        )
-        .unwrap();
-        let profiles = ProfileLimits {
-            bytes: 65536,
-            nodes: 65536,
-            scalar_bytes: 65536,
-            collection_entries: 128,
-            providers: 16,
-            profiles: 16,
+        let store = Arc::new(AuthStore::new(install.root(), ProfileLimits::default()).unwrap());
+        let policy = AuthPolicy {
+            runtime: permissions.to_vec(),
+            local: permissions.to_vec(),
+            ..AuthPolicy::default()
         };
-        let store = Arc::new(
-            AuthStore::new(
-                AuthDocumentStore::new(
-                    store_scope.owner_root().to_path_buf(),
-                    AuthDocumentLimits::new(65536).unwrap(),
-                    ctx.snapshot(),
-                )
-                .unwrap(),
-                profiles,
-                ctx,
-            )
-            .unwrap(),
-        );
-        let source = || SourceAuthorityPolicy {
-            ordinary: permissions,
-            administrative,
-            sessions: AdminSessionPolicy {
-                lifetime: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-            },
-        };
-        let policy = IssuerAuthorityPolicy::new(
-            source(),
-            source(),
-            IssuerLimits {
-                max_permissions: 64,
-                max_scope_bytes: 65536,
-                max_parent_bearer_bytes: 4096,
-            },
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 8192,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap();
-        let issuer = RoleIssuer::new(
-            &installation,
-            runtime.clone(),
-            store.clone(),
-            policy,
-            TtlPolicy {
-                ttl: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-                refresh_margin: Duration::from_secs(120),
-            },
-            ctx,
-        )
-        .unwrap();
+        let issuer =
+            RoleIssuer::new(&installation, runtime.clone(), store.clone(), policy).unwrap();
         Self {
             issuer,
             store,
             installation_paths: install,
             peer_root,
             runtime,
-            installation,
             project,
             version,
             paths,
@@ -263,11 +193,10 @@ impl Fixture {
             _directory: directory,
         }
     }
-    fn publish_local(&self, ctx: &RequestContext<'_>) {
-        let observed = self.store.load(ctx).unwrap();
+    fn publish_local(&self) {
         let result = self
             .store
-            .mutate(observed, ctx, |doc, ctx| {
+            .mutate(|doc| {
                 doc.add_provider(
                     "local".into(),
                     ProviderConfig {
@@ -285,15 +214,8 @@ impl Fixture {
                             source: S3Source::LocalCredentials,
                         },
                     },
-                    doc.revision(),
                     1,
-                    ctx,
                 )?;
-                let expected = ProfileExpectation {
-                    document_revision: doc.revision(),
-                    provider_revision: doc.provider("local").unwrap().revision(),
-                    profile_revision: None,
-                };
                 doc.replace_profile_data(
                     ProfileData {
                         name: "temporary-local".into(),
@@ -312,30 +234,32 @@ impl Fixture {
                             s3: None,
                         }),
                     },
-                    expected,
                     1,
-                    ctx,
                 )?;
-                doc.activate("temporary-local", doc.revision(), ctx)?;
-                Ok(())
+                doc.activate("temporary-local")
             })
             .unwrap();
         assert_eq!(result, AuthPublicationEffect::Applied);
     }
-    fn scope(&self) -> ScopeInput<'_> {
-        self.scope_for(&self.version)
+    fn selection(&self) -> ProjectSelection<'_> {
+        self.selection_for(&self.version)
     }
-    fn scope_for<'a>(&'a self, version: &'a VersionContext) -> ScopeInput<'a> {
-        ScopeInput {
-            installation: &self.installation,
-            project: Some(ProjectSelection {
-                scope: &self.project,
-                version,
-            }),
-            providers: &[],
-            binding: NativeBinding::KiroV3,
-            global_version: "",
+    fn selection_for<'a>(&'a self, version: &'a VersionContext) -> ProjectSelection<'a> {
+        ProjectSelection {
+            scope: &self.project,
+            version,
         }
+    }
+    /// The runtime owner, authenticated by its key, acting in this project.
+    fn principal(&self, ctx: &RequestContext<'_>) -> Principal {
+        self.principal_for(ctx, &self.version)
+    }
+    fn principal_for(&self, ctx: &RequestContext<'_>, version: &VersionContext) -> Principal {
+        self.issuer
+            .authenticate_runtime(&self.secret(ctx))
+            .unwrap()
+            .with_project(self.selection_for(version))
+            .unwrap()
     }
     fn secret(&self, ctx: &RequestContext<'_>) -> String {
         String::from_utf8(
@@ -376,7 +300,7 @@ fn task_input(session_id: SessionId, key: &str) -> NewTask {
 }
 async fn set_task(
     ctx: &RequestContext<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    write: &Principal,
     id: TaskId,
     status: TaskStatus,
 ) -> Task {
@@ -394,11 +318,7 @@ async fn set_task(
     .await
     .unwrap()
 }
-async fn start_session(
-    ctx: &RequestContext<'_>,
-    write: &ProjectWriteAdmission<'_>,
-    id: SessionId,
-) -> Session {
+async fn start_session(ctx: &RequestContext<'_>, write: &Principal, id: SessionId) -> Session {
     NativeTaskStore::update_session(
         ctx.snapshot(),
         write,
@@ -470,38 +390,19 @@ fn prepared<'data, 'context>(
     )
     .unwrap()
 }
-async fn seed<'a>(
-    f: &'a Fixture,
-    caller: &'a AuthenticatedCaller<'a>,
-    ctx: &'a RequestContext<'a>,
-    with_tasks: bool,
-) {
-    seed_scope(
-        &f.issuer,
-        caller,
-        ctx,
-        f.scope(),
-        with_tasks,
-        "seed-knowledge",
-    )
-    .await;
+async fn seed(principal: &Principal, ctx: &RequestContext<'_>, with_tasks: bool) {
+    seed_scope(principal, ctx, with_tasks, "seed-knowledge").await;
 }
-async fn seed_scope<'a>(
-    issuer: &'a RoleIssuer,
-    caller: &'a AuthenticatedCaller<'a>,
-    ctx: &'a RequestContext<'a>,
-    scope: ScopeInput<'a>,
+async fn seed_scope(
+    write: &Principal,
+    ctx: &RequestContext<'_>,
     with_tasks: bool,
     knowledge_slug: &str,
 ) {
-    let authority = ProjectRecordAuthority::new(issuer);
     if with_tasks {
-        let write = authority
-            .admit_authenticated_write(caller, ctx, scope, ProjectWriteOperation::Task)
-            .unwrap();
         let session = NativeTaskStore::create_session(
             ctx.snapshot(),
-            &write,
+            write,
             session_input("seed-session"),
             graphit_records::reference_projection::AuthoredReferencesField::Omitted,
             task_write(),
@@ -510,34 +411,28 @@ async fn seed_scope<'a>(
         .unwrap();
         let task = NativeTaskStore::create_task(
             ctx.snapshot(),
-            &write,
+            write,
             task_input(session.id, "seed-task"),
             graphit_records::reference_projection::AuthoredReferencesField::Omitted,
             task_write(),
         )
         .await
         .unwrap();
-        set_task(ctx, &write, task.specification.id, TaskStatus::InProgress).await;
-        start_session(ctx, &write, session.id).await;
+        set_task(ctx, write, task.specification.id, TaskStatus::InProgress).await;
+        start_session(ctx, write, session.id).await;
     }
-    let memory = authority
-        .admit_authenticated_write(caller, ctx, scope, ProjectWriteOperation::Memory)
-        .unwrap();
     NativeMemoryStore::create(
         ctx.snapshot(),
-        &memory,
+        write,
         memory_input("seed-memory"),
         memory_write(),
     )
     .await
     .unwrap();
-    let knowledge = authority
-        .admit_authenticated_write(caller, ctx, scope, ProjectWriteOperation::Knowledge)
-        .unwrap();
     let pages = [page(knowledge_slug, Some(UNIX_EPOCH))];
     publish_native_authored(
         ctx.snapshot(),
-        &knowledge,
+        write,
         &prepared(ctx, &pages),
         knowledge_write(),
     )
@@ -550,10 +445,8 @@ async fn native_two_projects_share_caller_without_sharing_any_section() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, &reads_and_writes());
-    let secret = f.secret(&ctx);
-    let caller = f.issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let authority = ProjectRecordAuthority::new(&f.issuer);
-    seed(&f, &caller, &ctx, true).await;
+    let caller = f.principal(&ctx);
+    seed(&caller, &ctx, true).await;
     let peer_paths = ProjectPaths::at(&f.peer_root, &f.installation_paths).unwrap();
     let peer_identity = ProjectIdentityStore::at(&peer_paths)
         .writer(Duration::from_secs(5), ctx.snapshot().cancellation())
@@ -563,12 +456,13 @@ async fn native_two_projects_share_caller_without_sharing_any_section() {
     let peer = PublicationScope::project(&peer_paths, peer_identity.id()).unwrap();
     let peer_version =
         VersionContext::select(&peer_paths, Checkout::NonGit, "main", None, "").unwrap();
-    let mut peer_scope = f.scope();
-    peer_scope.project = Some(ProjectSelection {
-        scope: &peer,
-        version: &peer_version,
-    });
-    let absent = read_project_now(&authority, &caller, &ctx, peer_scope, limits())
+    let peer_caller = caller
+        .with_project(ProjectSelection {
+            scope: &peer,
+            version: &peer_version,
+        })
+        .unwrap();
+    let absent = read_project_now(&peer_caller, &ctx, limits())
         .await
         .unwrap();
     assert_eq!(absent.project_id(), peer_identity.id());
@@ -576,11 +470,9 @@ async fn native_two_projects_share_caller_without_sharing_any_section() {
     empty(absent.sections().sessions(), SectionAvailability::NoCorpus);
     empty(absent.sections().memories(), SectionAvailability::NoCorpus);
     empty(absent.sections().knowledge(), SectionAvailability::NoCorpus);
-    seed_scope(&f.issuer, &caller, &ctx, peer_scope, true, "peer-knowledge").await;
-    let first = read_project_now(&authority, &caller, &ctx, f.scope(), limits())
-        .await
-        .unwrap();
-    let second = read_project_now(&authority, &caller, &ctx, peer_scope, limits())
+    seed_scope(&peer_caller, &ctx, true, "peer-knowledge").await;
+    let first = read_project_now(&caller, &ctx, limits()).await.unwrap();
+    let second = read_project_now(&peer_caller, &ctx, limits())
         .await
         .unwrap();
     assert_ne!(first.project_id(), second.project_id());
@@ -631,26 +523,25 @@ async fn native_local_caller_and_incomplete_task_preserve_other_corpora() {
     let f = Fixture::new(&ctx, &reads_and_writes());
     assert!(
         f.issuer
-            .authenticate_local("temporary-native-local-key", &ctx)
+            .authenticate_local("temporary-native-local-key")
             .is_err()
     );
-    f.publish_local(&ctx);
-    assert!(f.issuer.authenticate_local("wrong", &ctx).is_err());
+    f.publish_local();
+    assert!(f.issuer.authenticate_local("wrong").is_err());
     let caller = f
         .issuer
-        .authenticate_local("temporary-native-local-key", &ctx)
+        .authenticate_local("temporary-native-local-key")
+        .unwrap()
+        .with_project(f.selection())
         .unwrap();
-    let authority = ProjectRecordAuthority::new(&f.issuer);
-    seed(&f, &caller, &ctx, false).await;
+    seed(&caller, &ctx, false).await;
     // A present native index directory without SDK metadata fails acquisition.
     drop(graphit_fs::create_private_directory(&f.project.runtime_root().join("task")).unwrap());
     drop(
         graphit_fs::create_private_directory(&f.project.runtime_root().join("task/index.lance"))
             .unwrap(),
     );
-    let now = read_project_now(&authority, &caller, &ctx, f.scope(), limits())
-        .await
-        .unwrap();
+    let now = read_project_now(&caller, &ctx, limits()).await.unwrap();
     failed(now.sections().tasks(), NowErrorCode::Unavailable);
     failed(now.sections().sessions(), NowErrorCode::Unavailable);
     assert_eq!(
@@ -695,15 +586,11 @@ async fn native_no_corpus_partial_policy_and_all_denied_keep_real_identity() {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx, &permissions);
-        let secret = f.secret(&ctx);
-        let caller = f.issuer.authenticate_runtime(&secret, &ctx).unwrap();
-        let authority = ProjectRecordAuthority::new(&f.issuer);
-        let now = read_project_now(&authority, &caller, &ctx, f.scope(), limits())
-            .await
-            .unwrap();
+        let caller = f.principal(&ctx);
+        let now = read_project_now(&caller, &ctx, limits()).await.unwrap();
         assert_eq!(
             now.project_id(),
-            project_identity(ctx.snapshot(), &f.scope().project.unwrap()).unwrap()
+            project_identity(ctx.snapshot(), f.selection()).unwrap()
         );
         if permissions.is_empty() {
             failed(now.sections().tasks(), NowErrorCode::Forbidden);
@@ -731,12 +618,8 @@ async fn native_populated_sdk_lifecycle_counts_metadata_and_allowlist() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, &reads_and_writes());
-    let secret = f.secret(&ctx);
-    let caller = f.issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let authority = ProjectRecordAuthority::new(&f.issuer);
-    let write = authority
-        .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Task)
-        .unwrap();
+    let caller = f.principal(&ctx);
+    let write = caller.clone();
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -795,9 +678,7 @@ async fn native_populated_sdk_lifecycle_counts_metadata_and_allowlist() {
     )
     .await;
     let active_session = start_session(&ctx, &write, session.id).await;
-    let memory_write_admission = authority
-        .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Memory)
-        .unwrap();
+    let memory_write_admission = caller.clone();
     let memory = NativeMemoryStore::create(
         ctx.snapshot(),
         &memory_write_admission,
@@ -807,14 +688,7 @@ async fn native_populated_sdk_lifecycle_counts_metadata_and_allowlist() {
     .await
     .unwrap();
     let other = VersionContext::select(&f.paths, Checkout::NonGit, "other", None, "").unwrap();
-    let knowledge_write_admission = authority
-        .admit_authenticated_write(
-            &caller,
-            &ctx,
-            f.scope_for(&other),
-            ProjectWriteOperation::Knowledge,
-        )
-        .unwrap();
+    let knowledge_write_admission = f.principal_for(&ctx, &other);
     let pages = [
         page("negative", Some(UNIX_EPOCH - Duration::from_nanos(100))),
         page("unknown", None),
@@ -827,7 +701,7 @@ async fn native_populated_sdk_lifecycle_counts_metadata_and_allowlist() {
     )
     .await
     .unwrap();
-    let now = read_project_now(&authority, &caller, &ctx, f.scope_for(&other), limits())
+    let now = read_project_now(&f.principal_for(&ctx, &other), &ctx, limits())
         .await
         .unwrap();
     let tasks = now.sections().tasks();
@@ -890,14 +764,7 @@ async fn native_populated_sdk_lifecycle_counts_metadata_and_allowlist() {
     );
     // Knowledge first publication confirms real default/named SDK pins. A
     // subsequent native Task write materializes only its selected named version.
-    let named_task = authority
-        .admit_authenticated_write(
-            &caller,
-            &ctx,
-            f.scope_for(&other),
-            ProjectWriteOperation::Task,
-        )
-        .unwrap();
+    let named_task = f.principal_for(&ctx, &other);
     NativeTaskStore::create_task(
         ctx.snapshot(),
         &named_task,
@@ -907,13 +774,11 @@ async fn native_populated_sdk_lifecycle_counts_metadata_and_allowlist() {
     )
     .await
     .unwrap();
-    let default_now = read_project_now(&authority, &caller, &ctx, f.scope(), limits())
-        .await
-        .unwrap();
+    let default_now = read_project_now(&caller, &ctx, limits()).await.unwrap();
     assert_eq!(default_now.project_id(), now.project_id());
     assert_eq!(default_now.sections().knowledge().total(), Some(2));
     assert_eq!(default_now.sections().sessions().items()[0].total_tasks, 2);
-    let named_now = read_project_now(&authority, &caller, &ctx, f.scope_for(&other), limits())
+    let named_now = read_project_now(&f.principal_for(&ctx, &other), &ctx, limits())
         .await
         .unwrap();
     assert_eq!(named_now.sections().knowledge().total(), Some(2));
@@ -930,12 +795,8 @@ async fn native_published_empty_sections_are_available() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, &reads_and_writes());
-    let secret = f.secret(&ctx);
-    let caller = f.issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let authority = ProjectRecordAuthority::new(&f.issuer);
-    let task = authority
-        .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Task)
-        .unwrap();
+    let caller = f.principal(&ctx);
+    let task = caller.clone();
     NativeTaskStore::create_session(
         ctx.snapshot(),
         &task,
@@ -945,9 +806,7 @@ async fn native_published_empty_sections_are_available() {
     )
     .await
     .unwrap();
-    let memory = authority
-        .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Memory)
-        .unwrap();
+    let memory = caller.clone();
     let saved = NativeMemoryStore::create(
         ctx.snapshot(),
         &memory,
@@ -959,9 +818,7 @@ async fn native_published_empty_sections_are_available() {
     NativeMemoryStore::delete(ctx.snapshot(), &memory, saved.id, memory_write())
         .await
         .unwrap();
-    let knowledge = authority
-        .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)
-        .unwrap();
+    let knowledge = caller.clone();
     publish_native_authored(
         ctx.snapshot(),
         &knowledge,
@@ -970,9 +827,7 @@ async fn native_published_empty_sections_are_available() {
     )
     .await
     .unwrap();
-    let now = read_project_now(&authority, &caller, &ctx, f.scope(), limits())
-        .await
-        .unwrap();
+    let now = read_project_now(&caller, &ctx, limits()).await.unwrap();
     empty(now.sections().tasks(), SectionAvailability::Available);
     empty(now.sections().sessions(), SectionAvailability::Available);
     empty(now.sections().memories(), SectionAvailability::Available);
@@ -1173,9 +1028,12 @@ fn projection_task_session_errors_and_finite_error_privacy() {
     );
     assert_eq!(auth_code(&AuthError::Request), NowErrorCode::Unavailable);
     assert_eq!(auth_code(&AuthError::Expired), NowErrorCode::Forbidden);
-    assert_eq!(auth_code(&AuthError::Limit), NowErrorCode::LimitExceeded);
     assert_eq!(
-        task_code(&TaskStoreError::DifferentRequest),
+        auth_code(&AuthError::Unavailable),
+        NowErrorCode::Unavailable
+    );
+    assert_eq!(
+        task_code(&TaskStoreError::WrongAdmission),
         NowErrorCode::Forbidden
     );
     assert_eq!(
@@ -1212,130 +1070,23 @@ fn projection_task_session_errors_and_finite_error_privacy() {
 }
 
 #[tokio::test]
-async fn native_final_boundary_rechecks_revocation_and_cancel() {
+async fn native_cancelled_and_expired_original_fail_the_whole_read() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, &reads_and_writes());
-    let secret = f.secret(&ctx);
-    let caller = f.issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    seed(&f, &caller, &ctx, true).await;
-    let authority = ProjectRecordAuthority::new(&f.issuer);
-    let task = authority
-        .admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Task)
-        .unwrap();
-    let memory = authority
-        .admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Memory)
-        .unwrap();
-    let knowledge = authority
-        .admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)
-        .unwrap();
-    let snapshot = read_project_now(&authority, &caller, &ctx, f.scope(), limits())
-        .await
-        .unwrap();
-    assert_eq!(snapshot.sections().tasks().total(), Some(1));
-    assert_eq!(snapshot.sections().sessions().total(), Some(1));
-    assert_eq!(snapshot.sections().memories().total(), Some(1));
-    assert_eq!(snapshot.sections().knowledge().total(), Some(1));
-    assert_eq!(snapshot.sections().tasks().items().len(), 1);
-    assert_eq!(snapshot.sections().sessions().items().len(), 1);
-    assert_eq!(snapshot.sections().memories().items().len(), 1);
-    assert_eq!(snapshot.sections().knowledge().items().len(), 1);
-    let refreshed =
-        reauthorize_project_now(&authority, &caller, &ctx, f.scope(), &snapshot).unwrap();
-    assert_eq!(
-        serde_json::to_value(&refreshed).unwrap(),
-        serde_json::to_value(&snapshot).unwrap()
-    );
-    f.remove(&ctx);
-    let denied_heartbeat =
-        reauthorize_project_now(&authority, &caller, &ctx, f.scope(), &snapshot).unwrap();
-    assert_eq!(denied_heartbeat.generated_at(), snapshot.generated_at());
-    failed(denied_heartbeat.sections().tasks(), NowErrorCode::Forbidden);
-    failed(
-        denied_heartbeat.sections().sessions(),
-        NowErrorCode::Forbidden,
-    );
-    failed(
-        denied_heartbeat.sections().memories(),
-        NowErrorCode::Forbidden,
-    );
-    failed(
-        denied_heartbeat.sections().knowledge(),
-        NowErrorCode::Forbidden,
-    );
-    assert_eq!(snapshot.sections().tasks().total(), Some(1));
-    assert_eq!(snapshot.sections().memories().total(), Some(1));
-    let denied = finish(
-        ctx.snapshot(),
-        &f.scope().project.unwrap(),
-        Some(&task),
-        Some(&memory),
-        Some(&knowledge),
-        snapshot,
-    )
-    .unwrap();
-    failed(denied.sections().tasks(), NowErrorCode::Forbidden);
-    failed(denied.sections().sessions(), NowErrorCode::Forbidden);
-    failed(denied.sections().memories(), NowErrorCode::Forbidden);
-    failed(denied.sections().knowledge(), NowErrorCode::Forbidden);
-    let f2 = Fixture::new(&ctx, &reads_and_writes());
-    let secret2 = f2.secret(&ctx);
-    let caller2 = f2.issuer.authenticate_runtime(&secret2, &ctx).unwrap();
-    let authority2 = ProjectRecordAuthority::new(&f2.issuer);
-    let snapshot = read_project_now(&authority2, &caller2, &ctx, f2.scope(), limits())
-        .await
-        .unwrap();
-    cancel.cancel();
+    let caller = f.principal(&ctx);
+    let unselected = f.issuer.installation_principal();
     assert!(matches!(
-        reauthorize_project_now(&authority2, &caller2, &ctx, f2.scope(), &snapshot),
-        Err(ProjectNowError::Request(error)) if error.kind() == io::ErrorKind::Interrupted
-    ));
-    assert!(
-        matches!(finish(ctx.snapshot(), &f2.scope().project.unwrap(), None, None, None, snapshot), Err(ProjectNowError::Request(e)) if e.kind() == io::ErrorKind::Interrupted)
-    );
-    let cleanup_cancel = Cancellation::default();
-    let cleanup = request(&cleanup_cancel);
-    f2.remove(&cleanup);
-}
-
-#[tokio::test]
-async fn native_original_request_scope_and_deadline_are_not_reconstructed() {
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx, &reads_and_writes());
-    let secret = f.secret(&ctx);
-    let caller = f.issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let authority = ProjectRecordAuthority::new(&f.issuer);
-    let other_ctx = request(&cancel);
-    let other = read_project_now(&authority, &caller, &other_ctx, f.scope(), limits())
-        .await
-        .unwrap();
-    failed(other.sections().tasks(), NowErrorCode::Forbidden);
-    failed(other.sections().knowledge(), NowErrorCode::Forbidden);
-    let mut missing = f.scope();
-    missing.project = None;
-    assert!(matches!(
-        read_project_now(&authority, &caller, &ctx, missing, limits()).await,
+        read_project_now(&unselected, &ctx, limits()).await,
         Err(ProjectNowError::Scope(_))
     ));
     let expired_cancel = Cancellation::default();
     let expired = RequestContext::new(
-        ContentLimits {
-            max_input_bytes: 65536,
-            max_output_bytes: 65536,
-            max_depth: 32,
-            max_nodes: 65536,
-            max_scalar_bytes: 4096,
-            max_collection_entries: 128,
-        },
+        content(),
         &expired_cancel,
-        Instant::now() + Duration::from_secs(5),
+        Instant::now() + Duration::from_millis(50),
     )
     .unwrap();
-    let short_caller = f.issuer.authenticate_runtime(&secret, &expired).unwrap();
-    let snapshot = read_project_now(&authority, &short_caller, &expired, f.scope(), limits())
-        .await
-        .unwrap();
     tokio::time::sleep(
         expired
             .snapshot()
@@ -1346,56 +1097,62 @@ async fn native_original_request_scope_and_deadline_are_not_reconstructed() {
     )
     .await;
     assert!(
-        matches!(finish(expired.snapshot(), &f.scope().project.unwrap(), None, None, None, snapshot), Err(ProjectNowError::Request(e)) if e.kind() == io::ErrorKind::TimedOut)
+        matches!(read_project_now(&caller, &expired, limits()).await, Err(ProjectNowError::Request(e)) if e.kind() == io::ErrorKind::TimedOut)
+    );
+    let cancelled_signal = Cancellation::default();
+    let cancelled = request(&cancelled_signal);
+    cancelled_signal.cancel();
+    assert!(
+        matches!(read_project_now(&caller, &cancelled, limits()).await, Err(ProjectNowError::Request(e)) if e.kind() == io::ErrorKind::Interrupted)
     );
     f.remove(&ctx);
 }
 
-fn role_administrative() -> Vec<Permission> {
-    vec![
-        Permission::ManageAccessGrants,
-        Permission::Read(Module::Task),
-        Permission::Read(Module::Memory),
-        Permission::Read(Module::Knowledge),
-    ]
+fn with_grants(mut permissions: Vec<Permission>) -> Vec<Permission> {
+    permissions.push(Permission::ManageAccessGrants);
+    permissions
 }
-fn configure_role(
+/// A helper-agent role principal holding `permissions` in `f`'s project.
+fn role(
     f: &Fixture,
-    parent: &graphit_auth::AdminParent<'_>,
+    ctx: &RequestContext<'_>,
     role: Role,
     permissions: &[Permission],
-) -> RoleCredentialReference {
-    // Qualified fixture definition data; only the real parent can register it.
+) -> (Principal, graphit_auth::RunId) {
     let definition = RoleDefinition::tool_owned(
         role,
         f.paths.brand(),
         NativeBinding::KiroV3,
         permissions,
         [37; 32],
-        IssuerLimits {
-            max_permissions: 64,
-            max_scope_bytes: 65536,
-            max_parent_bearer_bytes: 4096,
-        },
     )
     .unwrap();
-    f.issuer
-        .configure_tool_owned_definition(parent, definition)
-        .unwrap()
+    let parent = f.issuer.authenticate_runtime(&f.secret(ctx)).unwrap();
+    let issued = f
+        .issuer
+        .issue_role(
+            &parent,
+            &definition,
+            f.selection(),
+            permissions,
+            Duration::from_secs(60),
+        )
+        .unwrap();
+    let principal = f
+        .issuer
+        .verify_role(issued.bearer.expose_for_transport())
+        .unwrap();
+    (principal, issued.run)
 }
 
 #[tokio::test]
 async fn native_role_modules_share_compositor_and_keep_independent_denials() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
-    let f = Fixture::with_administrative(&ctx, &reads_and_writes(), &role_administrative());
-    let secret = f.secret(&ctx);
-    let caller = f.issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    seed(&f, &caller, &ctx, true).await;
-    let session = f.issuer.bootstrap_admin(&caller).unwrap();
-    let parent = f.issuer.admin_parent(&caller, &session).unwrap();
-    let authority = ProjectRecordAuthority::new(&f.issuer);
-    for (role, modules) in [
+    let f = Fixture::new(&ctx, &with_grants(reads_and_writes()));
+    let caller = f.principal(&ctx);
+    seed(&caller, &ctx, true).await;
+    for (kind, modules) in [
         (
             Role::Scout,
             vec![Module::Task, Module::Memory, Module::Knowledge],
@@ -1404,25 +1161,11 @@ async fn native_role_modules_share_compositor_and_keep_independent_denials() {
         (Role::Scribe, vec![Module::Task, Module::Memory]),
     ] {
         let permissions: Vec<_> = modules.iter().copied().map(Permission::Read).collect();
-        let reference = configure_role(&f, &parent, role, &permissions);
-        let run = f
-            .issuer
-            .start_run(&parent, &f.scope(), Duration::from_secs(60))
-            .unwrap();
-        let bearer = f
-            .issuer
-            .issue(&parent, &run, &reference, &permissions, &f.scope())
-            .unwrap();
-        let grant = f
-            .issuer
-            .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-            .unwrap();
-        let now = read_project_now_role(&authority, &grant, &ctx, f.scope(), limits())
-            .await
-            .unwrap();
+        let (grant, run) = role(&f, &ctx, kind, &permissions);
+        let now = read_project_now(&grant, &ctx, limits()).await.unwrap();
         assert_eq!(
             now.project_id(),
-            project_identity(ctx.snapshot(), &f.scope().project.unwrap()).unwrap()
+            project_identity(ctx.snapshot(), f.selection()).unwrap()
         );
         assert_eq!(now.sections().tasks().total(), Some(1));
         assert_eq!(now.sections().sessions().total(), Some(1));
@@ -1438,69 +1181,27 @@ async fn native_role_modules_share_compositor_and_keep_independent_denials() {
         }
         let wire = serde_json::to_value(&now).unwrap();
         keys(&wire, &["project_id", "generated_at", "sections"]);
-        f.issuer.close_run(&parent, &run).unwrap();
-        let revoked = read_project_now_role(&authority, &grant, &ctx, f.scope(), limits())
-            .await
-            .unwrap();
-        failed(revoked.sections().tasks(), NowErrorCode::Forbidden);
-        failed(revoked.sections().sessions(), NowErrorCode::Forbidden);
-        failed(revoked.sections().memories(), NowErrorCode::Forbidden);
-        failed(revoked.sections().knowledge(), NowErrorCode::Forbidden);
+        f.issuer.close_run(run).unwrap();
     }
     f.remove(&ctx);
 }
 
 #[tokio::test]
-async fn native_role_now_preserves_original_version_and_project() {
+async fn native_role_now_stays_in_its_project_and_version() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
-    let f = Fixture::with_administrative(&ctx, &reads_and_writes(), &role_administrative());
-    let secret = f.secret(&ctx);
-    let caller = f.issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    seed(&f, &caller, &ctx, true).await;
-    let session = f.issuer.bootstrap_admin(&caller).unwrap();
-    let parent = f.issuer.admin_parent(&caller, &session).unwrap();
-    let permissions = role_administrative()
-        .into_iter()
-        .filter(|p| matches!(p, Permission::Read(_)))
-        .collect::<Vec<_>>();
-    let reference = configure_role(&f, &parent, Role::Scout, &permissions);
-    let run = f
-        .issuer
-        .start_run(&parent, &f.scope(), Duration::from_secs(60))
-        .unwrap();
-    let bearer = f
-        .issuer
-        .issue(&parent, &run, &reference, &permissions, &f.scope())
-        .unwrap();
-    let grant = f
-        .issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&f.issuer);
-
-    let other_request = request(&cancel);
-    let foreign = read_project_now_role(&authority, &grant, &other_request, f.scope(), limits())
-        .await
-        .unwrap();
-    failed(foreign.sections().tasks(), NowErrorCode::Forbidden);
-    failed(foreign.sections().memories(), NowErrorCode::Forbidden);
-    failed(foreign.sections().knowledge(), NowErrorCode::Forbidden);
+    let f = Fixture::new(&ctx, &with_grants(reads_and_writes()));
+    let caller = f.principal(&ctx);
+    seed(&caller, &ctx, true).await;
+    let permissions = [
+        Permission::Read(Module::Task),
+        Permission::Read(Module::Memory),
+        Permission::Read(Module::Knowledge),
+    ];
+    let (grant, run) = role(&f, &ctx, Role::Scout, &permissions);
     let other_version =
         VersionContext::select(&f.paths, Checkout::NonGit, "other", None, "").unwrap();
-    let foreign = read_project_now_role(
-        &authority,
-        &grant,
-        &ctx,
-        f.scope_for(&other_version),
-        limits(),
-    )
-    .await
-    .unwrap();
-    failed(foreign.sections().tasks(), NowErrorCode::Forbidden);
-    failed(foreign.sections().memories(), NowErrorCode::Forbidden);
-    failed(foreign.sections().knowledge(), NowErrorCode::Forbidden);
-
+    assert!(grant.with_project(f.selection_for(&other_version)).is_err());
     let peer_paths = ProjectPaths::at(&f.peer_root, &f.installation_paths).unwrap();
     let peer_identity = ProjectIdentityStore::at(&peer_paths)
         .writer(Duration::from_secs(5), ctx.snapshot().cancellation())
@@ -1510,117 +1211,26 @@ async fn native_role_now_preserves_original_version_and_project() {
     let peer_capture = PublicationScope::project(&peer_paths, peer_identity.id()).unwrap();
     let peer_version =
         VersionContext::select(&peer_paths, Checkout::NonGit, "main", None, "").unwrap();
-    let peer_scope = ScopeInput {
-        project: Some(ProjectSelection {
-            scope: &peer_capture,
-            version: &peer_version,
-        }),
-        ..f.scope()
-    };
-    let foreign = read_project_now_role(&authority, &grant, &ctx, peer_scope, limits())
-        .await
-        .unwrap();
-    failed(foreign.sections().tasks(), NowErrorCode::Forbidden);
-    failed(foreign.sections().memories(), NowErrorCode::Forbidden);
-    failed(foreign.sections().knowledge(), NowErrorCode::Forbidden);
-    let mut wrong_binding = f.scope();
-    wrong_binding.binding = NativeBinding::Claude;
     assert!(
-        f.issuer
-            .verify(
-                bearer.expose_for_transport(),
-                &reference,
-                wrong_binding,
-                &ctx
-            )
+        grant
+            .with_project(ProjectSelection {
+                scope: &peer_capture,
+                version: &peer_version,
+            })
             .is_err()
     );
-    let mut missing = f.scope();
-    missing.project = None;
-    assert!(matches!(
-        read_project_now_role(&authority, &grant, &ctx, missing, limits()).await,
-        Err(ProjectNowError::Scope(_))
-    ));
-    let wrong_reference =
-        RoleCredentialReference::new(Role::Scout, reference.source().clone(), [9; 32]);
-    assert!(
-        f.issuer
-            .verify(
-                bearer.expose_for_transport(),
-                &wrong_reference,
-                f.scope(),
-                &ctx
-            )
-            .is_err()
-    );
-
-    f.issuer.close_run(&parent, &run).unwrap();
+    let now = read_project_now(&grant, &ctx, limits()).await.unwrap();
+    assert_eq!(now.sections().tasks().total(), Some(1));
+    assert_eq!(now.sections().memories().total(), Some(1));
+    assert_eq!(now.sections().knowledge().total(), Some(1));
+    f.issuer.close_run(run).unwrap();
     cancel.cancel();
     assert!(
-        matches!(read_project_now_role(&authority, &grant, &ctx, f.scope(), limits()).await, Err(ProjectNowError::Request(e)) if e.kind() == io::ErrorKind::Interrupted)
+        matches!(read_project_now(&grant, &ctx, limits()).await, Err(ProjectNowError::Request(e)) if e.kind() == io::ErrorKind::Interrupted)
     );
     let cleanup_cancel = Cancellation::default();
     let cleanup = request(&cleanup_cancel);
     f.remove(&cleanup);
-}
-
-#[tokio::test]
-async fn native_role_now_rechecks_closed_run_and_request_deadline_without_head_data() {
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::with_administrative(&ctx, &reads_and_writes(), &role_administrative());
-    let secret = f.secret(&ctx);
-    let caller = f.issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let session = f.issuer.bootstrap_admin(&caller).unwrap();
-    let parent = f.issuer.admin_parent(&caller, &session).unwrap();
-    let permissions = [Permission::Read(Module::Task)];
-    let reference = configure_role(&f, &parent, Role::Tracker, &permissions);
-    let run = f
-        .issuer
-        .start_run(&parent, &f.scope(), Duration::from_secs(60))
-        .unwrap();
-    let bearer = f
-        .issuer
-        .issue(&parent, &run, &reference, &permissions, &f.scope())
-        .unwrap();
-    let grant = f
-        .issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&f.issuer);
-    let valid = read_project_now_role(&authority, &grant, &ctx, f.scope(), limits())
-        .await
-        .unwrap();
-    empty(valid.sections().tasks(), SectionAvailability::NoCorpus);
-    // Auth owns deterministic expiry coverage with its private clock. Here the
-    // real run is closed after admission to prove Now performs a fresh recheck.
-    f.issuer.close_run(&parent, &run).unwrap();
-    let revoked = read_project_now_role(&authority, &grant, &ctx, f.scope(), limits())
-        .await
-        .unwrap();
-    failed(revoked.sections().tasks(), NowErrorCode::Forbidden);
-    failed(revoked.sections().sessions(), NowErrorCode::Forbidden);
-
-    let expired_cancel = Cancellation::default();
-    let request_deadline = Instant::now() + Duration::from_millis(50);
-    let expired_request = RequestContext::new(
-        ContentLimits {
-            max_input_bytes: 1048576,
-            max_output_bytes: 1048576,
-            max_depth: 64,
-            max_nodes: 65536,
-            max_scalar_bytes: 65536,
-            max_collection_entries: 65536,
-        },
-        &expired_cancel,
-        request_deadline,
-    )
-    .unwrap();
-    tokio::time::sleep_until((request_deadline + Duration::from_millis(1)).into()).await;
-    assert!(
-        matches!(read_project_now_role(&authority, &grant, &expired_request, f.scope(), limits()).await, Err(ProjectNowError::Request(e)) if e.kind() == io::ErrorKind::TimedOut)
-    );
-    f.remove(&ctx);
 }
 
 /// Genuine allowlisted observations for publisher coordination tests. The test
@@ -1630,15 +1240,9 @@ pub(crate) async fn publisher_observations() -> (NowLocal, NowLocal) {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, &reads_and_writes());
-    let secret = f.secret(&ctx);
-    let caller = f.issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let authority = ProjectRecordAuthority::new(&f.issuer);
-    let first = read_project_now(&authority, &caller, &ctx, f.scope(), limits())
-        .await
-        .unwrap();
-    let second = read_project_now(&authority, &caller, &ctx, f.scope(), limits())
-        .await
-        .unwrap();
+    let caller = f.principal(&ctx);
+    let first = read_project_now(&caller, &ctx, limits()).await.unwrap();
+    let second = read_project_now(&caller, &ctx, limits()).await.unwrap();
     f.remove(&ctx);
     (first, second)
 }

@@ -2,7 +2,7 @@
 use super::*;
 use crate::foreground_knowledge::{reference_binding::ReferenceBinding, search};
 use crate::task_server::browser::codec::{AdmittedSelection, encode_response};
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority};
+use graphit_auth::{Permission, Principal, authorize};
 use graphit_core::native_path::NativePath;
 use graphit_data::{
     knowledge_embeddings::KnowledgeEmbeddingError,
@@ -95,9 +95,7 @@ impl Error {
             },
             Self::Auth(error) => match error {
                 graphit_auth::AuthError::Request => "request_cancelled_or_expired",
-                graphit_auth::AuthError::State | graphit_auth::AuthError::Io => {
-                    "authentication_store_failure"
-                }
+                graphit_auth::AuthError::Unavailable => "authentication_store_failure",
                 _ => "authentication_or_permission_denied",
             },
             Self::Operation(error)
@@ -193,8 +191,7 @@ fn read_limits(
 #[allow(clippy::too_many_arguments)]
 async fn rerank_project(
     state: &State,
-    caller: &graphit_auth::AuthenticatedCaller<'_>,
-    admission: &graphit_auth::ProjectReadAdmission<'_>,
+    admission: &Principal,
     paths: &ProjectPaths,
     input: &search::Input,
     capture: ProjectPageCapture<'_>,
@@ -218,10 +215,10 @@ async fn rerank_project(
     if !enabled {
         return Ok(None);
     }
-    let mut service = state
+    let service = state
         .auth
         .issuer()
-        .capture_service(caller, graphit_auth::ServicePurpose::Rerank)
+        .service(admission, graphit_auth::ServicePurpose::Rerank)
         .map_err(crate::knowledge_semantic::KnowledgeSemanticError::from)?;
     let selected = capture
         .selected(request.snapshot(), admission, slugs)
@@ -234,7 +231,7 @@ async fn rerank_project(
         .clone();
     let result = crate::search_rerank::run(
         request.snapshot(),
-        &mut service,
+        &service,
         control
             .as_ref()
             .map(|control| (control, state.auth.runtime().as_ref())),
@@ -260,9 +257,9 @@ async fn execute(
     let original = request.snapshot();
     let issuer = state.auth.issuer();
     let caller = if local {
-        issuer.authenticate_local(credential, request)
+        issuer.authenticate_local(credential)
     } else {
-        issuer.authenticate_runtime(credential, request)
+        issuer.authenticate_runtime(credential)
     }?;
     if let Some(crate::reference_explorer::SourceKey::ImportedKnowledge { artifact }) =
         &input.source
@@ -271,8 +268,8 @@ async fn execute(
             ImportedKnowledgeInput, ImportedKnowledgeOpen, ImportedKnowledgeReadLimits,
             open_imported_knowledge,
         };
-        let admission = issuer
-            .admit_authenticated_imported_knowledge_read(&caller, state.auth.installation())?;
+        caller.authorize_imported(graphit_core::module_settings::Module::Knowledge)?;
+        let admission = &caller;
         let id = ArtifactId::new(&artifact.id, state.policy.registry.limits().projection())
             .map_err(io::Error::other)?;
         let version = ConcreteVersion::new(
@@ -283,7 +280,8 @@ async fn execute(
         let limits = read_limits(state)?;
         if let Some(page) = super::remote_native::search_admitted(
             state,
-            &admission,
+            admission,
+            request,
             &id,
             &version,
             &input.search,
@@ -302,13 +300,13 @@ async fn execute(
                 state.policy.content.max_output_bytes,
             )?;
             let payload = serde_json::from_slice(&bytes)?;
-            admission.recheck()?;
             original.check()?;
             return Ok(payload);
         }
 
         let opened = open_imported_knowledge(
-            &admission,
+            original,
+            admission,
             ImportedKnowledgeInput {
                 registry: &state.policy.registry,
                 id: &id,
@@ -347,8 +345,9 @@ async fn execute(
                     let binding =
                         serde_json::to_string(&(session, input.search.mode, input.search.metric))?;
                     crate::foreground_knowledge::imported_search::query(
+                        original,
                         reader,
-                        &admission,
+                        admission,
                         resources.as_deref(),
                         crate::knowledge_semantic::KnowledgeSemanticSearchOptions {
                             page: input.search.native(&binding),
@@ -364,7 +363,14 @@ async fn execute(
                 };
                 Some(
                     rerank
-                        .copied(&admission, reader, &input.search, limits.read, outcome)
+                        .copied(
+                            original,
+                            admission,
+                            reader,
+                            &input.search,
+                            limits.read,
+                            outcome,
+                        )
                         .await?,
                 )
             }
@@ -387,7 +393,6 @@ async fn execute(
         if let ImportedKnowledgeOpen::Published(reader) = &opened {
             reader.recheck()?;
         }
-        admission.recheck()?;
         original.check()?;
         return Ok(payload);
     }
@@ -398,21 +403,13 @@ async fn execute(
     }
     let live = PublicationScope::project(paths, *id)?;
 
-    let authority = ProjectRecordAuthority::new(issuer);
-    let admission = authority.admit_authenticated_read(
-        &caller,
-        request,
-        ScopeInput {
-            installation: state.auth.installation(),
-            project: Some(ProjectSelection {
-                scope: &live,
-                version,
-            }),
-            providers: &[],
-            binding: state.policy.binding,
-            global_version: "",
-        },
-        ProjectReadModule::Knowledge,
+    let admission = caller.with_project(ProjectSelection {
+        scope: &live,
+        version,
+    })?;
+    authorize(
+        &admission,
+        Permission::Read(graphit_core::module_settings::Module::Knowledge),
     )?;
     let limits = read_limits(state)?;
     let selection = AdmittedSelection {
@@ -435,14 +432,14 @@ async fn execute(
             }
         }
         let (page, retained) = if let Some(resources) = &resources {
-            let mut service = issuer
-                .capture_service(&caller, graphit_auth::ServicePurpose::Embedding)
+            let service = issuer
+                .service(&admission, graphit_auth::ServicePurpose::Embedding)
                 .map_err(crate::knowledge_semantic::KnowledgeSemanticError::from)?;
             let execution = search::query_vector_capture(
                 resources,
                 request,
                 &admission,
-                &mut service,
+                &service,
                 state.policy.timeout,
                 crate::knowledge_semantic::KnowledgeSemanticSearchOptions {
                     page: input.search.native(&caller_binding),
@@ -486,7 +483,6 @@ async fn execute(
         {
             rerank_project(
                 state,
-                &caller,
                 &admission,
                 paths,
                 &input.search,
@@ -515,7 +511,6 @@ async fn execute(
             state.policy.content.max_output_bytes,
         )?;
         let payload = serde_json::from_slice(&bytes)?;
-        admission.recheck()?;
         if !state.live_projects.is_active(paths, *id, version)? {
             return Err(Error::Operation(io::ErrorKind::NotFound.into()));
         }
@@ -544,7 +539,6 @@ async fn execute(
             let slugs: Vec<_> = page.hits.iter().map(|hit| hit.slug.as_str()).collect();
             rerank_project(
                 state,
-                &caller,
                 &admission,
                 paths,
                 &input.search,
@@ -577,7 +571,6 @@ async fn execute(
         state.policy.content.max_output_bytes,
     )?;
     let payload = serde_json::from_slice(&bytes)?;
-    admission.recheck()?;
     if !state.live_projects.is_active(paths, *id, version)? {
         return Err(Error::Operation(io::ErrorKind::NotFound.into()));
     }

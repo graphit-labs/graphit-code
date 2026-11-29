@@ -62,7 +62,6 @@ impl Fixture {
                 base: config,
                 policy: policy.clone(),
 
-                binding: NativeBinding::Codex,
                 environment: vec![("PATH".into(), empty_path.path().as_os_str().to_owned())],
             },
             startup.snapshot(),

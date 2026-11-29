@@ -521,43 +521,14 @@ fn template_data_preserves_absence_and_bytes_until_a_new_read() {
 
 #[tokio::test]
 async fn root_local_reads_guidance_with_actual_temporary_profile() {
-    use graphit_auth::{
-        profile::{
-            AiService, LocalCredentials, ProfileCredentials, ProfileData, ProfileExpectation,
-            ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
-        },
-        store::AuthStore,
+    use graphit_auth::profile::{
+        AiService, LocalCredentials, ProfileCredentials, ProfileData, ProviderConfig, ProviderKind,
+        S3Location, S3Source, Secret,
     };
-    use graphit_core::auth_document::{AuthDocumentLimits, AuthDocumentStore};
     let fixture = fixture(&[Permission::Read(Module::Ast)]);
-    let cancel = Cancellation::default();
-    let original = RequestContext::new(
-        fixture.server.0.policy.content,
-        &cancel,
-        Instant::now() + Duration::from_secs(30),
-    )
-    .unwrap();
-    let store = AuthStore::new(
-        AuthDocumentStore::new(
-            fixture.paths.root().to_owned(),
-            AuthDocumentLimits::new(65536).unwrap(),
-            original.snapshot(),
-        )
-        .unwrap(),
-        ProfileLimits {
-            bytes: 65536,
-            nodes: 4096,
-            scalar_bytes: 4096,
-            collection_entries: 64,
-            providers: 16,
-            profiles: 16,
-        },
-        &original,
-    )
-    .unwrap();
-    let before = store.load(&original).unwrap();
+    let store = fixture.auth.issuer().store();
     let published = store
-        .mutate(before, &original, |doc, request| {
+        .mutate(|doc| {
             doc.add_provider(
                 "local".into(),
                 ProviderConfig {
@@ -575,15 +546,8 @@ async fn root_local_reads_guidance_with_actual_temporary_profile() {
                         source: S3Source::LocalCredentials,
                     },
                 },
-                doc.revision(),
                 1,
-                request,
             )?;
-            let expected = ProfileExpectation {
-                document_revision: doc.revision(),
-                provider_revision: doc.provider("local").unwrap().revision(),
-                profile_revision: None,
-            };
             doc.replace_profile_data(
                 ProfileData {
                     name: "root-skill-local".into(),
@@ -600,17 +564,15 @@ async fn root_local_reads_guidance_with_actual_temporary_profile() {
                         s3: None,
                     }),
                 },
-                expected,
                 1,
-                request,
             )?;
-            doc.activate("root-skill-local", doc.revision(), request)?;
+            doc.activate("root-skill-local")?;
             Ok(())
         })
         .unwrap();
     assert_eq!(
         published,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
+        graphit_auth::store::AuthPublicationEffect::Applied
     );
     let (uri, served) = serve(&fixture.server).await;
     let local = client(&uri, "root-skill-fixture-local", "local").await;
@@ -696,15 +658,10 @@ async fn root_alternate_brand_catalog_dispatch_and_proxy_keep_global_neutral() {
 
 #[tokio::test]
 async fn synced_broker_skill_is_below_local_rules_and_deactivation_restores_default() {
-    use graphit_auth::{
-        profile::{
-            AiService, BrokerDeviceMetadata, BrokerDeviceProfileData, BrokerDeviceTokens,
-            BrokerService, ProfileExpectation, ProfileLimits, ProviderConfig, ProviderKind,
-            S3Location, S3Source, Secret,
-        },
-        store::AuthStore,
+    use graphit_auth::profile::{
+        AiService, BrokerDeviceMetadata, BrokerDeviceProfileData, BrokerDeviceTokens,
+        BrokerService, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
     };
-    use graphit_core::auth_document::{AuthDocumentLimits, AuthDocumentStore};
     use std::{
         fs,
         sync::atomic::{AtomicU8, Ordering},
@@ -721,7 +678,6 @@ async fn synced_broker_skill_is_below_local_rules_and_deactivation_restores_defa
         Brand::default(),
         NativeBinding::Codex,
         &["sample"],
-        &[],
     );
     let config = ConfigSnapshot::new(f.paths.brand(), []).unwrap();
     f.server.attach_project_hook(&config).unwrap();
@@ -739,7 +695,7 @@ async fn synced_broker_skill_is_below_local_rules_and_deactivation_restores_defa
     )
     .unwrap();
     let issuer = f.auth.issuer();
-    let caller = issuer.authenticate_runtime(&f.raw, &original).unwrap();
+    let caller = issuer.authenticate_runtime(&f.raw).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let phase = std::sync::Arc::new(AtomicU8::new(0));
@@ -773,26 +729,9 @@ async fn synced_broker_skill_is_below_local_rules_and_deactivation_restores_defa
         .unwrap();
     });
 
-    let store = AuthStore::new(
-        AuthDocumentStore::new(
-            f.auth.installation().owner_root().to_owned(),
-            AuthDocumentLimits::new(65536).unwrap(),
-            original.snapshot(),
-        )
-        .unwrap(),
-        ProfileLimits {
-            bytes: 65536,
-            nodes: 4096,
-            scalar_bytes: 8192,
-            collection_entries: 64,
-            providers: 16,
-            profiles: 16,
-        },
-        &original,
-    )
-    .unwrap();
+    let store = f.auth.issuer().store();
     let publication = store
-        .mutate(store.load(&original).unwrap(), &original, |doc, request| {
+        .mutate(|doc| {
             doc.add_provider(
                 "broker".into(),
                 ProviderConfig {
@@ -811,15 +750,8 @@ async fn synced_broker_skill_is_below_local_rules_and_deactivation_restores_defa
                         source: S3Source::BrokerScope,
                     },
                 },
-                doc.revision(),
                 1,
-                request,
             )?;
-            let expected = ProfileExpectation {
-                document_revision: doc.revision(),
-                provider_revision: doc.provider("broker").unwrap().revision(),
-                profile_revision: None,
-            };
             doc.replace_broker_device_profile(
                 BrokerDeviceProfileData {
                     name: "native".into(),
@@ -833,16 +765,14 @@ async fn synced_broker_skill_is_below_local_rules_and_deactivation_restores_defa
                         expires_at: i64::MAX / 2,
                     },
                 },
-                expected,
                 1,
-                request,
             )?;
-            doc.activate("native", doc.revision(), request)
+            doc.activate("native")
         })
         .unwrap();
     assert_eq!(
         publication,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
+        graphit_auth::store::AuthPublicationEffect::Applied
     );
 
     let project = &f.projects[0];
@@ -928,15 +858,8 @@ async fn synced_broker_skill_is_below_local_rules_and_deactivation_restores_defa
     phase.store(0, Ordering::Relaxed);
     sync().await.unwrap();
     assert_eq!(read(), "Broker graphit.");
-    let logout = store
-        .mutate(store.load(&original).unwrap(), &original, |doc, request| {
-            doc.logout(None, doc.revision(), request)
-        })
-        .unwrap();
-    assert_eq!(
-        logout,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-    );
+    let logout = store.mutate(|doc| doc.logout(None)).unwrap();
+    assert_eq!(logout, graphit_auth::store::AuthPublicationEffect::Applied);
     phase.store(1, Ordering::Relaxed);
     assert_eq!(sync().await.unwrap()["status"], "local_provider");
     assert_eq!(read(), default);

@@ -41,7 +41,7 @@ impl LocalUi {
             )?,
         };
         let snapshot = crate::foreground_source::auth_snapshot(installation, &config, original)?;
-        match snapshot.document().active(original) {
+        match snapshot.document().active() {
             Ok((provider, profile)) => Ok(match provider.config().kind {
                 ProviderKind::Broker(_) => Mode::Broker,
                 ProviderKind::Local { .. } => Mode::Local {
@@ -264,16 +264,11 @@ fn runtime_caller<'a>(
     ui: &'a LocalUi,
     raw: &mut Option<Zeroizing<String>>,
     original: &'a RequestContext<'a>,
-) -> Option<graphit_auth::AuthenticatedCaller<'a>> {
+) -> Option<graphit_auth::Principal> {
     let key = ui.source.0.auth.runtime().check(original.snapshot()).ok()?;
     let secret = key.secret(original.snapshot()).ok()?;
     let secret = raw.insert(Zeroizing::new(std::str::from_utf8(secret).ok()?.to_owned()));
-    ui.source
-        .0
-        .auth
-        .issuer()
-        .authenticate_runtime(secret, original)
-        .ok()
+    ui.source.0.auth.issuer().authenticate_runtime(secret).ok()
 }
 async fn execute(
     ui: &LocalUi,
@@ -574,10 +569,10 @@ async fn execute(
 fn dream_status<'a>(
     source: &'a SourceServer,
     bytes: &[u8],
-    caller: &'a graphit_auth::AuthenticatedCaller<'a>,
+    caller: &'a graphit_auth::Principal,
     original: &'a RequestContext<'a>,
 ) -> Response {
-    use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectSelection, ScopeInput};
+    use graphit_auth::{Permission, ProjectSelection};
     use graphit_core::{artifact_store::PublicationScope, config::ConfigKey};
 
     #[derive(Deserialize)]
@@ -597,21 +592,13 @@ fn dream_status<'a>(
         resources.require_active(target)?;
         let (paths, id, version) = target;
         let project = PublicationScope::project(paths, *id).map_err(Failure::Physical)?;
-        let authority = ProjectRecordAuthority::new(source.0.auth.issuer());
-        let admission = authority.admit_authenticated_read(
-            caller,
-            original,
-            ScopeInput {
-                installation: source.0.auth.installation(),
-                project: Some(ProjectSelection {
-                    scope: &project,
-                    version,
-                }),
-                providers: &[],
-                binding: source.0.policy.binding,
-                global_version: "",
-            },
-            ProjectReadModule::Memory,
+        let reader = caller.with_project(ProjectSelection {
+            scope: &project,
+            version,
+        })?;
+        graphit_auth::authorize(
+            &reader,
+            Permission::Read(graphit_core::module_settings::Module::Memory),
         )?;
         let installation = &source.0.policy.installation;
         let config = match &source.0.hook {
@@ -655,7 +642,6 @@ fn dream_status<'a>(
                     && &context.version == version
                     && activity.receiver_count() > 0
             });
-        admission.recheck()?;
         resources.require_active(target)?;
         original.check().map_err(Failure::Physical)?;
         Ok(json!({

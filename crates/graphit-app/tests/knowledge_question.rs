@@ -14,7 +14,6 @@ use graphit_auth::*;
 use graphit_auth::{profile::ProfileLimits, store::AuthStore};
 use graphit_core::{
     artifact_store::PublicationScope,
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
     brand::Brand,
     file_lock::Cancellation,
     installation_identity::InstallationId,
@@ -24,7 +23,7 @@ use graphit_core::{
     version_context::{Checkout, VersionContext},
 };
 use graphit_data::{knowledge_document_projection as h, knowledge_index::*};
-use graphit_hub::{NativeBinding, native::ContentLimits, policy::RequestContext};
+use graphit_hub::{native::ContentLimits, policy::RequestContext};
 use graphit_process::{Limits, Request, SinkFailure};
 use std::{
     error::Error,
@@ -54,13 +53,6 @@ fn request(cancel: &Cancellation, timeout: Duration) -> RequestContext<'_> {
         Instant::now() + timeout,
     )
     .unwrap()
-}
-fn issuer_limits() -> IssuerLimits {
-    IssuerLimits {
-        max_permissions: 64,
-        max_scope_bytes: 65536,
-        max_parent_bearer_bytes: 1024,
-    }
 }
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -121,89 +113,30 @@ impl Fixture {
     fn realm(&self) -> &PublicationScope {
         &self.installation
     }
-    fn scope(&self) -> ScopeInput<'_> {
+    fn scope(&self) -> ProjectSelection<'_> {
         self.scope_for(&self.version)
     }
-    fn scope_for<'a>(&'a self, version: &'a VersionContext) -> ScopeInput<'a> {
-        ScopeInput {
-            installation: self.realm(),
-            project: Some(ProjectSelection {
-                scope: &self.project,
-                version,
-            }),
-            providers: &[],
-            binding: NativeBinding::KiroV3,
-            global_version: "",
+    fn scope_for<'a>(&'a self, version: &'a VersionContext) -> ProjectSelection<'a> {
+        ProjectSelection {
+            scope: &self.project,
+            version,
         }
     }
-    fn issuer(&self, ctx: &RequestContext<'_>, perms: &[Permission]) -> RoleIssuer {
-        let paths = InstallationPaths::resolve(
-            self.installation.brand().clone(),
-            &self.root,
-            None,
-            Some(self.installation.owner_root()),
-        )
-        .unwrap();
-        let scope = PublicationScope::installation(
-            &paths,
-            InstallationId::new("local-installation").unwrap(),
-            [self.installation.owner_root().to_owned()],
-        )
-        .unwrap();
-        let physical = AuthDocumentStore::new(
-            scope.owner_root().to_owned(),
-            AuthDocumentLimits::new(4096).unwrap(),
-            ctx.snapshot(),
-        )
-        .unwrap();
-        let local = Arc::new(
-            AuthStore::new(
-                physical,
-                ProfileLimits {
-                    bytes: 4096,
-                    nodes: 4096,
-                    scalar_bytes: 256,
-                    collection_entries: 64,
-                    providers: 16,
-                    profiles: 16,
-                },
-                ctx,
-            )
-            .unwrap(),
-        );
-        let source = SourceAuthorityPolicy {
-            ordinary: perms,
-            administrative: perms,
-            sessions: AdminSessionPolicy {
-                lifetime: Duration::from_secs(3600),
-                maximum: Duration::from_secs(3600),
-            },
-        };
-        let policy = IssuerAuthorityPolicy::new(
-            source,
-            source,
-            issuer_limits(),
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 65536,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap();
+    /// `caller` in this fixture's PROJECT.
+    fn read(&self, caller: &Principal) -> Principal {
+        caller.with_project(self.scope()).unwrap()
+    }
+    fn issuer(&self, perms: &[Permission]) -> RoleIssuer {
+        let store =
+            AuthStore::new(self.installation.owner_root(), ProfileLimits::default()).unwrap();
         RoleIssuer::new(
             self.realm(),
             self.runtime.clone(),
-            local,
-            policy,
-            TtlPolicy {
-                ttl: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-                refresh_margin: Duration::from_secs(120),
+            Arc::new(store),
+            AuthPolicy {
+                runtime: perms.to_vec(),
+                ..AuthPolicy::default()
             },
-            ctx,
         )
         .unwrap()
     }
@@ -266,11 +199,7 @@ fn pages() -> [h::AuthoredPageFields<'static>; 2] {
         page("Database", "Database", "UNSELECTED DATABASE BODY"),
     ]
 }
-async fn publish(
-    ctx: &RequestContext<'_>,
-    write: &ProjectWriteAdmission<'_>,
-    pages: &[h::AuthoredPageFields<'_>],
-) {
+async fn publish(ctx: &RequestContext<'_>, write: &Principal, pages: &[h::AuthoredPageFields<'_>]) {
     let rows = h::prepare(
         ctx.snapshot(),
         pages,
@@ -403,7 +332,7 @@ struct Transport<'a> {
 }
 async fn invoke<'n>(
     ctx: &'n RequestContext<'_>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
     w: &'n CodexWireLimits,
     query: &str,
     selection: &[&str],
@@ -470,20 +399,10 @@ fn corpus_selection_literal_prompt_and_completion_states() {
         let ctx = request(&cancel, Duration::from_secs(180));
         let w = wire();
         let empty = Fixture::new(&ctx);
-        let issuer = empty.issuer(&ctx, &perms());
-        let caller = issuer.authenticate_runtime(&empty.secret(), &ctx).unwrap();
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let read = auth
-            .admit_authenticated_read(&caller, &ctx, empty.scope(), ProjectReadModule::Knowledge)
-            .unwrap();
-        let write = auth
-            .admit_authenticated_write(
-                &caller,
-                &ctx,
-                empty.scope(),
-                ProjectWriteOperation::Knowledge,
-            )
-            .unwrap();
+        let issuer = empty.issuer(&perms());
+        let caller = issuer.authenticate_runtime(&empty.secret()).unwrap();
+        let read = empty.read(&caller);
+        let write = empty.read(&caller);
         let r = ask_knowledge_codex(
             ctx.snapshot(),
             &read,
@@ -510,15 +429,10 @@ fn corpus_selection_literal_prompt_and_completion_states() {
         .unwrap();
         assert!(matches!(r, KnowledgeQuestionResult::PublishedEmpty { .. }));
         let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx, &perms());
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let write = auth
-            .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)
-            .unwrap();
-        let read = auth
-            .admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)
-            .unwrap();
+        let issuer = f.issuer(&perms());
+        let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
+        let write = f.read(&caller);
+        let read = f.read(&caller);
         publish(&ctx, &write, &pages()).await;
         let expected = match read_native_knowledge_index(ctx.snapshot(), &read, read_limits())
             .await
@@ -713,15 +627,10 @@ fn authority_selection_and_store_limits_fail_before_completion() {
         let ctx = request(&cancel, Duration::from_secs(180));
         let f = Fixture::new(&ctx);
         let w = wire();
-        let issuer = f.issuer(&ctx, &perms());
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let write = auth
-            .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)
-            .unwrap();
-        let read = auth
-            .admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)
-            .unwrap();
+        let issuer = f.issuer(&perms());
+        let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
+        let write = f.read(&caller);
+        let read = f.read(&caller);
         publish(&ctx, &write, &pages()).await;
         let mut cases = vec![
             ("", vec!["Paris"], limits()),
@@ -764,42 +673,6 @@ fn authority_selection_and_store_limits_fail_before_completion() {
             }
             assert!(e.execution().is_none());
         }
-        let other = Arc::new(graphit_core::file_io::SnapshotContext::new(
-            ctx.snapshot().required_deadline().unwrap(),
-            ctx.snapshot().cancellation().clone(),
-        ));
-        let e = ask_knowledge_codex(
-            &other,
-            &read,
-            "q",
-            &["Paris"],
-            model(&w),
-            limits(),
-            |_, _| async { panic!("foreign invoked") },
-        )
-        .await
-        .err()
-        .unwrap();
-        assert!(matches!(e.error(), KnowledgeQuestionError::ForeignRequest));
-        let memory = auth
-            .admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Memory)
-            .unwrap();
-        let e = ask_knowledge_codex(
-            ctx.snapshot(),
-            &memory,
-            "q",
-            &["Paris"],
-            model(&w),
-            limits(),
-            |_, _| async { panic!("wrong module invoked") },
-        )
-        .await
-        .err()
-        .unwrap();
-        assert!(matches!(
-            e.error(),
-            KnowledgeQuestionError::InvalidAdmission
-        ));
         let mut m = model(&w);
         m.completion_limits.max_graphit_attempts = 2;
         let e = ask_knowledge_codex(
@@ -854,19 +727,21 @@ fn authority_selection_and_store_limits_fail_before_completion() {
         assert!(matches!(e.error(), KnowledgeQuestionError::Data(_)));
         assert!(e.source().is_some());
         assert!(e.execution().is_none());
-        let denied = f.issuer(&ctx, &[Permission::Read(Module::Memory)]);
-        let deniedcaller = denied.authenticate_runtime(&f.secret(), &ctx).unwrap();
-        let deniedauth = ProjectRecordAuthority::new(&denied);
-        assert!(
-            deniedauth
-                .admit_authenticated_read(
-                    &deniedcaller,
-                    &ctx,
-                    f.scope(),
-                    ProjectReadModule::Knowledge
-                )
-                .is_err()
-        );
+        let denied = f.issuer(&[Permission::Read(Module::Memory)]);
+        let deniedcaller = denied.authenticate_runtime(&f.secret()).unwrap();
+        let e = ask_knowledge_codex(
+            ctx.snapshot(),
+            &f.read(&deniedcaller),
+            "q",
+            &["Paris"],
+            model(&w),
+            limits(),
+            |_, _| async { panic!("denied invoked") },
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(matches!(e.error(), KnowledgeQuestionError::Auth(_)));
         cancel.cancel();
         let e = ask_knowledge_codex(
             ctx.snapshot(),
@@ -911,12 +786,9 @@ fn cancellation_deadline_and_late_recheck_preserve_actual_execution() {
         let base = Cancellation::default();
         let ctx = request(&base, Duration::from_secs(180));
         let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx, &perms());
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let write = auth
-            .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)
-            .unwrap();
+        let issuer = f.issuer(&perms());
+        let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
+        let write = f.read(&caller);
         publish(&ctx, &write, &pages()).await;
         let w = wire();
         let prompt_len = AtomicUsize::new(0);
@@ -928,10 +800,8 @@ fn cancellation_deadline_and_late_recheck_preserve_actual_execution() {
                 Duration::from_secs(30)
             };
             let ctx = request(&cancel, timeout);
-            let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-            let read = auth
-                .admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)
-                .unwrap();
+            let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
+            let read = f.read(&caller);
             let seen = Arc::new(AtomicUsize::new(0));
             let mut r = invoke(
                 &ctx,
@@ -973,16 +843,11 @@ fn prepared_question_rechecks_captured_original_before_invoking_transport() {
         let cancel = Cancellation::default();
         let ctx = request(&cancel, Duration::from_secs(60));
         let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx, &perms());
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-        let authority = ProjectRecordAuthority::new(&issuer);
-        let write = authority
-            .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)
-            .unwrap();
+        let issuer = f.issuer(&perms());
+        let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
+        let write = f.read(&caller);
         publish(&ctx, &write, &pages()).await;
-        let read = authority
-            .admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)
-            .unwrap();
+        let read = f.read(&caller);
         let wire = wire();
         let prepared = prepare_knowledge_codex(
             ctx.snapshot(),

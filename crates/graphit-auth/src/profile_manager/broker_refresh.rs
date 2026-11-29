@@ -1,4 +1,5 @@
-use super::*;
+//! Refresh the active Broker profile's tokens (refresh-token rotation).
+use super::{NativeProfileManager, ProfileManagerError};
 use crate::{
     broker::{
         BrokerMetadata, BrokerRequestContext,
@@ -8,22 +9,23 @@ use crate::{
         },
     },
     profile::{
-        ProfileClaimsUpdate, ProfileIdentityUpdate, ProfileLimits, ProviderKind, Secret,
-        TokenExpectation, TokenUpdate,
+        ProfileClaimsUpdate, ProfileCredentials, ProfileError, ProfileIdentityUpdate, ProviderKind,
+        Secret, TokenUpdate,
     },
+    store::{AuthPublicationEffect, AuthStore, AuthStoreError},
 };
 use secrecy::SecretString;
+use std::fmt;
 
-/// Closed diagnostics. Neither these categories nor stored profile data grant authority.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BrokerRefreshErrorKind {
     Manager(ProfileManagerError),
     OAuth(NativeErrorKind),
     ServiceMismatch,
     IdentityMismatch,
+    /// Another refresh of this profile is running.
+    Busy,
 }
-
-/// A local failure after verified remote rotation still means `MayHaveApplied`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BrokerRefreshError {
     kind: BrokerRefreshErrorKind,
@@ -42,284 +44,102 @@ impl BrokerRefreshError {
             remote: error.effect(),
         }
     }
-    fn local(kind: BrokerRefreshErrorKind, remote: RemoteEffect) -> Self {
-        Self { kind, remote }
-    }
 }
 impl fmt::Display for BrokerRefreshError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.kind {
             BrokerRefreshErrorKind::Manager(error) => error.fmt(f),
-            BrokerRefreshErrorKind::OAuth(kind) => {
-                write!(
-                    f,
-                    "native Broker refresh failed: {kind:?} ({:?})",
-                    self.remote
-                )
-            }
+            BrokerRefreshErrorKind::OAuth(kind) => write!(
+                f,
+                "native Broker refresh failed: {kind:?} ({:?})",
+                self.remote
+            ),
             BrokerRefreshErrorKind::ServiceMismatch => {
                 f.write_str("Broker refresh service mismatch")
             }
             BrokerRefreshErrorKind::IdentityMismatch => {
                 f.write_str("Broker refresh identity mismatch")
             }
+            BrokerRefreshErrorKind::Busy => f.write_str("Broker refresh already running"),
         }
     }
 }
 impl std::error::Error for BrokerRefreshError {}
-
-fn manager(error: impl Into<ProfileManagerError>) -> BrokerRefreshErrorKind {
-    BrokerRefreshErrorKind::Manager(error.into())
-}
-fn profile(error: ProfileError) -> BrokerRefreshErrorKind {
-    manager(AuthStoreError::Profile(error))
-}
-
 fn before(kind: BrokerRefreshErrorKind) -> BrokerRefreshError {
-    BrokerRefreshError::local(kind, RemoteEffect::NotSent)
+    BrokerRefreshError {
+        kind,
+        remote: RemoteEffect::NotSent,
+    }
 }
 fn after(kind: BrokerRefreshErrorKind) -> BrokerRefreshError {
-    BrokerRefreshError::local(kind, RemoteEffect::MayHaveApplied)
-}
-
-struct RefreshTarget {
-    profile: String,
-    provider: String,
-    issuer: String,
-    subject: String,
-    provider_revision: u64,
-    token_revision: u64,
-}
-impl RefreshTarget {
-    fn check<'d>(
-        &self,
-        document: &'d AuthDocument,
-        request: &RequestContext<'_>,
-        require_active: bool,
-    ) -> Result<&'d ProfileRecord, ProfileError> {
-        request.check().map_err(|_| {
-            if request.cancellation().is_cancelled() {
-                ProfileError::Cancelled
-            } else {
-                ProfileError::Deadline
-            }
-        })?;
-        if require_active && document.active_name() != Some(self.profile.as_str()) {
-            return Err(ProfileError::Conflict);
-        }
-        let selected = document
-            .profile(&self.profile)
-            .ok_or(ProfileError::Missing)?;
-        let provider = document
-            .provider(&self.provider)
-            .ok_or(ProfileError::Missing)?;
-        let credentials = selected
-            .broker_credentials()
-            .ok_or(ProfileError::InvalidDocument)?;
-        if selected.provider() != self.provider
-            || provider.revision() != self.provider_revision
-            || selected.provider_revision() != self.provider_revision
-            || selected.token_revision() != self.token_revision
-            || credentials.issuer != self.issuer
-            || credentials.subject != self.subject
-        {
-            return Err(ProfileError::Conflict);
-        }
-        Ok(selected)
+    BrokerRefreshError {
+        kind,
+        remote: RemoteEffect::MayHaveApplied,
     }
 }
+fn store(error: AuthStoreError) -> BrokerRefreshErrorKind {
+    BrokerRefreshErrorKind::Manager(ProfileManagerError::Store(error))
+}
+fn profile(error: ProfileError) -> BrokerRefreshErrorKind {
+    store(AuthStoreError::Profile(error))
+}
 
-struct ManagedRefreshGate<'s, 'a> {
-    manager: &'s NativeProfileManager<'a>,
-    authority: &'s ProfileManagerAuthority<'a>,
-    request: &'a RequestContext<'a>,
-    service: &'a NativeOAuth<'a>,
-    endpoint: &'s str,
-    resource: Option<&'s str>,
-    target: &'s RefreshTarget,
-    marked: &'s mut bool,
+/// Persists "a refresh request may have reached the Broker" right before it is sent, so a
+/// crash after the rotation cannot silently reuse a consumed refresh token.
+struct MarkBeforeSend<'s> {
+    store: &'s AuthStore,
+    profile: &'s str,
+    issuer: &'s str,
+    marked: bool,
 }
-impl ManagedRefreshGate<'_, '_> {
-    fn check(
-        &mut self,
-        service: &NativeOAuth<'_>,
-        context: BrokerRequestContext<'_>,
-    ) -> Result<(), BrokerRefreshError> {
-        self.request
-            .snapshot()
-            .check()
-            .map_err(|_| before(manager(AuthError::Request)))?;
-        if !std::ptr::eq(self.service, service)
-            || !service.matches_provider(
-                self.endpoint,
-                self.resource,
-                self.target.provider_revision,
-            )
-        {
-            return Err(before(BrokerRefreshErrorKind::ServiceMismatch));
-        }
-        if !service.matches_request(self.request.snapshot(), context) {
-            return Err(before(manager(AuthError::Request)));
-        }
-        self.authority
-            .authorize(self.manager.issuer)
-            .map_err(|e| before(manager(e)))?;
-        let current = self
-            .manager
-            .issuer
-            .profile_store()
-            .load(self.request)
-            .map_err(|e| before(manager(e)))?;
-        let selected = self
-            .target
-            .check(current.document(), self.request, true)
-            .map_err(|e| before(profile(e)))?;
-        if selected.refresh_uncertain() && !*self.marked {
-            return Err(after(BrokerRefreshErrorKind::OAuth(
-                NativeErrorKind::InvalidRotation,
-            )));
-        }
-        Ok(())
-    }
-}
-impl NativeFlowGate for ManagedRefreshGate<'_, '_> {
+impl NativeFlowGate for MarkBeforeSend<'_> {
     type Error = BrokerRefreshError;
     fn before_metadata(
         &mut self,
-        service: &NativeOAuth<'_>,
-        context: BrokerRequestContext<'_>,
+        _: &NativeOAuth<'_>,
+        _: BrokerRequestContext<'_>,
     ) -> Result<(), Self::Error> {
-        self.check(service, context)
+        Ok(())
     }
     fn before_post(
         &mut self,
-        service: &NativeOAuth<'_>,
+        _: &NativeOAuth<'_>,
         metadata: &BrokerMetadata,
-        context: BrokerRequestContext<'_>,
+        _: BrokerRequestContext<'_>,
     ) -> Result<(), Self::Error> {
-        if metadata.issuer() != self.target.issuer {
+        if metadata.issuer() != self.issuer {
             return Err(before(BrokerRefreshErrorKind::IdentityMismatch));
         }
-        self.check(service, context)?;
-        let store = self.manager.issuer.profile_store();
-        let prepared = store
-            .prepare_latest(self.request, |document, request| {
-                let selected = self.target.check(document, request, true)?;
-                if selected.refresh_uncertain() {
-                    return Err(ProfileError::Conflict);
-                }
-                document.set_refresh_uncertain(&self.target.profile, true, request)
-            })
-            .map_err(|e| before(manager(e)))?;
-        self.authority
-            .authorize(self.manager.issuer)
-            .map_err(|e| before(manager(e)))?;
-        store
-            .commit_latest(prepared)
-            .map_err(|e| before(manager(e)))?;
-        *self.marked = true;
+        self.store
+            .mutate(|document| document.set_refresh_uncertain(self.profile, true))
+            .map_err(|e| before(store(e)))?;
+        self.marked = true;
         Ok(())
     }
 }
 
 impl NativeProfileManager<'_> {
-    /// Refreshes only the captured active Broker profile under its original authority.
-    /// Remote rotation and the returned local publication are separate effects.
-    /// The latest document is merged under its short publisher lock; HTTP is never retried.
-    pub async fn refresh_broker<'a>(
-        &'a self,
-        managed: ManagedAuthSnapshot<'a>,
-        oauth: &'a NativeOAuth<'a>,
+    /// Rotate the active Broker profile's tokens through `oauth`.
+    pub async fn refresh_broker(
+        &self,
+        oauth: &NativeOAuth<'_>,
         now: i64,
-    ) -> Result<graphit_core::auth_document::publication::AuthPublicationEffect, BrokerRefreshError>
-    {
-        if !std::ptr::eq(self, managed.manager) {
-            return Err(before(manager(ProfileManagerError::WrongManager)));
-        }
-        managed
-            .authority
-            .authorize(self.issuer)
-            .map_err(|e| before(manager(e)))?;
-        let request = managed.request;
-        let selected = managed
-            .snapshot
-            .document()
-            .active(request)
-            .map_err(|e| before(profile(e)))?
-            .1;
-        let store = self.issuer.profile_store();
-        let _profile_lock = loop {
-            // A wait that ends on the original request reports it as such, whether the
-            // select below or the next lock attempt observes it first.
-            if let Some(lock) = store
-                .try_profile_refresh_lock(selected.name(), request)
-                .map_err(|e| {
-                    before(match e {
-                        AuthStoreError::Core(
-                            graphit_core::auth_document::AuthDocumentError::Cancelled,
-                        ) => profile(ProfileError::Cancelled),
-                        AuthStoreError::Core(
-                            graphit_core::auth_document::AuthDocumentError::Deadline,
-                        ) => profile(ProfileError::Deadline),
-                        e => manager(e),
-                    })
-                })?
-            {
-                break lock;
-            }
-            let deadline = async {
-                match request.snapshot().deadline() {
-                    Some(at) => tokio::time::sleep_until(at.into()).await,
-                    None => std::future::pending::<()>().await,
-                }
-            };
-            tokio::select! {
-                biased;
-                () = request.cancellation().cancelled() => return Err(before(profile(ProfileError::Cancelled))),
-                () = deadline => return Err(before(profile(ProfileError::Deadline))),
-                () = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
-            }
-        };
-        self.refresh_broker_locked(managed, oauth, now).await
-    }
-
-    async fn refresh_broker_locked<'a>(
-        &'a self,
-        managed: ManagedAuthSnapshot<'a>,
-        oauth: &'a NativeOAuth<'a>,
-        now: i64,
-    ) -> Result<graphit_core::auth_document::publication::AuthPublicationEffect, BrokerRefreshError>
-    {
-        if !std::ptr::eq(self, managed.manager) {
-            return Err(before(manager(ProfileManagerError::WrongManager)));
-        }
-        let ManagedAuthSnapshot {
-            authority,
-            request,
-            snapshot,
-            ..
-        } = managed;
-        authority
-            .authorize(self.issuer)
-            .map_err(|e| before(manager(e)))?;
-        let context = BrokerRequestContext::new(request.snapshot());
-        let store = self.issuer.profile_store();
+    ) -> Result<AuthPublicationEffect, BrokerRefreshError> {
+        let auth = self.issuer.store();
+        let snapshot = auth.load().map_err(|e| before(store(e)))?;
         let (provider, selected) = snapshot
             .document()
-            .active(request)
+            .active()
             .map_err(|e| before(profile(e)))?;
         let ProviderKind::Broker(config) = &provider.config().kind else {
             return Err(before(profile(ProfileError::InvalidDocument)));
         };
-        let ProfileCredentials::Broker {
+        let Some(ProfileCredentials::Broker {
             issuer,
             subject,
             tokens: prior,
             ..
-        } = &selected
-            .data()
-            .ok_or_else(|| before(profile(ProfileError::InvalidDocument)))?
-            .credentials
+        }) = selected.data().map(|data| &data.credentials)
         else {
             return Err(before(profile(ProfileError::InvalidDocument)));
         };
@@ -329,70 +149,42 @@ impl NativeProfileManager<'_> {
             .map(Secret::expose)
             .filter(|value| !value.is_empty())
             .ok_or_else(|| before(profile(ProfileError::InvalidDocument)))?;
-        if now < 0 {
-            return Err(before(profile(ProfileError::InvalidDocument)));
+        if selected.refresh_uncertain() {
+            return Err(after(BrokerRefreshErrorKind::OAuth(
+                NativeErrorKind::InvalidRotation,
+            )));
         }
-        if now < selected.updated_at() {
-            return Err(before(profile(ProfileError::Conflict)));
+        if !oauth.matches_provider(
+            &config.endpoint,
+            config.mcp_resource.as_deref(),
+            provider.revision(),
+        ) {
+            return Err(before(BrokerRefreshErrorKind::ServiceMismatch));
         }
-        if snapshot.document().revision().checked_add(2).is_none()
-            || selected.revision().checked_add(2).is_none()
-            || selected.token_revision().checked_add(1).is_none()
-        {
-            return Err(before(profile(ProfileError::Limit)));
-        }
-        let mut copies = CopyBudget {
-            limits: store.profile_limits(),
-            used: 0,
-            request,
+        let name = selected.name().to_owned();
+        let _guard = auth
+            .try_refresh(&name)
+            .ok_or_else(|| before(BrokerRefreshErrorKind::Busy))?;
+        let context = BrokerRequestContext::new(self.request.snapshot());
+        let mut gate = MarkBeforeSend {
+            store: auth,
+            profile: &name,
+            issuer,
+            marked: false,
         };
-        let target = RefreshTarget {
-            profile: copies.text(selected.name()).map_err(before)?,
-            provider: copies.text(provider.name()).map_err(before)?,
-            issuer: copies.text(issuer).map_err(before)?,
-            subject: copies.text(subject).map_err(before)?,
-            provider_revision: provider.revision(),
-            token_revision: selected.token_revision(),
-        };
-        let mut marked = false;
-        let result = {
-            let mut gate = ManagedRefreshGate {
-                manager: self,
-                authority: &authority,
-                request,
-                service: oauth,
-                endpoint: &config.endpoint,
-                resource: config.mcp_resource.as_deref(),
-                target: &target,
-                marked: &mut marked,
-            };
-            oauth
-                .refresh_guarded(old_refresh, subject, context, &mut gate)
-                .await
-                .map_err(|error| match error {
-                    GuardedNativeError::Native(error) => BrokerRefreshError::native(error),
-                    GuardedNativeError::Admission(error) => error,
-                })
-        };
+        let result = oauth
+            .refresh_guarded(old_refresh, subject, context, &mut gate)
+            .await
+            .map_err(|error| match error {
+                GuardedNativeError::Native(error) => BrokerRefreshError::native(error),
+                GuardedNativeError::Admission(error) => error,
+            });
         let tokens = match result {
             Ok(tokens) => tokens,
             Err(error) => {
-                if marked && error.remote_effect() == RemoteEffect::NotSent {
-                    authority
-                        .authorize(self.issuer)
-                        .map_err(|e| before(manager(e)))?;
-                    let prepared = store
-                        .prepare_latest(request, |document, request| {
-                            target.check(document, request, false)?;
-                            document.set_refresh_uncertain(&target.profile, false, request)
-                        })
-                        .map_err(|e| before(manager(e)))?;
-                    authority
-                        .authorize(self.issuer)
-                        .map_err(|e| before(manager(e)))?;
-                    store
-                        .commit_latest(prepared)
-                        .map_err(|e| before(manager(e)))?;
+                if gate.marked && error.remote_effect() == RemoteEffect::NotSent {
+                    auth.mutate(|document| document.set_refresh_uncertain(&name, false))
+                        .map_err(|e| before(store(e)))?;
                 }
                 return Err(error);
             }
@@ -402,120 +194,45 @@ impl NativeProfileManager<'_> {
             .map_err(BrokerRefreshError::native)?;
         if identity.issuer() != issuer
             || identity.subject() != subject
-            || identity.provider_revision() != target.provider_revision
+            || identity.provider_revision() != provider.revision()
         {
             return Err(after(BrokerRefreshErrorKind::IdentityMismatch));
         }
-        let update = token_update(&tokens, context, &mut copies).map_err(after)?;
-        let prepared = store
-            .prepare_latest(request, |document, request| {
-                let current = target.check(document, request, false)?;
-                if !current.refresh_uncertain() {
-                    return Err(ProfileError::Conflict);
-                }
-                let expected = TokenExpectation {
-                    document_revision: document.revision(),
-                    provider_revision: target.provider_revision,
-                    profile_revision: current.revision(),
-                    token_revision: target.token_revision,
-                };
-                document.rotate_tokens(&target.profile, update, expected, now, request)
-            })
-            .map_err(|e| after(manager(e)))?;
-        #[cfg(test)]
-        crate::issuer::tests::profile_manager::after_prepare();
-        tokens
-            .check(oauth, context)
-            .map_err(BrokerRefreshError::native)?;
-        authority
-            .authorize(self.issuer)
-            .map_err(|e| after(manager(e)))?;
-        tokens
-            .check(oauth, context)
-            .map_err(BrokerRefreshError::native)?;
-        store.commit_latest(prepared).map_err(|e| after(manager(e)))
+        let update = token_update(&tokens, context).map_err(after)?;
+        auth.mutate(|document| document.rotate_tokens(&name, update, now))
+            .map_err(|e| after(store(e)))
     }
 }
 
-struct CopyBudget<'a> {
-    limits: ProfileLimits,
-    used: usize,
-    request: &'a RequestContext<'a>,
-}
-impl CopyBudget<'_> {
-    fn text(&mut self, text: &str) -> Result<String, BrokerRefreshErrorKind> {
-        self.request
-            .check()
-            .map_err(|_| manager(AuthError::Request))?;
-        let total = self
-            .used
-            .checked_add(text.len())
-            .ok_or_else(|| profile(ProfileError::Limit))?;
-        if text.len() > self.limits.scalar_bytes || total > self.limits.bytes {
-            return Err(profile(ProfileError::Limit));
-        }
-        let mut result = String::new();
-        result
-            .try_reserve_exact(text.len())
-            .map_err(|_| profile(ProfileError::Limit))?;
-        result.push_str(text);
-        self.used = total;
-        Ok(result)
-    }
-    fn secret(&mut self, value: &str) -> Result<Secret, BrokerRefreshErrorKind> {
-        Ok(Secret::new(SecretString::from(self.text(value)?)))
-    }
-}
 fn token_update(
     tokens: &FinalNativeTokens<'_>,
     context: BrokerRequestContext<'_>,
-    copies: &mut CopyBudget<'_>,
 ) -> Result<TokenUpdate, BrokerRefreshErrorKind> {
     let native = |error: NativeError| BrokerRefreshErrorKind::OAuth(error.kind());
+    let secret = |value: &str| Secret::new(SecretString::from(value.to_owned()));
     let identity = tokens.identity(context).map_err(native)?;
-    let access_token = copies.secret(tokens.access_token(context).map_err(native)?)?;
-    let refresh_token = copies.secret(
-        tokens
-            .refresh_token(context)
-            .map_err(native)?
-            .ok_or(BrokerRefreshErrorKind::IdentityMismatch)?,
-    )?;
+    let refresh = tokens
+        .refresh_token(context)
+        .map_err(native)?
+        .ok_or(BrokerRefreshErrorKind::IdentityMismatch)?;
     let identity = match (
         tokens.id_token(context).map_err(native)?,
         identity.profile_claims(),
     ) {
         (None, None) => ProfileIdentityUpdate::Preserve,
-        (Some(id), Some(claims)) => {
-            if claims.teams().len() > copies.limits.collection_entries {
-                return Err(profile(ProfileError::Limit));
-            }
-            let id_token = copies.secret(id)?;
-            let username = copies.text(claims.username())?;
-            let organization = claims
-                .organization()
-                .map(|text| copies.text(text))
-                .transpose()?;
-            let mut teams = Vec::new();
-            teams
-                .try_reserve_exact(claims.teams().len())
-                .map_err(|_| profile(ProfileError::Limit))?;
-            for team in claims.teams() {
-                teams.push(copies.text(team)?);
-            }
-            ProfileIdentityUpdate::Replace {
-                id_token,
-                claims: ProfileClaimsUpdate {
-                    username,
-                    organization,
-                    teams,
-                },
-            }
-        }
+        (Some(id), Some(claims)) => ProfileIdentityUpdate::Replace {
+            id_token: secret(id),
+            claims: ProfileClaimsUpdate {
+                username: claims.username().to_owned(),
+                organization: claims.organization().map(str::to_owned),
+                teams: claims.teams().to_vec(),
+            },
+        },
         _ => return Err(BrokerRefreshErrorKind::IdentityMismatch),
     };
     Ok(TokenUpdate {
-        access_token,
-        refresh_token,
+        access_token: secret(tokens.access_token(context).map_err(native)?),
+        refresh_token: secret(refresh),
         identity,
         expires_at: tokens.expires_at_micros(context).map_err(native)?,
     })

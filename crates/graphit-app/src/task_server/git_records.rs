@@ -1,6 +1,5 @@
 //! Runtime-only Git events re-capture Git facts and both ordinary write grants.
 use super::*;
-use graphit_auth::ProjectWriteOperation;
 use graphit_core::{
     git_record_event::{GitRecordEvent, GitRecordFacts},
     version_context::Checkout,
@@ -131,7 +130,7 @@ async fn execute(
     original.check()?;
     let issuer = state.auth.issuer();
     let caller = issuer
-        .authenticate_runtime(&credential.bearer, original)
+        .authenticate_runtime(&credential.bearer)
         .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
     let live = state.live_projects.snapshot()?;
     let selected = live
@@ -183,27 +182,16 @@ async fn execute(
         _ => return Err(io::ErrorKind::InvalidData.into()),
     };
     let version = VersionContext::select(&paths, checkout, "", None, "")?;
-    let scope = ScopeInput {
-        installation: state.auth.installation(),
-        project: Some(ProjectSelection {
+    let principal = caller
+        .with_project(ProjectSelection {
             scope: &project,
             version: &version,
-        }),
-        providers: &[],
-        binding: state.policy.binding,
-        global_version: "",
-    };
-    let authority = ProjectRecordAuthority::new(issuer);
-    let task = authority
-        .admit_authenticated_write(
-            &caller,
-            original,
-            scope,
-            ProjectWriteOperation::CoordinateTask,
-        )
-        .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
-    let memory = authority
-        .admit_authenticated_write(&caller, original, scope, ProjectWriteOperation::Memory)
+        })
+        .and_then(|principal| {
+            authorize(&principal, Permission::CoordinateTask)?;
+            authorize(&principal, Permission::WriteMemory)?;
+            Ok(principal)
+        })
         .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
     let Some(head) = facts.head.as_deref() else {
         return Ok(json!({"state":"unborn"}));
@@ -234,8 +222,7 @@ async fn execute(
         for pair in pairs {
             if !graphit_records::git_records::has_git_commit(
                 original.snapshot(),
-                &memory,
-                &task,
+                &principal,
                 &pair.new,
                 memory_limits,
                 state.policy.write,
@@ -260,8 +247,7 @@ async fn execute(
     if needs_retained_snapshot
         && !graphit_records::git_records::has_git_commit(
             original.snapshot(),
-            &memory,
-            &task,
+            &principal,
             head,
             memory_limits,
             state.policy.write,
@@ -278,8 +264,7 @@ async fn execute(
         original.check()?;
         let outcome = match apply(
             original.snapshot(),
-            &memory,
-            &task,
+            &principal,
             transition,
             memory_limits,
             state.policy.write,

@@ -82,20 +82,12 @@ async fn execute(
     let original =
         RequestContext::new(limits, cancellation, deadline).map_err(|_| Failure::Invalid)?;
     let work = async {
-        let credentials = shared.credentials(entry, original.snapshot()).await?;
-        let access = zeroize::Zeroizing::new(credentials.access_token().to_owned());
-        drop(credentials);
-        let flow = shared.flow(entry.provider)?;
-        let (provider, verifier) = &shared.providers[entry.provider];
-        let context = BrokerRequestContext::new(original.snapshot());
-        let caller = flow
-            .verify_access(&entry.registered, &access, context)
-            .await
-            .map_err(Failure::from)?;
-        caller.check(verifier, context).map_err(Failure::from)?;
+        let principal = shared
+            .principal(entry, routes.source.issuer(), original.snapshot())
+            .await?;
         let bytes = routes
             .source
-            .installed_native_catalog(&caller, verifier, provider, &original, query)
+            .installed_native_catalog(&principal, &original, query)
             .map_err(Error::Catalog)?;
         if bytes.len() > limits.max_output_bytes {
             return Err(Error::Catalog(io::ErrorKind::FileTooLarge.into()));

@@ -27,7 +27,7 @@ use graphit_auth::{
     profile::{
         AiService, BrokerService, ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source,
     },
-    profile_manager::{NativeProfileManager, ProfileManagerAuthority},
+    profile_manager::NativeProfileManager,
     *,
 };
 use graphit_core::{
@@ -35,7 +35,6 @@ use graphit_core::{
         ArtifactLimits, CapturedSourceReader, CopyLimits, CopyPolicy, PublicationScope,
         RetainedBytesLimits, RetainedFileSet, SnapshotPolicy, SourceReadLimits,
     },
-    auth_document::AuthDocumentLimits,
     brand::Brand,
     config::{ConfigDocument, ConfigKey, ConfigSnapshot, ConfigSource},
     file_lock::Cancellation,
@@ -385,34 +384,7 @@ fn seed_policy() -> StartupPolicy {
     .chain([Permission::ManageAuthProfiles].iter())
     .copied()
     .collect();
-    let source = || SourceAuthorityPolicy {
-        ordinary: &permissions,
-        administrative: &permissions,
-        sessions: AdminSessionPolicy {
-            lifetime: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-        },
-    };
-    let authority = IssuerAuthorityPolicy::new(
-        source(),
-        source(),
-        IssuerLimits {
-            max_permissions: 64,
-            max_scope_bytes: 65536,
-            max_parent_bearer_bytes: 4096,
-        },
-        ServiceAuthorityInput {
-            rules: &[],
-            limits: ServiceAdmissionLimits {
-                max_rules: 16,
-                max_binding_bytes: 8192,
-            },
-            native_refresh_margin: Duration::ZERO,
-        },
-    )
-    .unwrap();
     StartupPolicy {
-        document: AuthDocumentLimits::new(65536).unwrap(),
         profiles: ProfileLimits {
             bytes: 65536,
             nodes: 4096,
@@ -421,11 +393,9 @@ fn seed_policy() -> StartupPolicy {
             providers: 16,
             profiles: 16,
         },
-        authority,
-        ttl: TtlPolicy {
-            ttl: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-            refresh_margin: Duration::from_secs(120),
+        authority: AuthPolicy {
+            runtime: permissions,
+            ..AuthPolicy::default()
         },
     }
 }
@@ -494,9 +464,7 @@ impl Fixture {
         .shutdown()
         .await
         .unwrap();
-        let auth = Arc::new(
-            DaemonAuth::start(&paths, std::slice::from_ref(&project), policy, &ctx).unwrap(),
-        );
+        let auth = Arc::new(DaemonAuth::start(&paths, policy, &ctx).unwrap());
         let raw = {
             let key = auth.runtime().check(ctx.snapshot()).unwrap();
             String::from_utf8(key.secret(ctx.snapshot()).unwrap().to_vec()).unwrap()
@@ -506,17 +474,10 @@ impl Fixture {
             VersionContext::select(&project, checkout.as_checkout(), "", None, "").unwrap();
 
         let issuer = auth.issuer();
-        let caller = issuer.authenticate_runtime(&raw, &ctx).unwrap();
-        let session = issuer.bootstrap_admin(&caller).unwrap();
-        let parent = issuer.admin_parent(&caller, &session).unwrap();
-        let manager = NativeProfileManager::new(issuer);
-        let snapshot = manager
-            .begin(ProfileManagerAuthority::Admin(&parent))
-            .unwrap();
-        let revision = snapshot.revision();
+        let caller = issuer.authenticate_runtime(&raw).unwrap();
+        let manager = NativeProfileManager::new(issuer, &caller, &ctx).unwrap();
         let publication = manager
             .add_provider(
-                snapshot,
                 "broker".into(),
                 ProviderConfig {
                     kind: ProviderKind::Broker(BrokerService {
@@ -534,13 +495,12 @@ impl Fixture {
                         source: S3Source::BrokerScope,
                     },
                 },
-                revision,
                 1,
             )
             .unwrap();
         assert_eq!(
             publication,
-            graphit_core::auth_document::publication::AuthPublicationEffect::Applied
+            graphit_auth::store::AuthPublicationEffect::Applied
         );
         let id = ProjectIdentityStore::at(&project)
             .load()
@@ -549,23 +509,11 @@ impl Fixture {
             .id();
         let live = PublicationScope::project(&project, id).unwrap();
 
-        let authority = ProjectRecordAuthority::new(issuer);
-        let write = authority
-            .admit_authenticated_write(
-                &caller,
-                &ctx,
-                ScopeInput {
-                    installation: auth.installation(),
-                    project: Some(ProjectSelection {
-                        scope: &live,
-                        version: &version,
-                    }),
-                    providers: &[],
-                    binding: NativeBinding::Codex,
-                    global_version: "",
-                },
-                ProjectWriteOperation::Knowledge,
-            )
+        let write = caller
+            .with_project(ProjectSelection {
+                scope: &live,
+                version: &version,
+            })
             .unwrap();
         let paris_reader = capture_document(
             &live,
@@ -621,19 +569,13 @@ impl Fixture {
         let cancel = Cancellation::default();
         let ctx = context(&cancel);
 
-        let auth = DaemonAuth::start(
-            &self.paths,
-            std::slice::from_ref(&self.project),
-            seed_policy(),
-            &ctx,
-        )
-        .unwrap();
+        let auth = DaemonAuth::start(&self.paths, seed_policy(), &ctx).unwrap();
         let raw = {
             let key = auth.runtime().check(ctx.snapshot()).unwrap();
             String::from_utf8(key.secret(ctx.snapshot()).unwrap().to_vec()).unwrap()
         };
         let issuer = auth.issuer();
-        let caller = issuer.authenticate_runtime(&raw, &ctx).unwrap();
+        let caller = issuer.authenticate_runtime(&raw).unwrap();
         let checkout =
             GitCheckout::inspect(self.project.root(), Duration::from_secs(5), &cancel).unwrap();
         let version =
@@ -645,41 +587,13 @@ impl Fixture {
             .id();
         let live = PublicationScope::project(&self.project, id).unwrap();
 
-        let authority = ProjectRecordAuthority::new(issuer);
-        let write = authority
-            .admit_authenticated_write(
-                &caller,
-                &ctx,
-                ScopeInput {
-                    installation: auth.installation(),
-                    project: Some(ProjectSelection {
-                        scope: &live,
-                        version: &version,
-                    }),
-                    providers: &[],
-                    binding: NativeBinding::Codex,
-                    global_version: "",
-                },
-                ProjectWriteOperation::Knowledge,
-            )
+        let write = caller
+            .with_project(ProjectSelection {
+                scope: &live,
+                version: &version,
+            })
             .unwrap();
-        let read = authority
-            .admit_authenticated_read(
-                &caller,
-                &ctx,
-                ScopeInput {
-                    installation: auth.installation(),
-                    project: Some(ProjectSelection {
-                        scope: &live,
-                        version: &version,
-                    }),
-                    providers: &[],
-                    binding: NativeBinding::Codex,
-                    global_version: "",
-                },
-                ProjectReadModule::Knowledge,
-            )
-            .unwrap();
+        let read = write.clone();
         let KnowledgeIndexRead::Published {
             generation: expected,
             documents: before,
@@ -716,7 +630,6 @@ impl Fixture {
         let update = republish_native_documents(
             ctx.snapshot(),
             &read,
-            &write,
             &expected,
             &[document_input(&compiled, slug, source_path)],
             publication_limits(),
@@ -1514,14 +1427,12 @@ fn incoming_partial_permissions(binding: NativeBinding) {
             let ctx = context(&cancel);
 
             let mut startup = seed_policy();
-            startup.authority = startup
-                .authority
-                .with_incoming_user_permissions("broker", &permissions)
-                .unwrap();
-            let auth = Arc::new(
-                DaemonAuth::start(&f.paths, std::slice::from_ref(&f.project), startup, &ctx)
-                    .unwrap(),
-            );
+            startup.authority.web.push(WebPolicy {
+                provider: "broker".into(),
+                user: permissions,
+                imported_reads: false,
+            });
+            let auth = Arc::new(DaemonAuth::start(&f.paths, startup, &ctx).unwrap());
             let raw = {
                 let key = auth.runtime().check(ctx.snapshot()).unwrap();
                 zeroize::Zeroizing::new(
@@ -1530,13 +1441,9 @@ fn incoming_partial_permissions(binding: NativeBinding) {
             };
             if clients.is_none() {
                 let issuer = auth.issuer();
-                let caller = issuer.authenticate_runtime(&raw, &ctx).unwrap();
-                let admin = issuer.bootstrap_admin(&caller).unwrap();
-                let parent = issuer.admin_parent(&caller, &admin).unwrap();
-                let manager = NativeProfileManager::new(issuer);
-                let snapshot = manager
-                    .begin(ProfileManagerAuthority::Admin(&parent))
-                    .unwrap();
+                let caller = issuer.authenticate_runtime(&raw).unwrap();
+                let manager = NativeProfileManager::new(issuer, &caller, &ctx).unwrap();
+                let snapshot = manager.snapshot().unwrap();
                 let record = snapshot.providers().find(|r| r.name() == "broker").unwrap();
                 let ProviderKind::Broker(service) = &record.config().kind else {
                     unreachable!()
@@ -1845,9 +1752,9 @@ mod opencode;
 mod qwen;
 
 #[test]
-fn actual_post_effect_expiry_denies_delivery_and_project_rename_preserves_it() {
+fn actual_project_rename_after_effect_preserves_delivery() {
     native_test(async {
-        for physical in [false, true] {
+        {
             let broker = Broker::new().await;
             let f = Fixture::new(&broker).await;
             let owner = f.start(&broker, Some(json!(true))).await;
@@ -1855,16 +1762,7 @@ fn actual_post_effect_expiry_denies_delivery_and_project_rename_preserves_it() {
             let cancel = Cancellation::default();
             let stopped = cancel.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
-            let expires = if physical {
-                expiry()
-            } else {
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_secs()
-                    + 4
-            };
-            let raw = broker.state.token("caller-A", RESOURCE, expires);
+            let raw = broker.state.token("caller-A", RESOURCE, expiry());
             let client = rpc_client(&uri, &raw).await;
             let peer = client.peer().clone();
             let call = tokio::spawn(async move {
@@ -1883,29 +1781,14 @@ fn actual_post_effect_expiry_denies_delivery_and_project_rename_preserves_it() {
             f.wait_for_blocked_turn("wait delivery denial").await;
             wait_for_launches(&f, 1).await;
             let moved = f.temp.path().join("moved-project");
-            if physical {
-                std::fs::rename(f.project.root(), &moved).unwrap();
-            } else {
-                let expiration = UNIX_EPOCH + Duration::from_secs(expires);
-                tokio::time::sleep(
-                    expiration
-                        .duration_since(SystemTime::now())
-                        .unwrap_or_default(),
-                )
-                .await;
-            }
+            std::fs::rename(f.project.root(), &moved).unwrap();
             f.release_turn("wait delivery denial");
             let result = call.await.unwrap();
-            if physical {
-                std::fs::rename(&moved, f.project.root()).unwrap();
-                assert_eq!(result.is_error, Some(false), "{result:?}");
-                let payload = result.structured_content.unwrap();
-                assert!(payload["answer"].is_string());
-                assert!(payload["conversation"].is_object());
-            } else {
-                let (code, message) = tool_error(&result);
-                assert_eq!(code, "permission_denied", "{message}");
-            }
+            std::fs::rename(&moved, f.project.root()).unwrap();
+            assert_eq!(result.is_error, Some(false), "{result:?}");
+            let payload = result.structured_content.unwrap();
+            assert!(payload["answer"].is_string());
+            assert!(payload["conversation"].is_object());
             assert_eq!(f.launches().len(), 1);
             client.cancel().await.unwrap();
             let fresh = rpc_client(&uri, &broker.state.token("caller-A", RESOURCE, expiry())).await;
@@ -1925,7 +1808,7 @@ fn actual_post_effect_expiry_denies_delivery_and_project_rename_preserves_it() {
                 .as_array()
                 .unwrap()
                 .clone();
-            assert_eq!(conversations.len(), usize::from(physical));
+            assert_eq!(conversations.len(), 1);
             assert_eq!(broker.state.calls.load(Ordering::SeqCst), 1);
             fresh.cancel().await.unwrap();
             cancel.cancel();
@@ -2179,29 +2062,19 @@ fn actual_progress_is_private_and_post_effect_store_failure_is_not_saved_and_wri
 }
 
 #[test]
-fn expired_grant_or_original_deadline_after_user_writer_wait_denies_before_child() {
+fn original_deadline_after_user_writer_wait_denies_before_child() {
     native_test(async {
-        for deadline in [false, true] {
+        {
             let broker = Broker::new().await;
             let f = Fixture::new(&broker).await;
             let owner = f
-                .start_with_options(
-                    &broker,
-                    Some(json!(true)),
-                    f.temp.path(),
-                    deadline.then_some(1500),
-                )
+                .start_with_options(&broker, Some(json!(true)), f.temp.path(), Some(1500))
                 .await;
             let uri = format!("http://{}/admin/mcp", owner.address().unwrap());
             let cancel = Cancellation::default();
             let stopped = cancel.clone();
             let running = tokio::spawn(async move { owner.run(&stopped).await });
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_secs();
-            let token_expiry = if deadline { expiry() } else { now + 3 };
-            let raw = broker.state.token("caller-A", RESOURCE, token_expiry);
+            let raw = broker.state.token("caller-A", RESOURCE, expiry());
             let client = rpc_client(&uri, &raw).await;
             // Hold the SDK's exact conversation turn before submitting the competing request.
             use graphit_core::artifact_store::UserIdentity;
@@ -2271,43 +2144,16 @@ fn expired_grant_or_original_deadline_after_user_writer_wait_denies_before_child
             .await
             .unwrap();
             let writer_path = conversation_turn_lock_path(&user);
-            let result = if deadline {
-                // Keep the writer held until the request's own deadline wins.
-                // The wire timer and expired worker can become ready together.
-                let result = tokio::time::timeout(Duration::from_secs(10), call)
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert!(graphit_core::file_lock::FileLock::is_locked(&writer_path).unwrap());
-                drop(held);
-                result
-            } else {
-                let expires = UNIX_EPOCH + Duration::from_secs(token_expiry);
-                tokio::time::sleep(
-                    expires
-                        .duration_since(SystemTime::now())
-                        .unwrap_or_default(),
-                )
-                .await;
-                assert!(
-                    !call.is_finished(),
-                    "the live request must still be waiting for the writer"
-                );
-                drop(held);
-                tokio::time::timeout(Duration::from_secs(10), call)
-                    .await
-                    .unwrap()
-                    .unwrap()
-            };
+            // Keep the writer held until the request's own deadline wins.
+            // The wire timer and expired worker can become ready together.
+            let result = tokio::time::timeout(Duration::from_secs(10), call)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(graphit_core::file_lock::FileLock::is_locked(&writer_path).unwrap());
+            drop(held);
             assert!(f.launches().is_empty());
-            if deadline {
-                assert_blocked_turn_expired(&result);
-            } else {
-                assert_eq!(
-                    tool_error(&result).1,
-                    "Knowledge conversation authorization changed while waiting for USER writer"
-                );
-            }
+            assert_blocked_turn_expired(&result);
             client.cancel().await.unwrap();
             cancel.cancel();
             running.await.unwrap().unwrap();

@@ -4,43 +4,29 @@ use std::{
     borrow::Cow,
     cell::Cell,
     io::{self, Write},
-    time::Instant,
 };
 
-pub(super) fn check(
-    limits: ProfileLimits,
-    context: &RequestContext<'_>,
-) -> Result<(), ProfileError> {
-    limits.validate()?;
-    if context.cancellation().is_cancelled() {
-        Err(ProfileError::Cancelled)
-    } else if context
-        .deadline()
-        .is_some_and(|deadline| Instant::now() >= deadline)
-    {
-        Err(ProfileError::Deadline)
-    } else {
-        Ok(())
-    }
+pub(super) fn check(limits: ProfileLimits) -> Result<(), ProfileError> {
+    limits.validate()
 }
 struct State<'a, 'c> {
     limits: ProfileLimits,
-    context: &'a RequestContext<'c>,
     nodes: Cell<usize>,
     failure: Cell<Option<ProfileError>>,
+    _scope: std::marker::PhantomData<(&'a (), &'c ())>,
 }
-impl<'a, 'c> State<'a, 'c> {
-    fn new(limits: ProfileLimits, context: &'a RequestContext<'c>) -> Result<Self, ProfileError> {
-        check(limits, context)?;
+impl State<'_, '_> {
+    fn new(limits: ProfileLimits) -> Result<Self, ProfileError> {
+        check(limits)?;
         Ok(Self {
             limits,
-            context,
             nodes: Cell::new(0),
             failure: Cell::new(None),
+            _scope: std::marker::PhantomData,
         })
     }
     fn check(&self) -> Result<(), ProfileError> {
-        check(self.limits, self.context)
+        check(self.limits)
     }
     fn node(&self) -> Result<(), ProfileError> {
         self.check()?;
@@ -457,12 +443,8 @@ object!(DocumentSeed, AuthDocument, s, format => string(s, literal), epoch => Un
     Ok(document)
 });
 
-pub(super) fn decode(
-    bytes: &[u8],
-    limits: ProfileLimits,
-    context: &RequestContext<'_>,
-) -> Result<AuthDocument, ProfileError> {
-    let state = State::new(limits, context)?;
+pub(super) fn decode(bytes: &[u8], limits: ProfileLimits) -> Result<AuthDocument, ProfileError> {
+    let state = State::new(limits)?;
     if bytes.len() > limits.bytes {
         return Err(ProfileError::Limit);
     }
@@ -1287,12 +1269,8 @@ fn write_document(
     w.raw(b"]")?;
     w.raw(b"}")
 }
-pub(super) fn validate_change(
-    d: &AuthDocument,
-    change: Change<'_>,
-    context: &RequestContext<'_>,
-) -> Result<(), ProfileError> {
-    let state = State::new(d.limits, context)?;
+pub(super) fn validate_change(d: &AuthDocument, change: Change<'_>) -> Result<(), ProfileError> {
+    let state = State::new(d.limits)?;
     let mut writer = Writer {
         state: &state,
         bytes: 0,
@@ -1301,11 +1279,8 @@ pub(super) fn validate_change(
     write_document(&mut writer, d, change)?;
     state.check()
 }
-pub(super) fn encode(
-    d: &AuthDocument,
-    context: &RequestContext<'_>,
-) -> Result<Zeroizing<Vec<u8>>, ProfileError> {
-    let state = State::new(d.limits, context)?;
+pub(super) fn encode(d: &AuthDocument) -> Result<Zeroizing<Vec<u8>>, ProfileError> {
+    let state = State::new(d.limits)?;
     let mut counter = Writer {
         state: &state,
         bytes: 0,
@@ -1318,7 +1293,7 @@ pub(super) fn encode(
     output
         .try_reserve_exact(size)
         .map_err(|_| ProfileError::Limit)?;
-    let state = State::new(d.limits, context)?;
+    let state = State::new(d.limits)?;
     let mut writer = Writer {
         state: &state,
         bytes: 0,
@@ -1334,9 +1309,8 @@ pub(super) fn validate_provider_input(
     name: &str,
     config: &ProviderConfig,
     limits: ProfileLimits,
-    context: &RequestContext<'_>,
 ) -> Result<(), ProfileError> {
-    let state = State::new(limits, context)?;
+    let state = State::new(limits)?;
     state.scalar(name)?;
     bound_config(&state, config)?;
     valid_name(name)?;
@@ -1354,12 +1328,11 @@ pub(super) fn validate_profile_body_input(
     data: &ProfileBody,
     config: &ProviderConfig,
     limits: ProfileLimits,
-    context: &RequestContext<'_>,
 ) -> Result<(), ProfileError> {
     match data {
-        ProfileBody::Named(data) => validate_profile_input(data, config, limits, context),
+        ProfileBody::Named(data) => validate_profile_input(data, config, limits),
         ProfileBody::BrokerDevice(data) => {
-            let state = State::new(limits, context)?;
+            let state = State::new(limits)?;
             bound_device_data(&state, data)?;
             validate_device_data(data, Some(config))
         }
@@ -1369,9 +1342,8 @@ pub(super) fn validate_profile_input(
     data: &ProfileData,
     config: &ProviderConfig,
     limits: ProfileLimits,
-    context: &RequestContext<'_>,
 ) -> Result<(), ProfileError> {
-    let state = State::new(limits, context)?;
+    let state = State::new(limits)?;
     bound_data(&state, data)?;
     validate_data(data, Some(config))?;
     write_data(
@@ -1387,9 +1359,8 @@ pub(super) fn validate_profile_input(
 pub(super) fn validate_token_update(
     u: &TokenUpdate,
     limits: ProfileLimits,
-    context: &RequestContext<'_>,
 ) -> Result<(), ProfileError> {
-    let state = State::new(limits, context)?;
+    let state = State::new(limits)?;
     for v in [&u.access_token, &u.refresh_token] {
         state.scalar(v.expose())?;
         valid_text(v.expose())?;
@@ -1413,39 +1384,16 @@ pub(super) fn validate_token_update(
 }
 
 #[cfg(test)]
-pub(super) fn writer_failure_case(case: &str) {
-    use graphit_core::file_lock::Cancellation;
-    use graphit_hub::native::ContentLimits;
-    use std::time::Duration;
-    let cancellation = Cancellation::default();
-    let context = RequestContext::new(
-        ContentLimits {
-            max_input_bytes: 1000,
-            max_output_bytes: 1000,
-            max_depth: 10,
-            max_nodes: 1000,
-            max_scalar_bytes: 1000,
-            max_collection_entries: 10,
-        },
-        &cancellation,
-        Instant::now() + Duration::from_millis(if case == "deadline" { 20 } else { 5000 }),
-    )
-    .unwrap();
+pub(super) fn writer_failure_case() {
     let limits = ProfileLimits {
-        bytes: if case == "limit" { 1 } else { 1000 },
+        bytes: 1,
         nodes: 1000,
         scalar_bytes: 1000,
         collection_entries: 10,
         providers: 10,
         profiles: 10,
     };
-    let state = State::new(limits, &context).unwrap();
-    if case == "cancelled" {
-        cancellation.cancel();
-    }
-    if case == "deadline" {
-        std::thread::sleep(Duration::from_millis(30));
-    }
+    let state = State::new(limits).unwrap();
     let mut writer = Writer {
         state: &state,
         bytes: 0,
@@ -1455,13 +1403,5 @@ pub(super) fn writer_failure_case(case: &str) {
     assert_eq!(error.kind(), io::ErrorKind::Other);
     let error = serde_json::to_writer(&mut writer, "sentinel-sensitive-string").unwrap_err();
     assert!(error.is_io());
-    assert_eq!(
-        state.failure.get(),
-        Some(match case {
-            "limit" => ProfileError::Limit,
-            "cancelled" => ProfileError::Cancelled,
-            "deadline" => ProfileError::Deadline,
-            _ => panic!("unknown writer case"),
-        })
-    );
+    assert_eq!(state.failure.get(), Some(ProfileError::Limit));
 }

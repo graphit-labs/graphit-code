@@ -194,13 +194,15 @@ async fn execute(
         }
         let admitted = async {
             let flow = shared.flow(entry.provider)?;
-            let (provider, verifier) = &shared.providers[entry.provider];
-            let context = BrokerRequestContext::new(original.snapshot());
-            let caller = flow
-                .verify_access(&entry.registered, &access, context)
+            let identity = flow
+                .verify_access(
+                    &entry.registered,
+                    &access,
+                    BrokerRequestContext::new(original.snapshot()),
+                )
                 .await
                 .map_err(Failure::from)?;
-            caller.check(verifier, context).map_err(Failure::from)?;
+            let principal = shared.web_principal(entry, routes.tasks.issuer(), identity)?;
             let allowed = || {
                 !entry.cancelled.is_cancelled()
                     && entry.expires > Instant::now()
@@ -208,7 +210,7 @@ async fn execute(
             };
             routes
                 .tasks
-                .live_broker((&caller, verifier, provider), &original, input, &allowed)
+                .live_broker(&principal, &original, input, &allowed)
                 .await
                 .map_err(Error::Live)
         };

@@ -6,7 +6,7 @@ use crate::{
     publication_metadata::{CompilationMetadataError, PublicationMetadataLimits},
     settings::{KnowledgeSettings, KnowledgeSettingsError, KnowledgeSettingsLimits},
 };
-use graphit_auth::{AuthError, ProjectReadAdmission, ProjectReadModule};
+use graphit_auth::{AuthError, Permission, Principal, authorize};
 use graphit_core::{
     artifact_store::{
         CapturedSourceReader, ProjectIgnoreCriteria, ProjectSelectionCriteria,
@@ -14,6 +14,7 @@ use graphit_core::{
     },
     config::ConfigSnapshot,
     file_io::SnapshotContext,
+    module_settings::Module,
     version_context::VersionContext,
 };
 use graphit_data::knowledge_document_lifecycle::KnowledgeSourceIdentityError;
@@ -58,8 +59,6 @@ pub enum DesiredCorpusError {
     Compilation(CompilationMetadataError),
     TypedId(serde_saphyr::Error),
     Identity(KnowledgeSourceIdentityError),
-    WrongAdmission,
-    DifferentRequest,
     ScopeChanged,
     InvalidId,
     MissingRetainedFile,
@@ -99,10 +98,6 @@ impl fmt::Display for DesiredCorpusError {
                 f.write_str("Knowledge authored id must be a literal string")
             }
             Self::Identity(_) => f.write_str("Knowledge desired corpus source identity is invalid"),
-            Self::WrongAdmission => f.write_str("Knowledge read admission is required"),
-            Self::DifferentRequest => {
-                f.write_str("Knowledge desired corpus belongs to another request")
-            }
             Self::ScopeChanged => {
                 f.write_str("Knowledge desired corpus belongs to another project selection")
             }
@@ -153,50 +148,14 @@ impl fmt::Debug for CapturedKnowledgeSources {
             .finish_non_exhaustive()
     }
 }
-// Auth can observe Request between the Original check and an accessor. Only
-// an actual error of that same Original supplies a concrete I/O cause.
-pub(crate) fn request_after_auth(
-    original: &SnapshotContext,
-    cause: &AuthError,
-) -> Option<io::Error> {
-    if matches!(cause, AuthError::Request) {
-        original.check().err()
-    } else {
-        None
-    }
-}
-fn auth_error(original: &SnapshotContext, cause: AuthError) -> DesiredCorpusError {
-    match request_after_auth(original, &cause) {
-        Some(request) => DesiredCorpusError::Request(request),
-        None => DesiredCorpusError::Auth(cause),
-    }
-}
-
-fn check_read(original: &Arc<SnapshotContext>, read: &ProjectReadAdmission<'_>) -> Result<()> {
+fn check_read(original: &SnapshotContext, read: &Principal) -> Result<()> {
     original.check().map_err(DesiredCorpusError::Request)?;
-    if read.module() != ProjectReadModule::Knowledge {
-        return Err(DesiredCorpusError::WrongAdmission);
-    }
-    if !Arc::ptr_eq(
-        original,
-        read.request()
-            .map_err(|cause| auth_error(original, cause))?
-            .snapshot(),
-    ) {
-        return Err(DesiredCorpusError::DifferentRequest);
-    }
-    read.recheck().map_err(|cause| auth_error(original, cause))
+    authorize(read, Permission::Read(Module::Knowledge)).map_err(DesiredCorpusError::Auth)
 }
 impl CapturedKnowledgeSources {
-    pub fn check_access(
-        &self,
-        original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
-    ) -> Result<()> {
+    pub fn check_access(&self, original: &Arc<SnapshotContext>, read: &Principal) -> Result<()> {
         check_read(original, read)?;
-        let project = read
-            .project()
-            .map_err(|cause| auth_error(original, cause))?;
+        let project = read.project().map_err(DesiredCorpusError::Auth)?;
         if &self.scope != project.scope || &self.version != project.version {
             return Err(DesiredCorpusError::ScopeChanged);
         }
@@ -209,7 +168,7 @@ impl CapturedKnowledgeSources {
     pub(crate) fn checked_reader<'view>(
         &'view self,
         original: &Arc<SnapshotContext>,
-        read: &ProjectReadAdmission<'_>,
+        read: &Principal,
     ) -> Result<&'view CapturedSourceReader> {
         self.check_access(original, read)?;
         Ok(&self.reader)
@@ -234,20 +193,18 @@ struct SourceCaptureWork {
 }
 fn source_capture_work(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
     config: &ConfigSnapshot,
     index_path: Option<&str>,
     limits: KnowledgeSourceCaptureLimits,
 ) -> Result<SourceCaptureWork> {
     check_read(original, read)?;
-    let project = read
-        .project()
-        .map_err(|cause| auth_error(original, cause))?;
+    let project = read.project().map_err(DesiredCorpusError::Auth)?;
     let settings = KnowledgeSettings::resolve(original, config, index_path, limits.settings)
         .map_err(DesiredCorpusError::Settings)?;
     let ignore =
         KnowledgeIgnorePolicy::resolve(original, config).map_err(DesiredCorpusError::Ignore)?;
-    check_read(original, read)?;
+    original.check().map_err(DesiredCorpusError::Request)?;
     Ok(SourceCaptureWork {
         scope: project.scope.clone(),
         original: Arc::clone(original),
@@ -345,7 +302,7 @@ impl SourceCaptureWork {
 }
 pub(crate) async fn capture_selection_worker(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
     config: &ConfigSnapshot,
     changes: Option<&std::collections::BTreeSet<PathBuf>>,
     limits: KnowledgeSourceCaptureLimits,
@@ -357,7 +314,7 @@ pub(crate) async fn capture_selection_worker(
     let paths = tokio::task::spawn_blocking(move || captured.paths(selected.as_ref()))
         .await
         .map_err(DesiredCorpusError::CaptureWorker)??;
-    check_read(original, read)?;
+    original.check().map_err(DesiredCorpusError::Request)?;
     Ok(KnowledgeSourceSelection {
         work,
         paths,
@@ -376,7 +333,7 @@ impl KnowledgeSourceSelection {
 
     pub(crate) async fn capture_worker(
         &self,
-        read: &ProjectReadAdmission<'_>,
+        read: &Principal,
         paths: &std::collections::BTreeSet<PathBuf>,
     ) -> Result<Arc<CapturedKnowledgeSources>> {
         let work = Arc::clone(&self.work);
@@ -407,7 +364,7 @@ impl KnowledgeSourceSelection {
     }
 }
 impl CapturedKnowledgeSources {
-    /// Borrow the selected manifest; the caller still holds its real admission.
+    /// Borrow the selected manifest; the caller still holds its principal.
     pub(crate) fn worker_reader(
         &self,
         original: &Arc<SnapshotContext>,

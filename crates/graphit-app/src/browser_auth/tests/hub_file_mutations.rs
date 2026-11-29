@@ -1,6 +1,6 @@
 //! Actual Web administration drives the same FILE cache and local journals.
 use super::*;
-use graphit_auth::{Permission, ServiceOrigin, ServiceRuleInput};
+use graphit_auth::Permission;
 use graphit_core::{
     artifact_store::{ArtifactMode, ArtifactStore, CopyPolicy, PublicationScope},
     brand::Brand,
@@ -9,7 +9,6 @@ use graphit_core::{
 };
 use graphit_hub::{
     ArtifactType, InstallationTarget, NativeBinding, SourceOrigin,
-    policy::RequestContext,
     registry::{HubRegistry, InstalledBackend},
 };
 use hub_remote_catalog::{page, put_json, request};
@@ -37,34 +36,7 @@ fn administrators(
     issuer_name: &str,
     entries: &[(&str, &[&str])],
 ) {
-    use graphit_auth::{
-        profile::{AuthDocument, ProfileLimits},
-        store::AuthStore,
-    };
-    use graphit_core::auth_document::{AuthDocumentLimits, AuthDocumentStore};
-    let cancel = Cancellation::default();
-    let original = checked(
-        RequestContext::new(
-            fixture.server.policy().content,
-            &cancel,
-            Instant::now() + Duration::from_secs(30),
-        ),
-        "private policy fixture Original",
-    );
-    let issuer = fixture.auth.issuer();
-    let caller = checked(
-        issuer.authenticate_runtime(&fixture.raw, &original),
-        "policy fixture Runtime caller",
-    );
-    let session = checked(issuer.bootstrap_admin(&caller), "policy fixture admin");
-    let parent = checked(
-        issuer.admin_parent(&caller, &session),
-        "policy fixture parent",
-    );
-    checked(
-        parent.authorize(Permission::ManageAuthProfiles),
-        "policy management authority",
-    );
+    use graphit_auth::profile::{AuthDocument, ProfileLimits};
     let limits = ProfileLimits {
         bytes: 65536,
         nodes: 4096,
@@ -73,22 +45,9 @@ fn administrators(
         providers: 16,
         profiles: 16,
     };
-    let document_store = checked(
-        AuthDocumentStore::new(
-            fixture.auth.installation().owner_root().to_owned(),
-            checked(AuthDocumentLimits::new(65536), "fixture Auth limits"),
-            original.snapshot(),
-        ),
-        "actual installation Auth store capture",
-    );
-    let store = checked(
-        AuthStore::new(document_store, limits, &original),
-        "typed policy store",
-    );
-    let snapshot = checked(store.load(&original), "current policy snapshot");
     let publication = checked(
-        store.mutate(snapshot, &original, |document, context| {
-            let mut value: Value = serde_json::from_slice(&document.encode(context)?)
+        fixture.auth.issuer().store().mutate(|document| {
+            let mut value: Value = serde_json::from_slice(&document.encode()?)
                 .expect("typed Auth document encoding");
             value["document_revision"] = json!(document.revision().checked_add(1).expect("fixture revision"));
             value["web_hub_administrators"] = entries
@@ -98,19 +57,14 @@ fn administrators(
             *document = AuthDocument::decode(
                 &serde_json::to_vec(&value).expect("typed policy encoding"),
                 limits,
-                context,
             )?;
             Ok(())
         }),
         "publish actual private administrator policy",
     );
-    checked(
-        parent.authorize(Permission::ManageAuthProfiles),
-        "policy authority after writer",
-    );
     assert_eq!(
         publication,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
+        graphit_auth::store::AuthPublicationEffect::Applied
     );
 }
 
@@ -489,20 +443,6 @@ async fn run_file_mutation_fixture(
     let mut probe_credentials_created = false;
     let binary = std::env::var_os("GRAPHIT_BROKER_HUB_STORAGE_FIXTURE_BIN")
         .expect("explicit real Broker fixture executable");
-    let rules = [
-        ServiceRuleInput::StandaloneS3 {
-            purpose: graphit_auth::ServicePurpose::HubRead,
-            origin: ServiceOrigin::Web,
-            provider: "catalog-storage",
-            profile: Some("catalog-keys"),
-        },
-        ServiceRuleInput::StandaloneS3 {
-            purpose: graphit_auth::ServicePurpose::HubRead,
-            origin: ServiceOrigin::Web,
-            provider: "alternate-storage",
-            profile: Some("alternate-keys"),
-        },
-    ];
     let fixture = configure_hub_fixture(
         crate::source_server::test_fixture::fixture_with_web_read_providers(
             &[Permission::Read(Module::Hub)],
@@ -510,8 +450,7 @@ async fn run_file_mutation_fixture(
             Brand::default(),
             NativeBinding::KiroV3,
             &["mutable-primary", "mutable-sibling"],
-            &rules,
-            (None, Some("broker")),
+            &["broker"],
         ),
     )
     .await;

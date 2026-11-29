@@ -140,28 +140,16 @@ async fn direct_memory_index_and_query_use_the_real_dispatcher_without_local_res
     ));
     let captured = PublicationScope::project(project, *id).unwrap();
 
-    let scope = ScopeInput {
-        installation: foreground.auth.installation(),
-        project: Some(ProjectSelection {
+    let principal = foreground
+        .auth
+        .issuer()
+        .installation_principal()
+        .with_project(ProjectSelection {
             scope: &captured,
             version,
-        }),
-        providers: &[],
-        binding: NativeBinding::KiroV3,
-        global_version: "",
-    };
-    let key = foreground.auth.runtime().check(request.snapshot()).unwrap();
-    let issuer = foreground.auth.issuer();
-    let caller = issuer
-        .authenticate_runtime(
-            std::str::from_utf8(key.secret(request.snapshot()).unwrap()).unwrap(),
-            &request,
-        )
+        })
         .unwrap();
-    let authority = ProjectRecordAuthority::new(issuer);
-    let read = authority
-        .admit_authenticated_read(&caller, &request, scope, ProjectReadModule::Memory)
-        .unwrap();
+    let read = principal.clone();
     let identity =
         crate::foreground_memory_jobs::MemoryJobResources::memory_identity(&metadata).unwrap();
     let expected_document = prepare_memory_embedding_document(&memories[0], &identity)
@@ -515,7 +503,6 @@ async fn native_ast_fts_local_bge_rerank_without_embedding_preserves_the_publish
                 installation: fixture.installation.clone(),
                 base: fixture.config.clone(),
                 policy: foreground.policy.clone(),
-                binding: NativeBinding::KiroV3,
                 environment: fixture.environment(),
             },
             request.snapshot(),
@@ -765,9 +752,8 @@ async fn native_gguf_source_two_projects_and_long_document() {
         let issuer = auth.issuer();
         let runtime = auth.runtime().check(original.snapshot()).unwrap();
         let secret = runtime.secret(original.snapshot()).unwrap();
-        let caller = issuer.authenticate_runtime(std::str::from_utf8(secret).unwrap(), &original).unwrap();
-        let mut binding = issuer.capture_service(&caller, ServicePurpose::Embedding).unwrap();
-        let lease = binding.local().unwrap();
+        let caller = issuer.authenticate_runtime(std::str::from_utf8(secret).unwrap()).unwrap();
+        let binding = issuer.service(&caller, ServicePurpose::Embedding).unwrap();
         let credential = RuntimeCredential::from_secret(secret).unwrap();
         let transport = model_api::client_transport(TcpStream::connect(resources.local.as_ref().unwrap().address).await.unwrap(),
             ChildOptions::standard().unwrap().rpc).unwrap();
@@ -783,16 +769,15 @@ async fn native_gguf_source_two_projects_and_long_document() {
         let error = output.unwrap().unwrap_err();
         assert_eq!(error.kind, ModelErrorKind::Limit);
         assert_eq!(error.limit, Some(ModelLimitReason::NativeTokenLimit));
-        lease.check().unwrap();
+        binding.check().unwrap();
         original.check().unwrap();
         // A new RPC gets its own original deadline from the unchanged product policy.
         drop(binding); drop(caller);
         let original = fixture.policy.request_context(Instant::now(), &cancellation).unwrap();
         let runtime = auth.runtime().check(original.snapshot()).unwrap();
-        let caller = issuer.authenticate_runtime(std::str::from_utf8(runtime.secret(original.snapshot()).unwrap()).unwrap(), &original).unwrap();
-        let mut binding = issuer.capture_service(&caller, ServicePurpose::Embedding).unwrap();
-        let lease = binding.local().unwrap();
-        let output = resources.local.as_ref().unwrap().client.embed(&lease, auth.runtime(), &resources.local.as_ref().unwrap().expected,
+        let caller = issuer.authenticate_runtime(std::str::from_utf8(runtime.secret(original.snapshot()).unwrap()).unwrap()).unwrap();
+        let binding = issuer.service(&caller, ServicePurpose::Embedding).unwrap();
+        let output = resources.local.as_ref().unwrap().client.embed(&binding, original.snapshot(), auth.runtime(), &resources.local.as_ref().unwrap().expected,
             model_api::EmbedOperation { input:EmbedInput::Document, texts:vec![long],
                 deadline:original.snapshot().required_deadline().unwrap() },
             TcpStream::connect(resources.local.as_ref().unwrap().address)).await.unwrap();
@@ -1037,7 +1022,7 @@ async fn model_child_exit_retires_local_resources_keeps_task_and_allows_normal_r
                 .policy
                 .request_context(Instant::now(), &cancellation)
                 .unwrap();
-            let role = sdk_task_role(&auth, &selected, &original);
+            let role = sdk_task_role(&auth, &selected);
             let task_client =
                 sdk_task_client(source_address, &role, fixture.policy.content(), &original).await;
             let tasks = live_task_call(
@@ -1048,14 +1033,7 @@ async fn model_child_exit_retires_local_resources_keeps_task_and_allows_normal_r
             )
             .await;
             task_client.cancel().await.unwrap();
-            {
-                let issuer = auth.issuer();
-                let key = auth.runtime().check(original.snapshot()).unwrap();
-                let raw = std::str::from_utf8(key.secret(original.snapshot()).unwrap()).unwrap();
-                let caller = issuer.authenticate_runtime(raw, &original).unwrap();
-                let parent = issuer.admin_parent(&caller, &role.0).unwrap();
-                issuer.close_run(&parent, &role.1).unwrap();
-            }
+            auth.issuer().close_run(role.0).unwrap();
             assert_eq!(tasks, json!({"items":[]}));
             // A Task read is not model demand and must not silently restart it.
             if local_embedding {

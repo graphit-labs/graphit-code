@@ -181,18 +181,13 @@ fn render_mcp_agent(original: &mut RequestContext<'_>) -> graphit_hub::native::R
 async fn observe_mcp_knowledge(
     resources: &Resources<'_>,
     backend: &graphit_auth::broker::project_access::BrokerProjectAccess,
-    identity: crate::reference_explorer::Identity<'_>,
+    identity: &graphit_auth::Principal,
     original: &RequestContext<'_>,
     selection: &mut ArtifactSelection,
 ) -> bool {
-    let (caller, verifier, provider) = identity;
+    use graphit_core::module_settings::Module;
     let issuer = resources.auth.issuer();
-
     if selection.source == "project" {
-        use graphit_auth::{
-            ProjectReadModule, ProjectRecordAuthority,
-            broker::project_access::{BrokerProjectCaller, BrokerProjectScope, BrokerRecordRead},
-        };
         let selected = resources
             .projects
             .iter()
@@ -205,26 +200,19 @@ async fn observe_mcp_knowledge(
             .unwrap_or_else(|_| panic!("active fixture PROJECT"));
         let (paths, id, version) = selected;
         let scope = graphit_core::artifact_store::PublicationScope::project(paths, *id).unwrap();
-        let authority = ProjectRecordAuthority::new(issuer);
-        let read = authority
-            .admit_broker_read(BrokerRecordRead {
-                caller: BrokerProjectCaller::Web(caller),
-                verifier,
+        let read = issuer
+            .broker_project(
+                identity,
                 backend,
-                original,
-                scope: BrokerProjectScope {
-                    installation: resources.auth.installation(),
-                    project: graphit_auth::ProjectSelection {
-                        scope: &scope,
-                        version,
-                    },
-                    providers: &[],
+                graphit_auth::ProjectSelection {
+                    scope: &scope,
+                    version,
                 },
-                provider,
-                module: ProjectReadModule::Knowledge,
-            })
+                graphit_auth::Permission::Read(Module::Knowledge),
+                original,
+            )
             .await
-            .unwrap();
+            .unwrap_or_else(|_| panic!("Broker PROJECT read"));
         graphit_data::knowledge_embeddings::capture_native_knowledge_context(
             original.snapshot(),
             &read,
@@ -237,15 +225,7 @@ async fn observe_mcp_knowledge(
             ImportedKnowledgeInput, ImportedKnowledgeOpen, ImportedKnowledgeReadLimits,
             open_imported_knowledge,
         };
-        let read = issuer
-            .admit_web_imported_knowledge_read(
-                caller,
-                verifier,
-                original,
-                provider,
-                resources.auth.installation(),
-            )
-            .unwrap();
+        identity.authorize_imported(Module::Knowledge).unwrap();
         let policy = resources.policy.imported_knowledge.as_ref().unwrap();
         let id =
             graphit_hub::ArtifactId::new(&selection.id, resources.policy.role_reference).unwrap();
@@ -253,7 +233,8 @@ async fn observe_mcp_knowledge(
             graphit_hub::ConcreteVersion::new(&selection.version, resources.policy.role_reference)
                 .unwrap();
         let opened = open_imported_knowledge(
-            &read,
+            original.snapshot(),
+            identity,
             ImportedKnowledgeInput {
                 registry: policy,
                 id: &id,
@@ -337,7 +318,7 @@ async fn prepare_mcp_history(
     session: &crate::knowledge_live::Session,
     resources: &Resources<'_>,
     backend: &graphit_auth::broker::project_access::BrokerProjectAccess,
-    identity: crate::reference_explorer::Identity<'_>,
+    identity: &graphit_auth::Principal,
     original: &RequestContext<'_>,
     rendered: &graphit_hub::native::RenderedContent,
 ) {
@@ -493,38 +474,15 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
     )
     .unwrap();
     let rendered = render_mcp_agent(&mut original);
-    let bearer = zeroize::Zeroizing::new(entry.credentials.lock().await.access_token().to_owned());
-    let flow = fixture
+    let principal = fixture
         .service
         .0
-        .flow(entry.provider)
-        .unwrap_or_else(|_| panic!("Live MCP Web flow fixture"));
-    let (provider, verifier) = &fixture.service.0.providers[entry.provider];
-    let caller = flow
-        .verify_access(
-            &entry.registered,
-            &bearer,
-            BrokerRequestContext::new(original.snapshot()),
-        )
+        .principal(&entry, resources.auth.issuer(), original.snapshot())
         .await
-        .unwrap();
-    let identity = (&caller, verifier.as_ref(), provider.as_str());
-    let issuer = resources.auth.issuer();
-    let scope = crate::foreground_user_memory::capture(
-        issuer,
-        resources.auth.installation(),
-        &caller,
-        verifier,
-        &original,
-    )
-    .unwrap();
-    let read = issuer
-        .admit_web_user_knowledge_read(&caller, verifier, &original, provider, &scope)
-        .unwrap();
-    let write = issuer
-        .admit_web_user_knowledge_write(&caller, verifier, &original, provider, &scope)
-        .unwrap();
-    let access = Access::user(&read, Some(&write)).unwrap();
+        .unwrap_or_else(|_| panic!("signed-in Web user"));
+    let identity = &principal;
+    let bearer = principal.identity().unwrap().bearer_for_broker().to_owned();
+    let access = Access::user(&principal, &original).unwrap();
     let backend = task::backend(&format!(
         "{}/v1/project/access/authorize",
         fixture.issuer.origin
@@ -610,7 +568,7 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
             session: &session,
             read_contexts: &read_contexts,
             turn: &turn,
-            identity,
+            principal: identity,
             original: &original,
         })
         .await
@@ -662,7 +620,7 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
             session: &session,
             read_contexts: &read_contexts,
             turn: &turn,
-            identity,
+            principal: identity,
             original: &original,
         })
         .await
@@ -760,7 +718,7 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
                 session: &session,
                 read_contexts: &forged_contexts,
                 turn: &turn,
-                identity,
+                principal: identity,
                 original: &original,
             })
             .await
@@ -1234,7 +1192,7 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
             original.check().unwrap();
             access.read().unwrap();
         }
-        let old_revision = caller.provider_revision();
+        let old_revision = principal.identity().unwrap().provider_revision;
         crate::task_server::tests::browser_provider(tasks, raw, &fixture.issuer.origin, true);
         assert_eq!(
             connection

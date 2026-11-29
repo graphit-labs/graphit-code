@@ -1,7 +1,7 @@
 //! Finite PROJECT Memory browser reads over the existing authenticated request.
 use crate::task_server::browser::codec::{self, AdmittedSelection, Body, encode};
 use crate::task_server::{TaskPolicy, request::Arguments};
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_hub::native::ContentLimits;
 use graphit_records::{
@@ -135,7 +135,7 @@ enum Catalogue {
 }
 pub(crate) async fn read(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectReadAdmission<'_>,
+    admission: &Principal,
     policy: &TaskPolicy,
     selection: &AdmittedSelection,
     query: Query,

@@ -71,22 +71,8 @@ async fn access_identity_attributes_remain_token_bound_without_profile_requests(
         .unwrap();
     assert_eq!(changed.username(), Some("changed-user"));
     assert_eq!(changed.teams(), &["changed-team"]);
-    retained.check(&verifier, ctx).unwrap();
     assert_eq!(retained.username(), Some("access-user"));
     assert_eq!(retained.teams(), &["access-team"]);
-    assert_eq!(*fixture.state.counts.lock().unwrap(), counts);
-    *clock.0.lock().unwrap() = Moment {
-        utc: start.utc + Duration::from_secs(61),
-        mono: start.mono + Duration::from_secs(61),
-    };
-    assert_eq!(
-        retained.check(&verifier, ctx),
-        Err(BrokerError::InvalidToken)
-    );
-    assert_eq!(
-        changed.check(&verifier, ctx),
-        Err(BrokerError::InvalidToken)
-    );
     assert_eq!(*fixture.state.counts.lock().unwrap(), counts);
     assert_eq!(fixture.count("/userinfo"), 0);
 }
@@ -294,10 +280,6 @@ async fn api_only_variable_metadata_login_refresh_and_mcp_denial() {
             Some("fixture-org")
         );
         assert_eq!(proof.profile_claims().unwrap().teams(), ["fixture-team"]);
-        proof.check(&verifier, ctx).unwrap();
-        proof
-            .check(&verifier, BrokerRequestContext::new(&original))
-            .unwrap();
         assert_eq!(
             proof.expires_at(),
             UNIX_EPOCH + Duration::from_secs(id_expiration)
@@ -310,7 +292,6 @@ async fn api_only_variable_metadata_login_refresh_and_mcp_denial() {
             .await
             .unwrap();
         assert!(refreshed.profile_claims().is_none());
-        refreshed.check(&verifier, ctx).unwrap();
         let mut refresh_id = id(&fixture);
         refresh_id.as_object_mut().unwrap().remove("nonce");
         let refresh_id = token(&key, "one", &refresh_id);
@@ -436,79 +417,6 @@ async fn resource_pair_and_native_claim_matrix_never_call_userinfo() {
         .unwrap();
     assert_eq!(fixture.count("/userinfo"), 0);
     assert_eq!(fixture.count("/keys"), 1);
-}
-
-#[tokio::test]
-async fn retained_native_and_mcp_proofs_bind_request_instance_and_expiry_without_renewal() {
-    let key = pair();
-    let fixture = Fixture::new(&key, "one").await;
-    let mut verifier = fixture.verifier(limits());
-    let start = Moment {
-        utc: SystemTime::now(),
-        mono: Instant::now(),
-    };
-    let clock = Arc::new(TestClock(Mutex::new(start)));
-    verifier.clock = clock.clone();
-    let c = Cancellation::default();
-    let original = context(&c);
-    let ctx = BrokerRequestContext::new(&original);
-    let issued = start.utc.duration_since(UNIX_EPOCH).unwrap().as_secs();
-    let mut id_claims = id(&fixture);
-    id_claims["iat"] = json!(issued);
-    id_claims["exp"] = json!(issued + 10);
-    let raw_id = token(&key, "one", &id_claims);
-    let mut access_claims = access(&fixture);
-    access_claims["iat"] = json!(issued);
-    let raw_access = token(&key, "one", &access_claims);
-    let native = verifier
-        .verify_login(&raw_id, &raw_access, "nonce-fixture", ctx)
-        .await
-        .unwrap();
-    let mcp = verifier.verify(&raw_access, ctx).await.unwrap();
-    mcp.check(&verifier, ctx).unwrap();
-    mcp.check(&verifier, BrokerRequestContext::new(&original))
-        .unwrap();
-    let fresh = SnapshotContext::new(original.deadline().unwrap(), c.clone());
-    assert_eq!(
-        native.check(&verifier, BrokerRequestContext::new(&fresh)),
-        Err(BrokerError::InvalidToken)
-    );
-    assert_eq!(
-        mcp.check(&verifier, BrokerRequestContext::new(&fresh)),
-        Err(BrokerError::InvalidToken)
-    );
-    let other = fixture.verifier(limits());
-    assert_eq!(native.check(&other, ctx), Err(BrokerError::InvalidToken));
-    assert_eq!(mcp.check(&other, ctx), Err(BrokerError::InvalidToken));
-    let mut revised = fixture.verifier(limits());
-    revised.revision = 8;
-    assert_eq!(native.check(&revised, ctx), Err(BrokerError::InvalidToken));
-    *clock.0.lock().unwrap() = Moment {
-        utc: start.utc - Duration::from_secs(100),
-        mono: start.mono + Duration::from_secs(1),
-    };
-    native.check(&verifier, ctx).unwrap(); // rollback does not renew the original mono expiry
-    *clock.0.lock().unwrap() = Moment {
-        utc: start.utc - Duration::from_secs(100),
-        mono: start.mono + Duration::from_secs(20),
-    };
-    assert_eq!(native.check(&verifier, ctx), Err(BrokerError::InvalidToken));
-    *clock.0.lock().unwrap() = Moment {
-        utc: start.utc + Duration::from_secs(7200),
-        mono: start.mono + Duration::from_secs(7200),
-    };
-    assert_eq!(mcp.check(&verifier, ctx), Err(BrokerError::InvalidToken));
-    c.cancel();
-    assert_eq!(native.check(&verifier, ctx), Err(BrokerError::Cancelled));
-    let expired = SnapshotContext::new(
-        Instant::now() - Duration::from_secs(1),
-        Cancellation::default(),
-    );
-    assert_eq!(
-        mcp.check(&verifier, BrokerRequestContext::new(&expired)),
-        Err(BrokerError::Deadline)
-    );
-    assert_eq!(fixture.count("/userinfo"), 0);
 }
 
 #[tokio::test]

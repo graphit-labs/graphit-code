@@ -303,26 +303,34 @@ impl Fixture {
                 format!("{}/v1/project/access/authorize", issuer.origin),
             )
         };
-        let provider_revision = {
+        // Configure the Broker provider in every distinct installation the routes use.
+        let mut revisions = Vec::new();
+        #[cfg(target_os = "linux")]
+        if let Some((server, raw)) = &graphs {
+            revisions.push(crate::graph_server::tests::browser_provider(
+                &server.graph_server(),
+                raw,
+                &issuer.origin,
+            ));
+        }
+        if let Some((server, raw)) = &tasks {
             #[cfg(target_os = "linux")]
-            if let Some((server, raw)) = &graphs {
-                crate::graph_server::tests::browser_provider(
-                    &server.graph_server(),
+            let shared = graphs
+                .as_ref()
+                .is_some_and(|(source, _)| std::ptr::eq(source.issuer(), server.issuer()));
+            #[cfg(not(target_os = "linux"))]
+            let shared = false;
+            if !shared {
+                revisions.push(crate::task_server::tests::browser_provider(
+                    server,
                     raw,
                     &issuer.origin,
-                )
-            } else {
-                tasks.as_ref().map_or(7, |(server, raw)| {
-                    crate::task_server::tests::browser_provider(server, raw, &issuer.origin, false)
-                })
+                    false,
+                ));
             }
-            #[cfg(not(target_os = "linux"))]
-            {
-                tasks.as_ref().map_or(7, |(server, raw)| {
-                    crate::task_server::tests::browser_provider(server, raw, &issuer.origin, false)
-                })
-            }
-        };
+        }
+        assert!(revisions.windows(2).all(|pair| pair[0] == pair[1]));
+        let provider_revision = revisions.first().copied().unwrap_or(7);
         let verifier = Arc::new(
             BrokerVerifier::new(
                 BrokerPolicy {

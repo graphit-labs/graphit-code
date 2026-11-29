@@ -33,57 +33,19 @@ pub(super) async fn execute(
         .map(|version| ConcreteVersion::new(version, policy.projection()))
         .transpose()
         .map_err(io::Error::other)?;
-    let caller = state
-        .auth
-        .issuer()
-        .authenticate_runtime(credential, request)
-        .map_err(denied)?;
     let issuer = state.auth.issuer();
-    let mut identity = input
-        .identity_provider
-        .as_deref()
-        .map(|provider| issuer.capture_hub_service(&caller, provider))
-        .transpose()
-        .map_err(denied)?;
-    let verifier = if let Some(identity) = identity.as_mut() {
-        if identity.mode().map_err(denied)? != ServiceMode::BrokerNative {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        Some(
-            state
-                .native_verifiers
-                .as_ref()
-                .ok_or(io::ErrorKind::NotConnected)?
-                .get(identity)
-                .map_err(io::Error::other)?,
-        )
-    } else {
-        None
-    };
-    let identity_lease = match (identity.as_mut(), verifier.as_deref()) {
-        (Some(identity), Some(verifier)) => {
-            Some(identity.native_credential(verifier).await.map_err(denied)?)
-        }
-        _ => None,
-    };
+    let caller = issuer.authenticate_runtime(credential).map_err(denied)?;
+    authorize(&caller, Permission::Read(Module::Hub)).map_err(denied)?;
+    let identity = crate::remote_file_install::identity_principal(
+        issuer,
+        &caller,
+        input.identity_provider.as_deref(),
+        state.native_verifiers.as_deref(),
+        request,
+    )
+    .await?;
     let live = state.auth.installation();
-    let before = || -> io::Result<()> {
-        request.check()?;
-        if issuer
-            .authenticate_runtime(credential, request)
-            .map_err(denied)?
-            .authorize(Permission::Read(Module::Hub))
-            .map_err(denied)?
-            != Obligation::Unconditional
-        {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        if let Some(identity) = &identity_lease {
-            identity.check().map_err(denied)?;
-        }
-
-        Ok(())
-    };
+    let before = || request.check();
     before()?;
     let StoreOwner::Installation { installation_id } = live.owner() else {
         return Err(io::ErrorKind::PermissionDenied.into());
@@ -115,8 +77,7 @@ pub(super) async fn execute(
         )
     };
     let (registry, consumer) = if let Some((paths, id, version)) = project {
-        if !live.allowed_roots().any(|root| root == paths.root()) || version.scope() != paths.root()
-        {
+        if version.scope() != paths.root() {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let identity = ProjectIdentityStore::at(paths)
@@ -200,15 +161,7 @@ pub(super) async fn execute(
     }
     for (origin, producers) in origins.values() {
         before()?;
-        authorize_origin(
-            state,
-            origin,
-            producers,
-            credential,
-            identity_lease.as_ref(),
-            request,
-        )
-        .await?;
+        authorize_origin(state, origin, producers, &caller, &identity, request).await?;
     }
     before()?;
     let value =
@@ -228,53 +181,22 @@ pub(super) async fn execute(
     Ok(value)
 }
 
+/// `identity` selects standalone ACL grants; Broker origins use the caller's own service.
 async fn authorize_origin(
     state: &State,
     origin: &RemoteFileOrigin,
     producers: &BTreeSet<graphit_core::project_identity::ProjectId>,
-    credential: &str,
-    identity: Option<&graphit_auth::ServiceCredentialLease<'_>>,
+    caller: &graphit_auth::Principal,
+    identity: &graphit_auth::Principal,
     request: &RequestContext<'_>,
 ) -> io::Result<()> {
-    let issuer = state.auth.issuer();
-    let caller = issuer
-        .authenticate_runtime(credential, request)
-        .map_err(denied)?;
-    let mut service = match origin {
-        RemoteFileOrigin::Broker { provider } => issuer.capture_hub_service(&caller, provider),
-        RemoteFileOrigin::Standalone { provider, profile } => {
-            issuer.capture_standalone_s3_service(&caller, provider, profile.as_deref())
-        }
-    }
-    .map_err(denied)?;
-    let verifier = if service.mode().map_err(denied)? == ServiceMode::BrokerNative {
-        Some(
-            state
-                .native_verifiers
-                .as_ref()
-                .ok_or(io::ErrorKind::NotConnected)?
-                .get(&mut service)
-                .map_err(io::Error::other)?,
-        )
-    } else {
-        None
-    };
-    let lease = match verifier.as_deref() {
-        Some(verifier) => service.native_credential(verifier).await.map_err(denied)?,
-        None => service.credential().map_err(denied)?,
-    };
-    let subject = || match origin {
-        RemoteFileOrigin::Standalone { .. } => match identity {
-            Some(identity) => identity.user_subject().map_err(denied),
-            None => lease.user_subject().map_err(denied),
-        },
-        RemoteFileOrigin::Broker { .. } => lease.user_subject().map_err(denied),
-    };
+    let service = crate::remote_file_install::origin_service(state.auth.issuer(), caller, origin)?;
     if matches!(origin, RemoteFileOrigin::Standalone { .. }) {
         let first = *producers.first().ok_or(io::ErrorKind::InvalidInput)?;
         let transport = FileTransport::open(
-            &lease,
-            subject()?,
+            &service,
+            identity,
+            request,
             first,
             &state.native_http,
             state.native_allow_loopback_http,
@@ -290,8 +212,9 @@ async fn authorize_origin(
         // Each Broker STS capability remains bound to its own project.
         for producer in producers {
             let transport = FileTransport::open(
-                &lease,
-                subject()?,
+                &service,
+                caller,
+                request,
                 *producer,
                 &state.native_http,
                 state.native_allow_loopback_http,
@@ -302,6 +225,6 @@ async fn authorize_origin(
                 .await?;
         }
     }
-    lease.check().map_err(denied)?;
+    service.check().map_err(denied)?;
     Ok(())
 }

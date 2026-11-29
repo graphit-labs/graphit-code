@@ -1,6 +1,6 @@
 //! PROJECT hook publication through actual daemon authority and the shared native writer.
 use crate::managed_roles::InstallResources;
-use graphit_auth::{ExternalEffect, Permission, ProjectSelection};
+use graphit_auth::{ExternalEffect, Permission, ProjectSelection, authorize};
 use graphit_core::{
     artifact_store::{ArtifactStore, PublicationScope},
     local_files,
@@ -182,55 +182,24 @@ pub fn execute(
         original.snapshot().required_deadline()?;
         original.snapshot().check()?;
         input.validate()?;
-        let caller = resources
-            .auth
-            .issuer()
-            .authenticate_runtime(credential, original)
-            .map_err(|error| {
-                private_error(
-                    io::ErrorKind::PermissionDenied,
-                    "hook installation authority denied",
-                    error,
-                )
-            })?;
-        let session = resources
-            .auth
-            .issuer()
-            .bootstrap_admin(&caller)
-            .map_err(|error| {
-                private_error(
-                    io::ErrorKind::PermissionDenied,
-                    "hook installation authority denied",
-                    error,
-                )
-            })?;
-        let parent = resources
-            .auth
-            .issuer()
-            .admin_parent(&caller, &session)
-            .map_err(|error| {
-                private_error(
-                    io::ErrorKind::PermissionDenied,
-                    "hook installation authority denied",
-                    error,
-                )
-            })?;
-        parent.authorize(Permission::Configure).map_err(|error| {
+        let denied = |error| {
             private_error(
                 io::ErrorKind::PermissionDenied,
                 "hook installation authority denied",
                 error,
             )
-        })?;
-        parent
-            .authorize(Permission::External(ExternalEffect::PublishedFilesystem))
-            .map_err(|error| {
-                private_error(
-                    io::ErrorKind::PermissionDenied,
-                    "hook installation authority denied",
-                    error,
-                )
-            })?;
+        };
+        let caller = resources
+            .auth
+            .issuer()
+            .authenticate_runtime(credential)
+            .map_err(denied)?;
+        authorize(&caller, Permission::Configure).map_err(denied)?;
+        authorize(
+            &caller,
+            Permission::External(ExternalEffect::PublishedFilesystem),
+        )
+        .map_err(denied)?;
         // Retained Runtime tuples select the scope; a request path supplies no authority.
         let selection = crate::managed_roles::InstallRequest {
             destination: crate::managed_roles::InstallDestination::Project,
@@ -253,21 +222,13 @@ pub fn execute(
         if version.scope() != scope.owner_root() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let before = || -> io::Result<()> {
-            parent
-                .authorize_project_publication(ProjectSelection {
-                    scope: &scope,
-                    version,
-                })
-                .map_err(|error| {
-                    private_error(
-                        io::ErrorKind::PermissionDenied,
-                        "hook installation authority denied",
-                        error,
-                    )
-                })?;
-            original.check()
-        };
+        caller
+            .with_project(ProjectSelection {
+                scope: &scope,
+                version,
+            })
+            .map_err(denied)?;
+        let before = || -> io::Result<()> { original.check() };
         before()?;
         let hub = &resources.policy.native_install.hub;
         let core = ArtifactStore::new(scope.clone(), hub.artifacts());

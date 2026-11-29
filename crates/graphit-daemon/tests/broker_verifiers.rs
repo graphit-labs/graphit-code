@@ -4,24 +4,15 @@ use aws_lc_rs::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use graphit_auth::{
-    AdminSessionPolicy, CredentialSource, ExternalEffect, IssuerAuthorityPolicy, IssuerLimits,
-    Permission, RemoteServiceBindingInput, ServiceAdmissionLimits, ServiceAuthorityInput,
-    ServiceOrigin, ServicePurpose, ServiceRuleInput, ServiceUseError, SourceAuthorityPolicy,
-    TtlPolicy,
+    Principal, Service, ServicePurpose, ServiceUseError,
     broker::{JsonLimits, VerifierLimits},
     profile::{
         AiService, BrokerService, LocalCredentials, OidcTokens, ProfileCredentials, ProfileData,
-        ProfileExpectation, ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source,
-        Secret,
+        ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
     },
-    store::AuthStore,
+    store::AuthPublicationEffect,
 };
-use graphit_core::{
-    auth_document::{AuthDocumentLimits, AuthDocumentStore, publication::AuthPublicationEffect},
-    brand::Brand,
-    file_lock::Cancellation,
-    project_paths::InstallationPaths,
-};
+use graphit_core::{brand::Brand, file_lock::Cancellation, project_paths::InstallationPaths};
 use graphit_daemon::{
     auth_startup::{DaemonAuth, StartupPolicy},
     broker_verifiers::{BrokerVerifierCache, BrokerVerifierCacheError},
@@ -56,19 +47,6 @@ fn request(cancel: &Cancellation, duration: Duration) -> RequestContext<'_> {
         Instant::now() + duration,
     )
     .unwrap()
-}
-fn documents() -> AuthDocumentLimits {
-    AuthDocumentLimits::new(65536).unwrap()
-}
-fn profiles() -> ProfileLimits {
-    ProfileLimits {
-        bytes: 65536,
-        nodes: 4096,
-        scalar_bytes: 4096,
-        collection_entries: 64,
-        providers: 16,
-        profiles: 16,
-    }
 }
 fn network() -> NetworkLimits {
     NetworkLimits {
@@ -109,15 +87,11 @@ fn cache(http: bool) -> BrokerVerifierCache {
 
 struct Fixture {
     auth: DaemonAuth,
-    store: AuthStore,
     native: bool,
     _directory: tempfile::TempDir,
 }
 impl Fixture {
-    fn new(endpoints: &[&str], allowed: bool, ctx: &RequestContext<'_>) -> Self {
-        Self::new_mode(endpoints, allowed, true, ctx)
-    }
-    fn new_mode(endpoints: &[&str], allowed: bool, native: bool, ctx: &RequestContext<'_>) -> Self {
+    fn new(native: bool, ctx: &RequestContext<'_>) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let paths = InstallationPaths::resolve(
             Brand::default(),
@@ -126,110 +100,30 @@ impl Fixture {
             Some(&directory.path().join("installation")),
         )
         .unwrap();
-        let mut rules = Vec::new();
-        for provider in ["a", "b"] {
-            for endpoint in endpoints {
-                rules.push(ServiceRuleInput::Remote {
-                    origin: ServiceOrigin::Runtime,
-                    binding: RemoteServiceBindingInput::BrokerInventory {
-                        provider,
-                        purpose: ServicePurpose::InventoryRead,
-                        endpoint,
-                    },
-                    credential: if native {
-                        CredentialSource::NativeAccess
-                    } else {
-                        CredentialSource::LocalBrokerKey
-                    },
-                    incoming: None,
-                });
-                rules.push(ServiceRuleInput::Remote {
-                    origin: ServiceOrigin::Runtime,
-                    binding: RemoteServiceBindingInput::Broker {
-                        provider,
-                        purpose: ServicePurpose::PresenceRead,
-                        endpoint,
-                        resource: None,
-                    },
-                    credential: if native {
-                        CredentialSource::NativeAccess
-                    } else {
-                        CredentialSource::LocalBrokerKey
-                    },
-                    incoming: None,
-                });
-            }
-        }
-        let permissions = if allowed {
-            vec![Permission::External(ExternalEffect::RemoteRequest)]
-        } else {
-            Vec::new()
-        };
-        let source = || SourceAuthorityPolicy {
-            ordinary: &permissions,
-            administrative: &[],
-            sessions: AdminSessionPolicy {
-                lifetime: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-            },
-        };
         let policy = StartupPolicy {
-            document: documents(),
-            profiles: profiles(),
-            authority: IssuerAuthorityPolicy::new(
-                source(),
-                source(),
-                IssuerLimits {
-                    max_permissions: 64,
-                    max_scope_bytes: 65536,
-                    max_parent_bearer_bytes: 1024,
-                },
-                ServiceAuthorityInput {
-                    rules: &rules,
-                    limits: ServiceAdmissionLimits {
-                        max_rules: 16,
-                        max_binding_bytes: 8192,
-                    },
-                    native_refresh_margin: Duration::ZERO,
-                },
-            )
-            .unwrap(),
-            ttl: TtlPolicy {
-                ttl: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-                refresh_margin: Duration::from_secs(120),
-            },
+            profiles: ProfileLimits::default(),
+            authority: Default::default(),
         };
-        let auth = DaemonAuth::start(&paths, &[], policy, ctx).unwrap();
-        let store = AuthStore::new(
-            AuthDocumentStore::new(paths.root().to_owned(), documents(), ctx.snapshot()).unwrap(),
-            profiles(),
-            ctx,
-        )
-        .unwrap();
+        let auth = DaemonAuth::start(&paths, policy, ctx).unwrap();
         Self {
             auth,
-            store,
             native,
             _directory: directory,
         }
     }
-    fn key(&self, ctx: &RequestContext<'_>) -> String {
-        let checked = self.auth.runtime().check(ctx.snapshot()).unwrap();
-        String::from_utf8(checked.secret(ctx.snapshot()).unwrap().to_vec()).unwrap()
+    fn owner(&self) -> Principal {
+        self.auth.issuer().installation_principal()
     }
-    fn publish(
-        &self,
-        provider: &str,
-        endpoint: &str,
-        resource: Option<&str>,
-        token: &str,
-        ctx: &RequestContext<'_>,
-    ) {
-        let before = self.store.load(ctx).unwrap();
+    fn service(&self, purpose: ServicePurpose) -> Service {
+        self.auth.issuer().service(&self.owner(), purpose).unwrap()
+    }
+    /// Configure `provider` with an active profile holding `token`.
+    fn publish(&self, provider: &str, endpoint: &str, resource: Option<&str>, token: &str) {
         let result = self
-            .store
-            .mutate(before, ctx, |doc, ctx| {
+            .auth
+            .issuer()
+            .store()
+            .mutate(|doc| {
                 let service = BrokerService {
                     endpoint: endpoint.into(),
                     mcp_resource: resource.map(str::to_owned),
@@ -259,18 +153,12 @@ impl Fixture {
                     },
                 };
                 if let Some(old) = doc.provider(provider) {
-                    let (revision, now) = (old.revision(), old.updated_at() + 1);
-                    doc.update_provider(provider, config, doc.revision(), revision, now, ctx)?;
+                    let now = old.updated_at() + 1;
+                    doc.update_provider(provider, config, now)?;
                 } else {
-                    doc.add_provider(provider.into(), config, doc.revision(), 1, ctx)?;
+                    doc.add_provider(provider.into(), config, 1)?;
                 }
-                let old = doc.profile(provider);
-                let expected = ProfileExpectation {
-                    document_revision: doc.revision(),
-                    provider_revision: doc.provider(provider).unwrap().revision(),
-                    profile_revision: old.map(|p| p.revision()),
-                };
-                let now = old.map_or(1, |p| p.updated_at() + 1);
+                let now = doc.profile(provider).map_or(1, |p| p.updated_at() + 1);
                 let data = ProfileData {
                     name: provider.into(),
                     provider: provider.into(),
@@ -303,9 +191,8 @@ impl Fixture {
                         })
                     },
                 };
-                doc.replace_profile_data(data, expected, now, ctx)?;
-                doc.activate(provider, doc.revision(), ctx)?;
-                Ok(())
+                doc.replace_profile_data(data, now)?;
+                doc.activate(provider)
             })
             .unwrap();
         assert_eq!(result, AuthPublicationEffect::Applied);
@@ -418,41 +305,28 @@ async fn presence_and_inventory_share_real_native_verifier_and_warm_keys() {
     let server = Server::new().await;
     let cancel = Cancellation::default();
     let ctx = request(&cancel, Duration::from_secs(30));
-    let f = Fixture::new(&[&server.origin], true, &ctx);
+    let f = Fixture::new(true, &ctx);
     let raw = server.token(false);
-    f.publish("a", &server.origin, None, &raw, &ctx);
-    let key = f.key(&ctx);
-    let caller = f.auth.issuer().authenticate_runtime(&key, &ctx).unwrap();
-    let mut presence = f
-        .auth
-        .issuer()
-        .capture_presence_read_service(&caller, "a")
-        .unwrap();
-    let mut inventory = f
-        .auth
-        .issuer()
-        .capture_service(&caller, ServicePurpose::InventoryRead)
-        .unwrap();
+    f.publish("a", &server.origin, None, &raw);
+    let presence = f.service(ServicePurpose::PresenceRead);
+    let inventory = f.service(ServicePurpose::InventoryRead);
+    assert_eq!(presence.credential(), Some(raw.as_str()));
+    assert_eq!(inventory.credential(), Some(raw.as_str()));
     let cache = cache(true);
-    let a = cache.get(&mut presence).unwrap();
-    let b = cache.get(&mut inventory).unwrap();
+    let a = cache.get(&presence).unwrap();
+    let b = cache.get(&inventory).unwrap();
     assert!(Arc::ptr_eq(&a, &b));
-    let (a_lease, b_lease) = tokio::join!(
-        presence.native_credential(&a),
-        inventory.native_credential(&b)
-    );
-    assert_eq!(a_lease.unwrap().credential().unwrap(), Some(raw.as_str()));
-    assert_eq!(b_lease.unwrap().credential().unwrap(), Some(raw.as_str()));
-    drop(presence);
-    drop(inventory);
-    let mut next = f
-        .auth
-        .issuer()
-        .capture_presence_read_service(&caller, "a")
+    let issuer = f.auth.issuer();
+    issuer
+        .authenticate_native(&f.owner(), &a, &ctx)
+        .await
         .unwrap();
-    let warm = cache.get(&mut next).unwrap();
+    let warm = cache.get(&f.service(ServicePurpose::PresenceRead)).unwrap();
     assert!(Arc::ptr_eq(&a, &warm));
-    assert!(next.native_credential(&warm).await.is_ok());
+    issuer
+        .authenticate_native(&f.owner(), &warm, &ctx)
+        .await
+        .unwrap();
     assert_eq!(server.count("/.well-known/graphit-broker"), 1);
     assert_eq!(server.count("/.well-known/openid-configuration"), 1);
     assert_eq!(server.count("/keys"), 1);
@@ -462,188 +336,96 @@ async fn presence_and_inventory_share_real_native_verifier_and_warm_keys() {
 }
 
 #[tokio::test]
-async fn provider_revision_and_resource_replace_and_foreign_endpoint_is_denied() {
+async fn provider_revision_and_resource_replace_the_verifier_per_provider() {
     let server = Server::new().await;
-    let other = Server::new().await;
     let cancel = Cancellation::default();
     let ctx = request(&cancel, Duration::from_secs(30));
-    let f = Fixture::new(&[&server.origin], true, &ctx);
+    let f = Fixture::new(true, &ctx);
     let cache = cache(true);
-    f.publish("a", &server.origin, None, &server.token(false), &ctx);
-    let key = f.key(&ctx);
-    let caller = f.auth.issuer().authenticate_runtime(&key, &ctx).unwrap();
-    let mut stale = f
-        .auth
-        .issuer()
-        .capture_service(&caller, ServicePurpose::InventoryRead)
+    f.publish("a", &server.origin, None, &server.token(false));
+    let mut old = cache
+        .get(&f.service(ServicePurpose::InventoryRead))
         .unwrap();
-    let mut old = cache.get(&mut stale).unwrap();
-    for (endpoint, resource, raw) in [
-        (&server.origin, None, server.token(false)),
-        (&server.origin, Some(RESOURCE), server.token(true)),
+    for (resource, raw) in [
+        (None, server.token(false)),
+        (Some(RESOURCE), server.token(true)),
     ] {
-        f.publish("a", endpoint, resource, &raw, &ctx);
-        assert!(cache.get(&mut stale).is_err());
-        let mut current = f
-            .auth
-            .issuer()
-            .capture_service(&caller, ServicePurpose::InventoryRead)
+        f.publish("a", &server.origin, resource, &raw);
+        // A verifier of the previous provider revision no longer authenticates.
+        assert!(
+            f.auth
+                .issuer()
+                .authenticate_native(&f.owner(), &old, &ctx)
+                .await
+                .is_err()
+        );
+        let new = cache
+            .get(&f.service(ServicePurpose::InventoryRead))
             .unwrap();
-        assert!(current.native_credential(&old).await.is_err());
-        let new = cache.get(&mut current).unwrap();
         assert!(!Arc::ptr_eq(&old, &new));
-        assert!(current.native_credential(&new).await.is_ok());
+        f.auth
+            .issuer()
+            .authenticate_native(&f.owner(), &new, &ctx)
+            .await
+            .unwrap();
         let weak = Arc::downgrade(&old);
         drop(old);
         assert!(weak.upgrade().is_none());
         old = new;
     }
-    f.publish("a", &other.origin, Some(RESOURCE), &other.token(true), &ctx);
-    assert!(cache.get(&mut stale).is_err());
-    assert!(
-        f.auth
-            .issuer()
-            .capture_service(&caller, ServicePurpose::InventoryRead)
-            .is_err()
-    );
-    f.publish(
-        "b",
-        &server.origin,
-        Some(RESOURCE),
-        &server.token(true),
-        &ctx,
-    );
-    let mut b = f
-        .auth
-        .issuer()
-        .capture_service(&caller, ServicePurpose::InventoryRead)
+    f.publish("b", &server.origin, Some(RESOURCE), &server.token(true));
+    let other_provider = cache
+        .get(&f.service(ServicePurpose::InventoryRead))
         .unwrap();
-    let other_provider = cache.get(&mut b).unwrap();
     assert!(!Arc::ptr_eq(&old, &other_provider));
-    assert!(b.native_credential(&other_provider).await.is_ok());
+    f.auth
+        .issuer()
+        .authenticate_native(&f.owner(), &other_provider, &ctx)
+        .await
+        .unwrap();
     server.shutdown().await;
-    other.shutdown().await;
 }
 
 #[test]
-fn current_authority_original_and_explicit_network_policy_are_checked_before_use() {
+fn explicit_network_policy_is_checked_and_verifiers_are_reused() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel, Duration::from_secs(30));
     let endpoint = "http://127.0.0.1:9";
-    let f = Fixture::new(&[endpoint], true, &ctx);
-    f.publish("a", endpoint, None, "invalid", &ctx);
-    let key = f.key(&ctx);
-    let caller = f.auth.issuer().authenticate_runtime(&key, &ctx).unwrap();
-    let mut selection = f
-        .auth
-        .issuer()
-        .capture_presence_read_service(&caller, "a")
-        .unwrap();
+    let f = Fixture::new(true, &ctx);
+    f.publish("a", endpoint, None, "invalid");
+    let service = f.service(ServicePurpose::PresenceRead);
     assert!(matches!(
-        cache(false).get(&mut selection),
+        cache(false).get(&service),
         Err(BrokerVerifierCacheError::Broker(_))
     ));
     let cache = cache(true);
-    let verifier = cache
-        .get(&mut selection)
-        .expect("live Original admits the verifier");
-    cancel.cancel();
-    assert!(matches!(
-        cache.get(&mut selection),
-        Err(BrokerVerifierCacheError::Service(_))
-    ));
-
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel, Duration::from_secs(30));
-    let denied = Fixture::new(&[endpoint], false, &ctx);
-    denied.publish("a", endpoint, None, "invalid", &ctx);
-    let key = denied.key(&ctx);
-    let caller = denied
-        .auth
-        .issuer()
-        .authenticate_runtime(&key, &ctx)
-        .unwrap();
-    assert!(
-        denied
-            .auth
-            .issuer()
-            .capture_presence_read_service(&caller, "a")
-            .is_err()
-    );
-
-    let key = f.key(&ctx);
-    let caller = f.auth.issuer().authenticate_runtime(&key, &ctx).unwrap();
-    let mut live = f
-        .auth
-        .issuer()
-        .capture_presence_read_service(&caller, "a")
-        .unwrap();
+    let verifier = cache.get(&service).unwrap();
     assert!(Arc::ptr_eq(
         &verifier,
-        &cache
-            .get(&mut live)
-            .expect("a fresh live Original reuses the verifier")
-    ));
-
-    // The positive cache proof is independent of the expiry budget. This
-    // Original is used only to prove revalidation after its real deadline.
-    let short = request(&cancel, Duration::from_millis(200));
-    let short_caller = f.auth.issuer().authenticate_runtime(&key, &short).unwrap();
-    let mut selection = f
-        .auth
-        .issuer()
-        .capture_presence_read_service(&short_caller, "a")
-        .unwrap();
-    std::thread::sleep(
-        short
-            .deadline()
-            .unwrap()
-            .saturating_duration_since(Instant::now()),
-    );
-    assert_eq!(
-        short.check().unwrap_err().kind(),
-        std::io::ErrorKind::TimedOut
-    );
-    assert!(matches!(
-        cache.get(&mut selection),
-        Err(BrokerVerifierCacheError::Service(_))
-    ));
-    assert!(Arc::ptr_eq(
-        &verifier,
-        &cache
-            .get(&mut live)
-            .expect("expiry rejects only the expired Original")
+        &cache.get(&f.service(ServicePurpose::PresenceRead)).unwrap()
     ));
 }
 
-#[test]
-fn opaque_broker_selection_never_becomes_native_through_the_cache() {
+#[tokio::test]
+async fn opaque_broker_key_service_reuses_discovery_and_never_becomes_native() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel, Duration::from_secs(30));
     let endpoint = "http://127.0.0.1:9";
-    let f = Fixture::new_mode(&[endpoint], true, false, &ctx);
-    f.publish("a", endpoint, None, "opaque-key", &ctx);
-    let key = f.key(&ctx);
-    let caller = f.auth.issuer().authenticate_runtime(&key, &ctx).unwrap();
-    let mut selection = f
-        .auth
-        .issuer()
-        .capture_presence_read_service(&caller, "a")
-        .unwrap();
+    let f = Fixture::new(false, &ctx);
+    f.publish("a", endpoint, None, "opaque-key");
+    let service = f.service(ServicePurpose::PresenceRead);
     let discovery = cache(true);
-    let metadata_owner = discovery.get_for_service(&mut selection).unwrap();
+    let metadata_owner = discovery.get(&service).unwrap();
     assert!(Arc::ptr_eq(
         &metadata_owner,
-        &discovery.get_for_service(&mut selection).unwrap()
+        &discovery.get(&service).unwrap()
     ));
+    assert_eq!(service.credential(), Some("opaque-key"));
     assert!(matches!(
-        discovery.get(&mut selection),
-        Err(BrokerVerifierCacheError::Service(
-            ServiceUseError::WrongMode
-        ))
+        f.auth
+            .issuer()
+            .authenticate_native(&f.owner(), &metadata_owner, &ctx)
+            .await,
+        Err(ServiceUseError::WrongMode)
     ));
-    assert_eq!(
-        selection.credential().unwrap().credential().unwrap(),
-        Some("opaque-key")
-    );
 }

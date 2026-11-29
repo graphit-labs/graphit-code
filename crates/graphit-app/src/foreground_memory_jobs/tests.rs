@@ -15,12 +15,13 @@ mod task_semantic;
 pub(crate) use super::dream_tests::dream_shutdown_fixture;
 use super::*;
 use graphit_auth::{
-    ProjectReadModule, ProjectRecordAuthority, ProjectSelection, ProjectWriteOperation, ScopeInput,
+    ProjectSelection,
     profile::{
         AiService, LocalCredentials, LocalDevice, LocalExecution, ProfileCredentials, ProfileData,
-        ProfileExpectation, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
+        ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
     },
 };
+use graphit_core::artifact_store::PublicationScope;
 use graphit_core::{
     artifact_store::CapturedSourceReader,
     brand::Brand,
@@ -148,7 +149,7 @@ async fn foreground_memory_jobs_no_corpus_cancel_and_foreign_checkout_fail_close
             .kind(),
         io::ErrorKind::Interrupted
     );
-    fixture.remove_provider(&request);
+    fixture.remove_provider(Some(&foreground.auth));
     assert!(
         resources
             .index(&projects[1].0, &foreign, &cancellation)
@@ -301,6 +302,11 @@ async fn native_mcp_stdio_startup_reuses_live_checkout_and_canonical_selection()
     running.await.unwrap().unwrap();
 }
 
+type SdkTaskRole = (
+    graphit_auth::RunId,
+    graphit_hub::native::RoleCredentialReference,
+    graphit_auth::RoleBearer,
+);
 fn sdk_task_role(
     auth: &graphit_daemon::auth_startup::DaemonAuth,
     selected: &(
@@ -308,21 +314,10 @@ fn sdk_task_role(
         graphit_core::project_identity::ProjectId,
         graphit_core::version_context::VersionContext,
     ),
-
-    original: &RequestContext<'_>,
-) -> (
-    graphit_auth::AdminSessionHandle,
-    graphit_auth::RunHandle,
-    graphit_hub::native::RoleCredentialReference,
-    graphit_auth::RoleBearer,
-) {
-    use graphit_auth::{IssuerLimits, RoleDefinition};
+) -> SdkTaskRole {
+    use graphit_auth::RoleDefinition;
     let issuer = auth.issuer();
-    let key = auth.runtime().check(original.snapshot()).unwrap();
-    let raw = std::str::from_utf8(key.secret(original.snapshot()).unwrap()).unwrap();
-    let caller = issuer.authenticate_runtime(raw, original).unwrap();
-    let session = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &session).unwrap();
+    let caller = issuer.installation_principal();
     let permissions = [
         graphit_auth::Permission::Read(Module::Task),
         graphit_auth::Permission::WriteOwnTask,
@@ -333,45 +328,27 @@ fn sdk_task_role(
         NativeBinding::KiroV3,
         &permissions,
         [37; 32],
-        IssuerLimits {
-            max_permissions: 64,
-            max_scope_bytes: 65536,
-            max_parent_bearer_bytes: 4096,
-        },
     )
     .unwrap();
-    let reference = issuer
-        .configure_tool_owned_definition(&parent, definition)
-        .unwrap();
     let captured = PublicationScope::project(&selected.0, selected.1).unwrap();
-
-    let input = ScopeInput {
-        installation: auth.installation(),
-        project: Some(ProjectSelection {
-            scope: &captured,
-            version: &selected.2,
-        }),
-        providers: &[],
-        binding: NativeBinding::KiroV3,
-        global_version: "",
-    };
-    let run = issuer
-        .start_run(&parent, &input, Duration::from_secs(120))
+    let issued = issuer
+        .issue_role(
+            &caller,
+            &definition,
+            ProjectSelection {
+                scope: &captured,
+                version: &selected.2,
+            },
+            &permissions,
+            Duration::from_secs(120),
+        )
         .unwrap();
-    let bearer = issuer
-        .issue(&parent, &run, &reference, &permissions, &input)
-        .unwrap();
-    (session, run, reference, bearer)
+    (issued.run, definition.reference().clone(), issued.bearer)
 }
 
 async fn sdk_task_client(
     address: std::net::SocketAddr,
-    role: &(
-        graphit_auth::AdminSessionHandle,
-        graphit_auth::RunHandle,
-        graphit_hub::native::RoleCredentialReference,
-        graphit_auth::RoleBearer,
-    ),
+    role: &SdkTaskRole,
     content: graphit_hub::native::ContentLimits,
     original: &RequestContext<'_>,
 ) -> rmcp::service::RunningService<rmcp::RoleClient, ()> {
@@ -384,7 +361,7 @@ async fn sdk_task_client(
     };
     let mut headers = std::collections::HashMap::new();
     let mut bearer =
-        axum::http::HeaderValue::from_str(&format!("Bearer {}", role.3.expose_for_transport()))
+        axum::http::HeaderValue::from_str(&format!("Bearer {}", role.2.expose_for_transport()))
             .unwrap();
     bearer.set_sensitive(true);
     headers.insert(axum::http::header::AUTHORIZATION, bearer);
@@ -393,7 +370,7 @@ async fn sdk_task_client(
         axum::http::HeaderValue::from_static("role"),
     );
     let reference = zeroize::Zeroizing::new(
-        String::from_utf8(role.2.encode(content.max_input_bytes, original).unwrap()).unwrap(),
+        String::from_utf8(role.1.encode(content.max_input_bytes, original).unwrap()).unwrap(),
     );
     let mut header = axum::http::HeaderValue::from_str(&reference).unwrap();
     header.set_sensitive(true);
@@ -474,7 +451,7 @@ async fn live_role_task_consumer_follows_switch_and_retirement() {
     let service = Cancellation::default();
     let run_signal = service.clone();
     let running = tokio::spawn(async move { foreground.run(&run_signal).await });
-    let role_main = sdk_task_role(&auth, &projects[0], &original);
+    let role_main = sdk_task_role(&auth, &projects[0]);
     let main = sdk_task_client(address, &role_main, fixture.policy.content(), &original).await;
     let main_view = live_task_call(&main, "graphit_task_find", json!({"limit":1}), false).await;
     assert_eq!(main_view, json!({"items":[]}));
@@ -515,7 +492,7 @@ async fn live_role_task_consumer_follows_switch_and_retirement() {
     )
     .unwrap();
     let selected = (projects[0].0.clone(), projects[0].1, version);
-    let role_feature = sdk_task_role(&auth, &selected, &original);
+    let role_feature = sdk_task_role(&auth, &selected);
     let feature =
         sdk_task_client(address, &role_feature, fixture.policy.content(), &original).await;
     // The signed Role scope is feature/live. A stale main default would fail Auth.
@@ -544,7 +521,7 @@ async fn live_role_task_consumer_follows_switch_and_retirement() {
     )
     .await;
     assert!(retired["error"]["code"].is_string());
-    let role_sibling = sdk_task_role(&auth, &projects[1], &original);
+    let role_sibling = sdk_task_role(&auth, &projects[1]);
     let sibling =
         sdk_task_client(address, &role_sibling, fixture.policy.content(), &original).await;
     // This credential is scoped to the sibling, not the retired checkout.
@@ -554,13 +531,8 @@ async fn live_role_task_consumer_follows_switch_and_retirement() {
     for client in [main, feature, sibling] {
         client.cancel().await.unwrap();
     }
-    let issuer = auth.issuer();
-    let key = auth.runtime().check(original.snapshot()).unwrap();
-    let raw = std::str::from_utf8(key.secret(original.snapshot()).unwrap()).unwrap();
-    let caller = issuer.authenticate_runtime(raw, &original).unwrap();
     for role in [role_main, role_feature, role_sibling] {
-        let parent = issuer.admin_parent(&caller, &role.0).unwrap();
-        issuer.close_run(&parent, &role.1).unwrap();
+        auth.issuer().close_run(role.0).unwrap();
     }
     service.cancel();
     running.await.unwrap().unwrap();
@@ -602,35 +574,21 @@ async fn assert_indexed(foreground: &ForegroundSource, index: usize, memory: &Me
     .unwrap();
     let captured = PublicationScope::project(paths, *id).unwrap();
 
-    let scope = ScopeInput {
-        installation: foreground.auth.installation(),
-        project: Some(ProjectSelection {
+    let principal = foreground
+        .auth
+        .issuer()
+        .installation_principal()
+        .with_project(ProjectSelection {
             scope: &captured,
             version,
-        }),
-        providers: &[],
-        binding: NativeBinding::KiroV3,
-        global_version: "",
-    };
-    let runtime = foreground.auth.runtime().check(request.snapshot()).unwrap();
-    let caller = foreground
+        })
+        .unwrap();
+    let read = principal.clone();
+    let service = foreground
         .auth
         .issuer()
-        .authenticate_runtime(
-            std::str::from_utf8(runtime.secret(request.snapshot()).unwrap()).unwrap(),
-            &request,
-        )
+        .service(&read, ServicePurpose::Embedding)
         .unwrap();
-    let authority = ProjectRecordAuthority::new(foreground.auth.issuer());
-    let read = authority
-        .admit_authenticated_read(&caller, &request, scope, ProjectReadModule::Memory)
-        .unwrap();
-    let mut service = foreground
-        .auth
-        .issuer()
-        .capture_service(&caller, ServicePurpose::Embedding)
-        .unwrap();
-    let lease = service.local().unwrap();
     let client = ModelServiceClient::new(ChildOptions::standard().unwrap().rpc).unwrap();
     let model = MemoryEmbeddingModel::new(
         request.snapshot(),
@@ -652,7 +610,8 @@ async fn assert_indexed(foreground: &ForegroundSource, index: usize, memory: &Me
         .address();
     let output = client
         .embed(
-            &lease,
+            &service,
+            request.snapshot(),
             foreground.auth.runtime(),
             &expected,
             graphit_daemon::model_service::EmbedOperation {
@@ -711,29 +670,16 @@ async fn create_memory(foreground: &ForegroundSource, index: usize, _key: &str) 
     let (paths, id, version) = &foreground.projects.as_ref().unwrap()[index];
     let captured = PublicationScope::project(paths, *id).unwrap();
 
-    let scope = ScopeInput {
-        installation: foreground.auth.installation(),
-        project: Some(ProjectSelection {
-            scope: &captured,
-            version,
-        }),
-        providers: &[],
-        binding: NativeBinding::KiroV3,
-        global_version: "",
-    };
-    let runtime = foreground.auth.runtime().check(request.snapshot()).unwrap();
-    let caller = foreground
+    let principal = foreground
         .auth
         .issuer()
-        .authenticate_runtime(
-            std::str::from_utf8(runtime.secret(request.snapshot()).unwrap()).unwrap(),
-            &request,
-        )
+        .installation_principal()
+        .with_project(ProjectSelection {
+            scope: &captured,
+            version,
+        })
         .unwrap();
-    let authority = ProjectRecordAuthority::new(foreground.auth.issuer());
-    let admission = authority
-        .admit_authenticated_write(&caller, &request, scope, ProjectWriteOperation::Memory)
-        .unwrap();
+    let admission = principal.clone();
     let content = foreground.policy.content();
     NativeMemoryStore::create(
         request.snapshot(),
@@ -1304,7 +1250,6 @@ async fn browser_ast_search_fixture_configured(
                 base: fixture.config.clone(),
                 policy: foreground.policy.clone(),
 
-                binding: NativeBinding::KiroV3,
                 environment: Vec::new(),
             },
             request.snapshot(),
@@ -1547,10 +1492,6 @@ impl Fixture {
     fn configure_browser(&mut self, endpoint: &str, knowledge_conversations: bool) {
         use graphit_auth::profile::BrokerService;
         let cancellation = Cancellation::default();
-        let request = self
-            .policy
-            .request_context(Instant::now(), &cancellation)
-            .unwrap();
         let identity = InstallationIdentityStore::new(&self.installation)
             .unwrap()
             .ensure(Duration::from_secs(5), &cancellation)
@@ -1562,12 +1503,7 @@ impl Fixture {
         )
         .unwrap();
         let store = AuthStore::new(
-            AuthDocumentStore::new(
-                scope.owner_root().to_owned(),
-                AuthDocumentLimits::new(1048576).unwrap(),
-                request.snapshot(),
-            )
-            .unwrap(),
+            scope.owner_root().to_owned(),
             ProfileLimits {
                 bytes: 1048576,
                 nodes: 65536,
@@ -1576,11 +1512,10 @@ impl Fixture {
                 providers: 16,
                 profiles: 16,
             },
-            &request,
         )
         .unwrap();
         let publication = store
-            .mutate(store.load(&request).unwrap(), &request, |doc, original| {
+            .mutate(|doc| {
                 doc.add_provider(
                     "broker".into(),
                     ProviderConfig {
@@ -1602,15 +1537,13 @@ impl Fixture {
                             source: S3Source::BrokerScope,
                         },
                     },
-                    doc.revision(),
                     1,
-                    original,
                 )
             })
             .unwrap();
         assert_eq!(
             publication,
-            graphit_core::auth_document::publication::AuthPublicationEffect::Applied
+            graphit_auth::store::AuthPublicationEffect::Applied
         );
         self.config = ConfigSnapshot::new(self.installation.brand(), [ConfigDocument::new(
             self.installation.brand(), ConfigSource::Global,
@@ -1656,9 +1589,6 @@ impl Fixture {
         let config = ConfigSnapshot::new(&brand, []).unwrap();
         let policy = HubResourcePolicy::resolve(&config).unwrap();
         let cancellation = Cancellation::default();
-        let request = policy
-            .request_context(Instant::now(), &cancellation)
-            .unwrap();
         std::fs::create_dir_all(installation.root().parent().unwrap()).unwrap();
         match graphit_fs::create_private_directory(installation.root()) {
             Ok(_) => (),
@@ -1676,12 +1606,7 @@ impl Fixture {
         )
         .unwrap();
         let store = AuthStore::new(
-            AuthDocumentStore::new(
-                scope.owner_root().to_owned(),
-                AuthDocumentLimits::new(1048576).unwrap(),
-                request.snapshot(),
-            )
-            .unwrap(),
+            scope.owner_root().to_owned(),
             ProfileLimits {
                 bytes: 1048576,
                 nodes: 65536,
@@ -1690,12 +1615,10 @@ impl Fixture {
                 providers: 16,
                 profiles: 16,
             },
-            &request,
         )
         .unwrap();
-        let before = store.load(&request).unwrap();
         let outcome = store
-            .mutate(before, &request, |doc, request| {
+            .mutate(|doc| {
                 doc.add_provider(
                     "cpu".into(),
                     ProviderConfig {
@@ -1713,15 +1636,8 @@ impl Fixture {
                             source: S3Source::LocalCredentials,
                         },
                     },
-                    doc.revision(),
                     1,
-                    request,
                 )?;
-                let expected = ProfileExpectation {
-                    document_revision: doc.revision(),
-                    provider_revision: doc.provider("cpu").unwrap().revision(),
-                    profile_revision: None,
-                };
                 doc.replace_profile_data(
                     ProfileData {
                         name: "local".into(),
@@ -1741,18 +1657,13 @@ impl Fixture {
                             s3: None,
                         }),
                     },
-                    expected,
                     1,
-                    request,
                 )?;
-                doc.activate("local", doc.revision(), request)?;
+                doc.activate("local")?;
                 Ok(())
             })
             .unwrap();
-        assert_eq!(
-            outcome,
-            graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-        );
+        assert_eq!(outcome, graphit_auth::store::AuthPublicationEffect::Applied);
         let projects = ["first", "second"]
             .map(|name| {
                 let root = directory.path().join(name);
@@ -1854,45 +1765,20 @@ impl Fixture {
         environment
     }
 
-    fn remove_provider(&self, request: &RequestContext<'_>) {
-        let identity = InstallationIdentityStore::new(&self.installation)
-            .unwrap()
-            .ensure(Duration::from_secs(5), request.cancellation())
-            .unwrap();
-        let scope = PublicationScope::installation(
-            &self.installation,
-            identity.unit_id().clone(),
-            [self.installation.root().to_owned()],
-        )
-        .unwrap();
-        let store = AuthStore::new(
-            AuthDocumentStore::new(
-                scope.owner_root().to_owned(),
-                AuthDocumentLimits::new(1048576).unwrap(),
-                request.snapshot(),
-            )
-            .unwrap(),
-            ProfileLimits {
-                bytes: 1048576,
-                nodes: 65536,
-                scalar_bytes: 65536,
-                collection_entries: 1024,
-                providers: 16,
-                profiles: 16,
-            },
-            request,
-        )
-        .unwrap();
-        let before = store.load(request).unwrap();
+    /// Remove the provider through the running owner's auth.json view, or directly.
+    fn remove_provider(&self, running: Option<&DaemonAuth>) {
+        let own;
+        let store = match running {
+            Some(auth) => auth.issuer().store(),
+            None => {
+                own = AuthStore::new(self.installation.root(), ProfileLimits::default()).unwrap();
+                &own
+            }
+        };
         let outcome = store
-            .mutate(before, request, |document, request| {
-                document.remove_provider("cpu", true, document.revision(), request)
-            })
+            .mutate(|document| document.remove_provider("cpu", true))
             .unwrap();
-        assert_eq!(
-            outcome,
-            graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-        );
+        assert_eq!(outcome, graphit_auth::store::AuthPublicationEffect::Applied);
     }
 
     async fn seed_memories(&self) -> Vec<graphit_records::memory_store::Memory> {
@@ -1930,29 +1816,16 @@ impl Fixture {
         {
             let captured = PublicationScope::project(project, *id).unwrap();
 
-            let scope = ScopeInput {
-                installation: foreground.auth.installation(),
-                project: Some(ProjectSelection {
-                    scope: &captured,
-                    version,
-                }),
-                providers: &[],
-                binding: NativeBinding::KiroV3,
-                global_version: "",
-            };
-            let runtime = foreground.auth.runtime().check(request.snapshot()).unwrap();
-            let caller = foreground
+            let principal = foreground
                 .auth
                 .issuer()
-                .authenticate_runtime(
-                    std::str::from_utf8(runtime.secret(request.snapshot()).unwrap()).unwrap(),
-                    &request,
-                )
+                .installation_principal()
+                .with_project(ProjectSelection {
+                    scope: &captured,
+                    version,
+                })
                 .unwrap();
-            let authority = ProjectRecordAuthority::new(foreground.auth.issuer());
-            let admission = authority
-                .admit_authenticated_write(&caller, &request, scope, ProjectWriteOperation::Memory)
-                .unwrap();
+            let admission = principal.clone();
             let memory = NativeMemoryStore::create(
                 request.snapshot(),
                 &admission,
@@ -2562,26 +2435,16 @@ async fn knowledge_cpu_search_fixture_configured(
         .policy
         .request_context(Instant::now(), &cancellation)
         .unwrap();
-    let issuer = foreground.auth.issuer();
-    let caller = issuer.authenticate_runtime(&raw, &request).unwrap();
     let live = PublicationScope::project(&selected.0, selected.1).unwrap();
-
-    let input = || ScopeInput {
-        installation: foreground.auth.installation(),
-        project: Some(ProjectSelection {
+    let read = foreground
+        .auth
+        .issuer()
+        .authenticate_runtime(&raw)
+        .unwrap()
+        .with_project(ProjectSelection {
             scope: &live,
             version: &selected.2,
-        }),
-        providers: &[],
-        binding: NativeBinding::KiroV3,
-        global_version: "",
-    };
-    let authority = ProjectRecordAuthority::new(issuer);
-    let read = authority
-        .admit_authenticated_read(&caller, &request, input(), ProjectReadModule::Knowledge)
-        .unwrap();
-    let write = authority
-        .admit_authenticated_write(&caller, &request, input(), ProjectWriteOperation::Knowledge)
+        })
         .unwrap();
     let policy =
         crate::foreground_tasks::task_policy(&foreground.policy, NativeBinding::KiroV3).unwrap();
@@ -2600,7 +2463,6 @@ async fn knowledge_cpu_search_fixture_configured(
     let indexed = index_knowledge_semantics(
         request.snapshot(),
         &read,
-        &write,
         &model,
         KnowledgeEmbeddingWriteMode::ReplaceComplete,
         KnowledgeSemanticIndexLimits {
@@ -2686,27 +2548,16 @@ async fn imported_knowledge_cpu_search_fixture_with_live(
             .policy
             .request_context(Instant::now(), &cancel)
             .unwrap();
-        let issuer = foreground.auth.issuer();
-        let caller = issuer.authenticate_runtime(&raw, &request).unwrap();
         let live = PublicationScope::project(&selected.0, selected.1).unwrap();
-
-        let authority = ProjectRecordAuthority::new(issuer);
-        let admission = authority
-            .admit_authenticated_read(
-                &caller,
-                &request,
-                ScopeInput {
-                    installation: foreground.auth.installation(),
-                    project: Some(ProjectSelection {
-                        scope: &live,
-                        version: &selected.2,
-                    }),
-                    providers: &[],
-                    binding: NativeBinding::KiroV3,
-                    global_version: "",
-                },
-                ProjectReadModule::Knowledge,
-            )
+        let admission = foreground
+            .auth
+            .issuer()
+            .authenticate_runtime(&raw)
+            .unwrap()
+            .with_project(ProjectSelection {
+                scope: &live,
+                version: &selected.2,
+            })
             .unwrap();
         let policy =
             crate::foreground_tasks::task_policy(&foreground.policy, NativeBinding::KiroV3)
@@ -2722,7 +2573,6 @@ async fn imported_knowledge_cpu_search_fixture_with_live(
             export_native_knowledge_package(
                 &request,
                 &admission,
-                &caller,
                 &archive,
                 crate::foreground_knowledge::limits(&policy).unwrap(),
             )

@@ -3,14 +3,11 @@ use super::*;
 use crate::embedding_service::EmbeddingServiceError;
 use crate::memory_index_entry::Scope;
 use graphit_auth::{
-    ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation, ServicePurpose,
-    UserMemoryWriteOperation,
-    profile::{AiService, ProfileError, ProfileLimits},
-    store::AuthStore,
+    Permission, ServicePurpose, authorize,
+    profile::{AiService, ProfileError},
 };
 use graphit_core::{
     artifact_store::StoreOwner,
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
     config::{ConfigSnapshot, ConfigStore},
     module_settings::{Module, ModuleSettings},
     native_path::NativePath,
@@ -103,7 +100,6 @@ impl From<MemoryStoreError> for Failure {
         let code = match &cause {
             MemoryStoreError::Auth(_) => "access_denied",
             MemoryStoreError::Request(_) => "request_cancelled_or_expired",
-            MemoryStoreError::DifferentRequest => "different_original_request",
             MemoryStoreError::WrongAdmission => "wrong_admission",
             MemoryStoreError::LexicalIndexUnavailable(_) => "lexical_index_unavailable",
             MemoryStoreError::IndexConfirmed { .. }
@@ -302,9 +298,9 @@ async fn execute(
         .map_err(|error| Failure::new("request_cancelled_or_expired", error))?;
     let issuer = state.auth.issuer();
     let caller = if local {
-        issuer.authenticate_local(credential, &request)
+        issuer.authenticate_local(credential)
     } else {
-        issuer.authenticate_runtime(credential, &request)
+        issuer.authenticate_runtime(credential)
     }?;
     let config = selected_configuration(state, selection.map(|(paths, _, _)| paths), &request)?;
     if !ModuleSettings::resolve(&config)?.enabled(Module::Memory) {
@@ -328,23 +324,11 @@ async fn execute(
         }
         let live = PublicationScope::project(paths, *id)?;
 
-        let scope = ScopeInput {
-            installation: state.auth.installation(),
-            project: Some(ProjectSelection {
-                scope: &live,
-                version,
-            }),
-            providers: &[],
-            binding: state.policy.binding,
-            global_version: "",
-        };
-        let authority = ProjectRecordAuthority::new(issuer);
-        let write = authority.admit_authenticated_write(
-            &caller,
-            &request,
-            scope,
-            ProjectWriteOperation::Memory,
-        )?;
+        let write = caller.with_project(ProjectSelection {
+            scope: &live,
+            version,
+        })?;
+        authorize(&write, Permission::WriteMemory)?;
         let lexical = NativeMemoryStore::maintain_lexical_index(
             request.snapshot(),
             &write,
@@ -367,19 +351,17 @@ async fn execute(
         let result: Result<(), Failure> = async {
             if !no_corpus {
                 if let Some(resources) = model_resources(state, Some(paths), &request)? {
-                    let read = authority.admit_authenticated_read(&caller, &request, scope, ProjectReadModule::Memory)?;
-                    let mut service = issuer.capture_service(&caller, ServicePurpose::Embedding)?;
-                    let metadata = crate::embedding_service::metadata(&mut service, &resources.execution()).await?;
+                    let service = issuer.service(&write, ServicePurpose::Embedding)?;
+                    let metadata = crate::embedding_service::metadata(&service, &resources.execution()).await?;
                     let identity = crate::foreground_memory_jobs::MemoryJobResources::memory_identity(&metadata)?;
                     let model = MemoryEmbeddingModel::new(request.snapshot(), identity, state.policy.timeout)?;
                     let limits = model_limits(limits, &resources, &metadata)?;
-                    output["semantic"] = match model.index(&read, &write, limits.read, limits, resources.rpc_limits(), |operation| {
+                    output["semantic"] = match model.index(&write, limits.read, limits, resources.rpc_limits(), |operation| {
                         let resources = &resources;
                         let metadata = &metadata;
-                        let caller = &caller;
+                        let service = &service;
                         async move {
-                            let mut service = issuer.capture_service(caller, ServicePurpose::Embedding)?;
-                            resources.embed(&mut service, metadata, operation).await.map(|result| result.vectors)
+                            resources.embed(service, metadata, operation).await.map(|result| result.vectors)
                         }
                     }).await {
                         Ok(MemoryEmbeddingIndexRead::NoCorpus) => json!({"state":"no_corpus"}),
@@ -390,10 +372,9 @@ async fn execute(
                             return Err(failure);
                         }
                     };
-                    service.mode()?;
+                    service.check()?;
                 } else { output["semantic"] = json!({"state":"not_configured"}); }
             }
-            write.recheck()?;
             request.snapshot().check()?;
             if !state.live_projects.is_active(paths, *id, version)? { return Err(Failure::new("selection_unavailable", "PROJECT selection inactive")); }
             Ok(())
@@ -414,19 +395,14 @@ async fn execute(
             state.native_verifiers.as_deref(),
         )
         .await?;
-        let caller = if let Some(verifier) = &verifier {
-            caller.authenticate_native(verifier).await?
+        let write = if let Some(verifier) = &verifier {
+            issuer
+                .authenticate_native(&caller, verifier, &request)
+                .await?
         } else {
             caller
         };
-        let live = caller.user_memory_scope()?;
-        let scope = &live;
-        let write = issuer.admit_authenticated_user_memory_write(
-            &caller,
-            &request,
-            scope,
-            UserMemoryWriteOperation::Memory,
-        )?;
+        authorize(&write, Permission::MutateUser)?;
         let lexical = NativeUserMemoryStore::maintain_lexical_index(
             request.snapshot(),
             &write,
@@ -449,19 +425,17 @@ async fn execute(
         let result: Result<(), Failure> = async {
             if !no_corpus {
                 if let Some(resources) = model_resources(state, None, &request)? {
-                    let read = issuer.admit_authenticated_user_memory_read(&caller, &request, scope)?;
-                    let mut service = issuer.capture_service(&caller, ServicePurpose::Embedding)?;
-                    let metadata = crate::embedding_service::metadata(&mut service, &resources.execution()).await?;
+                    let service = issuer.service(&write, ServicePurpose::Embedding)?;
+                    let metadata = crate::embedding_service::metadata(&service, &resources.execution()).await?;
                     let identity = crate::foreground_memory_jobs::MemoryJobResources::memory_identity(&metadata)?;
                     let model = MemoryEmbeddingModel::new(request.snapshot(), identity, state.policy.timeout)?;
                     let limits = model_limits(limits, &resources, &metadata)?;
-                    output["semantic"] = match model.index_user(&read, &write, limits.read, limits, resources.rpc_limits(), |operation| {
+                    output["semantic"] = match model.index_user(&write, limits.read, limits, resources.rpc_limits(), |operation| {
                         let resources = &resources;
                         let metadata = &metadata;
-                        let caller = &caller;
+                        let service = &service;
                         async move {
-                            let mut service = issuer.capture_service(caller, ServicePurpose::Embedding)?;
-                            resources.embed(&mut service, metadata, operation).await.map(|result| result.vectors)
+                            resources.embed(service, metadata, operation).await.map(|result| result.vectors)
                         }
                     }).await {
                         Ok(UserMemoryEmbeddingIndexRead::NoCorpus) => json!({"state":"no_corpus"}),
@@ -472,10 +446,9 @@ async fn execute(
                             return Err(failure);
                         }
                     };
-                    service.mode()?;
+                    service.check()?;
                 } else { output["semantic"] = json!({"state":"not_configured"}); }
             }
-            write.recheck()?;
             request.snapshot().check()?;
             Ok(())
         }.await;
@@ -536,30 +509,13 @@ fn model_resources(
     let StoreOwner::Installation { .. } = state.auth.installation().owner() else {
         return Err(Failure::new("access_denied", "installation owner invalid"));
     };
-    // This is only the SDK's readonly configuration capture. Caller authority is
-    // admitted separately, and the eventual service lease rechecks its binding.
-    let hub = &state.policy.native_install.hub;
-    let content = hub.content();
-    let store = AuthStore::new(
-        AuthDocumentStore::new(
-            state.policy.installation.root().to_owned(),
-            AuthDocumentLimits::new(content.max_input_bytes).map_err(Failure::operation)?,
-            request.snapshot(),
-        )
-        .map_err(Failure::operation)?,
-        ProfileLimits {
-            bytes: content.max_input_bytes,
-            nodes: content.max_nodes,
-            scalar_bytes: content.max_scalar_bytes,
-            collection_entries: content.max_collection_entries,
-            providers: content.max_collection_entries,
-            profiles: content.max_collection_entries,
-        },
-        request,
-    )
-    .map_err(Failure::operation)?;
-    let snapshot = store.load(request).map_err(Failure::operation)?;
-    let service = match snapshot.document().active(request) {
+    let snapshot = state
+        .auth
+        .issuer()
+        .store()
+        .load()
+        .map_err(Failure::operation)?;
+    let service = match snapshot.document().active() {
         Ok((provider, _)) => {
             provider
                 .config()

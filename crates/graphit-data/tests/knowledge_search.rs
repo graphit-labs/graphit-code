@@ -1,6 +1,5 @@
 //! Real admissions, physical pins and Markdown FTS; no heads-as-search substitute.
 use crate::knowledge_reference_fixture as support;
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};
 use graphit_core::file_lock::Cancellation;
 use graphit_data::{knowledge_document_projection as h, knowledge_index::*, knowledge_search::*};
 use std::{collections::BTreeSet, error::Error};
@@ -27,7 +26,7 @@ fn literal_preview(
 }
 async fn query_native_knowledge_search(
     original: &std::sync::Arc<graphit_core::file_io::SnapshotContext>,
-    read: &graphit_auth::ProjectReadAdmission<'_>,
+    read: &graphit_auth::Principal,
     capture: &KnowledgeSearchCapture,
     query: KnowledgeLexicalQuery<'_>,
     limits: KnowledgeSearchLimits,
@@ -70,13 +69,8 @@ async fn lexical_all_matches_are_paged_with_literal_body_and_missing_projection(
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let read = f.principal();
+    let write = f.principal();
     assert!(matches!(
         capture_native_knowledge_search(ctx.snapshot(), &read, read_limits()).await?,
         KnowledgeSearchRead::NoCorpus
@@ -171,13 +165,8 @@ async fn cursors_bind_query_preview_selection_and_actual_generation() -> Result<
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let read = f.principal();
+    let write = f.principal();
     let fields: Vec<_> = ["a", "b", "c", "d"]
         .iter()
         .map(|slug| {
@@ -289,13 +278,8 @@ async fn limits_and_original_cancellation_fail_without_a_healthy_page() -> Resul
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let read = f.principal();
+    let write = f.principal();
     let mut field = page("a", &[]);
     field.body = Some("nebula body-tail");
     let fields = [field];
@@ -353,17 +337,8 @@ async fn corrupt_unmatched_tail_and_duplicate_slug_are_rejected_at_capture()
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let read =
-            auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-        let write = auth.admit_authenticated_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            ProjectWriteOperation::Knowledge,
-        )?;
+        let read = f.principal();
+        let write = f.principal();
         let mut a = page("a", &[]);
         a.body = Some("nebula valid match");
         let mut b = page("b", &[]);
@@ -449,14 +424,11 @@ async fn named_and_inherited_search_preserve_actual_branch_observations()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::with_version(&ctx, "search-named");
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
+    let issuer = f.issuer();
     let scope = f.scope();
-    let branch = scope.project.unwrap().version.lance_branch();
-    let read = auth.admit_authenticated_read(&caller, &ctx, scope, ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, scope, ProjectWriteOperation::Knowledge)?;
+    let branch = scope.version.lance_branch();
+    let read = issuer.installation_principal().with_project(scope)?;
+    let write = issuer.installation_principal().with_project(scope)?;
     let mut field = page("a", &[]);
     field.body = Some("nebula branch body");
     let fields = [field];
@@ -529,13 +501,7 @@ async fn standalone_terminal_guard_cancellation_never_delivers_a_page() -> Resul
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let write = f.principal();
     let prepared = h::prepare(ctx.snapshot(), &[], &[], hlimits())?;
     let published =
         publish_native_authored(ctx.snapshot(), &write, &prepared, write_limits()).await?;
@@ -549,7 +515,6 @@ async fn standalone_terminal_guard_cancellation_never_delivers_a_page() -> Resul
         query(None, false),
         limits(),
         || {
-            read.recheck()?;
             calls.fetch_add(1, Ordering::SeqCst);
             Ok(())
         },
@@ -565,7 +530,6 @@ async fn standalone_terminal_guard_cancellation_never_delivers_a_page() -> Resul
         query(None, false),
         limits(),
         || {
-            read.recheck()?;
             if calls.fetch_add(1, Ordering::SeqCst) + 1 == terminal {
                 cancel.cancel();
             }
@@ -596,17 +560,8 @@ async fn source_only_cursor_keeps_generation_batches_removed_and_terminal_guards
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let read =
-            auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-        let write = auth.admit_authenticated_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            ProjectWriteOperation::Knowledge,
-        )?;
+        let read = f.principal();
+        let write = f.principal();
         let literal = "# Source\r\n\r\n**ação** 日本語 🦀\nbody-tail\n";
         let mut pages = [page("a", &[]), page("b", &[]), page("c", &[])];
         for page in &mut pages {
@@ -709,19 +664,6 @@ async fn source_only_cursor_keeps_generation_batches_removed_and_terminal_guards
                 .join("knowledge/embeddings.lance")
                 .exists()
         );
-        let foreign_cancel = Cancellation::default();
-        let foreign = request(&foreign_cancel);
-        assert!(
-            capture
-                .validate_export_destination(foreign.snapshot(), &read, &outside)
-                .is_err()
-        );
-        assert!(
-            capture
-                .next_documents(foreign.snapshot(), &read)
-                .await
-                .is_err()
-        );
         let store = graphit_data::lance_module_store::LanceModuleStore::open(
             &published.default.corpus_uri,
             physical_schema(),
@@ -804,35 +746,18 @@ async fn knowledge_context_retains_source_pin_without_rows_and_preserves_request
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::with_version(&ctx, "feature/live-context");
-    let issuer = f.issuer_permissions(
-        &ctx,
-        &[
-            graphit_auth::Permission::Read(graphit_core::module_settings::Module::Knowledge),
-            graphit_auth::Permission::MutateModule(
-                graphit_core::module_settings::Module::Knowledge,
-            ),
-            graphit_auth::Permission::Read(graphit_core::module_settings::Module::Task),
-        ],
-    );
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority.admit_authenticated_read(
-        &caller,
-        &ctx,
-        f.scope(),
-        ProjectReadModule::Knowledge,
-    )?;
+    let issuer = f.issuer_permissions(&[
+        graphit_auth::Permission::Read(graphit_core::module_settings::Module::Knowledge),
+        graphit_auth::Permission::MutateModule(graphit_core::module_settings::Module::Knowledge),
+        graphit_auth::Permission::Read(graphit_core::module_settings::Module::Task),
+    ]);
+    let read = issuer.installation_principal().with_project(f.scope())?;
     assert!(
         capture_native_knowledge_context(ctx.snapshot(), &read)
             .await?
             .is_none()
     );
-    let write = authority.admit_authenticated_write(
-        &caller,
-        &ctx,
-        f.scope(),
-        ProjectWriteOperation::Knowledge,
-    )?;
+    let write = issuer.installation_principal().with_project(f.scope())?;
     let rows = h::prepare(ctx.snapshot(), &[page("context", &[])], &[], hlimits())?;
     let first = publish_native_authored(ctx.snapshot(), &write, &rows, write_limits()).await?;
     let captured = capture_native_knowledge_context(ctx.snapshot(), &read)
@@ -844,7 +769,7 @@ async fn knowledge_context_retains_source_pin_without_rows_and_preserves_request
     );
     assert_eq!(
         captured.generation().physical_branch.as_deref(),
-        Some(f.scope().project.unwrap().version.lance_branch().as_str())
+        Some(f.scope().version.lance_branch().as_str())
     );
     captured.recheck(ctx.snapshot(), &read)?;
     let selected = captured
@@ -877,21 +802,17 @@ async fn knowledge_context_retains_source_pin_without_rows_and_preserves_request
             .map(|source| source.slug.as_str()),
         Some("context")
     );
-    let foreign_cancel = Cancellation::default();
-    let foreign = request(&foreign_cancel);
-    assert!(matches!(
-        captured.recheck(foreign.snapshot(), &read),
-        Err(KnowledgeEmbeddingError::Index(
-            KnowledgeIndexError::DifferentRequest
-        ))
-    ));
-    let wrong =
-        authority.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Task)?;
+    let wrong = f
+        .issuer_permissions(&[graphit_auth::Permission::Read(
+            graphit_core::module_settings::Module::Task,
+        )])
+        .installation_principal()
+        .with_project(f.scope())?;
     assert!(matches!(
         captured.recheck(ctx.snapshot(), &wrong),
-        Err(KnowledgeEmbeddingError::Index(
-            KnowledgeIndexError::WrongAdmission
-        ))
+        Err(KnowledgeEmbeddingError::Index(KnowledgeIndexError::Auth(
+            graphit_auth::AuthError::Denied
+        )))
     ));
     captured.recheck(ctx.snapshot(), &read)?;
     cancel.cancel();

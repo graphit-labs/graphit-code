@@ -1,6 +1,6 @@
 use super::{automatic, history, native, read, rows, write, *};
 use crate::reference_projection::LogicalScope;
-use graphit_auth::ProjectWriteAdmission;
+use graphit_auth::Principal;
 use graphit_core::{file_io::SnapshotContext, project_identity::ProjectId};
 use std::{
     sync::Arc,
@@ -219,7 +219,7 @@ pub(super) fn validate_event(
 pub(super) async fn lookup(
     capture: &write::WritePin,
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     id: MemoryId,
     operation: &MemoryMutation,
     limits: MemoryStoreWriteLimits,
@@ -245,7 +245,7 @@ pub(super) async fn lookup(
 pub(super) async fn lookup_attempt(
     pin: &graphit_data::lance_branch_store::BranchSnapshot,
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     key: &str,
     limits: MemoryStoreWriteLimits,
     before: impl Fn() -> Result<(), MemoryStoreError>,
@@ -297,7 +297,7 @@ impl NativeMemoryStore {
     /// unchanged update returns the current Memory without writing.
     pub async fn update(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         id: MemoryId,
         input: UpdateMemory,
         limits: MemoryStoreWriteLimits,
@@ -320,7 +320,7 @@ impl NativeMemoryStore {
     /// Archive the current state and tombstone it.
     pub async fn delete(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         id: MemoryId,
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
@@ -336,7 +336,7 @@ impl NativeMemoryStore {
     }
     pub(super) async fn reobserve_mutation_with_policy(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectWriteAdmission<'_>,
+        admission: &Principal,
         id: MemoryId,
         operation: MemoryMutation,
         limits: MemoryStoreWriteLimits,
@@ -359,7 +359,7 @@ impl NativeMemoryStore {
 }
 pub(super) async fn mutate(
     original: &Arc<SnapshotContext>,
-    admission: &ProjectWriteAdmission<'_>,
+    admission: &Principal,
     id: MemoryId,
     mut operation: MemoryMutation,
     limits: MemoryStoreWriteLimits,

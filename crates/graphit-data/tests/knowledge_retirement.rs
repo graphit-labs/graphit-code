@@ -5,27 +5,20 @@ use graphit_auth::*;
 use graphit_auth::{profile::ProfileLimits, store::AuthStore};
 use graphit_core::{
     artifact_store::PublicationScope,
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
     brand::Brand,
     file_io::SnapshotContext,
     file_lock::Cancellation,
     installation_identity::InstallationId,
     module_settings::Module,
-    native_path::NativePath,
     project_paths::{InstallationPaths, ProjectPaths},
     runtime_key::RuntimeKeyOwner,
     version_context::{Checkout, VersionContext},
 };
 use graphit_data::knowledge_embeddings::*;
 use graphit_data::{knowledge_document_projection as h, knowledge_index::*};
-use graphit_hub::{
-    ArtifactType, NativeBinding, ProjectionLimits, SourceOrigin, SourceRecord, SourceRef,
-    native::{ContentLimits, Role, RoleCredentialReference},
-    policy::RequestContext,
-};
+use graphit_hub::{native::ContentLimits, policy::RequestContext};
 use std::{
     num::{NonZeroU32, NonZeroUsize},
-    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant, UNIX_EPOCH},
 };
@@ -48,13 +41,6 @@ fn request(cancel: &Cancellation) -> RequestContext<'_> {
     )
     .unwrap()
 }
-fn issuer_limits() -> IssuerLimits {
-    IssuerLimits {
-        max_permissions: 64,
-        max_scope_bytes: 65536,
-        max_parent_bearer_bytes: 1024,
-    }
-}
 fn permissions() -> Vec<Permission> {
     vec![
         Permission::Read(Module::Memory),
@@ -71,7 +57,6 @@ fn permissions() -> Vec<Permission> {
 
 struct Fixture {
     _dir: tempfile::TempDir,
-    root: PathBuf,
     runtime: Arc<RuntimeKeyOwner>,
     installation: PublicationScope,
 
@@ -123,7 +108,6 @@ impl Fixture {
 
         Self {
             _dir: dir,
-            root,
             runtime,
             installation,
 
@@ -136,151 +120,32 @@ impl Fixture {
     fn realm(&self) -> &PublicationScope {
         &self.installation
     }
-    fn scope(&self) -> ScopeInput<'_> {
+    fn scope(&self) -> ProjectSelection<'_> {
         self.scope_for(&self.version)
     }
-    fn scope_for<'a>(&'a self, version: &'a VersionContext) -> ScopeInput<'a> {
-        ScopeInput {
-            installation: self.realm(),
-            project: Some(ProjectSelection {
-                scope: &self.project,
-                version,
-            }),
-            providers: &[],
-            binding: NativeBinding::KiroV3,
-            global_version: "",
+    fn scope_for<'a>(&'a self, version: &'a VersionContext) -> ProjectSelection<'a> {
+        ProjectSelection {
+            scope: &self.project,
+            version,
         }
     }
-    fn issuer(&self, ctx: &RequestContext<'_>) -> RoleIssuer {
-        let paths = InstallationPaths::resolve(
-            self.installation.brand().clone(),
-            &self.root,
-            None,
-            Some(self.installation.owner_root()),
-        )
-        .unwrap();
-        let scope = PublicationScope::installation(
-            &paths,
-            InstallationId::new("local-installation").unwrap(),
-            [self.installation.owner_root().to_owned()],
-        )
-        .unwrap();
-        let physical = AuthDocumentStore::new(
-            scope.owner_root().to_owned(),
-            AuthDocumentLimits::new(4096).unwrap(),
-            ctx.snapshot(),
-        )
-        .unwrap();
-        let local = Arc::new(
-            AuthStore::new(
-                physical,
-                ProfileLimits {
-                    bytes: 4096,
-                    nodes: 4096,
-                    scalar_bytes: 256,
-                    collection_entries: 64,
-                    providers: 16,
-                    profiles: 16,
-                },
-                ctx,
-            )
-            .unwrap(),
-        );
-        let perms = permissions();
-        let source = SourceAuthorityPolicy {
-            ordinary: &perms,
-            administrative: &perms,
-            sessions: AdminSessionPolicy {
-                lifetime: Duration::from_secs(3600),
-                maximum: Duration::from_secs(3600),
-            },
+    fn issuer(&self) -> RoleIssuer {
+        self.issuer_permissions(&permissions())
+    }
+    fn issuer_permissions(&self, perms: &[Permission]) -> RoleIssuer {
+        let store =
+            AuthStore::new(self.installation.owner_root(), ProfileLimits::default()).unwrap();
+        let policy = AuthPolicy {
+            runtime: perms.to_vec(),
+            ..AuthPolicy::default()
         };
-        let policy = IssuerAuthorityPolicy::new(
-            source,
-            source,
-            issuer_limits(),
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 65536,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap();
-        RoleIssuer::new(
-            self.realm(),
-            self.runtime.clone(),
-            local,
-            policy,
-            TtlPolicy {
-                ttl: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-                refresh_margin: Duration::from_secs(120),
-            },
-            ctx,
-        )
-        .unwrap()
+        RoleIssuer::new(self.realm(), self.runtime.clone(), Arc::new(store), policy).unwrap()
     }
-    fn secret(&self) -> String {
-        std::fs::read_to_string(self.installation.owner_root().join("daemon/mcp.key")).unwrap()
-    }
-    fn issue(
-        &self,
-        issuer: &RoleIssuer,
-        parent: &AdminParent<'_>,
-    ) -> (RoleBearer, RoleCredentialReference) {
-        self.issue_for(issuer, parent, &self.version)
-    }
-    fn issue_for(
-        &self,
-        issuer: &RoleIssuer,
-        parent: &AdminParent<'_>,
-        version: &VersionContext,
-    ) -> (RoleBearer, RoleCredentialReference) {
-        self.issue_permissions(issuer, parent, version, &permissions())
-    }
-    fn issue_permissions(
-        &self,
-        issuer: &RoleIssuer,
-        parent: &AdminParent<'_>,
-        version: &VersionContext,
-        perms: &[Permission],
-    ) -> (RoleBearer, RoleCredentialReference) {
-        let source = SourceRef::restore(
-            SourceRecord {
-                remote_file_origin: None,
-                archive_sha256: None,
-                origin: SourceOrigin::LocalLink,
-                producer: "01KSH1CRFFG8Z74B5ZS78WW808".parse().unwrap(),
-                artifact_type: ArtifactType::Agent,
-                id: format!("roles/coordinator-{}", version.version()),
-                physical_id: None,
-                version: "1.0.0".into(),
-                root: NativePath::new(self.root.clone()).unwrap(),
-            },
-            ProjectionLimits::new(128, 32, 128, 32).unwrap(),
-        )
-        .unwrap();
-        let definition = RoleDefinition::new(
-            Role::Coordinator,
-            &source,
-            NativeBinding::KiroV3,
-            perms,
-            [1; 32],
-            issuer_limits(),
-        )
-        .unwrap();
-        let reference = definition.reference().clone();
-        issuer.register_definition(parent, definition).unwrap();
-        let run = issuer
-            .start_run(parent, &self.scope_for(version), Duration::from_secs(3600))
-            .unwrap();
-        let bearer = issuer
-            .issue(parent, &run, &reference, perms, &self.scope_for(version))
-            .unwrap();
-        (bearer, reference)
+    fn principal(&self) -> Principal {
+        self.issuer()
+            .installation_principal()
+            .with_project(self.scope())
+            .unwrap()
     }
 }
 fn content() -> KnowledgeIndexContentLimits {
@@ -349,31 +214,7 @@ fn native_test(future: impl std::future::Future<Output = ()> + Send + 'static) {
         .join()
         .unwrap();
 }
-macro_rules! setup {
-    ($f:ident,$ctx:ident,$issuer:ident,$authority:ident,$write:ident, $grant:ident, $bearer:ident, $reference:ident) => {
-        let $issuer = $f.issuer(&$ctx);
-        let caller = $issuer.authenticate_runtime(&$f.secret(), &$ctx).unwrap();
-        let admin = $issuer.bootstrap_admin(&caller).unwrap();
-        let parent = $issuer.admin_parent(&caller, &admin).unwrap();
-        let ($bearer, $reference) = $f.issue(&$issuer, &parent);
-        let $grant = $issuer
-            .verify(
-                $bearer.expose_for_transport(),
-                &$reference,
-                $f.scope(),
-                &$ctx,
-            )
-            .unwrap();
-        let $authority = ProjectRecordAuthority::new(&$issuer);
-        let $write = $authority
-            .admit_write(&$grant, &$ctx, ProjectWriteOperation::Knowledge)
-            .unwrap();
-    };
-}
-async fn publish(
-    ctx: &RequestContext<'_>,
-    write: &ProjectWriteAdmission<'_>,
-) -> KnowledgeFirstPublication {
+async fn publish(ctx: &RequestContext<'_>, write: &Principal) -> KnowledgeFirstPublication {
     let docs = [page("literal-default", &[])];
     let prepared = h::prepare(ctx.snapshot(), &docs, &[], hlimits()).unwrap();
     publish_native_authored(ctx.snapshot(), write, &prepared, write_limits())
@@ -382,8 +223,8 @@ async fn publish(
 }
 async fn publish_semantic(
     ctx: &RequestContext<'_>,
-    write: &ProjectWriteAdmission<'_>,
-    read: &ProjectReadAdmission<'_>,
+    write: &Principal,
+    read: &Principal,
 ) -> KnowledgeGeneration {
     let KnowledgeEmbeddingRead::Published(capture) =
         capture_knowledge_embedding_corpus(ctx.snapshot(), read, read_limits())
@@ -502,12 +343,10 @@ fn index_retirement_named_retirement_preserves_default_sibling_and_other_corpus(
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::with_version(&ctx, "A");
-        setup!(f, ctx, issuer, authority, write, grant, bearer, reference);
+        let write = f.principal();
         let first = publish(&ctx, &write).await;
         let uri = &first.default.corpus_uri;
-        let read = authority
-            .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
-            .unwrap();
+        let read = f.principal();
         let semantic = publish_semantic(&ctx, &write, &read).await;
         assert_eq!(semantic.corpus_uri, *uri);
         assert_eq!(
@@ -551,9 +390,7 @@ fn index_retirement_named_retirement_preserves_default_sibling_and_other_corpus(
             std::fs::read(other.join("untouched")).unwrap(),
             b"other corpus sentinel"
         );
-        let read = authority
-            .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
-            .unwrap();
+        let read = f.principal();
         let KnowledgeIndexRead::Published {
             generation,
             documents,
@@ -584,7 +421,7 @@ fn index_retirement_absence_is_exact_and_never_creates_corpus() {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::with_version(&ctx, "A");
-        setup!(f, ctx, issuer, authority, write, grant, bearer, reference);
+        let write = f.principal();
         let knowledge = f.project.runtime_root().join("knowledge");
         assert_eq!(
             retire_native_knowledge_index(ctx.snapshot(), &write)
@@ -615,12 +452,12 @@ fn index_retirement_absence_is_exact_and_never_creates_corpus() {
 }
 
 #[test]
-fn index_retirement_authority_original_default_and_initial_cancel_guard_effects() {
+fn index_retirement_default_and_initial_cancel_guard_effects() {
     native_test(async {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx);
-        setup!(f, ctx, issuer, authority, write, grant, bearer, reference);
+        let write = f.principal();
         let first = publish(&ctx, &write).await;
         let before = image(&first.default.corpus_uri, None).await;
         let e = retire_native_knowledge_index(ctx.snapshot(), &write)
@@ -632,33 +469,6 @@ fn index_retirement_authority_original_default_and_initial_cancel_guard_effects(
                 graphit_data::lance_branch_store::BranchError::DefaultSnapshot
             )
         ));
-        let foreign = Arc::new(SnapshotContext::new(
-            ctx.snapshot().required_deadline().unwrap(),
-            cancel.clone(),
-        ));
-        let e = retire_native_knowledge_index(&foreign, &write)
-            .await
-            .unwrap_err();
-        assert!(matches!(e.error(), KnowledgeIndexError::DifferentRequest));
-        let task = authority
-            .admit_write(&grant, &ctx, ProjectWriteOperation::Task)
-            .unwrap();
-        let e = retire_native_knowledge_index(ctx.snapshot(), &task)
-            .await
-            .unwrap_err();
-        assert!(matches!(e.error(), KnowledgeIndexError::WrongAdmission));
-        let other =
-            VersionContext::select(&f.paths, Checkout::NonGit, "foreign", None, "").unwrap();
-        assert!(
-            issuer
-                .verify(
-                    bearer.expose_for_transport(),
-                    &reference,
-                    f.scope_for(&other),
-                    &ctx
-                )
-                .is_err()
-        );
         cancel.cancel();
         let e = retire_native_knowledge_index(ctx.snapshot(), &write)
             .await
@@ -675,7 +485,7 @@ fn index_retirement_tag_conflict_keeps_actual_sdk_cause_without_confirmation() {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::with_version(&ctx, "A");
-        setup!(f, ctx, issuer, authority, write, grant, bearer, reference);
+        let write = f.principal();
         let first = publish(&ctx, &write).await;
         let sdk = lance::dataset::builder::DatasetBuilder::from_uri(&first.default.corpus_uri)
             .load()
@@ -715,31 +525,21 @@ fn index_retirement_permission_denial_prevents_effects() {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::with_version(&ctx, "A");
-        setup!(f, ctx, issuer, authority, write, grant, bearer, reference);
+        let write = f.principal();
         let first = publish(&ctx, &write).await;
         let before = image(&first.default.corpus_uri, Some(&f.version.lance_branch())).await;
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-        let admin = issuer.bootstrap_admin(&caller).unwrap();
-        let parent = issuer.admin_parent(&caller, &admin).unwrap();
-        let (read_bearer, read_reference) = f.issue_permissions(
-            &issuer,
-            &parent,
-            &f.version,
-            &[Permission::Read(Module::Knowledge)],
-        );
-        let read_grant = issuer
-            .verify(
-                read_bearer.expose_for_transport(),
-                &read_reference,
-                f.scope(),
-                &ctx,
-            )
+        let read_only = f
+            .issuer_permissions(&[Permission::Read(Module::Knowledge)])
+            .installation_principal()
+            .with_project(f.scope())
             .unwrap();
-        assert!(
-            authority
-                .admit_write(&read_grant, &ctx, ProjectWriteOperation::Knowledge)
-                .is_err()
-        );
+        let e = retire_native_knowledge_index(ctx.snapshot(), &read_only)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            e.error(),
+            KnowledgeIndexError::Auth(AuthError::Denied)
+        ));
         assert_eq!(
             image(&first.default.corpus_uri, Some(&f.version.lance_branch())).await,
             before
@@ -753,7 +553,7 @@ fn index_retirement_writer_wait_cancellation_and_deadline_preserve_branch_and_re
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::with_version(&ctx, "A");
-        setup!(f, ctx, issuer, authority, write, grant, bearer, reference);
+        let write = f.principal();
         let first = publish(&ctx, &write).await;
         let store = {
             let path = f
@@ -793,21 +593,7 @@ fn index_retirement_writer_wait_cancellation_and_deadline_preserve_branch_and_re
             Instant::now() + Duration::from_millis(500),
         )
         .unwrap();
-        let deadline_grant = issuer
-            .verify(
-                bearer.expose_for_transport(),
-                &reference,
-                f.scope(),
-                &deadline_ctx,
-            )
-            .unwrap();
-        let deadline_write = authority
-            .admit_write(
-                &deadline_grant,
-                &deadline_ctx,
-                ProjectWriteOperation::Knowledge,
-            )
-            .unwrap();
+        let deadline_write = f.principal();
         let e = retire_native_knowledge_index(deadline_ctx.snapshot(), &deadline_write)
             .await
             .unwrap_err();
@@ -845,11 +631,9 @@ fn index_retirement_tag_conflict_preserves_documents_and_vectors_together() {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::with_version(&ctx, "A");
-        setup!(f, ctx, issuer, authority, write, grant, bearer, reference);
+        let write = f.principal();
         let first = publish(&ctx, &write).await;
-        let read = authority
-            .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
-            .unwrap();
+        let read = f.principal();
         let generation = publish_semantic(&ctx, &write, &read).await;
         assert_eq!(generation.corpus_uri, first.default.corpus_uri);
         let branch = f.version.lance_branch();

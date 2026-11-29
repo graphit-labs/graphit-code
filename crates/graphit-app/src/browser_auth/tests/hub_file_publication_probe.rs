@@ -1,12 +1,9 @@
 //! Retained genuine SourcePROJECT fixture for the new React publication journey.
 use super::*;
-use graphit_auth::{
-    CredentialSource, Permission, RemoteServiceBindingInput, ServiceOrigin, ServicePurpose,
-    ServiceRuleInput,
-};
+use graphit_auth::Permission;
 use graphit_core::{brand::Brand, module_settings::Module};
 use graphit_hub::NativeBinding;
-use hub_file_publication::{FILE_ID, ONE, administrators, resource, trust_source_projects};
+use hub_file_publication::{FILE_ID, ONE, administrators, resource};
 use sha2::{Digest, Sha256};
 use std::io::Write;
 
@@ -39,8 +36,7 @@ async fn real_web_project_file_publication_browser_probe() {
         Brand::default(),
         NativeBinding::KiroV3,
         &["web-publication-source"],
-        &[],
-        (None, Some("broker")),
+        &["broker"],
     );
     checked(
         source_owner.server.shutdown().await,
@@ -56,37 +52,9 @@ async fn real_web_project_file_publication_browser_probe() {
     let mut credentials_created = false;
     let mut upload_created = false;
     let observed = std::panic::AssertUnwindSafe(Box::pin(async {
-        let rules: Vec<_> = [ServicePurpose::HubRead, ServicePurpose::HubWrite]
-            .into_iter()
-            .map(|purpose| ServiceRuleInput::Remote {
-                origin: ServiceOrigin::Web,
-                binding: RemoteServiceBindingInput::Broker {
-                    provider: "broker",
-                    purpose,
-                    endpoint: wire(&broker.ready, "endpoint"),
-                    resource: None,
-                },
-                credential: CredentialSource::IncomingBearer,
-                incoming: None,
-            })
-            .collect();
-        let mut fixture = crate::source_server::test_fixture::fixture_with_web_read_providers(
-            &[Permission::Read(Module::Hub), Permission::Configure],
-            &[Permission::ManageAuthProfiles],
-            Brand::default(),
-            NativeBinding::KiroV3,
-            &["web-installation"],
-            &rules,
-            (None, Some("broker")),
-        );
-        drop(rules);
+        let mut fixture = crate::source_server::test_fixture::fixture_with_web_read_providers(&[Permission::Read(Module::Hub), Permission::Configure], &[Permission::ManageAuthProfiles], Brand::default(), NativeBinding::KiroV3, &["web-installation"], &["broker"]);
         fixture.projects = Arc::clone(&source_owner.projects);
         fixture_owner = Some(fixture);
-        trust_source_projects(
-            fixture_owner
-                .as_ref()
-                .expect("retained source registration owner"),
-        );
         let fixture = fixture_owner
             .take()
             .expect("Source owner handed to configuration");

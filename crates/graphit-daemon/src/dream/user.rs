@@ -1,6 +1,6 @@
-//! A USER-only recipe cursor bound to real per-operation admissions.
+//! A USER-only recipe cursor bound to one USER identity.
 use super::{AppliedOperation, recipe};
-use graphit_auth::{UserReadAdmission, UserWriteAdmission};
+use graphit_auth::Principal;
 use graphit_core::{artifact_store::StoreOwner, brand::Brand, file_io::SnapshotContext};
 use graphit_records::{
     memory_store::{AutomaticDeleteOutcome, MemoryStoreError, MemoryStoreWriteLimits},
@@ -8,7 +8,7 @@ use graphit_records::{
 };
 use std::sync::Arc;
 
-/// Owns recipe data and its logical USER identity, not an admission or principal.
+/// Owns recipe data and its logical USER identity, not a principal.
 pub struct UserApplication {
     recipe: recipe::PreparedRecipe,
     owner: StoreOwner,
@@ -20,9 +20,9 @@ pub struct UserApplication {
 impl UserApplication {
     pub fn new(
         recipe: recipe::PreparedRecipe,
-        read: &UserReadAdmission<'_>,
+        principal: &Principal,
     ) -> Result<Self, MemoryStoreError> {
-        let user = read.user()?;
+        let user = principal.user()?;
         if !matches!(user.owner(), StoreOwner::User { .. }) {
             return Err(MemoryStoreError::WrongAdmission);
         }
@@ -44,43 +44,32 @@ impl UserApplication {
     fn check(
         &self,
         original: &Arc<SnapshotContext>,
-        read: &UserReadAdmission<'_>,
-        write: &UserWriteAdmission<'_>,
+        principal: &Principal,
     ) -> Result<(), MemoryStoreError> {
         original.check()?;
-        read.recheck()?;
-        write.recheck()?;
-        let r = read.user()?;
-        let w = write.user()?;
-        if r.owner() != &self.owner
-            || w.owner() != &self.owner
-            || r.brand() != &self.brand
-            || w.brand() != &self.brand
-            || !Arc::ptr_eq(read.request()?.snapshot(), original)
-            || !Arc::ptr_eq(write.request()?.snapshot(), original)
-        {
+        let user = principal.user()?;
+        if user.owner() != &self.owner || user.brand() != &self.brand {
             return Err(MemoryStoreError::WrongAdmission);
         }
         Ok(())
     }
     /// The SDK observes a first attempt under its writer before any mutation.
-    /// A retained attempt is reobserved under fresh legitimate USER admissions.
+    /// A retained attempt is reobserved before any replay.
     /// A refusal or receipt advances the cursor; an uncertain effect retains it.
     pub async fn apply(
         &mut self,
         original: &Arc<SnapshotContext>,
-        read: &UserReadAdmission<'_>,
-        write: &UserWriteAdmission<'_>,
+        principal: &Principal,
         limits: MemoryStoreWriteLimits,
     ) -> Result<(), MemoryStoreError> {
-        self.check(original, read, write)?;
+        self.check(original, principal)?;
         if limits.max_input_bytes < self.recipe.maximum {
             return Err(MemoryStoreError::Invalid(
                 "recipe exceeds captured write policy",
             ));
         }
         while let Some(operation) = self.recipe.operations.get(self.next) {
-            self.check(original, read, write)?;
+            self.check(original, principal)?;
             let reobserve = self.attempted;
             self.attempted = true;
             let receipt = match operation {
@@ -88,8 +77,7 @@ impl UserApplication {
                     let observed = if reobserve {
                         NativeUserMemoryStore::reobserve_automatic_fold(
                             original,
-                            read,
-                            write,
+                            principal,
                             input.clone(),
                             limits,
                         )
@@ -102,8 +90,7 @@ impl UserApplication {
                         None => {
                             NativeUserMemoryStore::automatic_fold(
                                 original,
-                                read,
-                                write,
+                                principal,
                                 input.clone(),
                                 limits,
                             )
@@ -115,8 +102,7 @@ impl UserApplication {
                     let observed = if reobserve {
                         NativeUserMemoryStore::reobserve_automatic_delete(
                             original,
-                            read,
-                            write,
+                            principal,
                             *id,
                             input.clone(),
                             limits,
@@ -130,8 +116,7 @@ impl UserApplication {
                         None => {
                             NativeUserMemoryStore::automatic_delete(
                                 original,
-                                read,
-                                write,
+                                principal,
                                 *id,
                                 input.clone(),
                                 limits,
@@ -145,6 +130,6 @@ impl UserApplication {
             self.next += 1;
             self.attempted = false;
         }
-        self.check(original, read, write)
+        self.check(original, principal)
     }
 }

@@ -16,31 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 macro_rules! incoming {
-    ($f:ident,$ctx:ident,$verifier:ident,$proof:ident,$read:ident,$write:ident) => {
-        let $verifier = $f.server.verifier(true, $f.provider_revision(&$ctx));
-        let raw = $f.server.token(SUBJECT, RESOURCE, now_seconds() + 600);
-        let $proof = $verifier
-            .verify(
-                &raw,
-                graphit_auth::broker::BrokerRequestContext::new($ctx.snapshot()),
-            )
-            .await
-            .unwrap();
-        let $read = $f
-            .issuer
-            .admit_incoming_user_memory_read(&$proof, &$verifier, &$ctx, "service", $f.scope())
-            .unwrap();
-        let $write = $f
-            .issuer
-            .admit_incoming_user_memory_write(
-                &$proof,
-                &$verifier,
-                &$ctx,
-                "service",
-                $f.scope(),
-                graphit_auth::UserMemoryWriteOperation::Memory,
-            )
-            .unwrap();
+    ($f:ident,$ctx:ident,$read:ident,$write:ident) => {
+        let $read = $f.incoming(&$ctx).await;
+        let $write = $read.clone();
     };
 }
 fn identity(config: u8, dimensions: u32) -> MemoryEmbeddingIdentity {
@@ -101,7 +79,7 @@ fn owner(f: &Fixture) -> UserMemoryOwner {
 async fn documents(
     c: &mut UserMemoryEmbeddingCorpus,
     ctx: &graphit_hub::policy::RequestContext<'_>,
-    read: &graphit_auth::UserReadAdmission<'_>,
+    read: &graphit_auth::Principal,
 ) -> Vec<MemoryEmbeddingDocument> {
     let mut all = vec![];
     while let Some(batch) = c.next_documents(ctx.snapshot(), read).await.unwrap() {
@@ -115,7 +93,7 @@ async fn user_semantic_four_states_default_pin_no_birth_and_recovery_binding() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     assert!(matches!(
         NativeUserMemoryStore::capture_embeddings(
             ctx.snapshot(),
@@ -255,7 +233,7 @@ async fn user_semantic_four_states_default_pin_no_birth_and_recovery_binding() {
     assert_eq!(result[0].current, memory);
     assert_eq!(result[0].distance, 0.);
     let absent = Fixture::new(&ctx).await;
-    incoming!(absent, ctx, av, ap, _ar, aw);
+    incoming!(absent, ctx, _ar, aw);
     assert!(
         NativeUserMemoryStore::resolve_embeddings(ctx.snapshot(), &aw, &p.recovery_key)
             .await
@@ -271,7 +249,7 @@ async fn user_emitted_chunks_partial_coverage_existing_retry_and_exact_owner25_r
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let a = NativeUserMemoryStore::create(ctx.snapshot(), &write, input("chunk-a"), write_limits())
         .await
         .unwrap();
@@ -427,7 +405,7 @@ async fn user_archive_distance_ties_collapse_filters_and_deleted_history_are_exp
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let mut authored = input("ranking-a");
     authored.attributes.mandatory = false;
     let a = NativeUserMemoryStore::create(ctx.snapshot(), &write, authored, write_limits())
@@ -690,7 +668,7 @@ async fn user_attachment_emission_fingerprint_shape_duplicates_and_exact_vector_
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let memory =
         NativeUserMemoryStore::create(ctx.snapshot(), &write, input("allowlist"), write_limits())
             .await
@@ -824,7 +802,7 @@ async fn user_immutable_old_sources_and_new_config_dimensions_require_current_co
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let first = NativeUserMemoryStore::create(
         ctx.snapshot(),
         &write,
@@ -941,12 +919,11 @@ async fn user_immutable_old_sources_and_new_config_dimensions_require_current_co
 }
 
 #[tokio::test]
-async fn user_capture_guards_owner_original_config_cancel_deadline_and_fenced_write_deny() {
-    use graphit_auth::broker::BrokerRequestContext;
+async fn user_capture_guards_owner_permission_cancel_and_deadline() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::fenced(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     NativeUserMemoryStore::create(ctx.snapshot(), &write, input("guards"), write_limits())
         .await
         .unwrap();
@@ -960,23 +937,10 @@ async fn user_capture_guards_owner_original_config_cancel_deadline_and_fenced_wr
         .await
         .unwrap(),
     );
-    let foreign = request(&cancel);
-    assert!(c.next_documents(foreign.snapshot(), &read).await.is_err());
     let docs = documents(&mut c, &ctx, &read).await;
     let before = sdk::pin(&f).await.version();
-    assert!(
-        NativeUserMemoryStore::attach_embeddings(
-            foreign.snapshot(),
-            &write,
-            &c,
-            vec![attachment(&docs[0], vec![1., 0.])],
-            write_limits()
-        )
-        .await
-        .is_err()
-    );
     let other = Fixture::new(&ctx).await;
-    incoming!(other, ctx, ov, op, or, ow);
+    incoming!(other, ctx, or, ow);
     assert!(c.next_documents(ctx.snapshot(), &or).await.is_err());
     assert!(
         NativeUserMemoryStore::attach_embeddings(
@@ -990,69 +954,25 @@ async fn user_capture_guards_owner_original_config_cancel_deadline_and_fenced_wr
         .is_err()
     );
     assert!(!other.user.runtime_root().exists());
-    let fenced = f
-        .issuer
-        .admit_incoming_user_memory_write(
-            &proof,
-            &verifier,
-            &ctx,
-            "service",
-            f.scope(),
-            graphit_auth::UserMemoryWriteOperation::FencedMemory,
-        )
-        .unwrap();
-    assert!(
-        NativeUserMemoryStore::attach_embeddings(
-            ctx.snapshot(),
-            &fenced,
-            &c,
-            vec![attachment(&docs[0], vec![1., 0.])],
-            write_limits()
-        )
-        .await
-        .is_err()
-    );
     assert_eq!(sdk::pin(&f).await.version(), before);
     let denied = Fixture::with_permissions(&ctx, &[ALL[0]]).await;
-    let dv = denied.server.verifier(true, denied.provider_revision(&ctx));
-    let raw = denied.server.token(SUBJECT, RESOURCE, now_seconds() + 600);
-    let dp = dv
-        .verify(&raw, BrokerRequestContext::new(ctx.snapshot()))
-        .await
-        .unwrap();
-    assert!(
-        denied
-            .issuer
-            .admit_incoming_user_memory_read(&dp, &dv, &ctx, "service", denied.scope())
-            .is_err()
-    );
+    let denied_read = denied.incoming(&ctx).await;
+    assert!(matches!(
+        NativeUserMemoryStore::capture_embeddings(
+            ctx.snapshot(),
+            &denied_read,
+            identity(1, 2),
+            read_limits()
+        )
+        .await,
+        Err(MemoryStoreError::Auth(graphit_auth::AuthError::Denied))
+    ));
     assert!(!denied.user.runtime_root().exists());
-    for ending in [0, 1, 3] {
+    {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx).await;
-        let verifier = f.server.verifier(true, f.provider_revision(&ctx));
-        let seed_expiry = now_seconds() + 600;
-        let raw = f.server.token(SUBJECT, RESOURCE, seed_expiry);
-        let proof = verifier
-            .verify(&raw, BrokerRequestContext::new(ctx.snapshot()))
-            .await
-            .unwrap();
-        let read = f
-            .issuer
-            .admit_incoming_user_memory_read(&proof, &verifier, &ctx, "service", f.scope())
-            .unwrap();
-        let write = f
-            .issuer
-            .admit_incoming_user_memory_write(
-                &proof,
-                &verifier,
-                &ctx,
-                "service",
-                f.scope(),
-                graphit_auth::UserMemoryWriteOperation::Memory,
-            )
-            .unwrap();
+        incoming!(f, ctx, read, write);
         NativeUserMemoryStore::create(ctx.snapshot(), &write, input("invalidate"), write_limits())
             .await
             .unwrap();
@@ -1073,64 +993,13 @@ async fn user_capture_guards_owner_original_config_cancel_deadline_and_fenced_wr
             .unwrap()
             .remove(0);
         let before = sdk::pin(&f).await.version();
-        // Publish and capture with a durable proof before starting the expiry boundary.
-        let expiry = now_seconds() + if ending == 3 { 5 } else { 600 };
-        let raw = f.server.token(SUBJECT, RESOURCE, expiry);
-        let proof = verifier
-            .verify(&raw, BrokerRequestContext::new(ctx.snapshot()))
-            .await
-            .unwrap();
-        let read = f
-            .issuer
-            .admit_incoming_user_memory_read(&proof, &verifier, &ctx, "service", f.scope())
-            .unwrap();
-        let write = f
-            .issuer
-            .admit_incoming_user_memory_write(
-                &proof,
-                &verifier,
-                &ctx,
-                "service",
-                f.scope(),
-                graphit_auth::UserMemoryWriteOperation::Memory,
-            )
-            .unwrap();
         assert!(
             c.next_documents(ctx.snapshot(), &read)
                 .await
                 .unwrap()
-                .is_none(),
-            "the refreshed proof must remain valid for the original capture before invalidation"
+                .is_none()
         );
-        match ending {
-            0 => {
-                let result = f
-                    .store
-                    .mutate(f.store.load(&ctx).unwrap(), &ctx, |doc, ctx| {
-                        let p = doc.provider("service").unwrap();
-                        let revision = p.revision();
-                        let at = p.updated_at() + 1;
-                        let config = p.config().clone();
-                        doc.update_provider("service", config, doc.revision(), revision, at, ctx)
-                    })
-                    .unwrap();
-                assert_eq!(
-                    result,
-                    graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-                );
-            }
-            1 => cancel.cancel(),
-            3 => {
-                let end = std::time::UNIX_EPOCH + Duration::from_secs(expiry);
-                tokio::time::sleep(
-                    end.duration_since(std::time::SystemTime::now())
-                        .unwrap_or_default()
-                        + Duration::from_millis(20),
-                )
-                .await;
-            }
-            _ => unreachable!(),
-        };
+        cancel.cancel();
         assert!(c.next_documents(ctx.snapshot(), &read).await.is_err());
         assert!(
             NativeUserMemoryStore::attach_embeddings(
@@ -1155,17 +1024,13 @@ async fn user_capture_guards_owner_original_config_cancel_deadline_and_fenced_wr
             .await
             .is_err()
         );
-        if ending != 2 {
-            assert_eq!(sdk::pin(&f).await.version(), before);
-        } else {
-            assert!(!f.user.runtime_root().join("memory").exists());
-        }
+        assert_eq!(sdk::pin(&f).await.version(), before);
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     let cancel = Cancellation::default();
     let timed = request_until(&cancel, deadline);
     let f = Fixture::new(&timed).await;
-    incoming!(f, timed, tv, tp, tr, _tw);
+    incoming!(f, timed, tr, _tw);
     tokio::time::sleep(
         deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(20),
     )
@@ -1192,7 +1057,7 @@ async fn user_semantic_eof_duplicate_foreign_orphan_fingerprint_vector_and_exact
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     NativeUserMemoryStore::create(ctx.snapshot(), &write, input("eof-source"), write_limits())
         .await
         .unwrap();
@@ -1344,48 +1209,17 @@ async fn user_semantic_eof_duplicate_foreign_orphan_fingerprint_vector_and_exact
 
 #[tokio::test]
 async fn user_embeddings_coexist_with_native_web_reads_crud_lexical_refs_and_fenced_automatic() {
-    use graphit_auth::{
-        UserMemoryWriteOperation,
-        broker::{
-            BrokerRequestContext,
-            oauth::{OAuthLimits, web::WebOAuth},
-        },
+    use graphit_auth::broker::{
+        BrokerRequestContext,
+        oauth::{OAuthLimits, web::WebOAuth},
     };
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::native_fenced(&ctx).await;
-    f.install_native_profile(&ctx);
-    let verifier = f.server.verifier(false, f.provider_revision(&ctx));
-    let secret = f.secret();
-    let caller = f
-        .issuer
-        .authenticate_runtime(&secret, &ctx)
-        .unwrap()
-        .authenticate_native(&verifier)
-        .await
-        .unwrap();
-    let read = f
-        .issuer
-        .admit_authenticated_user_memory_read(&caller, &ctx, f.scope())
-        .unwrap();
-    let write = f
-        .issuer
-        .admit_authenticated_user_memory_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            UserMemoryWriteOperation::Memory,
-        )
-        .unwrap();
-    let fenced = f
-        .issuer
-        .admit_authenticated_user_memory_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            UserMemoryWriteOperation::FencedMemory,
-        )
-        .unwrap();
+    let read = f.native_principal(&ctx).await;
+    let write = read.clone();
+    let fenced = read.clone();
+    let verifier = f.server.verifier(false, f.provider_revision());
     let r = MemoryReference {
         target_kind: ReferenceTargetKind::Task,
         scope: MemoryReferenceScope::User(
@@ -1473,10 +1307,7 @@ async fn user_embeddings_coexist_with_native_web_reads_crud_lexical_refs_and_fen
         .verify_access(&registered, &raw, BrokerRequestContext::new(ctx.snapshot()))
         .await
         .unwrap();
-    let web = f
-        .issuer
-        .admit_web_user_memory_read(&proof, &verifier, &ctx, "service", f.scope())
-        .unwrap();
+    let web = f.issuer.web_principal(proof, &verifier, "service").unwrap();
     assert_eq!(
         hits(
             NativeUserMemoryStore::search_semantic(
@@ -1550,7 +1381,6 @@ async fn user_embeddings_coexist_with_native_web_reads_crud_lexical_refs_and_fen
     };
     let receipt = NativeUserMemoryStore::automatic_fold(
         ctx.snapshot(),
-        &read,
         &fenced,
         folded.clone(),
         write_limits(),
@@ -1561,7 +1391,6 @@ async fn user_embeddings_coexist_with_native_web_reads_crud_lexical_refs_and_fen
     assert!(
         NativeUserMemoryStore::reobserve_automatic_fold(
             ctx.snapshot(),
-            &read,
             &fenced,
             folded,
             write_limits()
@@ -1636,29 +1465,8 @@ async fn concurrent_user_disjoint_embedding_batches_publish_current_writer_pin_a
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::native(&ctx).await;
-    f.install_native_profile(&ctx);
-    let verifier = f.server.verifier(false, f.provider_revision(&ctx));
-    let secret = f.secret();
-    let caller = f
-        .issuer
-        .authenticate_runtime(&secret, &ctx)
-        .unwrap()
-        .authenticate_native(&verifier)
-        .await
-        .unwrap();
-    let read = f
-        .issuer
-        .admit_authenticated_user_memory_read(&caller, &ctx, f.scope())
-        .unwrap();
-    let write = f
-        .issuer
-        .admit_authenticated_user_memory_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            graphit_auth::UserMemoryWriteOperation::Memory,
-        )
-        .unwrap();
+    let read = f.native_principal(&ctx).await;
+    let write = read.clone();
     NativeUserMemoryStore::create(ctx.snapshot(), &write, input("batch-a"), write_limits())
         .await
         .unwrap();

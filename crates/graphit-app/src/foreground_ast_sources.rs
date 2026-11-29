@@ -14,7 +14,7 @@ use graphit_ast::{
     indexed_source::{branch_source_paths, read_branch_source, source_schema},
     source_inspection::IndexedSource,
 };
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation, ScopeInput};
+use graphit_auth::{Permission, authorize};
 use graphit_core::{
     artifact_store::{
         CapturedSourceReader, ProjectIgnoreCriteria, ProjectSelectionCriteria,
@@ -33,10 +33,7 @@ use graphit_data::{
         SendableRecordBatchStream,
     },
 };
-use graphit_hub::{
-    NativeBinding,
-    policy::{HubResourcePolicy, ResourceSetting},
-};
+use graphit_hub::policy::{HubResourcePolicy, ResourceSetting};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -84,7 +81,6 @@ pub(super) struct ForegroundAstSources {
     installation: InstallationPaths,
     base: ConfigSnapshot,
     policy: HubResourcePolicy,
-    binding: NativeBinding,
     profiles: AstProfileLoader,
     parsers: AstParserResources,
     scip: scip::ScipService,
@@ -105,7 +101,6 @@ pub(super) struct ForegroundAstSourceConfig {
     pub installation: InstallationPaths,
     pub base: ConfigSnapshot,
     pub policy: HubResourcePolicy,
-    pub binding: NativeBinding,
     pub environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
 }
 #[derive(Debug, Default)]
@@ -216,7 +211,6 @@ impl ForegroundAstSources {
             installation,
             base,
             policy,
-            binding,
             environment,
         } = config;
         let profiles = AstProfileLoader::new(policy.clone(), original)?;
@@ -228,7 +222,6 @@ impl ForegroundAstSources {
             installation,
             base,
             policy,
-            binding,
             profiles,
             parsers,
             scip,
@@ -731,34 +724,15 @@ impl ForegroundAstSources {
             scope: &captured,
             version: &selected.version,
         };
-        let scope = ScopeInput {
-            installation: self.auth.installation(),
-            project: Some(project_capture),
-            providers: &[],
-            binding: self.binding,
-            global_version: "",
-        };
-        let runtime = self.auth.runtime().check(request.snapshot()).map_err(err)?;
-        let raw =
-            std::str::from_utf8(runtime.secret(request.snapshot()).map_err(err)?).map_err(err)?;
-        let caller = self
+        let principal = self
             .auth
             .issuer()
-            .authenticate_runtime(raw, &request)
+            .installation_principal()
+            .with_project(project_capture)
             .map_err(auth_error)?;
-        let authority = ProjectRecordAuthority::new(self.auth.issuer());
-        let read = authority
-            .admit_authenticated_read(&caller, &request, scope, ProjectReadModule::Ast)
-            .map_err(auth_error)?;
-        let write = authority
-            .admit_authenticated_write(&caller, &request, scope, ProjectWriteOperation::Ast)
-            .map_err(auth_error)?;
-        let recheck = || -> io::Result<()> {
-            request.check()?;
-            read.recheck().map_err(auth_error)?;
-            write.recheck().map_err(auth_error)?;
-            Ok(())
-        };
+        authorize(&principal, Permission::Read(Module::Ast)).map_err(auth_error)?;
+        authorize(&principal, Permission::MutateModule(Module::Ast)).map_err(auth_error)?;
+        let recheck = || -> io::Result<()> { request.check() };
         recheck()?;
         let profiles =
             self.profiles
@@ -805,7 +779,7 @@ impl ForegroundAstSources {
             Err(error) if error.kind() == io::ErrorKind::NotFound => false,
             Err(error) => return Err(error),
         };
-        recheck()?;
+        request.check()?;
         // Progressive publication can initialize an empty Raw corpus and admit
         // explicit FILEs before the retained full pass. Raw-only callers still
         // require the complete initial selected image.
@@ -877,7 +851,7 @@ impl ForegroundAstSources {
                 "AST Raw publication boundary"
             );
 
-            recheck()?;
+            request.check()?;
 
             tracing::debug!(
                 phase = "prepublish_recheck_end",
@@ -887,22 +861,22 @@ impl ForegroundAstSources {
             tracing::debug!(phase = "publish", "AST Raw publication boundary");
             let (created, _) = prepared.commit().await.map_err(err)?;
             let version = created.snapshot().version();
-            recheck()?;
+            request.check()?;
 
             graphit_fs::rename_exclusive(staging.path(), &path)?;
             effects.published_version = Some(version);
             drop(created);
 
-            recheck()?;
+            request.check()?;
         }
         let uri = path.to_str().ok_or(io::ErrorKind::InvalidData)?;
-        recheck()?;
+        request.check()?;
 
         let current = {
             let store = LanceBranchStore::open(uri, source_schema(), None)
                 .await
                 .map_err(err)?;
-            recheck()?;
+            request.check()?;
 
             drop(store);
             BranchSnapshot::capture_ast_corpus(&path, branch, request.snapshot())
@@ -912,14 +886,14 @@ impl ForegroundAstSources {
         // This is a writer admission. Establish the branch before downstream
         // projections capture its origin, even if its Source matches Main.
         let mut current = if current.inherited_target().is_some() {
-            recheck()?;
+            request.check()?;
             let materialized = current.materialize().await.map_err(err)?;
             effects.materialized_branch = materialized.physical_branch().map(str::to_owned);
             materialized
         } else {
             current
         };
-        recheck()?;
+        request.check()?;
 
         let recheck_source = || recheck();
         // Repair an existing segmented lookup before every FILE reads it.
@@ -1040,7 +1014,7 @@ impl ForegroundAstSources {
         let mut published = effects.published_version;
         let mut source_changes_since_maintenance = 0;
         for relative_path in paths {
-            recheck()?;
+            request.check()?;
             if rescan
                 && progressive_mode
                     .is_some_and(|(source_preemption, _, _)| source_preemption.is_cancelled())
@@ -1118,7 +1092,7 @@ impl ForegroundAstSources {
                 )
                 .await?;
 
-                recheck()?;
+                request.check()?;
 
                 current = prepared.commit().await.map_err(err)?;
                 effects.published_version = Some(current.version());
@@ -1228,7 +1202,7 @@ impl ForegroundAstSources {
         // Only successful EOF with unchanged selection membership proves that a
         // formerly selected FILE disappeared. Recheck names and ignore controls,
         // never hash unrelated payloads merely to authorize pruning.
-        recheck()?;
+        request.check()?;
         if rescan
             && progressive_mode
                 .is_some_and(|(source_preemption, _, _)| source_preemption.is_cancelled())
@@ -1251,7 +1225,7 @@ impl ForegroundAstSources {
             ));
         }
         if !previous.is_empty() {
-            recheck()?;
+            request.check()?;
             let deleted = previous.into_iter().collect::<Vec<_>>();
             let stream = Box::pin(RecordBatchStreamAdapter::new(
                 source_schema(),
@@ -1262,7 +1236,7 @@ impl ForegroundAstSources {
                 .await
                 .map_err(err)?;
 
-            recheck()?;
+            request.check()?;
 
             current = prepared.commit().await.map_err(err)?;
             effects.published_version = Some(current.version());
@@ -1285,7 +1259,7 @@ impl ForegroundAstSources {
             .await?;
         }
 
-        recheck()?;
+        request.check()?;
         current = index_source_paths(current, effects, &recheck_source).await?;
         published = effects.published_version.or(published);
         progressive::clean_corpus_history(&path, current, request.snapshot(), &recheck_source)

@@ -1,6 +1,8 @@
 //! The retained HTTP job owns authentication, preparation and native completion.
 use super::*;
 use crate::knowledge_live::Access;
+use graphit_auth::{Permission, authorize};
+use graphit_core::module_settings::Module;
 use graphit_hub::policy::RequestContext;
 
 mod prepare;
@@ -19,66 +21,32 @@ pub(super) async fn execute(
         RequestContext::new(policy.0, cancellation, deadline).map_err(|_| Failure::Invalid)?;
     let shared = &routes.sessions.0;
     let work = async {
-        let credentials = shared.credentials(entry, original.snapshot()).await?;
-        let bearer = zeroize::Zeroizing::new(credentials.access_token().to_owned());
-        drop(credentials);
-        let flow = shared.flow(entry.provider)?;
-        let (provider, verifier) = &shared.providers[entry.provider];
-        let context = BrokerRequestContext::new(original.snapshot());
-        let caller = flow
-            .verify_access(&entry.registered, &bearer, context)
-            .await
-            .map_err(Failure::from)?;
-        caller.check(verifier, context).map_err(Failure::from)?;
+        let principal = shared
+            .principal(entry, routes.tasks.issuer(), original.snapshot())
+            .await?;
         let snapshot = routes
             .tasks
             .record_snapshot()
             .map_err(|error| Error::Live(LiveFailure::Admission(error)))?;
         let resources = routes.tasks.record_resources(&snapshot);
-        let issuer = resources.auth.issuer();
-        let scope = crate::foreground_user_memory::capture(
-            issuer,
-            resources.auth.installation(),
-            &caller,
-            verifier,
-            &original,
-        )
-        .map_err(|cause| match cause {
-            crate::foreground_user_memory::CaptureError::Physical(cause) => io_failure(cause),
-            crate::foreground_user_memory::CaptureError::Auth(cause) => io_failure(
+        let denied = |cause| {
+            io_failure(
                 original
                     .check()
                     .err()
                     .unwrap_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, cause)),
-            ),
-            crate::foreground_user_memory::CaptureError::Subject(cause) => io_failure(
-                original
-                    .check()
-                    .err()
-                    .unwrap_or_else(|| io::Error::other(cause)),
-            ),
-        })?;
-        let read = issuer
-            .admit_web_user_knowledge_read(&caller, verifier, &original, provider, &scope)
-            .map_err(|cause| {
-                io_failure(
-                    original
-                        .check()
-                        .err()
-                        .unwrap_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, cause)),
-                )
-            })?;
-        let write = issuer
-            .admit_web_user_knowledge_write(&caller, verifier, &original, provider, &scope)
-            .map_err(|cause| {
-                io_failure(
-                    original
-                        .check()
-                        .err()
-                        .unwrap_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, cause)),
-                )
-            })?;
-        let access = Access::user(&read, Some(&write)).map_err(io_failure)?;
+            )
+        };
+        principal.user().map_err(denied)?;
+        for permission in [
+            Permission::ReadUser,
+            Permission::Read(Module::Knowledge),
+            Permission::MutateUser,
+            Permission::MutateModule(Module::Knowledge),
+        ] {
+            authorize(&principal, permission).map_err(denied)?;
+        }
+        let access = Access::user(&principal, &original).map_err(io_failure)?;
         let live = routes
             .tasks
             .live_sessions()
@@ -133,16 +101,7 @@ pub(super) async fn execute(
         }
         let selected_session = session.clone();
         let result = prepare::execute(
-            routes,
-            web_id,
-            entry,
-            &resources,
-            (&caller, verifier, provider),
-            &original,
-            &access,
-            live,
-            session,
-            turn,
+            routes, web_id, entry, &resources, &principal, &original, &access, live, session, turn,
             reply,
         )
         .await

@@ -1,7 +1,8 @@
-//! Native publication on the existing Source worker and admission boundary.
+//! Native publication on the existing Source worker and permission boundary.
 use super::*;
 use crate::native_publication::{PublicationFailure, PublicationMetadata};
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ServiceMode};
+use graphit_auth::{Permission, ServicePurpose};
+use graphit_core::module_settings::Module;
 use graphit_core::{artifact_store::PublicationScope, native_path::NativePath};
 use std::num::{NonZeroU32, NonZeroUsize};
 
@@ -52,7 +53,7 @@ async fn execute(
     state: &State,
     selected: &(ProjectPaths, ProjectId, VersionContext),
     input: Arguments,
-    caller: &graphit_auth::AuthenticatedCaller<'_>,
+    caller: &graphit_auth::Principal,
     request: &RequestContext<'_>,
 ) -> io::Result<Value> {
     let (paths, id, version) = selected;
@@ -67,50 +68,23 @@ async fn execute(
     let issuer = state.auth.issuer();
     let scope = PublicationScope::project(paths, *id)?;
 
-    let authority = ProjectRecordAuthority::new(issuer);
-    let admission = authority
-        .admit_authenticated_read(
-            caller,
-            request,
-            ScopeInput {
-                installation: state.auth.installation(),
-                project: Some(ProjectSelection {
-                    scope: &scope,
-                    version,
-                }),
-                providers: &[],
-                binding: state.policy.binding,
-                global_version: "",
-            },
-            match input.publication.artifact_type {
-                graphit_hub::ArtifactType::Ast => ProjectReadModule::Ast,
-                graphit_hub::ArtifactType::Knowledge => ProjectReadModule::Knowledge,
-                _ => return Err(io::ErrorKind::InvalidInput.into()),
-            },
-        )
-        .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
-    let mut selection = issuer
-        .capture_hub_write_service(caller, &input.publication.provider)
-        .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
-    let verifier = if selection.mode().map_err(io::Error::other)? == ServiceMode::BrokerNative {
-        Some(
-            state
-                .native_verifiers
-                .as_ref()
-                .ok_or(io::ErrorKind::NotConnected)?
-                .get(&mut selection)
-                .map_err(io::Error::other)?,
-        )
-    } else {
-        None
+    let module = match input.publication.artifact_type {
+        graphit_hub::ArtifactType::Ast => Module::Ast,
+        graphit_hub::ArtifactType::Knowledge => Module::Knowledge,
+        _ => return Err(io::ErrorKind::InvalidInput.into()),
     };
-    let lease = match verifier.as_deref() {
-        Some(verifier) => selection.native_credential(verifier).await,
-        None => selection.credential(),
-    }
-    .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
+    let admission = project_principal(caller, &scope, version, Permission::Read(module))
+        .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
+    let service = issuer
+        .provider_service(
+            caller,
+            ServicePurpose::HubWrite,
+            &input.publication.provider,
+        )
+        .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
     let storage = crate::native_storage_credentials::broker_credentials(
-        &lease,
+        &service,
+        request,
         *id,
         &state.native_http,
         state.native_allow_loopback_http,
@@ -119,8 +93,7 @@ async fn execute(
     .map_err(io::Error::from)?;
     let check = || -> io::Result<()> {
         request.check()?;
-        admission.recheck().map_err(io::Error::other)?;
-        lease.check().map_err(io::Error::other)?;
+        service.check().map_err(io::Error::other)?;
         storage.check().map_err(io::Error::other)?;
         if !state.live_projects.is_active(paths, *id, version)? {
             return Err(io::ErrorKind::NotFound.into());
@@ -193,7 +166,7 @@ async fn execute(
                     },
                 };
                 let Some(frozen) = crate::knowledge_package_export::capture_native_knowledge(
-                    request, &admission, caller, index,
+                    request, &admission, index,
                 )
                 .await?
                 else {
@@ -323,12 +296,7 @@ pub(super) async fn call(
                         Ok(request) => request,
                         Err(_) => return failure("request_cancelled_or_expired"),
                     };
-                let issuer = owner.auth.issuer();
-                let caller = match if local {
-                    issuer.authenticate_local(&credential, &request)
-                } else {
-                    issuer.authenticate_runtime(&credential, &request)
-                } {
+                let caller = match owner.authenticate(&credential, local) {
                     Ok(caller) => caller,
                     Err(_) => return failure("authentication_or_permission_denied"),
                 };

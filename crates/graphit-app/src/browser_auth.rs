@@ -348,7 +348,7 @@ impl BrowserAuth {
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     pub(crate) fn now_router(&self, server: crate::source_server::SourceServer) -> Router {
         match server.now_service() {
-            Some(now) => now::router(self.clone(), now),
+            Some(now) => now::router(self.clone(), now, server),
             None => Router::new(),
         }
     }
@@ -826,10 +826,8 @@ async fn login_worker(
         };
         let credentials = async {
             let credentials = flow.exchange(pending, &callback.url, ctx).await?;
-            let caller = flow
-                .verify_access(&registered, credentials.access_token(), ctx)
+            flow.verify_access(&registered, credentials.access_token(), ctx)
                 .await?;
-            caller.check(&shared.providers[provider].1, ctx)?;
             Ok::<_, Failure>(credentials)
         }
         .await;

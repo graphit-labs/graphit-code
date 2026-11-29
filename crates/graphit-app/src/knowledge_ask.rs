@@ -8,18 +8,14 @@ use graphit_ai::{
     cli_codex::{CodexSink, CodexStreamLimits, run_codex},
     codex_completion::AttemptPurpose,
 };
-use graphit_auth::{
-    AuthError, AuthenticatedCaller, ProjectReadModule, ProjectRecordAuthority, ScopeInput,
-};
+use graphit_auth::{AuthError, Permission, Principal, authorize};
 use graphit_hub::policy::RequestContext;
 use graphit_process::Request;
 use std::{error::Error, fmt};
 
-/// Borrow the actual issuer selector, authenticated caller and original captures.
-pub struct AuthenticatedKnowledgeQuestion<'a, 'i> {
-    pub authority: &'a ProjectRecordAuthority<'i>,
-    pub caller: &'a AuthenticatedCaller<'a>,
-    pub scope: ScopeInput<'a>,
+/// The authenticated caller, already in its PROJECT, and the original request.
+pub struct AuthenticatedKnowledgeQuestion<'a> {
+    pub principal: &'a Principal,
     pub original: &'a RequestContext<'a>,
 }
 
@@ -91,21 +87,21 @@ impl Error for KnowledgeAskFailure<'_> {
     }
 }
 
-/// Admit the original caller, then run the real transport exactly once if needed.
+/// Authorize the caller, then run the real transport exactly once if needed.
 /// Results and failures retain the existing receipt and any remaining Process owner.
 pub async fn ask_knowledge_codex_authenticated<'n, S: CodexSink>(
-    auth: AuthenticatedKnowledgeQuestion<'n, '_>,
+    auth: AuthenticatedKnowledgeQuestion<'n>,
     question: KnowledgeCodexQuestion<'n, '_>,
     execution: CodexQuestionExecution<'_, S>,
 ) -> Result<KnowledgeQuestionResult<'n>, KnowledgeAskFailure<'n>> {
-    let admission = auth
-        .authority
-        .admit_authenticated_read(
-            auth.caller,
-            auth.original,
-            auth.scope,
-            ProjectReadModule::Knowledge,
-        )
+    auth.principal
+        .project()
+        .and_then(|_| {
+            authorize(
+                auth.principal,
+                Permission::Read(graphit_core::module_settings::Module::Knowledge),
+            )
+        })
         .map_err(KnowledgeAskFailure::Auth)?;
     if execution.request.stdin.is_some() {
         return Err(KnowledgeAskFailure::InputAlreadyPresent);
@@ -117,7 +113,7 @@ pub async fn ask_knowledge_codex_authenticated<'n, S: CodexSink>(
     } = execution;
     ask_knowledge_codex(
         auth.original.snapshot(),
-        &admission,
+        auth.principal,
         question.query,
         question.selected_slugs,
         question.model,

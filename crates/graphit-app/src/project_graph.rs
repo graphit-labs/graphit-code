@@ -3,9 +3,7 @@ use graphit_core::{project_paths::ProjectPaths, version_context::VersionContext}
 use std::io;
 
 use crate::{live_project_selections::LiveProjectSelections, source_server::SourcePolicy};
-use graphit_auth::{
-    AuthError, Permission, ProjectReadModule, ProjectRecordAuthority, ProjectSelection, ScopeInput,
-};
+use graphit_auth::{AuthError, Permission, ProjectSelection, authorize};
 use graphit_core::{
     artifact_store::PublicationScope,
     config::ConfigSnapshot,
@@ -117,8 +115,8 @@ pub(crate) fn with_exported_graph<T>(
     })?
 }
 
-/// Authenticate once and retain the same PROJECT admission through the native
-/// transaction. A locator never grants access.
+/// Authenticate the caller for an AST read of the selected PROJECT. A locator never
+/// grants access.
 pub(crate) fn with_read<T>(
     input: ReadInput<'_>,
     operation: impl FnOnce(&PreparedRead) -> T,
@@ -126,37 +124,19 @@ pub(crate) fn with_read<T>(
     let original = input.request.snapshot();
     original.check()?;
     let caller = if input.local {
-        input
-            .auth
-            .issuer()
-            .authenticate_local(input.credential, input.request)
+        input.auth.issuer().authenticate_local(input.credential)
     } else {
-        input
-            .auth
-            .issuer()
-            .authenticate_runtime(input.credential, input.request)
+        input.auth.issuer().authenticate_runtime(input.credential)
     }
     .map_err(ReadError::Authentication)?;
-    caller
-        .authorize(Permission::Read(Module::Ast))
-        .map_err(ReadError::Authentication)?;
+    authorize(&caller, Permission::Read(Module::Ast)).map_err(ReadError::Authentication)?;
     let capture = PreparedRead::capture(input.live, input.selected, Arc::clone(original))?;
     capture.check(input.policy, input.base, input.live)?;
-    let scope = ScopeInput {
-        installation: input.auth.installation(),
-        project: Some(capture.project()),
-        providers: &[],
-        binding: input.policy.binding,
-        global_version: "",
-    };
-    let authority = ProjectRecordAuthority::new(input.auth.issuer());
-    let admission = authority
-        .admit_authenticated_read(&caller, input.request, scope, ProjectReadModule::Ast)
+    caller
+        .with_project(capture.project())
         .map_err(ReadError::Authentication)?;
-    admission.recheck().map_err(ReadError::Authentication)?;
     let result = operation(&capture);
     capture.check(input.policy, input.base, input.live)?;
-    admission.recheck().map_err(ReadError::Authentication)?;
     original.check()?;
     Ok(result)
 }
@@ -283,13 +263,8 @@ impl PreparedRead {
         let selection = source.selection();
         let result = graphit_ast::source_handler::inspect_captured_source(
             graphit_ast::source_handler::CapturedSourceInput {
-                scope: ScopeInput {
-                    installation,
-                    project: Some(self.project()),
-                    providers: &[],
-                    binding: policy.binding,
-                    global_version: "",
-                },
+                installation,
+                project: Some(self.project()),
                 requested_relative: std::path::Path::new(&source.path),
                 selection: &selection,
                 file_policy: &policy.file,

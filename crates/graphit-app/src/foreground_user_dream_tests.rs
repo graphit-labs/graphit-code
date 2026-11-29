@@ -1,11 +1,8 @@
 //! USER consumer journeys through production Foreground policies and native SDKs.
 use super::*;
 use crate::native_install_http::auth_fixture as native_support;
-use graphit_auth::{UserMemoryWriteOperation, profile::*, store::AuthStore};
-use graphit_core::{
-    artifact_store::{StoreOwner, UserIdentity},
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
-};
+use graphit_auth::{profile::*, store::AuthStore};
+use graphit_core::artifact_store::StoreOwner;
 use graphit_records::{
     memory_store::{MemoryReference, MemoryReferenceScope},
     reference_projection::ReferenceTargetKind,
@@ -53,65 +50,31 @@ fn config(f: &Fixture, enabled: bool) -> Result<ConfigSnapshot> {
         )?],
     )?)
 }
-fn auth_store(
-    f: &Fixture,
+/// The installation's auth.json, shared with the running owner's issuer.
+fn auth_store(owner: &ForegroundSource) -> &AuthStore {
+    owner.auth.issuer().store()
+}
+/// The installation owner with its USER namespace: Native when a Broker profile is active.
+async fn user_principal(
     owner: &ForegroundSource,
     request: &RequestContext<'_>,
-) -> Result<AuthStore> {
-    let StoreOwner::Installation { installation_id } = owner.auth.installation().owner() else {
-        return Err(io::Error::from(io::ErrorKind::InvalidData).into());
-    };
-    let live = PublicationScope::installation(
-        &f.installation,
-        installation_id.clone(),
-        owner
-            .auth
-            .installation()
-            .allowed_roots()
-            .map(ToOwned::to_owned),
-    )?;
-    Ok(AuthStore::new(
-        AuthDocumentStore::new(
-            live.owner_root().to_owned(),
-            AuthDocumentLimits::new(1048576)?,
-            request.snapshot(),
-        )?,
-        ProfileLimits {
-            bytes: 1048576,
-            nodes: 65536,
-            scalar_bytes: 65536,
-            collection_entries: 1024,
-            providers: 16,
-            profiles: 16,
-        },
-        request,
-    )?)
-}
-fn runtime<'a>(
-    owner: &'a ForegroundSource,
-    request: &'a RequestContext<'a>,
-) -> Result<graphit_auth::AuthenticatedCaller<'a>> {
-    let key = owner.auth.runtime().check(request.snapshot())?;
-    let raw = std::str::from_utf8(key.secret(request.snapshot())?)?;
-    Ok(owner.auth.issuer().authenticate_runtime(raw, request)?)
-}
-fn user_capture(
-    f: &Fixture,
-    owner: &ForegroundSource,
-    caller: &graphit_auth::AuthenticatedCaller<'_>,
-) -> Result<PublicationScope> {
-    if caller.uses_local_user_memory()? {
-        return Ok(caller.user_memory_scope()?);
-    }
-    let subject = owner.auth.issuer().user_from_authenticated(caller)?;
-    let StoreOwner::Installation { installation_id } = owner.auth.installation().owner() else {
-        return Err(io::Error::from(io::ErrorKind::InvalidData).into());
-    };
-    Ok(PublicationScope::user(
-        &f.installation,
-        installation_id.clone(),
-        UserIdentity::new(subject.issuer()?.into(), subject.subject()?.into())?,
-    )?)
+) -> Result<graphit_auth::Principal> {
+    let issuer = owner.auth.issuer();
+    let caller = issuer.installation_principal();
+    let verifier = crate::foreground_user_memory::native_verifier(
+        issuer,
+        &caller,
+        owner.broker_verifiers.as_deref(),
+    )
+    .await?;
+    Ok(match verifier {
+        Some(verifier) => {
+            issuer
+                .authenticate_native(&caller, &verifier, request)
+                .await?
+        }
+        None => caller,
+    })
 }
 async fn seed_user(
     f: &Fixture,
@@ -125,32 +88,9 @@ async fn seed_user(
         &cancel,
         Instant::now() + Duration::from_secs(180),
     )?;
-    let caller = runtime(owner, &request)?;
-    let verifier = if caller.uses_local_user_memory()? {
-        None
-    } else {
-        let (binding, revision) = caller.native_provider()?;
-        Some(
-            owner
-                .broker_verifiers
-                .as_ref()
-                .unwrap()
-                .get_native(&binding, revision)?,
-        )
-    };
-    let caller = if let Some(verifier) = &verifier {
-        caller.authenticate_native(verifier).await?
-    } else {
-        caller
-    };
-    let live = user_capture(f, owner, &caller)?;
+    let caller = user_principal(owner, &request).await?;
 
-    let write = owner.auth.issuer().admit_authenticated_user_memory_write(
-        &caller,
-        &request,
-        &live,
-        UserMemoryWriteOperation::Memory,
-    )?;
+    let write = caller.clone();
     let policy = crate::role_tool_server::RoleToolPolicy::capture(
         owner.server.as_ref().unwrap().policy().clone(),
         config(f, false)?,
@@ -158,7 +98,7 @@ async fn seed_user(
     let StoreOwner::User {
         installation_id,
         identity,
-    } = live.owner()
+    } = caller.user()?.owner()
     else {
         unreachable!()
     };
@@ -212,30 +152,9 @@ async fn snapshot(
         &cancel,
         Instant::now() + Duration::from_secs(180),
     )?;
-    let caller = runtime(owner, &request)?;
-    let verifier = if caller.uses_local_user_memory()? {
-        None
-    } else {
-        let (binding, revision) = caller.native_provider()?;
-        Some(
-            owner
-                .broker_verifiers
-                .as_ref()
-                .unwrap()
-                .get_native(&binding, revision)?,
-        )
-    };
-    let caller = if let Some(verifier) = &verifier {
-        caller.authenticate_native(verifier).await?
-    } else {
-        caller
-    };
-    let live = user_capture(f, owner, &caller)?;
+    let caller = user_principal(owner, &request).await?;
 
-    let read = owner
-        .auth
-        .issuer()
-        .admit_authenticated_user_memory_read(&caller, &request, &live)?;
+    let read = caller.clone();
     let policy = crate::role_tool_server::RoleToolPolicy::capture(
         owner.server.as_ref().unwrap().policy().clone(),
         config(f, false)?,
@@ -275,17 +194,14 @@ async fn bootstrap_with_profiles(
     profiles: &[(&str, &native_support::Broker)],
 ) -> Result<ForegroundSource> {
     let owner = bootstrap(f)?;
-    let cancel = Cancellation::default();
-    let request = f.policy.request_context(Instant::now(), &cancel)?;
-    let store = auth_store(f, &owner, &request)?;
+    let store = auth_store(&owner);
     for &(name, broker) in profiles.iter().rev() {
         native_profile(
-            &store,
+            store,
             broker,
             name,
             "broker-api",
             native_support::now() + 600,
-            &request,
         );
     }
     // Foreground captures service permissions from the configured providers at startup.
@@ -406,7 +322,6 @@ fn native_profile(
     key: &str,
     audience: &str,
     expiry: u64,
-    request: &RequestContext<'_>,
 ) {
     let binding = BrokerService {
         endpoint: broker.origin.clone(),
@@ -432,7 +347,7 @@ fn native_profile(
         },
     };
     let result = store
-        .mutate(store.load(request).unwrap(), request, |doc, request| {
+        .mutate(|doc| {
             if doc.provider(key).is_none() {
                 doc.add_provider(
                     key.into(),
@@ -448,27 +363,17 @@ fn native_profile(
                             source: S3Source::BrokerScope,
                         },
                     },
-                    doc.revision(),
                     1,
-                    request,
                 )?;
             }
-            let expected = ProfileExpectation {
-                document_revision: doc.revision(),
-                provider_revision: doc.provider(key).unwrap().revision(),
-                profile_revision: doc.profile(key).map(|profile| profile.revision()),
-            };
             let updated = doc
                 .profile(key)
                 .map_or(1, |profile| profile.updated_at() + 1);
-            doc.replace_profile_data(data, expected, updated, request)?;
-            doc.activate(key, doc.revision(), request)
+            doc.replace_profile_data(data, updated)?;
+            doc.activate(key)
         })
         .unwrap();
-    assert_eq!(
-        result,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
-    );
+    assert_eq!(result, graphit_auth::store::AuthPublicationEffect::Applied);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -589,8 +494,6 @@ async fn user_native_failure_and_escaped_bound_never_launch_or_apply() -> Result
         let variable_limit = f.policy.content().max_scalar_bytes;
         let broker = native_support::Broker::start().await;
         let seed = bootstrap_with_profiles(&f, &[("user", &broker)]).await?;
-        let cancel = Cancellation::default();
-        let request = f.policy.request_context(Instant::now(), &cancel)?;
         let seeded_records = if invalid {
             None
         } else {
@@ -606,12 +509,11 @@ async fn user_native_failure_and_escaped_bound_never_launch_or_apply() -> Result
             iteration(&mut owner).await?;
             let records = seed_user(&f, &owner, 1, 0).await?;
             native_profile(
-                &auth_store(&f, &owner, &request)?,
+                auth_store(&owner),
                 &broker,
                 "user",
                 "wrong-audience",
                 native_support::now() + 600,
-                &request,
             );
             owner
                 .user_dream
@@ -649,12 +551,11 @@ async fn user_native_failure_and_escaped_bound_never_launch_or_apply() -> Result
         }
         assert!(attempts(&f)?.is_empty());
         native_profile(
-            &auth_store(&f, &owner, &request)?,
+            auth_store(&owner),
             &broker,
             "user",
             "broker-api",
             native_support::now() + 600,
-            &request,
         );
         let ids = records.iter().map(|m| m.id).collect::<Vec<_>>();
         let (list, _) = snapshot(&f, &owner, &ids).await?;
@@ -697,59 +598,38 @@ async fn user_malformed_partial_and_unsuccessful_native_proposals_are_data_not_e
     Ok(())
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn user_native_profile_switch_and_stop_join_without_adopting_another_user() -> Result {
-    for stop_native in [false, true] {
-        let f = Fixture::new()?;
-        let first = native_support::Broker::start().await;
-        let second = native_support::Broker::start().await;
-        let seed = bootstrap_with_profiles(&f, &[("first", &first), ("second", &second)]).await?;
-        let cancel = Cancellation::default();
-        let request = f.policy.request_context(Instant::now(), &cancel)?;
-        let records = seed_user(&f, &seed, 4, 0).await?;
-        seed.shutdown().await?;
-        let (mut owner, ready) = start(&f, if stop_native { "hold" } else { "slow" }).await?;
-        let mut peer = accepted_attempt(&ready, &mut owner).await?;
-        if stop_native {
-            owner.user_dream.as_ref().unwrap().cancel();
-        } else {
-            native_profile(
-                &auth_store(&f, &owner, &request)?,
-                &second,
-                "second",
-                "broker-api",
-                native_support::now() + 600,
-                &request,
-            );
-            tokio::io::AsyncWriteExt::write_all(&mut peer, &[1]).await?;
-        }
-        drop(peer);
-        let error = tokio::time::timeout(
-            Duration::from_secs(20),
-            owner.user_dream.as_mut().unwrap().next(),
-        )
-        .await?
-        .unwrap_err();
-        assert!(!format!("{error:?}").contains("USER fato confirmado"));
-        if !stop_native {
-            let (other, _) = snapshot(&f, &owner, &[]).await?;
-            assert!(matches!(other, UserMemoryListRead::NoCorpus));
-        }
-        native_profile(
-            &auth_store(&f, &owner, &request)?,
-            &first,
-            "first",
-            "broker-api",
-            native_support::now() + 600,
-            &request,
-        );
-        let (original, _) = snapshot(&f, &owner, &[]).await?;
-        assert!(
-            matches!(original,UserMemoryListRead::Published { memories,.. } if same_memories(&memories,&records))
-        );
-        owner.shutdown().await?;
-        first.shutdown().await;
-        second.shutdown().await;
-    }
+async fn user_native_stop_joins_without_adopting_another_user() -> Result {
+    let f = Fixture::new()?;
+    let first = native_support::Broker::start().await;
+    let second = native_support::Broker::start().await;
+    let seed = bootstrap_with_profiles(&f, &[("first", &first), ("second", &second)]).await?;
+    let records = seed_user(&f, &seed, 4, 0).await?;
+    seed.shutdown().await?;
+    let (mut owner, ready) = start(&f, "hold").await?;
+    let peer = accepted_attempt(&ready, &mut owner).await?;
+    owner.user_dream.as_ref().unwrap().cancel();
+    drop(peer);
+    let error = tokio::time::timeout(
+        Duration::from_secs(20),
+        owner.user_dream.as_mut().unwrap().next(),
+    )
+    .await?
+    .unwrap_err();
+    assert!(!format!("{error:?}").contains("USER fato confirmado"));
+    native_profile(
+        auth_store(&owner),
+        &first,
+        "first",
+        "broker-api",
+        native_support::now() + 600,
+    );
+    let (original, _) = snapshot(&f, &owner, &[]).await?;
+    assert!(
+        matches!(original,UserMemoryListRead::Published { memories,.. } if same_memories(&memories,&records))
+    );
+    owner.shutdown().await?;
+    first.shutdown().await;
+    second.shutdown().await;
     Ok(())
 }
 
@@ -760,22 +640,9 @@ async fn delete_all_user(f: &Fixture, owner: &ForegroundSource, records: &[Memor
         &cancel,
         Instant::now() + Duration::from_secs(180),
     )?;
-    let caller = runtime(owner, &request)?;
-    let (binding, revision) = caller.native_provider()?;
-    let verifier = owner
-        .broker_verifiers
-        .as_ref()
-        .unwrap()
-        .get_native(&binding, revision)?;
-    let caller = caller.authenticate_native(&verifier).await?;
-    let live = user_capture(f, owner, &caller)?;
+    let caller = user_principal(owner, &request).await?;
 
-    let write = owner.auth.issuer().admit_authenticated_user_memory_write(
-        &caller,
-        &request,
-        &live,
-        UserMemoryWriteOperation::Memory,
-    )?;
+    let write = caller.clone();
     let policy = crate::role_tool_server::RoleToolPolicy::capture(
         owner.server.as_ref().unwrap().policy().clone(),
         config(f, false)?,
@@ -817,20 +684,9 @@ async fn application(
         &cancel,
         Instant::now() + Duration::from_secs(180),
     )?;
-    let caller = runtime(owner, &request)?;
-    let (binding, revision) = caller.native_provider()?;
-    let verifier = owner
-        .broker_verifiers
-        .as_ref()
-        .unwrap()
-        .get_native(&binding, revision)?;
-    let caller = caller.authenticate_native(&verifier).await?;
-    let live = user_capture(f, owner, &caller)?;
+    let caller = user_principal(owner, &request).await?;
 
-    let read = owner
-        .auth
-        .issuer()
-        .admit_authenticated_user_memory_read(&caller, &request, &live)?;
+    let read = caller.clone();
     let policy = crate::role_tool_server::RoleToolPolicy::capture(
         owner.server.as_ref().unwrap().policy().clone(),
         config(f, true)?,
@@ -855,28 +711,14 @@ async fn apply_application(
         &cancel,
         Instant::now() + Duration::from_secs(180),
     )?;
-    let caller = runtime(owner, &request)?;
-    let (binding, revision) = caller.native_provider()?;
-    let verifier = owner
-        .broker_verifiers
-        .as_ref()
-        .unwrap()
-        .get_native(&binding, revision)?;
-    let caller = caller.authenticate_native(&verifier).await?;
-    let live = user_capture(f, owner, &caller)?;
+    let caller = user_principal(owner, &request).await?;
 
-    let read = owner
-        .auth
-        .issuer()
-        .admit_authenticated_user_memory_read(&caller, &request, &live)?;
-    let session = owner.auth.issuer().bootstrap_admin(&caller)?;
-    let parent = owner.auth.issuer().admin_parent(&caller, &session)?;
-    let write = parent.admit_native_user_memory_fenced_write(&request, &live)?;
+    let read = caller.clone();
     let policy = crate::role_tool_server::RoleToolPolicy::capture(
         owner.server.as_ref().unwrap().policy().clone(),
         config(f, true)?,
     )?;
-    app.apply(request.snapshot(), &read, &write, policy.memory_write)
+    app.apply(request.snapshot(), &read, policy.memory_write)
         .await?;
     Ok(())
 }
@@ -887,22 +729,9 @@ async fn update_user(f: &Fixture, owner: &ForegroundSource, memory: &Memory) -> 
         &cancel,
         Instant::now() + Duration::from_secs(180),
     )?;
-    let caller = runtime(owner, &request)?;
-    let (binding, revision) = caller.native_provider()?;
-    let verifier = owner
-        .broker_verifiers
-        .as_ref()
-        .unwrap()
-        .get_native(&binding, revision)?;
-    let caller = caller.authenticate_native(&verifier).await?;
-    let live = user_capture(f, owner, &caller)?;
+    let caller = user_principal(owner, &request).await?;
 
-    let write = owner.auth.issuer().admit_authenticated_user_memory_write(
-        &caller,
-        &request,
-        &live,
-        UserMemoryWriteOperation::Memory,
-    )?;
+    let write = caller.clone();
     let policy = crate::role_tool_server::RoleToolPolicy::capture(
         owner.server.as_ref().unwrap().policy().clone(),
         config(f, true)?,
@@ -932,8 +761,6 @@ async fn user_application_reobserves_same_keys_and_refuses_partial_recipe_retarg
     let first = native_support::Broker::start().await;
     let second = native_support::Broker::start().await;
     let seed = bootstrap_with_profiles(&f, &[("first", &first), ("second", &second)]).await?;
-    let cancel = Cancellation::default();
-    let request = f.policy.request_context(Instant::now(), &cancel)?;
     let records = seed_user(&f, &seed, 4, 0).await?;
     seed.shutdown().await?;
     let (mut owner, _ready) = start(&f, "noop").await?;
@@ -972,12 +799,11 @@ async fn user_application_reobserves_same_keys_and_refuses_partial_recipe_retarg
         after.iter().map(|h| h.revisions.len()).collect::<Vec<_>>()
     );
     native_profile(
-        &auth_store(&f, &owner, &request)?,
+        auth_store(&owner),
         &second,
         "second",
         "broker-api",
         native_support::now() + 600,
-        &request,
     );
     let other_records = seed_user(&f, &owner, 2, 0).await?;
     let denied = apply_application(&f, &owner, &mut first_app)
@@ -993,12 +819,11 @@ async fn user_application_reobserves_same_keys_and_refuses_partial_recipe_retarg
         matches!(other,UserMemoryListRead::Published{memories,..} if same_memories(&memories,&other_records))
     );
     native_profile(
-        &auth_store(&f, &owner, &request)?,
+        auth_store(&owner),
         &first,
         "first",
         "broker-api",
         native_support::now() + 600,
-        &request,
     );
     let resumed = apply_application(&f, &owner, &mut first_app)
         .await

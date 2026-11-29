@@ -1,7 +1,6 @@
 //! Actual Native admissions, physical schema18 publication and SDK query pins.
 use crate::knowledge_reference_fixture as support;
 use futures::TryStreamExt;
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};
 use graphit_core::{file_lock::Cancellation, project_identity::ProjectId};
 use graphit_data::{
     knowledge_document_projection as h,
@@ -75,13 +74,8 @@ async fn native_raw_provenance_and_literal_targets_paginate_without_source_loss(
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let read = f.principal();
+    let write = f.principal();
     let entries = [authored("owner β"), authored("owner β")];
     let docs = [
         page("b", &[]),
@@ -260,17 +254,8 @@ async fn projection_absence_empty_and_missing_focus_are_distinct() -> Result<(),
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let read =
-            auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-        let write = auth.admit_authenticated_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            ProjectWriteOperation::Knowledge,
-        )?;
+        let read = f.principal();
+        let write = f.principal();
         assert_eq!(
             read_native_knowledge_reference_query(
                 ctx.snapshot(),
@@ -342,11 +327,7 @@ async fn real_pin_uri_generation_input_and_stale_continuations_are_checked()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let write = f.principal();
     let docs = [page("a", &["a", "a", "a"])];
     let rows = h::prepare(ctx.snapshot(), &docs, &[], hlimits())?;
     let fields = [KnowledgeReferenceFields {
@@ -577,13 +558,8 @@ async fn late_native_corruption_and_warning_coverage_never_return_a_prefix()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let read = f.principal();
+    let write = f.principal();
     let docs = [page("a", &["a"]), page("z", &[])];
     let rows = h::prepare(ctx.snapshot(), &docs, &[], hlimits())?;
     let ns = KnowledgeReferenceNamespace {
@@ -693,17 +669,8 @@ async fn raw_wiki_identifier_boundary_counts_utf8_bytes() -> Result<(), Box<dyn 
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let read =
-            auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-        let write = auth.admit_authenticated_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            ProjectWriteOperation::Knowledge,
-        )?;
+        let read = f.principal();
+        let write = f.principal();
         let target = if extra {
             format!("{}a", "β".repeat(32))
         } else {
@@ -765,11 +732,7 @@ async fn scan_and_terminal_delivery_preserve_guard_failure_and_cancellation()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let write = f.principal();
     let docs = [page("a", &["a", "a"])];
     let rows = h::prepare(ctx.snapshot(), &docs, &[], hlimits())?;
     let fields = [KnowledgeReferenceFields {
@@ -865,13 +828,8 @@ async fn reference_projection_does_not_decode_or_budget_document_body() -> Resul
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let read = f.principal();
+    let write = f.principal();
     let docs = [page("a", &["a"])];
     let rows = h::prepare(ctx.snapshot(), &docs, &[], hlimits())?;
     let fields = [KnowledgeReferenceFields {
@@ -918,8 +876,13 @@ async fn reference_projection_does_not_decode_or_budget_document_body() -> Resul
     let graphit_data::knowledge_index::KnowledgeIndexPageRead::Published {
         page: graphit_data::knowledge_snapshot::KnowledgeSnapshotPage::Found { document, .. },
         ..
-    } = graphit_data::knowledge_index::read_native_knowledge_page(&read, "a", read_limits())
-        .await?
+    } = graphit_data::knowledge_index::read_native_knowledge_page(
+        ctx.snapshot(),
+        &read,
+        "a",
+        read_limits(),
+    )
+    .await?
     else {
         panic!("the complete long document must remain readable");
     };
@@ -928,117 +891,84 @@ async fn reference_projection_does_not_decode_or_budget_document_body() -> Resul
 }
 
 #[tokio::test]
-async fn actual_role_revocation_and_consumed_data_corruption_never_yield_success()
--> Result<(), Box<dyn Error>> {
-    for corrupt_data in [false, true] {
-        let cancel = Cancellation::default();
-        let ctx = request(&cancel);
-        let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-        let admin = issuer.bootstrap_admin(&caller)?;
-        let parent = issuer.admin_parent(&caller, &admin)?;
-        let (bearer, reference) = f.issue(&issuer, &parent);
-        let grant = issuer.verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)?;
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let read = auth.admit_read(&grant, &ctx, ProjectReadModule::Knowledge)?;
-        let write = auth.admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)?;
-        let docs = [page("a", &["a", "a"])];
-        let rows = h::prepare(ctx.snapshot(), &docs, &[], hlimits())?;
-        let fields = [KnowledgeReferenceFields {
-            slug: "a",
-            state: KnowledgeDocumentState::Active,
-            namespace: KnowledgeReferenceNamespace {
-                scope: KnowledgeReferenceScope::Project(project()),
-                context: None,
-            },
-            authored: &[],
-        }];
-        let refs =
-            prepare_knowledge_references(ctx.snapshot(), &rows, &fields, read_limits().content)?;
-        publish_native_authored_with_references(
-            ctx.snapshot(),
-            &write,
-            &rows,
-            &refs,
-            write_limits(),
-        )
+async fn consumed_data_corruption_never_yields_success() -> Result<(), Box<dyn Error>> {
+    let cancel = Cancellation::default();
+    let ctx = request(&cancel);
+    let f = Fixture::new(&ctx);
+    let read = f.principal();
+    let write = f.principal();
+    let docs = [page("a", &["a", "a"])];
+    let rows = h::prepare(ctx.snapshot(), &docs, &[], hlimits())?;
+    let fields = [KnowledgeReferenceFields {
+        slug: "a",
+        state: KnowledgeDocumentState::Active,
+        namespace: KnowledgeReferenceNamespace {
+            scope: KnowledgeReferenceScope::Project(project()),
+            context: None,
+        },
+        authored: &[],
+    }];
+    let refs = prepare_knowledge_references(ctx.snapshot(), &rows, &fields, read_limits().content)?;
+    publish_native_authored_with_references(ctx.snapshot(), &write, &rows, &refs, write_limits())
         .await?;
-        let (_, result) = published(
+    let (_, result) = published(
+        read_native_knowledge_reference_query(
+            ctx.snapshot(),
+            &read,
+            query(Some("a"), None),
+            limits(),
+        )
+        .await?,
+    );
+    assert_eq!(result.outgoing.unwrap().total, 2);
+    let corpus = f
+        .project
+        .runtime_root()
+        .join("knowledge")
+        .join("index.lance");
+    let pin = graphit_data::lance_branch_store::BranchSnapshot::capture_observed(
+        corpus.to_str().unwrap(),
+        None,
+        None,
+    )
+    .await?;
+    let module = pin.module_snapshot();
+    let metadata = module.native_metadata(ctx.snapshot()).await?;
+    let dataset = metadata.dataset();
+    let file = dataset
+        .manifest()
+        .fragments
+        .iter()
+        .flat_map(|fragment| fragment.referenced_lance_files())
+        .next()
+        .expect("published document data file");
+    let path = dataset.data_dir().join(file.path.as_str());
+    let store = dataset.object_store(None).await?;
+    let bytes = store.inner.get(&path).await?.bytes().await?;
+    let (corrupted, visible) = tokio::sync::oneshot::channel();
+    let (result, ()) = tokio::join!(
+        async {
+            visible.await.expect("data corruption completed");
             read_native_knowledge_reference_query(
                 ctx.snapshot(),
                 &read,
                 query(Some("a"), None),
                 limits(),
             )
-            .await?,
-        );
-        assert_eq!(result.outgoing.unwrap().total, 2);
-        if corrupt_data {
-            let corpus = f
-                .project
-                .runtime_root()
-                .join("knowledge")
-                .join("index.lance");
-            let pin = graphit_data::lance_branch_store::BranchSnapshot::capture_observed(
-                corpus.to_str().unwrap(),
-                None,
-                None,
-            )
-            .await?;
-            let module = pin.module_snapshot();
-            let metadata = module.native_metadata(ctx.snapshot()).await?;
-            let dataset = metadata.dataset();
-            let file = dataset
-                .manifest()
-                .fragments
-                .iter()
-                .flat_map(|fragment| fragment.referenced_lance_files())
-                .next()
-                .expect("published document data file");
-            let path = dataset.data_dir().join(file.path.as_str());
-            let store = dataset.object_store(None).await?;
-            let bytes = store.inner.get(&path).await?.bytes().await?;
-            let (corrupted, visible) = tokio::sync::oneshot::channel();
-            let (result, ()) = tokio::join!(
-                async {
-                    visible.await.expect("data corruption completed");
-                    read_native_knowledge_reference_query(
-                        ctx.snapshot(),
-                        &read,
-                        query(Some("a"), None),
-                        limits(),
-                    )
-                    .await
-                },
-                async {
-                    store
-                        .inner
-                        .put(&path, vec![0; bytes.len()].into())
-                        .await
-                        .unwrap();
-                    corrupted.send(()).expect("query awaits data corruption");
-                }
-            );
-            let error = result.unwrap_err();
-            assert!(matches!(&error, KnowledgeReferenceQueryError::Data(_)));
-            assert!(error.source().is_some());
-        } else {
-            issuer.revoke(&parent, &bearer)?;
-            assert!(matches!(
-                read_native_knowledge_reference_query(
-                    ctx.snapshot(),
-                    &read,
-                    query(None, None),
-                    limits()
-                )
-                .await,
-                Err(KnowledgeReferenceQueryError::Data(
-                    KnowledgeIndexError::Auth(graphit_auth::AuthError::Denied)
-                ))
-            ));
+            .await
+        },
+        async {
+            store
+                .inner
+                .put(&path, vec![0; bytes.len()].into())
+                .await
+                .unwrap();
+            corrupted.send(()).expect("query awaits data corruption");
         }
-    }
+    );
+    let error = result.unwrap_err();
+    assert!(matches!(&error, KnowledgeReferenceQueryError::Data(_)));
+    assert!(error.source().is_some());
     Ok(())
 }
 
@@ -1048,13 +978,8 @@ async fn removed_rows_empty_edges_and_long_utf8_metadata_keep_query_semantics()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let read = f.principal();
+    let write = f.principal();
     let title = "β".repeat(125);
     let mut a = page("a", &["a", ""]);
     a.title = Some(&title);

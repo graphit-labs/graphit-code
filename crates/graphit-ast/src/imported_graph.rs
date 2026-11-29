@@ -1,7 +1,5 @@
 //! Authenticated reads of the exact installed native AST graph.
-use graphit_auth::{
-    AuthError, AuthenticatedCaller, ImportedAstReadAdmission, Permission, RoleIssuer,
-};
+use graphit_auth::{AuthError, Principal};
 use graphit_core::artifact_store::PublicationScope;
 use graphit_core::{
     artifact_store::{SnapshotPolicy, SourceReadLimits, StoreOwner},
@@ -25,14 +23,12 @@ pub use entity_source::{
     resolve_remote_entity_window, resolve_remote_entity_window_by_key,
 };
 
-/// Already captured installation and the caller's original operation context.
-/// As in imported Source, the Rust composer supplies the issuer's own installation;
-/// the incoming transport cannot provide a scope or registry authority.
+/// The exact installed artifact and the caller's original operation context.
+/// The installation is the principal's own; the transport cannot provide one.
 pub struct ImportedGraphInput<'a, 'r> {
     pub registry: &'r HubRegistry,
     pub id: &'r ArtifactId,
     pub version: &'r ConcreteVersion,
-    pub installation: &'a PublicationScope,
     pub file_policy: &'r SnapshotPolicy,
     pub read_limits: SourceReadLimits,
     pub graph_policy: LocalGraphPolicy,
@@ -81,31 +77,11 @@ impl From<DataReadError> for ImportedGraphError {
     }
 }
 
-/// An installed graph reader that retains and rechecks its actual admission.
+/// A reader of one installed native AST graph, opened for an authorized principal.
 pub struct ImportedGraph<'a, 'r> {
-    authority: Authority<'a>,
     input: ImportedGraphInput<'a, 'r>,
     directory: PathBuf,
     graph: Arc<CapturedLocalGraph>,
-}
-
-enum Authority<'a> {
-    Native(Box<AuthenticatedCaller<'a>>),
-    Admitted(&'a ImportedAstReadAdmission<'a>),
-}
-impl Authority<'_> {
-    fn recheck(&self) -> Result<(), ImportedGraphError> {
-        match self {
-            Self::Native(caller) => caller.authorize(Permission::Read(Module::Ast)).map(|_| ()),
-            Self::Admitted(read) => read.recheck(),
-        }
-        .map_err(ImportedGraphError::Authentication)
-    }
-}
-
-fn validate_installation(input: &ImportedGraphInput<'_, '_>) -> Result<(), ImportedGraphError> {
-    let original = input.request.snapshot();
-    validate_installation_scope(input.registry, input.installation, original)
 }
 
 fn validate_installation_scope(
@@ -134,7 +110,7 @@ pub struct InstalledAstContext {
 }
 
 /// Observe the real native AST installations. Captures grant no authorization;
-/// the transport retains and rechecks its installation ReadAst admission.
+/// the transport authorizes the installation AST read.
 pub fn installed_ast_contexts(
     registry: &HubRegistry,
     installation: &PublicationScope,
@@ -172,7 +148,7 @@ pub fn installed_ast_contexts(
             });
         }
     }
-    validate_installation_scope(registry, installation, original)?;
+    original.check()?;
     Ok(contexts)
 }
 
@@ -197,14 +173,13 @@ impl<'a, 'r> ImportedGraph<'a, 'r> {
         self.check_access()?;
         result.map_err(Into::into)
     }
+    /// The caller's request is still live (not cancelled, deadline not passed).
     pub fn check_access(&self) -> Result<(), ImportedGraphError> {
-        self.authority.recheck()?;
-        validate_installation(&self.input)?;
         self.input.request.snapshot().check()?;
         Ok(())
     }
     /// Borrow the actual captured reader for the caller's existing owned Data job.
-    /// Retain this owner and its admission, and call check_access before delivery.
+    /// Retain this owner and call check_access before delivery.
     pub fn reader(&self) -> Result<&Arc<CapturedLocalGraph>, ImportedGraphError> {
         self.check_access()?;
         Ok(&self.graph)
@@ -237,14 +212,20 @@ impl<'a, 'r> ImportedGraph<'a, 'r> {
     }
 }
 
-fn open_authorized<'a, 'r>(
-    authority: Authority<'a>,
+/// Open an exact installed AST for a principal allowed to read imported AST.
+pub fn open_imported_graph<'a, 'r>(
+    principal: &Principal,
     input: ImportedGraphInput<'a, 'r>,
 ) -> Result<ImportedGraph<'a, 'r>, ImportedGraphError> {
-    authority.recheck()?;
-    validate_installation(&input)?;
+    principal
+        .authorize_imported(Module::Ast)
+        .map_err(ImportedGraphError::Authentication)?;
+    validate_installation_scope(
+        input.registry,
+        principal.installation(),
+        input.request.snapshot(),
+    )?;
     let document = input.registry.load()?;
-    validate_installation(&input)?;
     let source = document
         .get_version(ArtifactType::Ast, input.id.as_str(), input.version)
         .and_then(|artifact| {
@@ -267,45 +248,10 @@ fn open_authorized<'a, 'r>(
         input.graph_policy,
     )?;
     let result = ImportedGraph {
-        authority,
         input,
         directory,
         graph: Arc::new(graph),
     };
     result.check_access()?;
     Ok(result)
-}
-
-pub fn open_imported_graph_runtime<'a, 'r>(
-    issuer: &'a RoleIssuer,
-    raw: &str,
-    input: ImportedGraphInput<'a, 'r>,
-) -> Result<ImportedGraph<'a, 'r>, ImportedGraphError> {
-    let caller = issuer
-        .authenticate_runtime(raw, input.request)
-        .map_err(ImportedGraphError::Authentication)?;
-    open_authorized(Authority::Native(Box::new(caller)), input)
-}
-pub fn open_imported_graph_local<'a, 'r>(
-    issuer: &'a RoleIssuer,
-    raw: &str,
-    input: ImportedGraphInput<'a, 'r>,
-) -> Result<ImportedGraph<'a, 'r>, ImportedGraphError> {
-    let caller = issuer
-        .authenticate_local(raw, input.request)
-        .map_err(ImportedGraphError::Authentication)?;
-    open_authorized(Authority::Native(Box::new(caller)), input)
-}
-
-/// Open an exact installed AST using its separate, verified Native or Web admission.
-pub fn open_imported_graph_admitted<'a, 'r>(
-    read: &'a ImportedAstReadAdmission<'a>,
-    input: ImportedGraphInput<'a, 'r>,
-) -> Result<ImportedGraph<'a, 'r>, ImportedGraphError> {
-    if !Arc::ptr_eq(read.request().snapshot(), input.request.snapshot())
-        || read.installation() != input.installation
-    {
-        return Err(ImportedGraphError::Authentication(AuthError::Denied));
-    }
-    open_authorized(Authority::Admitted(read), input)
 }

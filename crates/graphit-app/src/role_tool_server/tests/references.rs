@@ -36,19 +36,16 @@ pub(super) async fn knowledge_with_references(server: &RoleToolServer, raw: &str
     let cancellation = Cancellation::default();
     let original = request(&cancellation, server.0.task.content);
     let issuer = server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(raw, &original).unwrap();
+    let caller = issuer.authenticate_runtime(raw).unwrap();
     let snapshot = project_snapshot(server);
     let (paths, id, version) = &snapshot.projects[0];
     let project = PublicationScope::project(paths, *id).unwrap();
 
-    let authority = ProjectRecordAuthority::new(issuer);
-    let write = authority
-        .admit_authenticated_write(
-            &caller,
-            &original,
-            scope(server, &project, version),
-            graphit_auth::ProjectWriteOperation::Knowledge,
-        )
+    let write = caller
+        .with_project(ProjectSelection {
+            scope: &project,
+            version,
+        })
         .unwrap();
     let fields: Vec<_> = ["alpha", "beta", "gamma"]
         .into_iter()
@@ -140,7 +137,7 @@ pub(super) async fn knowledge_with_references(server: &RoleToolServer, raw: &str
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn role_task_references_native_pages_keep_foreign_targets_unresolved() {
     let (_temp, server, raw) = fixture();
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Tracker,
@@ -220,7 +217,7 @@ async fn role_task_references_native_pages_keep_foreign_targets_unresolved() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn role_knowledge_references_native_states_and_foreign_targets() {
     let (_temp, server, raw) = fixture();
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Scout,

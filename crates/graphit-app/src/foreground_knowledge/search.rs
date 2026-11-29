@@ -229,7 +229,7 @@ impl ProjectPageCapture<'_> {
     pub(crate) async fn selected(
         &self,
         original: &Arc<graphit_core::file_io::SnapshotContext>,
-        admission: &graphit_auth::ProjectReadAdmission<'_>,
+        admission: &graphit_auth::Principal,
         slugs: &[&str],
     ) -> Result<graphit_data::knowledge_search::KnowledgeSelectedDocuments, KnowledgeSearchError>
     {
@@ -249,7 +249,7 @@ impl ProjectPageCapture<'_> {
     pub(crate) fn recheck(
         &self,
         original: &Arc<graphit_core::file_io::SnapshotContext>,
-        admission: &graphit_auth::ProjectReadAdmission<'_>,
+        admission: &graphit_auth::Principal,
     ) -> Result<(), KnowledgeSearchError> {
         match self {
             Self::Lexical(capture) => capture.recheck(original, admission)?,
@@ -258,33 +258,6 @@ impl ProjectPageCapture<'_> {
                 .map_err(graphit_data::knowledge_search::KnowledgeSearchError::Capture)?,
         }
         Ok(())
-    }
-}
-#[derive(Clone, Copy)]
-pub(crate) enum ReadIdentity<'a> {
-    Web(&'a graphit_auth::broker::oauth::web::AuthenticatedWebCaller<'a>),
-    Native(&'a graphit_auth::AuthenticatedCaller<'a>),
-}
-impl<'a> ReadIdentity<'a> {
-    fn service(
-        self,
-        issuer: &'a graphit_auth::RoleIssuer,
-        admission: &'a ProjectReadAdmission<'a>,
-        request: &'a graphit_hub::policy::RequestContext<'a>,
-        purpose: graphit_auth::ServicePurpose,
-    ) -> Result<graphit_auth::ServiceSelection<'a>, graphit_auth::ServiceUseError> {
-        match self {
-            Self::Native(caller) => issuer.capture_service(caller, purpose),
-            Self::Web(caller) => match purpose {
-                graphit_auth::ServicePurpose::Embedding => {
-                    issuer.capture_web_embedding_service(caller, admission, request)
-                }
-                graphit_auth::ServicePurpose::Rerank => {
-                    issuer.capture_web_rerank_service(caller, admission, request)
-                }
-                _ => unreachable!("Knowledge search selects embedding or rerank"),
-            },
-        }
     }
 }
 pub(crate) struct BrowserSearchContext<'a> {
@@ -297,8 +270,7 @@ pub(crate) struct BrowserSearchContext<'a> {
 async fn rerank_browser<'a>(
     context: &BrowserSearchContext<'a>,
     request: &'a graphit_hub::policy::RequestContext<'a>,
-    caller: ReadIdentity<'a>,
-    admission: &'a ProjectReadAdmission<'a>,
+    admission: &'a Principal,
     input: &Input,
     capture: ProjectPageCapture<'_>,
     generation: &KnowledgeGeneration,
@@ -329,23 +301,16 @@ async fn rerank_browser<'a>(
     if !enabled {
         return Ok(None);
     }
-    let mut service = caller
-        .service(
-            context.auth.issuer(),
-            admission,
-            request,
-            graphit_auth::ServicePurpose::Rerank,
-        )
+    let service = context
+        .auth
+        .issuer()
+        .service(admission, graphit_auth::ServicePurpose::Rerank)
         .map_err(crate::knowledge_semantic::KnowledgeSemanticError::from)?;
     let selected = capture
         .selected(request.snapshot(), admission, slugs)
         .await?;
     let texts = rerank_texts(&selected, generation, slugs)?;
-    let control = if service
-        .mode()
-        .map_err(crate::knowledge_semantic::KnowledgeSemanticError::from)?
-        == graphit_auth::ServiceMode::LocalAuthorized
-    {
+    let control = if service.mode() == graphit_auth::ServiceMode::LocalAuthorized {
         let slot = context
             .server
             .local_model_control()
@@ -365,7 +330,7 @@ async fn rerank_browser<'a>(
     })?;
     let result = crate::search_rerank::run(
         request.snapshot(),
-        &mut service,
+        &service,
         control
             .as_ref()
             .map(|control| (control, context.auth.runtime().as_ref())),
@@ -386,8 +351,7 @@ async fn rerank_browser<'a>(
 )]
 pub(crate) async fn read<'a>(
     request: &'a graphit_hub::policy::RequestContext<'a>,
-    caller: ReadIdentity<'a>,
-    admission: &'a ProjectReadAdmission<'a>,
+    admission: &'a Principal,
     policy: &TaskPolicy,
     selection: &AdmittedSelection,
     input: &Input,
@@ -402,19 +366,16 @@ pub(crate) async fn read<'a>(
     let binding = serde_json::to_string(&(selection, input.mode, input.metric))?;
     if input.mode != Mode::Fts {
         let (page, retained) = if let Some(resources) = resources {
-            let mut service = caller
-                .service(
-                    resources.auth.issuer(),
-                    admission,
-                    request,
-                    graphit_auth::ServicePurpose::Embedding,
-                )
+            let service = resources
+                .auth
+                .issuer()
+                .service(admission, graphit_auth::ServicePurpose::Embedding)
                 .map_err(crate::knowledge_semantic::KnowledgeSemanticError::from)?;
             let result = query_vector_capture(
                 resources,
                 request,
                 admission,
-                &mut service,
+                &service,
                 policy.timeout,
                 crate::knowledge_semantic::KnowledgeSemanticSearchOptions {
                     page: input.native(&binding),
@@ -454,7 +415,6 @@ pub(crate) async fn read<'a>(
             rerank_browser(
                 context,
                 request,
-                caller,
                 admission,
                 input,
                 ProjectPageCapture::Vector(capture),
@@ -480,7 +440,6 @@ pub(crate) async fn read<'a>(
             },
             policy.content.max_output_bytes,
         )?;
-        admission.recheck().map_err(KnowledgeIndexError::from)?;
         original.check().map_err(KnowledgeIndexError::from)?;
         return Ok(bytes);
     }
@@ -510,7 +469,6 @@ pub(crate) async fn read<'a>(
             rerank_browser(
                 context,
                 request,
-                caller,
                 admission,
                 input,
                 ProjectPageCapture::Lexical(capture),
@@ -540,7 +498,6 @@ pub(crate) async fn read<'a>(
         },
         policy.content.max_output_bytes,
     )?;
-    admission.recheck().map_err(KnowledgeIndexError::from)?;
     original.check().map_err(KnowledgeIndexError::from)?;
     Ok(bytes)
 }
@@ -657,8 +614,8 @@ impl Input {
 pub(crate) async fn query_vector_capture(
     resources: &crate::foreground_memory_jobs::MemoryJobResources,
     request: &graphit_hub::policy::RequestContext<'_>,
-    read: &ProjectReadAdmission<'_>,
-    service: &mut graphit_auth::ServiceSelection<'_>,
+    read: &Principal,
+    service: &graphit_auth::Service,
     rpc_timeout: std::time::Duration,
     options: crate::knowledge_semantic::KnowledgeSemanticSearchOptions<'_>,
     select_pages: bool,
@@ -681,7 +638,7 @@ pub(crate) async fn query_vector_capture(
         options,
         move |operation| async move {
             resources
-                .embed(service, metadata, operation)
+                .embed_within(original, service, metadata, operation)
                 .await
                 .map(|output| output.vectors)
         },
@@ -737,7 +694,6 @@ pub(crate) fn semantic_response(
         }
         E::Auth(error) => inference_response(error),
         E::Service(error) => inference_response(error),
-        E::InvalidAdmission | E::ForeignRequest => (S::FORBIDDEN, "model_access_denied"),
         E::Models(error) => inference_response(error),
         E::Inference(error) => inference_response(error.as_ref()),
         E::InvalidInferenceOutput => (S::BAD_GATEWAY, "embedding_invalid_output"),
@@ -811,7 +767,7 @@ fn inference_response(
                 graphit_auth::AuthError::Request => {
                     (S::REQUEST_TIMEOUT, "request_cancelled_or_expired")
                 }
-                graphit_auth::AuthError::State | graphit_auth::AuthError::Io => {
+                graphit_auth::AuthError::Unavailable => {
                     (S::INTERNAL_SERVER_ERROR, "authentication_store_failure")
                 }
                 _ => (S::FORBIDDEN, "model_access_denied"),
@@ -1023,7 +979,7 @@ impl SearchOutcome {
 }
 pub(crate) async fn query_without_model_capture(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
     query: KnowledgeLexicalQuery<'_>,
     mode: Mode,
     limits: KnowledgeSearchLimits,
@@ -1066,7 +1022,6 @@ pub(crate) async fn query_without_model_capture(
     } else {
         None
     };
-    read.recheck().map_err(KnowledgeIndexError::from)?;
     original.check().map_err(KnowledgeIndexError::from)?;
     Ok(Some((
         WithoutModelPage {
@@ -1082,7 +1037,7 @@ pub(crate) async fn query_without_model_capture(
 /// The existing execution attachment and caller-specific service selection.
 pub(crate) struct QuestionModel<'a, 'lease> {
     pub(crate) resources: &'a crate::foreground_memory_jobs::MemoryJobResources,
-    pub(crate) service: &'a mut graphit_auth::ServiceSelection<'lease>,
+    pub(crate) service: &'lease graphit_auth::Service,
     pub(crate) rpc_timeout: std::time::Duration,
 }
 pub(crate) struct QuestionSearch {
@@ -1114,7 +1069,7 @@ fn question_observation(
 /// Retrieval keeps only ranked identifiers until the same pin reads selected bodies.
 pub(crate) async fn retrieve_question(
     request: &graphit_hub::policy::RequestContext<'_>,
-    read: &ProjectReadAdmission<'_>,
+    read: &Principal,
     text: &str,
     retrieval: &super::ask::Retrieval,
     limits: KnowledgeSearchLimits,

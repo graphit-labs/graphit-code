@@ -1,4 +1,4 @@
-//! Resolve and stage current FILE releases through the real service lease and S3 SDK.
+//! Resolve and stage current FILE releases through the selected service and S3 SDK.
 pub(crate) mod access;
 mod cache;
 mod catalog;
@@ -8,14 +8,12 @@ pub(crate) mod storage;
 pub(crate) mod text;
 
 use futures_util::TryStreamExt;
-use graphit_auth::{
-    ServiceBindingView, ServiceCredentialLease, ServicePurpose, VerifiedUserSubject,
-};
+use graphit_auth::{BrokerIdentity, Principal, Service, ServiceBinding, ServicePurpose};
 use graphit_core::{file_io::SnapshotContext, project_identity::ProjectId};
 use graphit_hub::{
     ArtifactId, ArtifactType, ConcreteVersion,
     file_payload::stage_file_payload,
-    policy::{HubResourcePolicy, ResourceSetting},
+    policy::{HubResourcePolicy, RequestContext, ResourceSetting},
     remote_metadata::RemoteArtifactManifest,
     remote_storage::{registry_key, release_prefix},
     remote_version::{VersionSelectionLimits, VersionSelector, select_version},
@@ -41,8 +39,9 @@ pub(crate) struct ResolvedFile {
 }
 
 pub(crate) struct FileTransport<'a, 'request> {
-    lease: &'a ServiceCredentialLease<'request>,
-    subject: Option<VerifiedUserSubject<'a>>,
+    service: &'a Service,
+    original: &'a RequestContext<'request>,
+    subject: Option<&'a BrokerIdentity>,
     producer: ProjectId,
     store: Arc<object_store::aws::AmazonS3>,
     prefix: String,
@@ -51,29 +50,28 @@ pub(crate) struct FileTransport<'a, 'request> {
 }
 
 impl<'a, 'request> FileTransport<'a, 'request> {
-    /// The handler constructs `subject` from the same actual caller as `lease`.
-    /// Neither identity nor transport alone grants access to a remote project.
+    /// `service` was selected for `principal`, whose verified Broker identity (if any) selects
+    /// standalone ACL grants. Neither identity nor transport alone grants access to a project.
     pub(crate) async fn open(
-        lease: &'a ServiceCredentialLease<'request>,
-        subject: Option<VerifiedUserSubject<'a>>,
+        service: &'a Service,
+        principal: &'a Principal,
+        original: &'a RequestContext<'request>,
         producer: ProjectId,
         client: &reqwest::Client,
         allow_loopback_http: bool,
     ) -> io::Result<Self> {
-        lease.check().map_err(io::Error::other)?;
-        if let Some(subject) = &subject {
-            subject.check().map_err(io::Error::other)?;
-        }
-        let (store, prefix, broker, expires_at) = match lease.binding().map_err(io::Error::other)? {
-            ServiceBindingView::Broker {
+        service.check().map_err(io::Error::other)?;
+        let (store, prefix, broker, expires_at) = match service.binding() {
+            ServiceBinding::Broker {
                 purpose: ServicePurpose::HubRead,
                 ..
             } => {
                 // This current SQL/STS producer checks the real principal and project.
                 // Failure never switches to standalone documents or unsigned storage.
-                let broker = broker_credentials(lease, producer, client, allow_loopback_http)
-                    .await
-                    .map_err(io::Error::from)?;
+                let broker =
+                    broker_credentials(service, original, producer, client, allow_loopback_http)
+                        .await
+                        .map_err(io::Error::from)?;
                 (
                     Arc::clone(&broker.store),
                     broker.prefix.clone(),
@@ -81,14 +79,10 @@ impl<'a, 'request> FileTransport<'a, 'request> {
                     None,
                 )
             }
-            ServiceBindingView::StandaloneS3 { .. } => {
-                let deadline = lease
-                    .original()
-                    .map_err(io::Error::other)?
-                    .snapshot()
-                    .required_deadline()?;
+            ServiceBinding::StandaloneS3 { .. } => {
+                let deadline = original.snapshot().required_deadline()?;
                 let storage = storage::open(
-                    lease,
+                    service,
                     allow_loopback_http,
                     deadline,
                     deadline.saturating_duration_since(std::time::Instant::now()),
@@ -99,8 +93,9 @@ impl<'a, 'request> FileTransport<'a, 'request> {
             _ => return Err(io::ErrorKind::PermissionDenied.into()),
         };
         let transport = Self {
-            lease,
-            subject,
+            service,
+            original,
+            subject: principal.identity(),
             producer,
             store,
             prefix,
@@ -117,10 +112,8 @@ impl<'a, 'request> FileTransport<'a, 'request> {
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        self.lease.check().map_err(io::Error::other)?;
-        if let Some(subject) = &self.subject {
-            subject.check().map_err(io::Error::other)?;
-        }
+        self.original.check()?;
+        self.service.check().map_err(io::Error::other)?;
         if let Some(broker) = &self.broker {
             broker.check().map_err(io::Error::from)?;
         }
@@ -131,13 +124,12 @@ impl<'a, 'request> FileTransport<'a, 'request> {
     }
     async fn small(&self, key: &str, max: usize) -> io::Result<Vec<u8>> {
         self.check()?;
-        let original = self.lease.original().map_err(io::Error::other)?;
         let store: Arc<dyn ObjectStore> = self.store.clone();
         let bytes = crate::remote_native_mount::read_small(
             &store,
             &self.key(key)?,
             max,
-            original.snapshot(),
+            self.original.snapshot(),
         )
         .await
         .map_err(io::Error::other)?;
@@ -167,8 +159,8 @@ impl<'a, 'request> FileTransport<'a, 'request> {
         }
         let store: Arc<dyn ObjectStore> = self.store.clone();
         let grants = access::capture(
-            self.lease,
-            self.subject.as_ref(),
+            self.original.snapshot(),
+            self.subject,
             &store,
             &self.prefix,
             policy,
@@ -216,7 +208,7 @@ impl<'a, 'request> FileTransport<'a, 'request> {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         self.authorize(policy).await?;
-        let original = self.lease.original().map_err(io::Error::other)?;
+        let original = self.original;
         let limits =
             crate::native_publication::metadata_limits(policy.content(), policy.projection());
         let bytes = self
@@ -266,7 +258,7 @@ impl<'a, 'request> FileTransport<'a, 'request> {
         if resolved.manifest.producer() != self.producer {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let original = self.lease.original().map_err(io::Error::other)?;
+        let original = self.original;
         let release = release_prefix(
             self.producer,
             resolved.manifest.artifact_type(),
@@ -313,6 +305,56 @@ impl<'a, 'request> FileTransport<'a, 'request> {
         self.check()?;
         Ok(stage)
     }
+}
+
+/// The HubRead service of `origin` for `caller`.
+pub(crate) fn origin_service(
+    issuer: &graphit_auth::RoleIssuer,
+    caller: &Principal,
+    origin: &graphit_hub::RemoteFileOrigin,
+) -> io::Result<Service> {
+    match origin {
+        graphit_hub::RemoteFileOrigin::Broker { provider } => {
+            issuer.provider_service(caller, ServicePurpose::HubRead, provider)
+        }
+        graphit_hub::RemoteFileOrigin::Standalone { provider, profile } => issuer.service_for(
+            caller,
+            ServicePurpose::HubRead,
+            provider,
+            profile.as_deref(),
+        ),
+    }
+    .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error))
+}
+
+/// The caller whose verified Broker identity selects standalone ACL grants. An explicit
+/// `identity_provider` must be the active Broker profile; the runtime owner is then verified
+/// through its Native login. Without one, the caller itself.
+pub(crate) async fn identity_principal(
+    issuer: &graphit_auth::RoleIssuer,
+    caller: &Principal,
+    identity_provider: Option<&str>,
+    verifiers: Option<&graphit_daemon::broker_verifiers::BrokerVerifierCache>,
+    original: &RequestContext<'_>,
+) -> io::Result<Principal> {
+    let denied = |error| io::Error::new(io::ErrorKind::PermissionDenied, error);
+    let Some(identity_provider) = identity_provider else {
+        return Ok(caller.clone());
+    };
+    let identity = issuer
+        .provider_service(caller, ServicePurpose::HubRead, identity_provider)
+        .map_err(denied)?;
+    if identity.mode() != graphit_auth::ServiceMode::BrokerNative {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let verifier = verifiers
+        .ok_or(io::ErrorKind::NotConnected)?
+        .get(&identity)
+        .map_err(io::Error::other)?;
+    issuer
+        .authenticate_native(caller, &verifier, original)
+        .await
+        .map_err(denied)
 }
 
 pub(crate) async fn wait<T, E: std::error::Error + Send + Sync + 'static>(

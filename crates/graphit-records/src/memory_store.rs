@@ -62,7 +62,7 @@ pub struct MemoryStoreWriteLimits {
     pub max_input_bytes: NonZeroUsize,
     pub max_row_bytes: NonZeroUsize,
 }
-/// Stateless service; admissions and the original request are required on every call.
+/// Stateless service; the principal and the original request are required on every call.
 pub struct NativeMemoryStore;
 
 #[derive(Debug)]
@@ -82,7 +82,6 @@ pub enum MemoryStoreError {
         cause: Box<MemoryStoreError>,
     },
     WrongAdmission,
-    DifferentRequest,
     Invalid(&'static str),
     Limit(&'static str),
     IncompleteCorpus,
@@ -155,8 +154,6 @@ macro_rules! error_from {
 error_from!(Auth, AuthError);
 error_from!(Request, io::Error);
 impl crate::storage::StoreFault for MemoryStoreError {
-    const WRONG_ADMISSION: Self = Self::WrongAdmission;
-    const DIFFERENT_REQUEST: Self = Self::DifferentRequest;
     fn invalid(reason: &'static str) -> Self {
         Self::Invalid(reason)
     }

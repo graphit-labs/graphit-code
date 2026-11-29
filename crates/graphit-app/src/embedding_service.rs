@@ -10,10 +10,12 @@ use graphit_ai::{
     graphit_embedding::GraphitEmbeddings,
 };
 use graphit_auth::{
-    ServiceBindingView, ServiceMode, ServicePurpose, ServiceSelection, ServiceUseError,
+    Service, ServiceBinding, ServicePurpose, ServiceUseError,
     broker::{BrokerEmbeddingService, BrokerError, BrokerRequestContext},
 };
-use graphit_core::runtime_key::RuntimeKeyOwner;
+use graphit_core::{
+    file_io::SnapshotContext, file_lock::Cancellation, runtime_key::RuntimeKeyOwner,
+};
 use graphit_daemon::{
     broker_verifiers::{BrokerVerifierCache, BrokerVerifierCacheError},
     model_service::{
@@ -22,8 +24,12 @@ use graphit_daemon::{
     },
 };
 use graphit_http::client::BoundedClient;
-use std::sync::Arc;
-use std::{error::Error, fmt, io, net::SocketAddr, time::Instant};
+use std::{
+    error::Error,
+    fmt, io,
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
 use tokio::net::TcpStream;
 use zeroize::Zeroizing;
 
@@ -191,16 +197,29 @@ fn embedding_input(input: EmbedInput) -> EmbeddingInput {
     }
 }
 
+/// Broker metadata discovery is cached by the verifier; this bounds a cold lookup.
+const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The context of one finite operation that has no caller context of its own;
+/// dropping the caller's future cancels it.
+fn operation_context(deadline: Instant) -> Result<SnapshotContext, EmbeddingServiceError> {
+    if Instant::now() >= deadline {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    Ok(SnapshotContext::new(deadline, Cancellation::default()))
+}
+
 /// Preserve the strict private RPC and its actual model generation.
-pub async fn embed_local(
-    selection: &mut ServiceSelection<'_>,
+async fn embed_local(
+    original: &SnapshotContext,
+    service: &Service,
     resources: LocalEmbeddingResources<'_>,
     metadata: &EmbeddingMetadata,
     operation: EmbedOperation,
 ) -> Result<EmbeddingResult, EmbeddingServiceError> {
     if !matches!(
-        selection.binding()?,
-        ServiceBindingView::Local {
+        service.binding(),
+        ServiceBinding::Local {
             purpose: ServicePurpose::Embedding,
             ..
         }
@@ -212,33 +231,34 @@ pub async fn embed_local(
     }
     metadata.validate()?;
     let count = operation.texts.len();
-    let lease = selection.local()?;
+    if Instant::now() >= operation.deadline {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
     let result = resources
         .client
         .embed(
-            &lease,
+            service,
+            original,
             resources.runtime,
             resources.expected,
             operation,
             TcpStream::connect(resources.address),
         )
         .await?;
-    lease.check()?;
     output(metadata, count, result.vectors, Some(result.generation))
 }
 
-/// The caller captures this selection from a finite operation request. This keeps
-/// Direct's existing lease and deadline enforcement intact, including when corpus
-/// indexing itself uses a continuous Original with independent admissions.
-pub async fn embed_direct(
-    selection: &mut ServiceSelection<'_>,
+/// Embed through the selected Direct provider within the operation's deadline.
+async fn embed_direct(
+    original: &SnapshotContext,
+    service: &Service,
     resources: &EmbeddingResources<'_>,
     metadata: &EmbeddingMetadata,
     operation: EmbedOperation,
 ) -> Result<EmbeddingResult, EmbeddingServiceError> {
     metadata.validate()?;
-    let selected = match selection.binding()? {
-        ServiceBindingView::Direct {
+    let selected = match service.binding() {
+        ServiceBinding::Direct {
             purpose: ServicePurpose::Embedding,
             protocol,
             model,
@@ -246,35 +266,33 @@ pub async fn embed_direct(
             recipe,
             dimensions,
             ..
-        } => {
-            crate::embedding_metadata::direct(protocol, model, model_revision, recipe, dimensions)?
-        }
+        } => crate::embedding_metadata::direct(
+            *protocol,
+            model,
+            model_revision,
+            recipe,
+            *dimensions,
+        )?,
         _ => return Err(ServiceUseError::WrongMode.into()),
     };
     if !same_space(metadata, &selected) {
         return Err(EmbeddingServiceError::Metadata);
     }
-    let original = selection.original()?;
-    original.snapshot().check()?;
-    let deadline = original.snapshot().required_deadline()?;
-    // Never widen the requested operation by handing Direct a longer-lived lease.
-    if deadline > operation.deadline {
-        return Err(EmbeddingServiceError::Metadata);
-    }
+    original.check()?;
     if Instant::now() >= operation.deadline {
         return Err(io::ErrorKind::TimedOut.into());
     }
-    let lease = selection.credential()?;
     let texts: Vec<_> = operation.texts.iter().map(String::as_str).collect();
     let vectors = direct_embedding::embed(
-        &lease,
+        service,
+        original,
         &texts,
         embedding_input(operation.input),
         resources.http.ok_or(EmbeddingServiceError::MissingHttp)?,
         resources.limits,
     )
     .await?;
-    lease.check()?;
+    service.check()?;
     output(metadata, texts.len(), vectors, None)
 }
 impl From<io::ErrorKind> for EmbeddingServiceError {
@@ -304,60 +322,38 @@ fn same_space(left: &EmbeddingMetadata, right: &EmbeddingMetadata) -> bool {
         && left.model == right.model
         && left.revision == right.revision
 }
-fn finite_operation(
-    selection: &mut ServiceSelection<'_>,
-    deadline: Instant,
-) -> Result<(), EmbeddingServiceError> {
-    let original = selection.original()?;
-    original.snapshot().check()?;
-    if original.snapshot().required_deadline()? > deadline {
-        return Err(EmbeddingServiceError::Metadata);
-    }
-    if Instant::now() >= deadline {
-        return Err(io::ErrorKind::TimedOut.into());
-    }
-    Ok(())
-}
 async fn broker_service(
-    selection: &mut ServiceSelection<'_>,
+    service: &Service,
     resources: &EmbeddingResources<'_>,
-) -> Result<
-    (
-        Arc<graphit_auth::broker::BrokerVerifier>,
-        BrokerEmbeddingService,
-    ),
-    EmbeddingServiceError,
-> {
+    original: &SnapshotContext,
+) -> Result<BrokerEmbeddingService, EmbeddingServiceError> {
     if !matches!(
-        selection.binding()?,
-        ServiceBindingView::Broker {
+        service.binding(),
+        ServiceBinding::Broker {
             purpose: ServicePurpose::Embedding,
             ..
         }
     ) {
         return Err(ServiceUseError::WrongMode.into());
     }
-    let verifier = resources.brokers.get_for_service(selection)?;
-    let original = Arc::clone(selection.original()?.snapshot());
+    let verifier = resources.brokers.get(service)?;
     let metadata = verifier
-        .metadata(BrokerRequestContext::new(&original))
+        .metadata(BrokerRequestContext::new(original))
         .await?;
-    selection.mode()?;
     original.check()?;
-    let service = metadata
+    metadata
         .embedding_service()?
-        .ok_or(EmbeddingServiceError::Unavailable)?;
-    Ok((verifier, service))
+        .ok_or(EmbeddingServiceError::Unavailable)
 }
 
 /// Resolve only the explicitly selected embedding service. This never resolves
 /// reranking or starts a model process. The returned metadata grants no access.
 pub async fn metadata(
-    selection: &mut ServiceSelection<'_>,
+    service: &Service,
     resources: &EmbeddingResources<'_>,
 ) -> Result<EmbeddingMetadata, EmbeddingServiceError> {
-    match selection.binding()? {
-        ServiceBindingView::Local {
+    match service.binding() {
+        ServiceBinding::Local {
             purpose: ServicePurpose::Embedding,
             ..
         } => EmbeddingMetadata::local(
@@ -366,7 +362,7 @@ pub async fn metadata(
                 .ok_or(EmbeddingServiceError::MissingLocal)?
                 .expected,
         ),
-        ServiceBindingView::Direct {
+        ServiceBinding::Direct {
             purpose: ServicePurpose::Embedding,
             protocol,
             model,
@@ -374,12 +370,15 @@ pub async fn metadata(
             recipe,
             dimensions,
             ..
-        } => crate::embedding_metadata::direct(protocol, model, model_revision, recipe, dimensions),
-        ServiceBindingView::Broker {
+        } => {
+            crate::embedding_metadata::direct(*protocol, model, model_revision, recipe, *dimensions)
+        }
+        ServiceBinding::Broker {
             purpose: ServicePurpose::Embedding,
             ..
         } => {
-            let (_, service) = broker_service(selection, resources).await?;
+            let original = operation_context(Instant::now() + METADATA_TIMEOUT)?;
+            let service = broker_service(service, resources, &original).await?;
             crate::embedding_metadata::broker(&service)
         }
         _ => Err(ServiceUseError::WrongMode.into()),
@@ -388,41 +387,57 @@ pub async fn metadata(
 
 /// Execute the selected mode through its concrete existing client. Only the Local
 /// branch requires a model child; no mode silently falls back to another provider.
+/// One operation without a caller context; dropping its future cancels it.
 pub async fn embed(
-    selection: &mut ServiceSelection<'_>,
+    service: &Service,
     resources: &EmbeddingResources<'_>,
     expected: &EmbeddingMetadata,
     operation: EmbedOperation,
 ) -> Result<EmbeddingResult, EmbeddingServiceError> {
-    match selection.binding()? {
-        ServiceBindingView::Local {
+    let original = operation_context(operation.deadline)?;
+    embed_within(&original, service, resources, expected, operation).await
+}
+
+/// `original` carries the caller's cancellation; the operation keeps its own deadline.
+pub async fn embed_within(
+    original: &SnapshotContext,
+    service: &Service,
+    resources: &EmbeddingResources<'_>,
+    expected: &EmbeddingMetadata,
+    operation: EmbedOperation,
+) -> Result<EmbeddingResult, EmbeddingServiceError> {
+    match service.binding() {
+        ServiceBinding::Local {
             purpose: ServicePurpose::Embedding,
             ..
         } => {
             embed_local(
-                selection,
+                original,
+                service,
                 resources.local.ok_or(EmbeddingServiceError::MissingLocal)?,
                 expected,
                 operation,
             )
             .await
         }
-        ServiceBindingView::Direct {
+        ServiceBinding::Direct {
             purpose: ServicePurpose::Embedding,
             ..
-        } => embed_direct(selection, resources, expected, operation).await,
-        ServiceBindingView::Broker {
+        } => embed_direct(original, service, resources, expected, operation).await,
+        ServiceBinding::Broker {
             purpose: ServicePurpose::Embedding,
             ..
         } => {
-            finite_operation(selection, operation.deadline)?;
-            let (verifier, service) = broker_service(selection, resources).await?;
-            if !same_space(expected, &crate::embedding_metadata::broker(&service)?) {
+            if Instant::now() >= operation.deadline {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let broker = broker_service(service, resources, original).await?;
+            if !same_space(expected, &crate::embedding_metadata::broker(&broker)?) {
                 return Err(EmbeddingServiceError::Metadata);
             }
             let client = GraphitEmbeddings::new(
                 resources.http.ok_or(EmbeddingServiceError::MissingHttp)?,
-                &service,
+                &broker,
                 resources.limits,
             )
             .map_err(|source| {
@@ -433,13 +448,9 @@ pub async fn embed(
                     usage: Vec::new(),
                 })
             })?;
-            let lease = if selection.mode()? == ServiceMode::BrokerNative {
-                selection.native_credential(&verifier).await?
-            } else {
-                selection.credential()?
-            };
+            service.check()?;
             let mut headers = HeaderMap::new();
-            if let Some(credential) = lease.credential()? {
+            if let Some(credential) = service.credential() {
                 let mut bearer = Zeroizing::new(String::from("Bearer "));
                 bearer
                     .try_reserve(credential.len())
@@ -452,15 +463,13 @@ pub async fn embed(
             }
             let texts: Vec<_> = operation.texts.iter().map(String::as_str).collect();
             let input = embedding_input(operation.input);
-            let original = lease.original()?;
             let context = graphit_ai::context::InferenceContext::new(
                 original.cancellation(),
                 operation.deadline,
             );
             let result = client
-                .embed_guarded(&texts, input, &headers, context, &mut || lease.check())
+                .embed_guarded(&texts, input, &headers, context, &mut || service.check())
                 .await?;
-            lease.check()?;
             output(expected, texts.len(), result.into_vectors(), None)
         }
         _ => Err(ServiceUseError::WrongMode.into()),
@@ -518,21 +527,14 @@ impl EmbeddingServiceError {
 }
 
 pub(crate) fn service_kind(error: &ServiceUseError) -> ModelErrorKind {
-    use graphit_auth::{AuthError, profile::ProfileError, store::AuthStoreError};
-    use graphit_core::auth_document::AuthDocumentError;
+    use graphit_auth::{AuthError, profile::ProfileError};
     match error {
-        ServiceUseError::Profile(ProfileError::Cancelled)
-        | ServiceUseError::Store(AuthStoreError::Profile(ProfileError::Cancelled))
-        | ServiceUseError::Store(AuthStoreError::Core(AuthDocumentError::Cancelled))
+        ServiceUseError::Auth(AuthError::Request)
+        | ServiceUseError::Profile(ProfileError::Cancelled)
         | ServiceUseError::Broker(BrokerError::Cancelled) => ModelErrorKind::Cancelled,
         ServiceUseError::Profile(ProfileError::Deadline)
-        | ServiceUseError::Store(AuthStoreError::Profile(ProfileError::Deadline))
-        | ServiceUseError::Store(AuthStoreError::Core(AuthDocumentError::Deadline))
         | ServiceUseError::Broker(BrokerError::Deadline) => ModelErrorKind::Deadline,
-        ServiceUseError::Auth(AuthError::Io | AuthError::State | AuthError::Entropy)
-        | ServiceUseError::Store(AuthStoreError::Core(
-            AuthDocumentError::Io | AuthDocumentError::Resource | AuthDocumentError::Unavailable,
-        ))
+        ServiceUseError::Auth(AuthError::Unavailable)
         | ServiceUseError::Broker(BrokerError::Connection | BrokerError::Transport) => {
             ModelErrorKind::Transport
         }
@@ -540,24 +542,13 @@ pub(crate) fn service_kind(error: &ServiceUseError) -> ModelErrorKind {
         ServiceUseError::Broker(
             BrokerError::InvalidMetadata | BrokerError::InvalidDocument | BrokerError::InvalidKeys,
         ) => ModelErrorKind::Output,
-        ServiceUseError::Auth(AuthError::Limit)
-        | ServiceUseError::Profile(ProfileError::Limit)
-        | ServiceUseError::Store(AuthStoreError::Profile(ProfileError::Limit))
-        | ServiceUseError::Store(AuthStoreError::Core(AuthDocumentError::Limit))
+        ServiceUseError::Profile(ProfileError::Limit)
         | ServiceUseError::Broker(BrokerError::Limit) => ModelErrorKind::Limit,
-        ServiceUseError::Profile(ProfileError::Conflict | ProfileError::Stale)
-        | ServiceUseError::Store(AuthStoreError::Profile(
-            ProfileError::Conflict | ProfileError::Stale,
-        ))
-        | ServiceUseError::Store(AuthStoreError::Core(AuthDocumentError::Conflict)) => {
+        ServiceUseError::Profile(ProfileError::Conflict | ProfileError::Stale) => {
             ModelErrorKind::ConfigChanged
         }
-        ServiceUseError::Auth(AuthError::InvalidSetting(_))
+        ServiceUseError::Auth(AuthError::Invalid)
         | ServiceUseError::Profile(ProfileError::InvalidPolicy | ProfileError::InvalidDocument)
-        | ServiceUseError::Store(AuthStoreError::Profile(
-            ProfileError::InvalidPolicy | ProfileError::InvalidDocument,
-        ))
-        | ServiceUseError::Store(AuthStoreError::Core(AuthDocumentError::InvalidPolicy))
         | ServiceUseError::Broker(BrokerError::InvalidPolicy) => ModelErrorKind::Configuration,
         _ => ModelErrorKind::Authentication,
     }
@@ -601,53 +592,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nested_store_interruption_preserves_consumer_io_and_cause() {
-        use graphit_auth::{profile::ProfileError, store::AuthStoreError};
-        use graphit_core::auth_document::AuthDocumentError;
-        for (store, kind, io_kind) in [
+    fn profile_interruption_preserves_consumer_io_and_cause() {
+        use graphit_auth::profile::ProfileError;
+        for (profile, kind, io_kind) in [
             (
-                AuthStoreError::Core(AuthDocumentError::Cancelled),
+                ProfileError::Cancelled,
                 ModelErrorKind::Cancelled,
                 io::ErrorKind::Interrupted,
             ),
             (
-                AuthStoreError::Core(AuthDocumentError::Deadline),
+                ProfileError::Deadline,
                 ModelErrorKind::Deadline,
                 io::ErrorKind::TimedOut,
             ),
             (
-                AuthStoreError::Profile(ProfileError::Cancelled),
-                ModelErrorKind::Cancelled,
-                io::ErrorKind::Interrupted,
-            ),
-            (
-                AuthStoreError::Profile(ProfileError::Deadline),
-                ModelErrorKind::Deadline,
-                io::ErrorKind::TimedOut,
-            ),
-            (
-                AuthStoreError::Core(AuthDocumentError::Denied),
-                ModelErrorKind::Authentication,
-                io::ErrorKind::PermissionDenied,
-            ),
-            (
-                AuthStoreError::Core(AuthDocumentError::Conflict),
+                ProfileError::Conflict,
                 ModelErrorKind::ConfigChanged,
                 io::ErrorKind::InvalidData,
             ),
             (
-                AuthStoreError::Profile(ProfileError::Stale),
+                ProfileError::Stale,
                 ModelErrorKind::ConfigChanged,
                 io::ErrorKind::InvalidData,
             ),
         ] {
-            let error = EmbeddingServiceError::Service(ServiceUseError::Store(store));
+            let error = EmbeddingServiceError::Service(ServiceUseError::Profile(profile));
             assert_eq!(error.kind(), kind);
             let error = error.into_io();
             assert_eq!(error.kind(), io_kind);
             assert!(matches!(
                 error.get_ref().and_then(|source| source.downcast_ref::<EmbeddingServiceError>()),
-                Some(EmbeddingServiceError::Service(ServiceUseError::Store(actual))) if *actual == store
+                Some(EmbeddingServiceError::Service(ServiceUseError::Profile(actual))) if *actual == profile
             ));
         }
         for cause in [
@@ -663,8 +638,6 @@ mod tests {
 
     #[test]
     fn service_transport_and_configuration_failures_are_not_authentication_denials() {
-        use graphit_auth::store::AuthStoreError;
-        use graphit_core::auth_document::AuthDocumentError;
         for (cause, expected) in [
             (
                 ServiceUseError::Broker(BrokerError::Connection),
@@ -695,11 +668,7 @@ mod tests {
                 ModelErrorKind::Authentication,
             ),
             (
-                ServiceUseError::Auth(graphit_auth::AuthError::Io),
-                ModelErrorKind::Transport,
-            ),
-            (
-                ServiceUseError::Store(AuthStoreError::Core(AuthDocumentError::Io)),
+                ServiceUseError::Auth(graphit_auth::AuthError::Unavailable),
                 ModelErrorKind::Transport,
             ),
             (

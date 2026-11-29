@@ -1,31 +1,20 @@
 //! Real public Auth producers for the Direct AI integration suites.
 use graphit_auth::{
-    AdminSessionPolicy, CredentialSource, ExternalEffect, IssuerAuthorityPolicy, IssuerLimits,
-    Permission, RemoteServiceBindingInput, RoleIssuer, ServiceAdmissionLimits,
-    ServiceAuthorityInput, ServiceOrigin, ServicePurpose, ServiceRuleInput, SourceAuthorityPolicy,
-    TtlPolicy,
+    AuthPolicy, ExternalEffect, Permission, RoleIssuer, Service, ServicePurpose,
     profile::{
         AiService, BrokerService, DirectProtocol, LocalCredentials, ProfileCredentials,
-        ProfileData, ProfileExpectation, ProfileLimits, ProviderConfig, ProviderKind, S3Location,
-        S3Source, Secret,
+        ProfileData, ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
     },
-    store::AuthStore,
+    store::{AuthPublicationEffect, AuthStore},
 };
 use graphit_core::{
-    artifact_store::PublicationScope,
-    auth_document::{AuthDocumentLimits, AuthDocumentStore, publication::AuthPublicationEffect},
-    brand::Brand,
-    file_lock::Cancellation,
-    installation_identity::InstallationId,
-    project_paths::InstallationPaths,
+    artifact_store::PublicationScope, brand::Brand, file_lock::Cancellation,
+    installation_identity::InstallationId, project_paths::InstallationPaths,
     runtime_key::RuntimeKeyOwner,
 };
 use graphit_hub::{native::ContentLimits, policy::RequestContext};
 use secrecy::SecretString;
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Instant};
 
 pub(super) const MCP_KEY: &str = "private-fixture-mcp-key";
 pub(super) const EMBEDDING_KEY: &str = "private-fixture-embedding-key";
@@ -51,12 +40,8 @@ pub(super) fn request(cancel: &Cancellation, deadline: Instant) -> RequestContex
     )
     .unwrap()
 }
-#[track_caller]
-fn applied(result: AuthPublicationEffect) {
-    assert_eq!(result, AuthPublicationEffect::Applied);
-}
 
-fn profile(key: &str) -> ProfileData {
+fn profile() -> ProfileData {
     ProfileData {
         name: "fixture".into(),
         provider: "service".into(),
@@ -70,7 +55,7 @@ fn profile(key: &str) -> ProfileData {
                 "private-fixture-broker-key",
             ))),
             embedding_api_key: Some(Secret::new(SecretString::from(EMBEDDING_KEY))),
-            rerank_api_key: Some(Secret::new(SecretString::from(key))),
+            rerank_api_key: Some(Secret::new(SecretString::from(RERANK_KEY))),
             s3: None,
         }),
     }
@@ -84,16 +69,7 @@ pub(super) struct EmbeddingConfig<'a> {
     pub(super) batch_endpoint: Option<&'a str>,
 }
 pub(super) struct AuthFixture {
-    runtime: Arc<RuntimeKeyOwner>,
-    installation: PublicationScope,
-    pub(super) store: Arc<AuthStore>,
-    endpoint: String,
-    protocol: Option<DirectProtocol>,
-    embedding_protocol: Option<DirectProtocol>,
-    embedding_model: String,
-    embedding_dimensions: u32,
-    request_dimensions: Option<u32>,
-    batch_endpoint: Option<String>,
+    issuer: RoleIssuer,
     _directory: tempfile::TempDir,
 }
 impl AuthFixture {
@@ -153,10 +129,6 @@ impl AuthFixture {
         endpoint: &str,
         embedding: Option<&EmbeddingConfig<'_>>,
     ) -> Self {
-        let embedding_model = embedding.map_or(EMBEDDING_MODEL, |config| config.model);
-        let embedding_dimensions = embedding.map_or(3, |config| config.dimensions);
-        let request_dimensions = embedding.and_then(|config| config.request_dimensions);
-        let batch_endpoint = embedding.and_then(|config| config.batch_endpoint);
         let directory = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(directory.path()).unwrap();
         let home = base.join("home");
@@ -167,34 +139,14 @@ impl AuthFixture {
         graphit_fs::create_private_directory(paths.root()).unwrap();
         let runtime =
             Arc::new(RuntimeKeyOwner::start(paths.root().to_owned(), request.snapshot()).unwrap());
-        let id = InstallationId::new("local-installation").unwrap();
-
-        let installation = PublicationScope::installation(&paths, id.clone(), [root]).unwrap();
-
-        let store_scope =
-            PublicationScope::installation(&paths, id, [installation.owner_root().to_owned()])
-                .unwrap();
-        let physical = AuthDocumentStore::new(
-            store_scope.owner_root().to_owned(),
-            AuthDocumentLimits::new(4096).unwrap(),
-            request.snapshot(),
+        let installation = PublicationScope::installation(
+            &paths,
+            InstallationId::new("local-installation").unwrap(),
+            [root],
         )
         .unwrap();
-        let store = Arc::new(
-            AuthStore::new(
-                physical,
-                ProfileLimits {
-                    bytes: 4096,
-                    nodes: 4096,
-                    scalar_bytes: 256,
-                    collection_entries: 64,
-                    providers: 16,
-                    profiles: 16,
-                },
-                request,
-            )
-            .unwrap(),
-        );
+        let store =
+            Arc::new(AuthStore::new(installation.owner_root(), ProfileLimits::default()).unwrap());
         let broker = protocol.is_none().then(|| BrokerService {
             endpoint: endpoint.into(),
             mcp_resource: None,
@@ -208,12 +160,16 @@ impl AuthFixture {
             embedding: embedding_protocol.map_or(AiService::Broker, |protocol| AiService::Direct {
                 protocol,
                 endpoint: endpoint.into(),
-                model: embedding_model.into(),
+                model: embedding
+                    .map_or(EMBEDDING_MODEL, |config| config.model)
+                    .into(),
                 model_revision: MODEL_REVISION.into(),
                 recipe: EMBEDDING_RECIPE.into(),
-                dimensions: embedding_dimensions,
-                request_dimensions,
-                batch_endpoint: batch_endpoint.map(str::to_owned),
+                dimensions: embedding.map_or(3, |config| config.dimensions),
+                request_dimensions: embedding.and_then(|config| config.request_dimensions),
+                batch_endpoint: embedding
+                    .and_then(|config| config.batch_endpoint)
+                    .map(str::to_owned),
             }),
             rerank: protocol.map_or(AiService::Broker, |protocol| AiService::Direct {
                 protocol,
@@ -233,201 +189,32 @@ impl AuthFixture {
                 source: S3Source::LocalCredentials,
             },
         };
-        let before = store.load(request).unwrap();
-        applied(
-            store
-                .mutate(before, request, |doc, ctx| {
-                    doc.add_provider("service".into(), config, doc.revision(), 1, ctx)?;
-                    let expected = ProfileExpectation {
-                        document_revision: doc.revision(),
-                        provider_revision: doc.provider("service").unwrap().revision(),
-                        profile_revision: None,
-                    };
-                    doc.replace_profile_data(profile(RERANK_KEY), expected, 1, ctx)?;
-                    doc.activate("fixture", doc.revision(), ctx)?;
-                    Ok(())
-                })
-                .unwrap(),
-        );
-        Self {
+        let effect = store
+            .mutate(|doc| {
+                doc.add_provider("service".into(), config, 1)?;
+                doc.replace_profile_data(profile(), 1)?;
+                doc.activate("fixture")
+            })
+            .unwrap();
+        assert_eq!(effect, AuthPublicationEffect::Applied);
+        let issuer = RoleIssuer::new(
+            &installation,
             runtime,
-            installation,
-
             store,
-            endpoint: endpoint.into(),
-            protocol,
-            embedding_protocol,
-            embedding_model: embedding_model.into(),
-            embedding_dimensions,
-            request_dimensions,
-            batch_endpoint: batch_endpoint.map(str::to_owned),
-            _directory: directory,
-        }
-    }
-    pub(super) fn issuer(&self, ctx: &RequestContext<'_>, purpose: ServicePurpose) -> RoleIssuer {
-        let selected_protocol = match purpose {
-            ServicePurpose::Embedding => self.embedding_protocol,
-            _ => self.protocol,
-        };
-        let binding = match (purpose, selected_protocol) {
-            (
-                ServicePurpose::RecordStorage
-                | ServicePurpose::InventoryRead
-                | ServicePurpose::InventoryPublish
-                | ServicePurpose::HubRead
-                | ServicePurpose::HubWrite
-                | ServicePurpose::PresenceRead
-                | ServicePurpose::PresencePublish,
-                _,
-            ) => panic!("non-AI services are not part of the AI fixture"),
-            (ServicePurpose::Embedding, Some(protocol)) => RemoteServiceBindingInput::Direct {
-                provider: "service",
-                purpose,
-                protocol,
-                endpoint: &self.endpoint,
-                model: &self.embedding_model,
-                model_revision: MODEL_REVISION,
-                recipe: EMBEDDING_RECIPE,
-                dimensions: self.embedding_dimensions,
-                request_dimensions: self.request_dimensions,
-                batch_endpoint: self.batch_endpoint.as_deref(),
-            },
-            (ServicePurpose::Rerank, Some(protocol)) => RemoteServiceBindingInput::Direct {
-                provider: "service",
-                purpose,
-                protocol,
-                endpoint: &self.endpoint,
-                model: MODEL,
-                model_revision: MODEL_REVISION,
-                recipe: RERANK_RECIPE,
-                dimensions: 0,
-                request_dimensions: None,
-                batch_endpoint: None,
-            },
-            (ServicePurpose::Embedding | ServicePurpose::Rerank, None) => {
-                RemoteServiceBindingInput::Broker {
-                    provider: "service",
-                    purpose,
-                    endpoint: &self.endpoint,
-                    resource: None,
-                }
-            }
-        };
-        let rules = [ServiceRuleInput::Remote {
-            origin: ServiceOrigin::Local,
-            binding,
-            credential: if selected_protocol.is_none() {
-                CredentialSource::LocalBrokerKey
-            } else {
-                CredentialSource::DirectKey
-            },
-            incoming: None,
-        }];
-        let ordinary = [Permission::External(ExternalEffect::RemoteRequest)];
-        let administrative = [Permission::ManageAuthProfiles];
-        let source = || SourceAuthorityPolicy {
-            ordinary: &ordinary,
-            administrative: &administrative,
-            sessions: AdminSessionPolicy {
-                lifetime: Duration::from_secs(3600),
-                maximum: Duration::from_secs(3600),
-            },
-        };
-        let policy = IssuerAuthorityPolicy::new(
-            source(),
-            source(),
-            IssuerLimits {
-                max_permissions: 64,
-                max_scope_bytes: 65536,
-                max_parent_bearer_bytes: 1024,
-            },
-            ServiceAuthorityInput {
-                rules: &rules,
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 8192,
-                },
-                native_refresh_margin: Duration::ZERO,
+            AuthPolicy {
+                local: vec![Permission::External(ExternalEffect::RemoteRequest)],
+                ..AuthPolicy::default()
             },
         )
         .unwrap();
-        RoleIssuer::new(
-            &self.installation,
-            Arc::clone(&self.runtime),
-            Arc::clone(&self.store),
-            policy,
-            TtlPolicy {
-                ttl: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-                refresh_margin: Duration::from_secs(120),
-            },
-            ctx,
-        )
-        .unwrap()
+        Self {
+            issuer,
+            _directory: directory,
+        }
     }
-    #[allow(
-        dead_code,
-        reason = "shared fixture option mutation is used by the embedding target"
-    )]
-    pub(super) fn change_embedding_options(&self, request: &RequestContext<'_>) {
-        let before = self.store.load(request).unwrap();
-        applied(
-            self.store
-                .mutate(before, request, |doc, ctx| {
-                    let provider = doc.provider("service").unwrap();
-                    let provider_revision = provider.revision();
-                    let now = provider.updated_at() + 1;
-                    let mut config = provider.config().clone();
-                    if let AiService::Direct {
-                        protocol,
-                        request_dimensions,
-                        batch_endpoint,
-                        ..
-                    } = &mut config.embedding
-                    {
-                        if *protocol == DirectProtocol::OpenAi {
-                            *request_dimensions = Some(3);
-                        } else {
-                            let route = batch_endpoint.as_mut().unwrap();
-                            *route = route.replace("/v1beta/", "/v1/");
-                        }
-                    } else {
-                        panic!("literal Direct options required");
-                    }
-                    doc.update_provider(
-                        "service",
-                        config,
-                        doc.revision(),
-                        provider_revision,
-                        now,
-                        ctx,
-                    )?;
-                    Ok(())
-                })
-                .unwrap(),
-        );
-    }
-    pub(super) fn rotate_key(&self, request: &RequestContext<'_>) {
-        let before = self.store.load(request).unwrap();
-        applied(
-            self.store
-                .mutate(before, request, |doc, ctx| {
-                    let current = doc.profile("fixture").unwrap();
-                    let now = current.updated_at() + 1;
-                    let expected = ProfileExpectation {
-                        document_revision: doc.revision(),
-                        provider_revision: doc.provider("service").unwrap().revision(),
-                        profile_revision: Some(current.revision()),
-                    };
-                    doc.replace_profile_data(
-                        profile("private-fixture-rotated-key"),
-                        expected,
-                        now,
-                        ctx,
-                    )?;
-                    Ok(())
-                })
-                .unwrap(),
-        );
+    /// The service the active Local profile's MCP caller uses for `purpose`.
+    pub(super) fn service(&self, purpose: ServicePurpose) -> Service {
+        let caller = self.issuer.authenticate_local(MCP_KEY).unwrap();
+        self.issuer.service(&caller, purpose).unwrap()
     }
 }

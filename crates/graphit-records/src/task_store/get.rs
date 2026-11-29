@@ -1,7 +1,7 @@
 //! Read one Task or Session, with optional recent history and comments.
 use super::{NativeTaskStore, TaskStoreError, TaskStoreReadLimits, model::*, native, read, rows};
 use futures::TryStreamExt;
-use graphit_auth::ProjectReadAdmission;
+use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::{lance_branch_store::BranchSnapshot, lance_module_store::StoreError};
 use lance::dataset::scanner::ColumnOrdering;
@@ -154,7 +154,7 @@ impl NativeTaskStore {
     /// Read a Task or Session by identifier. A Session includes its task heads.
     pub async fn read_record(
         original: &Arc<SnapshotContext>,
-        admission: &ProjectReadAdmission<'_>,
+        admission: &Principal,
         input: RecordGet,
         limits: TaskStoreReadLimits,
     ) -> Result<Option<RecordRead>, TaskStoreError> {

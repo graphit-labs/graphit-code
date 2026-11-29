@@ -1,16 +1,15 @@
 //! One process-owned installation issuer; incoming requests retain their original context.
 use graphit_auth::{
-    AuthError, AuthenticatedCaller, IssuerAuthorityPolicy, RoleIssuer, TtlPolicy,
+    AuthError, AuthPolicy, RoleIssuer,
     profile::ProfileLimits,
     store::{AuthStore, AuthStoreError},
 };
 use graphit_core::{
     artifact_store::PublicationScope,
-    auth_document::{AuthDocumentError, AuthDocumentLimits, AuthDocumentStore},
     file_io::SnapshotContext,
     file_lock::FileLock,
     installation_identity::InstallationIdentityStore,
-    project_paths::{InstallationPaths, ProjectPaths},
+    project_paths::InstallationPaths,
     runtime_key::{RuntimeKeyEffect, RuntimeKeyError, RuntimeKeyOwner},
 };
 use graphit_hub::policy::RequestContext;
@@ -18,10 +17,8 @@ use std::{fmt, io, sync::Arc};
 
 /// Explicit operator policy. This is selected once by service startup, never by incoming data.
 pub struct StartupPolicy {
-    pub document: AuthDocumentLimits,
     pub profiles: ProfileLimits,
-    pub authority: IssuerAuthorityPolicy,
-    pub ttl: TtlPolicy,
+    pub authority: AuthPolicy,
 }
 
 /// Failure categories retain the SDK's actual error rather than interpreting absence as admission.
@@ -29,7 +26,6 @@ pub struct StartupPolicy {
 pub enum StartupError {
     Io(io::Error),
     Runtime(RuntimeKeyError),
-    Document(AuthDocumentError),
     Store(AuthStoreError),
     Authority(AuthError),
 }
@@ -61,7 +57,6 @@ impl std::error::Error for AuthStartupFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.cause {
             StartupError::Io(value) => Some(value),
-            StartupError::Document(value) => Some(value),
             StartupError::Store(value) => Some(value),
             StartupError::Authority(value) => Some(value),
             StartupError::Runtime(value) => Some(value),
@@ -77,11 +72,8 @@ pub struct DaemonAuth {
     _singleton: FileLock,
 }
 impl DaemonAuth {
-    /// Trusted projects are selected by the service owner before accepting requests.
-    /// Their roots expand the realm, while permissions still determine each admission.
     pub fn start(
         paths: &InstallationPaths,
-        trusted_projects: &[ProjectPaths],
         policy: StartupPolicy,
         original: &RequestContext<'_>,
     ) -> Result<Self, AuthStartupFailure> {
@@ -122,28 +114,15 @@ impl DaemonAuth {
             let installation = PublicationScope::installation(
                 paths,
                 identity.unit_id().clone(),
-                std::iter::once(paths.root().to_owned()).chain(
-                    trusted_projects
-                        .iter()
-                        .map(|project| project.root().to_owned()),
-                ),
+                [paths.root().to_owned()],
             )
             .map_err(StartupError::Io)?;
-            let physical =
-                AuthDocumentStore::new(paths.root().to_owned(), policy.document, context)
-                    .map_err(StartupError::Document)?;
             let store = Arc::new(
-                AuthStore::new(physical, policy.profiles, original).map_err(StartupError::Store)?,
+                AuthStore::new(paths.root(), policy.profiles).map_err(StartupError::Store)?,
             );
-            let issuer = RoleIssuer::new(
-                &installation,
-                Arc::clone(&runtime),
-                store,
-                policy.authority,
-                policy.ttl,
-                original,
-            )
-            .map_err(StartupError::Authority)?;
+            let issuer =
+                RoleIssuer::new(&installation, Arc::clone(&runtime), store, policy.authority)
+                    .map_err(StartupError::Authority)?;
             Ok::<_, StartupError>((issuer, installation))
         })();
         match configured {
@@ -155,16 +134,6 @@ impl DaemonAuth {
             }),
             Err(cause) => Err(AuthStartupFailure::new(cause)),
         }
-    }
-
-    /// Expand authorized project roots without replacing the process issuer or runtime owner.
-    pub fn trust_project_root(
-        &self,
-        caller: &AuthenticatedCaller<'_>,
-        original: &RequestContext<'_>,
-        project: &PublicationScope,
-    ) -> Result<(), AuthError> {
-        self.issuer.trust_project_root(caller, original, project)
     }
 
     pub fn issuer(&self) -> &RoleIssuer {

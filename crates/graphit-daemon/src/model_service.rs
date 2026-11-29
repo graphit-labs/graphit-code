@@ -250,9 +250,6 @@ impl fmt::Debug for ModelServiceError {
                     ServiceUseError::Auth(error) => {
                         output.field("service_auth", error);
                     }
-                    ServiceUseError::Store(error) => {
-                        output.field("service_store", error);
-                    }
                     ServiceUseError::Profile(error) => {
                         output.field("service_profile", error);
                     }
@@ -261,9 +258,6 @@ impl fmt::Debug for ModelServiceError {
                     }
                     ServiceUseError::Disabled => {
                         output.field("service", &"Disabled");
-                    }
-                    ServiceUseError::MissingCredential => {
-                        output.field("service", &"MissingCredential");
                     }
                     ServiceUseError::NeedsRefresh => {
                         output.field("service", &"NeedsRefresh");
@@ -397,8 +391,8 @@ impl From<graphit_ai::native_embedding::worker::NativeWorkerError> for ModelServ
 mod error_tests {
     use super::*;
     use graphit_ai::model_artifact::GgufModelSource;
-    use graphit_auth::{AuthError, ServiceUseError, profile::ProfileError, store::AuthStoreError};
-    use graphit_core::{auth_document::AuthDocumentError, runtime_key::RuntimeKeyError};
+    use graphit_auth::{AuthError, ServiceUseError, profile::ProfileError};
+    use graphit_core::runtime_key::RuntimeKeyError;
 
     #[test]
     fn embedding_limit_wire_preserves_only_finite_reasons_and_origin() {
@@ -578,10 +572,6 @@ mod error_tests {
             (
                 ServiceUseError::Profile(ProfileError::Stale),
                 "service_profile: Stale",
-            ),
-            (
-                ServiceUseError::Store(AuthStoreError::Core(AuthDocumentError::Conflict)),
-                "service_store: Core(Conflict)",
             ),
             (ServiceUseError::WrongMode, "service: \"WrongMode\""),
         ] {

@@ -7,7 +7,6 @@ use crate::knowledge_document_update::{
 };
 use crate::lance_branch_store::BranchSnapshot;
 use fixture::*;
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};
 use graphit_core::artifact_store::{
     ProjectIgnoreCriteria, ProjectSelectionCriteria, ProjectSelectionLimits, SourceReadLimits,
 };
@@ -134,13 +133,8 @@ async fn knowledge_sync_history_real_stream_delta_noop_cursor_cutoff_and_corrupt
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let read = f.principal();
+    let write = f.principal();
     let query = |cursor| KnowledgeSyncHistoryQuery {
         limit: n(1),
         cursor,
@@ -178,7 +172,6 @@ async fn knowledge_sync_history_real_stream_delta_noop_cursor_cutoff_and_corrupt
     ));
     let (first, _) = publish_native_knowledge_source_stream(
         ctx.snapshot(),
-        &read,
         &write,
         &source,
         input,
@@ -205,7 +198,6 @@ async fn knowledge_sync_history_real_stream_delta_noop_cursor_cutoff_and_corrupt
         generation: second, ..
     } = reconcile_native_knowledge_source_file(
         ctx.snapshot(),
-        &read,
         &write,
         &first.default,
         &source,
@@ -218,7 +210,7 @@ async fn knowledge_sync_history_real_stream_delta_noop_cursor_cutoff_and_corrupt
         panic!("expected FILE delta")
     };
     assert!(
-        matches!(reconcile_native_knowledge_source_file(ctx.snapshot(), &read, &write, &second, &source, image.clone(), lifecycle, |_, old, new| Ok(old == new)).await?, KnowledgeDocumentUpdateResult::Unchanged { generation } if generation == second)
+        matches!(reconcile_native_knowledge_source_file(ctx.snapshot(), &write, &second, &source, image.clone(), lifecycle, |_, old, new| Ok(old == new)).await?, KnowledgeDocumentUpdateResult::Unchanged { generation } if generation == second)
     );
     let KnowledgeSyncHistoryRead::Published {
         entries,
@@ -337,17 +329,8 @@ async fn knowledge_sync_history_valid_empty_first_stream_and_named_inventory()
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::with_version(&ctx, if named { "named history" } else { "" });
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let read =
-            auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-        let write = auth.admit_authenticated_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            ProjectWriteOperation::Knowledge,
-        )?;
+        let read = f.principal();
+        let write = f.principal();
         early_writer(&f, ctx.snapshot()).await?;
         let source = capture(&f, ctx.snapshot());
         let empty = arrow_array::RecordBatch::new_empty(index::physical_schema());
@@ -357,7 +340,6 @@ async fn knowledge_sync_history_valid_empty_first_stream_and_named_inventory()
         ));
         let (first, _) = publish_native_knowledge_source_stream(
             ctx.snapshot(),
-            &read,
             &write,
             &source,
             input,
@@ -410,13 +392,9 @@ async fn knowledge_sync_history_direct_update_and_named_actual_noncontiguous_ref
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let issuer = f.issuer();
+    let read = f.principal();
+    let write = f.principal();
     early_writer(&f, ctx.snapshot()).await?;
     let source = capture(&f, ctx.snapshot());
     let rows = h::prepare(ctx.snapshot(), &[managed()], &[], hlimits())?;
@@ -433,7 +411,6 @@ async fn knowledge_sync_history_direct_update_and_named_actual_noncontiguous_ref
     ));
     let (first, _) = publish_native_knowledge_source_stream(
         ctx.snapshot(),
-        &read,
         &write,
         &source,
         input,
@@ -451,7 +428,6 @@ async fn knowledge_sync_history_direct_update_and_named_actual_noncontiguous_ref
         generation: second, ..
     } = update_existing_native_knowledge_documents(
         ctx.snapshot(),
-        &read,
         &write,
         &first.default,
         &replacement,
@@ -497,18 +473,12 @@ async fn knowledge_sync_history_direct_update_and_named_actual_noncontiguous_ref
             .collect::<Vec<_>>(),
         vec![default.version()]
     );
-    let named_read = auth.admit_authenticated_read(
-        &caller,
-        &ctx,
-        f.scope_for(&named),
-        ProjectReadModule::Knowledge,
-    )?;
-    let named_write = auth.admit_authenticated_write(
-        &caller,
-        &ctx,
-        f.scope_for(&named),
-        ProjectWriteOperation::Knowledge,
-    )?;
+    let named_read = issuer
+        .installation_principal()
+        .with_project(f.scope_for(&named))?;
+    let named_write = issuer
+        .installation_principal()
+        .with_project(f.scope_for(&named))?;
     let named_generation = index::generation(&second.corpus_uri, &named_pin);
     let mut another = managed();
     another.body = Some("named update");
@@ -518,7 +488,6 @@ async fn knowledge_sync_history_direct_update_and_named_actual_noncontiguous_ref
         ..
     } = update_existing_native_knowledge_documents(
         ctx.snapshot(),
-        &named_read,
         &named_write,
         &named_generation,
         &named_rows,
@@ -632,17 +601,7 @@ async fn knowledge_sync_history_published_after_error_and_late_stream_failure()
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::with_version(&ctx, if named { "named after error" } else { "" });
-        let issuer = f.issuer(&ctx);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-        let auth = ProjectRecordAuthority::new(&issuer);
-        let read =
-            auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-        let write = auth.admit_authenticated_write(
-            &caller,
-            &ctx,
-            f.scope(),
-            ProjectWriteOperation::Knowledge,
-        )?;
+        let write = f.principal();
         early_writer(&f, ctx.snapshot()).await?;
         let source = capture(&f, ctx.snapshot());
         let rows = h::prepare(ctx.snapshot(), &[managed()], &[], hlimits())?;
@@ -653,30 +612,21 @@ async fn knowledge_sync_history_published_after_error_and_late_stream_failure()
             &decisions(),
             write_limits(),
         )?;
-        let target = acquire_target(ctx.snapshot(), &read, &write, &|_| {}).await?;
+        let target = acquire_target(ctx.snapshot(), &write, &|_| {}).await?;
         let changes =
             crate::knowledge_sync_history::KnowledgeSyncChanges::first_batch(&image, &|| {
-                check_authority(ctx.snapshot(), &read, &write)
+                check_authority(ctx.snapshot(), &write)
             })?;
         let properties = changes.into_properties()?;
         let mut prepared =
             LanceModuleStore::prepare_create(&target.uri, index::physical_schema(), vec![image])
                 .await?;
         prepared.set_transaction_properties(properties);
-        let error = finish_prepared(
-            ctx.snapshot(),
-            &read,
-            &write,
-            &source,
-            target,
-            prepared,
-            None,
-            &|phase| {
-                if phase == SourceFirstPhase::Delivery {
-                    cancel.cancel();
-                }
-            },
-        )
+        let error = finish_prepared(ctx.snapshot(), &source, target, prepared, None, &|phase| {
+            if phase == SourceFirstPhase::Delivery {
+                cancel.cancel();
+            }
+        })
         .await
         .unwrap_err();
         verify_observed(&error, named).await?;
@@ -739,13 +689,7 @@ async fn knowledge_sync_history_published_after_error_and_late_stream_failure()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read =
-        auth.admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)?;
-    let write =
-        auth.admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)?;
+    let write = f.principal();
     early_writer(&f, ctx.snapshot()).await?;
     let source = capture(&f, ctx.snapshot());
     let rows = h::prepare(ctx.snapshot(), &[managed()], &[], hlimits())?;
@@ -765,7 +709,6 @@ async fn knowledge_sync_history_published_after_error_and_late_stream_failure()
     ));
     let error = publish_native_knowledge_source_stream(
         ctx.snapshot(),
-        &read,
         &write,
         &source,
         input,

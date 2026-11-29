@@ -5,7 +5,6 @@ mod fixture;
 use crate::knowledge_document_projection as h;
 use crate::lance_branch_store::BranchSnapshot;
 use fixture::*;
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};
 use graphit_core::artifact_store::{
     ProjectIgnoreCriteria, ProjectSelectionCriteria, ProjectSelectionLimits, SourceReadLimits,
 };
@@ -64,7 +63,7 @@ fn capture(f: &Fixture, original: &Arc<SnapshotContext>) -> CapturedSourceReader
 
 fn document_batch(
     ctx: &graphit_hub::policy::RequestContext<'_>,
-    write: &graphit_auth::ProjectWriteAdmission<'_>,
+    write: &graphit_auth::Principal,
     page: h::AuthoredPageFields<'_>,
 ) -> arrow_array::RecordBatch {
     let rows = h::prepare(ctx.snapshot(), &[page], &[], hlimits()).unwrap();
@@ -84,15 +83,7 @@ async fn scoped_generation_rebase_preserves_identity_selected_conflicts_and_real
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let admin = issuer.bootstrap_admin(&caller)?;
-    let parent = issuer.admin_parent(&caller, &admin)?;
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer.verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read = auth.admit_read(&grant, &ctx, ProjectReadModule::Knowledge)?;
-    let write = auth.admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)?;
+    let write = f.principal();
     let mut other = page("b", &[]);
     other.source_path = "knowledge-source/t/646f6373/622e6d64";
     let initial = h::prepare(ctx.snapshot(), &[managed_page(), other], &[], hlimits())?;
@@ -114,7 +105,6 @@ async fn scoped_generation_rebase_preserves_identity_selected_conflicts_and_real
             matches!(
                 reconcile_native_knowledge_source_file(
                     ctx.snapshot(),
-                    &read,
                     &write,
                     &wrong,
                     &source,
@@ -131,7 +121,6 @@ async fn scoped_generation_rebase_preserves_identity_selected_conflicts_and_real
     std::fs::write(&path, "changed physical FILE")?;
     let error = reconcile_native_knowledge_source_file(
         ctx.snapshot(),
-        &read,
         &write,
         &first,
         &source,
@@ -158,7 +147,6 @@ async fn scoped_generation_rebase_preserves_identity_selected_conflicts_and_real
         ..
     } = crate::knowledge_document_update::update_existing_native_knowledge_documents(
         ctx.snapshot(),
-        &read,
         &write,
         &first,
         &rows,
@@ -180,7 +168,6 @@ async fn scoped_generation_rebase_preserves_identity_selected_conflicts_and_real
         generation: rebased,
     } = reconcile_native_knowledge_source_file(
         ctx.snapshot(),
-        &read,
         &write,
         &first,
         &source,
@@ -199,7 +186,6 @@ async fn scoped_generation_rebase_preserves_identity_selected_conflicts_and_real
     let KnowledgeDocumentUpdateResult::Updated { generation, .. } =
         crate::knowledge_document_update::update_existing_native_knowledge_documents(
             ctx.snapshot(),
-            &read,
             &write,
             &unrelated,
             &rows,
@@ -217,7 +203,6 @@ async fn scoped_generation_rebase_preserves_identity_selected_conflicts_and_real
     assert!(matches!(
         reconcile_native_knowledge_source_file(
             ctx.snapshot(),
-            &read,
             &write,
             &first,
             &source,
@@ -248,7 +233,6 @@ async fn scoped_generation_rebase_preserves_identity_selected_conflicts_and_real
         ..
     } = remove_native_knowledge_source_origins(
         ctx.snapshot(),
-        &read,
         &write,
         &generation,
         &absent,
@@ -263,7 +247,6 @@ async fn scoped_generation_rebase_preserves_identity_selected_conflicts_and_real
         matches!(
             remove_native_knowledge_source_origins(
                 ctx.snapshot(),
-                &read,
                 &write,
                 &generation,
                 &absent,
@@ -278,7 +261,6 @@ async fn scoped_generation_rebase_preserves_identity_selected_conflicts_and_real
     cancel.cancel();
     let error = remove_native_knowledge_source_origins(
         ctx.snapshot(),
-        &read,
         &write,
         &removed,
         &absent,
@@ -303,15 +285,8 @@ async fn progressive_file_publication_preserves_intact_origins_and_explicit_remo
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let admin = issuer.bootstrap_admin(&caller)?;
-    let parent = issuer.admin_parent(&caller, &admin)?;
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer.verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read = auth.admit_read(&grant, &ctx, ProjectReadModule::Knowledge)?;
-    let write = auth.admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)?;
+    let read = f.principal();
+    let write = f.principal();
     let mut b = page("b", &[]);
     b.source_path = "knowledge-source/t/646f6373/622e6d64";
     let authored = page("authored", &[]);
@@ -334,7 +309,6 @@ async fn progressive_file_publication_preserves_intact_origins_and_explicit_remo
     changed.body = Some("immediately searchable new A");
     let updated = reconcile_native_knowledge_source_file(
         ctx.snapshot(),
-        &read,
         &write,
         &first,
         &source,
@@ -365,7 +339,6 @@ async fn progressive_file_publication_preserves_intact_origins_and_explicit_remo
     let missing = HashSet::from([b.source_path.to_owned()]);
     let deleted = remove_native_knowledge_source_origins(
         ctx.snapshot(),
-        &read,
         &write,
         &generation,
         &source,
@@ -404,7 +377,6 @@ async fn progressive_file_publication_preserves_intact_origins_and_explicit_remo
     assert!(matches!(
         reconcile_native_knowledge_source_file(
             ctx.snapshot(),
-            &read,
             &write,
             &first,
             &source,
@@ -425,7 +397,6 @@ async fn progressive_file_publication_preserves_intact_origins_and_explicit_remo
     moved.source_path = "knowledge-source/path/docs/moved.md";
     let moved_result = reconcile_native_knowledge_source_file(
         ctx.snapshot(),
-        &read,
         &write,
         &generation,
         &renamed_source,
@@ -453,7 +424,6 @@ async fn progressive_file_publication_preserves_intact_origins_and_explicit_remo
     assert!(matches!(
         reconcile_native_knowledge_source_file(
             ctx.snapshot(),
-            &read,
             &write,
             &moved_generation,
             &colliding_source,
@@ -472,15 +442,7 @@ async fn scoped_rename_requires_authoritative_old_origin_coverage() -> Result<()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let admin = issuer.bootstrap_admin(&caller)?;
-    let parent = issuer.admin_parent(&caller, &admin)?;
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer.verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read = auth.admit_read(&grant, &ctx, ProjectReadModule::Knowledge)?;
-    let write = auth.admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)?;
+    let write = f.principal();
     let mut a = managed_page();
     a.body = Some("A intact");
     let mut b = page("b", &[]);
@@ -534,7 +496,6 @@ async fn scoped_rename_requires_authoritative_old_origin_coverage() -> Result<()
     assert!(matches!(
         reconcile_native_knowledge_source_file(
             ctx.snapshot(),
-            &read,
             &write,
             &first,
             &unrelated,
@@ -562,7 +523,6 @@ async fn scoped_rename_requires_authoritative_old_origin_coverage() -> Result<()
     assert!(matches!(
         reconcile_native_knowledge_source_file(
             ctx.snapshot(),
-            &read,
             &write,
             &first,
             &unrelated,
@@ -580,7 +540,6 @@ async fn scoped_rename_requires_authoritative_old_origin_coverage() -> Result<()
     let KnowledgeDocumentUpdateResult::Updated { generation, .. } =
         reconcile_native_knowledge_source_file(
             ctx.snapshot(),
-            &read,
             &write,
             &first,
             &renamed,
@@ -615,15 +574,8 @@ async fn first_file_checks_its_captured_bytes_without_rehashing_changed_siblings
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let admin = issuer.bootstrap_admin(&caller)?;
-    let parent = issuer.admin_parent(&caller, &admin)?;
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer.verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read = auth.admit_read(&grant, &ctx, ProjectReadModule::Knowledge)?;
-    let write = auth.admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)?;
+    let read = f.principal();
+    let write = f.principal();
     std::fs::create_dir_all(f.project.owner_root().join("docs"))?;
     std::fs::write(
         f.project.owner_root().join("docs/a.md"),
@@ -640,7 +592,6 @@ async fn first_file_checks_its_captured_bytes_without_rehashing_changed_siblings
     let (publication, _) =
         crate::knowledge_document_lifecycle::publish_native_knowledge_source_file(
             ctx.snapshot(),
-            &read,
             &write,
             &source,
             document_batch(&ctx, &write, a),
@@ -653,7 +604,6 @@ async fn first_file_checks_its_captured_bytes_without_rehashing_changed_siblings
     assert!(
         reconcile_native_knowledge_source_file(
             ctx.snapshot(),
-            &read,
             &write,
             &publication.default,
             &source,
@@ -685,15 +635,7 @@ async fn republishing_a_legacy_origin_preserves_id_references_and_unrelated_rows
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx)?;
-    let admin = issuer.bootstrap_admin(&caller)?;
-    let parent = issuer.admin_parent(&caller, &admin)?;
-    let (bearer, credential) = f.issue(&issuer, &parent);
-    let grant = issuer.verify(bearer.expose_for_transport(), &credential, f.scope(), &ctx)?;
-    let auth = ProjectRecordAuthority::new(&issuer);
-    let read = auth.admit_read(&grant, &ctx, ProjectReadModule::Knowledge)?;
-    let write = auth.admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)?;
+    let write = f.principal();
     let reference = KnowledgeAuthoredReference {
         target_kind: KnowledgeReferenceTargetKind::Knowledge,
         scope: KnowledgeReferenceScope::User("owner β"),
@@ -741,7 +683,6 @@ async fn republishing_a_legacy_origin_preserves_id_references_and_unrelated_rows
         ..
     } = reconcile_native_knowledge_source_file(
         ctx.snapshot(),
-        &read,
         &write,
         &first,
         &source,
@@ -786,7 +727,6 @@ async fn republishing_a_legacy_origin_preserves_id_references_and_unrelated_rows
         ..
     } = remove_native_knowledge_source_origins(
         ctx.snapshot(),
-        &read,
         &write,
         &updated,
         &deleted_source,
@@ -826,7 +766,6 @@ async fn republishing_a_legacy_origin_preserves_id_references_and_unrelated_rows
         ..
     } = reconcile_native_knowledge_source_file(
         ctx.snapshot(),
-        &read,
         &write,
         &removed,
         &returned_source,
@@ -861,7 +800,6 @@ async fn republishing_a_legacy_origin_preserves_id_references_and_unrelated_rows
         ..
     } = reconcile_native_knowledge_source_file(
         ctx.snapshot(),
-        &read,
         &write,
         &returned,
         &returned_source,
@@ -877,7 +815,7 @@ async fn republishing_a_legacy_origin_preserves_id_references_and_unrelated_rows
     let completed_a = stream::lookup(&pin, "a", ctx.snapshot(), &|| Ok(())).await?;
     assert!(!index::array::<StructArray>(&completed_a, 17)?.is_null(0));
     assert!(
-        matches!(reconcile_native_knowledge_source_file(ctx.snapshot(), &read, &write, &completed, &returned_source, empty, limits(), |_, old, new| Ok(old == new)).await?, KnowledgeDocumentUpdateResult::Unchanged { generation } if generation == completed)
+        matches!(reconcile_native_knowledge_source_file(ctx.snapshot(), &write, &completed, &returned_source, empty, limits(), |_, old, new| Ok(old == new)).await?, KnowledgeDocumentUpdateResult::Unchanged { generation } if generation == completed)
     );
     let mut colliding = a;
     colliding.slug = Some("foreign");
@@ -896,7 +834,6 @@ async fn republishing_a_legacy_origin_preserves_id_references_and_unrelated_rows
     assert!(matches!(
         reconcile_native_knowledge_source_file(
             ctx.snapshot(),
-            &read,
             &write,
             &completed,
             &returned_source,

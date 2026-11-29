@@ -1,4 +1,4 @@
-//! Fresh USER Knowledge admissions for the shared Live service.
+//! USER Knowledge Live history for signed-in Web users.
 use super::*;
 use crate::knowledge_live::{
     self, Access, HistoryOperation, LiveError, ReplayCursor, Session, TailDelivery,
@@ -78,10 +78,10 @@ pub(crate) fn response(error: &LiveError) -> (StatusCode, &'static str) {
 impl TaskServer {
     /// Drives real USER history for the HTTP stream fixture; this does not simulate native execution.
     #[cfg(all(test, target_os = "linux"))]
-    pub(crate) fn record_live_browser_test_turn<'a>(
-        &'a self,
-        identity: (&'a AuthenticatedWebCaller<'a>, &'a BrokerVerifier, &'a str),
-        original: &'a RequestContext<'a>,
+    pub(crate) fn record_live_browser_test_turn(
+        &self,
+        principal: &Principal,
+        original: &RequestContext<'_>,
         id: &str,
         turn: &str,
     ) -> Result<(), Error> {
@@ -91,25 +91,7 @@ impl TaskServer {
             .live_sessions
             .as_ref()
             .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))?;
-        let (caller, verifier, provider) = identity;
-        let issuer = self.0.auth.issuer();
-        let scope = crate::foreground_user_memory::capture(
-            issuer,
-            self.0.auth.installation(),
-            caller,
-            verifier,
-            original,
-        )
-        .map_err(|error| Error::Admission(ReadFailure(Kind::UserCapture(Box::new(error)))))?;
-
-        let capture = || &scope;
-        let read = issuer
-            .admit_web_user_knowledge_read(caller, verifier, original, provider, capture())
-            .map_err(|error| Error::Admission(ReadFailure::task(Failure::auth(error))))?;
-        let write = issuer
-            .admit_web_user_knowledge_write(caller, verifier, original, provider, capture())
-            .map_err(|error| Error::Admission(ReadFailure::task(Failure::auth(error))))?;
-        let access = Access::user(&read, Some(&write))?;
+        let access = Access::user(principal, original)?;
         for data in [
             EventData::State {
                 state: SessionState::Running,
@@ -134,10 +116,10 @@ impl TaskServer {
         Ok(())
     }
 
-    pub(crate) async fn live_broker<'a>(
-        &'a self,
-        identity: (&'a AuthenticatedWebCaller<'a>, &'a BrokerVerifier, &'a str),
-        original: &'a RequestContext<'a>,
+    pub(crate) async fn live_broker(
+        &self,
+        principal: &Principal,
+        original: &RequestContext<'_>,
         input: Input,
         session_live: &(dyn Fn() -> bool + Sync),
     ) -> Result<Output, Error> {
@@ -149,37 +131,21 @@ impl TaskServer {
             .live_sessions
             .as_ref()
             .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))?;
-        let (caller, verifier, provider) = identity;
-        let issuer = self.0.auth.issuer();
-        let scope = crate::foreground_user_memory::capture(
-            issuer,
-            self.0.auth.installation(),
-            caller,
-            verifier,
-            original,
-        )
-        .map_err(|e| Error::Admission(ReadFailure(Kind::UserCapture(Box::new(e)))))?;
-
-        let capture = || &scope;
-        let read = issuer
-            .admit_web_user_knowledge_read(caller, verifier, original, provider, capture())
-            .map_err(|e| Error::Admission(ReadFailure::task(Failure::auth(e))))?;
         let mutates = match &input {
             Input::History(operation) => operation.mutates(),
             Input::Stream { .. } => false,
             #[cfg(all(test, target_os = "linux"))]
             Input::Seed(_) => true,
         };
-        let write = if mutates {
-            Some(
-                issuer
-                    .admit_web_user_knowledge_write(caller, verifier, original, provider, capture())
-                    .map_err(|e| Error::Admission(ReadFailure::task(Failure::auth(e))))?,
-            )
-        } else {
-            None
-        };
-        let access = Access::user(&read, write.as_ref())?;
+        let denied = |e| Error::Admission(ReadFailure::task(Failure::auth(e)));
+        principal.user().map_err(denied)?;
+        authorize(principal, Permission::ReadUser).map_err(denied)?;
+        authorize(principal, Permission::Read(Module::Knowledge)).map_err(denied)?;
+        if mutates {
+            authorize(principal, Permission::MutateUser).map_err(denied)?;
+            authorize(principal, Permission::MutateModule(Module::Knowledge)).map_err(denied)?;
+        }
+        let access = Access::user(principal, original)?;
         let mut effect = crate::knowledge_live::HistoryEffect::Unchanged;
         let output = match input {
             #[cfg(all(test, target_os = "linux"))]

@@ -35,8 +35,6 @@ fn ast_source(
                 installation: source.installation.clone(),
                 base: server.0.policy.config.clone(),
                 policy: source.native_install.hub.clone(),
-
-                binding: source.binding,
                 environment: vec![("PATH".into(), no_docker.path().as_os_str().to_owned())],
             },
             request.snapshot(),
@@ -101,14 +99,14 @@ async fn role_ast_schema_query_fts_and_explicit_model_absence_use_real_project()
             &Cancellation::default(),
         )
         .unwrap();
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Scout,
         &[Permission::Read(Module::Ast)],
         Duration::from_secs(90),
     );
-    let (_session, _run, no_ast, no_bearer) = credential(
+    let (_run, no_ast, no_bearer) = credential(
         &server,
         &raw,
         Role::Scribe,
@@ -250,14 +248,14 @@ async fn role_ast_revocation_and_cancellation_before_delivery_preserve_other_run
     for revoke in [false, true] {
         let (_temp, server, raw) = fixture();
         publish(&server, "nebula").await;
-        let (session, run, reference, bearer) = credential(
+        let (run, reference, bearer) = credential(
             &server,
             &raw,
             Role::Scout,
             &[Permission::Read(Module::Ast)],
             Duration::from_secs(90),
         );
-        let (_session, _run, sibling_ref, sibling_bearer) = credential(
+        let (_run, sibling_ref, sibling_bearer) = credential(
             &server,
             &raw,
             Role::Tracker,
@@ -287,20 +285,21 @@ async fn role_ast_revocation_and_cancellation_before_delivery_preserve_other_run
                 })
                 .await
                 .unwrap();
-                let cancellation = Cancellation::default();
-                let original = request(&cancellation, server.0.task.content);
                 let issuer = server.0.auth.issuer();
-                let caller = issuer.authenticate_runtime(&raw, &original).unwrap();
-                let parent = issuer.admin_parent(&caller, &session).unwrap();
-                issuer.close_run(&parent, &run).unwrap();
+                issuer.close_run(run).unwrap();
                 release.send(()).unwrap();
             };
             let (reply, ()) = tokio::join!(operation, deny);
-            let reply = reply.unwrap();
-            assert_eq!(reply.is_error, Some(true));
-            let value: Value = typed_value(&reply);
+            // The authenticated call completes; the closed run's next call is denied.
+            assert_ne!(reply.unwrap().is_error, Some(true));
             assert_eq!(
-                value["error"]["code"],
+                call(
+                    &client,
+                    "graphit_ast_search",
+                    json!({"query":"nebula","mode":"fts"}),
+                    true
+                )
+                .await["error"]["code"],
                 "authentication_or_permission_denied"
             );
         } else {
@@ -355,7 +354,7 @@ async fn role_ast_reads_first_file_and_incremental_changes_without_automatic_bun
     std::fs::write(selected.0.root().join("a.rs"), "pub fn alpha() {}\n")?;
     std::fs::write(selected.0.root().join("b.rs"), "pub fn beta() {}\n")?;
     let (ast, _no_docker) = ast_source(&server);
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Scout,
@@ -540,7 +539,7 @@ async fn role_ast_actual_shared_cpu_hybrid_uses_role_service_and_same_slot() {
     .with_semantic_slot(sources.semantic_slot())
     .unwrap();
     assert!(Arc::ptr_eq(&server.0.semantic, &sources.semantic_slot()));
-    let (_session, _run, reference, bearer) = credential(
+    let (_run, reference, bearer) = credential(
         &server,
         &raw,
         Role::Tracker,

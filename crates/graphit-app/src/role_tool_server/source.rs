@@ -1,6 +1,6 @@
 use super::{State, ToolResult, error, parse};
-use graphit_auth::ScopeInput;
-use graphit_hub::{native::RoleCredentialReference, policy::RequestContext};
+use graphit_auth::Principal;
+use graphit_hub::policy::RequestContext;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -11,27 +11,22 @@ struct Input {
     #[serde(default)]
     selectors: graphit_core::text_slice::Request,
 }
-pub(super) async fn read<'a>(
+pub(super) async fn read(
     state: &State,
-    scope: ScopeInput<'a>,
-    bearer: &str,
-    reference: &RoleCredentialReference,
+    principal: &Principal,
     input: Option<Value>,
-    original: &'a RequestContext<'a>,
+    original: &RequestContext<'_>,
 ) -> ToolResult {
     let v: Input = parse(input)?;
     let policy = &state.policy.source;
-    let read = graphit_ast::source_handler::inspect_source_role(
-        state.auth.issuer(),
-        bearer,
-        reference,
-        scope,
+    let read = graphit_ast::source_handler::inspect_project_source(
+        principal,
         Path::new(&v.path),
         &v.selectors,
         &policy.file,
         policy.read,
         policy.path,
-        original,
+        original.snapshot(),
     )
     .await
     .map_err(|e| match e {
@@ -97,7 +92,6 @@ pub(super) async fn read<'a>(
             error("source_inspection_failed")
         }
     })?;
-    // The existing composer owns same-request checks and typed source selection.
     let value =
         serde_json::to_value(read.selection).map_err(|_| error("response_encoding_failed"))?;
     Ok(json!({"kind":"source","result":value}))

@@ -31,8 +31,8 @@ fn published(value: MemoryHybridSearchRead) -> (MemoryGeneration, usize, Vec<Mem
 }
 async fn cover(
     original: &Arc<graphit_core::file_io::SnapshotContext>,
-    read: &graphit_auth::ProjectReadAdmission<'_>,
-    write: &graphit_auth::ProjectWriteAdmission<'_>,
+    read: &graphit_auth::Principal,
+    write: &graphit_auth::Principal,
     vector: impl Fn(&MemoryEmbeddingDocument) -> Vec<f32>,
 ) {
     let MemoryEmbeddingCorpusRead::Published(mut corpus) =
@@ -63,9 +63,9 @@ async fn hybrid_union_before_topk_uses_channel_order_one_current_head_and_semant
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     let mut records = Vec::new();
     for (key, body, mandatory, important) in [
         ("a", "needle", true, false),
@@ -179,9 +179,9 @@ async fn hybrid_channels_keep_different_archive_revisions_deleted_history_and_un
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     let mut create = input("history");
     create.body = "needle old".into();
     let first = NativeMemoryStore::create(ctx.snapshot(), &write, create, write_limits())
@@ -321,9 +321,9 @@ async fn hybrid_absence_empty_query_and_vector_guards_auth_cancel_and_late_corru
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     assert_eq!(
         NativeMemoryStore::search_hybrid(
             ctx.snapshot(),
@@ -416,9 +416,13 @@ async fn hybrid_absence_empty_query_and_vector_guards_auth_cancel_and_late_corru
         MemoryHybridSearchRead::Published { total_hits: 1, .. }
     ));
     assert_eq!(sdk::pin(&f).await.version(), before);
-    let wrong = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Task)
-        .unwrap();
+    let wrong = f.role(
+        &issuer,
+        graphit_hub::native::Role::Tracker,
+        &[graphit_auth::Permission::Read(
+            graphit_core::module_settings::Module::Task,
+        )],
+    );
     assert!(matches!(
         NativeMemoryStore::search_hybrid(
             ctx.snapshot(),
@@ -429,20 +433,7 @@ async fn hybrid_absence_empty_query_and_vector_guards_auth_cancel_and_late_corru
             read_limits()
         )
         .await,
-        Err(MemoryStoreError::WrongAdmission)
-    ));
-    let other = request(&cancel);
-    assert!(matches!(
-        NativeMemoryStore::search_hybrid(
-            other.snapshot(),
-            &read,
-            identity(1),
-            prepared("needle", options(1)),
-            &[1., 0.],
-            read_limits()
-        )
-        .await,
-        Err(MemoryStoreError::DifferentRequest)
+        Err(MemoryStoreError::Auth(graphit_auth::AuthError::Denied))
     ));
     let pin = sdk::pin(&f).await;
     let raw = sdk::all(&pin).await;
@@ -484,9 +475,9 @@ async fn hybrid_named_inherited_query_keeps_one_observed_generation_and_isolatio
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
     let mut value = input("branch");
     value.body = "needle".into();
     let memory = NativeMemoryStore::create(ctx.snapshot(), &write, value, write_limits())
@@ -511,18 +502,14 @@ async fn hybrid_named_inherited_query_keeps_one_observed_generation_and_isolatio
         "",
     )
     .unwrap();
-    let mut scope = f.scope();
-    scope.project.as_mut().unwrap().version = &version;
-    let (bearer, reference, _run, _admin) = f.issue_for(&issuer, &ctx, scope);
-    let feature_grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, scope, &ctx)
+    let feature_read = issuer
+        .installation_principal()
+        .with_project(graphit_auth::ProjectSelection {
+            scope: &f.project,
+            version: &version,
+        })
         .unwrap();
-    let feature_read = authority
-        .admit_read(&feature_grant, &ctx, ProjectReadModule::Memory)
-        .unwrap();
-    let feature_write = authority
-        .admit_write(&feature_grant, &ctx, ProjectWriteOperation::Memory)
-        .unwrap();
+    let feature_write = feature_read.clone();
     let main = sdk::pin(&f).await;
     let (generation, total, hits) = published(
         NativeMemoryStore::search_hybrid(

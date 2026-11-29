@@ -283,24 +283,12 @@ async fn supervisor_knowledge_publishes_while_ast_models_response_is_pending() {
         let runtime = auth.runtime().check(original.snapshot()).unwrap();
         let raw = std::str::from_utf8(runtime.secret(original.snapshot()).unwrap()).unwrap();
         let issuer = auth.issuer();
-        let caller = issuer.authenticate_runtime(raw, &original).unwrap();
-        let authority = ProjectRecordAuthority::new(issuer);
-        let read = authority
-            .admit_authenticated_read(
-                &caller,
-                &original,
-                ScopeInput {
-                    installation: auth.installation(),
-                    project: Some(ProjectSelection {
-                        scope: &scope,
-                        version: &selected.2,
-                    }),
-                    providers: &[],
-                    binding: NativeBinding::KiroV3,
-                    global_version: "",
-                },
-                ProjectReadModule::Knowledge,
-            )
+        let caller = issuer.authenticate_runtime(raw).unwrap();
+        let read = caller
+            .with_project(ProjectSelection {
+                scope: &scope,
+                version: &selected.2,
+            })
             .unwrap();
         let policy =
             crate::foreground_tasks::task_policy(&foreground.policy, NativeBinding::KiroV3)
@@ -549,9 +537,9 @@ async fn run_global_model_refresh(disabled_modules: &[&str]) {
         let issuer = auth.issuer();
         let runtime = auth.runtime().check(original.snapshot()).unwrap();
         let raw = std::str::from_utf8(runtime.secret(original.snapshot()).unwrap()).unwrap();
-        let caller = issuer.authenticate_runtime(raw, &original).unwrap();
-        let mut binding = issuer.capture_service(&caller, graphit_auth::ServicePurpose::Embedding).unwrap();
-        let lease = binding.local().unwrap();
+        let caller = issuer.authenticate_runtime(raw).unwrap();
+        let binding = issuer.service(&caller, graphit_auth::ServicePurpose::Embedding).unwrap();
+        let lease = &binding;
         let (arrived, arrival) = oneshot::channel();
         let (release, released) = oneshot::channel();
         let connection = async {
@@ -561,7 +549,7 @@ async fn run_global_model_refresh(disabled_modules: &[&str]) {
             })
         };
         let mut pending = Box::pin(old.local.as_ref().unwrap().client.embed(
-            &lease, auth.runtime(), &old.local.as_ref().unwrap().expected,
+            lease, original.snapshot(), auth.runtime(), &old.local.as_ref().unwrap().expected,
             graphit_daemon::model_service::EmbedOperation {
                 input: EmbedInput::Query,
                 texts: vec!["a b".into()],
@@ -596,7 +584,7 @@ async fn run_global_model_refresh(disabled_modules: &[&str]) {
         let mut generation = None;
         for (project, id, version) in projects.iter() {
             let selected = model_api::ModelServiceClient::embed(
-                &current.local.as_ref().unwrap().client, &lease, auth.runtime(), &current.local.as_ref().unwrap().expected,
+                &current.local.as_ref().unwrap().client, lease, original.snapshot(), auth.runtime(), &current.local.as_ref().unwrap().expected,
                 model_api::EmbedOperation { input: EmbedInput::Query, texts: vec!["a b".into()], deadline: original.snapshot().required_deadline().unwrap() }, TcpStream::connect(current.local.as_ref().unwrap().address),
             ).await.unwrap();
             assert_eq!(selected.config_id, new_id);
@@ -613,7 +601,7 @@ async fn run_global_model_refresh(disabled_modules: &[&str]) {
         global.set(ConfigKey::new("daemon.models").unwrap(), json!({"slots":"invalid"}), Duration::from_secs(5), &cancellation).unwrap();
         refresh_error(&mut refreshes).await;
         assert_eq!(server.semantic_model().unwrap().unwrap().local.as_ref().unwrap().expected.config_id(), new_id);
-        let still_valid = current.local.as_ref().unwrap().client.embed(&lease, auth.runtime(), &current.local.as_ref().unwrap().expected,
+        let still_valid = current.local.as_ref().unwrap().client.embed(lease, original.snapshot(), auth.runtime(), &current.local.as_ref().unwrap().expected,
             graphit_daemon::model_service::EmbedOperation {
                 input: EmbedInput::Query,
                 texts: vec!["a".into()],
@@ -625,7 +613,7 @@ async fn run_global_model_refresh(disabled_modules: &[&str]) {
         global.set(ConfigKey::new("daemon.models").unwrap(), json!({"slots":[]}), Duration::from_secs(5), &cancellation).unwrap();
         changed_model(&server, &mut refreshes, None).await;
         let disabled = current.local.as_ref().unwrap().client.embed(
-            &lease, auth.runtime(), &current.local.as_ref().unwrap().expected,
+            lease, original.snapshot(), auth.runtime(), &current.local.as_ref().unwrap().expected,
             graphit_daemon::model_service::EmbedOperation {
                 input: EmbedInput::Query,
                 texts: vec!["disabled selection".into()],
@@ -654,7 +642,7 @@ async fn run_global_model_refresh(disabled_modules: &[&str]) {
         refreshes.borrow_and_update();
         global.set(ConfigKey::new("daemon.models").unwrap(), valid, Duration::from_secs(5), &cancellation).unwrap();
         let resumed = changed_model(&server, &mut refreshes, Some(new_id)).await.unwrap();
-        let result = resumed.local.as_ref().unwrap().client.embed(&lease, auth.runtime(), &resumed.local.as_ref().unwrap().expected,
+        let result = resumed.local.as_ref().unwrap().client.embed(lease, original.snapshot(), auth.runtime(), &resumed.local.as_ref().unwrap().expected,
             graphit_daemon::model_service::EmbedOperation {
                 input: EmbedInput::Query,
                 texts: vec!["b".into()],
@@ -731,20 +719,20 @@ async fn browser_owner_without_projects_refreshes_model_and_joins_last_owner() {
         let caller = issuer
             .authenticate_runtime(
                 std::str::from_utf8(runtime.secret(original.snapshot()).unwrap()).unwrap(),
-                &original,
             )
             .unwrap();
-        let mut binding = issuer
-            .capture_service(&caller, graphit_auth::ServicePurpose::Embedding)
+        let binding = issuer
+            .service(&caller, graphit_auth::ServicePurpose::Embedding)
             .unwrap();
-        let lease = binding.local().unwrap();
+        let lease = &binding;
         let first = initial
             .local
             .as_ref()
             .unwrap()
             .client
             .embed(
-                &lease,
+                lease,
+                original.snapshot(),
                 auth.runtime(),
                 &initial.local.as_ref().unwrap().expected,
                 graphit_daemon::model_service::EmbedOperation {
@@ -796,7 +784,8 @@ async fn browser_owner_without_projects_refreshes_model_and_joins_last_owner() {
             .unwrap()
             .client
             .embed(
-                &lease,
+                lease,
+                original.snapshot(),
                 auth.runtime(),
                 &current.local.as_ref().unwrap().expected,
                 graphit_daemon::model_service::EmbedOperation {

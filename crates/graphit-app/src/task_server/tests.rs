@@ -171,12 +171,8 @@ async fn bounded_native_encoding_keeps_the_confirmed_write_observable() {
     server.shutdown().await.unwrap();
 }
 
-use graphit_auth::{
-    AdminSessionPolicy, IssuerAuthorityPolicy, IssuerLimits, Permission, ServiceAdmissionLimits,
-    ServiceAuthorityInput, SourceAuthorityPolicy, TtlPolicy, profile::ProfileLimits,
-};
+use graphit_auth::{AuthPolicy, Permission, WebPolicy, profile::ProfileLimits};
 use graphit_core::{
-    auth_document::AuthDocumentLimits,
     brand::Brand,
     git_checkout::GitCheckout,
     module_settings::Module,
@@ -212,7 +208,8 @@ pub(crate) struct LocalRecordStorage;
 impl graphit_auth::RecordStorageResolver for LocalRecordStorage {
     fn resolve<'a>(
         &'a self,
-        admission: graphit_auth::RecordStorageAdmission<'a>,
+        _: &'a graphit_auth::Principal,
+        _: graphit_auth::RecordStorageScope,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
@@ -221,10 +218,7 @@ impl graphit_auth::RecordStorageResolver for LocalRecordStorage {
                 + 'a,
         >,
     > {
-        Box::pin(async move {
-            admission.recheck().map_err(std::io::Error::other)?;
-            Ok(None)
-        })
+        Box::pin(async { Ok(None) })
     }
 }
 pub(crate) fn fixture_with_reference_permissions(
@@ -265,56 +259,31 @@ pub(crate) fn fixture_with_reference_permissions(
     .chain(extra)
     .copied()
     .collect();
-    let source = || SourceAuthorityPolicy {
-        ordinary: &permissions,
-        administrative: &permissions,
-        sessions: AdminSessionPolicy {
-            lifetime: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-        },
-    };
-    let mut authority = IssuerAuthorityPolicy::new(
-        source(),
-        source(),
-        IssuerLimits {
-            max_permissions: 64,
-            max_scope_bytes: 65536,
-            max_parent_bearer_bytes: 4096,
-        },
-        ServiceAuthorityInput {
-            rules: &[],
-            limits: ServiceAdmissionLimits {
-                max_rules: 16,
-                max_binding_bytes: 8192,
-            },
-            native_refresh_margin: Duration::ZERO,
-        },
-    )
-    .unwrap();
+    let mut web = Vec::new();
     if let Some(permissions) = user_permissions {
-        authority = authority
-            .with_incoming_user_permissions("broker", permissions)
-            .unwrap()
-            .with_incoming_user_permissions(
-                "seed",
-                &[
-                    Permission::ReadUser,
-                    Permission::Read(Module::Memory),
-                    Permission::MutateUser,
-                    Permission::WriteMemory,
-                ],
-            )
-            .unwrap();
-    }
-    if imports {
-        authority = authority
-            .with_web_imported_knowledge_read("broker")
-            .unwrap()
-            .with_web_installed_hub_read("broker")
-            .unwrap();
+        web.push(WebPolicy {
+            provider: "broker".into(),
+            user: permissions.to_vec(),
+            imported_reads: imports,
+        });
+        web.push(WebPolicy {
+            provider: "seed".into(),
+            user: vec![
+                Permission::ReadUser,
+                Permission::Read(Module::Memory),
+                Permission::MutateUser,
+                Permission::WriteMemory,
+            ],
+            imported_reads: false,
+        });
+    } else if imports {
+        web.push(WebPolicy {
+            provider: "broker".into(),
+            user: Vec::new(),
+            imported_reads: true,
+        });
     }
     let policy = StartupPolicy {
-        document: AuthDocumentLimits::new(65536).unwrap(),
         profiles: ProfileLimits {
             bytes: 65536,
             nodes: 4096,
@@ -323,24 +292,21 @@ pub(crate) fn fixture_with_reference_permissions(
             providers: 16,
             profiles: 16,
         },
-        authority,
-        ttl: TtlPolicy {
-            ttl: Duration::from_secs(900),
-            maximum: Duration::from_secs(3600),
-            refresh_margin: Duration::from_secs(120),
+        authority: AuthPolicy {
+            runtime: permissions.clone(),
+            local: permissions,
+            web,
+            ..AuthPolicy::default()
         },
     };
     let root = temp.path().join("project");
     std::fs::create_dir(&root).unwrap();
     std::fs::write(root.join("raw"), "actual native payload").unwrap();
     let project = ProjectPaths::at(&root, &paths).unwrap();
-    let mut trusted_projects = vec![project.clone()];
     for name in additional_names {
-        let additional_root = temp.path().join(name);
-        std::fs::create_dir_all(&additional_root).unwrap();
-        trusted_projects.push(ProjectPaths::at(&additional_root, &paths).unwrap());
+        std::fs::create_dir_all(temp.path().join(name)).unwrap();
     }
-    let auth = Arc::new(DaemonAuth::start(&paths, &trusted_projects, policy, &ctx).unwrap());
+    let auth = Arc::new(DaemonAuth::start(&paths, policy, &ctx).unwrap());
     auth.issuer()
         .set_record_storage_resolver(Arc::new(LocalRecordStorage))
         .unwrap();
@@ -469,21 +435,8 @@ async fn managed_role_is_verified_per_call_and_revocation_denies_next_request() 
         .unwrap_or_else(|_| panic!("live metadata fixture"));
     let (paths, id, version) = &snapshot.projects[0];
     let project = PublicationScope::project(paths, *id).unwrap();
-
-    let scope = ScopeInput {
-        installation: server.0.auth.installation(),
-        project: Some(ProjectSelection {
-            scope: &project,
-            version,
-        }),
-        providers: &[],
-        binding: NativeBinding::KiroV3,
-        global_version: "",
-    };
     let issuer = server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(&raw, &original).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
+    let parent = issuer.authenticate_runtime(&raw).unwrap();
     let source = SourceRef::restore(
         SourceRecord {
             remote_file_origin: None,
@@ -506,21 +459,22 @@ async fn managed_role_is_verified_per_call_and_revocation_denies_next_request() 
         NativeBinding::KiroV3,
         &permissions,
         [7; 32],
-        IssuerLimits {
-            max_permissions: 64,
-            max_scope_bytes: 65536,
-            max_parent_bearer_bytes: 4096,
-        },
     )
     .unwrap();
     let reference = definition.reference().clone();
-    issuer.register_definition(&parent, definition).unwrap();
-    let run = issuer
-        .start_run(&parent, &scope, Duration::from_secs(30))
-        .unwrap();
     let bearer = issuer
-        .issue(&parent, &run, &reference, &permissions, &scope)
-        .unwrap();
+        .issue_role(
+            &parent,
+            &definition,
+            ProjectSelection {
+                scope: &project,
+                version,
+            },
+            &permissions,
+            Duration::from_secs(30),
+        )
+        .unwrap()
+        .bearer;
     let reference = String::from_utf8(
         reference
             .encode(server.0.policy.content.max_input_bytes, &original)
@@ -571,7 +525,7 @@ async fn managed_role_is_verified_per_call_and_revocation_denies_next_request() 
         denied["error"]["code"],
         "authentication_or_permission_denied"
     );
-    issuer.revoke(&parent, &bearer).unwrap();
+    issuer.revoke(&bearer).unwrap();
     let denied = call(&base, &headers, "find", json!({"input":{}}), true).await;
     assert_eq!(
         denied["error"]["code"],
@@ -728,70 +682,54 @@ pub(crate) fn browser_provider(
     endpoint: &str,
     remove: bool,
 ) -> u64 {
-    use graphit_auth::{
-        profile::{AiService, BrokerService, ProviderConfig, ProviderKind, S3Location, S3Source},
-        profile_manager::{NativeProfileManager, ProfileManagerAuthority},
+    use graphit_auth::profile::{
+        AiService, BrokerService, ProviderConfig, ProviderKind, S3Location, S3Source,
     };
-    let cancel = Cancellation::default();
-    let original = RequestContext::new(
-        server.0.policy.content,
-        &cancel,
-        Instant::now() + Duration::from_secs(30),
-    )
-    .unwrap();
+    // Fixture setup writes auth.json directly; the runtime key still has to be genuine.
     let issuer = server.0.auth.issuer();
-    let caller = issuer.authenticate_runtime(raw, &original).unwrap();
-    let session = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &session).unwrap();
-    let manager = NativeProfileManager::new(issuer);
-    let snapshot = manager
-        .begin(ProfileManagerAuthority::Admin(&parent))
-        .unwrap();
-    let revision = snapshot.revision();
-    let publication = if remove {
-        manager
-            .remove_provider(snapshot, "broker", false, revision)
-            .unwrap()
-    } else {
-        manager
-            .add_provider(
-                snapshot,
-                "broker".into(),
-                ProviderConfig {
-                    kind: ProviderKind::Broker(BrokerService {
-                        endpoint: endpoint.into(),
-                        mcp_resource: None,
-                        allow_anonymous: false,
-                    }),
-                    embedding: AiService::Disabled,
-                    rerank: AiService::Disabled,
-                    s3: S3Location {
-                        bucket: None,
-                        region: None,
-                        endpoint: None,
-                        prefix: None,
-                        source: S3Source::BrokerScope,
+    issuer.authenticate_runtime(raw).unwrap();
+    let publication = issuer
+        .store()
+        .mutate(|document| {
+            if remove {
+                document.remove_provider("broker", false)
+            } else {
+                document.add_provider(
+                    "broker".into(),
+                    ProviderConfig {
+                        kind: ProviderKind::Broker(BrokerService {
+                            endpoint: endpoint.into(),
+                            mcp_resource: None,
+                            allow_anonymous: false,
+                        }),
+                        embedding: AiService::Disabled,
+                        rerank: AiService::Disabled,
+                        s3: S3Location {
+                            bucket: None,
+                            region: None,
+                            endpoint: None,
+                            prefix: None,
+                            source: S3Source::BrokerScope,
+                        },
                     },
-                },
-                revision,
-                1,
-            )
-            .unwrap()
-    };
+                    1,
+                )
+            }
+        })
+        .unwrap();
     assert_eq!(
         publication,
-        graphit_core::auth_document::publication::AuthPublicationEffect::Applied
+        graphit_auth::store::AuthPublicationEffect::Applied
     );
-
     if remove {
         return 0;
     }
-    let snapshot = manager
-        .begin(ProfileManagerAuthority::Admin(&parent))
-        .unwrap();
-    snapshot
-        .providers()
-        .find(|p| p.name() == "broker")
+    issuer
+        .store()
+        .load()
+        .unwrap()
+        .document()
+        .provider("broker")
         .unwrap()
         .revision()
 }

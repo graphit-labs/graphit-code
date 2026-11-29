@@ -7,7 +7,6 @@ pub(in crate::memory_store) mod fixture {
     include!("fixture.rs");
 }
 use fixture::*;
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ProjectWriteOperation};
 use graphit_core::file_lock::Cancellation;
 use std::{cell::Cell, error::Error, num::NonZeroU32};
 
@@ -24,30 +23,11 @@ fn authored(_key: &str) -> CreateMemory {
         references: None,
     }
 }
+/// The installation owner reading and writing Memory in `$f`'s project.
 macro_rules! setup {
-    ($f:ident,$ctx:ident,$issuer:ident,$authority:ident,$grant:ident,$read:ident,$write:ident,$bearer:ident,$reference:ident,$admin:ident,$run:ident) => {
-        let $issuer = $f.issuer(&$ctx);
-        let ($bearer, $reference, $run, $admin) = $f.issue(&$issuer, &$ctx);
-        let $grant = $issuer
-            .verify(
-                $bearer.expose_for_transport(),
-                &$reference,
-                $f.scope(),
-                &$ctx,
-            )
-            .unwrap();
-        let $authority = ProjectRecordAuthority::new(&$issuer);
-        let $read = $authority
-            .admit_read(&$grant, &$ctx, ProjectReadModule::Memory)
-            .unwrap();
-        let $write = $authority
-            .admit_write(&$grant, &$ctx, ProjectWriteOperation::Memory)
-            .unwrap();
-    };
-    ($f:ident,$ctx:ident,$issuer:ident,$authority:ident,$grant:ident,$read:ident,$write:ident,$bearer:ident,$reference:ident,$admin:ident) => {
-        setup!(
-            $f, $ctx, $issuer, $authority, $grant, $read, $write, $bearer, $reference, $admin, _run
-        );
+    ($f:ident,$read:ident,$write:ident) => {
+        let $read = $f.principal(&$f.issuer());
+        let $write = $read.clone();
     };
 }
 fn event(base: &CreationMemory, key: &str, id: u128) -> CreationMemory {
@@ -62,9 +42,7 @@ async fn real_stale_sdk_delta_retains_cause_key_and_authorized_unresolved() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    setup!(
-        f, ctx, issuer, authority, grant, read, write, bearer, reference, _admin
-    );
+    setup!(f, read, write);
     let seed = NativeMemoryStore::create(ctx.snapshot(), &write, authored("seed"), write_limits())
         .await
         .unwrap();
@@ -132,15 +110,6 @@ async fn real_stale_sdk_delta_retains_cause_key_and_authorized_unresolved() {
     drop(capture);
     let fresh_cancel = Cancellation::default();
     let fresh = request(&fresh_cancel);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &fresh)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &fresh, ProjectWriteOperation::Memory)
-        .unwrap();
-    let read = authority
-        .admit_read(&grant, &fresh, ProjectReadModule::Memory)
-        .unwrap();
     assert_eq!(
         NativeMemoryStore::resolve_lexical_index(fresh.snapshot(), &write, &index.recovery_key)
             .await
@@ -165,9 +134,7 @@ async fn real_confirmed_delta_then_cancel_keeps_history_and_fresh_found_without_
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    setup!(
-        f, ctx, issuer, authority, grant, read, write, bearer, reference, _admin
-    );
+    setup!(f, read, write);
     let seed = NativeMemoryStore::create(ctx.snapshot(), &write, authored("seed"), write_limits())
         .await
         .unwrap();
@@ -228,12 +195,6 @@ async fn real_confirmed_delta_then_cancel_keeps_history_and_fresh_found_without_
     drop(capture);
     let fresh_cancel = Cancellation::default();
     let fresh = request(&fresh_cancel);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &fresh)
-        .unwrap();
-    let read = authority
-        .admit_read(&grant, &fresh, ProjectReadModule::Memory)
-        .unwrap();
     let detail =
         NativeMemoryStore::get(fresh.snapshot(), &read, confirmed.memory.id, read_limits())
             .await
@@ -248,9 +209,7 @@ async fn old_heads_pin_stays_complete_after_other_actor_publication() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    setup!(
-        f, ctx, issuer, authority, grant, read, write, bearer, reference, _admin
-    );
+    setup!(f, read, write);
     let first =
         NativeMemoryStore::create(ctx.snapshot(), &write, authored("first"), write_limits())
             .await
@@ -259,13 +218,14 @@ async fn old_heads_pin_stays_complete_after_other_actor_publication() {
         .await
         .unwrap()
         .unwrap();
-    let (other, _) = f.issue_registered_for(&issuer, &ctx, f.scope(), &reference);
-    let othergrant = issuer
-        .verify(other.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let otherwrite = authority
-        .admit_write(&othergrant, &ctx, ProjectWriteOperation::Memory)
-        .unwrap();
+    let otherwrite = f.role(
+        &f.issuer(),
+        graphit_hub::native::Role::Scribe,
+        &[
+            graphit_auth::Permission::Read(graphit_core::module_settings::Module::Memory),
+            graphit_auth::Permission::WriteMemory,
+        ],
+    );
     let second = NativeMemoryStore::create(
         ctx.snapshot(),
         &otherwrite,
@@ -294,23 +254,15 @@ async fn old_heads_pin_stays_complete_after_other_actor_publication() {
     };
     assert_eq!(heads.len(), 2);
     assert!(generation.sdk_version > old.pin.version());
-    // Preserve the credential in this real fixture, without exposing it in diagnostics.
-    assert!(
-        issuer
-            .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-            .is_ok()
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn late_cancel_and_revoke_discard_partial_heads() {
-    for revoke in [false, true] {
+async fn late_cancel_discards_partial_heads() {
+    {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx, "main");
-        setup!(
-            f, ctx, issuer, authority, grant, read, write, bearer, reference, admin
-        );
+        setup!(f, read, write);
         for key in ["first", "second"] {
             NativeMemoryStore::create(ctx.snapshot(), &write, authored(key), write_limits())
                 .await
@@ -320,21 +272,13 @@ async fn late_cancel_and_revoke_discard_partial_heads() {
             .await
             .unwrap()
             .unwrap();
-        let secret =
-            std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-        let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-        let parent = issuer.admin_parent(&caller, &admin).unwrap();
         let checks = Cell::new(0);
         let mut limits = head_limits();
         limits.batch_rows = NonZeroU32::new(1).unwrap();
         let before = || {
             checks.set(checks.get() + 1);
             if checks.get() == 5 {
-                if revoke {
-                    issuer.revoke(&parent, &bearer).unwrap();
-                } else {
-                    cancel.cancel();
-                }
+                cancel.cancel();
             }
             native::check_read(ctx.snapshot(), &read)?;
             ctx.snapshot().check()?;
@@ -350,15 +294,13 @@ async fn late_cancel_and_revoke_discard_partial_heads() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn embedding_stream_boundaries_recheck_auth_and_cancel() {
+async fn embedding_stream_boundaries_recheck_cancel() {
     for semantic in [false, true] {
-        for revoke in [false, true] {
+        {
             let cancel = Cancellation::default();
             let ctx = request(&cancel);
             let f = Fixture::new(&ctx, "main");
-            setup!(
-                f, ctx, issuer, authority, grant, read, write, bearer, reference, admin
-            );
+            setup!(f, read, write);
             for key in ["first", "second"] {
                 NativeMemoryStore::create(ctx.snapshot(), &write, authored(key), write_limits())
                     .await
@@ -368,22 +310,13 @@ async fn embedding_stream_boundaries_recheck_auth_and_cancel() {
                 .await
                 .unwrap()
                 .unwrap();
-            let secret =
-                std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key"))
-                    .unwrap();
-            let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-            let parent = issuer.admin_parent(&caller, &admin).unwrap();
             let checks = Cell::new(0);
             let mut limits = read_limits();
             limits.batch_rows = NonZeroU32::new(1).unwrap();
             let before = || {
                 checks.set(checks.get() + 1);
                 if checks.get() == 5 {
-                    if revoke {
-                        issuer.revoke(&parent, &bearer).unwrap();
-                    } else {
-                        cancel.cancel();
-                    }
+                    cancel.cancel();
                 }
                 native::check_read(ctx.snapshot(), &read)?;
                 ctx.snapshot().check()?;
@@ -424,7 +357,7 @@ async fn embedding_stream_boundaries_recheck_auth_and_cancel() {
                 .await
                 .map(|_| ())
             };
-            assert!(result.is_err(), "semantic={semantic}, revoke={revoke}");
+            assert!(result.is_err(), "semantic={semantic}");
             assert!(
                 checks.get() >= 5,
                 "failure must occur after stream progress"
@@ -457,141 +390,12 @@ fn projected_schema_rejects_nullability_metadata_and_budget_overflow() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn real_confirmed_delta_then_revoke_requires_reissued_same_run_authority() {
-    use graphit_auth::Permission;
-    use graphit_core::module_settings::Module;
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx, "main");
-    setup!(
-        f, ctx, issuer, authority, grant, read, write, bearer, reference, admin, run
-    );
-    let seed = NativeMemoryStore::create(ctx.snapshot(), &write, authored("seed"), write_limits())
-        .await
-        .unwrap();
-    let base = NativeMemoryStore::get(ctx.snapshot(), &read, seed.id, read_limits())
-        .await
-        .unwrap()
-        .unwrap()
-        .creation;
-    let capture = acquire(ctx.snapshot(), &write, false)
-        .await
-        .unwrap()
-        .unwrap();
-    let confirmed = event(&base, "revoked", 80);
-    let pending = capture
-        .pin
-        .prepare_merge(
-            vec![rows::batch(&confirmed, write_limits()).unwrap()],
-            vec!["row_key".into()],
-        )
-        .await
-        .unwrap();
-    let secret =
-        std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let checks = Cell::new(0);
-    let expected = capture.pin.version() + 1;
-    let before = || {
-        checks.set(checks.get() + 1);
-        if checks.get() == 2 {
-            issuer.revoke(&parent, &bearer).unwrap();
-        }
-        native::check_write(ctx.snapshot(), &write)?;
-        ctx.snapshot().check()?;
-        Ok(())
-    };
-    let MemoryStoreError::Confirmed { version, cause } =
-        publish(pending, before).await.unwrap_err()
-    else {
-        panic!("confirmed SDK");
-    };
-    assert_eq!(version, expected);
-    assert!(matches!(cause.as_ref(), MemoryStoreError::Auth(_)));
-    drop(capture);
-    let fresh_cancel = Cancellation::default();
-    let fresh = request(&fresh_cancel);
-    assert!(
-        issuer
-            .verify(bearer.expose_for_transport(), &reference, f.scope(), &fresh)
-            .is_err()
-    );
-    let new_bearer = issuer
-        .issue(
-            &parent,
-            &run,
-            &reference,
-            &[Permission::Read(Module::Memory), Permission::WriteMemory],
-            &f.scope(),
-        )
-        .unwrap();
-    let freshgrant = issuer
-        .verify(
-            new_bearer.expose_for_transport(),
-            &reference,
-            f.scope(),
-            &fresh,
-        )
-        .unwrap();
-    let _freshwrite = authority
-        .admit_write(&freshgrant, &fresh, ProjectWriteOperation::Memory)
-        .unwrap();
-    let freshread = authority
-        .admit_read(&freshgrant, &fresh, ProjectReadModule::Memory)
-        .unwrap();
-    let detail = NativeMemoryStore::get(
-        fresh.snapshot(),
-        &freshread,
-        confirmed.memory.id,
-        read_limits(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(detail.generation.sdk_version, expected);
-    assert_eq!(detail.creation.actor, base.actor);
-    let references = NativeMemoryStore::references(
-        fresh.snapshot(),
-        &freshread,
-        MemoryReferencesQuery {
-            outgoing: Some(confirmed.memory.id),
-            incoming: None,
-            page_size: std::num::NonZeroUsize::new(20).unwrap(),
-            outgoing_cursor: None,
-            incoming_cursor: None,
-        },
-        read_limits(),
-    )
-    .await
-    .unwrap();
-    let MemoryReferencesRead::Published {
-        generation,
-        outgoing,
-        coverage,
-        warnings,
-        ..
-    } = references
-    else {
-        panic!("confirmed publication must be readable")
-    };
-    assert_eq!(generation, detail.generation);
-    assert!(
-        outgoing.unwrap().complete
-            && coverage.memory_project_source_complete
-            && warnings.is_empty()
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exact_authored_and_encoded_batch_limits_pass_and_first_excess_fails() {
     use std::num::NonZeroUsize;
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    setup!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    setup!(f, read, write);
     let seed = NativeMemoryStore::create(ctx.snapshot(), &write, authored("seed"), write_limits())
         .await
         .unwrap();
@@ -633,9 +437,7 @@ async fn catalogue_pin_is_stable_and_late_request_cancellation_returns_no_prefix
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    setup!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    setup!(f, read, write);
     let initial = NativeMemoryStore::create(
         ctx.snapshot(),
         &write,
@@ -740,9 +542,7 @@ async fn actual_stale_revision_sdk_delta_preserves_recovery_key_and_current_chai
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    setup!(
-        f, ctx, issuer, authority, grant, read, write, _bearer, _reference, _admin
-    );
+    setup!(f, read, write);
     let m = NativeMemoryStore::create(ctx.snapshot(), &write, authored("base"), write_limits())
         .await
         .unwrap();
@@ -801,9 +601,7 @@ async fn confirmed_revision_then_cancel_keeps_event_and_fresh_reobservation_is_r
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    setup!(
-        f, ctx, issuer, authority, grant, read, write, bearer, reference, _admin
-    );
+    setup!(f, read, write);
     let m = NativeMemoryStore::create(ctx.snapshot(), &write, authored("base"), write_limits())
         .await
         .unwrap();
@@ -848,110 +646,8 @@ async fn confirmed_revision_then_cancel_keeps_event_and_fresh_reobservation_is_r
     drop(capture);
     let fresh_cancel = Cancellation::default();
     let fresh = request(&fresh_cancel);
-    let g = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &fresh)
-        .unwrap();
-    let _w = authority
-        .admit_write(&g, &fresh, ProjectWriteOperation::Memory)
-        .unwrap();
-    let r = authority
-        .admit_read(&g, &fresh, ProjectReadModule::Memory)
-        .unwrap();
-    let h = NativeMemoryStore::history(fresh.snapshot(), &r, m.id, read_limits())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(h.current, event.after);
-    assert_eq!(h.generation.sdk_version, version);
-    assert_eq!(h.revisions, vec![event]);
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn confirmed_revision_then_revoke_requires_reissued_same_actor_authority() {
-    use graphit_auth::Permission;
-    use graphit_core::module_settings::Module;
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx, "main");
-    setup!(
-        f, ctx, issuer, authority, grant, read, write, bearer, reference, admin, run
-    );
-    let m = NativeMemoryStore::create(ctx.snapshot(), &write, authored("base"), write_limits())
-        .await
-        .unwrap();
-    let creation = NativeMemoryStore::get(ctx.snapshot(), &read, m.id, read_limits())
-        .await
-        .unwrap()
-        .unwrap()
-        .creation;
-    let capture = acquire(ctx.snapshot(), &write, false)
-        .await
-        .unwrap()
-        .unwrap();
-    let event = mutation_event(ctx.snapshot(), &creation, mutation("confirmed-revision", 1));
-    let pending = capture
-        .pin
-        .prepare_merge(
-            vec![rows::mutation_batch(&creation, &event, write_limits()).unwrap()],
-            vec!["row_key".into()],
-        )
-        .await
-        .unwrap();
-    let version = capture.pin.version() + 1;
-    let checks = Cell::new(0);
-    let secret =
-        std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let before = || {
-        checks.set(checks.get() + 1);
-        if checks.get() == 2 {
-            issuer.revoke(&parent, &bearer).unwrap();
-        }
-        native::check_write(ctx.snapshot(), &write)?;
-        ctx.snapshot().check()?;
-        Ok(())
-    };
-    let MemoryStoreError::Confirmed {
-        version: confirmed,
-        cause,
-    } = publish(pending, before).await.unwrap_err()
-    else {
-        panic!("confirmed")
-    };
-    assert_eq!(confirmed, version);
-    assert!(matches!(cause.as_ref(), MemoryStoreError::Auth(_)));
-    drop(capture);
-    let fresh_cancel = Cancellation::default();
-    let fresh = request(&fresh_cancel);
-    assert!(
-        issuer
-            .verify(bearer.expose_for_transport(), &reference, f.scope(), &fresh)
-            .is_err()
-    );
-    let new_bearer = issuer
-        .issue(
-            &parent,
-            &run,
-            &reference,
-            &[Permission::Read(Module::Memory), Permission::WriteMemory],
-            &f.scope(),
-        )
-        .unwrap();
-    let g = issuer
-        .verify(
-            new_bearer.expose_for_transport(),
-            &reference,
-            f.scope(),
-            &fresh,
-        )
-        .unwrap();
-    let _w = authority
-        .admit_write(&g, &fresh, ProjectWriteOperation::Memory)
-        .unwrap();
-    let r = authority
-        .admit_read(&g, &fresh, ProjectReadModule::Memory)
-        .unwrap();
-    let h = NativeMemoryStore::history(fresh.snapshot(), &r, m.id, read_limits())
+    let r = &read;
+    let h = NativeMemoryStore::history(fresh.snapshot(), r, m.id, read_limits())
         .await
         .unwrap()
         .unwrap();

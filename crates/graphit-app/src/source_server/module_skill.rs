@@ -1,6 +1,6 @@
 //! Root skill guidance under native caller authority and current selected configuration.
 use super::*;
-use graphit_auth::{Obligation, Permission, ProjectReadModule, ProjectRecordAuthority};
+use graphit_auth::{Permission, authorize};
 use graphit_core::{
     module_settings::{Module, ModuleSettings},
     native_path::NativePath,
@@ -176,21 +176,12 @@ fn execute(
 ) -> Result<Value, &'static str> {
     let module = input.module()?;
     let caller = if local {
-        state.auth.issuer().authenticate_local(credential, original)
+        state.auth.issuer().authenticate_local(credential)
     } else {
-        state
-            .auth
-            .issuer()
-            .authenticate_runtime(credential, original)
+        state.auth.issuer().authenticate_runtime(credential)
     }
     .map_err(|_| "Module skill authentication denied")?;
-    if caller
-        .authorize(Permission::Read(module))
-        .map_err(|_| "Module skill permission denied")?
-        != Obligation::Unconditional
-    {
-        return Err("Module skill unconditional native read permission required");
-    }
+    authorize(&caller, Permission::Read(module)).map_err(|_| "Module skill permission denied")?;
     let installation = state.auth.installation();
     let installation_paths = &state.policy.installation;
     if installation.owner_root() != installation_paths.root() {
@@ -198,10 +189,7 @@ fn execute(
     }
     let project = selection
         .map(|(paths, id, version)| {
-            if !installation
-                .allowed_roots()
-                .any(|root| root == paths.root())
-                || version.scope() != paths.root()
+            if version.scope() != paths.root()
                 || !state
                     .live_projects
                     .is_active(paths, *id, version)
@@ -212,38 +200,20 @@ fn execute(
             PublicationScope::project(paths, *id).map_err(|_| "Module skill PROJECT capture failed")
         })
         .transpose()?;
-    let authority = ProjectRecordAuthority::new(state.auth.issuer());
-    let admission = if let (Some((_, _, version)), Some(live)) = (selection, project.as_ref()) {
-        let read_module = match module {
-            Module::Ast => ProjectReadModule::Ast,
-            Module::Hub => ProjectReadModule::Hub,
-            Module::Task => ProjectReadModule::Task,
-            Module::Memory => ProjectReadModule::Memory,
-            Module::Knowledge => ProjectReadModule::Knowledge,
-            _ => return Err("Module skill module unsupported"),
-        };
-        Some(
-            authority
-                .admit_authenticated_read(
-                    &caller,
-                    original,
-                    ScopeInput {
-                        installation: state.auth.installation(),
-                        project: Some(ProjectSelection {
-                            scope: live,
-                            version,
-                        }),
-                        providers: &[],
-                        binding: state.policy.binding,
-                        global_version: "",
-                    },
-                    read_module,
-                )
-                .map_err(|_| "Module skill PROJECT read admission denied")?,
-        )
-    } else {
-        None
-    };
+    if let (Some((_, _, version)), Some(live)) = (selection, project.as_ref()) {
+        if !matches!(
+            module,
+            Module::Ast | Module::Hub | Module::Task | Module::Memory | Module::Knowledge
+        ) {
+            return Err("Module skill module unsupported");
+        }
+        caller
+            .with_project(ProjectSelection {
+                scope: live,
+                version,
+            })
+            .map_err(|_| "Module skill PROJECT read admission denied")?;
+    }
     let policy = state
         .hook
         .as_ref()
@@ -404,11 +374,6 @@ fn execute(
         state.policy.content.max_output_bytes,
     )
     .map_err(|_| "Module skill output limit exceeded")?;
-    if let Some(admission) = &admission {
-        admission
-            .recheck()
-            .map_err(|_| "Module skill PROJECT authority changed")?;
-    }
     let current = policy
         .selected_configuration(
             installation_paths,
@@ -429,13 +394,6 @@ fn execute(
     };
     if enabled != current_enabled || docs_dir != current_docs {
         return Err("Module skill configuration changed");
-    }
-    if caller
-        .authorize(Permission::Read(module))
-        .map_err(|_| "Module skill authority changed")?
-        != Obligation::Unconditional
-    {
-        return Err("Module skill authority changed");
     }
     if let Some((paths, id, version)) = selection
         && !state

@@ -12,7 +12,7 @@ use crate::{
     knowledge_references as refs,
 };
 use arrow_array::RecordBatch;
-use graphit_auth::ProjectWriteAdmission;
+use graphit_auth::{AuthError, Principal};
 use graphit_core::{
     artifact_store::StoreOwner, file_io::SnapshotContext, project_identity::ProjectId,
 };
@@ -23,28 +23,27 @@ use std::{collections::BTreeMap, sync::Arc};
 /// Only a real Knowledge write admission selects and authorizes the destination.
 pub async fn publish_native_authored_with_reference_updates(
     original: &Arc<SnapshotContext>,
-    write: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     rows: &PreparedKnowledgeDocumentRows<'_, '_>,
     references: &[KnowledgeDocumentReferenceUpdate<'_>],
     limits: KnowledgeIndexWriteLimits,
 ) -> Result<KnowledgeFirstPublication, KnowledgeIndexError> {
-    publish_inner(original, write, rows, references, limits, &|_| {}).await
+    publish_inner(original, principal, rows, references, limits, &|_| {}).await
 }
 
 async fn publish_inner(
     original: &Arc<SnapshotContext>,
-    write: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     rows: &PreparedKnowledgeDocumentRows<'_, '_>,
     references: &[KnowledgeDocumentReferenceUpdate<'_>],
     limits: KnowledgeIndexWriteLimits,
     phase: &(dyn Fn(FirstPublicationPhase) + Sync),
 ) -> Result<KnowledgeFirstPublication, KnowledgeIndexError> {
-    let before = || index::check_write(original, write);
-    before()?;
+    let before = || Ok(original.check()?);
     let batch = encode_native_authored_reference_updates(
-        original, write, rows, references, limits, phase, before,
+        original, principal, rows, references, limits, phase, before,
     )?;
-    index::publish_native_authored_batch(original, write, batch, phase).await
+    index::publish_native_authored_batch(original, principal, batch, phase).await
 }
 
 /// Canonical native Knowledge schema. This ordinary value grants no access.
@@ -56,19 +55,19 @@ pub fn native_knowledge_source_schema() -> Arc<arrow_schema::Schema> {
 /// A subsequent stream publisher still validates the complete selection to EOF.
 pub fn encode_native_knowledge_source_batch(
     original: &Arc<SnapshotContext>,
-    write: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     rows: &PreparedKnowledgeDocumentRows<'_, '_>,
     references: &[KnowledgeDocumentReferenceUpdate<'_>],
     limits: KnowledgeIndexWriteLimits,
 ) -> Result<RecordBatch, KnowledgeIndexError> {
     encode_native_authored_reference_updates(
         original,
-        write,
+        principal,
         rows,
         references,
         limits,
         &|_| {},
-        || index::check_write(original, write),
+        || Ok(original.check()?),
     )
 }
 
@@ -96,18 +95,17 @@ pub fn encode_knowledge_source_batch(
 // Authorized producers retain their existing admission and phase callbacks.
 pub(crate) fn encode_native_authored_reference_updates(
     original: &Arc<SnapshotContext>,
-    write: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     rows: &PreparedKnowledgeDocumentRows<'_, '_>,
     references: &[KnowledgeDocumentReferenceUpdate<'_>],
     limits: KnowledgeIndexWriteLimits,
     phase: &(dyn Fn(FirstPublicationPhase) + Sync),
     before: impl Fn() -> Result<(), KnowledgeIndexError>,
 ) -> Result<RecordBatch, KnowledgeIndexError> {
-    index::check_write(original, write)?;
+    let project = index::check_write_project(original, principal)?;
     before()?;
-    let project = write.project()?;
     let StoreOwner::Project { project_id } = project.scope.owner() else {
-        return Err(KnowledgeIndexError::WrongAdmission);
+        return Err(KnowledgeIndexError::Auth(AuthError::Denied));
     };
     encode_source_rows(
         original,

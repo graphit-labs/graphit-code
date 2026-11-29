@@ -128,7 +128,7 @@ async fn matches(pin: &BranchSnapshot, term: &str) -> Vec<String> {
 }
 async fn publish(
     original: &Arc<SnapshotContext>,
-    write: &graphit_auth::ProjectWriteAdmission<'_>,
+    write: &graphit_auth::Principal,
     fixture: &Fixture,
 ) -> TaskLexicalIndexPublication {
     remove_derived_index(fixture, write.project().unwrap().version).await;
@@ -147,7 +147,7 @@ async fn task_lexical_index_first_writer_is_searchable_and_ready_writes_merge_on
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -216,7 +216,7 @@ async fn task_lexical_index_public_allowlist_follows_current_text() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let mut si = session_input("privatesessionkey");
     si.description = "privatesessionkeyword".into();
     let session = NativeTaskStore::create_session(
@@ -299,7 +299,7 @@ async fn task_lexical_index_absence_authority_and_existing_name() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, _read, write);
+    admissions!(f, issuer, _read, write);
     assert_eq!(
         NativeTaskStore::create_lexical_index(ctx.snapshot(), &write, write_limits())
             .await
@@ -307,24 +307,16 @@ async fn task_lexical_index_absence_authority_and_existing_name() {
         TaskLexicalIndexCreation::NoCorpus
     );
     assert!(!f.project.runtime_root().join("task").exists());
-    for operation in [
-        ProjectWriteOperation::OwnTask,
-        ProjectWriteOperation::CoordinateTask,
+    for (role, permission) in [
+        (Role::Scribe, Permission::WriteOwnTask),
+        (Role::Coordinator, Permission::CoordinateTask),
     ] {
-        let admission = authority.admit_write(&grant, &ctx, operation).unwrap();
+        let narrow = f.role(&issuer, role, &[permission]);
         assert!(matches!(
-            NativeTaskStore::create_lexical_index(ctx.snapshot(), &admission, write_limits()).await,
-            Err(TaskStoreError::WrongAdmission)
+            NativeTaskStore::create_lexical_index(ctx.snapshot(), &narrow, write_limits()).await,
+            Err(TaskStoreError::Auth(AuthError::Denied))
         ));
     }
-    let different = Arc::new(SnapshotContext::new(
-        Instant::now() + Duration::from_secs(60),
-        Cancellation::default(),
-    ));
-    assert!(matches!(
-        NativeTaskStore::create_lexical_index(&different, &write, write_limits()).await,
-        Err(TaskStoreError::DifferentRequest)
-    ));
     NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -367,7 +359,7 @@ async fn task_lexical_index_forged_projection_before_publication() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, _read, write);
+    admissions!(f, issuer, _read, write);
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -411,7 +403,7 @@ async fn task_lexical_index_completion_and_old_pin_immutability() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, _read, write);
+    admissions!(f, issuer, _read, write);
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -461,7 +453,7 @@ async fn task_lexical_index_inherited_publication_and_foreign_recovery_binding()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, _read, write);
+    admissions!(f, issuer, _read, write);
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -494,15 +486,11 @@ async fn task_lexical_index_inherited_publication_and_foreign_recovery_binding()
     let paths = ProjectPaths::at(&f.root, &install).unwrap();
     let version =
         VersionContext::select(&paths, Checkout::NonGit, "lexical-feature", None, "").unwrap();
-    let mut scope = f.scope();
-    scope.project.as_mut().unwrap().version = &version;
-    let (bearer, reference, _run) = f.issue_for(&issuer, &ctx, scope);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, scope, &ctx)
-        .unwrap();
-    let feature_write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Task)
-        .unwrap();
+    let scope = ProjectSelection {
+        scope: &f.project,
+        version: &version,
+    };
+    let feature_write = issuer.installation_principal().with_project(scope).unwrap();
     let uri = url::Url::from_file_path(f.project.runtime_root().join("task/index.lance"))
         .unwrap()
         .to_string();
@@ -557,15 +545,7 @@ async fn task_lexical_index_inherited_publication_and_foreign_recovery_binding()
         Err(TaskStoreError::Branch(_))
     ));
     let other = Fixture::new(&ctx, "main");
-    admissions!(
-        other,
-        ctx,
-        other_issuer,
-        other_authority,
-        other_grant,
-        _other_read,
-        other_write
-    );
+    admissions!(other, other_issuer, _other_read, other_write);
     assert!(matches!(
         NativeTaskStore::resolve_lexical_index(
             ctx.snapshot(),
@@ -580,34 +560,11 @@ async fn task_lexical_index_inherited_publication_and_foreign_recovery_binding()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn task_lexical_index_fresh_original_recovery_revoke_and_deadline() {
+async fn task_lexical_index_fresh_original_recovery_and_deadline() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    let issuer = f.issuer(&ctx);
-    let (_, reference, _registration_run) = f.issue(&issuer, &ctx);
-    let secret =
-        std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let run = issuer
-        .start_run(&parent, &f.scope(), Duration::from_secs(120))
-        .unwrap();
-    let permissions = [
-        graphit_auth::Permission::Read(graphit_core::module_settings::Module::Task),
-        graphit_auth::Permission::WriteTask,
-    ];
-    let bearer = issuer
-        .issue(&parent, &run, &reference, &permissions, &f.scope())
-        .unwrap();
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Task)
-        .unwrap();
+    admissions!(f, issuer, _read, write);
     NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -621,16 +578,11 @@ async fn task_lexical_index_fresh_original_recovery_revoke_and_deadline() {
     let before = pin(&f).await.version();
     let fresh_cancel = Cancellation::default();
     let fresh = request(&fresh_cancel);
-    let fresh_grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &fresh)
-        .unwrap();
-    let fresh_write = authority
-        .admit_write(&fresh_grant, &fresh, ProjectWriteOperation::Task)
-        .unwrap();
+    let fresh_write = &write;
     assert_eq!(
         NativeTaskStore::resolve_lexical_index(
             fresh.snapshot(),
-            &fresh_write,
+            fresh_write,
             &publication.recovery_key,
             write_limits()
         )
@@ -640,41 +592,21 @@ async fn task_lexical_index_fresh_original_recovery_revoke_and_deadline() {
     );
     let short_cancel = Cancellation::default();
     let short = request_until(&short_cancel, Instant::now() + Duration::from_secs(1));
-    let short_grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &short)
-        .unwrap();
-    let short_write = authority
-        .admit_write(&short_grant, &short, ProjectWriteOperation::Task)
-        .unwrap();
+    let short_write = &write;
     tokio::time::sleep_until(short.snapshot().deadline().unwrap().into()).await;
     assert!(matches!(
-        NativeTaskStore::create_lexical_index(short.snapshot(), &short_write, write_limits()).await,
+        NativeTaskStore::create_lexical_index(short.snapshot(), short_write, write_limits()).await,
         Err(TaskStoreError::Request(_))
     ));
     assert!(matches!(
         NativeTaskStore::resolve_lexical_index(
             short.snapshot(),
-            &short_write,
+            short_write,
             &publication.recovery_key,
             write_limits()
         )
         .await,
         Err(TaskStoreError::Request(_))
-    ));
-    issuer.revoke(&parent, &bearer).unwrap();
-    assert!(matches!(
-        NativeTaskStore::create_lexical_index(ctx.snapshot(), &write, write_limits()).await,
-        Err(TaskStoreError::Auth(_))
-    ));
-    assert!(matches!(
-        NativeTaskStore::resolve_lexical_index(
-            fresh.snapshot(),
-            &fresh_write,
-            &publication.recovery_key,
-            write_limits()
-        )
-        .await,
-        Err(TaskStoreError::Auth(_))
     ));
     assert_eq!(pin(&f).await.version(), before);
 }

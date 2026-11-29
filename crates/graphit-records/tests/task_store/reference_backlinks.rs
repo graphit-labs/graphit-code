@@ -98,7 +98,7 @@ async fn reference_backlinks_inherited_and_forked_publication_labels_do_not_auth
     let ctx = request(&cancel);
     let mut f = Fixture::new(&ctx, "main");
     let (session, main_generation) = {
-        admissions!(f, ctx, issuer, authority, grant, read, write);
+        admissions!(f, issuer, read, write);
         let session = NativeTaskStore::create_session(
             ctx.snapshot(),
             &write,
@@ -119,7 +119,7 @@ async fn reference_backlinks_inherited_and_forked_publication_labels_do_not_auth
     };
     select_version(&mut f, "feature/reference-origin");
     {
-        admissions!(f, ctx, issuer, authority, grant, read, write);
+        admissions!(f, issuer, read, write);
         let TaskReadView::Published { generation, .. } =
             NativeTaskStore::read_view(ctx.snapshot(), &read, read_limits())
                 .await
@@ -181,7 +181,7 @@ async fn reference_backlinks_inherited_and_forked_publication_labels_do_not_auth
         assert!(incoming.complete && warnings.is_empty());
     }
     select_version(&mut f, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, _write);
+    admissions!(f, issuer, read, _write);
     let TaskReferencesRead::Published { generation, .. } =
         NativeTaskStore::references(ctx.snapshot(), &read, legacy_query(session.id), limits())
             .await
@@ -197,7 +197,7 @@ async fn reference_backlinks_literal_namespaces_duplicates_structural_and_own_ri
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let local = ("project", "01KSH1CRFFG8Z74B5ZS78WW808");
     let foreign = ("project", "01KSH1CRFFG8Z74B5ZS78WW809");
     let entries = [
@@ -238,11 +238,7 @@ async fn reference_backlinks_literal_namespaces_duplicates_structural_and_own_ri
     )
     .await
     .unwrap();
-    assert!(
-        authority
-            .admit_read(&grant, &ctx, ProjectReadModule::Memory)
-            .is_err()
-    );
+    assert!(!read.has(Permission::Read(Module::Memory)));
     let (generation, incoming, coverage, warnings) = pages(
         NativeTaskStore::reference_backlinks(
             ctx.snapshot(),
@@ -344,7 +340,7 @@ async fn reference_backlinks_current_generation_clear_and_history_never_adopt_ol
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let session = NativeTaskStore::create_session(
         ctx.snapshot(),
         &write,
@@ -418,7 +414,7 @@ async fn reference_backlinks_closed_cursors_batch_independent_and_zero_targets()
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    admissions!(f, ctx, issuer, authority, grant, read, write);
+    admissions!(f, issuer, read, write);
     let refs = [
         candidate(
             "memory",
@@ -583,38 +579,12 @@ async fn reference_backlinks_closed_cursors_batch_independent_and_zero_targets()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reference_backlinks_no_corpus_raw_preflight_original_and_actual_revoke_cancel() {
+async fn reference_backlinks_no_corpus_raw_preflight_and_cancel() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx, "main");
-    let issuer = f.issuer(&ctx);
-    let (_, reference, _) = f.issue(&issuer, &ctx);
-    let secret =
-        std::fs::read_to_string(f.installation.owner_root().join("daemon/mcp.key")).unwrap();
-    let caller = issuer.authenticate_runtime(&secret, &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let run = issuer
-        .start_run(&parent, &f.scope(), Duration::from_secs(120))
-        .unwrap();
-    let bearer = issuer
-        .issue(
-            &parent,
-            &run,
-            &reference,
-            &[graphit_auth::Permission::Read(
-                graphit_core::module_settings::Module::Task,
-            )],
-            &f.scope(),
-        )
-        .unwrap();
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Task)
-        .unwrap();
+    let issuer = f.issuer();
+    let read = f.role(&issuer, Role::Tracker, &[Permission::Read(Module::Task)]);
     let q = query(target(TaskReferenceKind::Memory, "dangling"), 100);
     assert_eq!(
         NativeTaskStore::reference_backlinks(ctx.snapshot(), &read, q.clone(), limits())
@@ -636,28 +606,11 @@ async fn reference_backlinks_no_corpus_raw_preflight_original_and_actual_revoke_
             .await
             .is_err()
     );
-    let other = request(&cancel);
-    assert!(matches!(
-        NativeTaskStore::reference_backlinks(other.snapshot(), &read, q.clone(), limits()).await,
-        Err(TaskStoreError::DifferentRequest)
-    ));
     assert!(!f.project.runtime_root().join("task").exists());
-    assert!(
-        authority
-            .admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Memory)
-            .is_err()
-    );
-    issuer.revoke(&parent, &bearer).unwrap();
-    assert!(matches!(
-        NativeTaskStore::reference_backlinks(ctx.snapshot(), &read, q.clone(), limits()).await,
-        Err(TaskStoreError::Auth(_))
-    ));
-    let fresh = authority
-        .admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Task)
-        .unwrap();
+    assert!(!read.has(Permission::Read(Module::Memory)));
     cancel.cancel();
     assert!(matches!(
-        NativeTaskStore::reference_backlinks(ctx.snapshot(), &fresh, q, limits()).await,
+        NativeTaskStore::reference_backlinks(ctx.snapshot(), &read, q, limits()).await,
         Err(TaskStoreError::Request(_))
     ));
     assert!(!f.project.runtime_root().join("task").exists());

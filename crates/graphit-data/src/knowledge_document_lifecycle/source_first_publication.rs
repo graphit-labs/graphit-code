@@ -6,7 +6,7 @@ use crate::{
     },
     lance_module_store::{LanceModuleStore, PreparedCreate, RecoveryKey},
 };
-use graphit_auth::{ProjectReadAdmission, ProjectWriteAdmission};
+use graphit_auth::{AuthError, Principal};
 use graphit_core::{artifact_store::CapturedSourceReader, file_io::SnapshotContext};
 use std::{error::Error, fmt, sync::Arc};
 
@@ -84,20 +84,13 @@ fn failure(
         cause: Box::new(cause),
     }
 }
+/// Authorize reading and mutating Knowledge in the principal's project.
 fn check_authority(
-    original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    original: &SnapshotContext,
+    principal: &Principal,
 ) -> Result<(), KnowledgeIndexError> {
-    let r = index::check_read_project(original, read)?;
-    let w = index::check_write_project(original, write)?;
-    if r.scope.owner() != w.scope.owner()
-        || r.scope.runtime_root() != w.scope.runtime_root()
-        || r.version.version() != w.version.version()
-        || r.version.lance_branch() != w.version.lance_branch()
-    {
-        return Err(KnowledgeIndexError::InvalidField("admission_scope"));
-    }
+    index::check_read_project(original, principal)?;
+    index::check_write_project(original, principal)?;
     Ok(())
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -114,16 +107,15 @@ enum SourceFirstPhase {
 }
 async fn acquire_target(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
+    principal: &Principal,
     observe: &(dyn Fn(SourceFirstPhase) + Sync),
 ) -> Result<index::NativeFirstPublicationTarget, KnowledgeSourceFirstPublicationError> {
     use KnowledgeSourcePublicationEffect as Effect;
     use KnowledgeSourcePublicationPhase as Phase;
-    let authority = || check_authority(original, read, write);
+    let authority = || Ok(original.check()?);
     let target = index::acquire_native_first_publication_target(
         original,
-        write,
+        principal,
         &|step| match step {
             FirstPublicationPhase::BeforeWriter => observe(SourceFirstPhase::BeforeWriter),
             FirstPublicationPhase::WriterWaiting => observe(SourceFirstPhase::WriterWaiting),
@@ -140,23 +132,19 @@ async fn acquire_target(
 
 fn check_physical(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
     source: &CapturedSourceReader,
     file: Option<&arrow_array::RecordBatch>,
 ) -> Result<(), KnowledgeIndexError> {
-    check_authority(original, read, write)?;
+    original.check()?;
     if let Some(file) = file {
         super::reconciliation::validate_source_file(original, source, file)?;
     }
-    check_authority(original, read, write)
+    Ok(original.check()?)
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn finish_prepared(
     original: &Arc<SnapshotContext>,
-    read: &ProjectReadAdmission<'_>,
-    write: &ProjectWriteAdmission<'_>,
     source: &CapturedSourceReader,
     target: index::NativeFirstPublicationTarget,
     prepared: PreparedCreate,
@@ -165,8 +153,8 @@ async fn finish_prepared(
 ) -> Result<(KnowledgeFirstPublication, RecoveryKey), KnowledgeSourceFirstPublicationError> {
     use KnowledgeSourcePublicationEffect as Effect;
     use KnowledgeSourcePublicationPhase as Phase;
-    let before = || check_authority(original, read, write);
-    let physical = || check_physical(original, read, write, source, file);
+    let before = || Ok(original.check()?);
+    let physical = || check_physical(original, source, file);
     // Capture the real key before commit: from_dataset can return a post-SDK error without one.
     let key = prepared.recovery_key().clone();
     observe(SourceFirstPhase::Prepared);

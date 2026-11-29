@@ -11,15 +11,13 @@ use graphit_ai::{
     cli_stream::{StreamSink, run_stream},
     cli_stream_wire::StreamEvent,
 };
-use graphit_auth::{ProjectReadAdmission, UserKnowledgeReadAdmission, UserKnowledgeWriteAdmission};
+use graphit_auth::Principal;
 use std::{marker::PhantomData, path::Path};
 
-pub(super) struct Invocation<'a, 'user, 'project> {
+pub(super) struct Invocation<'a, 'user> {
     pub service: &'a AskService,
     pub original: &'a RequestContext<'user>,
-    pub project: &'a ProjectReadAdmission<'project>,
-    pub user_read: &'a UserKnowledgeReadAdmission<'user>,
-    pub user_write: &'a UserKnowledgeWriteAdmission<'user>,
+    pub project: &'a Principal,
     pub stop: &'a CancellationToken,
     pub store: &'a KnowledgeConversationStore,
     pub creating: bool,
@@ -33,7 +31,7 @@ pub(super) struct Invocation<'a, 'user, 'project> {
     pub project_version: &'a str,
     pub progress: knowledge_ask::ProgressSink<'static>,
 }
-pub(super) async fn execute<P: StreamCli>(input: Invocation<'_, '_, '_>) -> CallToolResult {
+pub(super) async fn execute<P: StreamCli>(input: Invocation<'_, '_>) -> CallToolResult {
     let slugs: Vec<_> = input.selected_slugs.iter().map(String::as_str).collect();
     let prepared = match prepare_documentary_question(
         input.original.snapshot(),
@@ -56,9 +54,7 @@ pub(super) async fn execute<P: StreamCli>(input: Invocation<'_, '_, '_>) -> Call
             Ok(_) => unreachable!(),
             Err(error) => failure(&error.to_string()),
         };
-        return if input.user_read.recheck().is_ok()
-            && input.user_write.recheck().is_ok()
-            && check_read(input.original.snapshot(), input.project).is_ok()
+        return if check_read(input.original.snapshot(), input.project).is_ok()
             && !input.stop.is_cancelled()
         {
             response
@@ -97,8 +93,6 @@ pub(super) async fn execute<P: StreamCli>(input: Invocation<'_, '_, '_>) -> Call
     let mut sink = Sink::<P> {
         original: input.original.snapshot(),
         project: input.project,
-        user_read: input.user_read,
-        user_write: input.user_write,
         stop: input.stop,
         custody: None,
         initialized: false,
@@ -179,28 +173,24 @@ pub(super) async fn execute<P: StreamCli>(input: Invocation<'_, '_, '_>) -> Call
         sink.check().is_ok(),
     )
 }
-struct Sink<'a, 'user, 'project, P> {
+struct Sink<'a, P> {
     original: &'a Arc<graphit_core::file_io::SnapshotContext>,
-    project: &'a ProjectReadAdmission<'project>,
-    user_read: &'a UserKnowledgeReadAdmission<'user>,
-    user_write: &'a UserKnowledgeWriteAdmission<'user>,
+    project: &'a Principal,
     stop: &'a CancellationToken,
     custody: Option<Arc<ConversationCustodyEntry>>,
     initialized: bool,
     progress: knowledge_ask::ProgressSink<'static>,
     protocol: PhantomData<fn() -> P>,
 }
-impl<P> Sink<'_, '_, '_, P> {
+impl<P> Sink<'_, P> {
     fn check(&self) -> Result<(), SinkFailure> {
         if self.stop.is_cancelled() {
             return Err(SinkFailure::Closed);
         }
-        self.user_read.recheck().map_err(|_| SinkFailure::Closed)?;
-        self.user_write.recheck().map_err(|_| SinkFailure::Closed)?;
         check_read(self.original, self.project).map_err(|_| SinkFailure::Closed)
     }
 }
-impl<P: StreamCli> StreamSink<P> for Sink<'_, '_, '_, P> {
+impl<P: StreamCli> StreamSink<P> for Sink<'_, P> {
     async fn push<'a, 'e>(
         &'a mut self,
         event: &'a StreamEvent<'e, P::Data<'e>>,

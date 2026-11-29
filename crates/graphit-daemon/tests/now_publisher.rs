@@ -27,24 +27,17 @@ use broker_presence::{
 };
 use broker_security::TokenKind;
 use graphit_auth::{
-    AdminSessionPolicy, CredentialSource, ExternalEffect, IssuerAuthorityPolicy, IssuerLimits,
-    Permission, ProjectRecordAuthority, ProjectSelection, ProjectWriteOperation,
-    RemoteServiceBindingInput, ScopeInput, ServiceAdmissionLimits, ServiceAuthorityInput,
-    ServiceOrigin, ServicePurpose, ServiceRuleInput, SourceAuthorityPolicy, TtlPolicy,
-    broker::{JsonLimits, VerifierLimits},
+    AuthPolicy, ExternalEffect, Permission, Principal, ProjectSelection, Service, ServicePurpose,
     profile::{
         AiService, BrokerService, LocalCredentials, OidcTokens, ProfileCredentials, ProfileData,
-        ProfileExpectation, ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source,
-        Secret,
+        ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
     },
-    store::AuthStore,
+    store::AuthPublicationEffect,
 };
 use graphit_core::{
     artifact_store::{PublicationScope, StoreOwner},
-    auth_document::{AuthDocumentLimits, AuthDocumentStore, publication::AuthPublicationEffect},
     brand::Brand,
     file_lock::Cancellation,
-    installation_identity::InstallationIdentityStore,
     module_settings::Module,
     project_identity::{ProjectIdentityStore, ProjectMetadata},
     project_inventory::GlobalProjectInventory,
@@ -53,7 +46,6 @@ use graphit_core::{
 };
 use graphit_daemon::{
     auth_startup::{DaemonAuth, StartupPolicy},
-    broker_verifiers::BrokerVerifierCache,
     now_publisher::{
         NowPublisherError, NowPublisherInput, NowPublisherLimits, start_now_publisher,
     },
@@ -72,7 +64,7 @@ use graphit_http::{
     client::{BoundedClient, ClientPolicy, Limits, NetworkRequest, NetworkRequestContext},
     websocket::{WebSocketClient, WebSocketLimits},
 };
-use graphit_hub::{NativeBinding, native::ContentLimits, policy::RequestContext};
+use graphit_hub::{native::ContentLimits, policy::RequestContext};
 use graphit_records::{
     gates::TaskStatus,
     memory_attributes::{MemoryAttributes, MemoryClass},
@@ -154,28 +146,6 @@ fn websocket(origin: &str) -> WebSocketClient {
     )
     .unwrap()
 }
-fn cache() -> BrokerVerifierCache {
-    BrokerVerifierCache::new(
-        network(),
-        VerifierLimits {
-            token_bytes: 8192,
-            json: JsonLimits {
-                bytes: 8192,
-                nodes: 256,
-                depth: 16,
-                scalar_bytes: 2048,
-                collection_entries: 32,
-            },
-            max_keys: 8,
-            metadata_ttl: Duration::from_secs(300),
-            key_ttl: Duration::from_secs(300),
-            unknown_key_cooldown: Duration::from_millis(100),
-        },
-        true,
-        None,
-        &[],
-    )
-}
 enum Credential {
     Native(String),
     Local,
@@ -186,7 +156,6 @@ struct AuthFixture {
     project_paths: ProjectPaths,
     project: PublicationScope,
     version: VersionContext,
-    store: AuthStore,
     _directory: tempfile::TempDir,
 }
 impl AuthFixture {
@@ -214,77 +183,14 @@ impl AuthFixture {
             .ensure(&ProjectMetadata::new("actual-now-publisher").unwrap())
             .unwrap();
         let native = matches!(&credential, Credential::Native(_));
-        let document = AuthDocumentLimits::new(65536).unwrap();
-        let profiles = ProfileLimits {
-            bytes: 65536,
-            nodes: 4096,
-            scalar_bytes: 4096,
-            collection_entries: 64,
-            providers: 4,
-            profiles: 4,
-        };
-        let rule = |purpose| ServiceRuleInput::Remote {
-            origin: ServiceOrigin::Runtime,
-            binding: RemoteServiceBindingInput::Broker {
-                provider: "now",
-                purpose,
-                endpoint,
-                resource: None,
-            },
-            credential: if native {
-                CredentialSource::NativeAccess
-            } else {
-                CredentialSource::LocalBrokerKey
-            },
-            incoming: None,
-        };
-        let rules = [
-            rule(ServicePurpose::PresencePublish),
-            rule(ServicePurpose::PresenceRead),
-        ];
-
-        let source = || SourceAuthorityPolicy {
-            ordinary: permissions,
-            administrative: &[],
-            sessions: AdminSessionPolicy {
-                lifetime: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-            },
-        };
         let policy = StartupPolicy {
-            document,
-            profiles,
-            authority: IssuerAuthorityPolicy::new(
-                source(),
-                source(),
-                IssuerLimits {
-                    max_permissions: 64,
-                    max_scope_bytes: 65536,
-                    max_parent_bearer_bytes: 1024,
-                },
-                ServiceAuthorityInput {
-                    rules: &rules,
-                    limits: ServiceAdmissionLimits {
-                        max_rules: 4,
-                        max_binding_bytes: 8192,
-                    },
-                    native_refresh_margin: Duration::ZERO,
-                },
-            )
-            .unwrap(),
-            ttl: TtlPolicy {
-                ttl: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-                refresh_margin: Duration::from_secs(120),
+            profiles: ProfileLimits::default(),
+            authority: AuthPolicy {
+                runtime: permissions.to_vec(),
+                ..AuthPolicy::default()
             },
         };
-        let auth = DaemonAuth::start(
-            &paths,
-            std::slice::from_ref(&project_paths),
-            policy,
-            original,
-        )
-        .unwrap();
+        let auth = DaemonAuth::start(&paths, policy, original).unwrap();
         let inventory = GlobalProjectInventory::at(&paths, 65536).unwrap();
         let mut selected = None;
         for name in ["branch/ação", "main"] {
@@ -303,33 +209,10 @@ impl AuthFixture {
         }
         let version = selected.unwrap();
         let project = PublicationScope::project(&project_paths, identity.id()).unwrap();
-        let id = InstallationIdentityStore::new(&paths)
-            .unwrap()
-            .load()
-            .unwrap()
-            .unit_id()
-            .unwrap()
-            .clone();
-        let captured = PublicationScope::installation(
-            &paths,
-            id,
-            auth.installation().allowed_roots().map(ToOwned::to_owned),
-        )
-        .unwrap();
-        let store = AuthStore::new(
-            AuthDocumentStore::new(
-                captured.owner_root().to_path_buf(),
-                document,
-                original.snapshot(),
-            )
-            .unwrap(),
-            profiles,
-            original,
-        )
-        .unwrap();
-        let before = store.load(original).unwrap();
-        let result = store
-            .mutate(before, original, |doc, ctx| {
+        let result = auth
+            .issuer()
+            .store()
+            .mutate(|doc| {
                 let service = BrokerService {
                     endpoint: endpoint.into(),
                     mcp_resource: None,
@@ -360,15 +243,8 @@ impl AuthFixture {
                             },
                         },
                     },
-                    doc.revision(),
                     1,
-                    ctx,
                 )?;
-                let expected = ProfileExpectation {
-                    document_revision: doc.revision(),
-                    provider_revision: doc.provider("now").unwrap().revision(),
-                    profile_revision: None,
-                };
                 let credentials = match &credential {
                     Credential::Native(raw) => ProfileCredentials::Broker {
                         issuer: endpoint.into(),
@@ -402,12 +278,9 @@ impl AuthFixture {
                         teams: vec![],
                         credentials,
                     },
-                    expected,
                     1,
-                    ctx,
                 )?;
-                doc.activate("now", doc.revision(), ctx)?;
-                Ok(())
+                doc.activate("now")
             })
             .unwrap();
         assert_eq!(result, AuthPublicationEffect::Applied);
@@ -417,15 +290,8 @@ impl AuthFixture {
             project_paths,
             project,
             version,
-            store,
             _directory: directory,
         }
-    }
-    fn runtime_key(&self, original: &RequestContext<'_>) -> Zeroizing<String> {
-        let key = self.auth.runtime().check(original.snapshot()).unwrap();
-        Zeroizing::new(
-            String::from_utf8(key.secret(original.snapshot()).unwrap().to_vec()).unwrap(),
-        )
     }
 }
 
@@ -577,17 +443,22 @@ impl AuthFixture {
         };
         installation_id.as_str()
     }
-    fn scope<'a>(&'a self, version: &'a VersionContext) -> ScopeInput<'a> {
-        ScopeInput {
-            installation: self.auth.installation(),
-            project: Some(ProjectSelection {
+    /// The installation owner acting in this fixture's project at `version`.
+    fn principal(&self, version: &VersionContext) -> Principal {
+        self.auth
+            .issuer()
+            .installation_principal()
+            .with_project(ProjectSelection {
                 scope: &self.project,
                 version,
-            }),
-            providers: &[],
-            binding: NativeBinding::KiroV3,
-            global_version: "",
-        }
+            })
+            .unwrap()
+    }
+    fn service(&self, purpose: ServicePurpose) -> Service {
+        let issuer = self.auth.issuer();
+        issuer
+            .service(&issuer.installation_principal(), purpose)
+            .unwrap()
     }
 }
 
@@ -617,17 +488,8 @@ fn knowledge_write() -> KnowledgeIndexWriteLimits {
         },
     }
 }
-async fn seed<'a>(
-    auth: &'a DaemonAuth,
-    caller: &'a graphit_auth::AuthenticatedCaller<'a>,
-    original: &'a RequestContext<'a>,
-    scope: ScopeInput<'a>,
-    name: &str,
-) {
-    let authority = ProjectRecordAuthority::new(auth.issuer());
-    let task = authority
-        .admit_authenticated_write(caller, original, scope, ProjectWriteOperation::Task)
-        .unwrap();
+async fn seed(principal: &Principal, original: &RequestContext<'_>, name: &str) {
+    let task = principal.clone();
     let session = NativeTaskStore::create_session(
         original.snapshot(),
         &task,
@@ -688,10 +550,8 @@ async fn seed<'a>(
     )
     .await
     .unwrap();
-    add_memory(auth, caller, original, scope, name).await;
-    let knowledge = authority
-        .admit_authenticated_write(caller, original, scope, ProjectWriteOperation::Knowledge)
-        .unwrap();
+    add_memory(principal, original, name).await;
+    let knowledge = principal.clone();
     let page = h::AuthoredPageFields {
         slug: Some(name),
         title: Some(name),
@@ -739,17 +599,8 @@ async fn seed<'a>(
     .await
     .unwrap();
 }
-async fn add_memory<'a>(
-    auth: &'a DaemonAuth,
-    caller: &'a graphit_auth::AuthenticatedCaller<'a>,
-    original: &'a RequestContext<'a>,
-    scope: ScopeInput<'a>,
-    name: &str,
-) {
-    let authority = ProjectRecordAuthority::new(auth.issuer());
-    let memory = authority
-        .admit_authenticated_write(caller, original, scope, ProjectWriteOperation::Memory)
-        .unwrap();
+async fn add_memory(principal: &Principal, original: &RequestContext<'_>, name: &str) {
+    let memory = principal.clone();
     NativeMemoryStore::create(
         original.snapshot(),
         &memory,
@@ -802,16 +653,8 @@ async fn register_native(
     assert!(response.status().is_success());
 }
 
-async fn seed_empty<'a>(
-    auth: &'a DaemonAuth,
-    caller: &'a graphit_auth::AuthenticatedCaller<'a>,
-    original: &'a RequestContext<'a>,
-    scope: ScopeInput<'a>,
-) {
-    let authority = ProjectRecordAuthority::new(auth.issuer());
-    let task = authority
-        .admit_authenticated_write(caller, original, scope, ProjectWriteOperation::Task)
-        .unwrap();
+async fn seed_empty(principal: &Principal, original: &RequestContext<'_>) {
+    let task = principal.clone();
     NativeTaskStore::create_session(
         original.snapshot(),
         &task,
@@ -825,9 +668,7 @@ async fn seed_empty<'a>(
     )
     .await
     .unwrap();
-    let memory = authority
-        .admit_authenticated_write(caller, original, scope, ProjectWriteOperation::Memory)
-        .unwrap();
+    let memory = principal.clone();
     let saved = NativeMemoryStore::create(
         original.snapshot(),
         &memory,
@@ -849,9 +690,7 @@ async fn seed_empty<'a>(
     NativeMemoryStore::delete(original.snapshot(), &memory, saved.id, memory_write())
         .await
         .unwrap();
-    let knowledge = authority
-        .admit_authenticated_write(caller, original, scope, ProjectWriteOperation::Knowledge)
-        .unwrap();
+    let knowledge = principal.clone();
     let prepared = h::prepare(
         original.snapshot(),
         &[],
@@ -896,23 +735,8 @@ async fn channels_and_lifecycle(
         network(),
     )
     .unwrap();
-    let verifier_cache = cache();
     let local_transport = websocket(local_origin);
-    let native_key = auth.runtime_key(original);
-    let caller = auth
-        .auth
-        .issuer()
-        .authenticate_runtime(&native_key, original)
-        .unwrap();
-    let local_key = local_auth.runtime_key(original);
-    let local_caller = local_auth
-        .auth
-        .issuer()
-        .authenticate_runtime(&local_key, original)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(auth.auth.issuer());
-    let local_authority = ProjectRecordAuthority::new(local_auth.auth.issuer());
-    let native_scope = auth.scope(&auth.version);
+    let native_scope = auth.principal(&auth.version);
     let branch = VersionContext::select(
         &local_auth.project_paths,
         graphit_core::version_context::Checkout::NonGit,
@@ -921,38 +745,18 @@ async fn channels_and_lifecycle(
         "",
     )
     .unwrap();
-    let local_scope = local_auth.scope(&branch);
-    seed(&auth.auth, &caller, original, native_scope, "first").await;
-    let mut selection = auth
-        .auth
-        .issuer()
-        .capture_presence_publish_service(&caller, "now")
-        .unwrap();
-    let verifier = verifier_cache.get(&mut selection).unwrap();
-    let lease = selection.native_credential(&verifier).await.unwrap();
-    let mut local_selection = local_auth
-        .auth
-        .issuer()
-        .capture_presence_publish_service(&local_caller, "now")
-        .unwrap();
-    let local_lease = local_selection.credential().unwrap();
+    let local_scope = local_auth.principal(&branch);
+    seed(&native_scope, original, "first").await;
+    let lease = auth.service(ServicePurpose::PresencePublish);
+    let local_lease = local_auth.service(ServicePurpose::PresencePublish);
     let input = NowPublisherInput {
-        authority: &authority,
-        caller: &caller,
-        scope: native_scope,
+        principal: &native_scope,
         heads: heads(),
     };
     let local_input = NowPublisherInput {
-        authority: &local_authority,
-        caller: &local_caller,
-        scope: local_scope,
+        principal: &local_scope,
         heads: heads(),
     };
-    let foreign = request(original.cancellation(), Duration::from_secs(180));
-    assert!(matches!(
-        start_now_publisher(&transport, &lease, &foreign, input, wire()).await,
-        Err(NowPublisherError::DifferentOriginal)
-    ));
     let mut small = wire();
     small.command_bytes = n(32);
     assert!(matches!(
@@ -971,16 +775,7 @@ async fn channels_and_lifecycle(
     )
     .await
     .unwrap();
-    let mut read_selection = auth
-        .auth
-        .issuer()
-        .capture_presence_read_service(&caller, "now")
-        .unwrap();
-    let read_verifier = verifier_cache.get(&mut read_selection).unwrap();
-    let read_lease = read_selection
-        .native_credential(&read_verifier)
-        .await
-        .unwrap();
+    let read_lease = auth.service(ServicePurpose::PresenceRead);
     let observer = NowSubscriptionConfig {
         project_id: auth.project_id(),
         instance_id: None,
@@ -1037,7 +832,7 @@ async fn channels_and_lifecycle(
     }
     assert!(!serde_json::to_string(&data).unwrap().contains("PRIVATE_"));
     assert!(full.generated_at().parse::<u128>().unwrap() > 9_007_199_254_740_991);
-    add_memory(&auth.auth, &caller, original, native_scope, "second").await;
+    add_memory(&native_scope, original, "second").await;
     // A heartbeat may repeat the prior genuine observation while a real SDK
     // read is pending. Keep driving both owners until the new head is observed.
     loop {
@@ -1163,7 +958,6 @@ async fn corpus_section_matrix(
         network(),
     )
     .unwrap();
-    let verifier_cache = cache();
     // Corpora denials differ from PresencePublish denial; empty EOF and inherited data differ from physical absence.
     for mode in 0..5 {
         let permissions = match mode {
@@ -1184,16 +978,9 @@ async fn corpus_section_matrix(
         project_ids.push(matrix_auth.project_id());
         acl(connection, capabilities, project_ids).await;
         register_native(&http, origin, raw, &matrix_auth, original, &["main"]).await;
-        let matrix_key = matrix_auth.runtime_key(original);
-        let matrix_caller = matrix_auth
-            .auth
-            .issuer()
-            .authenticate_runtime(&matrix_key, original)
-            .unwrap();
-        let matrix_authority = ProjectRecordAuthority::new(matrix_auth.auth.issuer());
-        let matrix_scope = matrix_auth.scope(&matrix_auth.version);
+        let matrix_scope = matrix_auth.principal(&matrix_auth.version);
         if mode == 0 {
-            seed_empty(&matrix_auth.auth, &matrix_caller, original, matrix_scope).await;
+            seed_empty(&matrix_scope, original).await;
         }
         if mode == 3 {
             std::fs::create_dir_all(matrix_auth.project.runtime_root()).unwrap();
@@ -1207,36 +994,16 @@ async fn corpus_section_matrix(
                 .unwrap(),
             );
         }
-        let mut matrix_selection = matrix_auth
-            .auth
-            .issuer()
-            .capture_presence_publish_service(&matrix_caller, "now")
-            .unwrap();
-        let matrix_verifier = verifier_cache.get(&mut matrix_selection).unwrap();
-        let matrix_lease = matrix_selection
-            .native_credential(&matrix_verifier)
-            .await
-            .unwrap();
+        let matrix_lease = matrix_auth.service(ServicePurpose::PresencePublish);
         let matrix_input = NowPublisherInput {
-            authority: &matrix_authority,
-            caller: &matrix_caller,
-            scope: matrix_scope,
+            principal: &matrix_scope,
             heads: heads(),
         };
         let matrix_publisher =
             start_now_publisher(&transport, &matrix_lease, original, matrix_input, wire())
                 .await
                 .unwrap();
-        let mut matrix_read_selection = matrix_auth
-            .auth
-            .issuer()
-            .capture_presence_read_service(&matrix_caller, "now")
-            .unwrap();
-        let matrix_read_verifier = verifier_cache.get(&mut matrix_read_selection).unwrap();
-        let matrix_read_lease = matrix_read_selection
-            .native_credential(&matrix_read_verifier)
-            .await
-            .unwrap();
+        let matrix_read_lease = matrix_auth.service(ServicePurpose::PresenceRead);
         let matrix_observer = NowSubscriptionConfig {
             project_id: matrix_auth.project_id(),
             instance_id: None,
@@ -1320,7 +1087,6 @@ async fn registered_owner_conflict(
         network(),
     )
     .unwrap();
-    let verifier_cache = cache();
     // A different actual verified subject owns this inventory; our caller cannot replace it.
     let conflict_auth = AuthFixture::new(
         origin,
@@ -1351,27 +1117,9 @@ async fn registered_owner_conflict(
         &["main"],
     )
     .await;
-    let conflict_key = conflict_auth.runtime_key(original);
-    let conflict_caller = conflict_auth
-        .auth
-        .issuer()
-        .authenticate_runtime(&conflict_key, original)
-        .unwrap();
-    let conflict_authority = ProjectRecordAuthority::new(conflict_auth.auth.issuer());
-    let mut conflict_selection = conflict_auth
-        .auth
-        .issuer()
-        .capture_presence_publish_service(&conflict_caller, "now")
-        .unwrap();
-    let conflict_verifier = verifier_cache.get(&mut conflict_selection).unwrap();
-    let conflict_lease = conflict_selection
-        .native_credential(&conflict_verifier)
-        .await
-        .unwrap();
+    let conflict_lease = conflict_auth.service(ServicePurpose::PresencePublish);
     let conflict_input = NowPublisherInput {
-        authority: &conflict_authority,
-        caller: &conflict_caller,
-        scope: conflict_auth.scope(&conflict_auth.version),
+        principal: &conflict_auth.principal(&conflict_auth.version),
         heads: heads(),
     };
     assert!(matches!(
@@ -1395,32 +1143,13 @@ async fn registered_owner_conflict(
 
 async fn ordinary_and_service_lifetimes(auth: &AuthFixture, origin: &str) {
     let transport = websocket(origin);
-    let verifier_cache = cache();
-    let authority = ProjectRecordAuthority::new(auth.auth.issuer());
-    let native_scope = auth.scope(&auth.version);
+    let native_scope = auth.principal(&auth.version);
     // A finite ordinary operation still expires without replacing its Original.
     let finite_signal = Cancellation::default();
     let finite = request(&finite_signal, Duration::from_secs(2));
-    let finite_key = auth.runtime_key(&finite);
-    let finite_caller = auth
-        .auth
-        .issuer()
-        .authenticate_runtime(&finite_key, &finite)
-        .unwrap();
-    let mut finite_selection = auth
-        .auth
-        .issuer()
-        .capture_presence_publish_service(&finite_caller, "now")
-        .unwrap();
-    let finite_verifier = verifier_cache.get(&mut finite_selection).unwrap();
-    let finite_lease = finite_selection
-        .native_credential(&finite_verifier)
-        .await
-        .unwrap();
+    let finite_lease = auth.service(ServicePurpose::PresencePublish);
     let finite_input = NowPublisherInput {
-        authority: &authority,
-        caller: &finite_caller,
-        scope: native_scope,
+        principal: &native_scope,
         heads: heads(),
     };
     let mut finite_publisher =
@@ -1452,26 +1181,9 @@ async fn ordinary_and_service_lifetimes(auth: &AuthFixture, origin: &str) {
     )
     .unwrap();
     assert!(service.deadline().is_none());
-    let service_key = auth.runtime_key(&service);
-    let service_caller = auth
-        .auth
-        .issuer()
-        .authenticate_runtime(&service_key, &service)
-        .unwrap();
-    let mut service_selection = auth
-        .auth
-        .issuer()
-        .capture_presence_publish_service(&service_caller, "now")
-        .unwrap();
-    let service_verifier = verifier_cache.get(&mut service_selection).unwrap();
-    let service_lease = service_selection
-        .native_credential(&service_verifier)
-        .await
-        .unwrap();
+    let service_lease = auth.service(ServicePurpose::PresencePublish);
     let service_input = NowPublisherInput {
-        authority: &authority,
-        caller: &service_caller,
-        scope: native_scope,
+        principal: &native_scope,
         heads: heads(),
     };
     let mut service_publisher =
@@ -1510,7 +1222,6 @@ async fn signed_expiry_without_original_deadline(
         network(),
     )
     .unwrap();
-    let verifier_cache = cache();
     // JWT expiry is independent of the absence of an Original clock deadline.
     let expiry_signal = Cancellation::default();
     let expiry = RequestContext::service(
@@ -1546,27 +1257,9 @@ async fn signed_expiry_without_original_deadline(
     project_ids.push(short_auth.project_id());
     acl(connection, capabilities, project_ids).await;
     register_native(&http, origin, &short_raw, &short_auth, &expiry, &["main"]).await;
-    let short_key = short_auth.runtime_key(&expiry);
-    let short_caller = short_auth
-        .auth
-        .issuer()
-        .authenticate_runtime(&short_key, &expiry)
-        .unwrap();
-    let short_authority = ProjectRecordAuthority::new(short_auth.auth.issuer());
-    let mut short_selection = short_auth
-        .auth
-        .issuer()
-        .capture_presence_publish_service(&short_caller, "now")
-        .unwrap();
-    let short_verifier = verifier_cache.get(&mut short_selection).unwrap();
-    let short_lease = short_selection
-        .native_credential(&short_verifier)
-        .await
-        .unwrap();
+    let short_lease = short_auth.service(ServicePurpose::PresencePublish);
     let short_input = NowPublisherInput {
-        authority: &short_authority,
-        caller: &short_caller,
-        scope: short_auth.scope(&short_auth.version),
+        principal: &short_auth.principal(&short_auth.version),
         heads: heads(),
     };
     let mut short_publisher =
@@ -1604,26 +1297,10 @@ async fn original_cancellation(
     signal: &Cancellation,
 ) {
     let transport = websocket(origin);
-    let verifier_cache = cache();
-    let native_key = auth.runtime_key(original);
-    let caller = auth
-        .auth
-        .issuer()
-        .authenticate_runtime(&native_key, original)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(auth.auth.issuer());
-    let native_scope = auth.scope(&auth.version);
-    let mut selection = auth
-        .auth
-        .issuer()
-        .capture_presence_publish_service(&caller, "now")
-        .unwrap();
-    let verifier = verifier_cache.get(&mut selection).unwrap();
-    let lease = selection.native_credential(&verifier).await.unwrap();
+    let native_scope = auth.principal(&auth.version);
+    let lease = auth.service(ServicePurpose::PresencePublish);
     let input = NowPublisherInput {
-        authority: &authority,
-        caller: &caller,
-        scope: native_scope,
+        principal: &native_scope,
         heads: heads(),
     };
     let mut cancelled = start_now_publisher(&transport, &lease, original, input, wire())
@@ -1782,8 +1459,10 @@ async fn now_publisher_broker_postgres() {
             .any(|version| version == "branch/ação")
     );
     assert!(
-        auth.store
-            .load(&original)
+        auth.auth
+            .issuer()
+            .store()
+            .load()
             .unwrap()
             .document()
             .provider("now")

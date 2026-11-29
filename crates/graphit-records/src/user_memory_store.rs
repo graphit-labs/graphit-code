@@ -1,7 +1,7 @@
 //! Literal USER Memory data contracts and exact native corpus layout.
 //!
 //! Owner identifiers, result DTOs and schemas describe data. Access to a USER
-//! corpus additionally requires the original request and typed USER admission.
+//! corpus additionally requires the original request and a principal with a USER namespace.
 mod automatic;
 mod embeddings;
 mod fenced;

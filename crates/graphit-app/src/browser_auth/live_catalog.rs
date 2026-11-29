@@ -68,21 +68,13 @@ async fn execute(
     let original =
         RequestContext::new(limits, cancellation, deadline).map_err(|_| Failure::Invalid)?;
     let work = async {
-        let credentials = shared.credentials(entry, original.snapshot()).await?;
-        let access = zeroize::Zeroizing::new(credentials.access_token().to_owned());
-        drop(credentials);
-        let flow = shared.flow(entry.provider)?;
-        let (provider, verifier) = &shared.providers[entry.provider];
-        let context = BrokerRequestContext::new(original.snapshot());
-        let caller = flow
-            .verify_access(&entry.registered, &access, context)
-            .await
-            .map_err(Failure::from)?;
-        caller.check(verifier, context).map_err(Failure::from)?;
+        let principal = shared
+            .principal(entry, routes.tasks.issuer(), original.snapshot())
+            .await?;
         let bytes = live_agent_catalog::read(
             &routes.tasks,
             routes.source.as_ref(),
-            (&caller, verifier, provider),
+            &principal,
             &routes.backend,
             &original,
         )

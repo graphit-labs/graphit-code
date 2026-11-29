@@ -57,9 +57,7 @@ async fn copilot_unsubmitted_guard_releases_actual_user_writer_without_native_ow
 #[cfg(unix)]
 async fn copilot_abandoned_or_cancelled_cli_releases_user_writer_once_stopped() {
     use graphit_ai::cli_copilot::{CopilotRequest, CopilotSessionStart, CopilotSink, run_copilot};
-    use graphit_auth::{
-        Permission, ProjectReadModule, ProjectRecordAuthority, ProjectSelection, ScopeInput,
-    };
+    use graphit_auth::{Permission, ProjectSelection};
     use graphit_core::{
         artifact_store::PublicationScope, brand::Brand, file_lock::FileLock,
         module_settings::Module,
@@ -93,28 +91,15 @@ async fn copilot_abandoned_or_cancelled_cli_releases_user_writer_once_stopped() 
         let (paths, id, version) = &fixture.projects[0];
         let live = PublicationScope::project(paths, *id).unwrap();
 
-        let caller = fixture
+        let admission = fixture
             .auth
             .issuer()
-            .authenticate_runtime(&fixture.raw, &context)
-            .unwrap();
-        let authority = ProjectRecordAuthority::new(fixture.auth.issuer());
-        let admission = authority
-            .admit_authenticated_read(
-                &caller,
-                &context,
-                ScopeInput {
-                    installation: fixture.auth.installation(),
-                    project: Some(ProjectSelection {
-                        scope: &live,
-                        version,
-                    }),
-                    providers: &[],
-                    binding: NativeBinding::Codex,
-                    global_version: "",
-                },
-                ProjectReadModule::Knowledge,
-            )
+            .authenticate_runtime(&fixture.raw)
+            .unwrap()
+            .with_project(ProjectSelection {
+                scope: &live,
+                version,
+            })
             .unwrap();
         let program = fixture.temp.path().join("copilot-before-output");
         // This native child waits before any protocol output. No fabricated SDK ACK.
@@ -135,19 +120,15 @@ async fn copilot_abandoned_or_cancelled_cli_releases_user_writer_once_stopped() 
         let mut decision =
             crate::knowledge_conversation::ConversationDecisionGuard::new(Arc::clone(&entry));
         let policy = AskLaunchPolicy::capture();
-        struct Authority<'a, 'request> {
+        struct Authority<'a> {
             original: &'a Arc<SnapshotContext>,
-            admission: &'a graphit_auth::ProjectReadAdmission<'request>,
         }
-        impl CopilotSink for Authority<'_, '_> {
+        impl CopilotSink for Authority<'_> {
             fn recheck(&self, original: &SnapshotContext) -> io::Result<()> {
                 if !std::ptr::eq(self.original.as_ref(), original) {
                     return Err(io::ErrorKind::PermissionDenied.into());
                 }
-                self.original.check()?;
-                self.admission
-                    .recheck()
-                    .map_err(|_| io::ErrorKind::PermissionDenied.into())
+                self.original.check()
             }
             fn session_bound(
                 &mut self,
@@ -167,7 +148,6 @@ async fn copilot_abandoned_or_cancelled_cli_releases_user_writer_once_stopped() 
         }
         let mut sink = Authority {
             original: context.snapshot(),
-            admission: &admission,
         };
         decision.submitted();
         let mut execution = Box::pin(run_copilot(

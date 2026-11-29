@@ -1,6 +1,5 @@
 //! Native search keeps the incoming actor, Original and copied publication in one owned job.
 use super::*;
-use graphit_auth::{ProjectReadModule, ProjectRecordAuthority, ScopeInput};
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
 use serde_json::{Value, json};
 
@@ -140,16 +139,16 @@ impl GraphServer {
         }
         let issuer = state.auth.issuer();
         let caller = if local {
-            issuer.authenticate_local(credential, &original)
+            issuer.authenticate_local(credential)
         } else {
-            issuer.authenticate_runtime(credential, &original)
+            issuer.authenticate_runtime(credential)
         }
         .map_err(|error| {
             ReadFailure::Project(crate::project_graph::ReadError::Authentication(error))
         })?;
         let value = if let Some((id, version)) = context {
-            let read = issuer
-                .admit_authenticated_imported_ast_read(&caller, state.auth.installation())
+            caller
+                .authorize_imported(graphit_core::module_settings::Module::Ast)
                 .map_err(|error| {
                     ReadFailure::Imported(ImportedGraphError::Authentication(error))
                 })?;
@@ -157,12 +156,11 @@ impl GraphServer {
             let id = ArtifactId::new(&id, projection).map_err(|_| ReadFailure::BadInput)?;
             let version =
                 ConcreteVersion::new(&version, projection).map_err(|_| ReadFailure::BadInput)?;
-            if let Some(value) =
-                super::remote::search_admitted(state, sources, &read, &id, &version, &input).await?
+            if let Some(value) = super::remote::search_admitted(
+                state, sources, &caller, &original, &id, &version, &input,
+            )
+            .await?
             {
-                read.recheck().map_err(|error| {
-                    ReadFailure::Imported(ImportedGraphError::Authentication(error))
-                })?;
                 original.check().map_err(|_| ReadFailure::Context)?;
                 if state.stop.is_cancelled() {
                     return Err(ReadFailure::Context);
@@ -170,33 +168,29 @@ impl GraphServer {
                 encode(&value, state.policy.content.max_output_bytes)?;
                 return Ok(value);
             }
-            let graph = graphit_ast::imported_graph::open_imported_graph_admitted(
-                &read,
+            let graph = graphit_ast::imported_graph::open_imported_graph(
+                &caller,
                 ImportedGraphInput {
                     registry: &state.policy.registry,
                     id: &id,
                     version: &version,
-                    installation: read.installation(),
                     file_policy: &state.policy.file,
                     read_limits: state.policy.read,
                     graph_policy: state.policy.native_install.graph,
                     request: &original,
                 },
             )?;
-            let value = search::imported(sources, &graph, &read, input).await?;
+            let value = search::imported(sources, &graph, &caller, &original, input).await?;
             graph.check_access()?;
-            read.recheck().map_err(|error| {
-                ReadFailure::Project(crate::project_graph::ReadError::Authentication(error))
-            })?;
             value
         } else {
-            caller
-                .authorize(graphit_auth::Permission::Read(
-                    graphit_core::module_settings::Module::Ast,
-                ))
-                .map_err(|error| {
-                    ReadFailure::Project(crate::project_graph::ReadError::Authentication(error))
-                })?;
+            graphit_auth::authorize(
+                &caller,
+                graphit_auth::Permission::Read(graphit_core::module_settings::Module::Ast),
+            )
+            .map_err(|error| {
+                ReadFailure::Project(crate::project_graph::ReadError::Authentication(error))
+            })?;
             let access = state.project.as_ref().ok_or(ReadFailure::Context)?;
             let snapshot = access.live.snapshot().map_err(ReadFailure::Output)?;
             let index = select_project(state, &selection, &snapshot)?;
@@ -216,29 +210,14 @@ impl GraphServer {
                     .check(&state.policy, &access.config, &access.live)
                     .map_err(ReadFailure::Project)?;
             }
-            let authority = ProjectRecordAuthority::new(issuer);
-            let read = authority
-                .admit_authenticated_read(
-                    &caller,
-                    &original,
-                    ScopeInput {
-                        installation: state.auth.installation(),
-                        project: Some(capture.project()),
-                        providers: &[],
-                        binding: state.policy.binding,
-                        global_version: "",
-                    },
-                    ProjectReadModule::Ast,
-                )
-                .map_err(|error| {
-                    ReadFailure::Project(crate::project_graph::ReadError::Authentication(error))
-                })?;
+            let read = caller.with_project(capture.project()).map_err(|error| {
+                ReadFailure::Project(crate::project_graph::ReadError::Authentication(error))
+            })?;
             let value = if matches!(input.mode, search::Mode::Semantic | search::Mode::Vector) {
                 sources
-                    .ast_search_native(
+                    .ast_search(
                         selected,
                         serde_json::to_value(&input).map_err(|_| ReadFailure::BadInput)?,
-                        &caller,
                         &read,
                         &original,
                     )
@@ -255,20 +234,17 @@ impl GraphServer {
                         let value = search::copied(
                             sources.ast_search_context().map_err(ReadFailure::Query)?,
                             &pin,
-                            search::Authority::Native(&caller, &read),
+                            search::Authority::Project(&read),
                             &original,
                             input,
                         )
                         .await?;
-                        self.recheck_project_search(&search_capture, &read, &original)
+                        self.recheck_project_search(&search_capture, &original)
                             .map_err(ReadFailure::Query)?;
                         value
                     }
                 }
             };
-            read.recheck().map_err(|error| {
-                ReadFailure::Project(crate::project_graph::ReadError::Authentication(error))
-            })?;
             if copied {
                 capture
                     .check(&state.policy, &access.config, &access.live)

@@ -8,7 +8,6 @@ use graphit_core::{
         CapturedSourceReader, CopyLimits, CopyPolicy, PublicationScope, RetainedBytesLimits,
         RetainedFileSet, SnapshotPolicy, SourceReadLimits,
     },
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
     brand::Brand,
     file_lock::Cancellation,
     installation_identity::InstallationId,
@@ -19,7 +18,7 @@ use graphit_core::{
 };
 use graphit_data::{knowledge_document_projection as h, knowledge_index::*};
 use graphit_fs::NodeKind;
-use graphit_hub::{NativeBinding, native::ContentLimits, policy::RequestContext};
+use graphit_hub::{native::ContentLimits, policy::RequestContext};
 use graphit_knowledge::{
     compilation_fingerprint::CompilationFingerprintLimits,
     document::DocumentParseLimits,
@@ -55,13 +54,6 @@ fn request(cancel: &Cancellation) -> RequestContext<'_> {
         Instant::now() + Duration::from_secs(180),
     )
     .unwrap()
-}
-fn issuer_limits() -> IssuerLimits {
-    IssuerLimits {
-        max_permissions: 64,
-        max_scope_bytes: 65536,
-        max_parent_bearer_bytes: 1024,
-    }
 }
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -123,89 +115,30 @@ impl Fixture {
     fn realm(&self) -> &PublicationScope {
         &self.installation
     }
-    fn scope(&self) -> ScopeInput<'_> {
+    fn scope(&self) -> ProjectSelection<'_> {
         self.scope_for(&self.version)
     }
-    fn scope_for<'a>(&'a self, version: &'a VersionContext) -> ScopeInput<'a> {
-        ScopeInput {
-            installation: self.realm(),
-            project: Some(ProjectSelection {
-                scope: &self.project,
-                version,
-            }),
-            providers: &[],
-            binding: NativeBinding::KiroV3,
-            global_version: "",
+    fn scope_for<'a>(&'a self, version: &'a VersionContext) -> ProjectSelection<'a> {
+        ProjectSelection {
+            scope: &self.project,
+            version,
         }
     }
-    fn issuer(&self, ctx: &RequestContext<'_>, perms: &[Permission]) -> RoleIssuer {
-        let paths = InstallationPaths::resolve(
-            self.installation.brand().clone(),
-            &self.root,
-            None,
-            Some(self.installation.owner_root()),
-        )
-        .unwrap();
-        let scope = PublicationScope::installation(
-            &paths,
-            InstallationId::new("local-installation").unwrap(),
-            [self.installation.owner_root().to_owned()],
-        )
-        .unwrap();
-        let physical = AuthDocumentStore::new(
-            scope.owner_root().to_owned(),
-            AuthDocumentLimits::new(4096).unwrap(),
-            ctx.snapshot(),
-        )
-        .unwrap();
-        let local = Arc::new(
-            AuthStore::new(
-                physical,
-                ProfileLimits {
-                    bytes: 4096,
-                    nodes: 4096,
-                    scalar_bytes: 256,
-                    collection_entries: 64,
-                    providers: 16,
-                    profiles: 16,
-                },
-                ctx,
-            )
-            .unwrap(),
-        );
-        let source = SourceAuthorityPolicy {
-            ordinary: perms,
-            administrative: perms,
-            sessions: AdminSessionPolicy {
-                lifetime: Duration::from_secs(3600),
-                maximum: Duration::from_secs(3600),
-            },
-        };
-        let policy = IssuerAuthorityPolicy::new(
-            source,
-            source,
-            issuer_limits(),
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 65536,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap();
+    /// `caller` in this fixture's PROJECT.
+    fn read(&self, caller: &Principal) -> Principal {
+        caller.with_project(self.scope()).unwrap()
+    }
+    fn issuer(&self, perms: &[Permission]) -> RoleIssuer {
+        let store =
+            AuthStore::new(self.installation.owner_root(), ProfileLimits::default()).unwrap();
         RoleIssuer::new(
             self.realm(),
             self.runtime.clone(),
-            local,
-            policy,
-            TtlPolicy {
-                ttl: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-                refresh_margin: Duration::from_secs(120),
+            Arc::new(store),
+            AuthPolicy {
+                runtime: perms.to_vec(),
+                ..AuthPolicy::default()
             },
-            ctx,
         )
         .unwrap()
     }
@@ -411,11 +344,8 @@ async fn publish_fixture(
     ctx: &RequestContext<'_>,
     inputs: &[(&str, &str)],
 ) {
-    let caller = issuer.authenticate_runtime(&f.secret(), ctx).unwrap();
-    let authority = ProjectRecordAuthority::new(issuer);
-    let write = authority
-        .admit_authenticated_write(&caller, ctx, f.scope(), ProjectWriteOperation::Knowledge)
-        .unwrap();
+    let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
+    let write = f.read(&caller);
     let readers: Vec<_> = inputs
         .iter()
         .enumerate()
@@ -440,24 +370,18 @@ async fn full18_file_backed_export_to_external_fresh_directory() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx, &permissions());
+    let issuer = f.issuer(&permissions());
     publish_fixture(&f, &issuer, &ctx, &[("z", Z), ("a", A)]).await;
     // The exporter needs no MutateKnowledge permission after the producer fixture.
-    let issuer = f.issuer(
-        &ctx,
-        &[
-            Permission::Read(Module::Knowledge),
-            Permission::External(ExternalEffect::PublishedFilesystem),
-        ],
-    );
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
+    let issuer = f.issuer(&[
+        Permission::Read(Module::Knowledge),
+        Permission::External(ExternalEffect::PublishedFilesystem),
+    ]);
+    let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
     let p = policy(&f);
     let destination = f._dir.path().join("external-export");
     assert!(!destination.starts_with(&f.root));
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)
-        .unwrap();
+    let read = f.read(&caller);
     let KnowledgeIndexRead::Published {
         generation: expected_generation,
         documents,
@@ -484,9 +408,7 @@ async fn full18_file_backed_export_to_external_fresh_directory() {
     .unwrap();
     let result = published(
         export_text_authenticated(
-            &issuer,
-            &caller,
-            f.scope(),
+            &f.read(&caller),
             &ctx,
             KnowledgeTextExportRequest {
                 destination: &destination,
@@ -550,7 +472,7 @@ async fn first_source_communities_remain_owned_after_request() {
         let cancel = Cancellation::default();
         let ctx = request(&cancel);
         let f = Fixture::new(&ctx);
-        let issuer = f.issuer(&ctx, &permissions());
+        let issuer = f.issuer(&permissions());
         publish_fixture(
             &f,
             &issuer,
@@ -565,13 +487,11 @@ async fn first_source_communities_remain_owned_after_request() {
             ],
         )
         .await;
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
+        let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
         let destination = f._dir.path().join("communities");
         let result = published(
             export_text_authenticated(
-                &issuer,
-                &caller,
-                f.scope(),
+                &f.read(&caller),
                 &ctx,
                 KnowledgeTextExportRequest {
                     destination: &destination,
@@ -597,8 +517,8 @@ async fn absent_and_published_empty_preserve_an_existing_external_destination() 
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx, &permissions());
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
+    let issuer = f.issuer(&permissions());
+    let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
     let p = policy(&f);
     let dest = f._dir.path().join("export");
     std::fs::create_dir(&dest).unwrap();
@@ -614,9 +534,7 @@ async fn absent_and_published_empty_preserve_an_existing_external_destination() 
     let before = entries();
     assert!(matches!(
         export_text_authenticated(
-            &issuer,
-            &caller,
-            f.scope(),
+            &f.read(&caller),
             &ctx,
             KnowledgeTextExportRequest {
                 destination: &dest,
@@ -630,9 +548,7 @@ async fn absent_and_published_empty_preserve_an_existing_external_destination() 
     ));
     publish_fixture(&f, &issuer, &ctx, &[]).await;
     let result = export_text_authenticated(
-        &issuer,
-        &caller,
-        f.scope(),
+        &f.read(&caller),
         &ctx,
         KnowledgeTextExportRequest {
             destination: &dest,
@@ -655,13 +571,11 @@ async fn cancel_before_invalid_destination_has_no_private_export_effect() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx, &permissions());
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
+    let issuer = f.issuer(&permissions());
+    let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
     cancel.cancel();
     let error = export_text_authenticated(
-        &issuer,
-        &caller,
-        f.scope(),
+        &f.read(&caller),
         &ctx,
         KnowledgeTextExportRequest {
             destination: Path::new("relative"),
@@ -681,9 +595,9 @@ async fn decoder_and_individual_file_limits_fail_before_publication() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx, &permissions());
+    let issuer = f.issuer(&permissions());
     publish_fixture(&f, &issuer, &ctx, &[("a", A), ("z", Z)]).await;
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
+    let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
     let p = policy(&f);
     let dest = f._dir.path().join("export");
     let count = std::fs::read_dir(f._dir.path()).unwrap().count();
@@ -695,9 +609,7 @@ async fn decoder_and_individual_file_limits_fail_before_publication() {
             limited.text.max_file_bytes = n(1);
         }
         let error = export_text_authenticated(
-            &issuer,
-            &caller,
-            f.scope(),
+            &f.read(&caller),
             &ctx,
             KnowledgeTextExportRequest {
                 destination: &dest,
@@ -718,9 +630,7 @@ async fn decoder_and_individual_file_limits_fail_before_publication() {
     assert!(
         published(
             export_text_authenticated(
-                &issuer,
-                &caller,
-                f.scope(),
+                &f.read(&caller),
                 &ctx,
                 KnowledgeTextExportRequest {
                     destination: &dest,
@@ -741,9 +651,9 @@ async fn occupied_output_preserves_foreign_bytes_and_reports_already_exists() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx, &permissions());
+    let issuer = f.issuer(&permissions());
     publish_fixture(&f, &issuer, &ctx, &[("a", A)]).await;
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
+    let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
     let p = policy(&f);
     for directory in [false, true] {
         let dest = f._dir.path().join(if directory {
@@ -760,9 +670,7 @@ async fn occupied_output_preserves_foreign_bytes_and_reports_already_exists() {
         std::fs::write(&file, b"original").unwrap();
         let count = std::fs::read_dir(f._dir.path()).unwrap().count();
         let error = export_text_authenticated(
-            &issuer,
-            &caller,
-            f.scope(),
+            &f.read(&caller),
             &ctx,
             KnowledgeTextExportRequest {
                 destination: &dest,
@@ -793,9 +701,9 @@ async fn missing_or_invalid_parent_is_not_created() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx, &permissions());
+    let issuer = f.issuer(&permissions());
     publish_fixture(&f, &issuer, &ctx, &[("a", A)]).await;
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
+    let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
     let p = policy(&f);
     let missing = f._dir.path().join("missing");
     let file = f._dir.path().join("file-parent");
@@ -813,9 +721,7 @@ async fn missing_or_invalid_parent_is_not_created() {
         (f._dir.path().join("../traversal"), ErrorKind::InvalidInput),
     ] {
         let error = export_text_authenticated(
-            &issuer,
-            &caller,
-            f.scope(),
+            &f.read(&caller),
             &ctx,
             KnowledgeTextExportRequest {
                 destination: &dest,
@@ -841,7 +747,7 @@ async fn missing_or_invalid_parent_is_not_created() {
 }
 
 #[tokio::test]
-async fn both_permissions_and_original_request_lineage_are_required_even_without_corpus() {
+async fn both_permissions_and_a_project_are_required_even_without_corpus() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
@@ -852,13 +758,11 @@ async fn both_permissions_and_original_request_lineage_are_required_even_without
         vec![Permission::Read(Module::Knowledge)],
         vec![Permission::External(ExternalEffect::PublishedFilesystem)],
     ] {
-        let issuer = f.issuer(&ctx, &perms);
-        let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
+        let issuer = f.issuer(&perms);
+        let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
         assert!(matches!(
             export_text_authenticated(
-                &issuer,
-                &caller,
-                f.scope(),
+                &f.read(&caller),
                 &ctx,
                 KnowledgeTextExportRequest {
                     destination: &dest,
@@ -871,50 +775,12 @@ async fn both_permissions_and_original_request_lineage_are_required_even_without
             KnowledgeTextExportError::Authorization(_)
         ));
     }
-    let issuer = f.issuer(&ctx, &permissions());
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let other_cancel = Cancellation::default();
-    let other = request(&other_cancel);
+    let issuer = f.issuer(&permissions());
+    let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
+    // The installation owner outside any PROJECT has no Knowledge source to export.
     assert!(matches!(
         export_text_authenticated(
-            &issuer,
             &caller,
-            f.scope(),
-            &other,
-            KnowledgeTextExportRequest {
-                destination: &dest,
-                format: graphit_knowledge::okf_export::KnowledgeTextExportFormat::Markdown
-            },
-            &p
-        )
-        .await
-        .unwrap_err(),
-        KnowledgeTextExportError::Authorization(_)
-    ));
-    let other_issuer = f.issuer(&ctx, &permissions());
-    assert!(matches!(
-        export_text_authenticated(
-            &other_issuer,
-            &caller,
-            f.scope(),
-            &ctx,
-            KnowledgeTextExportRequest {
-                destination: &dest,
-                format: graphit_knowledge::okf_export::KnowledgeTextExportFormat::Markdown
-            },
-            &p
-        )
-        .await
-        .unwrap_err(),
-        KnowledgeTextExportError::Authorization(_)
-    ));
-    let mut installation_only = f.scope();
-    installation_only.project = None;
-    assert!(matches!(
-        export_text_authenticated(
-            &issuer,
-            &caller,
-            installation_only,
             &ctx,
             KnowledgeTextExportRequest {
                 destination: &dest,
@@ -927,36 +793,6 @@ async fn both_permissions_and_original_request_lineage_are_required_even_without
         KnowledgeTextExportError::Authorization(_)
     ));
     assert!(!dest.exists());
-}
-
-#[tokio::test]
-async fn revoked_runtime_identity_prevents_external_publication() {
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx, &permissions());
-    publish_fixture(&f, &issuer, &ctx, &[("a", A)]).await;
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    assert_eq!(
-        f.runtime.remove(ctx.snapshot()).unwrap(),
-        graphit_core::runtime_key::RuntimeKeyEffect::Applied
-    );
-    let destination = f._dir.path().join("revoked-export");
-    let error = export_text_authenticated(
-        &issuer,
-        &caller,
-        f.scope(),
-        &ctx,
-        KnowledgeTextExportRequest {
-            destination: &destination,
-            format: graphit_knowledge::okf_export::KnowledgeTextExportFormat::Markdown,
-        },
-        &policy(&f),
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(error, KnowledgeTextExportError::Authorization(_)));
-    assert!(!destination.exists());
 }
 
 fn native_package_reader(
@@ -1002,16 +838,13 @@ async fn native_knowledge_package_freezes_lexical_and_published_semantic_snapsho
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx, &permissions());
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)
-        .unwrap();
+    let issuer = f.issuer(&permissions());
+    let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
+    let read = f.read(&caller);
     let copy = CopyLimits::new(16 * 1024 * 1024, 2048).unwrap();
     let destination = f.root.join("native-lexical.zip");
     assert!(matches!(
-        export_native_knowledge_package(&ctx, &read, &caller, &destination, read_limits())
+        export_native_knowledge_package(&ctx, &read, &destination, read_limits())
             .await
             .unwrap(),
         KnowledgePackageExportOutcome::NoCorpus
@@ -1020,7 +853,7 @@ async fn native_knowledge_package_freezes_lexical_and_published_semantic_snapsho
     publish_fixture(&f, &issuer, &ctx, &[("a", A)]).await;
     let KnowledgePackageExportOutcome::Exported {
         generation: lexical,
-    } = export_native_knowledge_package(&ctx, &read, &caller, &destination, read_limits())
+    } = export_native_knowledge_package(&ctx, &read, &destination, read_limits())
         .await
         .unwrap()
     else {
@@ -1056,31 +889,19 @@ async fn native_knowledge_package_freezes_lexical_and_published_semantic_snapsho
         .runtime_root()
         .join("knowledge/index.lance/archive.zip");
     assert_eq!(
-        export_native_knowledge_package(&ctx, &read, &caller, &inside, read_limits())
+        export_native_knowledge_package(&ctx, &read, &inside, read_limits())
             .await
             .unwrap_err()
             .kind(),
         std::io::ErrorKind::InvalidInput
     );
     assert!(!inside.exists());
-    let denied_issuer = f.issuer(&ctx, &[Permission::Read(Module::Knowledge)]);
-    let denied = denied_issuer
-        .authenticate_runtime(&f.secret(), &ctx)
-        .unwrap();
-    let denied_authority = ProjectRecordAuthority::new(&denied_issuer);
-    let denied_read = denied_authority
-        .admit_authenticated_read(&denied, &ctx, f.scope(), ProjectReadModule::Knowledge)
-        .unwrap();
+    let denied_issuer = f.issuer(&[Permission::Read(Module::Knowledge)]);
+    let denied = denied_issuer.authenticate_runtime(&f.secret()).unwrap();
+    let denied_read = f.read(&denied);
     let denied_path = f.root.join("denied.zip");
     assert!(
-        export_native_knowledge_package(&ctx, &denied_read, &denied, &denied_path, read_limits())
-            .await
-            .is_err()
-    );
-    assert!(!denied_path.exists());
-    let other = request(&cancel);
-    assert!(
-        export_native_knowledge_package(&other, &read, &caller, &denied_path, read_limits())
+        export_native_knowledge_package(&ctx, &denied_read, &denied_path, read_limits())
             .await
             .is_err()
     );
@@ -1112,9 +933,7 @@ async fn native_knowledge_package_freezes_lexical_and_published_semantic_snapsho
             input = Some(projection.input_fingerprint());
         }
     }
-    let write = authority
-        .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)
-        .unwrap();
+    let write = f.read(&caller);
     publish_knowledge_embeddings(
         ctx.snapshot(),
         &write,
@@ -1134,7 +953,7 @@ async fn native_knowledge_package_freezes_lexical_and_published_semantic_snapsho
     .unwrap();
     let semantic_destination = f.root.join("native-semantic.zip");
     let KnowledgePackageExportOutcome::Exported { generation } =
-        export_native_knowledge_package(&ctx, &read, &caller, &semantic_destination, read_limits())
+        export_native_knowledge_package(&ctx, &read, &semantic_destination, read_limits())
             .await
             .unwrap()
     else {
@@ -1201,7 +1020,6 @@ async fn native_knowledge_package_freezes_lexical_and_published_semantic_snapsho
     } = graphit_knowledge::document_republication::republish_native_documents(
         ctx.snapshot(),
         &read,
-        &write,
         capture.source_generation(),
         &[self::input(&updated, "a")],
         graphit_knowledge::document_republication::NativeDocumentRepublicationLimits {
@@ -1221,7 +1039,7 @@ async fn native_knowledge_package_freezes_lexical_and_published_semantic_snapsho
     );
     let pending = f.root.join("pending.zip");
     assert!(matches!(
-        export_native_knowledge_package(&ctx, &read, &caller, &pending, read_limits())
+        export_native_knowledge_package(&ctx, &read, &pending, read_limits())
             .await
             .unwrap(),
         KnowledgePackageExportOutcome::Exported { .. }
@@ -1241,16 +1059,11 @@ async fn native_knowledge_package_empty_corpus_needs_no_model_or_second_dataset(
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx, &permissions());
+    let issuer = f.issuer(&permissions());
     publish_fixture(&f, &issuer, &ctx, &[]).await;
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_authenticated_read(&caller, &ctx, f.scope(), ProjectReadModule::Knowledge)
-        .unwrap();
-    let write = authority
-        .admit_authenticated_write(&caller, &ctx, f.scope(), ProjectWriteOperation::Knowledge)
-        .unwrap();
+    let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
+    let read = f.read(&caller);
+    let write = f.read(&caller);
     let KnowledgeEmbeddingRead::Published(capture) =
         capture_knowledge_embedding_corpus(ctx.snapshot(), &read, read_limits())
             .await
@@ -1281,7 +1094,7 @@ async fn native_knowledge_package_empty_corpus_needs_no_model_or_second_dataset(
     let copy = CopyLimits::new(16 * 1024 * 1024, 2048).unwrap();
     let destination = f.root.join("native-empty.zip");
     let KnowledgePackageExportOutcome::Exported { generation } =
-        export_native_knowledge_package(&ctx, &read, &caller, &destination, read_limits())
+        export_native_knowledge_package(&ctx, &read, &destination, read_limits())
             .await
             .unwrap()
     else {
@@ -1307,7 +1120,7 @@ async fn authenticated_okf_and_obsidian_keep_native_metadata_and_literal_bodies(
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let producer = f.issuer(&ctx, &permissions());
+    let producer = f.issuer(&permissions());
     let authored_a = A.replace("[[z]]", "[[z]] [[z#Literal|Destino explícito]] [[%7A]]");
     let authored_z = Z.replace("[[a]]", "[[a]] [[a#A|Página autora]]");
     publish_fixture(
@@ -1317,14 +1130,11 @@ async fn authenticated_okf_and_obsidian_keep_native_metadata_and_literal_bodies(
         &[("z", &authored_z), ("a", &authored_a)],
     )
     .await;
-    let issuer = f.issuer(
-        &ctx,
-        &[
-            Permission::Read(Module::Knowledge),
-            Permission::External(ExternalEffect::PublishedFilesystem),
-        ],
-    );
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
+    let issuer = f.issuer(&[
+        Permission::Read(Module::Knowledge),
+        Permission::External(ExternalEffect::PublishedFilesystem),
+    ]);
+    let caller = issuer.authenticate_runtime(&f.secret()).unwrap();
     let policy = policy(&f);
     let brand = Brand::new("knowledge-test").unwrap();
     for (name, format) in [
@@ -1344,9 +1154,7 @@ async fn authenticated_okf_and_obsidian_keep_native_metadata_and_literal_bodies(
         let destination = f._dir.path().join(name);
         let result = published(
             export_text_authenticated(
-                &issuer,
-                &caller,
-                f.scope(),
+                &f.read(&caller),
                 &ctx,
                 KnowledgeTextExportRequest {
                     destination: &destination,

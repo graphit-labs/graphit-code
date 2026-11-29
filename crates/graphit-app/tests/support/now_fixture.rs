@@ -22,33 +22,12 @@ fn network_config(f: &support::Fixture) -> ConfigSnapshot {
     .unwrap()
 }
 pub fn install_local_profile(f: &support::Fixture, endpoint: &str) {
-    use graphit_auth::{profile::*, store::AuthStore};
-    use graphit_core::auth_document::{
-        AuthDocumentLimits, AuthDocumentStore, publication::AuthPublicationEffect,
-    };
-    let cancel = Cancellation::default();
-    let original = original(&cancel);
-    let store = AuthStore::new(
-        AuthDocumentStore::new(
-            f.paths.root().to_owned(),
-            AuthDocumentLimits::new(65536).unwrap(),
-            original.snapshot(),
-        )
-        .unwrap(),
-        ProfileLimits {
-            bytes: 65536,
-            nodes: 4096,
-            scalar_bytes: 4096,
-            collection_entries: 64,
-            providers: 16,
-            profiles: 16,
-        },
-        &original,
-    )
-    .unwrap();
-    let before = store.load(&original).unwrap();
-    let written = store
-        .mutate(before, &original, |doc, ctx| {
+    use graphit_auth::{profile::*, store::AuthPublicationEffect};
+    let written = f
+        .auth
+        .issuer()
+        .store()
+        .mutate(|doc| {
             doc.add_provider(
                 "now".into(),
                 ProviderConfig {
@@ -70,15 +49,8 @@ pub fn install_local_profile(f: &support::Fixture, endpoint: &str) {
                         source: S3Source::LocalCredentials,
                     },
                 },
-                doc.revision(),
                 1,
-                ctx,
             )?;
-            let expected = ProfileExpectation {
-                document_revision: doc.revision(),
-                provider_revision: doc.provider("now").unwrap().revision(),
-                profile_revision: None,
-            };
             doc.replace_profile_data(
                 ProfileData {
                     name: "now".into(),
@@ -97,11 +69,9 @@ pub fn install_local_profile(f: &support::Fixture, endpoint: &str) {
                         s3: None,
                     }),
                 },
-                expected,
                 1,
-                ctx,
             )?;
-            doc.activate("now", doc.revision(), ctx)?;
+            doc.activate("now")?;
             Ok(())
         })
         .unwrap();
@@ -197,31 +167,15 @@ impl ProtocolServer {
     }
 }
 pub fn remote_fixture(endpoint: &str) -> support::Fixture {
-    use graphit_auth::{
-        CredentialSource, RemoteServiceBindingInput, ServiceOrigin, ServicePurpose,
-        ServiceRuleInput,
-    };
-    let rules = [ServiceRuleInput::Remote {
-        origin: ServiceOrigin::Runtime,
-        binding: RemoteServiceBindingInput::Broker {
-            provider: "now",
-            purpose: ServicePurpose::PresenceRead,
-            endpoint,
-            resource: None,
-        },
-        credential: CredentialSource::LocalBrokerKey,
-        incoming: None,
-    }];
-    let mut f = support::fixture_with_projects_and_rules(
+    let mut f = support::fixture_with_projects(
         &[Permission::External(ExternalEffect::RemoteRequest)],
         Brand::default(),
         NativeBinding::Codex,
         &["project"],
-        &rules,
     );
     install_local_profile(&f, endpoint);
     let config = network_config(&f);
-    f.server.attach_now(None, &config).unwrap();
+    f.server.attach_now(&config).unwrap();
     f
 }
 
@@ -235,6 +189,7 @@ pub fn content() -> ContentLimits {
         max_collection_entries: 64,
     }
 }
+#[allow(dead_code, reason = "used by the compiled Now integration targets")]
 pub fn original(cancel: &Cancellation) -> RequestContext<'_> {
     RequestContext::new(content(), cancel, Instant::now() + Duration::from_secs(30)).unwrap()
 }

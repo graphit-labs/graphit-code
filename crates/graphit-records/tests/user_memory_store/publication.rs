@@ -11,31 +11,9 @@ mod fixture {
 use fixture::*;
 use graphit_core::file_lock::Cancellation;
 macro_rules! incoming {
-    ($f:ident,$ctx:ident,$verifier:ident,$proof:ident,$read:ident,$write:ident) => {
-        let $verifier = $f.server.verifier(true, $f.provider_revision(&$ctx));
-        let raw = $f.server.token(SUBJECT, RESOURCE, now_seconds() + 600);
-        let $proof = $verifier
-            .verify(
-                &raw,
-                graphit_auth::broker::BrokerRequestContext::new($ctx.snapshot()),
-            )
-            .await
-            .unwrap();
-        let $read = $f
-            .issuer
-            .admit_incoming_user_memory_read(&$proof, &$verifier, &$ctx, "service", $f.scope())
-            .unwrap();
-        let $write = $f
-            .issuer
-            .admit_incoming_user_memory_write(
-                &$proof,
-                &$verifier,
-                &$ctx,
-                "service",
-                $f.scope(),
-                graphit_auth::UserMemoryWriteOperation::Memory,
-            )
-            .unwrap();
+    ($f:ident,$ctx:ident,$read:ident,$write:ident) => {
+        let $read = $f.incoming(&$ctx).await;
+        let $write = $read.clone();
     };
 }
 #[tokio::test]
@@ -43,7 +21,7 @@ async fn committed_user_delta_retains_actual_key_cause_and_fresh_reobserve_witho
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let first = NativeUserMemoryStore::create(
         ctx.snapshot(),
         &write,
@@ -148,7 +126,7 @@ async fn committed_user_delta_retains_actual_key_cause_and_fresh_reobserve_witho
     drop(capture);
     let fresh_cancel = Cancellation::default();
     let fresh = request(&fresh_cancel);
-    incoming!(f, fresh, fv, fp, fr, fw);
+    incoming!(f, fresh, fr, fw);
     let detail = NativeUserMemoryStore::get(fresh.snapshot(), &fr, first.id, read_limits())
         .await
         .unwrap()
@@ -214,7 +192,7 @@ async fn committed_user_index_retains_actual_key_and_fresh_resolution_without_re
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx).await;
-    incoming!(f, ctx, verifier, proof, read, write);
+    incoming!(f, ctx, read, write);
     let first = NativeUserMemoryStore::create(
         ctx.snapshot(),
         &write,
@@ -263,7 +241,7 @@ async fn committed_user_index_retains_actual_key_and_fresh_resolution_without_re
     drop(capture);
     let fresh_cancel = Cancellation::default();
     let fresh = request(&fresh_cancel);
-    incoming!(f, fresh, fv, fp, fr, fw);
+    incoming!(f, fresh, fr, fw);
     assert!(matches!(
         NativeUserMemoryStore::resolve_lexical_index(fresh.snapshot(), &fw, &key)
             .await

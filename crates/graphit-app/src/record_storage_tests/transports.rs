@@ -3,10 +3,7 @@ use super::*;
 use axum::{extract::RawQuery, http::header, response::Redirect};
 use graphit_auth::broker::{
     BrokerRequestContext, BrokerVerifier,
-    project_access::{
-        BrokerProjectAccess, BrokerProjectCaller, BrokerProjectScope, BrokerRecordRead,
-        ProjectAccessPolicy,
-    },
+    project_access::{BrokerProjectAccess, ProjectAccessPolicy},
 };
 use graphit_http::client::{ClientPolicy, Limits as NetworkLimits};
 use sha2::{Digest, Sha256};
@@ -327,22 +324,14 @@ fn network() -> NetworkLimits {
     }
 }
 fn web_verifier(client: &Client) -> Arc<BrokerVerifier> {
-    let cancel = Cancellation::default();
-    let request = RequestContext::new(
-        client.server.0.policy.content,
-        &cancel,
-        Instant::now() + Duration::from_secs(30),
-    )
-    .unwrap();
-    let caller = client
-        .server
-        .0
-        .auth
-        .issuer()
-        .authenticate_runtime(&client.raw, &request)
-        .unwrap();
-    let (binding, revision) = caller.native_provider().unwrap();
-    verifier_cache().get_native(&binding, revision).unwrap()
+    let snapshot = client.server.0.auth.issuer().store().load().unwrap();
+    let (provider, _) = snapshot.document().active().unwrap();
+    let ProviderKind::Broker(binding) = &provider.config().kind else {
+        panic!("active Native Broker profile")
+    };
+    verifier_cache()
+        .get_native(binding, provider.revision())
+        .unwrap()
 }
 
 fn project_backend(broker: &Broker) -> BrokerProjectAccess {
@@ -395,43 +384,32 @@ async fn incoming_read(
     let scope = PublicationScope::project(paths, *project_id)?;
 
     let verifier = Arc::clone(&client.incoming_verifier);
-    let caller = verifier
+    let identity = verifier
         .verify(bearer, BrokerRequestContext::new(original.snapshot()))
         .await
         .map_err(io::Error::other)?;
+    let issuer = client.server.0.auth.issuer();
+    let incoming = issuer
+        .incoming_principal(identity, &verifier, "incoming")
+        .map_err(io::Error::other)?;
     let backend = project_backend(broker);
-    let authority = ProjectRecordAuthority::new(client.server.0.auth.issuer());
-    let admission = authority
-        .admit_broker_read(BrokerRecordRead {
-            caller: BrokerProjectCaller::Incoming(&caller),
-            verifier: &verifier,
-            backend: &backend,
-            original: &original,
-            scope: BrokerProjectScope {
-                installation: client.server.0.auth.installation(),
-                project: ProjectSelection {
-                    scope: &scope,
-                    version,
-                },
-                providers: &[],
+    let admission = issuer
+        .broker_project(
+            &incoming,
+            &backend,
+            ProjectSelection {
+                scope: &scope,
+                version,
             },
-            provider: "incoming",
-            module: ProjectReadModule::Task,
-        })
+            Permission::Read(Module::Task),
+            &original,
+        )
         .await
         .map_err(io::Error::other)?;
-    assert!(Arc::ptr_eq(
-        original.snapshot(),
-        admission.request()?.snapshot()
-    ));
-    let mut service = graphit_auth::RecordStorageAdmission::ProjectRead(&admission)
-        .service()
-        .map_err(io::Error::other)?
-        .expect("Broker RecordStorage selection");
-    assert_eq!(
-        service.mode().map_err(io::Error::other)?,
-        graphit_auth::ServiceMode::BrokerIncoming
-    );
+    let service = issuer
+        .service(&admission, ServicePurpose::RecordStorage)
+        .map_err(io::Error::other)?;
+    assert_eq!(service.mode(), graphit_auth::ServiceMode::BrokerIncoming);
     let request = serde_json::from_value(json!({"operation":operation,"input":input}))?;
     let response = execute_read(
         request,

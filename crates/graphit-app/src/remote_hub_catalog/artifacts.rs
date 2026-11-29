@@ -96,8 +96,9 @@ pub(crate) async fn search(
     input.validate(catalog.policy)?;
     (catalog.before)()?;
     let transport = FileTransport::open(
-        catalog.lease,
-        catalog.subject,
+        catalog.service,
+        catalog.principal,
+        catalog.original,
         input.producer,
         catalog.http,
         catalog.allow_loopback_http,

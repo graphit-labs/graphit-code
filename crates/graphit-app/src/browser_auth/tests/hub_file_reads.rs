@@ -258,7 +258,6 @@ pub(super) fn registry_bytes(path: &std::path::Path) -> Option<Vec<u8>> {
 #[ignore = "requires genuine Broker Web/STSv3/MinIO fixture and coordinated App emission"]
 async fn real_web_remote_file_content_uses_sdk_archive_without_installation_effects() {
     use futures_util::FutureExt;
-    use graphit_auth::{ServiceOrigin, ServiceRuleInput};
     use hub_remote_catalog::{
         StorageRelay, configure_standalone, page, put_json, rejected, request,
     };
@@ -288,8 +287,7 @@ async fn real_web_remote_file_content_uses_sdk_archive_without_installation_effe
     let mut readers = Vec::new();
     let mut read_baseline = None;
     let observed = std::panic::AssertUnwindSafe(async {
-        let extra = [ServiceRuleInput::StandaloneS3 { purpose: graphit_auth::ServicePurpose::HubRead, origin: ServiceOrigin::Web, provider: "catalog-storage", profile: Some("catalog-keys") }];
-        fixture_owner = Some(fixture_with_web_admissions(&broker.ready, (None, Some("broker")), &extra).await);
+        fixture_owner = Some(fixture_with_web_admissions(&["broker"]).await);
         let fixture = fixture_owner.as_ref().expect("owned FILE Source");
         let store = seed_store(&broker.ready, producer).await;
         seed_file(fixture, store.as_ref(), wire(&broker.ready, "prefix"), producer, "release/one", TEXT).await;
@@ -423,19 +421,18 @@ async fn real_web_remote_file_content_uses_sdk_archive_without_installation_effe
             }
         }
         {
-            use graphit_auth::profile_manager::{NativeProfileManager, ProfileManagerAuthority};
+            use graphit_auth::profile_manager::NativeProfileManager;
             let cancel = Cancellation::default();
             let original = checked(RequestContext::new(fixture.server.policy().content, &cancel, Instant::now() + Duration::from_secs(30)), "provider retirement Original");
             let issuer = fixture.auth.issuer();
-            let caller = checked(issuer.authenticate_runtime(&fixture.raw, &original), "real provider-retirement manager caller");
-            let session = checked(issuer.bootstrap_admin(&caller), "real provider-retirement admin session");
-            let parent = checked(issuer.admin_parent(&caller, &session), "real provider-retirement authority");
-            let manager = NativeProfileManager::new(issuer);
-            let snapshot = checked(manager.begin(ProfileManagerAuthority::Admin(&parent)), "actual storage provider snapshot");
-            let revision = snapshot.revision();
-            let publication = checked(manager.remove_provider(snapshot, "catalog-storage", true, revision), "retire storage provider with dependent profile");
-            assert_eq!(publication, graphit_core::auth_document::publication::AuthPublicationEffect::Applied, "actual storage provider removal committed");
-            let snapshot = checked(manager.begin(ProfileManagerAuthority::Admin(&parent)), "observe committed provider retirement");
+            let parent = checked(issuer.authenticate_runtime(&fixture.raw), "real provider-retirement manager caller");
+            let manager = checked(
+        NativeProfileManager::new(issuer, &parent, &original),
+        "profile manager",
+    );
+            let publication = checked(manager.remove_provider("catalog-storage", true), "retire storage provider with dependent profile");
+            assert_eq!(publication, graphit_auth::store::AuthPublicationEffect::Applied, "actual storage provider removal committed");
+            let snapshot = checked(manager.snapshot(), "observe committed provider retirement");
             assert!(snapshot.providers().all(|provider| provider.name() != "catalog-storage"), "retired storage provider absent");
             assert!(snapshot.profiles().all(|profile| profile.name() != "catalog-keys" && profile.provider() != "catalog-storage"), "dependent storage profile removed");
         }
@@ -514,7 +511,7 @@ async fn real_web_remote_file_content_uses_sdk_archive_without_installation_effe
 #[ignore = "requires genuine Broker Web/STSv3/MinIO fixture and coordinated App emission"]
 async fn real_web_installed_file_reads_join_project_and_verify_existing_cache() {
     use futures_util::FutureExt;
-    use graphit_auth::{ExternalEffect, Permission, ServiceOrigin, ServiceRuleInput};
+    use graphit_auth::{ExternalEffect, Permission};
     use graphit_core::{brand::Brand, module_settings::Module};
     use graphit_hub::{InstallationTarget, NativeBinding};
     use hub_remote_catalog::{configure_standalone, page, put_json, rejected};
@@ -530,20 +527,6 @@ async fn real_web_installed_file_reads_join_project_and_verify_existing_cache() 
     const TEXT_TWO: &str = "---\nname: web-file-reader\ndescription: Actual SDK archive fixture\n---\nExact FILE release two\n";
     let binary = std::env::var_os("GRAPHIT_BROKER_HUB_STORAGE_FIXTURE_BIN")
         .expect("explicit real Broker fixture executable");
-    let rules = [
-        ServiceRuleInput::StandaloneS3 {
-            purpose: graphit_auth::ServicePurpose::HubRead,
-            origin: ServiceOrigin::Runtime,
-            provider: "catalog-storage",
-            profile: Some("catalog-keys"),
-        },
-        ServiceRuleInput::StandaloneS3 {
-            purpose: graphit_auth::ServicePurpose::HubRead,
-            origin: ServiceOrigin::Web,
-            provider: "catalog-storage",
-            profile: Some("catalog-keys"),
-        },
-    ];
     // Genuine local identities exist before Broker grants are authored. No
     // identity file, policy store or request can rewrite the local ProjectId.
     let fixture = configure_hub_fixture(
@@ -561,8 +544,7 @@ async fn real_web_installed_file_reads_join_project_and_verify_existing_cache() 
             Brand::default(),
             NativeBinding::KiroV3,
             &["file-primary", "file-sibling"],
-            &rules,
-            (None, Some("broker")),
+            &["broker"],
         ),
     )
     .await;

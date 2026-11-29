@@ -29,17 +29,7 @@ pub(super) async fn execute(
     let caller = state
         .auth
         .issuer()
-        .authenticate_runtime(credential, request)
-        .map_err(|cause| io::Error::new(io::ErrorKind::PermissionDenied, cause))?;
-    let session = state
-        .auth
-        .issuer()
-        .bootstrap_admin(&caller)
-        .map_err(|cause| io::Error::new(io::ErrorKind::PermissionDenied, cause))?;
-    let parent = state
-        .auth
-        .issuer()
-        .admin_parent(&caller, &session)
+        .authenticate_runtime(credential)
         .map_err(|cause| io::Error::new(io::ErrorKind::PermissionDenied, cause))?;
     for permission in [
         graphit_auth::Permission::Configure,
@@ -47,8 +37,7 @@ pub(super) async fn execute(
         graphit_auth::Permission::ManageCache,
         graphit_auth::Permission::External(graphit_auth::ExternalEffect::PublishedFilesystem),
     ] {
-        parent
-            .authorize(permission)
+        graphit_auth::authorize(&caller, permission)
             .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
     }
     let projects = state.live_projects.snapshot()?;

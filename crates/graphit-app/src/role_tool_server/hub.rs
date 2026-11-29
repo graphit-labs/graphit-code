@@ -3,11 +3,10 @@ mod content;
 mod remote;
 use super::{SelectedProject, State, ToolResult, catalog::Operation, error, parse};
 use crate::remote_file_install::FileTransport;
-use graphit_auth::{
-    ProjectReadModule, ProjectRecordAuthority, ServiceMode, ServiceUseError, VerifiedRoleGrant,
-};
+use graphit_auth::{Permission, Principal, ServicePurpose, ServiceUseError, authorize};
 use graphit_core::{
     artifact_store::StoreOwner,
+    module_settings::Module,
     project_identity::{ProjectId, ProjectIdentityStore},
 };
 use graphit_hub::{
@@ -67,34 +66,20 @@ fn optional<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     T::deserialize(value).map(Some)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Keep verified authority, binding and request context explicit"
-)]
-pub(super) async fn read<'a>(
+pub(super) async fn read(
     state: &State,
-    authority: &'a ProjectRecordAuthority<'_>,
-    grant: &'a VerifiedRoleGrant<'a>,
+    grant: &Principal,
     selected: &SelectedProject,
     effective_binding: graphit_hub::NativeBinding,
     operation: Operation,
     input: Option<Value>,
-    original: &'a RequestContext<'a>,
+    original: &RequestContext<'_>,
 ) -> ToolResult {
     if matches!(operation, Operation::HubProjects | Operation::HubSearch) {
-        return remote::read(state, authority, grant, operation, input, original).await;
+        return remote::read(state, grant, operation, input, original).await;
     }
     if operation == Operation::HubContent {
-        return content::read(
-            state,
-            authority,
-            grant,
-            selected,
-            effective_binding,
-            input,
-            original,
-        )
-        .await;
+        return content::read(state, grant, selected, effective_binding, input, original).await;
     }
     let policy = &state.policy.source.native_install.hub;
     let show = operation == Operation::HubShow;
@@ -127,18 +112,12 @@ pub(super) async fn read<'a>(
         .map(|v| ConcreteVersion::new(v, policy.projection()))
         .transpose()
         .map_err(|_| error("invalid_arguments"))?;
-    let admission = authority
-        .admit_read(grant, original, ProjectReadModule::Hub)
+    authorize(grant, Permission::Read(Module::Hub))
         .map_err(|_| error("authentication_or_permission_denied"))?;
-    let before = || {
-        original.check().map_err(io_failure)?;
-        admission
-            .recheck()
-            .map_err(|_| error("authentication_or_permission_denied"))
-    };
+    let before = || original.check().map_err(io_failure);
     before()?;
     let slot = match query.scope {
-        Scope::Project => admission
+        Scope::Project => grant
             .project()
             .map_err(|_| error("authentication_or_permission_denied"))?
             .scope
@@ -199,7 +178,7 @@ pub(super) async fn read<'a>(
     }
     for (origin, producers) in origins.values() {
         before()?;
-        authorize_origin(state, grant, origin, producers).await?;
+        authorize_origin(state, grant, origin, producers, original).await?;
     }
     before()?;
     if show && entries.is_empty() {
@@ -208,39 +187,32 @@ pub(super) async fn read<'a>(
     Ok(json!({"scope":query.scope.as_str(),"entries":entries,"next_offset":next_offset}))
 }
 
-async fn authorize_origin<'a>(
+/// The Hub read service of an installed artifact's origin.
+pub(super) fn origin_service(
     state: &State,
-    grant: &'a VerifiedRoleGrant<'a>,
+    grant: &Principal,
     origin: &RemoteFileOrigin,
-    producers: &BTreeSet<ProjectId>,
-) -> Result<(), Value> {
+) -> Result<graphit_auth::Service, Value> {
     let issuer = state.auth.issuer();
-    let mut service = match origin {
-        RemoteFileOrigin::Broker { provider } => issuer.capture_role_hub_service(grant, provider),
+    match origin {
+        RemoteFileOrigin::Broker { provider } => {
+            issuer.provider_service(grant, ServicePurpose::HubRead, provider)
+        }
         RemoteFileOrigin::Standalone { provider, profile } => {
-            issuer.capture_role_standalone_s3_service(grant, provider, profile.as_deref())
+            issuer.service_for(grant, ServicePurpose::HubRead, provider, profile.as_deref())
         }
     }
-    .map_err(service_failure)?;
-    let verifier = if service.mode().map_err(service_failure)? == ServiceMode::BrokerNative {
-        Some(
-            state
-                .hub_verifiers
-                .as_ref()
-                .ok_or_else(|| error("hub_transport_unavailable"))?
-                .get(&mut service)
-                .map_err(|_| error("hub_verifier_failure"))?,
-        )
-    } else {
-        None
-    };
-    let lease = match verifier.as_deref() {
-        Some(verifier) => service
-            .native_credential(verifier)
-            .await
-            .map_err(service_failure)?,
-        None => service.credential().map_err(service_failure)?,
-    };
+    .map_err(service_failure)
+}
+
+async fn authorize_origin(
+    state: &State,
+    grant: &Principal,
+    origin: &RemoteFileOrigin,
+    producers: &BTreeSet<ProjectId>,
+    original: &RequestContext<'_>,
+) -> Result<(), Value> {
+    let lease = origin_service(state, grant, origin)?;
     let http = state
         .hub_http
         .as_ref()
@@ -251,7 +223,8 @@ async fn authorize_origin<'a>(
             .ok_or_else(|| error("invalid_installed_origin"))?;
         let transport = FileTransport::open(
             &lease,
-            lease.user_subject().map_err(service_failure)?,
+            grant,
+            original,
             first,
             http,
             state.hub_allow_loopback_http,
@@ -269,7 +242,8 @@ async fn authorize_origin<'a>(
         for producer in producers {
             let transport = FileTransport::open(
                 &lease,
-                lease.user_subject().map_err(service_failure)?,
+                grant,
+                original,
                 *producer,
                 http,
                 state.hub_allow_loopback_http,
@@ -296,11 +270,9 @@ pub(super) fn io_failure(cause: io::Error) -> Value {
 fn service_failure(cause: ServiceUseError) -> Value {
     match cause {
         ServiceUseError::Auth(_) => error("authentication_or_permission_denied"),
-        ServiceUseError::Store(_) => error("auth_store_failed"),
         ServiceUseError::Broker(_) => error("broker_credentials_failed"),
         ServiceUseError::Profile(_) => error("profile_invalid"),
         ServiceUseError::Disabled => error("hub_service_disabled"),
-        ServiceUseError::MissingCredential => error("service_credential_missing"),
         ServiceUseError::LoginRequired => error("service_login_required"),
         ServiceUseError::NeedsRefresh => error("service_refresh_required"),
         ServiceUseError::WrongMode => error("wrong_service_mode"),

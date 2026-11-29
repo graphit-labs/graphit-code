@@ -6,23 +6,16 @@ use graphit_auth::*;
 use graphit_auth::{profile::ProfileLimits, store::AuthStore};
 use graphit_core::{
     artifact_store::PublicationScope,
-    auth_document::{AuthDocumentLimits, AuthDocumentStore},
     brand::Brand,
-    file_io::SnapshotContext,
     file_lock::Cancellation,
     installation_identity::InstallationId,
     module_settings::Module,
-    native_path::NativePath,
     project_paths::{InstallationPaths, ProjectPaths},
     runtime_key::RuntimeKeyOwner,
     version_context::{Checkout, VersionContext},
 };
 use graphit_data::{knowledge_document_projection as h, knowledge_index::*};
-use graphit_hub::{
-    ArtifactType, NativeBinding, ProjectionLimits, SourceOrigin, SourceRecord, SourceRef,
-    native::{ContentLimits, Role, RoleCredentialReference},
-    policy::RequestContext,
-};
+use graphit_hub::{native::ContentLimits, policy::RequestContext};
 use std::{
     num::{NonZeroU32, NonZeroUsize},
     path::PathBuf,
@@ -47,13 +40,6 @@ fn request(cancel: &Cancellation) -> RequestContext<'_> {
         Instant::now() + Duration::from_secs(180),
     )
     .unwrap()
-}
-fn issuer_limits() -> IssuerLimits {
-    IssuerLimits {
-        max_permissions: 64,
-        max_scope_bytes: 65536,
-        max_parent_bearer_bytes: 1024,
-    }
 }
 fn permissions() -> Vec<Permission> {
     vec![
@@ -136,143 +122,32 @@ impl Fixture {
     fn realm(&self) -> &PublicationScope {
         &self.installation
     }
-    fn scope(&self) -> ScopeInput<'_> {
+    fn scope(&self) -> ProjectSelection<'_> {
         self.scope_for(&self.version)
     }
-    fn scope_for<'a>(&'a self, version: &'a VersionContext) -> ScopeInput<'a> {
-        ScopeInput {
-            installation: self.realm(),
-            project: Some(ProjectSelection {
-                scope: &self.project,
-                version,
-            }),
-            providers: &[],
-            binding: NativeBinding::KiroV3,
-            global_version: "",
+    fn scope_for<'a>(&'a self, version: &'a VersionContext) -> ProjectSelection<'a> {
+        ProjectSelection {
+            scope: &self.project,
+            version,
         }
     }
-    fn issuer(&self, ctx: &RequestContext<'_>) -> RoleIssuer {
-        let paths = InstallationPaths::resolve(
-            self.installation.brand().clone(),
-            &self.root,
-            None,
-            Some(self.installation.owner_root()),
-        )
-        .unwrap();
-        let scope = PublicationScope::installation(
-            &paths,
-            InstallationId::new("local-installation").unwrap(),
-            [self.installation.owner_root().to_owned()],
-        )
-        .unwrap();
-        let physical = AuthDocumentStore::new(
-            scope.owner_root().to_owned(),
-            AuthDocumentLimits::new(4096).unwrap(),
-            ctx.snapshot(),
-        )
-        .unwrap();
-        let local = Arc::new(
-            AuthStore::new(
-                physical,
-                ProfileLimits {
-                    bytes: 4096,
-                    nodes: 4096,
-                    scalar_bytes: 256,
-                    collection_entries: 64,
-                    providers: 16,
-                    profiles: 16,
-                },
-                ctx,
-            )
-            .unwrap(),
-        );
-        let perms = permissions();
-        let source = SourceAuthorityPolicy {
-            ordinary: &perms,
-            administrative: &perms,
-            sessions: AdminSessionPolicy {
-                lifetime: Duration::from_secs(3600),
-                maximum: Duration::from_secs(3600),
-            },
+    fn issuer(&self) -> RoleIssuer {
+        self.issuer_permissions(&permissions())
+    }
+    fn issuer_permissions(&self, perms: &[Permission]) -> RoleIssuer {
+        let store =
+            AuthStore::new(self.installation.owner_root(), ProfileLimits::default()).unwrap();
+        let policy = AuthPolicy {
+            runtime: perms.to_vec(),
+            ..AuthPolicy::default()
         };
-        let policy = IssuerAuthorityPolicy::new(
-            source,
-            source,
-            issuer_limits(),
-            ServiceAuthorityInput {
-                rules: &[],
-                limits: ServiceAdmissionLimits {
-                    max_rules: 16,
-                    max_binding_bytes: 65536,
-                },
-                native_refresh_margin: Duration::ZERO,
-            },
-        )
-        .unwrap();
-        RoleIssuer::new(
-            self.realm(),
-            self.runtime.clone(),
-            local,
-            policy,
-            TtlPolicy {
-                ttl: Duration::from_secs(900),
-                maximum: Duration::from_secs(3600),
-                refresh_margin: Duration::from_secs(120),
-            },
-            ctx,
-        )
-        .unwrap()
+        RoleIssuer::new(self.realm(), self.runtime.clone(), Arc::new(store), policy).unwrap()
     }
-    fn secret(&self) -> String {
-        std::fs::read_to_string(self.installation.owner_root().join("daemon/mcp.key")).unwrap()
-    }
-    fn issue(
-        &self,
-        issuer: &RoleIssuer,
-        parent: &AdminParent<'_>,
-    ) -> (RoleBearer, RoleCredentialReference) {
-        self.issue_for(issuer, parent, &self.version)
-    }
-    fn issue_for(
-        &self,
-        issuer: &RoleIssuer,
-        parent: &AdminParent<'_>,
-        version: &VersionContext,
-    ) -> (RoleBearer, RoleCredentialReference) {
-        let source = SourceRef::restore(
-            SourceRecord {
-                remote_file_origin: None,
-                archive_sha256: None,
-                origin: SourceOrigin::LocalLink,
-                producer: "01KSH1CRFFG8Z74B5ZS78WW808".parse().unwrap(),
-                artifact_type: ArtifactType::Agent,
-                id: format!("roles/coordinator-{}", version.version()),
-                physical_id: None,
-                version: "1.0.0".into(),
-                root: NativePath::new(self.root.clone()).unwrap(),
-            },
-            ProjectionLimits::new(128, 32, 128, 32).unwrap(),
-        )
-        .unwrap();
-        let perms = permissions();
-        let definition = RoleDefinition::new(
-            Role::Coordinator,
-            &source,
-            NativeBinding::KiroV3,
-            &perms,
-            [1; 32],
-            issuer_limits(),
-        )
-        .unwrap();
-        let reference = definition.reference().clone();
-        issuer.register_definition(parent, definition).unwrap();
-        let run = issuer
-            .start_run(parent, &self.scope_for(version), Duration::from_secs(3600))
-            .unwrap();
-        let bearer = issuer
-            .issue(parent, &run, &reference, &perms, &self.scope_for(version))
-            .unwrap();
-        (bearer, reference)
+    fn principal(&self) -> Principal {
+        self.issuer()
+            .installation_principal()
+            .with_project(self.scope())
+            .unwrap()
     }
 }
 fn content() -> KnowledgeIndexContentLimits {
@@ -339,21 +214,8 @@ async fn metadata_heads_keep_literal_dates_and_exact_budgets_without_body_reads(
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)
-        .unwrap();
+    let read = f.principal();
+    let write = f.principal();
     let body = "B".repeat(60000);
     let mut first = page("z", &[]);
     first.body = Some(&body);
@@ -428,21 +290,8 @@ async fn metadata_empty_published_preserves_generation_and_present_schema_failur
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)
-        .unwrap();
+    let read = f.principal();
+    let write = f.principal();
     let prepared = h::prepare(ctx.snapshot(), &[], &[], hlimits()).unwrap();
     let published = publish_native_authored(ctx.snapshot(), &write, &prepared, write_limits())
         .await
@@ -489,40 +338,33 @@ async fn real_admissions_classify_before_payload_then_publish_named_and_read_own
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::with_version(&ctx, "development");
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
+    let issuer = f.issuer();
     let docs = [page("z", &["ghost", "z", "ghost", ""]), page("á", &[])];
     let prepared = h::prepare(ctx.snapshot(), &docs, &[], hlimits()).unwrap();
-    for operation in [ProjectWriteOperation::Memory, ProjectWriteOperation::Task] {
-        let admission = authority.admit_write(&grant, &ctx, operation).unwrap();
-        assert!(matches!(
-            publish_native_authored(ctx.snapshot(), &admission, &prepared, write_limits()).await,
-            Err(KnowledgeIndexError::WrongAdmission)
-        ));
-        assert!(!f.project.runtime_root().join("knowledge").exists());
-    }
-    for module in [ProjectReadModule::Memory, ProjectReadModule::Task] {
-        let admission = authority.admit_read(&grant, &ctx, module).unwrap();
-        assert!(matches!(
-            read_native_knowledge_index(ctx.snapshot(), &admission, read_limits()).await,
-            Err(KnowledgeIndexError::WrongAdmission)
-        ));
-        assert!(matches!(
-            read_native_knowledge_heads(ctx.snapshot(), &admission, head_limits()).await,
-            Err(KnowledgeIndexError::WrongAdmission)
-        ));
-        assert!(!f.project.runtime_root().join("knowledge").exists());
-    }
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
+    let other = f
+        .issuer_permissions(&[
+            Permission::Read(Module::Memory),
+            Permission::Read(Module::Task),
+            Permission::WriteMemory,
+            Permission::WriteTask,
+        ])
+        .installation_principal()
+        .with_project(f.scope())
         .unwrap();
+    assert!(matches!(
+        publish_native_authored(ctx.snapshot(), &other, &prepared, write_limits()).await,
+        Err(KnowledgeIndexError::Auth(AuthError::Denied))
+    ));
+    assert!(matches!(
+        read_native_knowledge_index(ctx.snapshot(), &other, read_limits()).await,
+        Err(KnowledgeIndexError::Auth(AuthError::Denied))
+    ));
+    assert!(matches!(
+        read_native_knowledge_heads(ctx.snapshot(), &other, head_limits()).await,
+        Err(KnowledgeIndexError::Auth(AuthError::Denied))
+    ));
+    assert!(!f.project.runtime_root().join("knowledge").exists());
+    let read = f.principal();
     assert_eq!(
         read_native_knowledge_index(ctx.snapshot(), &read, read_limits())
             .await
@@ -535,21 +377,7 @@ async fn real_admissions_classify_before_payload_then_publish_named_and_read_own
             .unwrap(),
         KnowledgeHeadRead::NoCorpus
     );
-    let foreign = Arc::new(SnapshotContext::new(
-        ctx.deadline().expect("finite fixture deadline"),
-        Cancellation::default(),
-    ));
-    assert!(matches!(
-        read_native_knowledge_index(&foreign, &read, read_limits()).await,
-        Err(KnowledgeIndexError::DifferentRequest)
-    ));
-    assert!(matches!(
-        read_native_knowledge_heads(&foreign, &read, head_limits()).await,
-        Err(KnowledgeIndexError::DifferentRequest)
-    ));
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)
-        .unwrap();
+    let write = f.principal();
     let first = publish_native_authored(ctx.snapshot(), &write, &prepared, write_limits())
         .await
         .unwrap();
@@ -620,17 +448,9 @@ async fn real_admissions_classify_before_payload_then_publish_named_and_read_own
         .await
         .unwrap();
     let default_version = VersionContext::select(&f.paths, Checkout::NonGit, "", None, "").unwrap();
-    let (default_bearer, default_reference) = f.issue_for(&issuer, &parent, &default_version);
-    let default_grant = issuer
-        .verify(
-            default_bearer.expose_for_transport(),
-            &default_reference,
-            f.scope_for(&default_version),
-            &ctx,
-        )
-        .unwrap();
-    let default_read = authority
-        .admit_read(&default_grant, &ctx, ProjectReadModule::Knowledge)
+    let default_read = issuer
+        .installation_principal()
+        .with_project(f.scope_for(&default_version))
         .unwrap();
     assert!(matches!(
         read_native_knowledge_index(ctx.snapshot(), &default_read, read_limits()).await,
@@ -661,21 +481,8 @@ async fn absent_main_never_masks_published_corruption() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)
-        .unwrap();
+    let read = f.principal();
+    let write = f.principal();
     let runtime = f.project.runtime_root();
     let knowledge = runtime.join("knowledge");
     let corpus = knowledge.join("index.lance");
@@ -713,7 +520,7 @@ async fn absent_main_never_masks_published_corruption() {
         KnowledgeDateRead::NoCorpus
     );
     assert_eq!(
-        read_native_knowledge_page(&read, "page", read_limits())
+        read_native_knowledge_page(ctx.snapshot(), &read, "page", read_limits())
             .await
             .unwrap(),
         KnowledgeIndexPageRead::NoCorpus
@@ -787,18 +594,7 @@ async fn concurrent_initializers_on_one_executor_confirm_one_default_and_refuse_
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)
-        .unwrap();
+    let write = f.principal();
     let docs = [page("winner", &[])];
     let prepared = h::prepare(ctx.snapshot(), &docs, &[], hlimits()).unwrap();
     let (a, b) = tokio::join!(
@@ -814,9 +610,7 @@ async fn concurrent_initializers_on_one_executor_confirm_one_default_and_refuse_
         "the losing writer must observe the published Main: {loser:?}"
     );
     assert!(std::error::Error::source(&loser).is_none());
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
-        .unwrap();
+    let read = f.principal();
     let KnowledgeIndexRead::Published {
         generation,
         documents,
@@ -831,22 +625,12 @@ async fn concurrent_initializers_on_one_executor_confirm_one_default_and_refuse_
 }
 
 #[tokio::test]
-async fn authenticated_versions_select_distinct_persisted_pins_and_reject_foreign_grants() {
+async fn authenticated_versions_select_distinct_persisted_pins() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)
-        .unwrap();
+    let issuer = f.issuer();
+    let write = f.principal();
     let docs = [page("default-old", &[])];
     let prepared = h::prepare(ctx.snapshot(), &docs, &[], hlimits()).unwrap();
     let first = publish_native_authored(ctx.snapshot(), &write, &prepared, write_limits())
@@ -861,37 +645,9 @@ async fn authenticated_versions_select_distinct_persisted_pins_and_reject_foreig
     let branch_name = feature.lance_branch();
     assert!(!branch_name.is_empty());
     assert_ne!(branch_name, other.lance_branch());
-    assert!(
-        issuer
-            .verify(
-                bearer.expose_for_transport(),
-                &reference,
-                f.scope_for(&feature),
-                &ctx
-            )
-            .is_err()
-    );
-    let (feature_bearer, feature_reference) = f.issue_for(&issuer, &parent, &feature);
-    let feature_grant = issuer
-        .verify(
-            feature_bearer.expose_for_transport(),
-            &feature_reference,
-            f.scope_for(&feature),
-            &ctx,
-        )
-        .unwrap();
-    assert!(
-        issuer
-            .verify(
-                feature_bearer.expose_for_transport(),
-                &feature_reference,
-                f.scope_for(&other),
-                &ctx
-            )
-            .is_err()
-    );
-    let feature_read = authority
-        .admit_read(&feature_grant, &ctx, ProjectReadModule::Knowledge)
+    let feature_read = issuer
+        .installation_principal()
+        .with_project(f.scope_for(&feature))
         .unwrap();
 
     let dataset = lance::dataset::builder::DatasetBuilder::from_uri(&first.default.corpus_uri)
@@ -938,9 +694,7 @@ async fn authenticated_versions_select_distinct_persisted_pins_and_reject_foreig
         .await
         .unwrap();
 
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
-        .unwrap();
+    let read = f.principal();
     let KnowledgeIndexRead::Published {
         generation: default_generation,
         documents: default_documents,
@@ -970,17 +724,9 @@ async fn authenticated_versions_select_distinct_persisted_pins_and_reject_foreig
     assert_eq!(default_documents[0].slug, "default-new");
     assert_eq!(feature_documents[0].slug, "default-old");
 
-    let (other_bearer, other_reference) = f.issue_for(&issuer, &parent, &other);
-    let other_grant = issuer
-        .verify(
-            other_bearer.expose_for_transport(),
-            &other_reference,
-            f.scope_for(&other),
-            &ctx,
-        )
-        .unwrap();
-    let other_read = authority
-        .admit_read(&other_grant, &ctx, ProjectReadModule::Knowledge)
+    let other_read = issuer
+        .installation_principal()
+        .with_project(f.scope_for(&other))
         .unwrap();
     let KnowledgeIndexRead::Published {
         generation: inherited,
@@ -1017,43 +763,6 @@ async fn authenticated_versions_select_distinct_persisted_pins_and_reject_foreig
 }
 
 #[tokio::test]
-async fn revoked_real_admissions_preserve_auth_denial_before_corpus_or_birth() {
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)
-        .unwrap();
-    let prepared = h::prepare(ctx.snapshot(), &[], &[], hlimits()).unwrap();
-    issuer.revoke(&parent, &bearer).unwrap();
-    assert!(matches!(
-        read_native_knowledge_heads(ctx.snapshot(), &read, head_limits()).await,
-        Err(KnowledgeIndexError::Auth(AuthError::Denied))
-    ));
-    assert!(matches!(
-        read_native_knowledge_index(ctx.snapshot(), &read, read_limits()).await,
-        Err(KnowledgeIndexError::Auth(AuthError::Denied))
-    ));
-    assert!(matches!(
-        publish_native_authored(ctx.snapshot(), &write, &prepared, write_limits()).await,
-        Err(KnowledgeIndexError::Auth(AuthError::Denied))
-    ));
-    assert!(!f.project.runtime_root().join("knowledge").exists());
-}
-
-#[tokio::test]
 async fn expired_original_request_never_turns_into_no_corpus_or_new_deadline() {
     let cancel = Cancellation::default();
     let ctx = RequestContext::new(
@@ -1070,21 +779,8 @@ async fn expired_original_request_never_turns_into_no_corpus_or_new_deadline() {
     )
     .unwrap();
     let f = Fixture::new(&ctx);
-    let issuer = f.issuer(&ctx);
-    let caller = issuer.authenticate_runtime(&f.secret(), &ctx).unwrap();
-    let admin = issuer.bootstrap_admin(&caller).unwrap();
-    let parent = issuer.admin_parent(&caller, &admin).unwrap();
-    let (bearer, reference) = f.issue(&issuer, &parent);
-    let grant = issuer
-        .verify(bearer.expose_for_transport(), &reference, f.scope(), &ctx)
-        .unwrap();
-    let authority = ProjectRecordAuthority::new(&issuer);
-    let read = authority
-        .admit_read(&grant, &ctx, ProjectReadModule::Knowledge)
-        .unwrap();
-    let write = authority
-        .admit_write(&grant, &ctx, ProjectWriteOperation::Knowledge)
-        .unwrap();
+    let read = f.principal();
+    let write = f.principal();
     let prepared = h::prepare(ctx.snapshot(), &[], &[], hlimits()).unwrap();
     tokio::time::sleep_until(tokio::time::Instant::from_std(
         ctx.deadline().expect("finite fixture deadline"),

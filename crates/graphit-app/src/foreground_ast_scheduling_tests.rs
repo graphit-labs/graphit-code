@@ -147,7 +147,6 @@ async fn native_rescan_with_file_delta_publishes_before_full_tail_and_resumes_fu
             base: config.clone(),
             policy: policy.clone(),
 
-            binding: NativeBinding::Codex,
             environment: environment.clone(),
         },
         original.snapshot(),
@@ -292,7 +291,6 @@ async fn records_notification_preserves_inflight_full_scan_and_remaining_files()
             base: config.clone(),
             policy: policy.clone(),
 
-            binding: NativeBinding::Codex,
             environment: environment.clone(),
         },
         original.snapshot(),
