@@ -116,3 +116,8 @@ your account's; you never type a provider or a producer ID.
   (look at their files, publish a version, or install one for an agent without publishing), and a
   guided upload of a ready package: a `.zip` for FILE kinds, or an exported `.ast` / `.knowledge`
   file.
+
+Publishing and unpublishing from the web act with the daemon's authority, so the daemon's owner
+must name the account a Hub administrator: an entry `{provider, issuer, subject, scopes:
+["project"]}` under `web_hub_administrators` in the daemon's `auth.json` (restart the daemon after
+editing it). Without it the UI says so, and `graphit hub publish` still works.

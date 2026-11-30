@@ -53,7 +53,7 @@ export const publication = z.object({
 })
 export const retraction = z.object({
   status: z.literal('unpublished'),
-  retraction: z.object({ targeted_versions: z.array(z.string()), desired_latest: z.string().nullable(), catalog: z.string() }).passthrough(),
+  retraction: z.object({ targeted_versions: z.array(z.string()), desired_latest: z.string().nullish(), catalog: z.string() }).passthrough(),
 })
 export type Retraction = z.infer<typeof retraction>
 

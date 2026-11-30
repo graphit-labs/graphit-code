@@ -415,7 +415,8 @@ export const fileKind = z.enum(['skill', 'command', 'workflow', 'agent', 'rule',
 export type FileKind = z.infer<typeof fileKind>
 export const NATIVE_BINDINGS = ['claude', 'codex', 'cursor', 'kiro-v3', 'opencode', 'antigravity', 'qwen', 'kimi'] as const
 export type NativeBinding = (typeof NATIVE_BINDINGS)[number]
-const hubDisplay = z.object({ name: z.string(), description: z.string().nullable(), tags: z.array(z.string()) }).nullable()
+// The daemon omits a missing description rather than sending null.
+const hubDisplay = z.object({ name: z.string(), description: z.string().nullish(), tags: z.array(z.string()) }).nullable()
 export const installedLibrary = z.object({
   artifact_type: z.enum(['ast', 'knowledge', 'language']),
   id: z.string(),
@@ -448,10 +449,10 @@ export const catalogArtifact = z.object({
   artifact_type: z.string(),
   id: z.string(),
   name: z.string(),
-  description: z.string().nullable(),
+  description: z.string().nullish(),
   tags: z.array(z.string()),
-  author: z.string().nullable(),
-  latest: z.string().nullable(),
+  author: z.string().nullish(),
+  latest: z.string().nullish(),
   versions: z.array(z.string()),
 })
 export type CatalogArtifact = z.infer<typeof catalogArtifact>

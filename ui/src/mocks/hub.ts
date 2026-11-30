@@ -50,12 +50,12 @@ type File = {
   origin: { transport: 'broker'; provider: string } | null
   alias: null
   entry_name: null
-  display: ReturnType<typeof display> | null
+  display: { name: string; description?: string; tags: string[] } | null
 }
 const origin = { transport: 'broker' as const, provider: 'organization-broker' }
 const seedFiles = (): File[] => [
   { artifact_type: 'skill', id: 'release-checklist', version: '1.1.0', producer: PAYMENTS, target: { kind: 'shared_adapter', adapter: 'claude' }, source_origin: 'HubCache', origin, alias: null, entry_name: null, display: display('Release checklist', 'Steps to cut a release', ['release']) },
-  { artifact_type: 'command', id: 'review', version: '0.9.0', producer: PLATFORM, target: { kind: 'native_binding', binding: 'codex' }, source_origin: 'HubCache', origin, alias: null, entry_name: null, display: display('Review', 'Review the current diff') },
+  { artifact_type: 'command', id: 'review', version: '0.9.0', producer: PLATFORM, target: { kind: 'native_binding', binding: 'codex' }, source_origin: 'HubCache', origin, alias: null, entry_name: null, display: { name: 'Review', tags: [] } },
 ]
 const seedCache = (): File[] => [
   { artifact_type: 'skill', id: 'release-checklist', version: '1.1.0', producer: PAYMENTS, target: { kind: 'global_cache' }, source_origin: 'HubCache', origin, alias: null, entry_name: null, display: display('Release checklist', 'Steps to cut a release', ['release']) },
