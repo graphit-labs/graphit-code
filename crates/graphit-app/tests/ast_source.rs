@@ -99,6 +99,10 @@ fn native_clap_preserves_flags_and_rejects_invalid_arguments() {
             2
         );
     }
+    // An entity alone: the project graph supplies its file.
+    let located = parse(&["graphit", "ast", "source", "--entity", "alpha"]);
+    assert_eq!(located.source().source.path, "");
+    assert_eq!(located.source().source.entity.as_deref(), Some("alpha"));
     assert_eq!(
         parse_source_arguments(["graphit", "ast", "source", "--help"].map(OsString::from))
             .unwrap_err()

@@ -180,7 +180,7 @@ impl StreamableHttpClient for SourceHttpClient {
 #[serde(deny_unknown_fields)]
 pub struct SourceParameters {
     /// Omitted with `entity`: the graph resolves the entity's file.
-    #[arg(default_value = "")]
+    #[arg(default_value = "", required_unless_present = "entity")]
     #[serde(default)]
     pub path: String,
     #[arg(long)]
@@ -405,7 +405,8 @@ mod key_tests {
 impl SourceParameters {
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
         let path = std::path::Path::new(&self.path);
-        if self.path.is_empty()
+        // An entity without its path: the project graph supplies the file.
+        if self.path.is_empty() && self.entity.is_none()
             || self.path.contains('\0')
             || path.is_absolute()
             || path

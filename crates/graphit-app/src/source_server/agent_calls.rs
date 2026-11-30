@@ -182,6 +182,13 @@ impl SourceServer {
                 legacy(self.legacy(name, out, context).await)
             }
             catalog::AST_SOURCE => {
+                // A read names its file, its entity, or both.
+                if ["path", "entity"]
+                    .iter()
+                    .all(|key| args.get(*key).is_none_or(Value::is_null))
+                {
+                    return Err(Ok("invalid_arguments"));
+                }
                 move_key(&mut args, &mut out, "path", "path");
                 move_key(&mut args, &mut out, "entity", "entity");
                 move_key(&mut args, &mut out, "pattern", "pattern");
