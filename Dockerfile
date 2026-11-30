@@ -1,60 +1,59 @@
 # syntax=docker/dockerfile:1.7
 
-# Keep the maintained Linux base pinned; validate runtime compatibility
-# together with the packaged Rust executables and native assets.
-ARG BASE_IMAGE=debian:unstable-slim@sha256:8c99fc3b4617c61eaa16d4436748f779e9a6354b004117814453a23a0dc35279
+# Packages a Linux release archive (scripts/package-release.sh) extracted into
+# .build/release/graphit-linux-amd64; Graphit itself is not compiled here. The archive
+# bundles libstdc++, OpenSSL and llama.cpp in graphit-runtime/lib, so the base supplies glibc,
+# CA certificates and Git. Debian 13 (trixie, glibc 2.41) runs releases built on Ubuntu 22.04
+# (CI, glibc 2.35) and in the docker/cuda container (glibc 2.39). Its Git (2.47) is older
+# than the 2.54 that native Git hooks need, so Git is built from the upstream release.
+ARG BASE_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+
+FROM ${BASE_IMAGE} AS git
+ARG GIT_VERSION=2.56.1
+ADD --checksum=sha256:f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f \
+    https://www.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz /tmp/git.tar.xz
+RUN <<'EOF' sh -eu
+apt-get update
+apt-get install -y --no-install-recommends gcc libc6-dev make xz-utils \
+  libcurl4-openssl-dev libexpat1-dev zlib1g-dev
+mkdir /tmp/git && tar -xJf /tmp/git.tar.xz -C /tmp/git --strip-components=1
+cd /tmp/git
+make -j"$(nproc)" prefix=/usr/local NO_RUST=1 NO_TCLTK=1 NO_GETTEXT=1 NO_PERL=1 NO_PYTHON=1 \
+  INSTALL_SYMLINKS=1 DESTDIR=/out install
+EOF
+
 FROM ${BASE_IMAGE}
+RUN <<'EOF' sh -eu
+apt-get update
+apt-get install -y --no-install-recommends ca-certificates libcurl4t64 libexpat1 tzdata
+rm -rf /var/lib/apt/lists/*
+groupadd --gid 10001 graphit
+useradd --uid 10001 --gid graphit --create-home --shell /bin/bash graphit
+install -d -m 0700 -o graphit -g graphit /home/graphit/.graphit
+install -d -m 0755 -o graphit -g graphit /workspace
+mkdir -p /docker-entrypoint.d
+EOF
+
+COPY --from=git /out/usr/local/ /usr/local/
+# The complete release: executables next to graphit-runtime/.
+COPY .build/release/graphit-linux-amd64/ /usr/local/bin/
+COPY --chmod=0755 scripts/graphit-entrypoint.sh /usr/local/bin/graphit-entrypoint
 
 ENV HOME=/home/graphit \
     GRAPHIT_GLOBAL_DIR=/home/graphit/.graphit \
-    GRAPHIT_ENTRYPOINT_HOOKS_DIR=/docker-entrypoint.d
-
-ENV GRAPHIT_AGENT=codex \
+    GRAPHIT_ENTRYPOINT_HOOKS_DIR=/docker-entrypoint.d \
+    GRAPHIT_AGENT=codex \
     GRAPHIT_MCP__HOST=0.0.0.0 \
     GRAPHIT_MCP__PORT=8081 \
     GRAPHIT_MODULES__AGENT=false \
     GRAPHIT_MODULES__DREAM=false \
     GRAPHIT_MODULES__DAEMON_UI=true
 
-RUN <<'EOF' sh -eu
-apt-get update
-apt-get install -y --no-install-recommends \
-  ca-certificates \
-  libstdc++6 \
-  libgcc-s1 \
-  libssl3t64 \
-  libzstd1 \
-  zlib1g \
-  curl \
-  tar \
-  unzip \
-  git \
-  less \
-  ripgrep \
-  tzdata
-rm -rf /var/lib/apt/lists/*
-EOF
-
-# Copy the complete release, including its optional sibling CUDA module.
-COPY .build/release/graphit-linux-amd64/ /usr/local/bin/
-
-RUN <<'EOF' sh -eu
-groupadd --gid 10001 graphit
-useradd --uid 10001 --gid graphit --create-home --shell /bin/bash graphit
-install -d -m 0700 -o graphit -g graphit "${GRAPHIT_GLOBAL_DIR}"
-mkdir -p "${GRAPHIT_ENTRYPOINT_HOOKS_DIR}"
-EOF
-
+USER graphit
+WORKDIR /workspace
+VOLUME ["/home/graphit/.graphit"]
 EXPOSE 8081
 STOPSIGNAL SIGTERM
-
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD graphit --non-interactive daemon status >/dev/null
-
-VOLUME ["/home/graphit/.graphit"]
-
-COPY --chmod=0755 scripts/graphit-entrypoint.sh /usr/local/bin/graphit-entrypoint
-
-WORKDIR /home/graphit/.graphit
-USER graphit
 ENTRYPOINT ["/usr/local/bin/graphit-entrypoint"]

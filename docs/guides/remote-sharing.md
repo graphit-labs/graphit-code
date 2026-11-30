@@ -50,7 +50,7 @@ storage.
 ```bash
 graphit provider add company --type broker --broker-endpoint https://broker.example.com
 graphit login --provider company --profile work            # opens the browser
-graphit login --provider company --profile work --device   # code-based login without a browser
+graphit login --provider company --profile work --device   # code login without a browser, no refresh
 ```
 
 You sign in once with the Broker (which may use Entra ID, Okta, Keycloak, Auth0, … behind it). The
@@ -75,59 +75,146 @@ Browser sessions live in daemon memory; sign in again after a restart. Fields ar
 
 ## HTTP MCP for remote agents
 
-The daemon serves MCP at `/mcp`. Register the public MCP URL on the Broker provider:
+The daemon serves MCP (streamable HTTP) at `/mcp`. Agents on the same machine use the
+`graphit mcp` stdio proxy. An MCP client elsewhere can call `/mcp` with a Local profile's MCP
+key (`Authorization: Bearer <key>` and `x-graphit-auth-origin: local`).
 
-```bash
-graphit provider add company --type broker \
-  --broker-endpoint https://broker.example.com \
-  --mcp-resource https://graphit.example.com/mcp
-```
+### Web MCP clients (Claude, ChatGPT)
 
-MCP clients that support OAuth discover the Broker from the endpoint, sign the user in and send
-their token; each request runs with that user's permissions. Put the daemon behind HTTPS.
+Claude custom connectors and ChatGPT connectors run in their vendor's cloud. They need a public
+HTTPS URL on port 443, streamable HTTP, and OAuth 2.1 with dynamic client registration; they
+cannot send Graphit's own headers. A Graphit server with a Broker provides that:
+
+1. Add a Broker provider that names the public MCP URL, and list it in `task.browser`
+   ([web UI](#web-ui-with-broker-sign-in)):
+
+   ```bash
+   graphit provider add company --type broker \
+     --broker-endpoint https://broker.example.com \
+     --mcp-resource https://graphit.example.com/mcp
+   ```
+
+2. On the Broker, list that URL in `oidc.accepted_resources` and set
+   `oidc.dynamic_registration: true` ([Broker authentication](https://github.com/graphit-labs/graphit-broker/blob/main/docs/authentication.md#web-mcp-clients)).
+3. Put the daemon behind an HTTPS reverse proxy that keeps the `Host` header. The MCP endpoint
+   accepts loopback hosts and the hosts of the `public_origin` and MCP URL.
+
+A request to `/mcp` without `x-graphit-auth-origin` must then carry a Broker access token issued
+for that URL. Without one the daemon answers `401` with
+`WWW-Authenticate: Bearer resource_metadata="https://graphit.example.com/.well-known/oauth-protected-resource/mcp"`.
+That document (RFC 9728, also at `/.well-known/oauth-protected-resource`) names the Broker as
+the authorization server; the client reads the Broker's metadata, registers itself, signs the
+person in on the Broker's page with PKCE and `resource=https://graphit.example.com/mcp`, and
+calls `/mcp` with the token. In Claude, add the URL under *Settings → Connectors → Add custom
+connector*; in ChatGPT, under the connector settings in developer mode, with OAuth.
+
+With a web client's token, `initialize` and the tool list work. Tool calls still need the
+installation's own credentials (the `graphit mcp` proxy or a Local MCP key), except Knowledge
+conversations (`task.browser.knowledge_conversations`); other tools answer that they require
+native credentials. Per-user project access for those calls is not wired to MCP yet.
 
 ## Run a shared server in a container
 
-```bash
-docker volume create graphit-global
-docker run -d --name graphit -p 127.0.0.1:8081:8081 \
-  -v graphit-global:/home/graphit/.graphit \
-  ghcr.io/graphit-labs/graphit-code:latest
-```
+The image `ghcr.io/graphit-labs/graphit-code` runs the daemon with the web UI and HTTP MCP on port
+8081. It holds a release package on Debian 13 with Git 2.56 (native Git hooks need 2.54 or newer)
+and runs as UID/GID 10001.
 
-The container runs the daemon in the foreground with MCP and the web UI on port 8081, as UID/GID
-10001 (volumes must be writable by that user).
-
-| Variable | Default in the image |
+| Path or variable | In the image |
 |---|---|
-| `GRAPHIT_GLOBAL_DIR` | `/home/graphit/.graphit` |
-| `GRAPHIT_AGENT` | `codex` |
+| `/home/graphit/.graphit` (volume) | installation state: config, `auth.json`, indexes, records |
+| `/workspace` | working directory; mount repositories below it, writable by UID 10001 |
+| `GRAPHIT_AGENT` | `codex`: the agent whose instructions the daemon serves (required) |
 | `GRAPHIT_MCP__HOST` / `GRAPHIT_MCP__PORT` | `0.0.0.0` / `8081` |
 | `GRAPHIT_MODULES__AGENT` | `false` (no agent CLI in the image) |
 | `GRAPHIT_MODULES__DREAM` | `false` |
+| `GRAPHIT_TASK__BROWSER` | unset; set it for Broker sign-in in the web UI |
 
-Configure the Broker provider in the volume first, then pass the browser settings:
+Any other configuration key works as a `GRAPHIT_*` variable
+([keys](../reference/configuration-keys.md)). The container runs
+`graphit --non-interactive daemon --managed`; a command given to `docker run` runs instead, so
+one-off commands use the same image and volume.
+
+The server needs no Broker account of its own: people sign in to the web UI through the Broker,
+and their requests run with their own tokens and project grants. Use one Broker provider for
+that and for web MCP clients. (`graphit login --device` gives an access token without refresh,
+which expires after the Broker's `oidc.access_ttl`, so it does not suit a long-running server.)
 
 ```bash
-docker run --rm -v graphit-global:/home/graphit/.graphit ghcr.io/graphit-labs/graphit-code:latest \
+docker volume create graphit-data
+# 1. The Broker provider. Use --embedding-mode broker --rerank-mode broker when the Broker
+#    serves them; without embeddings, code search uses --mode fts.
+docker run --rm -v graphit-data:/home/graphit/.graphit ghcr.io/graphit-labs/graphit-code:latest \
   graphit --non-interactive provider add company --type broker \
   --broker-endpoint https://broker.example.com --mcp-resource https://graphit.example.com/mcp \
-  --s3-credential-source broker
-
-docker run -d --name graphit -p 127.0.0.1:8081:8081 \
-  -v graphit-global:/home/graphit/.graphit \
+  --embedding-mode disabled --rerank-mode disabled
+# 2. The daemon, with Broker sign-in for the web UI
+docker run -d --name graphit --restart unless-stopped -p 127.0.0.1:8081:8081 \
+  -v graphit-data:/home/graphit/.graphit -v /srv/repos:/workspace \
   -e GRAPHIT_TASK__BROWSER='{"providers":["company"],"project_endpoint":"https://broker.example.com/v1/project/access/authorize","public_origin":"https://graphit.example.com"}' \
   ghcr.io/graphit-labs/graphit-code:latest
+# 3. Index a repository mounted under /workspace (owned by UID 10001)
+docker exec -w /workspace/payments graphit graphit --non-interactive init
 ```
 
-- **Repositories**: mount them at stable paths and run `graphit init` inside the container.
-- **Startup scripts**: executables in `/docker-entrypoint.d` run in name order before the daemon;
-  a failing script stops startup.
-- **Health and shutdown**: `docker exec graphit graphit daemon status`;
-  `docker stop --time 15 graphit`. Data stays in the volume.
+The Broker must accept `https://broker.example.com/v1` (web UI sign-in) and the MCP URL in
+`oidc.accepted_resources`, with `oidc.dynamic_registration: true`, and people need grants for
+the projects (the console's **Access**). With Broker storage, their Task and Memory records
+live in the Broker's bucket under `v1/projects/<id>/corpora/`.
+
+- **TLS**: publish the port on loopback and put a reverse proxy with a certificate in front
+  (Caddy, nginx, a cloud load balancer). Keep the `Host` header and do not buffer responses
+  (`/mcp` and `/api/live` stream). Web MCP clients and Broker sign-in need the public HTTPS URL.
+- **Startup scripts**: executables in `/docker-entrypoint.d` run in name order before the
+  daemon; a failing script stops startup.
+- **Health and shutdown**: the image's health check runs `graphit daemon status`;
+  `docker stop --time 15 graphit` stops it cleanly. State stays in the volume, project data in
+  each repository's `.graphit/`; web sign-ins end with the process.
 - **GPU**: a CUDA-enabled release image, `--gpus all`, and `cuda` on the provider
   ([AI models](ai-models.md)).
 - **Agents inside the container**: a derived image with the agent CLI and
   `GRAPHIT_MODULES__AGENT=true`.
-- **Build locally**: `make release`, extract `.build/dist/graphit-linux-amd64.tar.gz` into
-  `.build/release`, then `docker build -t graphit-code:dev .`.
+- **Build locally**: [release packaging](../development/native-runtime-packaging.md#container-image).
+
+### Run a shared server with Docker Compose
+
+[`docker/server`](../../docker/server) runs Graphit Code, the Graphit Broker and MinIO (S3 with
+STS) behind Caddy, which gets certificates from Let's Encrypt. Inside the network the three public
+names resolve to Caddy, so every service uses the same HTTPS URLs as the people and web clients
+outside. You need three DNS names pointing at the server, ports 80 and 443 open, Docker Compose
+2.17 or newer (MinIO is built from its pinned source release, since MinIO no longer publishes
+images) and `openssl` on the host.
+
+```bash
+cd docker/server
+cp .env.example .env            # fill in the names and secrets
+set -a; . ./.env; set +a
+# Broker: its config, a signing key and the first administrator
+openssl genpkey -algorithm ed25519 -outform DER -out broker/signing.pk8
+mkdir -p repos && sudo chown -R 10001:10001 broker repos && sudo chmod 0700 broker
+docker compose run --rm -T broker check-config
+docker compose run --rm -T broker bootstrap-admin < first-admin-password
+docker compose up -d caddy minio broker
+# MinIO: the bucket and the account the Broker issues STS credentials from
+docker compose exec -T minio sh -c 'mc alias set local http://127.0.0.1:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" &&
+  mc mb --ignore-existing local/graphit &&
+  printf %s "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\"s3:*\"],\"Resource\":[\"arn:aws:s3:::graphit\",\"arn:aws:s3:::graphit/*\"]}]}" > /tmp/p.json &&
+  mc admin policy create local graphit-broker /tmp/p.json'
+docker compose exec -T minio mc admin user add local "$S3_BROKER_ACCESS_KEY" "$S3_BROKER_SECRET_KEY"
+docker compose exec -T minio mc admin policy attach local graphit-broker --user "$S3_BROKER_ACCESS_KEY"
+```
+
+Then sign in at `https://$BROKER_HOST/admin/` with `admin` (change the password, enroll TOTP)
+and give people access to projects in **Access**. Configure Graphit Code through the compose
+service, start it and index the repositories under `repos/`:
+
+```bash
+docker compose run --rm -T graphit graphit --non-interactive provider add company \
+  --type broker --broker-endpoint "https://$BROKER_HOST" --mcp-resource "https://$CODE_HOST/mcp" \
+  --embedding-mode disabled --rerank-mode disabled
+docker compose up -d graphit
+docker compose exec -T -w /workspace/payments graphit graphit --non-interactive init
+```
+
+The web UI is at `https://$CODE_HOST/`, the Broker console at `https://$BROKER_HOST/admin/` and
+the MCP URL for web clients is `https://$CODE_HOST/mcp`. The Broker's SQLite database, key and
+config stay in `broker/`; Graphit Code and MinIO state in named volumes.

@@ -37,7 +37,7 @@ revisions are still bumped and shown, but no command takes an expected revision.
 | Service | Use |
 |---|---|
 | embeddings (`/v1/embeddings`), rerank (`/v1/rerank`) | hosted embedding and rerank, plain OpenAI/Cohere-style bodies |
-| storage (`/v1/s3/credentials`) | short-lived S3 credentials per project or per user memory |
+| storage (`/v1/s3/credentials`) | short-lived S3 credentials per project or per user memory; the answer's `prefix` is the route's base, and records go below it at `v1/projects/<id>/corpora/<module>` or `v1/installations/<id>/users/<namespace>/corpora/memory` |
 | project access (`/v1/project/access/authorize`) | per-project authorization: 204 grants, 403 `forbidden` denies |
 | presence (`/v1/realtime` WebSocket) | the Now live activity view |
 | inventory (`PUT /v1/instances/<id>/inventory`) | publishes this installation's project inventory; 204 confirms |
@@ -90,7 +90,11 @@ Every programmatic request to the daemon carries `Authorization: Bearer <token>`
 | `local` | the active Local profile's MCP key | MCP clients given that key, e.g. a containerized daemon |
 | `role` | an opaque `gr1_…` bearer minted for one helper-agent run | `graphit mcp --role` |
 
-Remote MCP clients present a Broker access token. Browsers use a `__Host-graphit_session` cookie
+Remote MCP clients present a Broker access token issued for the provider's MCP resource. When a
+`task.browser` provider names one, `/mcp` callers without `x-graphit-auth-origin` must send such a
+token: otherwise the daemon answers `401` with `WWW-Authenticate: Bearer resource_metadata=…`, and
+`/.well-known/oauth-protected-resource[/mcp]` (RFC 9728) names the Broker as the authorization
+server (`source_server/mcp_oauth.rs`). Browsers use a `__Host-graphit_session` cookie
 from the server-side sign-in, or, in local mode, same-origin loopback requests.
 
 Every caller becomes one `Principal` (`principal.rs`): its kind (runtime, local, native, role, web

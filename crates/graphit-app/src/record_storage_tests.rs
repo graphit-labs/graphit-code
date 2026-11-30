@@ -241,22 +241,19 @@ async fn sts(
     let module = input["module"].as_str().expect("physical STSv3 module");
     assert!(matches!(module, "memory" | "task"));
     let owner = if scope == "project" {
-        input["project_id"].as_str().unwrap()
+        "project_id"
     } else {
-        input["installation_id"].as_str().unwrap()
+        "installation_id"
     };
+    assert!(input[owner].is_string(), "scoped STSv3 owner");
     let expires = SystemTime::now() + Duration::from_secs(state.ttl.load(Ordering::SeqCst));
-    let namespace = if scope == "user" {
-        format!("{owner}/{subject}")
-    } else {
-        owner.to_owned()
-    };
+    // Like the Broker, answer with the route's base prefix; the client adds the scope root.
     let mut output = json!({"access_key_id":state.s3.access_key_id,
         "secret_access_key":state.s3.secret_access_key,"session_token":state.s3.session_token,
         "expires_at":chrono::DateTime::<chrono::Utc>::from(expires).to_rfc3339(),
         "bucket":state.s3.bucket,"region":state.s3.region,"endpoint":*state.s3_endpoint.lock().unwrap(),
         "conditional_delete":true,"copy_if_not_exists":false,
-        "prefix":format!("{}/{scope}/{namespace}/{module}/",state.prefix),"revision":1});
+        "prefix":format!("{}/",state.prefix),"revision":1});
     if state.invalid_response.load(Ordering::SeqCst) {
         output["revision"] = json!(0);
     }

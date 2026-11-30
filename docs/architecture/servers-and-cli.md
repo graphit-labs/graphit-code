@@ -29,6 +29,7 @@ One listener per daemon (`source_server.rs::serve_composed`), on loopback by def
 | `/api/tasks/native/{op}`, `/api/records/native/{op}`, `/api/git/records` | Task, Memory and Git record operations | CLI, hooks, UI |
 | `/api/{tasks,memory,user-memory,knowledge,ast,hub,live,projects,…}` | browser APIs | the web UI |
 | `/auth/*` | Broker sign-in for the browser | the web UI |
+| `/.well-known/oauth-protected-resource[/mcp]` | MCP protected resource metadata, when a Broker provider names the MCP resource | web MCP clients |
 
 Programmatic requests carry `Authorization: Bearer <token>` and `x-graphit-auth-origin:
 runtime | local | role` (see [Auth and Broker](auth-and-broker.md)). HTTP errors use the same

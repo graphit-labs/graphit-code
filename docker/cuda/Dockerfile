@@ -1,5 +1,7 @@
 # CUDA build environment for `cargo xtask cuda`: the Linux release toolchain (CUDA 12.9.1,
 # gcc 13) on a glibc that CUDA 12.9 supports, so CUDA builds work on any newer host distro.
+# It also builds and packages CPU releases for the container image (python3 for the Ladybug
+# build, nodejs for scripts/package-release.sh).
 FROM ubuntu:24.04
 
 # Optional Ubuntu mirror (`UBUNTU_MIRROR=http://br.archive.ubuntu.com/ubuntu cargo xtask cuda …`).
@@ -11,7 +13,7 @@ RUN if [ -n "$UBUNTU_MIRROR" ]; then \
  && apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       ca-certificates g++ make cmake clang llvm libclang-dev libssl-dev pkg-config \
-      protobuf-compiler patchelf git xz-utils \
+      protobuf-compiler libprotobuf-dev patchelf git xz-utils python3 nodejs \
  && rm -rf /var/lib/apt/lists/*
 
 # NVIDIA redistributable archives; versions and SHA-256 from redistrib_12.9.1.json.
