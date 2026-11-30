@@ -350,6 +350,18 @@ fn fixture() -> serde_json::Value {
     ))
     .unwrap()
 }
+/// The retained vectors come from the fixture's `sdk_commit`, not the pinned engine, so they
+/// are held to the cross-implementation bound of `actual_upstream_cpu_recipe_compatibility`.
+fn assert_retained(actual: &[f32], case: &serde_json::Value) {
+    let retained: Vec<f32> = case["normalized"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap() as f32)
+        .collect();
+    let cosine = dot(actual, &retained) / (dot(actual, actual) * dot(&retained, &retained)).sqrt();
+    assert!(cosine >= 0.99999, "role={} cosine={cosine}", case["role"]);
+}
 
 #[test]
 #[ignore = "requires the pinned GGUF in GRAPHIT_EMBEDDINGGEMMA2_MODEL; short CPU device regression"]
@@ -848,15 +860,7 @@ fn actual_source08_long_projection() {
         ),
     ] {
         let batch = client.embed(&[text], input, context(&signal)).unwrap();
-        assert!(
-            batch.vectors()[0]
-                .iter()
-                .zip(expected["cases"][index]["normalized"].as_array().unwrap())
-                .all(
-                    |(actual, expected)| (f64::from(*actual) - expected.as_f64().unwrap()).abs()
-                        < 1e-5
-                )
-        );
+        assert_retained(&batch.vectors()[0], &expected["cases"][index]);
     }
     println!("source08_long_four_role_goldens=PASS");
     let started = Instant::now();
@@ -1397,15 +1401,7 @@ fn actual_document_windows() {
                 .unwrap();
         let batch = client.embed(&[text], input, context(&signal)).unwrap();
         assert_eq!(batch.vectors().len(), 1);
-        assert!(
-            batch.vectors()[0]
-                .iter()
-                .zip(expected["cases"][index]["normalized"].as_array().unwrap())
-                .all(
-                    |(actual, expected)| (f64::from(*actual) - expected.as_f64().unwrap()).abs()
-                        < 1e-5
-                )
-        );
+        assert_retained(&batch.vectors()[0], &expected["cases"][index]);
     }
     client.options.max_tokens = NonZeroU32::new(64).unwrap();
     let shared = "café 東京 🦀 <eos> a ".repeat(8);
@@ -1445,14 +1441,7 @@ fn actual_document_windows() {
         )
         .unwrap()
         .into_vectors();
-    assert!(
-        short[0]
-            .iter()
-            .zip(expected["cases"][1]["normalized"].as_array().unwrap())
-            .all(
-                |(actual, expected)| (f64::from(*actual) - expected.as_f64().unwrap()).abs() < 1e-5
-            )
-    );
+    assert_retained(&short[0], &expected["cases"][1]);
     let changed = format!("{shared}Final tail concerns molecular biology.");
     let changed = client
         .embed(
@@ -1546,15 +1535,7 @@ fn actual_document_windows() {
             )
             .unwrap()
             .into_vectors();
-        assert!(
-            values[0]
-                .iter()
-                .zip(expected["cases"][1]["normalized"].as_array().unwrap())
-                .all(
-                    |(actual, expected)| (f64::from(*actual) - expected.as_f64().unwrap()).abs()
-                        < 1e-5
-                )
-        );
+        assert_retained(&values[0], &expected["cases"][1]);
     }
     let bundle = client._verified_bundle.path().to_owned();
     drop(client);
