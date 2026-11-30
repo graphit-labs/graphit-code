@@ -36,6 +36,13 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// The public MCP resource web clients sign in for, and the Broker that issues its tokens.
+pub(crate) struct McpOAuthConfig {
+    pub resource: String,
+    pub issuer: String,
+    pub verifier: Arc<BrokerVerifier>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BrowserConfig {
@@ -280,6 +287,7 @@ pub(crate) struct ForegroundTasks {
     browser: BrowserAuth,
     tasks: TaskServer,
     backend: Arc<BrokerProjectAccess>,
+    mcp_oauth: Option<McpOAuthConfig>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     conversation_providers: Option<Vec<(String, Arc<BrokerVerifier>)>>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -295,7 +303,7 @@ impl ForegroundTasks {
         original: &RequestContext<'_>,
     ) -> io::Result<Self> {
         original.snapshot().check()?;
-        let (providers, backend) = {
+        let (providers, backend, mcp_oauth) = {
             let caller = auth.issuer().installation_principal();
             let manager = NativeProfileManager::new(auth.issuer(), &caller, original)
                 .map_err(io::Error::other)?;
@@ -303,6 +311,7 @@ impl ForegroundTasks {
             let records: Vec<_> = snapshot.providers().collect();
             let mut providers = Vec::with_capacity(captured.config.providers.len());
             let mut endpoint: Option<String> = None;
+            let mut mcp_oauth = None;
             for name in &captured.config.providers {
                 let record = records
                     .iter()
@@ -343,7 +352,20 @@ impl ForegroundTasks {
                     captured.verifier,
                 )
                 .map_err(io::Error::other)?;
-                providers.push((name.clone(), Arc::new(verifier)));
+                let verifier = Arc::new(verifier);
+                if let Some(resource) = service
+                    .mcp_resource
+                    .as_deref()
+                    .filter(|resource| !resource.trim().is_empty())
+                    && mcp_oauth.is_none()
+                {
+                    mcp_oauth = Some(McpOAuthConfig {
+                        resource: resource.to_owned(),
+                        issuer: service.endpoint.clone(),
+                        verifier: Arc::clone(&verifier),
+                    });
+                }
+                providers.push((name.clone(), verifier));
             }
             let endpoint =
                 endpoint.ok_or_else(|| invalid("task.browser requires a Broker endpoint"))?;
@@ -362,7 +384,7 @@ impl ForegroundTasks {
                 )
                 .map_err(io::Error::other)?,
             );
-            (providers, backend)
+            (providers, backend, mcp_oauth)
         };
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let conversation_limits = graphit_ai::knowledge_conversation::ConversationLimits {
@@ -413,6 +435,7 @@ impl ForegroundTasks {
             browser,
             tasks,
             backend,
+            mcp_oauth,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             conversation_providers,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -430,6 +453,10 @@ impl ForegroundTasks {
                 limits: self.conversation_limits,
             }
         })
+    }
+    /// The first Broker provider that names a public MCP resource.
+    pub(crate) fn mcp_oauth(&self) -> Option<&McpOAuthConfig> {
+        self.mcp_oauth.as_ref()
     }
     pub(crate) fn ui_url(&self) -> &str {
         &self.ui_url

@@ -2040,6 +2040,17 @@ impl ForegroundSource {
                     stop,
                     original,
                 )?);
+                if let Some(oauth) = owner.tasks.as_ref().and_then(ForegroundTasks::mcp_oauth) {
+                    owner
+                        .server
+                        .as_mut()
+                        .expect("captured Source server")
+                        .attach_mcp_oauth(
+                            &oauth.resource,
+                            &oauth.issuer,
+                            Arc::clone(&oauth.verifier),
+                        )?;
+                }
                 if let Some(access) = owner
                     .tasks
                     .as_ref()
