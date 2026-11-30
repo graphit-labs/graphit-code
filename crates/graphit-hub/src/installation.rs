@@ -35,9 +35,14 @@ impl<'de> Deserialize<'de> for InstallationTarget {
     }
 }
 impl InstallationTarget {
-    pub const fn for_artifact(binding: NativeBinding, kind: ArtifactType) -> Self {
+    pub fn for_artifact(binding: NativeBinding, kind: ArtifactType) -> Self {
         if Self::engine_specific(binding.adapter(), kind) {
             Self::NativeBinding { binding }
+        } else if kind == ArtifactType::Skill {
+            // Agents that read `.agents/skills` share one installation there.
+            Self::SharedAdapter {
+                adapter: binding.skill_adapter(),
+            }
         } else {
             Self::SharedAdapter {
                 adapter: binding.adapter(),
@@ -64,7 +69,9 @@ impl InstallationTarget {
             Self::GlobalNative => true,
             Self::GlobalCache => false,
             Self::NativeBinding { binding: selected } => selected == binding,
-            Self::SharedAdapter { adapter } => adapter == binding.adapter(),
+            Self::SharedAdapter { adapter } => {
+                adapter == binding.adapter() || adapter == binding.skill_adapter()
+            }
         }
     }
     pub fn key(self, kind: ArtifactType, id: &str) -> io::Result<ArtifactKey> {
@@ -193,7 +200,13 @@ mod tests {
             for binding in NativeBinding::ALL {
                 let host = InstallationTarget::for_artifact(binding, kind);
                 assert_ne!(host, target);
-                assert_eq!(host.adapter(), Some(binding.adapter()));
+                let adapter = if kind == ArtifactType::Skill {
+                    binding.skill_adapter()
+                } else {
+                    binding.adapter()
+                };
+                assert_eq!(host.adapter(), Some(adapter));
+                assert!(host.includes(binding));
                 assert!(target.includes(binding));
             }
         }

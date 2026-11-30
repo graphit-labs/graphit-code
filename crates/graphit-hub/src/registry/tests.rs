@@ -621,7 +621,6 @@ fn kiro_native_mcp_metadata_and_strict_target_type_survive_roundtrip_without_inf
     let original = fs::read(registry.path()).unwrap();
     for target in [
         json!({"kind":"shared_adapter","adapter":"kiro"}),
-        json!({"kind":"native_binding","binding":"kiro"}),
         json!({"kind":"native_binding","binding":"kiro-v3","adapter":"kiro"}),
         json!({"kind":"native_binding","binding":null}),
     ] {

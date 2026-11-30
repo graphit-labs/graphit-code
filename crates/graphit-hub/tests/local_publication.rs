@@ -527,7 +527,7 @@ fn captured_selection_ten_bindings_real_create_noop_update_remove_and_sources() 
                 .publish(request(&source, selected.binding, None), copy(), None)
                 .unwrap();
             if kind == ArtifactType::Agent
-                || (matches!(binding, NativeBinding::Kimi | NativeBinding::KiroV3)
+                || (binding.spec().commands.is_none()
                     && matches!(kind, ArtifactType::Command | ArtifactType::Workflow))
             {
                 assert_eq!(change.change, PublicationChange::Unsupported);
@@ -814,7 +814,7 @@ fn link_copy_transition_foreign_conflict_source_free_forget_and_metadata_provena
     );
     assert_payload(&source, &dest, b'a');
     let mut w = f.writer();
-    w.publish(request(&source, NativeBinding::Cursor, None), copy(), None)
+    w.publish(request(&source, NativeBinding::Claude, None), copy(), None)
         .unwrap();
     let cursor = w
         .snapshot()

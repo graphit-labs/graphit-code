@@ -505,7 +505,8 @@ pub static CODEX: AgentSpec = AgentSpec {
     executables: &["codex"],
     tier: Tier::Full,
     root: ".codex",
-    commands: None,
+    // Hub command artifacts; the agent itself now prefers skills.
+    commands: Some(".codex/commands"),
     instructions: Instructions::AgentsMd,
     mcp: Mcp {
         file: ".codex/config.toml",
@@ -578,7 +579,8 @@ pub static CURSOR: AgentSpec = AgentSpec {
     executables: &["cursor-agent", "agent"],
     tier: Tier::Full,
     root: ".cursor",
-    commands: None,
+    // Hub command artifacts; the agent itself now prefers skills.
+    commands: Some(".cursor/commands"),
     instructions: Instructions::AgentsMd,
     mcp: servers(".cursor/mcp.json", Some("stdio")),
     skills: SHARED_SKILLS,
@@ -620,7 +622,8 @@ pub static ANTIGRAVITY: AgentSpec = AgentSpec {
     executables: &["agy"],
     tier: Tier::Full,
     root: ".agents",
-    commands: None,
+    // Hub command artifacts; the agent itself now prefers skills.
+    commands: Some(".agents/workflows"),
     instructions: Instructions::AgentsMd,
     mcp: servers(".agents/mcp_config.json", None),
     skills: SHARED_SKILLS,
