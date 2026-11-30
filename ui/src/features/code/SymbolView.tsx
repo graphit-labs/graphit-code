@@ -148,9 +148,14 @@ function RelationList({
           <h2 className="text-base font-semibold">{title}</h2>
           <p className="truncate text-xs text-fg-muted">{hint}</p>
         </div>
-        {control}
         {!state.isPending && !state.isError && <span className="tabular text-sm text-fg-muted">{items.length}</span>}
       </header>
+      {control && (
+        <div className="flex items-center justify-between gap-2 border-b px-3 py-1.5 text-sm text-fg-muted">
+          <span>{t('code.depth')}</span>
+          {control}
+        </div>
+      )}
       {state.isPending ? (
         <SkeletonList rows={2} label={t('common.loading')} className="p-3" />
       ) : state.isError ? (

@@ -57,7 +57,9 @@ graphit memory delete <id>
 
 ## In the web UI
 
-**Project memory** and **Personal memory** browse, search and edit records and show their history.
+**Memory** shows project and personal memories (switch with *This project* / *Personal*): search,
+filter by kind, tag, *Mandatory* or *Important*, read a memory with who wrote it and how it changed,
+and create, edit or delete one (deleting asks first and says what agents lose).
 
 ## Dream (optional)
 

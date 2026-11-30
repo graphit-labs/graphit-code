@@ -93,6 +93,8 @@ Agents see three Hub tools: `graphit_hub_search`, `graphit_hub_read` and `graphi
 
 ## In the web UI
 
-**Hub registry** browses remote catalogs, **Installed libraries** shows what is installed,
-**Project artifacts** and **Publish artifacts** manage what this project authors, and **Code
-contexts** / **Knowledge contexts** list installed indexed contexts.
+With a Broker account, **Hub** has two tabs. **Installed** lists the skills, commands, agents and
+rules installed for the current project (update or remove each) and the code indexes, docs and
+languages installed on this machine. **Catalogue** lists publishers; pick one to see what it shares
+and install an artifact for one of your agents. Code indexes and docs install with
+`graphit hub install-native`, and publishing stays in the CLI.

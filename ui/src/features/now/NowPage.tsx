@@ -254,10 +254,16 @@ function NeedsAttention({ className }: { className?: string }) {
   const blocked = useCatalogue({ blocked: true, status: 'open', limit: 10 })
   const loading = flagged.isPending || blocked.isPending
   const error = flagged.error ?? blocked.error
-  const items = [
-    ...(flagged.data?.items ?? []).filter((i) => i.kind === 'task' && i.status !== 'completed' && i.status !== 'cancelled').map((i) => ({ item: i, reason: 'flagged' as const })),
-    ...(blocked.data?.items ?? []).map((i) => ({ item: i, reason: 'blocked' as const })),
-  ]
+  // A task can be both flagged and blocked: list it once with both reasons.
+  const byId = new Map<string, { item: NonNullable<typeof flagged.data>['items'][number]; flagged: boolean; blocked: boolean }>()
+  for (const item of (flagged.data?.items ?? []).filter((i) => i.kind === 'task' && i.status !== 'completed' && i.status !== 'cancelled')) {
+    byId.set(item.id, { item, flagged: true, blocked: false })
+  }
+  for (const item of blocked.data?.items ?? []) {
+    const known = byId.get(item.id)
+    byId.set(item.id, { item, flagged: known?.flagged ?? false, blocked: true })
+  }
+  const items = [...byId.values()]
   return (
     <Section id="now-attention" title={t('now.attention')} count={loading || error ? undefined : items.length} className={className}>
       {loading ? (
@@ -275,13 +281,14 @@ function NeedsAttention({ className }: { className?: string }) {
       ) : (
         <Card className="border-warning/40">
           <ul className="divide-y">
-            {items.map(({ item, reason }) => (
-              <li key={`${reason}-${item.id}`}>
+            {items.map(({ item, flagged: isFlagged, blocked: isBlocked }) => (
+              <li key={item.id}>
                 <Link to={`/work/tasks/${item.id}`} className="flex items-start gap-3 px-4 py-3 hover:bg-surface-2 focus-visible:-outline-offset-2">
                   <span className="min-w-0 flex-1">
                     <span className="line-clamp-2 font-medium">{item.title}</span>
                     <span className="mt-1 flex items-center gap-2 text-sm text-fg-muted">
-                      {reason === 'flagged' ? <FlagBadge /> : <BlockedBadge />}
+                      {isFlagged && <FlagBadge />}
+                      {isBlocked && <BlockedBadge />}
                       <RelativeTime value={item.updated_at} />
                     </span>
                   </span>

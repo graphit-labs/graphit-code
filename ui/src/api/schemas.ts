@@ -350,12 +350,15 @@ export const memorySearch = z.object({
     hits: z.array(z.object({ current: memory.nullish(), matched: memory, deleted: z.boolean(), score: z.number().optional() })).optional(),
   }),
 })
+/** One change to a memory: who made it and the record before and after. */
+export const memoryRevision = z.object({ actor: z.string(), before: memory.nullish(), after: memory.nullish() })
+export type MemoryRevision = z.infer<typeof memoryRevision>
 export const memoryHistory = z.object({
   actors: actors.optional(),
   native: z.object({
     current: memory.nullish(),
     deleted: z.boolean(),
-    revisions: z.array(memory),
+    revisions: z.array(memoryRevision),
     creation: z.object({ actor: z.string(), memory }).nullish(),
   }),
 })
@@ -391,8 +394,20 @@ export const knowledgeSearch = z.object({
   }),
 })
 export const knowledgeLint = z.object({
-  findings: z.array(z.object({ slug: z.string().nullish(), kind: z.string(), message: z.string().optional() }).passthrough()).optional(),
-}).passthrough()
+  state: z.string(),
+  issue_count: z.number().optional(),
+  findings: z
+    .array(
+      z.object({
+        code: z.string(),
+        severity: z.string(),
+        location: z.object({ slug: z.string().nullish(), source_path: z.string().nullish(), field: z.string().nullish(), line: z.number().nullish() }),
+        message: z.string(),
+      }),
+    )
+    .optional(),
+})
+export type KnowledgeLint = z.infer<typeof knowledgeLint>
 
 // ── Hub (Broker mode) ───────────────────────────────────────────────────────
 export const fileKind = z.enum(['skill', 'command', 'workflow', 'agent', 'rule', 'mcp', 'language', 'power'])

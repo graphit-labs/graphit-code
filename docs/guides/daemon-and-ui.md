@@ -53,18 +53,23 @@ graphit ui --no-open  # print the URL
 ```
 
 Locally it opens without sign-in. When your active account is on a Graphit Broker, the UI signs you
-in through the Broker and shows the projects you can access. Choose the project and version in the
-header.
+in through the Broker and shows the projects you can access. Pick the project in the header; press
+<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>K</kbd> to jump to an area, a project, a session, a symbol, a
+memory or a docs page.
 
-| Area | Pages |
+| Area | What it is for |
 |---|---|
-| Engineering | Workspace, Sessions, Tasks, Live search |
-| Project context | Code intelligence, Knowledge, Project memory, Personal memory |
-| Shared ecosystem | Hub registry, Installed libraries, Project artifacts, Publish artifacts, Code contexts, Knowledge contexts |
-| Operations | Projects, Daemon, Dream |
+| **Now** (home) | What agents are doing in this project: active sessions with progress and next step, tasks in progress, flagged or blocked tasks, recent memories and docs |
+| **Work** | Sessions and tasks: read the plan and the activity, change a task's status, flag it, leave a note or a progress update |
+| **Code** | Search the code, read a symbol's source next to its callers, calls and impact; graph queries under *Advanced query* |
+| **Memory** | Project and personal memories: search, filter, read earlier versions, create, edit and delete |
+| **Docs** | The project's documentation as a wiki, grouped by folder and searchable; *Ask the docs* with a Broker account |
+| **Hub** | With a Broker account: what is installed for this project and machine, and the catalogue to install from |
+| **Status** | Daemon, indexing per project with *Rescan*, local models and the device they run on, Dream, and how to connect an agent |
 
-The Gantt chart of dated tasks is at `/task/gantt`. Live search, when an agent CLI is available,
-runs a temporary agent over selected installed contexts.
+The UI shows only what this daemon offers: Hub and Ask appear with a Broker account, and Status
+shows indexing and models for local daemons. It works offline, in English and Brazilian Portuguese
+(*Preferences* in the header), in light and dark themes, and from phone to wide screens.
 
 ## Linux tray
 

@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { History, Pencil, SearchX, Trash2 } from 'lucide-react'
 import { ApiError } from '@/api/client'
 import { useFeature, useMemory, useMemoryHistory, useMemoryWrite, type MemoryScope } from '@/api/queries'
-import type { Memory } from '@/api/schemas'
+import type { Memory, MemoryRevision } from '@/api/schemas'
 import { Actor } from '@/components/domain'
 import { Markdown } from '@/components/markdown'
 import { SectionTitle } from '@/components/page'
@@ -40,7 +40,7 @@ export function MemoryDetail({ scope, id }: { scope: MemoryScope; id: string }) 
   }
   const item = memory.data
   return (
-    <article className="grid gap-6">
+    <article className="grid grid-cols-[minmax(0,1fr)] gap-6">
       <header className="grid gap-2">
         <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
           <h1 className="min-w-0 flex-1 basis-64 break-words text-xl font-semibold tracking-tight">{item.title}</h1>
@@ -122,7 +122,7 @@ function DeleteMemory({ scope, memory, open, onOpenChange }: { scope: MemoryScop
   )
 }
 
-/** Earlier versions as readable text: what the title and body said, and who changed them. */
+/** How the memory changed, newest first: who changed what, with the old and new text. */
 function Revisions({ scope, id }: { scope: MemoryScope; id: string }) {
   const { t } = useTranslation()
   const history = useMemoryHistory(scope, id)
@@ -149,19 +149,70 @@ function Revisions({ scope, id }: { scope: MemoryScope; id: string }) {
         </p>
       ) : (
         <ol className="grid gap-3">
-          {[...revisions].reverse().map((revision) => (
-            <li key={revision.revision}>
-              <Card className="p-4">
-                <p className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-fg-muted">
-                  <Actor id={revision.updated_by} /> <span aria-hidden>·</span> <RelativeTime value={revision.updated_at} />
-                </p>
-                <p className="font-medium">{revision.title}</p>
-                <p className="mt-1 line-clamp-4 whitespace-pre-wrap text-sm text-fg-muted">{revision.body}</p>
-              </Card>
+          {[...revisions].reverse().map((revision, index) => (
+            <li key={revision.after?.revision ?? `deleted-${index}`}>
+              <Change revision={revision} />
             </li>
           ))}
         </ol>
       )}
     </section>
+  )
+}
+
+function Change({ revision }: { revision: MemoryRevision }) {
+  const { t } = useTranslation()
+  const { before, after } = revision
+  const markers = (m?: Memory | null) =>
+    [m?.attributes.mandatory && t('memory.marker.mandatory'), m?.attributes.important && t('memory.marker.important'), m?.attributes.classification && t(`memory.class.${m.attributes.classification}`)]
+      .filter(Boolean)
+      .join(', ') || '—'
+  const added = after?.tags.filter((tag) => !before?.tags.includes(tag)) ?? []
+  const removed = before?.tags.filter((tag) => !after?.tags.includes(tag)) ?? []
+  return (
+    <Card className="grid gap-2 p-4 text-sm">
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-fg-muted">
+        <Actor id={revision.actor} /> <span aria-hidden>·</span>
+        {after ? <RelativeTime value={after.updated_at} /> : t('memory.history.deleted')}
+      </p>
+      {before && after && before.title !== after.title && (
+        <Field label={t('memory.editor.title')}>
+          <del className="text-fg-muted">{before.title}</del> <span aria-hidden>→</span> <ins className="no-underline">{after.title}</ins>
+        </Field>
+      )}
+      {before && after && before.body !== after.body && (
+        <Field label={t('memory.editor.body')}>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <p className="whitespace-pre-wrap break-words rounded-md bg-danger-soft/50 p-2">
+              <span className="sr-only">{t('memory.history.before')}: </span>
+              {before.body}
+            </p>
+            <p className="whitespace-pre-wrap break-words rounded-md bg-success-soft/50 p-2">
+              <span className="sr-only">{t('memory.history.after')}: </span>
+              {after.body}
+            </p>
+          </div>
+        </Field>
+      )}
+      {(added.length > 0 || removed.length > 0) && (
+        <Field label={t('memory.tags')}>
+          {added.map((tag) => `+#${tag}`).concat(removed.map((tag) => `−#${tag}`)).join('  ')}
+        </Field>
+      )}
+      {before && after && markers(before) !== markers(after) && (
+        <Field label={t('memory.markers')}>
+          <del className="text-fg-muted">{markers(before)}</del> <span aria-hidden>→</span> {markers(after)}
+        </Field>
+      )}
+    </Card>
+  )
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="grid gap-0.5">
+      <span className="text-xs font-medium uppercase tracking-wide text-fg-subtle">{label}</span>
+      <div className="break-words">{children}</div>
+    </div>
   )
 }

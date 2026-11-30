@@ -183,7 +183,7 @@ function MemoryList({ scope, selected, className }: { scope: MemoryScope; select
                   className="grid gap-1.5 px-4 py-3 hover:bg-surface-2 focus-visible:-outline-offset-2 aria-[current=page]:bg-accent-soft/60"
                 >
                   <span className="line-clamp-2 font-medium">{memory.title}</span>
-                  <span className="line-clamp-2 text-sm text-fg-muted">{memory.body.replace(/[#*`>_]/g, '')}</span>
+                  <span className="line-clamp-2 text-sm text-fg-muted">{memory.body.replace(/[#*`>]/g, '')}</span>
                   <span className="flex flex-wrap items-center gap-2 text-sm text-fg-muted">
                     <MemoryBadges memory={memory} compact />
                     <RelativeTime value={memory.updated_at} className="ml-auto" />

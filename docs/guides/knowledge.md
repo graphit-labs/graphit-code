@@ -75,8 +75,8 @@ cloning the repository.
 
 ## In the web UI
 
-**Knowledge** shows the wiki: search, read a page next to its source and references, and ask a
-question. **Knowledge contexts** lists documentation installed from the Hub. **Live search** runs an
-agent across several installed code and docs contexts for questions that span projects.
-
-![Knowledge reader with source and references](../site/assets/code-knowledge.jpg)
+**Docs** shows the wiki: pages grouped by folder, search across them, and each page rendered from
+its markdown with links to other pages kept in the app. *Docs health* lists the lint findings
+(missing metadata, broken links, orphan and stale pages). With a Broker account, *Ask the docs*
+sends a question to your agent CLI and answers with its sources. Documentation installed from the
+Hub is listed under **Hub → Installed**.

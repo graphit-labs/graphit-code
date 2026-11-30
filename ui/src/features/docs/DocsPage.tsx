@@ -15,6 +15,7 @@ import { errorMessage } from '@/lib/errors'
 import { useIsDesktop } from '@/lib/use-media'
 import { cn } from '@/lib/utils'
 import { AskDocs } from './AskDocs'
+import { DocHealth } from './DocHealth'
 import { domainOf, resolveDocLink } from './paths'
 
 /**
@@ -83,7 +84,10 @@ function DocIndex({ selected, className }: { selected?: string; className?: stri
           <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-fg-subtle" />
           <Input type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder={t('docs.search')} aria-label={t('docs.search')} className="pl-8" />
         </div>
-        {ask && <AskDocs />}
+        <div className="flex flex-wrap gap-2">
+          {ask && <AskDocs />}
+          <DocHealth />
+        </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
         {query ? (
@@ -164,7 +168,7 @@ function DocReader({ slug }: { slug: string }) {
   }
   const resolve = (href: string) => resolveDocLink(href, document.source_path, heads.data?.heads ?? [])
   return (
-    <article className="grid gap-6">
+    <article className="grid grid-cols-[minmax(0,1fr)] gap-6">
       <header className="grid gap-1.5 border-b pb-4">
         <p className="flex min-w-0 items-center gap-1 font-mono text-sm text-fg-muted">
           <span className="truncate">{document.source_path ?? document.slug}</span>

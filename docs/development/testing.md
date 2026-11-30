@@ -72,12 +72,12 @@ cargo xtask cargo test --locked -p graphit-ai --lib \
 The release workflow downloads the pinned model files (checked by size and SHA-256) and runs
 `qualify` on Linux.
 
-## Browser and end-to-end scripts
+## End-to-end scripts
 
-`scripts/verify-*.py` and `scripts/native_record_browser_scenario.py` drive an installed build
-through real HTTP/browser journeys (multi-project daemon, AST explorer, record references).
-`scripts/test-record-storage-s3.py` exercises Task/Memory on an S3-compatible endpoint. They are
-not part of `cargo xtask tests`.
+`scripts/verify-daemon-multiproject.py` drives an installed build through a multi-project daemon
+over HTTP, and `scripts/test-record-storage-s3.py` exercises Task/Memory on an S3-compatible
+endpoint. They are not part of `cargo xtask tests`. The web UI is tested with Vitest and Testing
+Library against the mock API (`make ui-test`).
 
 ## Updating generated files
 

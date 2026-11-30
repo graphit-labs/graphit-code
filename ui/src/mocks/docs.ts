@@ -104,6 +104,22 @@ export const docsHandlers = [
     }),
   ),
   http.post(
+    '/api/knowledge/lint',
+    data((body) => {
+      const items = of(body)
+      if (items.length === 0) return HttpResponse.json({ state: 'no_corpus' })
+      const findings = items
+        .filter((doc) => !doc.body.startsWith('---'))
+        .map((doc) => ({
+          code: 'missing_metadata',
+          severity: 'recommendation',
+          location: { slug: doc.slug, source_path: `knowledge-source/path/${doc.source_path}`, field: 'description', line: null, basis: 'published_metadata' },
+          message: 'Set a nonempty description in the authored document metadata',
+        }))
+      return HttpResponse.json({ state: 'published', total_pages: items.length, issue_count: findings.length, findings })
+    }),
+  ),
+  http.post(
     '/api/knowledge/search',
     data((body) => {
       const query = String((body.input as { query?: string } | undefined)?.query ?? '').toLowerCase()

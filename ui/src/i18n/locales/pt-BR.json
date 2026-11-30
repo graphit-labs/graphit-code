@@ -439,6 +439,11 @@
     "noGraph": {
       "title": "Ainda sem grafo de chamadas para esta linguagem",
       "body": "O índice tem este símbolo e seu código, mas nenhuma chamada ou referência entre símbolos neste projeto. Quem chama, chamadas e impacto aparecem quando as linguagens do projeto os fornecem."
+    },
+    "rerankModes": {
+      "config": "Usar configuração",
+      "on": "Ligado",
+      "off": "Desligado"
     }
   },
   "notFound": {
@@ -497,9 +502,12 @@
     "updatedBy": "Atualizada por",
     "tags": "Tags",
     "history": {
-      "title": "Versões anteriores",
-      "none": "Nenhuma versão anterior.",
-      "unchanged": "Sem alterações desde que foi escrita por"
+      "title": "Alterações",
+      "none": "Nenhuma alteração ainda.",
+      "unchanged": "Sem alterações desde que foi escrita por",
+      "deleted": "excluída",
+      "before": "Antes",
+      "after": "Depois"
     },
     "delete": {
       "title": "Excluir esta memória?",
@@ -562,6 +570,16 @@
       "thinking_one": "Lendo a documentação… ({{count}} passo)",
       "thinking_other": "Lendo a documentação… ({{count}} passos)",
       "sources": "Fontes:"
+    },
+    "health": {
+      "title": "Saúde da documentação",
+      "clean": "Documentação em ordem",
+      "count_one": "{{count}} sugestão",
+      "count_other": "{{count}} sugestões",
+      "none": "Nenhum metadado faltando, link quebrado, página órfã ou desatualizada.",
+      "code": {
+        "missing_metadata": "Defina o campo {{field}} no front matter da página."
+      }
     }
   },
   "health": {
@@ -603,7 +621,8 @@
         "failed": "Falhou",
         "no_corpus": "Nada a indexar",
         "unobserved": "Ainda não rodou",
-        "models_unavailable": "Precisa do modelo de embeddings"
+        "models_unavailable": "Precisa do modelo de embeddings",
+        "no_publication": "Aguardando o primeiro índice"
       }
     },
     "models": {
@@ -695,6 +714,15 @@
       "installed": "Instalado",
       "installFailed": "Não foi instalado",
       "cliOnly": "Instalado para todos os projetos com {{command}}."
+    }
+  },
+  "references": {
+    "title": "Registros vinculados",
+    "kind": {
+      "task": "Tarefa",
+      "session": "Sessão",
+      "memory": "Memória",
+      "knowledge": "Documento"
     }
   }
 }

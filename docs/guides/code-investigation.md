@@ -60,8 +60,8 @@ Any file in the project can be read, including languages Graphit does not parse.
 ## Other projects and installed contexts
 
 Every command takes `--project`: a project ID, name, directory, or an installed context
-`id@version`. Indexed code installed from the [Hub](hub.md) (listed in the web UI under **Code
-contexts**) can be queried without cloning it:
+`id@version`. Indexed code installed from the [Hub](hub.md) (listed in the web UI under **Hub →
+Installed**) can be queried without cloning it:
 
 ```bash
 graphit ast search "invoice" --project payments-code@2026.11.1
@@ -70,15 +70,14 @@ graphit ast export --output code.pkg                # package this project's gra
 
 ## In the web UI
 
-`graphit ui` → **Code intelligence**:
+`graphit ui` → **Code**:
 
-- **Relationship map** groups the result by directory, file, language or cluster and shows incoming
-  and outgoing relationships; click a neighbour to keep exploring.
-- **Inspect source & impact** shows an entity's source and the code that may be affected by
-  changing it.
-- **Find & inspect** runs ranked search; **Query lab** runs Cypher (and can draft a query with AI).
-
-![Relationship map around Checkout](../site/assets/code-investigation.jpg)
+- One search box finds symbols by name or by what they do; *Advanced* picks the search mode,
+  similarity metric and rerank.
+- Opening a symbol shows its source with the symbol's lines highlighted, next to **Callers**,
+  **Calls** and **Impact** (everything that reaches it within one to three hops of calls and
+  references). Each symbol has its own link (`/code/symbol/<key>`) to share.
+- **Advanced query** runs read-only Cypher against the project's graph, with examples to start from.
 
 ## Indexing
 

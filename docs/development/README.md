@@ -83,15 +83,26 @@ Details: [Testing](testing.md).
 
 ## UI development
 
+`ui/` is a React 19 + Vite + TypeScript app (Tailwind, Radix, React Query, zod, react-i18next).
+
 ```sh
 npm --prefix ui ci
-GRAPHIT_MCP__PORT=8100 graphit daemon foreground   # the port the dev proxy expects
-make ui-dev                                         # Vite on :5173, proxies /api to :8100
-make ui                                             # rebuild and copy into graphit-app
+make ui-dev                                   # Vite on :5173 with the mock API (no daemon needed)
+GRAPHIT_MCP__PORT=8100 graphit daemon foreground
+GRAPHIT_MCP__PORT=8100 make ui-dev            # Vite on :5173, /api and /auth proxied to that daemon
+make ui-lint ui-test                          # ESLint, Vitest (with the mock API)
+make ui                                       # type-check, build one HTML file, copy into graphit-app
 ```
 
-Commit the regenerated `crates/graphit-app/assets/ui/*` with any UI change; CI checks they match.
-Visual rules: [design system](../specs/design_system.md).
+The mock API (`ui/src/mocks`, MSW) answers with the daemon's real paths and shapes; it serves the
+dev server and the tests and never reaches the built file. In mock mode the account menu has a
+*Mock server* switch for Local/Broker mode and normal, empty, error and no-model data.
+
+Every user-facing string goes into both `ui/src/i18n/locales/en.json` and `pt-BR.json` (a test
+compares the key sets). `make ui` writes the single self-contained
+`crates/graphit-app/assets/ui/index.html` (plus the logo and favicon); commit it with any UI
+change, CI rebuilds it and fails on a difference. Visual rules: [design
+system](../specs/design_system.md).
 
 ## Repository Git hooks
 

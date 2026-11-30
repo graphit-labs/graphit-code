@@ -7,7 +7,6 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
 import { store } from '@/lib/utils'
 import { SETTINGS_KEY as KEY } from './settings'
 
@@ -127,7 +126,16 @@ export function SearchBar({
         <div className="grid content-start gap-1.5">
           <Label htmlFor={`${uid}-rerank`}>{t('code.rerank')}</Label>
           <div className="flex min-h-8 items-center gap-2">
-            <Switch id={`${uid}-rerank`} checked={settings.rerank} onCheckedChange={(rerank) => update({ rerank })} />
+            <Select value={settings.rerank} onValueChange={(v) => update({ rerank: v as SearchSettings['rerank'] })}>
+              <SelectTrigger id={`${uid}-rerank`} className="w-auto min-w-36">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="config">{t('code.rerankModes.config')}</SelectItem>
+                <SelectItem value="on">{t('code.rerankModes.on')}</SelectItem>
+                <SelectItem value="off">{t('code.rerankModes.off')}</SelectItem>
+              </SelectContent>
+            </Select>
             <span className="text-sm text-fg-muted">{t('code.rerankHelp')}</span>
           </div>
         </div>

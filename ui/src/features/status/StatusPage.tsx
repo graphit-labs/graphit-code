@@ -38,12 +38,12 @@ export function StatusPage() {
   return (
     <Page>
       <PageHeader title={t('health.title')} description={t('health.description')} />
-      <div className="grid gap-6 lg:grid-cols-2 lg:items-start">
-        <div className="grid gap-6">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-start">
+        <div className="grid min-w-0 gap-6">
           <DaemonCard full={full} />
           {full && <IndexCard />}
         </div>
-        <div className="grid gap-6">
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-6">
           {full && <ModelsCard />}
           {dream && <DreamCard />}
           <ConnectCard />
@@ -123,7 +123,7 @@ function IndexCard() {
       {local.length === 0 ? (
         <p className="text-sm text-fg-muted">{t('health.index.none')}</p>
       ) : (
-        <ul className="grid gap-4">
+        <ul className="grid grid-cols-[minmax(0,1fr)] gap-4">
           {[...local].sort((a, b) => Number(b.id === current?.id) - Number(a.id === current?.id)).map((project) => (
             <li key={`${project.id}@${project.version}`}>
               <ProjectIndex project={project} />
@@ -147,9 +147,9 @@ function ProjectIndex({ project }: { project: Project }) {
       onError: (error) => toast({ tone: 'danger', title: t('health.index.failed'), description: errorMessage(error, t) }),
     })
   return (
-    <div className="grid gap-2 rounded-lg border p-3">
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-2 rounded-lg border p-3">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="min-w-0 flex-1">
+        <span className="min-w-0 flex-1 basis-48">
           <span className="block truncate font-medium">{project.name}</span>
           <span className="block truncate font-mono text-xs text-fg-muted" title={project.dir ?? undefined}>
             {project.dir} {project.version && `· ${project.version}`}

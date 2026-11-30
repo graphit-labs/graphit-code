@@ -86,12 +86,33 @@ Live catalogue, scoped to the selected installed contexts, and streams its activ
 
 ## Web UI
 
-`ui/` is a React app (Vite, Tailwind, Radix, react-router, zustand) built into one `index.html`
-and committed under `crates/graphit-app/assets/ui/`; `foreground_ui.rs` embeds it. In local mode
-(`source_server/local_ui.rs`) the UI's same-origin loopback requests run with the daemon's own
-credential; with a Broker account, requests go through the cookie-authenticated routers in
-`browser_auth/`. Routes: `/workspace`, `/task/*`, `/ast/*`, `/knowledge/*`, `/memory/*`, `/hub/*`,
-`/live`, `/system/*`. Visual rules: [design system](../specs/design_system.md).
+`ui/` is a React app (React 19, Vite, TypeScript, Tailwind, Radix, react-router, React Query,
+zod, react-i18next) built into one self-contained `index.html` (scripts, styles and fonts inlined)
+and committed under `crates/graphit-app/assets/ui/`; `foreground_ui.rs` embeds it and serves it at
+`/now`, `/work[/sessions|tasks/{id}]`, `/code[/symbol/{key}]`, `/memory[/{scope}/{id}]`,
+`/docs[/{slug}]`, `/hub[/{section}]` and `/status` (`/` redirects to `/now`). Visual rules:
+[design system](../specs/design_system.md).
+
+In local mode (`source_server/local_ui.rs`) the UI's same-origin loopback requests run with the
+daemon's own credential; with a Broker account, requests go through the cookie-authenticated
+routers in `browser_auth/`. Besides the module operations (`/api/{tasks,memory,user-memory,
+knowledge,ast,hub,live}/…`), the UI uses:
+
+| Route | Purpose |
+|---|---|
+| `GET /api/capabilities` | mode (`local`/`broker`) and the features on (`hub`, `live`, `ask`, `dream`, `status`, `task_write`, `memory_write`, `semantic_search`); the UI hides what is off |
+| `GET /api/status` | daemon pid, state and version; configured local models with the last observed outcome and device per slot |
+| `POST /api/index/status`, `/api/index/run` | a project's index phases, and a rescan request |
+| `POST /api/dream/status` | Dream settings and whether its worker is attached |
+| `POST /api/tasks/save`, `/api/tasks/note` | status, flag, note or progress on an existing task or session (`graphit_task_save`/`_note`) |
+| `POST /api/now/web/snapshot` | Now sections; each active session carries its `progress_summary` and `next_step` |
+| `POST /api/ast/symbol` | one symbol by entity key |
+| `POST /api/ast/impact` | what reaches a symbol (or what it reaches) within 1–3 hops of calls and references |
+| `POST /api/knowledge/lint` | docs health findings |
+
+Replies that mention actor ids (task owners and history, comments, memory authors, Now items)
+carry an `actors` map: `{id: {name, kind: person|agent|unknown}}`. The runtime key's actor is
+"Local agents"; the active Local profile is its user; others get a short stable label.
 
 ## Adding things
 
@@ -101,4 +122,5 @@ credential; with a Broker account, requests go through the cookie-authenticated 
   `source_server/agent_calls.rs` (and `role_tool_server/catalog.rs` for roles), then regenerate the
   schema file. CLI-only tools go in `ADMIN_TOOLS` in `source_server.rs`.
 - **Browser route** — a router under `browser_auth/` (Broker mode), the mapping in
-  `source_server/local_ui.rs` (local mode), and new SPA paths in `foreground_ui.rs`.
+  `source_server/local_ui.rs` or a handler in `local_ui/api.rs` (local mode), a feature flag in
+  `/api/capabilities` when it exists in only one mode, and new SPA paths in `foreground_ui.rs`.

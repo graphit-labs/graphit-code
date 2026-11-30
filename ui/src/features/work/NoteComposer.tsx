@@ -1,7 +1,7 @@
 import { useId, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CheckCircle2, Send } from 'lucide-react'
-import { useAddNote } from '@/api/queries'
+import { useAddNote, useFeature } from '@/api/queries'
 import type { CommentKind } from '@/api/schemas'
 import { Button } from '@/components/ui/button'
 import { Input, Textarea } from '@/components/ui/input'
@@ -16,7 +16,11 @@ const KINDS: CommentKind[] = ['note', 'decision', 'problem', 'lesson']
  * Leave a note for the agent on a task, or post a progress update on a session
  * (the task store accepts only progress notes on sessions).
  */
-export function NoteComposer({ id, target }: { id: string; target: 'task' | 'session' }) {
+export function NoteComposer(props: { id: string; target: 'task' | 'session' }) {
+  return useFeature('task_write') ? <Composer {...props} /> : null
+}
+
+function Composer({ id, target }: { id: string; target: 'task' | 'session' }) {
   const { t } = useTranslation()
   const add = useAddNote()
   const uid = useId()

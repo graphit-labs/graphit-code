@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, Flag, Loader2 } from 'lucide-react'
-import { useSaveTask } from '@/api/queries'
+import { useFeature, useSaveTask } from '@/api/queries'
 import type { TaskStatus } from '@/api/schemas'
-import { StatusIcon } from '@/components/domain'
+import { FlagBadge, StatusBadge, StatusIcon } from '@/components/domain'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import {
@@ -21,7 +21,12 @@ import { cn } from '@/lib/utils'
 const STATUSES: TaskStatus[] = ['open', 'in_progress', 'completed', 'cancelled']
 
 /** Status picker for one task. Cancelling asks first, other changes apply at once with Undo. */
-export function StatusMenu({ id, title, status, size = 'md' }: { id: string; title: string; status: TaskStatus; size?: 'sm' | 'md' }) {
+export function StatusMenu(props: { id: string; title: string; status: TaskStatus; size?: 'sm' | 'md' }) {
+  // Without task writes (Broker accounts) the status is shown, not offered as a choice.
+  return useFeature('task_write') ? <StatusChoice {...props} /> : <StatusBadge status={props.status} />
+}
+
+function StatusChoice({ id, title, status, size = 'md' }: { id: string; title: string; status: TaskStatus; size?: 'sm' | 'md' }) {
   const { t } = useTranslation()
   const save = useSaveTask()
   const toast = useToast()
@@ -98,7 +103,12 @@ export function StatusMenu({ id, title, status, size = 'md' }: { id: string; tit
 }
 
 /** Flag toggle: marks a task as needing a human. */
-export function FlagToggle({ id, title, flagged, compact = false }: { id: string; title: string; flagged: boolean; compact?: boolean }) {
+export function FlagToggle(props: { id: string; title: string; flagged: boolean; compact?: boolean }) {
+  if (!useFeature('task_write')) return props.flagged ? <FlagBadge /> : null
+  return <FlagButton {...props} />
+}
+
+function FlagButton({ id, title, flagged, compact = false }: { id: string; title: string; flagged: boolean; compact?: boolean }) {
   const { t } = useTranslation()
   const save = useSaveTask()
   const toast = useToast()

@@ -116,7 +116,8 @@ The helper agents run on a filtered set of the same tools:
 | Scribe (9) | Memory search/get/save/delete, Task find/get/note, references, module skill |
 
 `graphit_git` returns Git status, or the `worktree` or `staged` diff when `diff` is given; only
-the Tracker role has it. **Live search** in the web UI gives its agent AST search/query/schema/source,
-Knowledge search/get/list and `graphit_projects`, scoped to the selected contexts.
+the Tracker role has it. **Live search** (Broker accounts) gives its agent AST
+search/query/schema/source, Knowledge search/get/list and `graphit_projects`, scoped to the
+selected contexts.
 
 The same operations are available from the [CLI](../reference/cli.md).

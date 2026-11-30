@@ -1,116 +1,79 @@
 # Graphit design system
 
-Shared visual and interaction reference for **Graphit Code** (the `ui/` app), **Graphit Broker**
-(administration and sign-in, separate repository) and the **public site** (`docs/site/`). Use it
-when designing a screen, changing a component or reviewing UI work.
+The visual and interaction rules of the Graphit Code web UI (`ui/`). Use it when you design a
+screen, change a component or review UI work. The Graphit Broker administration UI uses the same
+system, copied into its own repository; there is no shared package, so a change to a token or a
+component is made in both.
 
-- [Foundations and tokens](design_system/foundations.md) — color, typography, spacing, layout, motion, icons.
-- [Components and patterns](design_system/patterns.md) — navigation, page compositions, shared primitives, forms, dialogs, states, accessibility.
-- Code routes and app structure: [Servers and CLI → Web UI](../architecture/servers-and-cli.md#web-ui).
+- [Foundations](design_system/foundations.md): colour, type, spacing, radius, elevation, motion,
+  icons, themes.
+- [Components and patterns](design_system/patterns.md): the shell, page layouts, primitives,
+  states, forms and dialogs, accessibility, language.
+- App structure, routes and the API it calls: [Servers and CLI → Web UI](../architecture/servers-and-cli.md#web-ui).
 
-There is no shared component package: each surface implements the rules locally, using the same
-semantic roles.
+## What the UI is for
 
-## Product frame
+Developers who run coding agents use Graphit Code for long stretches, mostly to see what their
+agents produced and to steer them. The areas follow those jobs, not the server's modules:
 
-Graphit surrounds a probabilistic model with an engineering layer: source-backed context,
-durable decisions and resumable work. The UI follows that sequence:
+| Area | Job |
+|---|---|
+| Now | See what agents are doing in this project and what needs a person |
+| Work | Read sessions and tasks; change status, flag, leave a note or a progress update |
+| Code | Find code and read a symbol with its callers, calls and impact |
+| Memory | Recall and curate what agents remember, for the project and for you |
+| Docs | Read and search the project's documentation; ask it questions (Broker) |
+| Hub | Install and maintain context your organisation shares (Broker) |
+| Status | Check the daemon, indexing, models and Dream; connect an agent |
 
-| Stage | Question for the user | Shown |
-|---|---|---|
-| Context | What code, knowledge and prior decisions apply here? | AST/source, Knowledge pages, project/personal Memory |
-| Execution | What are we delivering and what's next? | Sessions, tasks, progress, next steps |
-| Review | What was delivered and why? | Acceptance criteria, history, linked records |
+The UI shows only what the daemon says is available (`GET /api/capabilities`): a feature that is
+off is absent, never a page that fails.
 
-| Surface | Job | Composition |
-|---|---|---|
-| Code | inspect and coordinate engineering work | persistent navigation and project context, catalogues, reading dossiers, investigation tools |
-| Broker admin | govern identity, access and shared services | authorized inventory first, then scoped editors |
-| Broker sign-in | complete one identity step | brand bar, transaction context, one server-rendered form |
-| Site | explain value and adoption | editorial sections, install and docs links |
+## Principles
 
-## Design rules
-
-1. **Start from the work.** Define the user's decision, source of truth and next action before
-   choosing a layout.
-2. **Keep context visible.** Project, version, scope and identity stay visible where they affect
-   an operation. Display names never replace exact identifiers in exact operations.
-3. **Show evidence, not implied confidence.** Statuses, counts and completion come from domain
-   data; illustrative content is labelled.
-4. **Make continuity inspectable.** Intent, progress, next step and decisions are readable
-   across sessions; a chat transcript is not the information architecture.
-5. **Manage density with hierarchy.** Navigation → page purpose → context → primary work →
-   supporting detail. Prefer spacing, alignment and type over extra colors or cards.
-6. **Make state changes legible.** Distinguish selection, editing, pending, confirmed and failed.
-   The backend stays authoritative for permissions and lifecycle.
-7. **One visual language, adapted to the job.** Code is dense, Broker deliberate, the site
-   spacious; roles, mark and interaction rules are shared.
-8. **Preserve access.** Responsive layouts may recompose but keep core actions, readable content
-   and keyboard access.
+1. **Calm and precise.** Neutral greys, one accent colour, four semantic colours. Hierarchy comes
+   from type, spacing and alignment, not from boxes and colour.
+2. **Start from the decision.** Each screen answers one question first (what is running, what
+   changed, what calls this); details sit one step away.
+3. **Plain words.** No raw JSON, internal identifiers or jargon ("revision", "native",
+   "admitted"). Identifiers, paths and code are shown in mono, and only when they help.
+4. **Every view has its states.** Loading (skeletons), empty (what fills it and how), error
+   (what happened, next to the content, with Retry).
+5. **Actions say what they change.** Destructive or hard-to-undo actions confirm and state their
+   impact; others apply at once, confirm next to the action or in a toast, and offer Undo when
+   the server can undo.
+6. **One layout from phone to wide desktop.** No horizontal page scroll from 360 px; long content
+   scrolls inside its own region.
+7. **Keyboard and screen reader first-class.** Every action is reachable by keyboard, focus is
+   always visible, controls are labelled.
 
 ## Brand
 
-Calm, precise, editorial: navy structure (`#142449`), cobalt action (`#3155D9`), cool neutral
-surfaces (`#F3F6FC`), ink text (`#202D45`), teal success (`#16806A`). No ornamental gradients,
-glows, glass effects or stock AI imagery.
+The mark is a pair of opposing brackets ("bounded context") in a rounded tile:
+`ui/public/logo.svg` and `ui/public/favicon.svg`. Use the files; do not redraw the mark. Naming:
+"Graphit" for the umbrella, "Graphit Code" and "Graphit Broker" for the products.
 
-The mark is a pair of opposing brackets ("bounded context"). Use the supplied assets; do not
-redraw it. Product chrome uses a 34 px tile with 8 px radius.
+## Where things live
 
-| Asset | Source |
+| Concern | Source (`ui/src/`) |
 |---|---|
-| Code logo / favicon | `ui/public/logo.svg`, `ui/public/favicon.svg` |
-| Site logo | `docs/site/assets/logo.svg` |
-| Broker favicon | Broker `crates/broker-server/assets/favicon.svg` |
-
-Naming: "Graphit" for the umbrella, "Graphit Code" and "Graphit Broker" for products.
-
-## Source ownership
-
-| Concern | Source |
-|---|---|
-| Code tokens and global CSS | `ui/src/index.css`, `ui/tailwind.config.js` |
-| Code shell and routes | `ui/src/App.tsx`, `components/layout/{AppShell,Sidebar,WorkspaceSelectors,WorkspaceRefresh}.tsx` |
-| Code work-surface primitives | `components/shared/EngineeringUI.tsx`, `engineering.css` |
-| Code dialogs, toasts, selects | `components/shared/ModalPortal.tsx`, `Toast.tsx`, `StyledSelect.tsx` |
-| Code theme | `ui/src/hooks/useTheme.ts` |
-| Site | `docs/site/index.html`, `styles.css`, `site.js` |
-| Broker admin | Broker `crates/broker-presence/assets/admin/index.html` |
-| Broker sign-in | Broker `crates/broker-presence/src/templates/oauth/` |
-
-`components/` paths are relative to `ui/src/`.
-
-## Themes
-
-| Surface | Selector | Persistence |
-|---|---|---|
-| Code | `.dark` / `.light` on the root element | `localStorage['graphit-theme']`, then system preference; `graphit-theme-change` event syncs controls |
-| Broker admin | `body.dark` | `graphit-broker-theme`, default light |
-| Site | `html[data-theme="dark"]` | `graphit-site-theme`, default light |
-| Broker sign-in | light only | — |
-
-Theme preferences are not shared across surfaces.
-
-## Screen brief
-
-Before implementing a new screen, answer:
-
-```text
-User and goal:
-Starting state and prerequisites:
-Project / identity / resource scope:
-Authoritative data and allowed actions:
-Primary action and observable completion:
-Supporting information and progressive disclosure:
-Loading / empty / filtered-empty / error / forbidden / stale states:
-Keyboard, narrow-screen and long-content behavior:
-Existing pattern to reuse; any justified exception:
-```
+| Tokens, theme variables, base styles, markdown prose | `styles/index.css` (contrast checked by `styles/tokens.test.ts`) |
+| Fonts (self-hosted, Latin subsets) | `styles/fonts.css` |
+| Primitives | `components/ui/*` |
+| Shell: rail, top bar, tabs, palette, switcher | `components/shell/*` |
+| Page header, back link, section title | `components/page.tsx` |
+| Domain pieces: status, flag, actor | `components/domain.tsx` |
+| Markdown renderer | `components/markdown.tsx` |
+| Areas | `features/<area>/*` |
+| Routes, capability gate, project and palette state | `app/*` |
+| API client, schemas (zod), hooks (React Query) | `api/*` |
+| Strings (English and Brazilian Portuguese) | `i18n/locales/{en,pt-BR}.json` |
+| Mock API for development and tests | `mocks/*` (never in the built file) |
 
 ## Changing the system
 
-1. Reuse an existing pattern's semantic role and behavior; add a new pattern only when none fits.
-2. Specify keyboard, focus, narrow-screen, both themes, pending/empty/error and long content.
-3. A token or mark change is reviewed on every consuming surface (Code, Broker admin, Broker
-   sign-in, site) and both themes.
-4. Update the token tables and patterns here in the same change as the code.
+1. Reuse a component or pattern before adding one; a new one gets a reason in its doc comment.
+2. Check both themes, both languages, keyboard use, and 375, 900 and 1440 px widths, with long
+   names and long paths.
+3. A token change keeps the contrast test green and is mirrored in the Broker UI.
+4. Update the tables in these pages in the same change.

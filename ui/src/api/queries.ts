@@ -122,12 +122,47 @@ export function useDreamStatus() {
 
 export function useNowSnapshot() {
   const selection = useSelection()
+  const mode = useCapabilities().data?.mode
   return useQuery({
-    queryKey: ['now', selection],
-    queryFn: ({ signal }) => post('/api/now/web/snapshot', { selection }, s.nowSnapshot, signal),
-    enabled: !!selection?.project_dir,
+    queryKey: ['now', mode, selection],
+    queryFn: ({ signal }) =>
+      mode === 'broker' ? brokerNow(selection!, signal) : post('/api/now/web/snapshot', { selection }, s.nowSnapshot, signal),
+    enabled: !!mode && !!selection?.project_dir,
     refetchInterval: 15_000,
   })
+}
+
+/**
+ * Broker accounts have no project snapshot route; the same sections are read from the task,
+ * memory and docs reads the account is allowed. A failed read fails only its section.
+ */
+async function brokerNow(selection: s.Selection, signal: AbortSignal): Promise<s.NowSnapshot> {
+  type Sections = s.NowSnapshot['snapshot']['sections']
+  const ns = (ms: number) => `${ms}000000`
+  const section = <T,>(result: PromiseSettledResult<T[]>) =>
+    result.status === 'fulfilled'
+      ? { availability: 'available' as const, items: result.value.slice(0, 20), total: result.value.length, has_more: result.value.length > 20, error: null }
+      : { availability: 'failed' as const, items: [], total: null, has_more: null, error: 'unavailable' as const }
+  const [sessions, tasks, memories, docs] = await Promise.allSettled([
+    post('/api/tasks/session-heads', { selection }, s.sessionHeads, signal).then((page) =>
+      page.items
+        .filter((h) => h.status === 'in_progress')
+        .map((h) => ({ id: h.id, title: h.title, owner: h.owner ?? '', updated_at: ns(h.updated_at), completed_tasks: h.completed_tasks, total_tasks: h.total_tasks })),
+    ),
+    post('/api/tasks/catalogue', { selection, input: { kind: 'task', status: 'in_progress', limit: 20 } }, s.cataloguePage, signal).then((page) =>
+      page.items.flatMap((i) => (i.kind === 'task' ? [{ id: i.id, session_id: i.session_id, title: i.title, owner: i.owner ?? '', updated_at: ns(i.updated_at) }] : [])),
+    ),
+    post('/api/memory/list', { selection, input: {} }, s.memoryList, signal).then((list) =>
+      [...(list.native.memories ?? [])]
+        .sort((a, b) => b.updated_at - a.updated_at)
+        .map((m) => ({ id: m.id, title: m.title, updated_by: m.updated_by, updated_at: ns(m.updated_at) })),
+    ),
+    post('/api/knowledge/heads', { selection, input: {} }, s.knowledgeHeads, signal).then((heads) =>
+      (heads.native.heads ?? []).map((h) => ({ slug: h.slug, title: h.title, updated_at: h.updated_at })),
+    ),
+  ])
+  const sections: Sections = { sessions: section(sessions), tasks: section(tasks), memories: section(memories), knowledge: section(docs) }
+  return { selection, snapshot: { project_id: selection.project_id ?? '', generated_at: ns(Date.now()), sections } }
 }
 
 export function useSessionHeads() {
@@ -205,8 +240,9 @@ export function useAddNote() {
 
 // ── Code ────────────────────────────────────────────────────────────────────
 
-export type SearchSettings = { mode: s.SearchMode; k: number; metric: 'cosine' | 'l2' | 'dot'; rerank: boolean }
-export const DEFAULT_SEARCH: SearchSettings = { mode: 'hybrid', k: 20, metric: 'cosine', rerank: false }
+/** `rerank: 'config'` leaves the choice to the `search.rerank` setting. */
+export type SearchSettings = { mode: s.SearchMode; k: number; metric: 'cosine' | 'l2' | 'dot'; rerank: 'config' | 'on' | 'off' }
+export const DEFAULT_SEARCH: SearchSettings = { mode: 'hybrid', k: 20, metric: 'cosine', rerank: 'config' }
 
 export function useAstSearch(query: string, settings: SearchSettings) {
   const selection = useSelection()
@@ -223,7 +259,7 @@ export function useAstSearch(query: string, settings: SearchSettings) {
             mode: settings.mode,
             k: settings.k,
             ...(settings.mode === 'fts' ? {} : { metric: settings.metric }),
-            rerank: settings.rerank,
+            ...(settings.rerank === 'config' ? {} : { rerank: settings.rerank === 'on' }),
           },
         },
         s.astSearch,
@@ -498,4 +534,15 @@ export function useHubActions() {
 
 function bindingOf(file: s.InstalledFile) {
   return file.target.kind === 'native_binding' ? { binding: file.target.binding } : {}
+}
+
+/** Docs health (missing metadata, broken links, orphans, stale pages); local daemons only. */
+export function useDocLint() {
+  const selection = useSelection()
+  const local = useCapabilities().data?.mode === 'local'
+  return useQuery({
+    queryKey: ['docs', 'lint', selection],
+    queryFn: ({ signal }) => post('/api/knowledge/lint', { selection }, s.knowledgeLint, signal),
+    enabled: local && !!selection,
+  })
 }

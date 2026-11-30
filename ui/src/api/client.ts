@@ -20,6 +20,8 @@ async function parse<T>(response: Response, schema: z.ZodType<T>): Promise<T> {
     try {
       body = JSON.parse(text)
     } catch {
+      // Some failures (graph query errors) arrive as plain text: show the server's words.
+      if (!response.ok) throw new ApiError(response.status, `http_${response.status}`, text.trim().slice(0, 500))
       throw new ApiError(response.status, 'invalid_response')
     }
   }

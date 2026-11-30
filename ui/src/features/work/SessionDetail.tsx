@@ -19,6 +19,7 @@ import { errorMessage } from '@/lib/errors'
 import { useToast } from '@/components/ui/toast'
 import { Activity } from './Activity'
 import { NoteComposer } from './NoteComposer'
+import { References } from './References'
 import { StatusMenu } from './TaskControls'
 import { TaskDetail, TaskDetailSkeleton } from './TaskDetail'
 
@@ -50,7 +51,7 @@ export function SessionDetail({ id }: { id: string }) {
   const openTitle = record.tasks.find((task) => task.id === openTask)?.title
 
   return (
-    <article className="grid gap-6">
+    <article className="grid grid-cols-[minmax(0,1fr)] gap-6">
       <header className="grid gap-2">
         <div className="flex flex-wrap items-center gap-2 text-sm text-fg-muted">
           <StatusBadge status={record.status} />
@@ -122,6 +123,8 @@ export function SessionDetail({ id }: { id: string }) {
           </Card>
         )}
       </section>
+
+      <References references={record.references} />
 
       <section className="grid gap-3" aria-labelledby="session-activity">
         <SectionTitle id="session-activity">{t('task.activity')}</SectionTitle>

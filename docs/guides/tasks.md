@@ -60,10 +60,12 @@ Writes print `{id, status}`. Fields you do not pass are kept.
 
 ## In the web UI
 
-**Sessions** shows each request with its progress and tasks; **Tasks** shows task details,
-acceptance criteria, notes and history; **Gantt** (`/task/gantt`) places dated tasks on a timeline.
-
-![Task detail with acceptance criteria and linked records](../site/assets/code-evidence.jpg)
+**Now** (the home page) shows the active sessions with their progress and next step, the tasks in
+progress, and the tasks that are flagged or waiting on others. **Work** lists sessions and tasks;
+open one to read its plan, acceptance criteria, notes and history. From there you can change a
+task's status (cancelling asks first), flag it for attention, add a note, decision, problem or
+lesson, or post a progress update with the next step for the agent. These are the same operations
+as `graphit task save` and `graphit task note`.
 
 ## Branches and teams
 

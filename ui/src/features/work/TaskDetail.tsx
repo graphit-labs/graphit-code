@@ -13,6 +13,7 @@ import { SectionTitle } from '@/components/page'
 import { errorMessage } from '@/lib/errors'
 import { Activity } from './Activity'
 import { NoteComposer } from './NoteComposer'
+import { References } from './References'
 import { FlagToggle, StatusMenu } from './TaskControls'
 
 /** Everything about one task, with the human actions: status, flag, note. */
@@ -25,7 +26,7 @@ export function TaskDetail({ id, inSheet = false }: { id: string; inSheet?: bool
 
   const record = task.data
   return (
-    <article className="grid gap-6">
+    <article className="grid grid-cols-[minmax(0,1fr)] gap-6">
       <header className="grid gap-3">
         {/* In a sheet, the sheet's own title names the task. */}
         {!inSheet && <h1 className="text-lg font-semibold leading-snug">{record.title}</h1>}
@@ -105,6 +106,8 @@ export function TaskDetail({ id, inSheet = false }: { id: string; inSheet?: bool
       )}
 
       {record.depends_on.length > 0 && <Dependencies record={record} />}
+
+      <References references={record.references} />
 
       <section className="grid gap-3">
         <SectionTitle>{t('task.activity')}</SectionTitle>

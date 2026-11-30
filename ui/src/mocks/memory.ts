@@ -108,7 +108,7 @@ function routes(base: string, scopeOf: (body: { selection?: { project_id?: strin
         const found = list(body).find((m) => m.id === id)
         if (!found) return fail(404, 'memory_not_found')
         const first = { ...found, revision: 1, title: found.revision > 1 ? `${found.title} (draft)` : found.title, updated_at: found.created_at }
-        const revisions = found.revision > 1 ? [first] : []
+        const revisions = found.revision > 1 ? [{ actor: found.updated_by, operation: { Update: {} }, before: first, after: found }] : []
         return HttpResponse.json(withActors({ native: { creation: { actor: found.created_by, memory: first }, current: found, deleted: false, revisions } }))
       }),
     ),

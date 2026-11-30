@@ -439,6 +439,11 @@
     "noGraph": {
       "title": "No call graph for this language yet",
       "body": "The index has this symbol and its source, but no calls or references between symbols in this project. Callers, calls and impact appear when the project's languages provide them."
+    },
+    "rerankModes": {
+      "config": "Use configuration",
+      "on": "On",
+      "off": "Off"
     }
   },
   "notFound": {
@@ -497,9 +502,12 @@
     "updatedBy": "Updated by",
     "tags": "Tags",
     "history": {
-      "title": "Earlier versions",
-      "none": "No earlier versions.",
-      "unchanged": "Unchanged since it was written by"
+      "title": "Changes",
+      "none": "No changes yet.",
+      "unchanged": "Unchanged since it was written by",
+      "deleted": "deleted",
+      "before": "Before",
+      "after": "After"
     },
     "delete": {
       "title": "Delete this memory?",
@@ -562,6 +570,16 @@
       "thinking_one": "Reading the docs… ({{count}} step)",
       "thinking_other": "Reading the docs… ({{count}} steps)",
       "sources": "Sources:"
+    },
+    "health": {
+      "title": "Docs health",
+      "clean": "Docs look healthy",
+      "count_one": "{{count}} suggestion",
+      "count_other": "{{count}} suggestions",
+      "none": "No missing metadata, broken links, orphans or stale pages.",
+      "code": {
+        "missing_metadata": "Set the page's {{field}} in its front matter."
+      }
     }
   },
   "health": {
@@ -603,7 +621,8 @@
         "failed": "Failed",
         "no_corpus": "Nothing to index",
         "unobserved": "Not run yet",
-        "models_unavailable": "Needs the embedding model"
+        "models_unavailable": "Needs the embedding model",
+        "no_publication": "Waiting for the first index"
       }
     },
     "models": {
@@ -695,6 +714,15 @@
       "installed": "Installed",
       "installFailed": "It wasn't installed",
       "cliOnly": "Installed for every project with {{command}}."
+    }
+  },
+  "references": {
+    "title": "Linked records",
+    "kind": {
+      "task": "Task",
+      "session": "Session",
+      "memory": "Memory",
+      "knowledge": "Doc"
     }
   }
 }
