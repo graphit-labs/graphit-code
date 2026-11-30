@@ -44,43 +44,10 @@ pub mod direct_native_rerank;
 
 pub mod direct_embedding;
 
-pub mod cli_codex;
-pub mod cli_codex_wire;
-pub mod codex_completion;
-
-pub mod cli_claude;
-pub mod cli_claude_wire;
-pub mod cli_cursor;
-pub mod cli_cursor_wire;
-pub mod cli_qwen;
-pub mod cli_qwen_wire;
-
-pub mod cli_grok;
-pub mod cli_grok_wire;
-
-pub mod cli_kiro;
-pub mod cli_kiro_wire;
-
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod knowledge_conversation;
 
-mod cli_acp_support;
-
-pub mod cli_opencode;
-pub mod cli_opencode_wire;
-
-pub mod cli_kimi;
-pub mod cli_kimi_print;
-
-pub mod cli_copilot;
-
-pub mod cli_provider;
-
-pub mod cli_stream;
-pub mod cli_stream_wire;
-
-pub mod cli_antigravity;
-pub mod cli_antigravity_wire;
+pub mod agent;
 
 mod embedding_wire;
 
