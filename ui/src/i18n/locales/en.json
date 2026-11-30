@@ -60,7 +60,8 @@
     "authored_source_not_found": "These files aren't in the project anymore.",
     "authored_file_not_found": "This file isn't in the project anymore.",
     "authored_content_not_text": "This file isn't text, so it can't be shown.",
-    "remote_file_too_large": "This file is too large to show here."
+    "remote_file_too_large": "This file is too large to show here.",
+    "publication_source_not_found": "These files aren't under .graphit/artifacts in this project version."
   },
   "nav": {
     "label": "Main",
@@ -979,7 +980,8 @@
         "latest": "Latest version",
         "latestYes": "Becomes this version",
         "latestNo": "Stays as it is"
-      }
+      },
+      "notAdmin": "Publishing from the web needs this Graphit's owner to name your account a Hub administrator (web_hub_administrators in its auth settings). You can still publish with graphit hub publish."
     }
   },
   "references": {

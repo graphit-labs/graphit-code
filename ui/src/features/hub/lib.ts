@@ -1,6 +1,9 @@
 import { useMemo, useState } from 'react'
 import { useInstalledFiles, useInstalledLibraries, useProjectScope, type Listing } from '@/api/hub'
 import { NATIVE_BINDINGS, type NativeBinding } from '@/api/schemas'
+import type { TFunction } from 'i18next'
+import { ApiError } from '@/api/client'
+import { errorMessage } from '@/lib/errors'
 import { storage, store } from '@/lib/utils'
 
 /* Hub helpers shared by its views. */
@@ -44,4 +47,12 @@ export function useInstalled() {
       has: (l: Listing) => (files.data?.entries ?? []).some(same(l)) || (libraries.data?.entries ?? []).some(same(l)),
     }
   }, [files.data, libraries.data])
+}
+
+/**
+ * Publishing and unpublishing from the web need the daemon's owner to name the account a Hub
+ * administrator; a refusal says so instead of a bare "no permission".
+ */
+export function publishError(error: unknown, t: TFunction): string {
+  return error instanceof ApiError && error.status === 403 ? t('hub.share.notAdmin') : errorMessage(error, t)
 }

@@ -45,7 +45,7 @@ type File = {
   id: string
   version: string
   producer: string
-  target: { kind: 'native_binding'; binding: string } | { kind: 'global_cache' }
+  target: { kind: 'native_binding'; binding: string } | { kind: 'shared_adapter'; adapter: string } | { kind: 'global_cache' }
   source_origin: string
   origin: { transport: 'broker'; provider: string } | null
   alias: null
@@ -54,7 +54,7 @@ type File = {
 }
 const origin = { transport: 'broker' as const, provider: 'organization-broker' }
 const seedFiles = (): File[] => [
-  { artifact_type: 'skill', id: 'release-checklist', version: '1.1.0', producer: PAYMENTS, target: { kind: 'native_binding', binding: 'claude' }, source_origin: 'HubCache', origin, alias: null, entry_name: null, display: display('Release checklist', 'Steps to cut a release', ['release']) },
+  { artifact_type: 'skill', id: 'release-checklist', version: '1.1.0', producer: PAYMENTS, target: { kind: 'shared_adapter', adapter: 'claude' }, source_origin: 'HubCache', origin, alias: null, entry_name: null, display: display('Release checklist', 'Steps to cut a release', ['release']) },
   { artifact_type: 'command', id: 'review', version: '0.9.0', producer: PLATFORM, target: { kind: 'native_binding', binding: 'codex' }, source_origin: 'HubCache', origin, alias: null, entry_name: null, display: display('Review', 'Review the current diff') },
 ]
 const seedCache = (): File[] => [
@@ -112,6 +112,7 @@ export function resetHub() {
 }
 
 type Scope = { kind: 'project' | 'global_cache' }
+const agent = (f: File) => (f.target.kind === 'native_binding' ? f.target.binding : f.target.kind === 'shared_adapter' ? f.target.adapter : undefined)
 const listFor = (scope: Scope | undefined) => (scope?.kind === 'global_cache' ? cache : files)
 const latestOf = (producer: string, id: string) => catalog[producer]?.find((a) => a.id === id)?.latest ?? null
 const outcome = (operation: string, body: Body, extra: Record<string, unknown>) =>
@@ -176,7 +177,10 @@ export const hubHandlers = [
       const version = selection.version === 'latest' ? entry?.latest : selection.version
       if (!entry || !version) return fail(404, 'installation_or_release_not_found')
       const scope = body.scope as Scope
-      const target = scope.kind === 'global_cache' ? ({ kind: 'global_cache' } as const) : ({ kind: 'native_binding', binding: String(body.binding) } as const)
+      // Claude Code shares its folder with other agents, as the daemon reports it.
+      const binding = String(body.binding)
+      const target: File['target'] =
+        scope.kind === 'global_cache' ? { kind: 'global_cache' } : binding === 'claude' ? { kind: 'shared_adapter', adapter: binding } : { kind: 'native_binding', binding }
       const list = listFor(scope).filter((f) => !(f.id === entry.id && JSON.stringify(f.target) === JSON.stringify(target)))
       list.push({ artifact_type: selection.artifact_type, id: entry.id, version, producer: selection.producer, target, source_origin: 'HubCache', origin, alias: null, entry_name: null, display: display(entry.name, entry.description ?? '') })
       if (scope.kind === 'global_cache') cache = list
@@ -189,9 +193,9 @@ export const hubHandlers = [
     data((body) => {
       const scope = body.scope as Scope
       const list = listFor(scope)
-      if (body.id === undefined) {
+      if (body.selection === undefined) {
         const items = list
-          .filter((f) => scope.kind === 'global_cache' || (f.target.kind === 'native_binding' && f.target.binding === body.binding))
+          .filter((f) => scope.kind === 'global_cache' || agent(f) === body.binding)
           .map((f) => {
             const latest = latestOf(f.producer, f.id) ?? f.version
             const item = { artifact_type: f.artifact_type, id: f.id, producer: f.producer, previous_version: f.version, target: f.target, status: 'ok', outcome: { status: 'ok', cache: latest === f.version ? 'Unchanged' : 'Updated', publication: 'Physical(Updated)', version: latest } }
@@ -200,7 +204,9 @@ export const hubHandlers = [
           })
         return HttpResponse.json({ status: 'ok', operation: 'update_all', scope: body.scope, global: scope.kind === 'global_cache', items })
       }
-      const file = list.find((f) => f.id === body.id && (!body.binding || (f.target.kind === 'native_binding' && f.target.binding === body.binding)))
+      const selection = body.selection as { producer: string; id: string } | undefined
+      if (!selection) return fail(400, 'invalid_arguments')
+      const file = list.find((f) => f.id === selection.id && f.producer === selection.producer && (!body.binding || agent(f) === body.binding))
       if (!file) return fail(404, 'installation_or_release_not_found')
       file.version = latestOf(file.producer, file.id) ?? file.version
       return outcome('update', body, { artifact_type: file.artifact_type, id: file.id, version: file.version, producer: file.producer, binding: body.binding })

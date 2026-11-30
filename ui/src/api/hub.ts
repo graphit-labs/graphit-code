@@ -247,8 +247,18 @@ export function useInstalledLibraries() {
   })
 }
 
+/**
+ * The agent a project install was written for: its own folder (`native_binding`) or a folder
+ * several agents share (`shared_adapter`, named after the agent it was installed for). The
+ * machine cache has none.
+ */
+export function agentOf(file: s.InstalledFile): string | undefined {
+  return file.target.kind === 'native_binding' ? file.target.binding : file.target.kind === 'shared_adapter' ? file.target.adapter : undefined
+}
+
 export function bindingOf(file: s.InstalledFile) {
-  return file.target.kind === 'native_binding' ? { binding: file.target.binding } : {}
+  const binding = agentOf(file)
+  return binding ? { binding } : {}
 }
 
 export function useHubActions(scope: Scope | undefined) {
@@ -278,8 +288,18 @@ export function useHubActions(scope: Scope | undefined) {
         ),
       onSettled: invalidate,
     }),
+    // An update is an install of the latest release over the recorded one (same producer).
     update: useMutation({
-      mutationFn: (file: s.InstalledFile) => hubPost('/api/hub/files/update', { scope, artifact_type: file.artifact_type, id: file.id, ...bindingOf(file) }, outcome),
+      mutationFn: (file: s.InstalledFile) =>
+        hubPost(
+          '/api/hub/files/update',
+          {
+            selection: { transport: 'broker', provider, producer: file.producer, artifact_type: file.artifact_type, id: file.id, version: 'latest', exact: false },
+            scope,
+            ...bindingOf(file),
+          },
+          outcome,
+        ),
       onSettled: invalidate,
     }),
     updateAll: useMutation({

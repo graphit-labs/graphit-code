@@ -138,6 +138,21 @@ describe('Hub: installed', () => {
     await waitFor(() => expect(within(list).queryByText('Review')).not.toBeInTheDocument())
   })
 
+  it('updates one artifact to the latest release for its agent', async () => {
+    const user = userEvent.setup()
+    const updates = spy('/api/hub/files/update')
+    renderApp('/hub/installed')
+    const list = await screen.findByRole('list', { name: 'Skills, commands and agents' })
+    const row = within(list).getByText('Review').closest('li')!
+    await user.click(within(row).getByRole('button', { name: 'Update' }))
+    expect(await screen.findByText('Review is at 1.0.0.')).toBeInTheDocument()
+    expect(updates.at(-1)).toMatchObject({
+      selection: { transport: 'broker', provider: 'organization-broker', producer: '01JH0P1A2B3C4D5E6F7G8H9JKM', artifact_type: 'command', id: 'review', version: 'latest', exact: false },
+      scope: { kind: 'project' },
+      binding: 'codex',
+    })
+  })
+
   it('forgets an artifact after saying its files stay', async () => {
     const user = userEvent.setup()
     renderApp('/hub/installed')

@@ -34,7 +34,7 @@ import { errorMessage } from '@/lib/errors'
 import { cn } from '@/lib/utils'
 import { FileView } from './FileView'
 import { BindingSelect, KindBadge, KindIcon } from './kinds'
-import { useBinding } from './lib'
+import { publishError, useBinding } from './lib'
 
 /**
  * Share: what this project publishes on the Broker, the resources it maintains that can be
@@ -248,6 +248,8 @@ function useValidate() {
 function PublicationFields({ draft, onChange, errors, lockIdentity = false }: { draft: PublicationDraft; onChange: (draft: PublicationDraft) => void; errors: Errors; lockIdentity?: boolean }) {
   const { t } = useTranslation()
   const base = useId()
+  // The typed text is kept as is, so a trailing comma can start the next tag.
+  const [tags, setTags] = useState(() => draft.tags.join(', '))
   const set = <K extends keyof PublicationDraft>(key: K, value: PublicationDraft[K]) => onChange({ ...draft, [key]: value })
   return (
     <div className="grid gap-3">
@@ -269,8 +271,9 @@ function PublicationFields({ draft, onChange, errors, lockIdentity = false }: { 
         <Field id={`${base}-tags`} label={t('hub.share.form.tags')} hint={t('hub.share.form.tagsHint')}>
           <Input
             id={`${base}-tags`}
-            value={draft.tags.join(', ')}
-            onChange={(e) =>
+            value={tags}
+            onChange={(e) => {
+              setTags(e.target.value)
               set(
                 'tags',
                 e.target.value
@@ -278,7 +281,7 @@ function PublicationFields({ draft, onChange, errors, lockIdentity = false }: { 
                   .map((tag) => tag.trim())
                   .filter(Boolean),
               )
-            }
+            }}
           />
         </Field>
         <Field id={`${base}-author`} label={t('hub.share.form.author')}>
@@ -342,7 +345,7 @@ function PublishDialog({ resource, onClose }: { resource: AuthoredResource; onCl
           </DialogHeader>
           <DialogBody className="grid gap-4">
             <PublicationFields draft={draft} onChange={setDraft} errors={errors} lockIdentity />
-            {files.isError && <ErrorState compact title={t('hub.share.failed')} message={errorMessage(files.error, t)} />}
+            {files.isError && <ErrorState compact title={t('hub.share.failed')} message={publishError(files.error, t)} />}
           </DialogBody>
           <DialogFooter>
             <Button type="button" variant="secondary" onClick={onClose}>
@@ -488,7 +491,7 @@ function UploadPackage() {
                 ))}
               </dl>
             )}
-            {upload.isError && <ErrorState compact title={t('hub.share.failed')} message={errorMessage(upload.error, t)} />}
+            {upload.isError && <ErrorState compact title={t('hub.share.failed')} message={publishError(upload.error, t)} />}
             <div className="flex flex-wrap justify-end gap-2">
               {index > 0 && (
                 <Button type="button" variant="secondary" disabled={upload.isPending} onClick={() => setStep(STEPS[index - 1]!)}>

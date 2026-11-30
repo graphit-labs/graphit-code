@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { BookOpenText, Boxes, Eye, Library, MessagesSquare, MoreHorizontal, RefreshCw, Trash2, Unlink } from 'lucide-react'
-import { isContext, useHubActions, useInstalledFile, useInstalledFiles, useInstalledLibraries, useProjectScope, type ContextRef, type Scope, type UpdateAll } from '@/api/hub'
+import { agentOf, isContext, useHubActions, useInstalledFile, useInstalledFiles, useInstalledLibraries, useProjectScope, type ContextRef, type Scope, type UpdateAll } from '@/api/hub'
 import { useFeature } from '@/api/queries'
 import type { InstalledFile, InstalledLibrary } from '@/api/schemas'
 import { SectionTitle } from '@/components/page'
@@ -70,8 +70,8 @@ function Files({ scope }: { scope: Scope | undefined }) {
   const toast = useToast()
   const [confirm, setConfirm] = useState<{ file: InstalledFile; action: 'remove' | 'forget' } | null>(null)
   const [preview, setPreview] = useState<string | null>(null)
-  const agentOf = (file: InstalledFile) =>
-    file.target.kind === 'native_binding' ? t(`hub.bindings.${file.target.binding}`, { defaultValue: file.target.binding }) : t('hub.installed.allAgents')
+  const agentLabel = (file: InstalledFile) =>
+    agentOf(file) ? t(`hub.bindings.${agentOf(file)}`, { defaultValue: agentOf(file) }) : t('hub.installed.allAgents')
 
   if (!scope) {
     return (
@@ -83,7 +83,7 @@ function Files({ scope }: { scope: Scope | undefined }) {
   if (files.isPending) return <SkeletonList rows={3} label={t('common.loading')} />
   if (files.isError) return <ErrorState message={errorMessage(files.error, t)} onRetry={() => void files.refetch()} retrying={files.isFetching} />
   const entries = files.data.entries
-  const bindings = [...new Set(entries.flatMap((f) => (f.target.kind === 'native_binding' ? [f.target.binding] : [])))]
+  const bindings = [...new Set(entries.flatMap((f) => agentOf(f) ?? []))]
 
   const reportAll = (result: UpdateAll) => {
     const done = result.items.filter((i) => i.status === 'ok').length
@@ -162,7 +162,7 @@ function Files({ scope }: { scope: Scope | undefined }) {
                           {file.source_origin !== 'HubCache' && <Badge tone="warning">{t('hub.installed.fromProject')}</Badge>}
                         </span>
                         <span className="mt-0.5 block text-sm text-fg-muted">
-                          {t('hub.installed.forAgent', { agent: agentOf(file) })}
+                          {t('hub.installed.forAgent', { agent: agentLabel(file) })}
                           {file.display?.description ? ` · ${file.display.description}` : ''}
                         </span>
                       </span>
@@ -221,8 +221,8 @@ function Files({ scope }: { scope: Scope | undefined }) {
           title={confirm.action === 'remove' ? t('hub.installed.removeTitle', { name: nameOf(confirm.file) }) : t('hub.installed.forgetTitle', { name: nameOf(confirm.file) })}
           impact={
             confirm.action === 'remove'
-              ? t(scope.kind === 'global_cache' ? 'hub.installed.removeCacheImpact' : 'hub.installed.removeImpact', { agent: agentOf(confirm.file) })
-              : t('hub.installed.forgetImpact', { agent: agentOf(confirm.file) })
+              ? t(scope.kind === 'global_cache' ? 'hub.installed.removeCacheImpact' : 'hub.installed.removeImpact', { agent: agentLabel(confirm.file) })
+              : t('hub.installed.forgetImpact', { agent: agentLabel(confirm.file) })
           }
           confirmLabel={confirm.action === 'remove' ? t('hub.installed.remove') : t('hub.installed.forget')}
           pending={actions[confirm.action].isPending}

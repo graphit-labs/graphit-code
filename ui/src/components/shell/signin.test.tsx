@@ -28,3 +28,24 @@ describe('Broker sign-in', () => {
     vi.unstubAllGlobals()
   })
 })
+
+describe('Broker session that ends while the app is open', () => {
+  it('replaces the app with the sign-in page after a read answers 401', async () => {
+    localStorage.setItem('graphit.mock.mode', 'broker')
+    let signedIn = true
+    server.use(
+      http.get('/auth/session', () =>
+        signedIn
+          ? HttpResponse.json({ provider: 'company', username: 'ana.souza', subject: 's', expires_at: null })
+          : HttpResponse.json({ error: 'session unavailable' }, { status: 401 }),
+      ),
+      http.get('/auth/providers', () => HttpResponse.json({ providers: ['company'] })),
+      http.post('/api/hub/installed/native', () => {
+        signedIn = false
+        return HttpResponse.json({ error: 'session unavailable' }, { status: 401 })
+      }),
+    )
+    renderApp('/hub/installed')
+    expect(await screen.findByRole('button', { name: 'Sign in with company' })).toBeInTheDocument()
+  })
+})

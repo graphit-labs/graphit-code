@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { BookOpenText, ChevronDown, Download, EyeOff, MessagesSquare, RefreshCw, Terminal } from 'lucide-react'
-import { isContext, useHubActions, useHubProvider, useProjectScope, usePublish, useRemoteFile, type Listing } from '@/api/hub'
+import { agentOf, isContext, useHubActions, useHubProvider, useProjectScope, usePublish, useRemoteFile, type Listing } from '@/api/hub'
 import { useFeature } from '@/api/queries'
 import type { InstalledFile, InstalledLibrary } from '@/api/schemas'
 import { Markdown } from '@/components/markdown'
@@ -19,7 +19,7 @@ import { errorMessage } from '@/lib/errors'
 import { ContextReader } from './ContextReader'
 import { FileView } from './FileView'
 import { BindingSelect, KindBadge } from './kinds'
-import { mainFile, useBinding, type Installed } from './lib'
+import { mainFile, publishError, useBinding, type Installed } from './lib'
 
 /**
  * One shared artifact: what it is, its versions, and the two ways to use it. Code indexes and
@@ -162,7 +162,7 @@ function InstallFile({ listing, version, installed }: { listing: Listing; versio
   const [binding, setBinding] = useBinding()
   const { install, update } = useHubActions(scope)
   const toast = useToast()
-  const current = installed.find((f) => f.target.kind === 'native_binding' && f.target.binding === binding)
+  const current = installed.find((f) => agentOf(f) === binding)
   const behind = current && listing.latest && current.version !== listing.latest
   return (
     <Card className="grid gap-3 p-4">
@@ -176,7 +176,7 @@ function InstallFile({ listing, version, installed }: { listing: Listing; versio
             <li key={JSON.stringify(f.target)} className="flex flex-wrap items-center gap-2">
               <Badge tone="success">{t('hub.install.installedVersion', { version: f.version })}</Badge>
               <span className="text-fg-muted">
-                {f.target.kind === 'native_binding' ? t('hub.install.forAgent', { agent: t(`hub.bindings.${f.target.binding}`, { defaultValue: f.target.binding }) }) : t('hub.install.machineCache')}
+                {agentOf(f) ? t('hub.install.forAgent', { agent: t(`hub.bindings.${agentOf(f)}`, { defaultValue: agentOf(f) }) }) : t('hub.install.machineCache')}
               </span>
             </li>
           ))}
@@ -284,7 +284,7 @@ function Unpublish({ listing, version }: { listing: Listing; version: string }) 
                   })
                   setTarget(null)
                 },
-                onError: (error) => toast({ tone: 'danger', title: t('hub.unpublish.failed'), description: errorMessage(error, t) }),
+                onError: (error) => toast({ tone: 'danger', title: t('hub.unpublish.failed'), description: publishError(error, t) }),
               },
             )
           }

@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useEffect, useState, type ReactNode } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { LogIn } from 'lucide-react'
 import { z } from 'zod'
@@ -23,6 +23,24 @@ const login = z.object({ authorization_url: z.string().url() })
 export function SignInGate({ children }: { children: ReactNode }) {
   const caps = useCapabilities()
   const session = useQuery({ ...sessionQuery, enabled: caps.data?.mode === 'broker' })
+  const client = useQueryClient()
+  // A session that ends while the app is open (expiry, sign-out elsewhere) shows up as a 401 on
+  // some read or action: check the session again, so the sign-in page replaces the app.
+  useEffect(() => {
+    if (caps.data?.mode !== 'broker') return
+    const expired = (error: unknown) => error instanceof ApiError && error.status === 401
+    const recheck = (event: { type: string; action?: { type: string; error?: unknown }; query?: { queryKey: readonly unknown[] } }) => {
+      // The session read itself answering 401 is what shows the sign-in page; never loop on it.
+      if (event.query?.queryKey[0] === 'auth') return
+      if (event.type === 'updated' && event.action?.type === 'error' && expired(event.action.error)) void client.invalidateQueries({ queryKey: sessionQuery.queryKey })
+    }
+    const queries = client.getQueryCache().subscribe(recheck)
+    const mutations = client.getMutationCache().subscribe(recheck)
+    return () => {
+      queries()
+      mutations()
+    }
+  }, [caps.data?.mode, client])
   if (caps.data?.mode !== 'broker') return <>{children}</>
   if (session.isError && session.error instanceof ApiError && session.error.status === 401) return <SignIn />
   return <>{children}</>

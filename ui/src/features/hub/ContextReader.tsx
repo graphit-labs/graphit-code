@@ -12,6 +12,7 @@ import { CodeView } from '@/features/code/CodeView'
 import { SymbolIcon } from '@/features/code/SymbolIcon'
 import { domainOf, resolveDocLink } from '@/features/docs/paths'
 import { errorMessage } from '@/lib/errors'
+import { cn } from '@/lib/utils'
 
 /**
  * Reads a shared code index or docs set in place: search it, open a symbol's source or a page.
@@ -209,7 +210,8 @@ function PagePane({ context, slug, onOpen, onBack }: { context: ContextRef; slug
       ) : (
         <article className="grid min-w-0 gap-3">
           <header className="border-b pb-2">
-            <h3 id="hub-page-title" ref={heading} tabIndex={-1} className="text-md font-semibold outline-none">
+            {/* Pages usually open with their own title; then the heading only names the region. */}
+            <h3 id="hub-page-title" ref={heading} tabIndex={-1} className={cn('text-md font-semibold outline-none', document.body.trimStart().startsWith('# ') && 'sr-only')}>
               {document.title}
             </h3>
             {document.source_path && <p className="truncate font-mono text-xs text-fg-muted">{document.source_path}</p>}
