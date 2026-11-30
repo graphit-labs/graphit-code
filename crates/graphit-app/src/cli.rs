@@ -264,21 +264,12 @@ fn style_command_help(mut command: clap::Command, family: &str) -> clap::Command
                 .visible_alias("project")
         });
     }
-    let k_id = command
-        .get_arguments()
-        .find(|a| a.get_long() == Some("k"))
-        .map(|a| a.get_id().clone());
-    if let Some(id) = k_id {
-        command = command.mut_arg(id, |arg| {
-            arg.long("top-k").value_name("COUNT").visible_alias("k")
-        });
-    }
     let names = command
         .get_arguments()
         .filter_map(|a| {
             let name = match a.get_long()? {
                 "project-dir" | "global-dir" | "source-dir" | "source-project" => "DIRECTORY",
-                "top-k" | "limit" | "page-size" => "COUNT",
+                "limit" | "page-size" => "COUNT",
                 "agent" => "AGENT",
                 "project-id" | "target-id" | "target-project-id" | "target-user-id" | "task"
                 | "session" => "ID",
@@ -371,7 +362,7 @@ mod presentation_tests {
         let mut inventory = Vec::new();
         paths(&parser, vec!["graphit".into()], &mut inventory);
         assert!(
-            inventory.len() >= 133,
+            inventory.len() >= 114,
             "incomplete inventory: {}",
             inventory.len()
         );
@@ -409,14 +400,12 @@ mod presentation_tests {
                     .is_ok()
             );
         }
-        for flag in ["--top-k", "--k"] {
-            assert!(
-                parser
-                    .clone()
-                    .try_get_matches_from(["graphit", "ast", "search", "test", flag, "5"])
-                    .is_ok()
-            );
-        }
+        assert!(
+            parser
+                .clone()
+                .try_get_matches_from(["graphit", "ast", "search", "test", "--limit", "5"])
+                .is_ok()
+        );
         for flag in ["--project-id", "--project"] {
             assert!(
                 parser
