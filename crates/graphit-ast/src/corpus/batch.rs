@@ -323,7 +323,11 @@ pub fn vectors(
     original.check()?;
     validate_schema(batch.schema().as_ref())?;
     let schema = native_nn_schema(model).map_err(io::Error::other)?;
-    if batch.schema().field_with_name(VECTOR).ok() != Some(vector_fields(model)?.field(0)) {
+    if !batch
+        .schema()
+        .field_with_name(VECTOR)
+        .is_ok_and(|field| super::same_vectors(field, model))
+    {
         return Ok(RecordBatch::new_empty(schema));
     }
     let ids = array::<FixedSizeBinaryArray>(batch, "vector_id")?;

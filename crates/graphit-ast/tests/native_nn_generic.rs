@@ -356,6 +356,47 @@ queries:
     .await?;
     let rows = matches.rows(&original)?;
     assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 2);
+    // Vectors stay valid when only the descriptor changes; another vector ID does not.
+    let revised = NativeNnModel {
+        revision: "two",
+        ..model()
+    };
+    let field = published.schema().field_with_name("vector")?.clone();
+    assert!(graphit_ast::corpus::same_vectors(&field, &revised));
+    let found = query_corpus_nn(
+        &published,
+        &revised,
+        &vectors[0],
+        2,
+        NativeNnMetric::L2,
+        &original,
+    )
+    .await?;
+    assert_eq!(
+        found
+            .rows(&original)?
+            .iter()
+            .map(RecordBatch::num_rows)
+            .sum::<usize>(),
+        2
+    );
+    let other = NativeNnModel {
+        vector_id: [92; 32],
+        ..model()
+    };
+    assert!(!graphit_ast::corpus::same_vectors(&field, &other));
+    assert!(matches!(
+        query_corpus_nn(
+            &published,
+            &other,
+            &vectors[0],
+            2,
+            NativeNnMetric::L2,
+            &original
+        )
+        .await,
+        Err(NativeNnQueryError::Payload(NativeNnError::SchemaMismatch))
+    ));
     for row_batch in rows {
         validate_native_nn(row_batch, &model(), &original)?;
         assert!(

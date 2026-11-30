@@ -129,12 +129,10 @@ pub async fn query_corpus_nn(
     if k == 0 || query.len() as u64 != model.dimensions || query.iter().any(|v| !v.is_finite()) {
         return Err(NativeNnQueryError::InvalidQuery);
     }
-    let expected = crate::corpus::vector_fields(model).map_err(NativeNnQueryError::Operation)?;
-    if snapshot
+    if !snapshot
         .schema()
         .field_with_name(crate::corpus::VECTOR)
-        .ok()
-        != Some(expected.field(0))
+        .is_ok_and(|field| crate::corpus::same_vectors(field, model))
     {
         return Err(NativeNnQueryError::Payload(NativeNnError::SchemaMismatch));
     }

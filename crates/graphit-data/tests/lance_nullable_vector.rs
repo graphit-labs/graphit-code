@@ -143,6 +143,61 @@ fn vector_fields(name: &str, dimensions: i32) -> Arc<Schema> {
 }
 
 #[tokio::test]
+async fn vector_metadata_is_replaced_in_place_without_dropping_vectors() -> TestResult {
+    use arrow_array::{FixedSizeListArray, types::Float32Type};
+    let temp = tempfile::tempdir()?;
+    let uri = temp.path().join("described.lance");
+    let uri = uri.to_str().unwrap();
+    let described = |revision: &str| {
+        vector_fields("vector", 2)
+            .field(0)
+            .clone()
+            .with_metadata([("revision".to_owned(), revision.to_owned())].into())
+    };
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Utf8, false),
+        described("old"),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(StringArray::from(vec!["first"])),
+            Arc::new(
+                FixedSizeListArray::from_iter_primitive::<Float32Type, _, _>(
+                    vec![Some(vec![Some(1.), Some(0.)])],
+                    2,
+                ),
+            ),
+        ],
+    )?;
+    LanceModuleStore::create(uri, schema.clone(), vec![batch]).await?;
+    let base = LanceBranchStore::open(uri, schema, None)
+        .await?
+        .capture_target(None)
+        .await?;
+    let original = original(Cancellation::default());
+    let wanted = described("new");
+    let replaced = base
+        .replace_field_metadata("vector", wanted.metadata(), &original)
+        .await?;
+    assert_eq!(replaced.version(), base.version() + 1);
+    assert_eq!(replaced.schema().field_with_name("vector")?, &wanted);
+    let batches: Vec<RecordBatch> = replaced
+        .scan()
+        .try_into_stream()
+        .await?
+        .try_collect()
+        .await?;
+    assert_eq!(batches[0].column_by_name("vector").unwrap().null_count(), 0);
+    assert!(
+        base.replace_field_metadata("missing", wanted.metadata(), &original)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn real_vector_index_is_retained_and_searches_later_unindexed_rows() -> TestResult {
     use arrow_array::{FixedSizeListArray, Float32Array, types::Float32Type};
     use lance::index::{DatasetIndexExt, vector::VectorIndexParams};

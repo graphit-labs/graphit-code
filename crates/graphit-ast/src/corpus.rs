@@ -91,6 +91,18 @@ pub fn vector_fields(model: &crate::native_nn::NativeNnModel<'_>) -> io::Result<
     ])))
 }
 
+/// Whether the corpus vector field holds `model`'s vectors: the same vector ID and
+/// dimensions. Other descriptor metadata (model ID, revision) may differ.
+pub fn same_vectors(field: &Field, model: &crate::native_nn::NativeNnModel<'_>) -> bool {
+    const VECTOR_ID: &str = "graphit.ast.nn.vector_id";
+    vector_fields(model).is_ok_and(|wanted| {
+        let wanted = wanted.field(0);
+        field.data_type() == wanted.data_type()
+            && field.is_nullable()
+            && field.metadata().get(VECTOR_ID) == wanted.metadata().get(VECTOR_ID)
+    })
+}
+
 /// The actual model descriptor retained on the nullable vector field.
 pub fn model(schema: &Schema) -> io::Result<Option<crate::native_nn::NativeNnModel<'_>>> {
     let Ok(field) = schema.field_with_name(VECTOR) else {

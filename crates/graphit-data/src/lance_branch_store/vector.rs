@@ -3,7 +3,7 @@ use super::{BranchError, BranchSnapshot, StrictCommit};
 use arrow_schema::{DataType, Schema};
 use graphit_core::file_io::SnapshotContext;
 use lance::{Dataset, dataset::NewColumnTransform, dataset::builder::DatasetBuilder};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 fn check(original: &SnapshotContext) -> Result<(), BranchError> {
     original
@@ -76,6 +76,28 @@ impl BranchSnapshot {
             return Err(BranchError::SchemaMismatch);
         }
         self.drop_columns(&[column], original).await
+    }
+
+    /// Replace one field's metadata in place. Data, vectors and indices stay.
+    pub async fn replace_field_metadata(
+        &self,
+        column: &str,
+        metadata: &HashMap<String, String>,
+        original: &Arc<SnapshotContext>,
+    ) -> Result<Self, BranchError> {
+        if self.schema.field_with_name(column).is_err() {
+            return Err(BranchError::SchemaMismatch);
+        }
+        let mut dataset = self.vector_evolution_dataset(original).await?;
+        check(original)?;
+        dataset
+            .update_field_metadata()
+            .replace(
+                column,
+                metadata.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+            )?
+            .await?;
+        self.evolved_vector_snapshot(dataset)
     }
 
     pub(crate) async fn drop_columns(

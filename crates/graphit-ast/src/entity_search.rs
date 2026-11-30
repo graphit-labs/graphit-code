@@ -51,7 +51,6 @@ impl EntitySearch {
         model: &crate::native_nn::NativeNnModel<'_>,
     ) -> io::Result<Option<graphit_data::lance_branch_store::BranchSnapshot>> {
         self.original.check()?;
-        let expected = crate::corpus::vector_fields(model)?;
         match self
             .corpus
             .schema()
@@ -59,7 +58,9 @@ impl EntitySearch {
             .ok()
         {
             None => Ok(None),
-            Some(field) if field == expected.field(0) => Ok(Some(self.corpus.clone())),
+            Some(field) if crate::corpus::same_vectors(field, model) => {
+                Ok(Some(self.corpus.clone()))
+            }
             Some(_) => Err(io::Error::other(
                 graphit_data::lance_branch_store::BranchError::SchemaMismatch,
             )),

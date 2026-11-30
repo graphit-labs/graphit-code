@@ -149,10 +149,20 @@ impl ForegroundAstSources {
                     if let Ok(actual) = corpus.schema().field_with_name(corpus::VECTOR)
                         && actual != wanted.field(0)
                     {
-                        corpus = corpus
-                            .drop_vector(corpus::VECTOR, original)
-                            .await
-                            .map_err(err)?;
+                        // The same vectors under a new descriptor keep their data;
+                        // a different vector space is withdrawn and re-embedded.
+                        corpus = if corpus::same_vectors(actual, &model) {
+                            corpus
+                                .replace_field_metadata(
+                                    corpus::VECTOR,
+                                    wanted.field(0).metadata(),
+                                    original,
+                                )
+                                .await
+                        } else {
+                            corpus.drop_vector(corpus::VECTOR, original).await
+                        }
+                        .map_err(err)?;
                         version = Some(corpus.version());
                         schema_postcheck(corpus.version(), recheck())?;
                     }
