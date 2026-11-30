@@ -1,0 +1,6 @@
+# Secrets and state created by the setup steps.
+.env
+broker/*
+!broker/config.yaml
+repos/
+first-admin-password
