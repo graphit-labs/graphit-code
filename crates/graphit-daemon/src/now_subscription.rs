@@ -22,6 +22,7 @@ use std::{
     fmt,
     io::{self, Write},
     num::NonZeroUsize,
+    time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
 
@@ -428,7 +429,8 @@ pub fn decode_now_snapshot(
 impl NowSubscription<'_, '_> {
     /// Each result replaces the whole view. Every error withdraws the old view and
     /// ends this owner; callers must remove their previous displayed snapshot.
-    /// Liveness is WebSocket ping/pong: reading answers the Broker's pings.
+    /// Liveness is WebSocket ping/pong: reading answers the Broker's pings, and a
+    /// connection silent for [`IDLE`] fails as an abnormal closure the caller reconnects.
     pub async fn next(&mut self) -> Result<RemoteNowSnapshot, NowSubscriptionError> {
         let mut socket = self
             .socket
@@ -436,7 +438,7 @@ impl NowSubscription<'_, '_> {
             .ok_or(NowSubscriptionError::Closed(1000))?;
         loop {
             admitted(self.service, self.original)?;
-            let received = socket.receive().await;
+            let received = receive_live(&mut socket, IDLE).await;
             admitted(self.service, self.original)?;
             match received? {
                 WebSocketRead::Message(Message::Text(text)) => {
@@ -477,6 +479,22 @@ impl NowSubscription<'_, '_> {
         let result = socket.close(CloseCode::Normal).await;
         admitted(self.service, self.original)?;
         result.map_err(Into::into)
+    }
+}
+
+/// The Broker pings every TTL/3. Its TTL is not known here, so a connection silent
+/// for this fixed bound is treated as dead.
+const IDLE: Duration = Duration::from_secs(60);
+
+/// One read that fails as an abnormal closure (1006) when no frame, ping included,
+/// arrives within `idle`.
+async fn receive_live(
+    socket: &mut BoundedWebSocket<'_>,
+    idle: Duration,
+) -> Result<WebSocketRead, NowSubscriptionError> {
+    match socket.receive_until(Instant::now() + idle).await? {
+        WebSocketRead::Wakeup => Err(NowSubscriptionError::Closed(1006)),
+        read => Ok(read),
     }
 }
 
@@ -934,5 +952,70 @@ mod tests {
             ));
         }
         assert!(decode_now_snapshot(&valid, project, None, Some("*"), n(65536)).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_silent_connection_fails_as_an_abnormal_closure() {
+        use axum::{Router, extract::ws::WebSocketUpgrade, routing::get};
+        use graphit_http::{
+            client::{ClientPolicy, Limits},
+            websocket::WebSocketLimits,
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        // The server accepts and then never sends a frame, ping included.
+        let router = Router::new().route(
+            "/",
+            get(|upgrade: WebSocketUpgrade| async move {
+                upgrade
+                    .on_upgrade(|mut socket| async move { while socket.recv().await.is_some() {} })
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let client = WebSocketClient::new(
+            ClientPolicy {
+                origin: &origin,
+                allow_loopback_http: true,
+                proxy: None,
+                additional_roots: &[],
+            },
+            Limits {
+                request_body_bytes: 65536,
+                response_body_bytes: 65536,
+                url_bytes: 2048,
+                header_bytes: 16384,
+                header_count: 32,
+                max_in_flight: 4,
+                max_idle_per_host: 2,
+                idle_timeout: Duration::from_secs(5),
+                max_certificates: 2,
+                max_certificate_bytes: 8192,
+            },
+            WebSocketLimits {
+                frame_bytes: n(65536),
+                message_bytes: n(65536),
+                send_bytes: n(65536),
+            },
+        )
+        .unwrap();
+        let cancellation = Cancellation::default();
+        let mut socket = client
+            .connect(
+                &origin,
+                HeaderMap::new(),
+                NetworkRequestContext::with_deadline(
+                    Some(Instant::now() + Duration::from_secs(30)),
+                    &cancellation,
+                ),
+            )
+            .await
+            .unwrap();
+        let started = Instant::now();
+        assert!(matches!(
+            receive_live(&mut socket, Duration::from_millis(50)).await,
+            Err(NowSubscriptionError::Closed(1006))
+        ));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        server.abort();
     }
 }
