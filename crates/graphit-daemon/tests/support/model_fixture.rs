@@ -112,9 +112,10 @@ impl Fixture {
         Self::from_bundle(directory, task, None, original)
     }
     /// Real pinned artifact, required explicitly by native integration cases.
+    /// Copying and hashing up to 1.2 GB in an unoptimized build needs minutes.
     pub fn actual(task: TaskKind) -> Self {
         let original = Arc::new(SnapshotContext::new(
-            Instant::now() + Duration::from_secs(30),
+            Instant::now() + Duration::from_secs(300),
             Cancellation::default(),
         ));
         Self::actual_with_original(task, &original)
