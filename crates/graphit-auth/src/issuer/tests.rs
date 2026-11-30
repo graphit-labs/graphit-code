@@ -238,6 +238,32 @@ fn projects_are_selected_per_principal() {
 }
 
 #[test]
+fn broker_admissions_keep_only_the_approved_write() {
+    let writes = [
+        Permission::WriteMemory,
+        Permission::WriteFencedMemory,
+        Permission::MutateUser,
+        Permission::MutateModule(Module::Knowledge),
+    ];
+    let mut base = vec![Permission::ReadUser, Permission::Read(Module::Memory)];
+    base.extend(writes);
+    let f = fixture(&base);
+    let principal = f.issuer.installation_principal();
+
+    let read = principal.admitted(f.project(0), Permission::Read(Module::Knowledge));
+    assert!(read.project().unwrap().scope == f.project(0).scope);
+    assert!(read.has(Permission::Read(Module::Knowledge)));
+    assert!(read.has(Permission::Read(Module::Memory)) && read.has(Permission::ReadUser));
+    assert!(writes.iter().all(|write| !read.has(*write)));
+
+    let write = principal.admitted(f.project(0), Permission::WriteMemory);
+    assert!(write.has(Permission::WriteMemory));
+    assert!(writes[1..].iter().all(|other| !write.has(*other)));
+    // The unscoped principal keeps its own permissions.
+    assert!(writes.iter().all(|write| principal.has(*write)));
+}
+
+#[test]
 fn roles_carry_a_subset_and_stay_in_their_project() {
     let f = fixture(&[
         Permission::ManageAccessGrants,

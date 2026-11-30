@@ -6,6 +6,7 @@ use crate::{
 };
 use graphit_core::{
     artifact_store::{PublicationScope, StoreOwner, UserIdentity},
+    module_settings::Module,
     version_context::VersionContext,
 };
 use graphit_hub::native::RoleCredentialReference;
@@ -220,6 +221,21 @@ impl Principal {
         let mut principal = self.clone();
         principal.project = Some((project.scope.clone(), project.version.clone()));
         principal
+    }
+    /// A Broker project admission for `need`: this principal in `project`, granted `need`,
+    /// without the base write permissions the Broker did not approve for this project.
+    pub(crate) fn admitted(&self, project: ProjectSelection<'_>, need: Permission) -> Self {
+        const WRITES: [Permission; 4] = [
+            Permission::WriteMemory,
+            Permission::WriteFencedMemory,
+            Permission::MutateUser,
+            Permission::MutateModule(Module::Knowledge),
+        ];
+        let mut principal = self.in_project(project);
+        principal
+            .permissions
+            .retain(|permission| *permission == need || !WRITES.contains(permission));
+        principal.granting(need)
     }
     pub(crate) fn granting(mut self, permission: Permission) -> Self {
         if !self.permissions.contains(&permission) {

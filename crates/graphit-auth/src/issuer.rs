@@ -381,7 +381,7 @@ impl RoleIssuer {
         backend
             .authorize(identity, *project_id, module, write, original)
             .await?;
-        Ok(principal.in_project(project).granting(need))
+        Ok(principal.admitted(project, need))
     }
 
     /// Grant Hub mutation to a Web user listed as a Hub administrator in auth.json.
