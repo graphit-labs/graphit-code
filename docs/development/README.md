@@ -44,6 +44,7 @@ make install               # release + install into ~/.local/bin
 | `cargo xtask …` | Does |
 |---|---|
 | `cargo <build\|check\|clippy\|test\|nextest run\|…> …` | run Cargo with native dependencies prepared |
+| `cuda <build\|…\|nextest run> …` | the same, inside the CUDA 12.9.1 container (`docker/cuda`), with the host GPUs for tests |
 | `native` | prepare Ladybug only |
 | `check` | source safety audit + `cargo fmt --check` |
 | `tests` | full test suite (nextest + doctests) |
@@ -55,6 +56,17 @@ The workspace forbids `unsafe_code`; the few required unsafe calls are in `graph
 `graphit-core` and are allow-listed by `xtask/src/safety.rs`.
 `GRAPHIT_BUILD_BRAND` and `GRAPHIT_BUILD_VERSION` are compiled in by `graphit-app/build.rs`; the
 CUDA build adds `--features graphit-app/cuda`.
+
+CUDA 12.9 needs gcc ≤ 14 and glibc ≤ 2.40, so on newer distros build CUDA through the container,
+which needs Docker and the NVIDIA Container Toolkit. Only the NVIDIA driver is needed on the
+host; output goes to `target/cuda`. `CMAKE_CUDA_ARCHITECTURES=86` (your GPU) shortens the build;
+`GRAPHIT_*`, `CMAKE_*` and `RUST_*` variables are passed through, and `UBUNTU_MIRROR` picks the
+apt mirror for the image.
+
+```sh
+cargo xtask cuda test -p graphit-ai --features cuda --lib
+cargo xtask cuda build --release -p graphit-app --features graphit-app/cuda
+```
 
 ## Test, lint, format
 

@@ -538,6 +538,14 @@ enum Xtask {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         arguments: Vec<String>,
     },
+    /// Run `cargo xtask cargo …` in the CUDA 12.9.1 build container (docker/cuda); tests get the
+    /// host GPUs. Add the `cuda` feature yourself, e.g. `--features graphit-app/cuda`.
+    Cuda {
+        #[arg(value_parser = ["build", "check", "clippy", "test", "rustc", "nextest"])]
+        command: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<String>,
+    },
 }
 
 fn run() -> Result<(), String> {
@@ -573,6 +581,7 @@ fn run() -> Result<(), String> {
                 .collect::<Vec<_>>();
             execute(root, &args)
         }
+        Xtask::Cuda { command, arguments } => cuda(root, &command, &arguments),
         Xtask::Check => check(root),
         Xtask::Safety => safety::run(root),
         Xtask::Test { selectors } => test_selection::run_selected(root, &selectors),
@@ -727,6 +736,80 @@ fn execute(root: &Path, arguments: &[&str]) -> Result<(), String> {
     } else {
         Err(format!("cargo {} failed: {status}", arguments.join(" ")))
     }
+}
+
+const CUDA_IMAGE: &str = "graphit-cuda:12.9.1";
+
+/// Runs `cargo xtask cargo …` inside docker/cuda. Home, the workspace and /tmp keep their host
+/// paths, so caches, toolchains and model paths in `GRAPHIT_*` variables work unchanged; output
+/// goes to `target/cuda` because its native libraries are built against the container's glibc.
+#[cfg(unix)]
+fn cuda(root: &Path, command: &str, arguments: &[String]) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let docker = |args: &mut Command, what: &str| -> Result<(), String> {
+        let status = args.status().map_err(|e| format!("docker: {e}"))?;
+        status
+            .success()
+            .then_some(())
+            .ok_or_else(|| format!("{what} failed: {status}"))
+    };
+    docker(
+        Command::new("docker")
+            .args(["build", "--quiet", "--tag", CUDA_IMAGE])
+            .args(["--build-arg", "UBUNTU_MIRROR"])
+            .arg(root.join("docker/cuda"))
+            .stdout(Stdio::null()),
+        "CUDA image build",
+    )?;
+    let home = PathBuf::from(env::var_os("HOME").ok_or("HOME is not set")?);
+    let cargo_home = env::var_os("CARGO_HOME").map_or_else(|| home.join(".cargo"), PathBuf::from);
+    let owner = root.metadata().map_err(|e| e.to_string())?;
+    let mut run = Command::new("docker");
+    run.args(["run", "--rm", "--init"])
+        .arg(format!("--user={}:{}", owner.uid(), owner.gid()));
+    if matches!(command, "test" | "nextest") {
+        run.args(["--gpus", "all"]);
+    }
+    let mut mounts = vec![home.as_path(), Path::new("/tmp")];
+    if !root.starts_with(&home) {
+        mounts.push(root);
+    }
+    for path in mounts {
+        run.arg(format!("--volume={0}:{0}", path.display()));
+    }
+    run.arg(format!("--workdir={}", root.display()))
+        .arg(format!("--env=HOME={}", home.display()))
+        .arg(format!(
+            "--env=PATH={}/bin:/opt/cuda/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            cargo_home.display()
+        ))
+        .arg(format!(
+            "--env=CARGO_TARGET_DIR={}",
+            root.join("target/cuda").display()
+        ));
+    let forwarded = ["GRAPHIT_", "CMAKE_", "RUST_", "CUDA_VISIBLE_DEVICES"];
+    let cargo = [
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+        "CARGO_NET_OFFLINE",
+        "CARGO_BUILD_JOBS",
+        "CARGO_INCREMENTAL",
+        "CARGO_TERM_COLOR",
+    ];
+    for (name, _) in env::vars_os() {
+        let Some(name) = name.to_str() else { continue };
+        if forwarded.iter().any(|prefix| name.starts_with(prefix)) || cargo.contains(&name) {
+            run.arg(format!("--env={name}"));
+        }
+    }
+    run.args([CUDA_IMAGE, "cargo", "xtask", "cargo", command])
+        .args(arguments);
+    docker(&mut run, &format!("cargo xtask cuda {command}"))
+}
+
+#[cfg(not(unix))]
+fn cuda(_: &Path, _: &str, _: &[String]) -> Result<(), String> {
+    Err("cargo xtask cuda needs Linux with Docker and the NVIDIA container toolkit".into())
 }
 
 fn check(root: &Path) -> Result<(), String> {
