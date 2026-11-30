@@ -70,7 +70,6 @@ mod knowledge_source;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 mod local_file_install;
 mod memory_index;
-mod memory_search;
 mod module_skill;
 mod native_installation;
 mod native_publication;
@@ -1691,20 +1690,6 @@ impl SourceServer {
         if call.name == self.0.module_skill {
             return Ok(module_skill::call(self, call, context).await.into());
         }
-        if let Some(operation) = call.name.strip_prefix("graphit_task_")
-            && crate::task_server::operation(operation).is_some()
-        {
-            let arguments = Value::Object(call.arguments.unwrap_or_default());
-            let input = arguments.get("input").cloned().unwrap_or(Value::Null);
-            let selection = arguments.get("selection").cloned().unwrap_or(json!({}));
-            let Value::Object(input) = input else {
-                return Ok(failure("Task input must be an object").into());
-            };
-            return Ok(self
-                .call_task(operation, selection, input, context)
-                .await
-                .into());
-        }
         if self.0.graph.handles(&call.name) {
             let Some(parts) = context.extensions.get::<Parts>() else {
                 return Ok(failure("graph incoming HTTP credentials required").into());
@@ -1726,9 +1711,6 @@ impl SourceServer {
                 .call_search_mcp(self, call, parts.headers.clone(), context.ct)
                 .await
                 .into());
-        }
-        if call.name == memory_search::TOOL {
-            return Ok(memory_search::call(self, call, context).await.into());
         }
         if matches!(
             call.name.as_ref(),

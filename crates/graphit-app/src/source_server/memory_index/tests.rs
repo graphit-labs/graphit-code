@@ -1,5 +1,4 @@
 use super::*;
-use crate::source_server::memory_search::tests as search_fixture;
 use graphit_auth::{Permission, profile::*};
 use graphit_core::brand::Brand;
 use graphit_daemon::{auth_startup::DaemonAuth, broker_verifiers::BrokerVerifierCache};
@@ -9,6 +8,273 @@ use graphit_daemon::{auth_startup::DaemonAuth, broker_verifiers::BrokerVerifierC
 use crate::native_install_http::auth_fixture as native_support;
 
 type SourceFixture = super::super::test_fixture::Fixture;
+
+mod search_fixture {
+    //! Memory fixtures for the index tests: a project with an embedding model, and writes.
+    use super::super::*;
+    use crate::foreground_memory_jobs::MemoryJobResources;
+    use crate::foreground_source::foreground_memory_jobs_tests::{
+        model_fixture, model_peer::ModelPeer,
+    };
+    use graphit_auth::{
+        Permission,
+        profile::{LocalDevice, LocalExecution},
+    };
+    use graphit_core::{
+        brand::Brand,
+        config::{ConfigSnapshot, ConfigStore},
+    };
+    use graphit_daemon::model_service as model_api;
+    use graphit_daemon::model_service::ExpectedModel;
+    use graphit_records::memory_attributes::{MemoryAttributes, MemoryClass};
+
+    type SourceFixture = super::super::super::test_fixture::Fixture;
+
+    fn read_limits() -> MemoryStoreReadLimits {
+        MemoryStoreReadLimits {
+            max_query_bytes: NonZeroUsize::new(65536).unwrap(),
+            batch_rows: NonZeroU32::new(8192).unwrap(),
+        }
+    }
+    fn configure(source: &mut SourceFixture, embedding: bool) -> ConfigSnapshot {
+        let global = ConfigStore::global(&source.paths).unwrap();
+        let cancel = Cancellation::default();
+        for (module, enabled) in [
+            (Module::Memory, true),
+            (Module::Embedding, embedding),
+            (Module::Ast, false),
+            (Module::Knowledge, false),
+        ] {
+            global
+                .set(
+                    module.key(),
+                    json!(enabled),
+                    Duration::from_secs(5),
+                    &cancel,
+                )
+                .unwrap();
+        }
+        let config = ConfigSnapshot::new(source.paths.brand(), [global.load().unwrap()]).unwrap();
+        source.server.attach_project_hook(&config).unwrap();
+        config
+    }
+
+    pub(super) struct Fixture {
+        pub(super) source: SourceFixture,
+        pub(super) model: ModelPeer,
+        _resources: Arc<MemoryJobResources>,
+        _bundle: model_fixture::Fixture,
+    }
+    impl Fixture {
+        pub(super) async fn new() -> Self {
+            let mut source = super::super::test_fixture::fixture_with_projects(
+                &[Permission::Read(Module::Memory), Permission::WriteMemory],
+                Brand::default(),
+                NativeBinding::KiroV3,
+                &["first-memory", "second-memory"],
+            );
+            local_profile(&source);
+            let mut bundle = model_fixture::Fixture::metadata(model_api::TaskKind::Embedding);
+            bundle.body["recipe"]["dimensions"] = serde_json::json!(128);
+            std::fs::write(
+                bundle.directory.path().join("model.json"),
+                serde_json::to_vec(&bundle.body).unwrap(),
+            )
+            .unwrap();
+            let settings = bundle.settings(&[crate::models::DEFAULT_SLOT]);
+            let resolution = Arc::new(graphit_core::artifact_store::SnapshotContext::new(
+                Instant::now() + Duration::from_secs(30),
+                Cancellation::default(),
+            ));
+            // Follow production's metadata admission. The private artifact was
+            // checked above; the real model child validates the weights on use.
+            let resolved = model_api::ResolvedConfig::resolve_declared(
+                bundle.settings(&[crate::models::DEFAULT_SLOT]),
+                model_fixture::cpu_selection(),
+                &resolution,
+                &model_fixture::capture_policy(),
+                graphit_core::artifact_store::SourceReadLimits::new(65536, 512, 65536).unwrap(),
+                &model_fixture::manifest_limits(),
+            )
+            .unwrap();
+            let cancel = Cancellation::default();
+            ConfigStore::global(&source.paths)
+                .unwrap()
+                .set(
+                    graphit_core::config::ConfigKey::new("daemon.models").unwrap(),
+                    serde_json::to_value(settings).unwrap(),
+                    Duration::from_secs(5),
+                    &cancel,
+                )
+                .unwrap();
+            let config = configure(&mut source, true);
+            let policy = graphit_hub::policy::HubResourcePolicy::resolve(&config).unwrap();
+            let expected =
+                ExpectedModel::new(&resolved, crate::models::DEFAULT_SLOT, "cpu").unwrap();
+            let mut resources = MemoryJobResources::remote(
+                Arc::clone(&source.auth),
+                None,
+                crate::foreground_memory_jobs::test_broker_cache(&policy),
+                policy,
+                NativeBinding::KiroV3,
+            )
+            .unwrap();
+            let model = ModelPeer::bind(&mut resources, expected).await;
+            let resources = Arc::new(resources);
+            source
+                .server
+                .attach_semantic_model(Some(Arc::clone(&resources)))
+                .unwrap();
+            assert!(Arc::ptr_eq(
+                &source.server.0.semantic_model().unwrap().unwrap(),
+                &resources
+            ));
+            Self {
+                source,
+                model,
+                _resources: resources,
+                _bundle: bundle,
+            }
+        }
+        pub(super) async fn close(mut self) {
+            self.source.server.shutdown().await.unwrap();
+            self.model.shutdown().await.unwrap();
+        }
+    }
+
+    fn local_profile(source: &SourceFixture) {
+        use graphit_auth::profile::{
+            AiService, LocalCredentials, ProfileCredentials, ProfileData, ProviderConfig,
+            ProviderKind, S3Location, S3Source, Secret,
+        };
+        let store = source.auth.issuer().store();
+        store
+            .mutate(|doc| {
+                doc.add_provider(
+                    "cpu".into(),
+                    ProviderConfig {
+                        kind: ProviderKind::Local {
+                            allow_aws_credential_chain: false,
+                            broker: None,
+                        },
+                        embedding: AiService::Local(LocalExecution {
+                            device: LocalDevice::Cpu,
+                            device_id: 0,
+                        }),
+                        rerank: AiService::Disabled,
+                        s3: S3Location {
+                            bucket: None,
+                            region: None,
+                            endpoint: None,
+                            prefix: None,
+                            source: S3Source::LocalCredentials,
+                        },
+                    },
+                    1,
+                )?;
+                doc.replace_profile_data(
+                    ProfileData {
+                        name: "local".into(),
+                        provider: "cpu".into(),
+                        username: "Memory fixture".into(),
+                        organization: None,
+                        teams: vec![],
+                        credentials: ProfileCredentials::Local(LocalCredentials {
+                            anonymous: false,
+                            mcp_key: Some(Secret::new(secrecy::SecretString::from(
+                                "memory-local-fixture",
+                            ))),
+                            broker_key: None,
+                            embedding_api_key: None,
+                            rerank_api_key: None,
+                            s3: None,
+                        }),
+                    },
+                    1,
+                )?;
+                doc.activate("local")?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    macro_rules! admissions {
+        ($source:ident,$index:expr,$cancel:ident,$request:ident,$issuer:ident,$read:ident,$write:ident) => {
+            let $cancel = Cancellation::default();
+            let $request = RequestContext::new(
+                $source.server.0.policy.content,
+                &$cancel,
+                Instant::now() + Duration::from_secs(60),
+            )
+            .unwrap();
+            let $issuer = $source.auth.issuer();
+            let (paths, id, version) = &$source.projects[$index];
+            let live = PublicationScope::project(paths, *id).unwrap();
+            let $write = $issuer
+                .authenticate_runtime(&$source.raw)
+                .unwrap()
+                .with_project(ProjectSelection {
+                    scope: &live,
+                    version,
+                })
+                .unwrap();
+            let $read = &$write;
+        };
+    }
+
+    fn write_limits() -> MemoryStoreWriteLimits {
+        MemoryStoreWriteLimits {
+            read: read_limits(),
+            max_input_bytes: NonZeroUsize::new(1048576).unwrap(),
+            max_row_bytes: NonZeroUsize::new(2097152).unwrap(),
+        }
+    }
+    fn input(_key: &str, body: &str) -> CreateMemory {
+        CreateMemory {
+            title: "Memory record".into(),
+            body: body.into(),
+            attributes: MemoryAttributes {
+                classification: MemoryClass::Fact,
+                mandatory: false,
+                important: false,
+            },
+            tags: vec!["retained".into()],
+            references: None,
+        }
+    }
+    pub(super) async fn create(
+        source: &SourceFixture,
+        index: usize,
+        key: &str,
+        body: &str,
+    ) -> Memory {
+        admissions!(source, index, cancel, request, _issuer, _read, write);
+        NativeMemoryStore::create(request.snapshot(), &write, input(key, body), write_limits())
+            .await
+            .unwrap()
+    }
+    /// FTS over the project's Memory, as the catalogue search reads it.
+    pub(super) async fn search(
+        source: &SourceFixture,
+        index: usize,
+        text: &str,
+    ) -> MemoryLexicalSearchRead {
+        admissions!(source, index, cancel, request, _issuer, read, _write);
+        NativeMemoryStore::search_lexical(
+            request.snapshot(),
+            read,
+            MemoryLexicalQuery {
+                text: text.into(),
+                filter: MemoryListFilter::default(),
+                include_deleted_history: false,
+                top_k: NonZeroUsize::new(4).unwrap(),
+            },
+            read_limits(),
+        )
+        .await
+        .unwrap()
+    }
+}
 
 fn request(cancel: &Cancellation) -> RequestContext<'_> {
     let config = ConfigSnapshot::new(&Brand::default(), []).unwrap();
@@ -129,13 +395,10 @@ async fn project_index_ensure_refresh_search_and_disabled_selection_use_real_pro
     let late = late.structured_content.unwrap();
     assert_eq!(late["code"], "request_cancelled_or_expired");
     assert_eq!(late["result"]["lexical"], refreshed["lexical"]);
-    let found = connection
-        .tool(
-            super::super::memory_search::TOOL,
-            json!({"text":"indexneedle","top_k":4,"mode":"fts"}),
-        )
-        .await;
-    assert_eq!(payload(&found)["hits"].as_array().unwrap().len(), 1);
+    assert!(matches!(
+        search_fixture::search(&source, 0, "indexneedle").await,
+        MemoryLexicalSearchRead::Published { hits, .. } if hits.len() == 1
+    ));
     let project = ConfigStore::project(&source.projects[0].0).unwrap();
     project
         .set(
@@ -188,13 +451,10 @@ async fn fenced_memory_permission_does_not_authorize_explicit_ordinary_index() {
         denied.structured_content.as_ref().unwrap()["error"]["code"],
         "access_denied"
     );
-    let no_corpus = connection
-        .tool(
-            super::super::memory_search::TOOL,
-            json!({"text":"absent","top_k":1,"mode":"fts"}),
-        )
-        .await;
-    assert_eq!(payload(&no_corpus)["kind"], "no_corpus");
+    assert_eq!(
+        search_fixture::search(&source, 0, "absent").await,
+        MemoryLexicalSearchRead::NoCorpus
+    );
     let serving = connection.close().await;
     source.server.shutdown().await.unwrap();
     serving.await.unwrap().unwrap();
