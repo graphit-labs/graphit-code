@@ -1,6 +1,9 @@
 //! Native installed graph entry over explicit authenticated remote storage.
 use super::*;
-use crate::{remote_native_mount::Selection as RemoteSelection, source_server::remote_native};
+use crate::{
+    remote_native_mount::{Selection as RemoteSelection, published::Published},
+    source_server::remote_native,
+};
 use graphit_auth::{Principal, Service, ServicePurpose};
 
 fn hub_service(
@@ -19,6 +22,54 @@ fn hub_service(
         .map_err(|error| ReadFailure::Remote(Box::new(error.into())))
 }
 
+/// The installed context, or the published release read straight from its provider. A
+/// published selection never falls back to an installed or local context.
+async fn select<'a>(
+    state: &'a Shared,
+    principal: &'a Principal,
+    original: &'a RequestContext<'a>,
+    id: &ArtifactId,
+    version: &ConcreteVersion,
+    published: Option<&Published>,
+) -> Result<Option<RemoteSelection<'a>>, ReadFailure> {
+    let remote = |error| ReadFailure::Remote(Box::new(error));
+    let Some(published) = published else {
+        return RemoteSelection::capture(
+            principal,
+            graphit_hub::ArtifactType::Ast,
+            original,
+            &state.policy.registry,
+            id,
+            version,
+        )
+        .map_err(remote);
+    };
+    let service = state
+        .auth
+        .issuer()
+        .provider_service(principal, ServicePurpose::HubRead, &published.provider)
+        .map_err(|error| remote(error.into()))?;
+    RemoteSelection::resolve_published(
+        principal,
+        graphit_hub::ArtifactType::Ast,
+        original,
+        &state.policy.registry,
+        published,
+        id,
+        version,
+        &service,
+        &state.native_http,
+        state.native_allow_loopback_http,
+        crate::native_publication::metadata_limits(
+            state.policy.content,
+            state.policy.registry.limits().projection(),
+        ),
+    )
+    .await
+    .map(Some)
+    .map_err(remote)
+}
+
 pub(super) async fn search_admitted(
     state: &Shared,
     source: &crate::source_server::SourceServer,
@@ -26,19 +77,11 @@ pub(super) async fn search_admitted(
     original: &RequestContext<'_>,
     id: &ArtifactId,
     version: &ConcreteVersion,
+    published: Option<&Published>,
     input: &super::search::Input,
 ) -> Result<Option<serde_json::Value>, ReadFailure> {
     input.validate(&state.policy)?;
-    let Some(selection) = RemoteSelection::capture(
-        principal,
-        graphit_hub::ArtifactType::Ast,
-        original,
-        &state.policy.registry,
-        id,
-        version,
-    )
-    .map_err(|error| ReadFailure::Remote(Box::new(error)))?
-    else {
+    let Some(selection) = select(state, principal, original, id, version, published).await? else {
         return Ok(None);
     };
     let service = hub_service(state, principal, &selection)?;
@@ -91,21 +134,13 @@ pub(super) async fn read_admitted<'a>(
     original: &'a RequestContext<'a>,
     id: &ArtifactId,
     version: &ConcreteVersion,
+    published: Option<&Published>,
     operation: BrowserOperation,
     query: Option<QueryData>,
     neighborhood: Option<NeighborhoodData>,
     source: Option<&crate::ast_source::SourceParameters>,
 ) -> Result<Option<Vec<u8>>, ReadFailure> {
-    let Some(selection) = RemoteSelection::capture(
-        principal,
-        graphit_hub::ArtifactType::Ast,
-        original,
-        &state.policy.registry,
-        id,
-        version,
-    )
-    .map_err(|error| ReadFailure::Remote(Box::new(error)))?
-    else {
+    let Some(selection) = select(state, principal, original, id, version, published).await? else {
         return Ok(None);
     };
     let service = hub_service(state, principal, &selection)?;

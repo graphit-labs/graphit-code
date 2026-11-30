@@ -157,7 +157,7 @@ impl GraphServer {
             let version =
                 ConcreteVersion::new(&version, projection).map_err(|_| ReadFailure::BadInput)?;
             if let Some(value) = super::remote::search_admitted(
-                state, sources, &caller, &original, &id, &version, &input,
+                state, sources, &caller, &original, &id, &version, None, &input,
             )
             .await?
             {

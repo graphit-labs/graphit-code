@@ -121,6 +121,9 @@ knowledge,ast,hub,live}/…`), the UI uses:
 | `GET`/`POST /api/live/sessions`, `GET /api/live/sessions/{id}` | list, start (sources, agent, model, first question) and read Live searches |
 | `POST /api/live/sessions/{id}/messages`, `/cancel`, `/close` | follow-up question, stop the running turn, end the search |
 | `GET /api/live/sessions/{id}/events` | server-sent events: `opened`, then each transcript `event`, then `closed` |
+| `POST /api/ast/imported/{search,source,query,…}`, `/api/knowledge/imported/{heads,search,page}` | Broker: read an installed code index or docs set (`source: {id, version}`); with `published: {provider, producer}` (beside `source` in AST reads, beside `source` in the Knowledge `input`) the release is resolved from the provider's catalog with the user's HubRead service and read straight from storage, without installing it (`remote_native_mount/published.rs`) |
+| `POST /api/hub/remote/{projects,search}`, `/api/hub/files/{install,update,remove,forget,content,publish}`, `/api/hub/authored/*`, `/api/hub/upload`, `/api/hub/unpublish` | Broker: the Hub area (publishers and their catalogue, FILE lifecycle and file reads, project resources, package upload, catalog retraction) |
+| `GET /auth/providers`, `POST /auth/login`, `GET /auth/callback`, `GET /auth/session`, `POST /auth/logout` | Broker: the sign-in page lists the providers, `login` answers the Broker `authorization_url`, the callback sets the session cookie and returns to `/` |
 
 Replies that mention actor ids (task owners and history, comments, memory authors, Now items)
 carry an `actors` map: `{id: {name, kind: person|agent|unknown}}`. The runtime key's actor is
