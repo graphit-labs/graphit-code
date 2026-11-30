@@ -126,11 +126,27 @@ impl NativeProfileManager<'_> {
         now: i64,
     ) -> Result<AuthPublicationEffect, BrokerRefreshError> {
         let auth = self.issuer.store();
+        let name = {
+            let snapshot = auth.load().map_err(|e| before(store(e)))?;
+            let (_, selected) = snapshot
+                .document()
+                .active()
+                .map_err(|e| before(profile(e)))?;
+            selected.name().to_owned()
+        };
+        // Read the tokens only under the per-profile guard, so a refresh that ran right
+        // after another never resends the refresh token that one already consumed.
+        let _guard = auth
+            .try_refresh(&name)
+            .ok_or_else(|| before(BrokerRefreshErrorKind::Busy))?;
         let snapshot = auth.load().map_err(|e| before(store(e)))?;
         let (provider, selected) = snapshot
             .document()
             .active()
             .map_err(|e| before(profile(e)))?;
+        if selected.name() != name {
+            return Err(before(BrokerRefreshErrorKind::Busy));
+        }
         let ProviderKind::Broker(config) = &provider.config().kind else {
             return Err(before(profile(ProfileError::InvalidDocument)));
         };
@@ -161,10 +177,6 @@ impl NativeProfileManager<'_> {
         ) {
             return Err(before(BrokerRefreshErrorKind::ServiceMismatch));
         }
-        let name = selected.name().to_owned();
-        let _guard = auth
-            .try_refresh(&name)
-            .ok_or_else(|| before(BrokerRefreshErrorKind::Busy))?;
         let context = BrokerRequestContext::new(self.request.snapshot());
         let mut gate = MarkBeforeSend {
             store: auth,
