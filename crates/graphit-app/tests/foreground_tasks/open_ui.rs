@@ -13,7 +13,7 @@ async fn compiled_ui_reuses_the_live_foreground_browser_or_default_local_ui() {
             .start(browser.then(|| config(&broker.issuer)))
             .unwrap();
         let address = owner.address().unwrap();
-        let url = format!("http://{address}/task/gantt");
+        let url = format!("http://{address}/now");
         let cancellation = Cancellation::default();
         let stop = cancellation.clone();
         let running = tokio::spawn(async move { owner.run(&stop).await });

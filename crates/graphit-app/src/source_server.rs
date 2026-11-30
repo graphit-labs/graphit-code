@@ -904,7 +904,7 @@ impl SourceServer {
             local_address
                 .ip()
                 .is_loopback()
-                .then(|| format!("http://{local_address}/task/gantt"))
+                .then(|| format!("http://{local_address}{}", crate::foreground_ui::ENTRY))
         });
         let listener = listener.into_listener();
         listener.set_nonblocking(true)?;

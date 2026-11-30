@@ -2,6 +2,47 @@
 use super::*;
 
 impl TaskServer {
+    /// Each active session's progress summary and next step, so a Now card needs no
+    /// further request. Sessions without progress, or without Task read, get none.
+    async fn add_next_steps(
+        &self,
+        value: &mut Value,
+        paths: &ProjectPaths,
+        principal: &Principal,
+        original: &RequestContext<'_>,
+    ) {
+        if authorize(principal, Permission::Read(Module::Task)).is_err() {
+            return;
+        }
+        let Some(items) = value
+            .pointer_mut("/snapshot/sections/sessions/items")
+            .and_then(Value::as_array_mut)
+        else {
+            return;
+        };
+        for item in items {
+            let Some(id) = item.get("id").cloned() else {
+                continue;
+            };
+            let Ok(Operation::Read(query)) =
+                Operation::parse("get", false, Some(json!({"id": id})))
+            else {
+                continue;
+            };
+            let Ok(record) =
+                execute_task_read(&self.0, paths, query, original, principal, None).await
+            else {
+                continue;
+            };
+            let Ok(record) = serde_json::to_value(record) else {
+                continue;
+            };
+            if let Some(progress) = record.get("progress") {
+                item["progress_summary"] = progress["summary"].clone();
+                item["next_step"] = progress.get("next_step").cloned().unwrap_or(Value::Null);
+            }
+        }
+    }
     pub(crate) async fn read_local(
         &self,
         arguments: Arguments,
@@ -133,7 +174,9 @@ impl TaskServer {
             let snapshot = read_project_now(&principal, original, limits)
                 .await
                 .map_err(|_| fail("activity_unavailable"))?;
-            let value = json!({"selection": selection, "snapshot": snapshot});
+            let mut value = json!({"selection": selection, "snapshot": snapshot});
+            self.add_next_steps(&mut value, paths, &principal, original)
+                .await;
             self.check_browser_response(&value)?;
             return Ok(BrowserReadOutput::Json(value));
         }

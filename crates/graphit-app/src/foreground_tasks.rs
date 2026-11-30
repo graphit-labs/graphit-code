@@ -400,7 +400,7 @@ impl ForegroundTasks {
             .unwrap_or(&local_origin);
         let ui_url = url::Url::parse(origin)
             .map_err(io::Error::other)?
-            .join("/task/gantt")
+            .join(crate::foreground_ui::ENTRY)
             .map_err(io::Error::other)?
             .to_string();
         original.snapshot().check()?;

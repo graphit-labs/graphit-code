@@ -160,7 +160,7 @@ async fn compiled_fresh_init_opens_anonymous_local_ui_without_browser_configurat
     let output = f.output(&["ui", "--no-open"]).await;
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
     let url = result["url"].as_str().unwrap();
-    let origin = url.strip_suffix("/task/gantt").unwrap();
+    let origin = url.strip_suffix("/now").unwrap();
     let http = client();
     assert_eq!(http.get(url).send().await.unwrap().status(), StatusCode::OK);
     let identity = http

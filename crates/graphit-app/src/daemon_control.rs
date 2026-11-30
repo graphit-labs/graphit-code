@@ -305,7 +305,7 @@ pub(crate) fn validate_ui_url(raw: &str) -> io::Result<url::Url> {
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
-        || url.path() != "/task/gantt"
+        || url.path() != crate::foreground_ui::ENTRY
         || url.host_str().is_none()
         || (url.scheme() != "https" && !(url.scheme() == "http" && loopback))
     {

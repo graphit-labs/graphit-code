@@ -13,7 +13,7 @@ use crate::model_service as model_api;
 #[path = "../tests/support/model_fixture.rs"]
 mod test_fixture;
 
-pub use client::{EmbedOperation, ExpectedModel, ModelServiceClient};
+pub use client::{EmbedOperation, ExpectedModel, ModelObservation, ModelServiceClient};
 pub use config::{
     CapturedModelInput, ConfigId, ModelSettings, ResolvedConfig, RuntimeSettings,
     SelectionSettings, SlotSettings, TaskKind,

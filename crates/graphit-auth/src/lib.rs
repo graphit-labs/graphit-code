@@ -13,7 +13,7 @@ pub mod store;
 pub use issuer::{IssuedRole, RoleBearer, RoleIssuer};
 pub use policy::{AuthError, AuthPolicy, ExternalEffect, Permission, RoleDefinition, WebPolicy};
 pub use principal::{
-    Actor, BrokerIdentity, Principal, PrincipalKind, ProjectSelection, RunId, authorize,
+    Actor, BrokerIdentity, KnownActor, Principal, PrincipalKind, ProjectSelection, RunId, authorize,
 };
 pub use record_storage::{RecordStorageResolver, RecordStorageScope, RemoteRecordStorage};
 pub use services::{

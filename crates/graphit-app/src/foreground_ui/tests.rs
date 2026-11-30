@@ -20,57 +20,32 @@ async fn shipped_assets_have_exact_bytes_mime_head_and_finite_routes() {
         .build()
         .unwrap();
     for (path, bytes, mime) in [
-        ("/workspace", INDEX, "text/html; charset=utf-8"),
-        ("/system/ecosystem", INDEX, "text/html; charset=utf-8"),
-        ("/system/daemon", INDEX, "text/html; charset=utf-8"),
-        ("/system/dream", INDEX, "text/html; charset=utf-8"),
-        ("/task/gantt", INDEX, "text/html; charset=utf-8"),
-        ("/task/explorer", INDEX, "text/html; charset=utf-8"),
-        ("/task/explorer/task-id", INDEX, "text/html; charset=utf-8"),
-        ("/task/sessions", INDEX, "text/html; charset=utf-8"),
-        ("/memory/explorer", INDEX, "text/html; charset=utf-8"),
+        ("/now", INDEX, "text/html; charset=utf-8"),
+        ("/work", INDEX, "text/html; charset=utf-8"),
         (
-            "/memory/explorer/project",
+            "/work/sessions/session-id",
             INDEX,
             "text/html; charset=utf-8",
         ),
+        ("/work/tasks/task-id", INDEX, "text/html; charset=utf-8"),
+        ("/code", INDEX, "text/html; charset=utf-8"),
         (
-            "/memory/explorer/project/memory-id",
+            "/code/symbol/k1:abc-def_1",
             INDEX,
             "text/html; charset=utf-8",
         ),
-        ("/memory/explorer/user", INDEX, "text/html; charset=utf-8"),
+        ("/memory", INDEX, "text/html; charset=utf-8"),
         (
-            "/memory/explorer/user/memory-id",
+            "/memory/project/memory-id",
             INDEX,
             "text/html; charset=utf-8",
         ),
-        ("/live", INDEX, "text/html; charset=utf-8"),
-        ("/wiki", INDEX, "text/html; charset=utf-8"),
+        ("/memory/user/memory-id", INDEX, "text/html; charset=utf-8"),
+        ("/docs", INDEX, "text/html; charset=utf-8"),
+        ("/docs/page-slug", INDEX, "text/html; charset=utf-8"),
+        ("/hub", INDEX, "text/html; charset=utf-8"),
         ("/hub/installed", INDEX, "text/html; charset=utf-8"),
-        ("/hub/registry", INDEX, "text/html; charset=utf-8"),
-        ("/hub/local", INDEX, "text/html; charset=utf-8"),
-        ("/hub/upload", INDEX, "text/html; charset=utf-8"),
-        ("/knowledge/explorer", INDEX, "text/html; charset=utf-8"),
-        ("/knowledge/contexts", INDEX, "text/html; charset=utf-8"),
-        (
-            "/knowledge/contexts?library=imported",
-            INDEX,
-            "text/html; charset=utf-8",
-        ),
-        ("/ast/contexts", INDEX, "text/html; charset=utf-8"),
-        ("/ast/explorer", INDEX, "text/html; charset=utf-8"),
-        ("/ast/explorer/project", INDEX, "text/html; charset=utf-8"),
-        (
-            "/ast/explorer/imported@version",
-            INDEX,
-            "text/html; charset=utf-8",
-        ),
-        (
-            "/task/sessions/session-id",
-            INDEX,
-            "text/html; charset=utf-8",
-        ),
+        ("/status", INDEX, "text/html; charset=utf-8"),
         ("/logo.svg", LOGO, "image/svg+xml"),
         ("/favicon.svg", FAVICON, "image/svg+xml"),
     ] {
@@ -88,29 +63,26 @@ async fn shipped_assets_have_exact_bytes_mime_head_and_finite_routes() {
         assert_eq!(response.headers()[header::CONTENT_TYPE], mime);
         assert!(response.bytes().await.unwrap().is_empty());
     }
-    for path in ["/", "/task", "/task/"] {
+    for path in ["/"] {
         let response = client.get(format!("{origin}{path}")).send().await.unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
-        assert_eq!(response.headers()[header::LOCATION], "/task/gantt");
+        assert_eq!(response.headers()[header::LOCATION], "/now");
     }
     for path in [
         "/api/missing",
         "/auth/missing",
         "/mcp/missing",
-        "/task/missing.js",
-        "/task/rota-inexistente",
-        "/task/gantt/extra",
-        "/system/daemon/extra",
-        "/memory/explorer/unknown",
-        "/memory/explorer/project/memory-id/extra",
-        "/live/session-id",
-        "/hub/upload/extra",
-        "/hub/registry/extra",
-        "/hub/local/extra",
-        "/knowledge/explorer/unknown",
-        "/knowledge/contexts/unknown",
-        "/ast/unknown",
-        "/ast/explorer/project/extra",
+        "/task/gantt",
+        "/workspace",
+        "/now/extra",
+        "/work/tasks",
+        "/work/tasks/task-id/extra",
+        "/code/symbol",
+        "/memory/project",
+        "/memory/project/memory-id/extra",
+        "/docs/slug/extra",
+        "/hub/installed/extra",
+        "/status/extra",
         "/api/ast/missing",
         "/assets/missing.css",
     ] {
@@ -125,7 +97,7 @@ async fn shipped_assets_have_exact_bytes_mime_head_and_finite_routes() {
     }
     assert_eq!(
         client
-            .post(format!("{origin}/task/gantt"))
+            .post(format!("{origin}/now"))
             .send()
             .await
             .unwrap()

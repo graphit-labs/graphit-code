@@ -6,7 +6,9 @@ use crate::{
         project_access::{BrokerProjectAccess, BrokerProjectError},
     },
     policy::canonical,
-    principal::{Actor, BrokerIdentity, Principal, PrincipalKind, ProjectSelection, RunId},
+    principal::{
+        Actor, BrokerIdentity, KnownActor, Principal, PrincipalKind, ProjectSelection, RunId,
+    },
     profile::{ProfileCredentials, ProfileError, ProviderKind, WebHubScope},
     record_storage::RecordStorageResolver,
     services::ServiceUseError,
@@ -116,6 +118,25 @@ impl RoleIssuer {
     pub fn installation(&self) -> &PublicationScope {
         &self.shared.realm
     }
+    /// Attribution identifiers this installation can name: its own runtime owner (the
+    /// daemon and the agents that use its key) and the active Local profile, if any.
+    pub fn known_actors(&self) -> Vec<(Actor, KnownActor)> {
+        let mut known = vec![(self.runtime_actor(), KnownActor::Runtime)];
+        if let Ok(snapshot) = self.shared.store.load()
+            && let Ok((provider, profile)) = snapshot.document().active()
+            && matches!(provider.config().kind, ProviderKind::Local { .. })
+            && let Some(data) = profile.data()
+        {
+            known.push((
+                Actor::derive(
+                    "graphit-local-task-principal-v1",
+                    &[provider.name().as_bytes(), data.name.as_bytes()],
+                ),
+                KnownActor::LocalProfile(data.username.clone()),
+            ));
+        }
+        known
+    }
     pub fn policy(&self) -> &AuthPolicy {
         &self.shared.policy
     }
@@ -131,7 +152,6 @@ impl RoleIssuer {
 
     /// The installation owner acting inside this process (daemon jobs, the CLI after startup).
     pub fn installation_principal(&self) -> Principal {
-        let installation = self.shared.installation.as_str().as_bytes();
         let user = self
             .local_user_active()
             .then(|| self.local_user())
@@ -139,7 +159,7 @@ impl RoleIssuer {
         Principal::new(
             Arc::clone(&self.shared),
             PrincipalKind::Runtime,
-            Actor::derive("graphit-runtime-actor-v1", &[installation]),
+            self.runtime_actor(),
             self.shared.policy.runtime.clone(),
             user,
         )
@@ -552,6 +572,12 @@ impl RoleIssuer {
             Err(ProfileError::NoActive) => true,
             Err(_) => false,
         }
+    }
+    fn runtime_actor(&self) -> Actor {
+        Actor::derive(
+            "graphit-runtime-actor-v1",
+            &[self.shared.installation.as_str().as_bytes()],
+        )
     }
     fn local_user(&self) -> Option<PublicationScope> {
         let identity = UserIdentity::new("graphit:local-user".into(), "anonymous".into()).ok()?;

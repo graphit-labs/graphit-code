@@ -31,15 +31,23 @@ impl LocalUi {
             broker_configured,
         }
     }
-    fn mode(&self, original: &RequestContext<'_>) -> io::Result<Mode> {
+    /// The installation's configuration (no project layer).
+    fn configuration(
+        &self,
+        original: &RequestContext<'_>,
+    ) -> io::Result<graphit_core::config::ConfigSnapshot> {
         let installation = &self.source.0.policy.installation;
-        let config = match &self.source.0.hook {
-            Some(hook) => hook.selected_configuration(installation, None, original.snapshot())?,
+        match &self.source.0.hook {
+            Some(hook) => hook.selected_configuration(installation, None, original.snapshot()),
             None => graphit_core::config::ConfigSnapshot::new(
                 installation.brand(),
                 [graphit_core::config::ConfigStore::global(installation)?.load()?],
-            )?,
-        };
+            ),
+        }
+    }
+    fn mode(&self, original: &RequestContext<'_>) -> io::Result<Mode> {
+        let installation = &self.source.0.policy.installation;
+        let config = self.configuration(original)?;
         let snapshot = crate::foreground_source::auth_snapshot(installation, &config, original)?;
         match snapshot.document().active() {
             Ok((provider, profile)) => Ok(match provider.config().kind {
@@ -124,11 +132,14 @@ fn private(mut response: Response) -> Response {
 }
 fn ui_path(path: &str) -> bool {
     path.starts_with("/auth/")
+        || path == "/api/capabilities"
+        || path == "/api/status"
         || path == "/api/daemon/status"
-        || path == "/api/dream/local/status"
+        || path == "/api/dream/status"
         || path == "/api/projects"
         || path == "/api/records/references"
         || [
+            "/api/index/",
             "/api/tasks/",
             "/api/memory/",
             "/api/user-memory/",
@@ -174,6 +185,15 @@ pub(super) async fn dispatch(
             });
         }
     };
+    if request.uri().path() == "/api/capabilities" {
+        if request.method() != Method::GET {
+            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        }
+        if mode != Mode::Broker && !ui.allowed(&request) {
+            return private(failure(StatusCode::FORBIDDEN, "local_origin_required"));
+        }
+        return private(Json(api::capabilities(&ui, &mode)).into_response());
+    }
     if mode == Mode::Broker {
         return next.run(request).await;
     }
@@ -290,6 +310,7 @@ async fn execute(
             }
             "/auth/providers" => Json(json!({"providers":[]})).into_response(),
             "/api/daemon/status" => Json(ui.source.daemon_status()).into_response(),
+            "/api/status" => api::status(ui, original),
             "/api/projects" => {
                 // `?cursor=` continues the 20-row page of the previous response.
                 let Ok(axum::extract::Query(input)) =
@@ -340,8 +361,15 @@ async fn execute(
         return failure(StatusCode::UNAUTHORIZED, "runtime_unavailable");
     };
     let raw = secret.as_deref().map(String::as_str).unwrap_or_default();
-    if path == "/api/dream/local/status" {
+    if path == "/api/dream/status" {
         return dream_status(&ui.source, &bytes, &caller, original);
+    }
+    match path.as_str() {
+        "/api/tasks/save" => return api::task_write(ui, "save", &bytes, raw, original).await,
+        "/api/tasks/note" => return api::task_write(ui, "note", &bytes, raw, original).await,
+        "/api/ast/symbol" => return api::symbol(ui, &bytes, raw, original).await,
+        "/api/ast/impact" => return api::impact(ui, &bytes, raw, original).await,
+        _ => {}
     }
     if path == "/api/ast/source" {
         #[derive(Deserialize)]
@@ -504,10 +532,13 @@ async fn execute(
             Err(code) => return failure(StatusCode::BAD_REQUEST, code),
         };
         return match ui.source.task_server() {
-            Ok(tasks) => tasks
-                .execute_user_memory(arguments, &caller, original)
-                .await
-                .into_response(),
+            Ok(tasks) => {
+                let response = tasks
+                    .execute_user_memory(arguments, &caller, original)
+                    .await
+                    .into_response();
+                api::with_actors(response, ui).await
+            }
             Err(_) => failure(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
         };
     }
@@ -534,6 +565,9 @@ async fn execute(
         ("knowledge", "heads") => "knowledge_heads",
         ("knowledge", "page") => "knowledge_page",
         ("knowledge", "search") => "knowledge_search",
+        ("knowledge", "lint") => "knowledge_lint",
+        ("index", "status") => "index_status",
+        ("index", "run") => "index_run",
         _ => return failure(StatusCode::NOT_FOUND, "unknown_operation"),
     };
     let limits = ui.source.0.policy.content;
@@ -541,6 +575,18 @@ async fn execute(
         crate::reference_explorer::parse(&bytes, limits, operation)
     } else if operation.starts_with("memory_") {
         crate::foreground_memory::parse(&bytes, limits, operation)
+    } else if operation == "knowledge_lint" {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Lint {
+            selection: crate::task_server::request::Selection,
+        }
+        serde_json::from_slice::<Lint>(&bytes)
+            .map(|body| crate::task_server::request::Arguments {
+                selection: body.selection,
+                input: Some(json!({"Lint": {}})),
+            })
+            .map_err(|_| "invalid_arguments")
     } else if operation.starts_with("knowledge_") {
         crate::foreground_knowledge::parse(&bytes, limits, operation)
     } else if operation == "references" {
@@ -563,10 +609,19 @@ async fn execute(
         Err(code) => return failure(StatusCode::BAD_REQUEST, code),
     };
     match ui.source.task_server() {
-        Ok(tasks) => tasks
-            .read_local(arguments, operation, &caller, original)
-            .await
-            .into_response(),
+        Ok(tasks) => {
+            let response = tasks
+                .read_local(arguments, operation, &caller, original)
+                .await
+                .into_response();
+            if matches!(operation, "find" | "get" | "session_heads" | "now_snapshot")
+                || operation.starts_with("memory_")
+            {
+                api::with_actors(response, ui).await
+            } else {
+                response
+            }
+        }
         Err(_) => failure(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     }
 }
@@ -663,6 +718,7 @@ fn dream_status<'a>(
         }
     }
 }
+mod api;
 struct CancelOnDrop(Cancellation);
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {

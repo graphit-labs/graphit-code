@@ -854,7 +854,34 @@ impl TaskServer {
         )
     }
 }
-type HttpResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
+impl TaskServer {
+    /// A Task save or note from the local web UI, made with the installation owner's
+    /// runtime key: the same operation and semantics as `graphit_task_save`/`_note`.
+    pub(crate) async fn write_as_runtime(
+        &self,
+        operation: &str,
+        arguments: Arguments,
+        runtime_key: &str,
+        transport: CancellationToken,
+    ) -> HttpResult {
+        if self::operation(operation) != Some(true) {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({"error":{"code":"unknown_operation"}})),
+            ));
+        }
+        let credential = Credential {
+            role_binding: None,
+            bearer: zeroize::Zeroizing::new(runtime_key.to_owned()),
+            origin: Origin::Runtime,
+        };
+        self.call(arguments, operation, true, credential, transport)
+            .await
+            .map(Json)
+            .map_err(|error| (error.status(), Json(json!({"error":error}))))
+    }
+}
+pub(crate) type HttpResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 async fn http_operation(
     AxumState(server): AxumState<TaskServer>,
     Path(operation): Path<String>,

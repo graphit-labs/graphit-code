@@ -969,12 +969,7 @@ async fn actual_foreground_absence_invalid_trust_and_failed_startup_cleanup() {
             .status(),
         StatusCode::OK
     );
-    for path in [
-        "/task/gantt",
-        "/task/explorer/task-id",
-        "/logo.svg",
-        "/favicon.svg",
-    ] {
+    for path in ["/now", "/work/tasks/task-id", "/logo.svg", "/favicon.svg"] {
         assert_eq!(
             client()
                 .get(format!("{origin}{path}"))
@@ -1045,11 +1040,7 @@ async fn compiled_foreground_signed_cookie_reads_schedule_dependencies_and_sourc
         .unwrap();
     let daemon = fixture.daemon(config(&broker.issuer), true).await;
     let origin = fixture.origin();
-    let asset = client()
-        .get(format!("{origin}/task/gantt"))
-        .send()
-        .await
-        .unwrap();
+    let asset = client().get(format!("{origin}/now")).send().await.unwrap();
     assert_eq!(asset.status(), StatusCode::OK);
     assert_eq!(
         asset.headers()[header::CONTENT_TYPE],

@@ -117,7 +117,7 @@ async fn compiled_ui_starts_one_private_browser_for_two_projects() {
         serde_json::from_slice(&fs::read(fixture.paths.root().join("daemon/mcp.json")).unwrap())
             .unwrap();
     let origin = format!("http://{}", record.address());
-    assert_eq!(entry, format!("{origin}/task/gantt"));
+    assert_eq!(entry, format!("{origin}/now"));
     assert_ne!(
         record.pid(),
         std::process::id(),

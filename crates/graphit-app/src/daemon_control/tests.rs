@@ -19,7 +19,7 @@ async fn open_ui_uses_runtime_authority_and_a_bound_browser_capability() {
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let url = format!("http://{address}/task/gantt");
+    let url = format!("http://{address}/now");
     let stop = CancellationToken::new();
     let transport = CancellationToken::new();
     let app = router(
@@ -185,19 +185,19 @@ async fn open_ui_without_browser_or_configure_is_explicit_and_keeps_control_live
 #[test]
 fn browser_entry_urls_allow_only_the_validated_browser_surface() {
     for raw in [
-        "http://127.0.0.1:1234/task/gantt",
-        "http://[::1]:1234/task/gantt",
-        "https://graphit.example/task/gantt",
+        "http://127.0.0.1:1234/now",
+        "http://[::1]:1234/now",
+        "https://graphit.example/now",
     ] {
         assert!(validate_ui_url(raw).is_ok());
     }
     for raw in [
-        "http://0.0.0.0:1234/task/gantt",
-        "http://remote.example/task/gantt",
-        "https://user:secret@graphit.example/task/gantt",
-        "https://graphit.example/task/gantt?token=secret",
-        "https://graphit.example/task/gantt#secret",
-        "file:///task/gantt",
+        "http://0.0.0.0:1234/now",
+        "http://remote.example/now",
+        "https://user:secret@graphit.example/now",
+        "https://graphit.example/now?token=secret",
+        "https://graphit.example/now#secret",
+        "file:///now",
         "https://graphit.example/admin/daemon",
     ] {
         assert!(validate_ui_url(raw).is_err(), "{raw}");

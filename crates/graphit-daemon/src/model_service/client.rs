@@ -210,8 +210,21 @@ pub struct EmbedOperation {
     pub deadline: Instant,
 }
 
+/// The last outcome of a model call for one slot, kept for status displays.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct ModelObservation {
+    /// Milliseconds since the Unix epoch.
+    pub at: u64,
+    pub model: String,
+    pub revision: String,
+    /// The device the model server registered; absent when the call failed.
+    pub device: Option<LocalDeviceRegistration>,
+    pub error: Option<ModelErrorKind>,
+}
+
 pub struct ModelServiceClient {
     limits: RpcLimits,
+    observations: std::sync::Mutex<BTreeMap<String, ModelObservation>>,
 }
 impl ModelServiceClient {
     pub fn new(limits: RpcLimits) -> ModelResult<Self> {
@@ -222,7 +235,44 @@ impl ModelServiceClient {
                 limits.max_input_bytes,
                 limits.max_output_values,
             )?,
+            observations: Default::default(),
         })
+    }
+    /// The last observed outcome per slot since this client started.
+    pub fn observations(&self) -> BTreeMap<String, ModelObservation> {
+        self.observations
+            .lock()
+            .map(|map| map.clone())
+            .unwrap_or_default()
+    }
+    fn observe_outcome(
+        &self,
+        expected: &ExpectedModel,
+        device: Result<LocalDeviceRegistration, ModelErrorKind>,
+    ) {
+        // Cancellation and deadlines say nothing about the model's health.
+        if matches!(
+            device,
+            Err(ModelErrorKind::Cancelled | ModelErrorKind::Deadline)
+        ) {
+            return;
+        }
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or_default();
+        if let Ok(mut map) = self.observations.lock() {
+            map.insert(
+                expected.slot.clone(),
+                ModelObservation {
+                    at,
+                    model: expected.model.clone(),
+                    revision: expected.revision.clone(),
+                    device: device.ok(),
+                    error: device.err(),
+                },
+            );
+        }
     }
     /// The RPC bounds validated when this client was constructed.
     /// Callers may size batches using this copy; changing it does not change the
@@ -247,7 +297,7 @@ impl ModelServiceClient {
         if let Some(deadline) = original.deadline() {
             operation.deadline = operation.deadline.min(deadline);
         }
-        observe(
+        let result = observe(
             service,
             original,
             runtime,
@@ -256,7 +306,16 @@ impl ModelServiceClient {
             operation.deadline,
             self.embed_checked(service, original, runtime, expected, operation, connect),
         )
-        .await?
+        .await
+        .and_then(|result| result);
+        self.observe_outcome(
+            expected,
+            result
+                .as_ref()
+                .map(|output| output.device)
+                .map_err(ModelServiceError::kind),
+        );
+        result
     }
     async fn embed_checked<S, F>(
         &self,
@@ -389,7 +448,7 @@ impl ModelServiceClient {
         let deadline = original
             .required_deadline()
             .map_err(ModelServiceError::io)?;
-        observe(
+        let result = observe(
             service,
             original,
             runtime,
@@ -400,7 +459,16 @@ impl ModelServiceClient {
                 service, original, runtime, expected, query, documents, connect,
             ),
         )
-        .await?
+        .await
+        .and_then(|result| result);
+        self.observe_outcome(
+            expected,
+            result
+                .as_ref()
+                .map(|output| output.device)
+                .map_err(ModelServiceError::kind),
+        );
+        result
     }
     async fn rerank_checked<S, F>(
         &self,

@@ -1004,13 +1004,12 @@ async fn verify_hosted_task_routes(probe: Option<std::path::PathBuf>) {
     let running = tokio::spawn(async move { owner.run(&stopping).await });
     let client = client();
     for path in [
-        "/task/gantt",
-        "/task/explorer",
-        "/task/sessions",
-        "/task/explorer/task-deep",
-        "/task/sessions/session-deep",
-        "/ast/contexts",
-        "/ast/explorer/project",
+        "/now",
+        "/work",
+        "/work/tasks/task-deep",
+        "/work/sessions/session-deep",
+        "/code",
+        "/code/symbol/entity-key",
     ] {
         let response = client.get(format!("{origin}{path}")).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);

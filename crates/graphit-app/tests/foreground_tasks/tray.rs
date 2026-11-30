@@ -484,7 +484,7 @@ async fn native_menu_login_quit_failure_recovery_and_signal_join_use_real_consum
         click(&menu, "Open interface").await;
         let (opened, mut window) = opened_url(&announcements, &menu).await;
         let opened = url::Url::parse(&opened).unwrap();
-        assert_eq!(opened.path(), "/task/gantt");
+        assert_eq!(opened.path(), "/now");
         assert_eq!(opened.host_str(), Some("127.0.0.1"));
         wait_menu(&menu, "Open interface completed", |entries| {
             entries.keys().any(|key| key.contains("Daemon running"))

@@ -207,7 +207,7 @@ async fn d0_identity_and_native_records_need_no_broker_or_login() {
         router
             .clone()
             .oneshot(request(
-                "/api/dream/local/status",
+                "/api/dream/status",
                 Some(json!({"selection":selection})),
             ))
             .await
@@ -256,6 +256,203 @@ async fn d0_identity_and_native_records_need_no_broker_or_login() {
     assert!(source.to_string().contains("actual native payload"));
     assert!(!source.to_string().contains(&f.raw));
     f.server.shutdown().await.unwrap();
+}
+async fn status_of(router: &Router, path: &str, body: Option<Value>) -> StatusCode {
+    router
+        .clone()
+        .oneshot(request(path, body))
+        .await
+        .unwrap()
+        .status()
+}
+#[tokio::test]
+async fn ui_api_reports_capabilities_status_task_writes_actors_and_symbols() {
+    let f = fixture();
+    let router = app(&f);
+    let caps = value(
+        router
+            .clone()
+            .oneshot(request("/api/capabilities", None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(caps["mode"], "local");
+    assert_eq!(caps["features"]["task_write"], true);
+    assert_eq!(caps["features"]["hub"], false);
+    assert_eq!(caps["features"]["semantic_search"], false);
+    let status = value(
+        router
+            .clone()
+            .oneshot(request("/api/status", None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status["daemon"]["state"], "running");
+    assert!(status["daemon"]["version"].is_string());
+    assert_eq!(status["models"]["configured"], false);
+
+    let tasks = f.server.task_server().unwrap();
+    let credential = || crate::task_server::request::Credential {
+        role_binding: None,
+        bearer: Zeroizing::new(f.raw.clone()),
+        origin: crate::task_server::request::Origin::Runtime,
+    };
+    let session = tasks
+        .call(
+            serde_json::from_value(json!({"input":{"kind":"session","title":"UI session"}}))
+                .unwrap(),
+            "save",
+            true,
+            credential(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("session seed"))["id"]
+        .clone();
+    let task = tasks
+        .call(
+            serde_json::from_value(
+                json!({"input":{"kind":"task","session_id":session,"title":"UI task"}}),
+            )
+            .unwrap(),
+            "save",
+            true,
+            credential(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("task seed"))["id"]
+        .clone();
+    let selected = &f.projects[0];
+    let selection = json!({"project_dir":selected.0.root(),"project_id":selected.1,"project_version":selected.2.version()});
+
+    let saved = value(
+        router
+            .clone()
+            .oneshot(request(
+                "/api/tasks/save",
+                Some(json!({"selection":selection,"input":{"id":task,"status":"in_progress","flagged":true}})),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(saved, json!({"id":task,"status":"in_progress"}));
+    let noted = value(
+        router
+            .clone()
+            .oneshot(request(
+                "/api/tasks/note",
+                Some(json!({"selection":selection,"input":{"id":session,"body":"Halfway","next_step":"Review the diff"}})),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(noted["id"], session);
+    // The UI changes existing records only, and the native input stays strict.
+    for body in [
+        json!({"selection":selection,"input":{"kind":"task","title":"New"}}),
+        json!({"selection":selection,"input":{"id":task,"status":"done"}}),
+    ] {
+        assert_eq!(
+            status_of(&router, "/api/tasks/save", Some(body)).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    let record = value(
+        router
+            .clone()
+            .oneshot(request(
+                "/api/tasks/get",
+                Some(json!({"selection":selection,"input":{"id":task,"history":true}})),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(record["flagged"], true);
+    let owner = record["owner"].as_str().unwrap();
+    assert_eq!(
+        record["actors"][owner],
+        json!({"name":"Local agents","kind":"agent"})
+    );
+    let now = value(
+        router
+            .clone()
+            .oneshot(request(
+                "/api/now/web/snapshot",
+                Some(json!({"selection":selection})),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let card = &now["snapshot"]["sections"]["sessions"]["items"][0];
+    assert_eq!(card["id"], session);
+    assert_eq!(card["next_step"], "Review the diff");
+    assert_eq!(card["progress_summary"], "Halfway");
+    assert_eq!(now["actors"][owner]["kind"], "agent");
+
+    let graph = json!({"project_dir":selected.0.root(),"project_version":selected.2.version()});
+    for (path, body) in [
+        (
+            "/api/ast/symbol",
+            json!({"selection":graph,"entity_key":""}),
+        ),
+        ("/api/ast/symbol", json!({"selection":graph})),
+        (
+            "/api/ast/impact",
+            json!({"selection":graph,"entity_key":"k","depth":4}),
+        ),
+        (
+            "/api/ast/impact",
+            json!({"selection":graph,"entity_key":"k","direction":"sideways"}),
+        ),
+    ] {
+        assert_eq!(
+            status_of(&router, path, Some(body)).await,
+            StatusCode::BAD_REQUEST,
+            "{path}"
+        );
+    }
+    assert_ne!(
+        status_of(
+            &router,
+            "/api/ast/symbol",
+            Some(json!({"selection":graph,"entity_key":"k1:missing"}))
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_ne!(
+        status_of(
+            &router,
+            "/api/index/status",
+            Some(json!({"selection":selection,"input":{}}))
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
+    f.server.shutdown().await.unwrap();
+}
+#[test]
+fn actors_are_named_or_labelled_wherever_an_identifier_appears() {
+    let runtime = ulid::Ulid::generate();
+    let other = ulid::Ulid::generate().to_string();
+    let mut value = json!({"items":[{"owner":runtime.to_string(),"comments":[{"actor":other}]}],"title":"owner"});
+    let known = vec![(runtime, graphit_auth::KnownActor::Runtime)];
+    api::annotate_actors(&mut value, &known);
+    assert_eq!(value["actors"][runtime.to_string()]["kind"], "agent");
+    assert_eq!(value["actors"][&other]["kind"], "unknown");
+    assert_eq!(
+        value["actors"][&other]["name"],
+        format!("Actor {}", &other[22..])
+    );
+    assert_eq!(value["actors"].as_object().unwrap().len(), 2);
 }
 #[tokio::test]
 async fn local_ui_rejects_foreign_origins_hosts_and_simple_posts() {
@@ -308,6 +505,17 @@ async fn explicit_broker_configuration_keeps_the_broker_boundary() {
     let f = fixture();
     graphit_core::config::ConfigStore::global(&f.paths).unwrap().set(graphit_core::config::ConfigKey::new("task.browser").unwrap(),json!({"providers":["company"],"project_endpoint":"https://broker.example/v1/project/access/authorize"}),Duration::from_secs(5),&Cancellation::default()).unwrap();
     let router = app(&f);
+    let caps = value(
+        router
+            .clone()
+            .oneshot(request("/api/capabilities", None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(caps["mode"], "broker");
+    assert_eq!(caps["features"]["hub"], true);
+    assert_eq!(caps["features"]["task_write"], false);
     assert_eq!(
         router
             .oneshot(request(

@@ -46,6 +46,15 @@ impl Actor {
     }
 }
 
+/// An attribution identifier this installation can name (see `RoleIssuer::known_actors`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KnownActor {
+    /// The installation owner's runtime key: the daemon, the CLI and the agents using it.
+    Runtime,
+    /// The active Local profile, with its username.
+    LocalProfile(String),
+}
+
 /// Claims of a locally verified Broker access token, plus the token itself for Broker calls.
 #[derive(Clone)]
 pub struct BrokerIdentity {
