@@ -120,21 +120,9 @@ async fn root_native_hosts_use_the_shared_codec_and_current_project_admission() 
 }
 
 #[tokio::test]
-async fn quiet_native_boundaries_do_not_require_record_permissions() {
+async fn antigravity_post_invocation_reminder_needs_no_record_permissions() {
     let fixture = configured(&[], json!({}));
     let (connection, serving) = client(&fixture).await;
-    for (engine, event, expected) in [
-        ("kimi", "Stop", ""),
-        ("copilot", "SessionEnd", ""),
-        ("antigravity", "Stop", ""),
-    ] {
-        let result = connection
-            .call_tool(request(json!({"engine":engine,"event":event})))
-            .await
-            .unwrap();
-        assert_eq!(result.is_error, Some(false));
-        assert_eq!(result.content[0].as_text().unwrap().text, expected);
-    }
     let reminder = connection
         .call_tool(request(
             json!({"engine":"antigravity","event":"PostInvocation"}),

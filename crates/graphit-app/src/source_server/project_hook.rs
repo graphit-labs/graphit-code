@@ -1285,6 +1285,7 @@ mod tests {
         for flush_failure in [false, true] {
             let error = crate::session_hook_entry::call(
                 &fixture.paths,
+                &arguments.host,
                 arguments.recipient,
                 crate::session_hook_entry::prepare(&fixture.paths, &arguments, None, &original)
                     .unwrap(),
@@ -1304,6 +1305,7 @@ mod tests {
         assert!(
             crate::session_hook_entry::call(
                 &fixture.paths,
+                &arguments.host,
                 arguments.recipient,
                 prepared,
                 &transport_policy,

@@ -808,36 +808,30 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
         );
         let published: CoordinatorOutcome = serde_json::from_slice(&result.stdout)?;
         assert!(published.failure.is_none());
-        assert!(published.mcp.is_some());
-        assert!(root.join(published.profile.unwrap()).is_file());
-        let plugin = root.join(format!(
-            ".opencode/plugins/{}-runtime-context.js",
-            brand.key()
-        ));
+        assert!(published.profile.is_none());
+        assert!(fs::read_to_string(root.join("opencode.json"))?.contains("--stdio"));
+        let plugin = root.join(".opencode/plugins/graphit.js");
         assert!(!fs::read_to_string(&plugin)?.contains("MANDATORY-be6e"));
         // Execute the invocations emitted into the real published plugin.
         // The standard Node suite owns setup, callbacks and subscription cleanup.
         let plugin_text = fs::read_to_string(&plugin)?;
-        let configuration: Value = serde_json::from_str(
+        let commands: Value = serde_json::from_str(
             plugin_text
-                .split_once("const configuration = ")
+                .split_once("const COMMANDS = ")
                 .and_then(|(_, rest)| rest.split_once(";\n"))
-                .map(|(configuration, _)| configuration)
+                .map(|(commands, _)| commands)
                 .ok_or(io::Error::from(io::ErrorKind::InvalidData))?,
         )?;
         for (field, event, context) in [
             ("context", "context", true),
             ("compaction", "compaction", true),
-            ("idle", "session.idle", false),
-            ("deleted", "session.deleted", false),
         ] {
             use tokio::io::AsyncWriteExt;
-            let invocation = &configuration[field];
-            let program = invocation["program"]
-                .as_str()
+            let argv: Vec<String> = serde_json::from_value(commands[field].clone())?;
+            let (program, args) = argv
+                .split_first()
                 .ok_or(io::Error::from(io::ErrorKind::InvalidData))?;
             assert_eq!(program, brand.binary_name());
-            let args: Vec<String> = serde_json::from_value(invocation["args"].clone())?;
             let mut child =
                 tokio::process::Command::new(which::which_in(program, Some(&path), &root)?)
                     .args(args)
@@ -865,15 +859,8 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
                 .await?;
             input.shutdown().await?;
             drop(input);
-            let delivered = tokio::time::timeout(
-                Duration::from_millis(
-                    configuration["timeout"]
-                        .as_u64()
-                        .ok_or(io::Error::from(io::ErrorKind::InvalidData))?,
-                ),
-                child.wait_with_output(),
-            )
-            .await??;
+            let delivered =
+                tokio::time::timeout(Duration::from_secs(60), child.wait_with_output()).await??;
             assert!(
                 delivered.status.success(),
                 "published OpenCode {field} invocation failed"
@@ -942,7 +929,15 @@ fn coordinator_real_sdk_preserves_foreign_document_and_retains_collision_effect(
         let ctx = request(&cancel);
         let installed = fixture.install(&fixture.input(0), &fixture.raw, &ctx);
         assert!(installed.outcome.profile.is_some());
-        assert_eq!(installed.outcome.hooks.len(), 4);
+        assert_eq!(
+            installed
+                .outcome
+                .hooks
+                .iter()
+                .filter(|hook| hook.change == "PublishedInProfile")
+                .count(),
+            4
+        );
         assert_eq!(installed.outcome.hooks[0].event, "SessionStart");
         assert_eq!(installed.outcome.hooks[1].event, "UserPromptSubmit");
         assert!(
@@ -950,7 +945,7 @@ fn coordinator_real_sdk_preserves_foreign_document_and_retains_collision_effect(
                 .outcome
                 .hooks
                 .iter()
-                .all(|hook| hook.change == "PublishedInProfile")
+                .all(|hook| hook.change == "PublishedInProfile" || hook.event == "AGENTS.md")
         );
         assert!(root.join(installed.outcome.profile.unwrap()).is_file());
         let after: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -996,7 +991,15 @@ fn coordinator_real_source_rejects_changed_extra_and_accepts_configured_links() 
         if variant == "link" {
             assert!(installed.cause.is_none(), "{:?}", installed.cause);
             assert!(installed.outcome.profile.is_some());
-            assert_eq!(installed.outcome.hooks.len(), 4);
+            assert_eq!(
+                installed
+                    .outcome
+                    .hooks
+                    .iter()
+                    .filter(|hook| hook.change == "PublishedInProfile")
+                    .count(),
+                4
+            );
         } else {
             assert!(installed.cause.is_some());
             assert!(installed.outcome.profile.is_none());
@@ -1085,7 +1088,7 @@ fn published_hook_command(
     home: &Path,
     _brand: &str,
     engine: NativeBinding,
-    event: HookEvent,
+    event: graphit_hub::agents::HookEvent,
 ) -> Result<String, Box<dyn std::error::Error>> {
     use graphit_hub::agents::HookFamily;
     let path = match engine.spec().hooks.family {

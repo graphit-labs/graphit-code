@@ -306,7 +306,6 @@ pub async fn run(
 mod command_tests {
     use super::*;
     use crate::session_hook_entry::Recipient;
-    use graphit_hub::agents::HookEvent as Event;
 
     #[test]
     fn native_hook_keeps_literal_explicit_version_and_relative_project() {
@@ -324,7 +323,7 @@ mod command_tests {
             Some(&project),
             Some("feature/windows"),
             NativeBinding::Codex,
-            Event::SessionStart,
+            graphit_hub::agents::HookEvent::SessionStart,
             Recipient::Role,
         )
         .unwrap();
@@ -402,7 +401,7 @@ mod command_tests {
             Some(&project),
             Some("feature/windows"),
             NativeBinding::Codex,
-            Event::SessionStart,
+            graphit_hub::agents::HookEvent::SessionStart,
             Recipient::Role,
         )
         .unwrap();

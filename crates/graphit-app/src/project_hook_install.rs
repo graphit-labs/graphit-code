@@ -74,22 +74,25 @@ pub(crate) fn kiro_plans(
     original: &RequestContext<'_>,
 ) -> io::Result<Vec<graphit_hub::native::kiro_hooks::KiroHookPlan>> {
     use crate::session_hook_entry::Recipient;
-    use graphit_hub::agents::HookEvent as Event;
     let mut plans = Vec::new();
     for (event, suffix, trigger) in [
         (
-            Event::SessionStart,
+            graphit_hub::agents::HookEvent::SessionStart,
             "session-context",
             KiroHookTrigger::SessionStart,
         ),
         (
-            Event::UserPromptSubmit,
+            graphit_hub::agents::HookEvent::UserPromptSubmit,
             "prompt-context",
             KiroHookTrigger::UserPromptSubmit,
         ),
-        (Event::Stop, "stop-sync", KiroHookTrigger::Stop),
         (
-            Event::SessionEnd,
+            graphit_hub::agents::HookEvent::Stop,
+            "stop-sync",
+            KiroHookTrigger::Stop,
+        ),
+        (
+            graphit_hub::agents::HookEvent::SessionEnd,
             "session-end-sync",
             KiroHookTrigger::SessionEnd,
         ),

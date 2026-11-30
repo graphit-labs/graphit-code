@@ -379,11 +379,12 @@ async fn native_user_mandatory_context_is_current_complete_and_readonly_over_mcp
     let (paths, _, version) = &source.projects[0];
     let arguments = crate::session_hook_entry::Arguments {
         recipient: crate::session_hook_entry::Recipient::Coordinator,
-        engine: Engine::Kiro,
-        event: Event::UserPromptSubmit,
+        engine: graphit_hub::NativeBinding::KiroV3,
+        event: graphit_hub::agents::HookEvent::UserPromptSubmit,
         project_dir: Some(paths.root().to_owned()),
         task_session: None,
         task_ids: Vec::new(),
+        host: Default::default(),
     };
     let policy = graphit_hub::policy::HubResourcePolicy::resolve(
         &source.server.0.hook.as_ref().unwrap().base,
@@ -399,6 +400,7 @@ async fn native_user_mandatory_context_is_current_complete_and_readonly_over_mcp
     let mut bytes = Vec::new();
     crate::session_hook_entry::call(
         &source.paths,
+        &arguments.host,
         arguments.recipient,
         prepared,
         &policy,
@@ -795,8 +797,8 @@ async fn execute_start(source: &SourceFixture, cancel: &Cancellation) -> Result<
         &source.server.0,
         &source.projects[0],
         Arguments {
-            engine: Engine::Kiro,
-            event: Event::SessionStart,
+            engine: graphit_hub::NativeBinding::KiroV3,
+            event: graphit_hub::agents::HookEvent::SessionStart,
             project_dir: None,
             project_version: None,
             task_context: None,
@@ -858,8 +860,8 @@ async fn native_user_escaped_cap_and_incomplete_corpus_fail_without_partial_cont
             &source.server.0,
             &source.projects[0],
             Arguments {
-                engine: Engine::Kiro,
-                event: Event::SessionStart,
+                engine: graphit_hub::NativeBinding::KiroV3,
+                event: graphit_hub::agents::HookEvent::SessionStart,
                 project_dir: None,
                 project_version: None,
                 task_context: None
