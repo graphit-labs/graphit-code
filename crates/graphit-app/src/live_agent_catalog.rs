@@ -1,7 +1,7 @@
 //! Live selection metadata. A catalogue entry never grants access to its source.
 #![cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use crate::{
-    knowledge_ask_service::AskAvailability,
+    agent_service::{AgentAvailability, AgentInfo, Unavailable},
     knowledge_live::{ArtifactSelection, ProjectSelection},
     reference_explorer::{self, Failure},
     task_server::TaskServer,
@@ -55,11 +55,12 @@ struct Entry {
     unavailable: Option<&'static str>,
 }
 
+/// The default agent Live runs on, with the models it lists.
 #[derive(Serialize)]
 struct Binding {
-    binding: NativeBinding,
-    available: bool,
-    model_selection: &'static str,
+    #[serde(flatten)]
+    agent: AgentInfo,
+    models: Vec<graphit_ai::agent::Model>,
 }
 
 /// Registry namespace and complete provenance tuple; this is not a PROJECT grant.
@@ -80,19 +81,21 @@ pub(crate) fn failure(error: Failure) -> Box<Response> {
     Box::new((status, Json(serde_json::json!({"error":{"code":code}}))).into_response())
 }
 
-fn binding(binding: NativeBinding, ask: Option<&AskAvailability>) -> Binding {
-    use graphit_ai::cli_kiro::KiroEngine;
-    let engine = ask
-        .and_then(AskAvailability::service)
-        .and_then(|service| service.kiro_engine());
-    Binding {
-        binding,
-        available: matches!(
-            (binding, engine),
-            (NativeBinding::KiroV3, Some(KiroEngine::V3))
-        ),
-        model_selection: "explicit",
-    }
+/// The configured agent, whether Live can drive it, and its models (listed once per daemon).
+async fn binding(
+    binding: NativeBinding,
+    ask: Option<&AgentAvailability>,
+    cwd: &std::path::Path,
+) -> Binding {
+    let agent = match ask {
+        Some(ask) if ask.info().binding == binding => ask.info(),
+        Some(_) | None => AgentAvailability::Unavailable(Unavailable::NotInstalled(binding)).info(),
+    };
+    let models = match ask.and_then(AgentAvailability::service) {
+        Some(service) if agent.available => service.models(cwd).await.unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    Binding { agent, models }
 }
 
 /// Read registry metadata and the PROJECT selections the Broker grants a Web user.
@@ -242,7 +245,12 @@ pub(crate) async fn read(
     let ask = tasks
         .ask()
         .map_err(|error| failure(Failure::Physical(error)))?;
-    let capability = binding(resources.policy.binding, ask.as_deref());
+    let capability = binding(
+        resources.policy.binding,
+        ask.as_deref(),
+        &std::env::temp_dir(),
+    )
+    .await;
     let mut catalog = Catalog {
         entries: Vec::new(),
         errors: Vec::new(),
@@ -376,7 +384,7 @@ pub(crate) async fn read(
                             .any(|index| resources.projects[*index].1 == source.producer())
                     {
                         Some("project_hub_access_unavailable")
-                    } else if !catalog.bindings[0].available {
+                    } else if !catalog.bindings[0].agent.available {
                         Some("live_binding_unavailable")
                     } else {
                         None
@@ -495,11 +503,10 @@ pub(crate) async fn read(
 mod tests {
     use super::*;
 
-    #[test]
-    fn capability_requires_the_current_configured_kiro_engine() {
+    #[tokio::test]
+    async fn the_default_agent_is_live_capable_when_installed() {
         let directory = tempfile::tempdir().unwrap();
-        // Discovery only checks the file and execute permissions. Keep that
-        // fixture independent of the running test executable and vendor CLI.
+        // Discovery only checks the file and execute permissions.
         let program = directory
             .path()
             .join(format!("kiro-cli{}", std::env::consts::EXE_SUFFIX));
@@ -509,17 +516,30 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let ask = AskAvailability::capture(
-            graphit_ai::cli_provider::CliCompletionProvider::KiroV3,
-            program.file_name().unwrap(),
-            vec![("PATH".into(), directory.path().as_os_str().to_owned())],
-            directory.path(),
-        )
-        .unwrap();
-        let current = binding(NativeBinding::KiroV3, Some(&ask));
-        assert!(current.available);
-        assert_eq!(current.model_selection, "explicit");
-        assert!(!binding(NativeBinding::Codex, Some(&ask)).available);
-        assert!(!binding(NativeBinding::KiroV3, None).available);
+        let path = vec![("PATH".into(), directory.path().as_os_str().to_owned())];
+        let ask =
+            AgentAvailability::capture(NativeBinding::KiroV3, None, path.clone(), directory.path())
+                .unwrap();
+        let empty = tempfile::tempdir().unwrap();
+        assert!(
+            binding(NativeBinding::KiroV3, Some(&ask), empty.path())
+                .await
+                .agent
+                .available
+        );
+        let other = binding(NativeBinding::Codex, Some(&ask), empty.path()).await;
+        assert!(!other.agent.available);
+        assert_eq!(other.agent.unavailable, Some("agent_not_installed"));
+        assert!(
+            !binding(NativeBinding::KiroV3, None, empty.path())
+                .await
+                .agent
+                .available
+        );
+        let zed =
+            AgentAvailability::capture(NativeBinding::Zed, None, path, directory.path()).unwrap();
+        let info = zed.info();
+        assert_eq!(info.unavailable, Some("agent_has_no_driver"));
+        assert!(info.message.unwrap().contains("Claude Code (claude)"));
     }
 }

@@ -1,11 +1,4 @@
-//! One authorized PROJECT corpus and one caller-owned native execution.
-use graphit_ai::{
-    cli_codex::{CodexFailure, CodexReceipt},
-    cli_codex_wire::CodexWireLimits,
-    codex_completion::{
-        CodexCompletionRun, CompletionFailure, CompletionLimits, CompletionOutcome,
-    },
-};
+//! One authorized PROJECT corpus turned into the prompt an agent answers.
 use graphit_auth::{AuthError, Permission, Principal, authorize};
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::knowledge_index::{
@@ -17,16 +10,7 @@ use graphit_data::knowledge_search::{
     KnowledgeSelectedDocumentsState, capture_native_knowledge_search,
 };
 use serde::Serialize;
-use std::{
-    collections::TryReserveError, error::Error, fmt, future::Future, io, num::NonZeroUsize,
-    sync::Arc,
-};
-
-pub struct KnowledgeQuestionModel<'n> {
-    pub requested_model: &'n str,
-    pub wire_limits: &'n CodexWireLimits,
-    pub completion_limits: CompletionLimits,
-}
+use std::{collections::TryReserveError, error::Error, fmt, io, num::NonZeroUsize, sync::Arc};
 
 #[derive(Clone, Copy)]
 pub struct KnowledgeQuestionLimits {
@@ -36,30 +20,11 @@ pub struct KnowledgeQuestionLimits {
     pub max_prompt_bytes: NonZeroUsize,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum KnowledgeQuestionDisposition {
-    Answer,
-    EmptyAnswer,
-    EvidenceUnavailable,
-    Failed,
-    NoCompletionObservation,
-}
-
-/// `provided_pages` records input, never model citations or permission to read more pages.
-pub enum KnowledgeQuestionResult<'n> {
+/// A question with nothing to answer from.
+pub enum KnowledgeQuestionResult {
     NoCorpus,
-    PublishedEmpty {
-        generation: KnowledgeGeneration,
-    },
-    EmptySelection {
-        generation: KnowledgeGeneration,
-    },
-    Executed {
-        generation: KnowledgeGeneration,
-        provided_pages: Vec<KnowledgeHead>,
-        receipt: Box<CodexReceipt<'n>>,
-        disposition: KnowledgeQuestionDisposition,
-    },
+    PublishedEmpty { generation: KnowledgeGeneration },
+    EmptySelection { generation: KnowledgeGeneration },
 }
 
 pub enum KnowledgeQuestionError {
@@ -67,16 +32,12 @@ pub enum KnowledgeQuestionError {
     Auth(AuthError),
     Data(Box<KnowledgeIndexError>),
     Search(Box<KnowledgeSearchError>),
-    Completion(Box<CompletionFailure>),
     Encoding(serde_json::Error),
     Instruction(Box<graphit_runtime::instructions::InstructionError>),
     Allocation(TryReserveError),
     Limit(&'static str),
     InvalidSelection,
     InvalidQuestion,
-    InvalidAttemptLimit,
-    ExecutionRequired,
-    Codex,
 }
 impl KnowledgeQuestionError {
     fn kind(&self) -> &'static str {
@@ -85,16 +46,12 @@ impl KnowledgeQuestionError {
             Self::Auth(_) => "authorization",
             Self::Data(_) => "corpus",
             Self::Search(_) => "selected pages",
-            Self::Completion(_) => "completion policy",
             Self::Encoding(_) => "prompt encoding",
             Self::Instruction(_) => "instruction rendering",
             Self::Allocation(_) => "allocation",
             Self::Limit(_) => "limit",
             Self::InvalidSelection => "page selection",
             Self::InvalidQuestion => "question",
-            Self::InvalidAttemptLimit => "attempt limit",
-            Self::ExecutionRequired => "prepared execution required",
-            Self::Codex => "Codex execution",
         }
     }
 }
@@ -115,7 +72,6 @@ impl Error for KnowledgeQuestionError {
             Self::Auth(e) => Some(e),
             Self::Data(e) => Some(e.as_ref()),
             Self::Search(e) => Some(e.as_ref()),
-            Self::Completion(e) => Some(e.as_ref()),
             Self::Encoding(e) => Some(e),
             Self::Instruction(e) => Some(e.as_ref()),
             Self::Allocation(e) => Some(e),
@@ -124,53 +80,19 @@ impl Error for KnowledgeQuestionError {
     }
 }
 
-/// A post-execution denial retains the actual receipt and its remaining Process owner.
-pub struct KnowledgeQuestionFailure<'n> {
-    error: KnowledgeQuestionError,
-    execution: Option<Box<Result<CodexReceipt<'n>, CodexFailure<'n>>>>,
-}
-impl<'n> KnowledgeQuestionFailure<'n> {
-    pub fn error(&self) -> &KnowledgeQuestionError {
-        &self.error
-    }
-    pub fn execution(&self) -> Option<&Result<CodexReceipt<'n>, CodexFailure<'n>>> {
-        self.execution.as_deref()
-    }
-    pub fn execution_mut(&mut self) -> Option<&mut Result<CodexReceipt<'n>, CodexFailure<'n>>> {
-        self.execution.as_deref_mut()
-    }
-}
-impl fmt::Debug for KnowledgeQuestionFailure<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("KnowledgeQuestionFailure")
-            .field("error", &self.error)
-            .field("execution_observed", &self.execution.is_some())
-            .finish()
-    }
-}
-impl fmt::Display for KnowledgeQuestionFailure<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.error.fmt(f)
-    }
-}
-impl Error for KnowledgeQuestionFailure<'_> {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        if matches!(self.error, KnowledgeQuestionError::Codex) {
-            self.execution
-                .as_deref()
-                .and_then(|e| e.as_ref().err())
-                .and_then(Error::source)
-        } else {
-            Some(&self.error)
-        }
-    }
-}
-impl<'n> From<KnowledgeQuestionError> for KnowledgeQuestionFailure<'n> {
-    fn from(error: KnowledgeQuestionError) -> Self {
-        Self {
-            error,
-            execution: None,
-        }
+/// The bounds of one question: pages read, query and selection sizes, and the prompt.
+pub(crate) fn question_limits() -> KnowledgeQuestionLimits {
+    let positive = |value| NonZeroUsize::new(value).expect("positive limit");
+    KnowledgeQuestionLimits {
+        read: KnowledgeIndexReadLimits {
+            content: graphit_data::knowledge_index::KnowledgeIndexContentLimits {
+                max_identifier_bytes: positive(4096),
+            },
+            batch_rows: std::num::NonZeroU32::new(128).expect("positive batch"),
+        },
+        max_query_bytes: positive(64 * 1024),
+        max_selected_pages: positive(4096),
+        max_prompt_bytes: positive(1024 * 1024),
     }
 }
 
@@ -246,21 +168,13 @@ impl io::Write for PromptWriter<'_> {
         self.check()
     }
 }
-const QUESTION_TEMPLATE: &str = "knowledge-question.md";
-const QUESTION_DEFAULT: graphit_runtime::instructions::CapturedInstruction<'static> =
-    graphit_runtime::instructions::CapturedInstruction {
-        name: QUESTION_TEMPLATE,
-        origin: graphit_runtime::instructions::InstructionOrigin::CompiledDefault,
-        markdown: include_str!("../../../templates/agent-instructions/knowledge-question.md"),
-    };
-
 fn question_instruction_limits() -> graphit_runtime::instructions::InstructionLimits {
     use graphit_runtime::instructions::InstructionLimits;
     InstructionLimits {
-        max_templates: NonZeroUsize::new(4).unwrap(),
-        max_template_bytes: NonZeroUsize::new(65_536).unwrap(),
+        max_templates: NonZeroUsize::new(16).unwrap(),
+        max_template_bytes: NonZeroUsize::new(256 * 1024).unwrap(),
         max_values: NonZeroUsize::new(1).unwrap(),
-        max_variable_bytes: NonZeroUsize::new(1).unwrap(),
+        max_variable_bytes: NonZeroUsize::new(256).unwrap(),
         max_output_bytes: NonZeroUsize::new(65_536).unwrap(),
         fuel: std::num::NonZeroU64::new(10_000).unwrap(),
         recursion: NonZeroUsize::new(32).unwrap(),
@@ -272,11 +186,20 @@ pub(crate) fn capture_question_instruction(
     paths: &graphit_core::project_paths::ProjectPaths,
     original: &graphit_hub::policy::RequestContext<'_>,
 ) -> io::Result<String> {
+    use graphit_runtime::{
+        instructions::{InstructionValue, InstructionVariable},
+        policy_instructions::{FeatureJob, FeatureTransport, feature_prompt},
+    };
+    // The Ask job text, shared with the `ask-docs` MCP prompt.
+    let set = feature_prompt(FeatureTransport::Cli);
     crate::instruction_overrides::InstructionSources::capture_project(issuer, paths, original)?
         .render(
-            QUESTION_TEMPLATE,
-            &[QUESTION_DEFAULT],
-            &[],
+            set.entry(),
+            set.candidates(),
+            &[InstructionVariable {
+                name: "job",
+                value: InstructionValue::Text(FeatureJob::AskDocs.name()),
+            }],
             question_instruction_limits(),
             original,
         )
@@ -327,27 +250,20 @@ fn encode_prompt(
 }
 
 /// Authorized data and prompt prepared once, before a caller can launch a child.
-enum Preparation<R> {
+enum Preparation {
     NoCorpus,
     PublishedEmpty { generation: KnowledgeGeneration },
     EmptySelection { generation: KnowledgeGeneration },
-    Ready(Box<PreparedKnowledgeExecution<R>>),
+    Ready(Box<PreparedKnowledgeExecution>),
 }
-struct PreparedKnowledgeExecution<R> {
-    generation: KnowledgeGeneration,
+struct PreparedKnowledgeExecution {
     documents: Vec<KnowledgeDocument>,
     prompt: String,
-    run: R,
-}
-pub struct PreparedKnowledgeQuestion<'n, 'r> {
-    original: &'n Arc<SnapshotContext>,
-    read: &'r Principal,
-    preparation: Preparation<CodexCompletionRun<'n>>,
 }
 pub(crate) struct PreparedDocumentaryQuestion<'n, 'r> {
     original: &'n Arc<SnapshotContext>,
     read: &'r Principal,
-    preparation: Preparation<()>,
+    preparation: Preparation,
 }
 /// Moving these observed fields drops bodies and summaries before native execution.
 fn provided_heads(documents: Vec<KnowledgeDocument>) -> Vec<KnowledgeHead> {
@@ -362,7 +278,7 @@ fn provided_heads(documents: Vec<KnowledgeDocument>) -> Vec<KnowledgeHead> {
         .collect()
 }
 pub(crate) enum DocumentaryQuestionContent {
-    Empty(KnowledgeQuestionResult<'static>),
+    Empty(KnowledgeQuestionResult),
     Ready {
         documents: Vec<KnowledgeHead>,
         prompt: String,
@@ -395,9 +311,7 @@ impl PreparedDocumentaryQuestion<'_, '_> {
                 })
             }
             Preparation::Ready(ready) => {
-                let PreparedKnowledgeExecution {
-                    documents, prompt, ..
-                } = *ready;
+                let PreparedKnowledgeExecution { documents, prompt } = *ready;
                 DocumentaryQuestionContent::Ready {
                     documents: provided_heads(documents),
                     prompt,
@@ -406,17 +320,11 @@ impl PreparedDocumentaryQuestion<'_, '_> {
         })
     }
 }
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The question retains its authorized context, existing limits and rendered instruction"
-)]
 pub(crate) async fn prepare_documentary_question<'n, 'r>(
     original: &'n Arc<SnapshotContext>,
     read: &'r Principal,
     query: &str,
     selected_slugs: &[&str],
-    requested_model: &str,
-    model_id_bytes: usize,
     limits: KnowledgeQuestionLimits,
     instruction: &str,
 ) -> Result<PreparedDocumentaryQuestion<'n, 'r>, KnowledgeQuestionError> {
@@ -424,9 +332,6 @@ pub(crate) async fn prepare_documentary_question<'n, 'r>(
     original
         .required_deadline()
         .map_err(KnowledgeQuestionError::Request)?;
-    if requested_model.is_empty() || requested_model.len() > model_id_bytes {
-        return Err(KnowledgeQuestionError::Limit("model id"));
-    }
     let preparation =
         prepare_corpus(original, read, query, selected_slugs, limits, instruction).await?;
     Ok(PreparedDocumentaryQuestion {
@@ -435,15 +340,6 @@ pub(crate) async fn prepare_documentary_question<'n, 'r>(
         preparation,
     })
 }
-impl PreparedKnowledgeQuestion<'_, '_> {
-    /// Borrow metadata from the same authorized read without cloning bodies.
-    pub fn documents(&self) -> Option<&[KnowledgeDocument]> {
-        match &self.preparation {
-            Preparation::Ready(ready) => Some(&ready.documents),
-            _ => None,
-        }
-    }
-}
 async fn prepare_corpus(
     original: &Arc<SnapshotContext>,
     read: &Principal,
@@ -451,7 +347,7 @@ async fn prepare_corpus(
     selected_slugs: &[&str],
     limits: KnowledgeQuestionLimits,
     instruction: &str,
-) -> Result<Preparation<()>, KnowledgeQuestionError> {
+) -> Result<Preparation, KnowledgeQuestionError> {
     check_read(original, read)?;
     if query.trim().is_empty() {
         return Err(KnowledgeQuestionError::InvalidQuestion);
@@ -498,7 +394,7 @@ fn selected_preparation(
     selected: KnowledgeSelectedDocuments,
     limits: KnowledgeQuestionLimits,
     instruction: &str,
-) -> Result<Preparation<()>, KnowledgeQuestionError> {
+) -> Result<Preparation, KnowledgeQuestionError> {
     check_read(original, read)?;
     if query.trim().is_empty() {
         return Err(KnowledgeQuestionError::InvalidQuestion);
@@ -532,10 +428,8 @@ fn selected_preparation(
     )?;
     check_read(original, read)?;
     Ok(Preparation::Ready(Box::new(PreparedKnowledgeExecution {
-        generation,
         documents,
         prompt,
-        run: (),
     })))
 }
 /// Consume only documents selected by the authorized search capture, without reopening latest.
@@ -552,190 +446,6 @@ pub(crate) fn prepare_selected_documentary_question<'n, 'r>(
         read,
         preparation: selected_preparation(original, read, query, selected, limits, instruction)?,
     })
-}
-pub async fn prepare_knowledge_codex<'n, 'r>(
-    original: &'n Arc<SnapshotContext>,
-    read: &'r Principal,
-    query: &str,
-    selected_slugs: &[&str],
-    model: KnowledgeQuestionModel<'n>,
-    limits: KnowledgeQuestionLimits,
-) -> Result<PreparedKnowledgeQuestion<'n, 'r>, KnowledgeQuestionFailure<'n>> {
-    check_read(original, read)?;
-    if model.completion_limits.max_graphit_attempts != 1 {
-        return Err(KnowledgeQuestionError::InvalidAttemptLimit.into());
-    }
-    let instruction = graphit_runtime::instructions::render_instruction(
-        QUESTION_TEMPLATE,
-        &[QUESTION_DEFAULT],
-        &[],
-        question_instruction_limits(),
-        original,
-    )
-    .map_err(|error| KnowledgeQuestionError::Instruction(Box::new(error)))?;
-    let prepared = PreparedDocumentaryQuestion {
-        original,
-        read,
-        preparation: prepare_corpus(
-            original,
-            read,
-            query,
-            selected_slugs,
-            limits,
-            instruction.body(),
-        )
-        .await?,
-    };
-    prepared.into_codex(model)
-}
-impl<'n, 'r> PreparedDocumentaryQuestion<'n, 'r> {
-    /// Add the native completion policy to data already read from its authorized pin.
-    pub(crate) fn into_codex(
-        self,
-        model: KnowledgeQuestionModel<'n>,
-    ) -> Result<PreparedKnowledgeQuestion<'n, 'r>, KnowledgeQuestionFailure<'n>> {
-        check_read(self.original, self.read)?;
-        if model.completion_limits.max_graphit_attempts != 1 {
-            return Err(KnowledgeQuestionError::InvalidAttemptLimit.into());
-        }
-        let preparation = match self.preparation {
-            Preparation::NoCorpus => Preparation::NoCorpus,
-            Preparation::PublishedEmpty { generation } => {
-                Preparation::PublishedEmpty { generation }
-            }
-            Preparation::EmptySelection { generation } => {
-                Preparation::EmptySelection { generation }
-            }
-            Preparation::Ready(ready) => {
-                let PreparedKnowledgeExecution {
-                    generation,
-                    documents,
-                    prompt,
-                    ..
-                } = *ready;
-                let run = CodexCompletionRun::new(
-                    self.original,
-                    Some(model.requested_model),
-                    model.wire_limits,
-                    model.completion_limits,
-                )
-                .map_err(|e| KnowledgeQuestionError::Completion(Box::new(e)))?;
-                Preparation::Ready(Box::new(PreparedKnowledgeExecution {
-                    generation,
-                    documents,
-                    prompt,
-                    run,
-                }))
-            }
-        };
-        Ok(PreparedKnowledgeQuestion {
-            original: self.original,
-            read: self.read,
-            preparation,
-        })
-    }
-}
-impl<'n> PreparedKnowledgeQuestion<'n, '_> {
-    /// Finish an observed empty state without installing a placeholder transport.
-    pub(crate) fn complete_without_execution(
-        self,
-    ) -> Result<KnowledgeQuestionResult<'n>, KnowledgeQuestionFailure<'n>> {
-        check_read(self.original, self.read)?;
-        match self.preparation {
-            Preparation::NoCorpus => Ok(KnowledgeQuestionResult::NoCorpus),
-            Preparation::PublishedEmpty { generation } => {
-                Ok(KnowledgeQuestionResult::PublishedEmpty { generation })
-            }
-            Preparation::EmptySelection { generation } => {
-                Ok(KnowledgeQuestionResult::EmptySelection { generation })
-            }
-            Preparation::Ready(_) => Err(KnowledgeQuestionError::ExecutionRequired.into()),
-        }
-    }
-    pub async fn execute<F, Fut>(
-        self,
-        complete: F,
-    ) -> Result<KnowledgeQuestionResult<'n>, KnowledgeQuestionFailure<'n>>
-    where
-        F: FnOnce(CodexCompletionRun<'n>, String) -> Fut,
-        Fut: Future<Output = Result<CodexReceipt<'n>, CodexFailure<'n>>>,
-    {
-        let Self {
-            original,
-            read,
-            preparation,
-        } = self;
-        check_read(original, read)?;
-        let PreparedKnowledgeExecution {
-            generation,
-            documents,
-            prompt,
-            run,
-        } = match preparation {
-            Preparation::NoCorpus => return Ok(KnowledgeQuestionResult::NoCorpus),
-            Preparation::PublishedEmpty { generation } => {
-                return Ok(KnowledgeQuestionResult::PublishedEmpty { generation });
-            }
-            Preparation::EmptySelection { generation } => {
-                return Ok(KnowledgeQuestionResult::EmptySelection { generation });
-            }
-            Preparation::Ready(ready) => *ready,
-        };
-        let documents = provided_heads(documents);
-        let execution = complete(run, prompt).await;
-        if let Err(error) = check_read(original, read) {
-            return Err(KnowledgeQuestionFailure {
-                error,
-                execution: Some(Box::new(execution)),
-            });
-        }
-        let receipt = match execution {
-            Ok(receipt) => receipt,
-            Err(error) => {
-                return Err(KnowledgeQuestionFailure {
-                    error: KnowledgeQuestionError::Codex,
-                    execution: Some(Box::new(Err(error))),
-                });
-            }
-        };
-        let disposition = match receipt.completion() {
-            Some(CompletionOutcome::Answer(answer)) if answer.text().trim().is_empty() => {
-                KnowledgeQuestionDisposition::EmptyAnswer
-            }
-            Some(CompletionOutcome::Answer(_)) => KnowledgeQuestionDisposition::Answer,
-            Some(CompletionOutcome::EvidenceUnavailable(_)) => {
-                KnowledgeQuestionDisposition::EvidenceUnavailable
-            }
-            Some(CompletionOutcome::Failed(_)) => KnowledgeQuestionDisposition::Failed,
-            None => KnowledgeQuestionDisposition::NoCompletionObservation,
-        };
-        Ok(KnowledgeQuestionResult::Executed {
-            generation,
-            provided_pages: documents,
-            receipt: Box::new(receipt),
-            disposition,
-        })
-    }
-}
-
-/// The stateless path uses the same preparation and execution, without re-reading Data.
-pub async fn ask_knowledge_codex<'n, F, Fut>(
-    original: &'n Arc<SnapshotContext>,
-    read: &Principal,
-    query: &str,
-    selected_slugs: &[&str],
-    model: KnowledgeQuestionModel<'n>,
-    limits: KnowledgeQuestionLimits,
-    complete: F,
-) -> Result<KnowledgeQuestionResult<'n>, KnowledgeQuestionFailure<'n>>
-where
-    F: FnOnce(CodexCompletionRun<'n>, String) -> Fut,
-    Fut: Future<Output = Result<CodexReceipt<'n>, CodexFailure<'n>>>,
-{
-    prepare_knowledge_codex(original, read, query, selected_slugs, model, limits)
-        .await?
-        .execute(complete)
-        .await
 }
 
 #[cfg(test)]

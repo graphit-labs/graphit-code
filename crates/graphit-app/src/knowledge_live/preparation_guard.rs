@@ -36,7 +36,7 @@ impl LiveSessionService {
         let mut state = slot
             .lock()
             .map_err(|_| io::Error::other("Live custody lock"))?;
-        if state.preparing_original.is_some() || state.active.is_some() || state.process.is_some() {
+        if state.preparing_original.is_some() || state.active.is_some() {
             return Err(LiveError::Busy);
         }
         let previous = self
@@ -195,7 +195,7 @@ impl PreparationGuard<'_> {
         if stored.session.state == SessionState::Closed {
             return Ok(None);
         }
-        if !stored.native_quiescent() || state.active.is_some() || state.process.is_some() {
+        if !stored.native_quiescent() || state.active.is_some() {
             return Err(LiveError::Busy);
         }
         if reconciled && stored.session.state == SessionState::Failed {

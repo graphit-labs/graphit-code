@@ -276,10 +276,7 @@ async fn ast_case(
             &installation.root().join("native-bin/graphit"),
         )
         .unwrap();
-    let mut transport = process(&original);
-    launch
-        .apply_to(original.snapshot(), &mut transport)
-        .unwrap();
+    let (_, transport) = launch.prepare(original.snapshot(), &base()).unwrap();
     let uri = env(&transport, crate::browser_auth::live_mcp::URL_ENV);
     let proxy = LiveMcpProxy::configured(
         zeroize::Zeroizing::new(uri.clone()),

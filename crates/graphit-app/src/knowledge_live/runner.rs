@@ -3,9 +3,8 @@ use super::{
     service::{LiveError, LiveSessionService, SessionSlot, append},
     sink::LiveSink,
 };
-use crate::knowledge_ask_service::AskService;
-use agent_client_protocol::schema::v1::{LoadSessionRequest, SessionId};
-use graphit_ai::cli_kiro::{KiroEngine, KiroReason, KiroSessionStart};
+use crate::agent_service::{AgentService, Run};
+use graphit_ai::agent;
 use std::{
     io,
     sync::{Arc, Mutex},
@@ -29,9 +28,6 @@ impl Drop for TurnGuard {
         if let Some(cancel) = &slot.active {
             cancel.cancel();
         }
-        if let Some(owner) = &slot.process {
-            owner.stop();
-        }
         slot.changed.send_replace(());
     }
 }
@@ -43,7 +39,7 @@ impl LiveSessionService {
         access: &Access<'_>,
         id: &str,
         input: &SendRequest,
-        service: &AskService,
+        service: &AgentService,
         allowed: &(dyn Fn() -> bool + Sync),
         launch: Option<&crate::live_agent_tools::LiveMcpLaunch<'_>>,
     ) -> Result<TurnReceipt, LiveError> {
@@ -175,22 +171,19 @@ impl LiveSessionService {
             private_output.extend(launch.private_output().iter().cloned());
         }
         let mut sink = LiveSink::new(self, access, id, &input.turn_id, allowed, &private_output);
-        let process = service
-            .kiro_process(&cwd, access.original().snapshot(), None, allowed)
-            .await;
-        let (execution, owner) = match process {
-            Ok((mut transport, owner)) => {
-                slot.lock()
-                    .map_err(|_| io::Error::other("Live custody lock"))?
-                    .process = Some(Arc::clone(&owner));
-                if let Some(launch) = launch
-                    && let Err(error) =
-                        launch.apply_to(access.original().snapshot(), &mut transport)
-                {
-                    // No transport poll occurred: release its native slot before
-                    // publishing the known NotSpawned result. No child is assumed joined.
-                    drop(transport);
-                    owner.stop();
+        let mut run = Run::read_only(&cwd);
+        run.model = Some(&model);
+        run.resume = native_session.as_deref();
+        // The Hub agent installed in the workspace: a native profile or ACP mode when the
+        // agent offers it.
+        run.agent = Some(&agent);
+        if let Some(launch) = launch {
+            match launch.prepare(access.original().snapshot(), &[]) {
+                Ok((server, environment)) => {
+                    run.mcp = Some(server);
+                    run.environment = environment;
+                }
+                Err(error) => {
                     let terminal = KnownTerminal {
                         turn_id: input.turn_id.clone(),
                         outcome: if access.original().cancellation().is_cancelled() {
@@ -205,79 +198,25 @@ impl LiveSessionService {
                     };
                     return self.finish_turn(access, id, &slot, &mut custody, terminal, None);
                 }
-                let mut start = match native_session {
-                    Some(id) => {
-                        KiroSessionStart::Load(LoadSessionRequest::new(SessionId::new(id), &cwd))
-                    }
-                    None => service.kiro_new_session(&cwd, &model),
-                };
-                if service.kiro_engine() == Some(KiroEngine::V3) {
-                    let meta = serde_json::json!({"kiro":{"modelId":model,"modeId":agent}})
-                        .as_object()
-                        .expect("object")
-                        .clone();
-                    match &mut start {
-                        KiroSessionStart::New(r) => r.meta = Some(meta),
-                        KiroSessionStart::Load(r) => r.meta = Some(meta),
-                    }
-                }
-                let result = graphit_ai::cli_kiro::run_kiro(
-                    access.original().snapshot(),
-                    transport,
-                    service.kiro_engine().ok_or(io::ErrorKind::Unsupported)?,
-                    start,
-                    service.kiro_prompt(input.text.clone(), &model),
-                    service.kiro_limits(),
-                    &mut sink,
-                )
-                .await;
-                (Some(result), Some(owner))
             }
-            Err(error) => {
-                let code = io_failure(error.kind());
-                let terminal = KnownTerminal {
-                    turn_id: input.turn_id.clone(),
-                    outcome: if access.original().cancellation().is_cancelled() {
-                        TurnOutcome::Cancelled
-                    } else {
-                        TurnOutcome::Failed
-                    },
-                    error: Some(code),
-                    joined: true,
-                    clean: true,
-                    persisted: false,
-                };
-                return self.finish_turn(access, id, &slot, &mut custody, terminal, None);
+        }
+        let result = service
+            .run(run, &input.text, access.original().snapshot(), &mut sink)
+            .await;
+        let native = sink
+            .session()
+            .map(str::to_owned)
+            .or(native_session.map(|id| id.to_string()));
+        let error = match &result {
+            Ok(_) => sink.finish().err().map(|error| io_failure(error.kind())),
+            Err(agent::Error::Limit) => Some(FailureCode::Limit),
+            Err(agent::Error::Sink(error)) => Some(io_failure(error.kind())),
+            Err(agent::Error::Cancelled) => Some(FailureCode::Cancelled),
+            Err(agent::Error::TimedOut) => Some(FailureCode::Deadline),
+            Err(agent::Error::Spawn(_) | agent::Error::Unsupported(_)) => {
+                Some(FailureCode::Unavailable)
             }
-        };
-        let owner = owner.expect("successful launch owns transport");
-        let spawned = owner.spawned();
-        let joined = !spawned || service.join_kiro(&owner).await.unwrap_or(false);
-        let clean = !spawned || (joined && owner.clean_joined().await);
-        let execution = execution.expect("submitted execution");
-        let receipt = execution.as_ref().map_or_else(|e| e.receipt(), |r| r);
-        let native = ((receipt.new_response().is_some() || receipt.load_response().is_some())
-            && receipt.session().is_some())
-        .then(|| receipt.session().expect("observed session").to_string());
-        let sink_error = if execution.is_ok() {
-            sink.finish().err()
-        } else {
-            None
-        };
-        let error = if !joined || !clean {
-            Some(FailureCode::CleanupIncomplete)
-        } else if let Err(error) = &execution {
-            Some(match error.reason() {
-                KiroReason::Context(kind) => io_failure(kind),
-                KiroReason::Sink(kind) => io_failure(kind),
-                KiroReason::PromptLimit
-                | KiroReason::ResponseLimit
-                | KiroReason::NotificationLimit
-                | KiroReason::IdLimit => FailureCode::Limit,
-                _ => FailureCode::Native,
-            })
-        } else {
-            sink_error.as_ref().map(|e| io_failure(e.kind()))
+            Err(agent::Error::Agent(_)) => Some(FailureCode::Native),
         };
         let cancelled = access.original().cancellation().is_cancelled();
         let terminal = KnownTerminal {
@@ -290,8 +229,8 @@ impl LiveSessionService {
                 TurnOutcome::Completed
             },
             error,
-            joined,
-            clean,
+            joined: true,
+            clean: true,
             persisted: false,
         };
         self.finish_turn(access, id, &slot, &mut custody, terminal, native)
@@ -313,7 +252,6 @@ impl LiveSessionService {
             state.terminal = Some(terminal.clone());
             if terminal.joined && terminal.clean {
                 state.active = None;
-                state.process = None;
             }
             state.changed.send_replace(());
         }

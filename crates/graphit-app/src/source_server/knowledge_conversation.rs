@@ -1,27 +1,11 @@
-//! Incoming MCP-only USER conversation operations using service-owned native turns.
-mod copilot;
-mod kimi;
-mod opencode;
-mod stream;
+//! Incoming MCP-only USER conversations: Ask turns on the default agent that continue the
+//! agent's own session.
 use super::*;
-use crate::{
-    knowledge_conversation::{
-        ConversationCustodyEntry, ConversationDeletion, ConversationPersistence,
-    },
-    knowledge_question::KnowledgeQuestionModel,
-};
-use graphit_ai::{
-    cli_codex::{CodexSink, CodexStreamLimits, run_codex},
-    cli_codex_wire::CodexEventView,
-    codex_completion::AttemptPurpose,
-    knowledge_conversation::{
-        ConversationBinding, ConversationEngine, ConversationSource, KiroConversationTarget,
-        KnowledgeConversationStore,
-    },
+use graphit_ai::knowledge_conversation::{
+    ConversationBinding, ConversationSource, KnowledgeConversationStore,
 };
 use graphit_auth::{Permission, authorize, broker::BrokerRequestContext};
 use graphit_core::module_settings::Module;
-use graphit_process::SinkFailure;
 
 pub(super) const TOOL: &str = "graphit_knowledge_conversation";
 #[derive(Deserialize)]
@@ -32,6 +16,7 @@ enum Arguments {
         conversation_id: String,
         query: String,
         selected_slugs: Vec<String>,
+        #[serde(default)]
         model: String,
         #[serde(default, deserialize_with = "present")]
         project_dir: Option<String>,
@@ -43,6 +28,7 @@ enum Arguments {
         conversation_id: String,
         query: String,
         selected_slugs: Vec<String>,
+        #[serde(default)]
         model: String,
         #[serde(default, deserialize_with = "present")]
         project_dir: Option<String>,
@@ -51,15 +37,6 @@ enum Arguments {
     },
     List {
         provider: String,
-    },
-    Clear {
-        provider: String,
-        conversation_id: String,
-        model: String,
-        #[serde(default, deserialize_with = "present")]
-        project_dir: Option<String>,
-        #[serde(default, deserialize_with = "present")]
-        project_version: Option<String>,
     },
     Delete {
         provider: String,
@@ -72,7 +49,6 @@ impl Arguments {
             Self::Create { provider, .. }
             | Self::Continue { provider, .. }
             | Self::List { provider }
-            | Self::Clear { provider, .. }
             | Self::Delete { provider, .. } => provider,
         }
     }
@@ -255,13 +231,6 @@ async fn execute(
             project_dir,
             project_version,
             ..
-        }
-        | Arguments::Clear {
-            conversation_id,
-            model,
-            project_dir,
-            project_version,
-            ..
         } => (conversation_id, model, project_dir, project_version),
         _ => unreachable!(),
     };
@@ -327,125 +296,6 @@ async fn execute(
     let Some(service) = state.ask.as_ref().and_then(|a| a.service()) else {
         return failure("Knowledge conversation requires a supported startup native binding");
     };
-    let conversation_engine = service.conversation_engine();
-    service.reap().await;
-    if matches!(input, Arguments::Clear { .. }) {
-        let Some(engine) = service.kiro_engine() else {
-            return failure("Native session clear requires a startup Kiro binding");
-        };
-        if model.is_empty()
-            || model.contains('\0')
-            || model.len() > service.policy.completion.max_model_id_bytes
-        {
-            return failure("Native session clear model invalid");
-        }
-        let check = || -> std::io::Result<()> {
-            original.snapshot().check()?;
-            if state.stop.is_cancelled() {
-                return Err(std::io::ErrorKind::Interrupted.into());
-            }
-            crate::knowledge_question::check_read(original.snapshot(), &project_read)
-                .map_err(std::io::Error::other)
-        };
-        let allowed = || check().is_ok();
-        if !allowed() {
-            return failure("Native session clear authorization changed before lookup");
-        }
-        let project_id = id.to_string();
-        let turn = match store.begin_kiro_delete(
-            conversation_id,
-            KiroConversationTarget {
-                engine: conversation_engine,
-                model,
-                program: service.program(),
-                project_id: &project_id,
-                project_version: version.version(),
-            },
-            original.snapshot(),
-        ) {
-            Ok(turn) => turn,
-            Err(error) => return failure(&error.to_string()),
-        };
-        let custody = service.hold_conversation_turn(turn);
-        let mut decision =
-            crate::knowledge_conversation::ConversationDecisionGuard::new(Arc::clone(&custody));
-        let request = match custody
-            .configure(|turn| turn.configure_kiro_delete(service.program(), original.snapshot()))
-        {
-            Ok(request) => request,
-            Err(error) => {
-                custody.release_unsubmitted();
-                return failure(&error.to_string());
-            }
-        };
-        if !allowed() {
-            custody.release_unsubmitted();
-            return failure(
-                "Native session clear authorization changed while waiting for USER writer",
-            );
-        }
-        let (transport, owner) = match service
-            .kiro_process(
-                paths.root(),
-                original.snapshot(),
-                Some(Arc::clone(&custody)),
-                &allowed,
-            )
-            .await
-        {
-            Ok(value) => value,
-            Err(error) => {
-                custody.release_unsubmitted();
-                return failure(&format!("Native session clear launch: {:?}", error.kind()));
-            }
-        };
-        decision.submitted();
-        let mut progress = progress;
-        let mut sink = knowledge_ask::KiroAuthoritySink {
-            progress: &mut progress,
-            allowed: &allowed,
-        };
-        let execution = graphit_ai::cli_kiro::delete_kiro_session(
-            original.snapshot(),
-            transport,
-            engine,
-            request,
-            service.kiro_limits(),
-            &mut sink,
-            &check,
-        )
-        .await;
-        let join = service.join_kiro(&owner).await;
-        let joined = matches!(&join, Ok(true));
-        let clean = owner.clean_joined().await;
-        let receipt = match &execution {
-            Ok(receipt) => receipt,
-            Err(error) => error.receipt(),
-        };
-        let native_success = execution.is_ok() && receipt.delete_response().is_some();
-        let deletion = custody.finish_delete(
-            original.snapshot(),
-            native_success && joined && clean && allowed(),
-        );
-        decision.decided();
-        let error = match (&execution, &join, deletion) {
-            (Err(error), _, _) => Some(format!("native clear failed: {:?}", error.reason())),
-            (_, Err(error), _) => Some(format!("process join failed: {:?}", error.kind())),
-            _ if !native_success => Some("native clear unconfirmed".to_owned()),
-            _ if !joined || !clean => Some("process cleanup incomplete".to_owned()),
-            (_, _, ConversationDeletion::Deleted) => None,
-            (_, _, ConversationDeletion::Failed(error)) => Some(error.to_string()),
-            (_, _, ConversationDeletion::Pending) => Some("process still running".to_owned()),
-            (_, _, ConversationDeletion::NotStarted) => Some("deletion not started".to_owned()),
-            (_, _, ConversationDeletion::Denied) => Some("deletion denied".to_owned()),
-        };
-        service.reap().await;
-        return match (allowed(), error) {
-            (false, _) => knowledge_ask::denied(),
-            (true, Some(message)) => crate::mcp_output::error("clear_failed", message),
-            (true, None) => crate::mcp_output::typed(json!({"conversation_id":conversation_id})),
-        };
-    }
     let (query, selected_slugs) = match &input {
         Arguments::Create {
             query,
@@ -464,286 +314,26 @@ async fn execute(
             Ok(instruction) => instruction,
             Err(_) => return failure("Knowledge conversation instruction unavailable"),
         };
-    if conversation_engine == ConversationEngine::OpenCode {
-        return opencode::execute(opencode::Invocation {
-            service,
-            original: &original,
-            project: &project_read,
-            stop: &state.stop,
-            store: &store,
-            creating,
-            conversation_id,
-            model,
-            query,
-            selected_slugs,
-            instruction: &instruction,
-            cwd: paths.root(),
-            project_id: id.to_string(),
-            project_version: version.version(),
-            progress,
-        })
-        .await;
-    }
-    if conversation_engine == ConversationEngine::Copilot {
-        return copilot::execute(copilot::Invocation {
-            service,
-            original: &original,
-            project: &project_read,
-            stop: &state.stop,
-            store: &store,
-            creating,
-            conversation_id,
-            model,
-            query,
-            selected_slugs,
-            instruction: &instruction,
-            cwd: paths.root(),
-            project_id: id.to_string(),
-            project_version: version.version(),
-            progress,
-        })
-        .await;
-    }
-    if matches!(
-        conversation_engine,
-        ConversationEngine::Claude
-            | ConversationEngine::Qwen
-            | ConversationEngine::Cursor
-            | ConversationEngine::Antigravity
-            | ConversationEngine::Grok
-    ) {
-        let input = stream::Invocation {
-            service,
-            original: &original,
-            project: &project_read,
-            stop: &state.stop,
-            store: &store,
-            creating,
-            conversation_id,
-            model,
-            query,
-            selected_slugs,
-            instruction: &instruction,
-            cwd: paths.root(),
-            project_id: id.to_string(),
-            project_version: version.version(),
-            progress,
-        };
-        use graphit_ai::{
-            cli_antigravity::Antigravity, cli_claude::Claude, cli_cursor::Cursor, cli_grok::Grok,
-            cli_qwen::Qwen,
-        };
-        return match conversation_engine {
-            ConversationEngine::Claude => stream::execute::<Claude>(input).await,
-            ConversationEngine::Qwen => stream::execute::<Qwen>(input).await,
-            ConversationEngine::Cursor => stream::execute::<Cursor>(input).await,
-            ConversationEngine::Antigravity => stream::execute::<Antigravity>(input).await,
-            _ => stream::execute::<Grok>(input).await,
-        };
-    }
-    if conversation_engine == ConversationEngine::Kimi {
-        return kimi::execute(kimi::Invocation {
-            service,
-            original: &original,
-            project: &project_read,
-            stop: &state.stop,
-            store: &store,
-            creating,
-            conversation_id,
-            model,
-            query,
-            selected_slugs,
-            instruction: &instruction,
-            cwd: paths.root(),
-            project_id: id.to_string(),
-            project_version: version.version(),
-            progress,
-        })
-        .await;
-    }
-    if service.kiro_engine().is_some() {
-        let slugs: Vec<_> = selected_slugs.iter().map(String::as_str).collect();
-        let prepared = match crate::knowledge_question::prepare_documentary_question(
-            original.snapshot(),
-            &project_read,
-            query,
-            &slugs,
-            model,
-            service.policy.completion.max_model_id_bytes,
-            service.policy.question,
-            &instruction,
-        )
-        .await
-        {
-            Ok(v) => v,
-            Err(e) => return failure(&e.to_string()),
-        };
-        let Some(documents) = prepared.documents() else {
-            let response = match prepared.into_execution() {
-                Ok(crate::knowledge_question::DocumentaryQuestionContent::Empty(empty)) => {
-                    knowledge_ask::terminal(empty)
-                }
-                Ok(_) => unreachable!(),
-                Err(e) => failure(&e.to_string()),
-            };
-            return if user_allowed() {
-                response
-            } else {
-                knowledge_ask::denied()
-            };
-        };
-        let metadata = ConversationBinding {
-            provider: "kiro".into(),
-            engine: conversation_engine,
-            model: model.clone(),
-            program: service.program().to_owned(),
-            project_id: id.to_string(),
-            project_version: version.version().to_owned(),
-            sources: documents
-                .iter()
-                .map(|d| ConversationSource {
-                    slug: d.slug.clone(),
-                    source_path: d.source_path.clone(),
-                    physical_digest: d.physical_digest.map(|d| *d.as_bytes()),
-                    compilation_digest: *d.compilation_digest.as_bytes(),
-                    recipe: d.recipe.clone(),
-                    fallback_title: d.recipe_parameters.fallback_title.clone(),
-                    kind_on_absent: d.recipe_parameters.kind_on_absent.clone(),
-                    max_summary_bytes: d.recipe_parameters.max_summary_bytes,
-                })
-                .collect(),
-        };
-        let allowed = || {
-            user_allowed()
-                && crate::knowledge_question::check_read(original.snapshot(), &project_read).is_ok()
-        };
-        if !allowed() {
-            return failure("Knowledge conversation authorization changed before execution");
-        }
-        let turn = match if creating {
-            store.begin_create(conversation_id, metadata, original.snapshot())
-        } else {
-            store.begin_turn(conversation_id, &metadata, original.snapshot())
-        } {
-            Ok(v) => v,
-            Err(e) => return failure(&e.to_string()),
-        };
-        let custody = service.hold_conversation_turn(turn);
-        let mut decision =
-            crate::knowledge_conversation::ConversationDecisionGuard::new(Arc::clone(&custody));
-        let session = match custody.configure(|turn| {
-            turn.configure_kiro_session(service.program(), paths.root(), original.snapshot())
-        }) {
-            Ok(v) => v,
-            Err(e) => {
-                custody.release_unsubmitted();
-                return failure(&e.to_string());
-            }
-        };
-        if !allowed() {
-            custody.release_unsubmitted();
-            return failure(
-                "Knowledge conversation authorization changed while waiting for USER writer",
-            );
-        }
-        let content = match prepared.into_execution() {
-            Ok(v) => v,
-            Err(e) => {
-                custody.release_unsubmitted();
-                return failure(&e.to_string());
-            }
-        };
-        let crate::knowledge_question::DocumentaryQuestionContent::Ready { documents, prompt } =
-            content
-        else {
-            unreachable!()
-        };
-        let (transport, owner) = match service
-            .kiro_process(
-                paths.root(),
-                original.snapshot(),
-                Some(Arc::clone(&custody)),
-                &allowed,
-            )
-            .await
-        {
-            Ok(v) => v,
-            Err(e) => {
-                custody.release_unsubmitted();
-                return failure(&format!(
-                    "Knowledge conversation Kiro launch: {:?}",
-                    e.kind()
-                ));
-            }
-        };
-        decision.submitted();
-        let mut progress = progress;
-        let mut sink = knowledge_ask::KiroAuthoritySink {
-            progress: &mut progress,
-            allowed: &allowed,
-        };
-        let execution = graphit_ai::cli_kiro::run_kiro(
-            original.snapshot(),
-            transport,
-            service.kiro_engine().expect("Kiro binding"),
-            session,
-            service.kiro_prompt(prompt, model),
-            service.kiro_limits(),
-            &mut sink,
-        )
-        .await;
-        let joined = service.join_kiro(&owner).await.unwrap_or(false);
-        let clean = owner.clean_joined().await;
-        let receipt = match &execution {
-            Ok(r) => r,
-            Err(e) => e.receipt(),
-        };
-        // Load's requested ID exists before its RPC response. Only an actual
-        // successful New/Load response confirms native session continuity.
-        if (receipt.new_response().is_some() || receipt.load_response().is_some())
-            && let Some(id) = receipt.session()
-        {
-            custody.observe(|turn| turn.observe_kiro_session(id, original.snapshot()));
-        }
-        let persistence = custody.finish(original.snapshot(), allowed() && joined && clean);
-        decision.decided();
-        service.reap().await;
-        return deliver_turn(
-            knowledge_ask::kiro_terminal(&documents, &execution, joined && clean),
-            persistence,
-            allowed(),
-        );
-    }
-    let _slot = match service.cli_slot() {
-        Ok(slot) => slot,
-        Err(e) => return failure(&format!("Knowledge conversation busy: {:?}", e.kind())),
-    };
     let slugs: Vec<_> = selected_slugs.iter().map(String::as_str).collect();
     let prepared = match crate::knowledge_question::prepare_documentary_question(
         original.snapshot(),
         &project_read,
         query,
         &slugs,
-        model,
-        service.policy.completion.max_model_id_bytes,
-        service.policy.question,
+        crate::knowledge_question::question_limits(),
         &instruction,
     )
     .await
     {
-        Ok(value) => match value.into_codex(KnowledgeQuestionModel {
-            requested_model: model,
-            wire_limits: &service.policy.wire,
-            completion_limits: service.policy.completion,
-        }) {
-            Ok(value) => value,
-            Err(error) => return failure(&error.to_string()),
-        },
-        Err(error) => return failure(&error.to_string()),
+        Ok(v) => v,
+        Err(e) => return failure(&e.to_string()),
     };
     let Some(documents) = prepared.documents() else {
-        let response = match prepared.complete_without_execution() {
-            Ok(result) => knowledge_ask::terminal(result),
+        let response = match prepared.into_execution() {
+            Ok(crate::knowledge_question::DocumentaryQuestionContent::Empty(empty)) => {
+                knowledge_ask::terminal(empty)
+            }
+            Ok(_) => failure("Knowledge conversation pages unavailable"),
             Err(e) => failure(&e.to_string()),
         };
         return if user_allowed() {
@@ -752,9 +342,10 @@ async fn execute(
             knowledge_ask::denied()
         };
     };
+    let binding = service.binding();
     let metadata = ConversationBinding {
-        provider: "codex".into(),
-        engine: ConversationEngine::Codex,
+        provider: binding.as_str().into(),
+        engine: binding,
         model: model.clone(),
         program: service.program().to_owned(),
         project_id: id.to_string(),
@@ -776,7 +367,8 @@ async fn execute(
     if !user_allowed() {
         return failure("Knowledge conversation authorization changed before execution");
     }
-    let turn = match if creating {
+    // The turn holds the conversation's writer until the record is saved.
+    let mut turn = match if creating {
         store.begin_create(conversation_id, metadata, original.snapshot())
     } else {
         store.begin_turn(conversation_id, &metadata, original.snapshot())
@@ -784,134 +376,50 @@ async fn execute(
         Ok(v) => v,
         Err(e) => return failure(&e.to_string()),
     };
-    let custody = service.hold_conversation_turn(turn);
-    let mut request = service.request(paths.root(), model);
-    if let Err(error) =
-        custody.configure(|turn| turn.configure_codex_request(&mut request, original.snapshot()))
+    let resume = match turn.resume(binding, service.program(), model, original.snapshot()) {
+        Ok(resume) => resume.map(str::to_owned),
+        Err(e) => return failure(&e.to_string()),
+    };
+    let (documents, prompt) = match prepared.into_execution() {
+        Ok(crate::knowledge_question::DocumentaryQuestionContent::Ready { documents, prompt }) => {
+            (documents, prompt)
+        }
+        Ok(crate::knowledge_question::DocumentaryQuestionContent::Empty(empty)) => {
+            return knowledge_ask::terminal(empty);
+        }
+        Err(e) => return failure(&e.to_string()),
+    };
+    let mut progress = progress;
+    let outcome = match knowledge_ask::ask(
+        service,
+        &original,
+        &project_read,
+        paths.root(),
+        model,
+        resume.as_deref(),
+        &prompt,
+        &mut progress,
+    )
+    .await
     {
-        custody.release_unsubmitted();
-        return failure(&error.to_string());
-    }
-    // USER writer acquisition may have waited: check the request again before polling.
+        Ok(outcome) => outcome,
+        Err(response) => return response,
+    };
+    let Some(session) = outcome.session.as_deref() else {
+        return failure("the agent did not report its session; the conversation cannot continue");
+    };
+    let saved = turn
+        .observe_engine_session(binding, session, original.snapshot())
+        .and_then(|()| turn.commit(original.snapshot()));
     if !user_allowed() {
-        custody.release_unsubmitted(); // No transport future has been constructed or polled.
-        return failure(
-            "Knowledge conversation authorization changed while waiting for USER writer",
-        );
-    }
-    let allowed = user_allowed;
-    let mut sink = ConversationSink {
-        progress,
-        custody: Arc::clone(&custody),
-        original: original.snapshot(),
-        allowed: &allowed,
-    };
-    let execution_custody = Arc::clone(&custody);
-    let result = prepared
-        .execute(|mut run, prompt| async move {
-            request.stdin = Some(prompt.into_bytes().into());
-            let mut execution = run_codex(
-                &mut run,
-                request,
-                AttemptPurpose::Request,
-                None,
-                CodexStreamLimits {
-                    stdout_bytes: service.policy.process.stdout_bytes,
-                    stderr_bytes: service.policy.process.stderr_bytes,
-                },
-                &mut sink,
-            )
-            .await;
-            execution_custody.retain(match &mut execution {
-                Ok(r) => r,
-                Err(e) => e.receipt_mut(),
-            });
-            if let Err(failure) = &execution {
-                execution_custody.release_pre_submit_failure(failure);
-            }
-            execution
-        })
-        .await;
-    if result
-        .as_ref()
-        .err()
-        .is_some_and(|error| error.execution().is_none())
-    {
-        // Prepared execute rejected before invoking our transport closure.
-        custody.release_unsubmitted();
-    }
-    let persistence = custody.finish(original.snapshot(), allowed());
-    service.reap().await;
-    let response = match result {
-        Ok(result) => knowledge_ask::terminal(result),
-        Err(error) => failure(&error.to_string()),
-    };
-    deliver_turn(response, persistence, allowed())
-}
-/// A conversation turn delivers the Ask result with its stored conversation record.
-fn deliver_turn(
-    response: CallToolResult,
-    persistence: ConversationPersistence,
-    allowed: bool,
-) -> CallToolResult {
-    if !allowed {
         return knowledge_ask::denied();
     }
-    if response.is_error == Some(true) {
-        return response;
-    }
-    match persistence {
-        ConversationPersistence::Persisted(record) => {
-            let mut payload = response.structured_content.unwrap_or_else(|| json!({}));
-            payload["conversation"] = json!(record);
-            crate::mcp_output::typed(payload)
-        }
-        ConversationPersistence::Failed(error) => {
-            crate::mcp_output::error("conversation_not_saved", error.to_string())
-        }
-        ConversationPersistence::Pending => crate::mcp_output::error(
-            "conversation_pending",
-            "the provider process has not finished",
-        ),
-        ConversationPersistence::NotStarted => crate::mcp_output::error(
-            "conversation_not_saved",
-            "the conversation turn did not start",
-        ),
-        ConversationPersistence::Denied => knowledge_ask::denied(),
-    }
-}
-struct ConversationSink<'a> {
-    progress: knowledge_ask::ProgressSink<'static>,
-    custody: Arc<ConversationCustodyEntry>,
-    original: &'a Arc<graphit_core::file_io::SnapshotContext>,
-    allowed: &'a (dyn Fn() -> bool + Sync),
-}
-impl CodexSink for ConversationSink<'_> {
-    async fn push<'a>(
-        &'a mut self,
-        event: CodexEventView<'a>,
-        original: &'a graphit_core::file_io::SnapshotContext,
-    ) -> Result<(), SinkFailure> {
-        if !(self.allowed)() {
-            return Err(SinkFailure::Closed);
-        }
-        if let CodexEventView::ThreadStarted { thread_id } = event {
-            return if self.custody.observe(|turn| {
-                turn.observe_engine_session(
-                    graphit_ai::knowledge_conversation::ConversationEngine::Codex,
-                    thread_id,
-                    self.original,
-                )
-            }) {
-                Ok(())
-            } else {
-                Err(SinkFailure::ConsumerFailed)
-            };
-        }
-        self.progress.push(event, original).await?;
-        if !(self.allowed)() {
-            return Err(SinkFailure::Closed);
-        }
-        Ok(())
+    match saved {
+        Ok(record) => crate::mcp_output::typed(json!({
+            "answer": outcome.answer,
+            "sources": documents.iter().map(|page| page.slug.as_str()).collect::<Vec<_>>(),
+            "conversation": record,
+        })),
+        Err(error) => crate::mcp_output::error("conversation_not_saved", error.to_string()),
     }
 }

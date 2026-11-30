@@ -699,15 +699,15 @@ async fn attach_ask_fixture(
     temp: &std::path::Path,
     tasks: &crate::task_server::TaskServer,
     case: Value,
-) -> Arc<crate::knowledge_ask_service::AskAvailability> {
+) -> Arc<crate::agent_service::AgentAvailability> {
     let program = temp.join("codex");
     dream_peer::install(&program).unwrap();
     let config = temp.join("browser-ask.json");
     std::fs::write(&config, serde_json::to_vec(&case).unwrap()).unwrap();
     let available = Arc::new(
-        crate::knowledge_ask_service::AskAvailability::capture(
-            graphit_ai::cli_provider::CliCompletionProvider::Codex,
-            std::ffi::OsStr::new("codex"),
+        crate::agent_service::AgentAvailability::capture(
+            graphit_hub::NativeBinding::Codex,
+            None,
             vec![
                 ("PATH".into(), temp.as_os_str().to_owned()),
                 ("DREAM_FIXTURE_MODE".into(), "browser_ask".into()),
@@ -717,14 +717,7 @@ async fn attach_ask_fixture(
         )
         .unwrap(),
     );
-    let cancellation = graphit_core::file_lock::Cancellation::default();
-    let original = graphit_hub::policy::RequestContext::new(
-        tasks.browser_policy().0,
-        &cancellation,
-        Instant::now() + Duration::from_secs(30),
-    )
-    .unwrap();
-    available.service().unwrap().ready(&original).await.unwrap();
+    assert!(available.service().is_some());
     tasks.attach_ask(Some(Arc::clone(&available))).unwrap();
     assert!(Arc::ptr_eq(&tasks.ask().unwrap().unwrap(), &available));
     available

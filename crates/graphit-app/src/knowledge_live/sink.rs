@@ -1,22 +1,14 @@
-//! Typed ACP notifications become Live events before the native process exits.
+//! Agent events become Live events while the agent works, with private values redacted.
 use super::{Access, EventData, service::LiveSessionService};
-use agent_client_protocol::schema::v1::{
-    ContentBlock, SessionNotification, SessionUpdate, ToolCall, ToolCallStatus,
-};
-use graphit_ai::cli_kiro::{KiroDeliveryPhase, KiroSink};
-use graphit_core::file_io::SnapshotContext;
+use graphit_ai::agent::{Event, Sink};
 use serde_json::Value;
-use std::{collections::BTreeMap, io};
+use std::{collections::BTreeSet, io};
 use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TextKind {
     Answer,
     Thinking,
-}
-struct ToolState {
-    call: ToolCall,
-    output: Option<Value>,
 }
 
 pub(super) struct LiveSink<'a> {
@@ -27,7 +19,9 @@ pub(super) struct LiveSink<'a> {
     allowed: &'a (dyn Fn() -> bool + Sync),
     secrets: Vec<Zeroizing<String>>,
     pending: Option<(TextKind, String)>,
-    tools: BTreeMap<String, ToolState>,
+    tools: BTreeSet<String>,
+    finished: BTreeSet<String>,
+    native: Option<String>,
 }
 impl<'a> LiveSink<'a> {
     pub fn new(
@@ -50,15 +44,17 @@ impl<'a> LiveSink<'a> {
                 .map(|s| Zeroizing::new(s.clone()))
                 .collect(),
             pending: None,
-            tools: BTreeMap::new(),
+            tools: BTreeSet::new(),
+            finished: BTreeSet::new(),
+            native: None,
         }
     }
-    fn check(&self, original: &SnapshotContext) -> io::Result<()> {
+    fn check(&self) -> io::Result<()> {
         self.access.write()?;
         if !(self.allowed)() {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        original.check()
+        self.access.original().snapshot().check()
     }
     fn emit(&self, data: EventData) -> io::Result<()> {
         self.service
@@ -144,43 +140,9 @@ impl<'a> LiveSink<'a> {
         self.pending = Some((kind, pending));
         Ok(())
     }
-    fn tool(&mut self, id: String, call: ToolCall) -> io::Result<()> {
-        let terminal = matches!(
-            call.status,
-            ToolCallStatus::Completed | ToolCallStatus::Failed
-        );
-        let output = if terminal {
-            Some(self.public_value(match &call.raw_output {
-                Some(value) => value.clone(),
-                None => serde_json::to_value(&call.content).map_err(io::Error::other)?,
-            })?)
-        } else {
-            None
-        };
-        if let Some(previous) = self.tools.get(&id)
-            && previous.output.is_some()
-        {
-            if !terminal || previous.call.status != call.status || previous.output != output {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            return Ok(());
-        }
-        let previous = self.tools.get(&id).and_then(|s| s.output.as_ref());
-        if let Some(output) = &output {
-            if let Some(previous) = previous {
-                if previous != output {
-                    return Err(io::ErrorKind::InvalidData.into());
-                }
-            } else {
-                self.emit(EventData::ToolResult {
-                    tool_call_id: self.redact(id.clone()),
-                    output: output.clone(),
-                    is_error: call.status == ToolCallStatus::Failed,
-                })?;
-            }
-        }
-        self.tools.insert(id, ToolState { call, output });
-        Ok(())
+    /// The agent's native session, once it announced one.
+    pub fn session(&self) -> Option<&str> {
+        self.native.as_deref()
     }
     pub fn finish(&mut self) -> io::Result<()> {
         self.access.write()?;
@@ -190,66 +152,46 @@ impl<'a> LiveSink<'a> {
         self.flush()
     }
 }
-impl KiroSink for LiveSink<'_> {
-    async fn push<'a>(
-        &'a mut self,
-        phase: KiroDeliveryPhase,
-        event: &'a SessionNotification,
-        original: &'a SnapshotContext,
-    ) -> io::Result<()> {
-        self.check(original)?;
-        let private_id = event.session_id.to_string();
-        if !private_id.is_empty() && !self.secrets.iter().any(|s| s.as_str() == private_id) {
-            self.secrets.push(Zeroizing::new(private_id));
-        }
-        // Loading replays the native transcript; Live already owns its persisted public history.
-        if phase != KiroDeliveryPhase::Prompting {
-            return self.check(original);
-        }
-        match &event.update {
-            SessionUpdate::AgentMessageChunk(chunk) => {
-                if let ContentBlock::Text(text) = &chunk.content {
-                    self.text(TextKind::Answer, &text.text)?;
+impl Sink for LiveSink<'_> {
+    async fn event(&mut self, event: Event) -> io::Result<()> {
+        self.check()?;
+        match event {
+            Event::Session { id } => {
+                if !self.secrets.iter().any(|s| s.as_str() == id) {
+                    self.secrets.push(Zeroizing::new(id.clone()));
                 }
+                self.native = Some(id);
             }
-            SessionUpdate::AgentThoughtChunk(chunk) => {
-                if let ContentBlock::Text(text) = &chunk.content {
-                    self.text(TextKind::Thinking, &text.text)?;
-                }
-            }
-            SessionUpdate::ToolCall(call) => {
+            Event::Text { text } => self.text(TextKind::Answer, &text)?,
+            Event::Thinking { text } => self.text(TextKind::Thinking, &text)?,
+            Event::ToolCall { id, title, input } => {
                 self.flush()?;
-                let id = call.tool_call_id.to_string();
-                let public_id = self.redact(id.clone());
-                if self
-                    .tools
-                    .keys()
-                    .any(|existing| self.redact(existing.clone()) == public_id)
-                {
+                // Each call is shown once.
+                if !self.tools.insert(id.clone()) {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
                 self.emit(EventData::ToolUse {
-                    tool_call_id: self.redact(id.clone()),
-                    name: call.name.clone().map(|name| self.redact(name)),
-                    title: self.redact(call.title.clone()),
-                    input: self.public_value(call.raw_input.clone().unwrap_or(Value::Null))?,
+                    tool_call_id: self.redact(id),
+                    name: None,
+                    title: self.redact(title),
+                    input: self.public_value(input)?,
                 })?;
-                self.tool(id, call.clone())?;
             }
-            SessionUpdate::ToolCallUpdate(update) => {
+            Event::ToolResult {
+                id,
+                output,
+                is_error,
+            } => {
                 self.flush()?;
-                let id = update.tool_call_id.to_string();
-                let mut call = self
-                    .tools
-                    .get(&id)
-                    .ok_or(io::ErrorKind::InvalidData)?
-                    .call
-                    .clone();
-                call.update(update.fields.clone());
-                self.tool(id, call)?;
+                if self.finished.insert(id.clone()) {
+                    self.emit(EventData::ToolResult {
+                        tool_call_id: self.redact(id),
+                        output: self.public_value(output)?,
+                        is_error,
+                    })?;
+                }
             }
-            _ => {}
         }
-        self.check(original)
+        self.check()
     }
 }

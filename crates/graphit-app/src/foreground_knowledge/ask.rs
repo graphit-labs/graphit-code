@@ -26,6 +26,8 @@ pub(crate) struct Input {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) selected_slugs: Option<Vec<String>>,
+    /// A model the default agent lists; empty keeps the agent's own default.
+    #[serde(default)]
     pub(crate) model: String,
     #[serde(
         default,
@@ -48,9 +50,11 @@ impl Input {
     }
     pub(crate) fn validate(&self, limits: ContentLimits) -> Result<(), &'static str> {
         self.validate_selection()?;
-        if [&self.query, &self.model].into_iter().any(|value| {
-            value.is_empty() || value.contains('\0') || value.len() > limits.max_scalar_bytes
-        }) {
+        if self.query.is_empty()
+            || [&self.query, &self.model]
+                .into_iter()
+                .any(|value| value.contains('\0') || value.len() > limits.max_scalar_bytes)
+        {
             return Err("invalid_arguments");
         }
         if let Some(slugs) = &self.selected_slugs {

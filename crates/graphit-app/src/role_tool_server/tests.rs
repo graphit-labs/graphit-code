@@ -1291,11 +1291,7 @@ async fn run_owned_acp_v3_calls_actual_role_http_and_closes_without_secret_outpu
         assert!(
             execution.native.is_none(),
             "ACP child failed class: {:?}; public fixture phase: {:?}",
-            execution
-                .native
-                .as_ref()
-                .and_then(|failure| failure.downcast_ref::<graphit_ai::cli_kiro::KiroFailure>())
-                .map(|failure| failure.reason()),
+            execution.native.as_ref().map(|failure| failure.to_string()),
             std::fs::read_to_string(temp.path().join("acp-failure.json")).ok()
         );
         assert!(execution.outcome.run_closed);
@@ -1946,11 +1942,7 @@ async fn run_bootstrap_project_memory_uses_captured_per_project_gates_and_recipi
         assert!(
             execution.native.is_none(),
             "peer failed: {:?}",
-            execution
-                .native
-                .as_ref()
-                .and_then(|failure| failure.downcast_ref::<graphit_ai::cli_kiro::KiroFailure>())
-                .map(|failure| failure.reason())
+            execution.native.as_ref().map(|failure| failure.to_string())
         );
         assert!(execution.outcome.run_closed);
         assert!(execution.residual.is_none());

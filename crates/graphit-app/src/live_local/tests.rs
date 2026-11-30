@@ -1,5 +1,6 @@
 #![cfg(unix)]
 use super::*;
+use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 
 /// A stand-in for the agent CLI: records its arguments, then prints Claude Code stream-json.
@@ -22,10 +23,21 @@ const ANSWER: &str = r#"cat <<'JSON'
 JSON"#;
 
 fn live(program: PathBuf) -> LiveLocal {
+    let agent = AgentAvailability::capture(
+        NativeBinding::Claude,
+        program.to_str(),
+        std::env::vars_os().collect(),
+        program.parent().unwrap(),
+    )
+    .unwrap();
     LiveLocal::new(Launcher {
-        programs: vec![(NativeBinding::Claude, program)],
-        graphit: PathBuf::from("/usr/bin/graphit"),
-        server_environment: vec![("GRAPHIT_GLOBAL_DIR".into(), "/tmp/install".into())],
+        binding: NativeBinding::Claude,
+        agent: Some(Arc::new(agent)),
+        mcp: McpServer {
+            command: PathBuf::from("/usr/bin/graphit"),
+            args: vec!["mcp".into()],
+            env: vec![("GRAPHIT_GLOBAL_DIR".into(), "/tmp/install".into())],
+        },
         turn_timeout: Duration::from_secs(30),
         semantic: Arc::new(|| false),
     })
@@ -77,8 +89,11 @@ async fn a_turn_runs_the_agent_read_only_over_the_chosen_systems_and_records_its
     let dir = tempfile::tempdir().unwrap();
     let program = fake_agent(dir.path(), ANSWER);
     let live = live(program.clone());
-    assert_eq!(live.agents()[0].binding, NativeBinding::Claude);
-    assert_eq!(live.agents()[0].default_model, "sonnet");
+    let agents = live.agents().await;
+    assert_eq!(agents[0].info.binding, NativeBinding::Claude);
+    assert!(agents[0].info.available);
+    let models: Vec<_> = agents[0].models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(models, ["sonnet", "opus", "haiku"]);
     let resolve = |s: &ProjectSelection| Some(source(dir.path(), &s.project_id));
     let session = live
         .create(create("s1", &["P1", "P2"], "sonnet"), resolve)
@@ -118,7 +133,8 @@ async fn a_turn_runs_the_agent_read_only_over_the_chosen_systems_and_records_its
     let args: Vec<&str> = args.lines().collect();
     let after = |flag: &str| args[args.iter().position(|a| *a == flag).unwrap() + 1];
     assert!(args.contains(&"--strict-mcp-config"));
-    assert_eq!(after("--tools"), "");
+    assert_eq!(after("--tools"), "Read,Grep,Glob");
+    assert_eq!(after("--permission-mode"), "dontAsk");
     assert_eq!(after("--model"), "sonnet");
     let allowed = after("--allowedTools");
     for read in [
@@ -149,7 +165,7 @@ async fn a_turn_runs_the_agent_read_only_over_the_chosen_systems_and_records_its
     // The instructions span lines; the recorded arguments are one per line.
     let all = args.join("\n");
     assert!(all.contains("project id P1") && all.contains("project id P2"));
-    assert!(all.contains("graphit:symbol/") && all.contains("Memory (memory_*)"));
+    assert!(all.contains("graphit:symbol/") && all.contains("Memory (`graphit_memory_*`)"));
     assert!(
         all.contains("mode: fts"),
         "no model: the agent is told to search by words"
@@ -241,7 +257,7 @@ async fn failures_cancel_and_close_are_recorded_and_bad_requests_are_refused() {
         slow.observe("missing", 0),
         Err(LiveLocalError::NotFound)
     ));
-    for bad in [create("b1", &["P1"], "gpt-5"), create("b2", &[], "sonnet")] {
+    for bad in [create("b2", &[], "sonnet")] {
         assert!(matches!(
             slow.create(bad, resolve),
             Err(LiveLocalError::Invalid)
@@ -252,33 +268,26 @@ async fn failures_cancel_and_close_are_recorded_and_bad_requests_are_refused() {
         Err(LiveLocalError::Invalid)
     ));
     let none = LiveLocal::new(Launcher {
-        programs: vec![(NativeBinding::Codex, PathBuf::from("/nonexistent"))],
-        graphit: PathBuf::new(),
-        server_environment: vec![],
+        binding: NativeBinding::Zed,
+        agent: Some(Arc::new(
+            AgentAvailability::capture(NativeBinding::Zed, None, Vec::new(), dir.path()).unwrap(),
+        )),
+        mcp: McpServer::default(),
         turn_timeout: Duration::from_secs(1),
         semantic: Arc::new(|| true),
     });
-    assert!(none.agents().is_empty());
+    let agents = none.agents().await;
+    assert!(!agents[0].info.available && agents[0].models.is_empty());
+    assert!(
+        agents[0]
+            .info
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("Claude Code (claude)")
+    );
     assert!(matches!(
         none.create(create("n1", &["P1"], "sonnet"), resolve),
         Err(LiveLocalError::NoAgent)
-    ));
-}
-
-#[test]
-fn citations_and_tool_calls_become_readable_transcript_events() {
-    let events = transcript_events(&json!({"content":[
-        {"type":"text","text":"  "},
-        {"type":"tool_use","id":"c","name":"mcp__graphit__graphit_memory_search","input":{"text":"retry"}},
-        {"type":"tool_result","tool_use_id":"c","content":"none","is_error":true},
-        {"type":"image"}
-    ]}));
-    assert_eq!(events.len(), 2);
-    assert!(
-        matches!(&events[0], EventData::ToolUse { title, .. } if title == "graphit_memory_search")
-    );
-    assert!(matches!(
-        &events[1],
-        EventData::ToolResult { is_error: true, .. }
     ));
 }

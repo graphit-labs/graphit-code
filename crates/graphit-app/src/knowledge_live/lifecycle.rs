@@ -16,9 +16,6 @@ impl LiveSessionService {
                 if let Some(cancel) = &state.active {
                     cancel.cancel();
                 }
-                if let Some(owner) = &state.process {
-                    owner.stop();
-                }
             }
         }
     }
@@ -36,36 +33,17 @@ impl LiveSessionService {
         };
         let mut complete = true;
         for slot in slots {
-            let owner = match slot.try_lock() {
+            match slot.try_lock() {
+                // A still-live turn future (the agent process ends with it) or a
+                // preparation prevents shutdown.
                 Ok(state) => {
-                    if state.preparing_original.is_some() {
+                    if state.preparing_original.is_some()
+                        || (state.active.is_some() && !state.abandoned && state.terminal.is_none())
+                    {
                         complete = false;
                     }
-                    // A finished run can retain active/process custody after its first
-                    // bounded join timed out. Only a still-live future prevents shutdown
-                    // before observing the real retained owner below.
-                    if state.active.is_some() && !state.abandoned && state.terminal.is_none() {
-                        complete = false;
-                    }
-                    if state.terminal.as_ref().is_some_and(|terminal| {
-                        (!terminal.joined || !terminal.clean) && state.process.is_none()
-                    }) {
-                        complete = false;
-                    }
-                    state.process.as_ref().map(Arc::clone)
                 }
-                Err(_) => {
-                    complete = false;
-                    continue;
-                }
-            };
-            if let Some(owner) = owner {
-                owner.stop();
-                if owner.spawned()
-                    && (!owner.observe(deadline).await || !owner.clean_joined().await)
-                {
-                    complete = false;
-                }
+                Err(_) => complete = false,
             }
             if Instant::now() >= deadline {
                 return false;

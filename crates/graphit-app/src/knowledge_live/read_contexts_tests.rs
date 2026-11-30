@@ -138,14 +138,6 @@ async fn prepared_context_selections_are_atomic_and_readable_without_a_run() {
         }
     );
     assert_eq!(snapshot.last_prompt, None);
-    assert!(
-        live.slot(&access, &created.id)
-            .unwrap()
-            .lock()
-            .unwrap()
-            .process
-            .is_none()
-    );
     assert!(matches!(
         live.read_contexts(&access, &created.id, "other-generation"),
         Err(LiveError::Conflict)

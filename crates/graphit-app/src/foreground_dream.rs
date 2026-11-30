@@ -1,6 +1,7 @@
-//! Opt-in PROJECT Dream over the existing native proposal and automatic Records SDKs.
+//! Opt-in PROJECT Dream: the default agent proposes a Memory consolidation, read-only, and
+//! the automatic Records SDK validates and applies it.
 use crate::{managed_roles, role_tool_server::RoleToolPolicy, source_server::SourcePolicy};
-use graphit_ai::{cli_codex_wire::CodexWireLimits, codex_completion::CompletionLimits};
+use graphit_ai::agent;
 use graphit_auth::{
     AuthError, Permission, Principal, ProjectSelection, RoleDefinition, RunId, authorize,
 };
@@ -19,22 +20,18 @@ use graphit_daemon::{
     supervisor::ProjectContext,
 };
 use graphit_hub::{
-    ArtifactType, ConcreteVersion, NativeBinding, SourceRef,
-    native::{DocumentFormat, FieldValue, NativeDocument, Role},
-    policy::RequestContext,
+    ArtifactType, ConcreteVersion, NativeBinding, SourceRef, native::Role, policy::RequestContext,
 };
-use graphit_process::Request;
 use graphit_records::memory_store::{Memory, MemoryListFilter, MemoryListRead, NativeMemoryStore};
 use graphit_runtime::{
     instructions::{InstructionOrigin, InstructionValue, InstructionVariable},
-    policy_instructions::{PolicyPrompt, policy_prompt},
+    policy_instructions::{FeatureJob, FeatureTransport, feature_prompt},
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     ffi::{OsStr, OsString},
-    fmt,
-    io::{self, Read},
+    fmt, io,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -57,7 +54,9 @@ pub(super) fn enabled(config: &ConfigSnapshot) -> io::Result<bool> {
         .map(|v| v.unwrap_or(false))
 }
 struct Settings {
+    /// Empty keeps the agent's own default model.
     model: String,
+    /// An executable for the default agent; empty finds it on PATH.
     program: String,
     idle: Duration,
     duration: Duration,
@@ -72,7 +71,6 @@ impl Settings {
             .ok_or_else(|| io::ErrorKind::InvalidInput.into())
     }
     fn capture(config: &ConfigSnapshot) -> io::Result<Self> {
-        let text = |key: &str| Self::text(config, key);
         let seconds = |key: &str, default| -> io::Result<Duration> {
             let n = config.get::<u64>(&ConfigKey::new(key)?)?.unwrap_or(default);
             let d = Duration::from_secs(n);
@@ -81,9 +79,15 @@ impl Settings {
             }
             Ok(d)
         };
+        let optional = |key: &str| -> io::Result<String> {
+            Ok(config
+                .get::<String>(&ConfigKey::new(key)?)?
+                .filter(|value| !value.contains('\0'))
+                .unwrap_or_default())
+        };
         Ok(Self {
-            model: text("dream.model")?,
-            program: text("dream.program")?,
+            model: optional("dream.model")?,
+            program: optional("dream.program")?,
             idle: seconds("dream.idle_timeout", 7200)?,
             duration: seconds("dream.max_duration", 600)?,
             retries: config.get(&ConfigKey::new("dream.retries")?)?.unwrap_or(2),
@@ -99,7 +103,7 @@ struct Plan {
     selected: usize,
     policy: RoleToolPolicy,
     settings: Settings,
-    agent: String,
+    binding: NativeBinding,
     source: SourceRef,
     policy_hash: [u8; 32],
     definition: RoleDefinition,
@@ -145,10 +149,12 @@ impl ForegroundDream {
         if !enabled(&config)? {
             return Ok(None);
         }
-        if source_policy.binding != NativeBinding::Codex {
+        // Dream runs on the default agent; one without a headless driver cannot dream.
+        let binding = source_policy.binding;
+        if !binding.has_driver() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "Dream requires Codex binding",
+                crate::agent_service::Unavailable::NoDriver(binding).message(),
             ));
         }
         let settings = Settings::capture(&config)?;
@@ -177,7 +183,7 @@ impl ForegroundDream {
         let mut installations = artifact
             .installations
             .iter()
-            .filter(|i| i.target.includes(NativeBinding::Codex));
+            .filter(|i| i.target.includes(binding));
         let installed = installations.next().ok_or(io::ErrorKind::NotFound)?;
         if installations.next().is_some() {
             return Err(io::ErrorKind::InvalidData.into());
@@ -194,14 +200,9 @@ impl ForegroundDream {
         graphit_hub::native::AgentDescriptor::parse(body.as_bytes(), &mut renderer)
             .map_err(io::Error::other)?;
         let policy_hash: [u8; 32] = Sha256::digest(body.as_bytes()).into();
-        let definition = RoleDefinition::new(
-            Role::Dream,
-            &source,
-            NativeBinding::Codex,
-            &PERMISSIONS,
-            policy_hash,
-        )
-        .map_err(io::Error::other)?;
+        let definition =
+            RoleDefinition::new(Role::Dream, &source, binding, &PERMISSIONS, policy_hash)
+                .map_err(io::Error::other)?;
         let context = ProjectContext {
             id: *id,
             version: version.clone(),
@@ -216,7 +217,7 @@ impl ForegroundDream {
                 selected,
                 policy,
                 settings,
-                agent,
+                binding,
                 source,
                 policy_hash,
                 definition,
@@ -250,11 +251,17 @@ impl ForegroundDream {
         if self.started || self.stop.is_cancelled() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        let program = resolve_program(
-            &self.plan.settings.program,
-            &environment,
-            self.plan.policy.source.installation.root(),
-        )?;
+        let root = self.plan.policy.source.installation.root();
+        let program = if self.plan.settings.program.is_empty() {
+            agent::resolve(self.plan.binding, &environment, root).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    crate::agent_service::Unavailable::NotInstalled(self.plan.binding).message(),
+                )
+            })?
+        } else {
+            resolve_program(&self.plan.settings.program, &environment, root)?
+        };
         original.snapshot().required_deadline()?;
         self.started = true;
         for job in &mut self.jobs {
@@ -416,46 +423,6 @@ fn capture_agent(
         InstructionOrigin::Hub,
         original,
     )
-}
-fn read_codex_config(root: &Path, original: &RequestContext<'_>) -> io::Result<Option<String>> {
-    original.check()?;
-    let path = root.join(".codex/config.toml");
-    let body =
-        match std::fs::metadata(&path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-            Ok(metadata) => {
-                if !metadata.is_file() {
-                    return Err(io::ErrorKind::InvalidData.into());
-                }
-                let mut file = std::fs::File::open(path)?;
-                if !file.metadata()?.is_file() {
-                    return Err(io::ErrorKind::InvalidData.into());
-                }
-                let maximum = original.content_limits().max_input_bytes;
-                let mut bytes = Vec::new();
-                let mut block = [0; 64 * 1024];
-                loop {
-                    original.check()?;
-                    let count = file.read(&mut block)?;
-                    if count == 0 {
-                        break;
-                    }
-                    if count > maximum.saturating_sub(bytes.len()) {
-                        return Err(io::ErrorKind::FileTooLarge.into());
-                    }
-                    bytes
-                        .try_reserve(count)
-                        .map_err(|_| io::ErrorKind::OutOfMemory)?;
-                    bytes.extend_from_slice(&block[..count]);
-                }
-                Some(String::from_utf8(bytes).map_err(|error| {
-                    io::Error::new(io::ErrorKind::InvalidData, error.utf8_error())
-                })?)
-            }
-        };
-    original.check()?;
-    Ok(body)
 }
 fn resolve_program(
     program: &str,
@@ -701,25 +668,22 @@ async fn perform(
         );
         let attempt_id = operation_id()?;
         let project_id = id.to_string();
-        let set = policy_prompt(PolicyPrompt::DreamConsolidation);
+        let set = feature_prompt(FeatureTransport::Cli);
         let sources = crate::instruction_overrides::InstructionSources::capture(
             plan.auth.issuer(),
             &plan.policy.source,
             Some(paths),
             &original,
         )?;
+        // The `dream` job text, shared with the MCP prompt of that name, plus the corpus.
         let prompt = sources
             .render(
                 set.entry(),
                 set.candidates(),
                 &[
                     InstructionVariable {
-                        name: "dream_session_id",
-                        value: InstructionValue::Text(&attempt_id),
-                    },
-                    InstructionVariable {
-                        name: "dream_agent",
-                        value: InstructionValue::Text(&plan.agent),
+                        name: "job",
+                        value: InstructionValue::Text(FeatureJob::Dream.name()),
                     },
                     InstructionVariable {
                         name: "project_id",
@@ -738,79 +702,44 @@ async fn perform(
                 &original,
             )
             .map_err(io::Error::other)?;
-        let config = read_codex_config(paths.root(), &original)?;
-        let overrides = mcp_override(config.as_deref(), &plan.policy, &original)?;
-
         authorize(
             &caller,
             Permission::External(graphit_auth::ExternalEffect::NativeLaunch),
         )
         .map_err(io::Error::other)?;
+        // A private empty directory: the agent reads nothing but the corpus it is given.
         let cwd = tempfile::Builder::new()
             .prefix("graphit-dream-")
             .tempdir()?;
         if cwd.path().starts_with(paths.root()) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let content = plan.policy.source.content;
-        owner.cwd = Some(cwd);
-        let request = Request {
+        let launch = agent::Launch {
+            binding: plan.binding,
             program: program.to_owned(),
-            args: native_args(&plan.settings.model, overrides),
-            cwd: owner
-                .cwd
-                .as_ref()
-                .ok_or(io::ErrorKind::InvalidInput)?
-                .path()
-                .to_owned(),
+            cwd: cwd.path().to_owned(),
             environment: environment.to_vec(),
-            stdin: Some(Zeroizing::new(prompt.into_body().into_bytes())),
-            limits: graphit_process::Limits {
-                stdin_bytes: content.max_output_bytes,
-                stdout_bytes: content.max_output_bytes,
-                stderr_bytes: content.max_output_bytes,
-                termination_grace: Duration::from_millis(100),
-                cleanup: plan.policy.source.timeout,
-            },
+            access: agent::Access::ReadOnly,
+            model: Some(plan.settings.model.clone()).filter(|model| !model.is_empty()),
+            resume: None,
+            instructions: None,
+            mcp: None,
+            tools: Some(Vec::new()),
+            agent: None,
+            limits: crate::agent_service::AgentService::limits(),
         };
-        let proposal = dream::propose(
+        owner.cwd = Some(cwd);
+        let proposal = agent::run(
+            &launch,
+            &prompt.into_body(),
             original.snapshot(),
-            request,
-            &plan.settings.model,
-            &CodexWireLimits {
-                // The pinned SDK rejects frames above 8 MiB and depth above 128.
-                frame_bytes: content.max_output_bytes.min(8 * 1024 * 1024),
-                depth: content.max_depth.min(128),
-                nodes: content.max_nodes,
-                fields: content.max_collection_entries,
-                array_items: content.max_collection_entries,
-                string_bytes: content.max_output_bytes,
-                decoded_string_bytes: content.max_output_bytes,
-                id_bytes: content.max_scalar_bytes,
-            },
-            CompletionLimits {
-                max_graphit_attempts: 1,
-                max_response_bytes: content.max_output_bytes,
-                max_model_id_bytes: content.max_scalar_bytes,
-            },
+            &mut |_| Ok(()),
         )
         .await;
-        let mut proposal = match proposal {
-            Ok(proposal) => proposal,
-            Err(error) => {
-                // CompletionRun construction failed before native submission.
-                owner.cwd = None;
-                return Err(io::Error::other(error));
-            }
-        };
-        // A returned run has reaped its process tree, so its cwd can go.
+        // A returned run has ended its process tree, so its cwd can go.
         owner.cwd = None;
-        let succeeded = matches!(&proposal.process, Some(Ok(process)) if process.status.success());
-        if !succeeded || proposal.answer.is_none() {
-            proposal.answer = None;
-            return Err(io::Error::other(DreamCause::Native(Box::new(proposal))));
-        }
-        let answer = Zeroizing::new(proposal.answer.take().ok_or(io::ErrorKind::InvalidData)?);
+        let outcome = proposal.map_err(|error| io::Error::other(DreamCause::Native(error)))?;
+        let answer = Zeroizing::new(json_document(&outcome.answer).to_owned());
         original.check()?;
 
         let recipe = dream::recipe::prepare(
@@ -868,97 +797,23 @@ impl<'a> From<&'a Memory> for CorpusMemory<'a> {
         }
     }
 }
-fn mcp_override(
-    body: Option<&str>,
-    policy: &RoleToolPolicy,
-    original: &RequestContext<'_>,
-) -> io::Result<Option<String>> {
-    let Some(body) = body else {
-        return Ok(None);
-    };
-    let document = NativeDocument::parse(
-        DocumentFormat::Toml,
-        body.as_bytes(),
-        policy.source.native_install.hub.shared(),
-        original,
-    )
-    .map_err(io::Error::other)?;
-    let Some(value) = document.get(&["mcp_servers"]).map_err(io::Error::other)? else {
-        return Ok(None);
-    };
-    let FieldValue::Object(servers) = value else {
-        return Err(io::ErrorKind::InvalidData.into());
-    };
-    if servers.is_empty() {
-        return Ok(None);
+/// The JSON document in an agent's answer, without any fences or prose around it.
+fn json_document(answer: &str) -> &str {
+    match (answer.find('{'), answer.rfind('}')) {
+        (Some(start), Some(end)) if start < end => &answer[start..=end],
+        _ => answer.trim(),
     }
-    let mut output = String::from("mcp_servers={");
-    for (index, name) in servers.keys().enumerate() {
-        if name.is_empty()
-            || name
-                .chars()
-                .any(|c| c.is_control() || c == '/' || c == '\\')
-        {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        if index != 0 {
-            output.push(',');
-        }
-        output.push_str(&serde_json::to_string(name).map_err(io::Error::other)?);
-        output.push_str("={enabled=false}");
-    }
-    output.push('}');
-    if output.len() > policy.source.content.max_input_bytes {
-        return Err(io::ErrorKind::FileTooLarge.into());
-    }
-    Ok(Some(output))
-}
-fn native_args(model: &str, mcp: Option<String>) -> Vec<OsString> {
-    let mut args = [
-        "exec",
-        "--json",
-        "--sandbox",
-        "read-only",
-        "--ephemeral",
-        "--ignore-user-config",
-        "--ignore-rules",
-        "--model",
-        model,
-        "--skip-git-repo-check",
-        "-c",
-        "features.apps=false",
-        "-c",
-        "features.shell_tool=false",
-    ]
-    .into_iter()
-    .map(OsString::from)
-    .collect::<Vec<_>>();
-    if let Some(mcp) = mcp {
-        args.push("-c".into());
-        args.push(mcp.into());
-    }
-    args.push("-".into());
-    args
 }
 enum DreamCause {
     Join(Arc<tokio::task::JoinError>),
-    Native(Box<dream::NativeProposal>),
+    Native(agent::Error),
     Recipe(dream::recipe::RecipeError),
     Memory(graphit_records::memory_store::MemoryStoreError),
 }
 impl fmt::Debug for DreamCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Native(proposal) => f
-                .debug_struct("DreamNativeFailure")
-                .field("reason", &proposal.reason)
-                .field(
-                    "completion",
-                    &proposal.completion_failure.as_ref().map(|e| e.kind()),
-                )
-                .field("model_unavailable", &proposal.model_unavailable)
-                .field("process", &proposal.process)
-                .finish(),
+            Self::Native(error) => f.debug_tuple("DreamNativeFailure").field(error).finish(),
             Self::Memory(error) => {
                 use graphit_records::memory_store::MemoryStoreError;
                 match error {
@@ -997,74 +852,10 @@ impl std::error::Error for DreamCause {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Join(error) => Some(error.as_ref()),
-            Self::Native(proposal) => proposal
-                .completion_failure
-                .as_ref()
-                .map(|e| e as &dyn std::error::Error),
+            Self::Native(error) => Some(error),
             Self::Recipe(error) => Some(error),
             Self::Memory(error) => Some(error),
         }
-    }
-}
-
-#[cfg(test)]
-mod config_tests {
-    use super::*;
-
-    #[test]
-    fn project_codex_configuration_preserves_content_errors_and_original()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let config = ConfigSnapshot::new(&graphit_core::brand::Brand::default(), [])?;
-        let mut content = graphit_hub::policy::HubResourcePolicy::resolve(&config)?.content();
-        content.max_input_bytes = 8;
-        content.max_scalar_bytes = 8;
-        let stop = Cancellation::default();
-        let original =
-            RequestContext::new(content, &stop, Instant::now() + Duration::from_secs(30))?;
-        let root = directory.path();
-        assert!(read_codex_config(root, &original)?.is_none());
-        std::fs::create_dir(root.join(".codex"))?;
-        let path = root.join(".codex/config.toml");
-        std::fs::write(&path, "α=1\n")?;
-        assert_eq!(
-            read_codex_config(root, &original)?.as_deref(),
-            Some("α=1\n")
-        );
-        std::fs::write(&path, [b'x'; 9])?;
-        assert_eq!(
-            read_codex_config(root, &original).unwrap_err().kind(),
-            io::ErrorKind::FileTooLarge
-        );
-        std::fs::write(&path, [0xff])?;
-        assert_eq!(
-            read_codex_config(root, &original).unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-        std::fs::remove_file(&path)?;
-        std::fs::create_dir(&path)?;
-        assert_eq!(
-            read_codex_config(root, &original).unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-        std::fs::remove_dir(&path)?;
-        #[cfg(unix)]
-        {
-            let target = root.join("actual-config.toml");
-            std::fs::write(&target, "α=1\n")?;
-            std::os::unix::fs::symlink(&target, &path)?;
-            assert_eq!(
-                read_codex_config(root, &original)?.as_deref(),
-                Some("α=1\n")
-            );
-            std::fs::remove_file(&path)?;
-        }
-        stop.cancel();
-        assert_eq!(
-            read_codex_config(root, &original).unwrap_err().kind(),
-            io::ErrorKind::Interrupted
-        );
-        Ok(())
     }
 }
 

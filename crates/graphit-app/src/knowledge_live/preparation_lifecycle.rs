@@ -66,10 +66,7 @@ impl LiveSessionService {
                 };
             }
         };
-        if state.generation.as_deref() != Some(generation)
-            || state.active.is_some()
-            || state.process.is_some()
-        {
+        if state.generation.as_deref() != Some(generation) || state.active.is_some() {
             return cause;
         }
         state.prepared_original = None;
@@ -113,7 +110,7 @@ impl LiveSessionService {
         code: FailureCode,
     ) -> Result<HistoryEffect, LiveError> {
         access.write()?;
-        if state.active.is_some() || state.process.is_some() {
+        if state.active.is_some() {
             return Err(LiveError::Busy);
         }
         let journal = self.journal(access)?;

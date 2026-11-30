@@ -313,6 +313,16 @@ impl SourceServer {
                 }
                 Ok(self.forward(operation, body, context).await.into())
             }
+            catalog::DREAM_APPLY => {
+                let body = json!({
+                    "selection": selected.selection().map_err(Ok)?,
+                    "input": {"actions": args.remove("actions").unwrap_or_else(|| json!([]))},
+                });
+                Ok(self
+                    .forward("memory_dream_apply", body, context)
+                    .await
+                    .into())
+            }
             catalog::TASK_FIND | catalog::TASK_GET | catalog::TASK_SAVE | catalog::TASK_NOTE => {
                 let operation = entry.name.strip_prefix("task_").expect("task entry");
                 let selection = selected.selection().map_err(Ok)?;

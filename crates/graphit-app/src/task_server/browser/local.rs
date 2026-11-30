@@ -193,6 +193,24 @@ impl TaskServer {
             let query: crate::foreground_memory::Query =
                 serde_json::from_value(input.ok_or_else(|| fail("invalid_arguments"))?)
                     .map_err(|_| fail("invalid_arguments"))?;
+            if let crate::foreground_memory::Query::Dream(input) = query {
+                authorize(&principal, Permission::WriteMemory).map_err(denied)?;
+                let result = Box::pin(crate::foreground_memory::dream::apply(
+                    original.snapshot(),
+                    &principal,
+                    &self.0.policy,
+                    input,
+                ))
+                .await;
+                if result.is_ok() {
+                    TaskServer::wake_embeddings(&self.0, paths, *id, version);
+                }
+                return result
+                    .map(|output| {
+                        BrowserReadOutput::Json(serde_json::to_value(output).unwrap_or_default())
+                    })
+                    .map_err(ReadFailure::memory);
+            }
             if let crate::foreground_memory::Query::Mutation(input) = query {
                 authorize(&principal, Permission::WriteMemory).map_err(denied)?;
                 let result = Box::pin(crate::foreground_memory::mutation::project(

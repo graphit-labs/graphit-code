@@ -59,6 +59,7 @@ pub(crate) async fn http(
         "memory_create" => json!({"Mutation":{"Create":input.input}}),
         "memory_update" => json!({"Mutation":{"Update":input.input}}),
         "memory_delete" => json!({"Mutation":{"Delete":input.input}}),
+        "memory_dream_apply" => json!({"Dream":input.input}),
         _ => return failure(StatusCode::NOT_FOUND, "unknown_operation"),
     };
     let arguments = if matches!(

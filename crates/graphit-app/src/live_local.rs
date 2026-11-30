@@ -1,31 +1,24 @@
 //! Live search over the daemon's own projects, for local (non-Broker) daemons.
 //!
-//! A session runs an installed agent CLI once per question. The agent's only tools are the
-//! read-only entries of the Graphit catalogue (AST, Knowledge, Memory, Task reads), reached
-//! through `graphit mcp` with this installation's runtime key; its built-in tools are off.
-//! Transcripts use the Live wire shapes (`knowledge_live::wire`) and live in daemon memory:
-//! a restart ends every session.
+//! A session runs the user's default agent once per question, read-only. The agent reaches
+//! the Graphit catalogue through `graphit mcp` with this installation's runtime key and may
+//! call only its read-only entries (AST, Knowledge, Memory, Task reads); the job text is the
+//! `live-search` template it shares with the MCP prompt of that name. Transcripts use the
+//! Live wire shapes (`knowledge_live::wire`) and live in daemon memory: a restart ends every
+//! session.
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
-use crate::cli_launch_policy::CliLaunchPolicy;
+use crate::agent_service::{AgentAvailability, AgentInfo, Run, Unavailable};
 use crate::knowledge_live::{
     ArtifactSelection, Event, EventData, FailureCode, ProjectSelection, Replay, ReplayCursor,
     SendRequest, Session, SessionState, TurnOutcome, generation, timestamp,
 };
-use graphit_ai::{
-    cli_claude::Claude,
-    cli_claude_wire::ClaudeEventData,
-    cli_stream::{StreamLimits, StreamReason, StreamSink, run_stream},
-    cli_stream_wire::StreamEvent,
-};
+use graphit_ai::agent::{self, McpServer, Model};
 use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
 use graphit_hub::NativeBinding;
-use graphit_process::{Request, SinkFailure};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    ffi::OsString,
     io,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -33,16 +26,13 @@ use std::{
 };
 use tokio::{sync::watch, task::JoinSet};
 
-/// An agent CLI Live can drive, with the models it offers. Models are the CLI's own names.
+/// The default agent as Live offers it: whether it can run, and its models.
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Agent {
-    pub binding: NativeBinding,
-    pub models: Vec<&'static str>,
-    pub default_model: &'static str,
+    #[serde(flatten)]
+    pub info: AgentInfo,
+    pub models: Vec<Model>,
 }
-/// Agent CLIs with a Live adapter. Claude Code accepts these aliases for its current models.
-const AGENTS: [(NativeBinding, &[&str]); 1] =
-    [(NativeBinding::Claude, &["sonnet", "opus", "haiku"])];
 
 /// A local project a session may search.
 #[derive(Clone, Debug)]
@@ -67,31 +57,22 @@ pub(crate) struct CreateRequest {
 /// How a turn starts the agent and reaches the catalogue.
 #[derive(Clone)]
 pub(crate) struct Launcher {
-    /// Explicit programs (tests); otherwise each binding's executable is found on PATH.
-    pub programs: Vec<(NativeBinding, PathBuf)>,
-    /// `graphit` itself, run by the agent as its MCP server.
-    pub graphit: PathBuf,
-    /// Environment the MCP server needs to find this daemon (the installation directory).
-    pub server_environment: Vec<(String, String)>,
+    /// The configured default agent.
+    pub binding: NativeBinding,
+    /// Its driver, when the daemon captured one.
+    pub agent: Option<Arc<AgentAvailability>>,
+    /// `graphit mcp` for this installation, run by the agent as its MCP server.
+    pub mcp: McpServer,
     pub turn_timeout: Duration,
     /// Whether meaning (semantic) search works on this machine; the agent is told when not.
     pub semantic: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 impl Launcher {
-    fn program(&self, binding: NativeBinding) -> Option<PathBuf> {
-        if let Some((_, path)) = self.programs.iter().find(|(b, _)| *b == binding) {
-            return Some(path.clone());
+    fn info(&self) -> AgentInfo {
+        match &self.agent {
+            Some(agent) => agent.info(),
+            None => AgentAvailability::Unavailable(Unavailable::NotInstalled(self.binding)).info(),
         }
-        if !self.programs.is_empty() {
-            return None;
-        }
-        let program = match binding {
-            NativeBinding::Claude => {
-                graphit_ai::cli_provider::CliCompletionProvider::Claude.executable()
-            }
-            _ => return None,
-        };
-        which::which(program).ok()
     }
 }
 
@@ -164,17 +145,21 @@ impl LiveLocal {
             jobs: Mutex::new(JoinSet::new()),
         }))
     }
-    /// The agent CLIs found on this machine that Live can drive.
-    pub fn agents(&self) -> Vec<Agent> {
-        AGENTS
-            .iter()
-            .filter(|(binding, _)| self.0.launcher.program(*binding).is_some())
-            .map(|(binding, models)| Agent {
-                binding: *binding,
-                models: models.to_vec(),
-                default_model: models[0],
-            })
-            .collect()
+    /// The default agent; `available` says whether Live can run it here.
+    pub fn agent(&self) -> AgentInfo {
+        self.0.launcher.info()
+    }
+    /// The default agent with the models it lists (none when it cannot run).
+    pub async fn agents(&self) -> Vec<Agent> {
+        let info = self.agent();
+        let models = match self.0.launcher.agent.as_ref().and_then(|a| a.service()) {
+            Some(service) if info.available => {
+                let cwd = std::env::temp_dir();
+                service.models(&cwd).await.unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+        vec![Agent { info, models }]
     }
     fn session(&self, id: &str) -> Result<Arc<Mutex<LocalSession>>, LiveLocalError> {
         self.0
@@ -192,22 +177,18 @@ impl LiveLocal {
         resolve: impl Fn(&ProjectSelection) -> Option<Source>,
     ) -> Result<Session, LiveLocalError> {
         let valid = |text: &str, max: usize| !text.trim().is_empty() && text.len() <= max;
-        let models = AGENTS
-            .iter()
-            .find(|(binding, _)| *binding == request.binding)
-            .map(|(_, models)| *models)
-            .ok_or(LiveLocalError::NoAgent)?;
+        // Live runs on the default agent only; nothing switches to another one.
+        if request.binding != self.0.launcher.binding || !self.agent().available {
+            return Err(LiveLocalError::NoAgent);
+        }
         if !valid(&request.request_id, 128)
             || !valid(&request.prompt, 64 * 1024)
             || request.sources.is_empty()
             || request.sources.len() > 16
-            || !models.contains(&request.model.as_str())
+            || request.model.len() > 256
             || request.title.as_deref().is_some_and(|t| !valid(t, 512))
         {
             return Err(LiveLocalError::Invalid);
-        }
-        if self.0.launcher.program(request.binding).is_none() {
-            return Err(LiveLocalError::NoAgent);
         }
         let sources = request
             .sources
@@ -437,103 +418,32 @@ impl LiveLocal {
     }
 }
 
-/// The read-only catalogue tools the agent may call, as the agent CLI names them.
-fn allowed_tools() -> Vec<String> {
-    let brand = graphit_core::brand::Brand::default();
-    crate::agent_catalog::surface(crate::agent_catalog::Surface::Root)
-        .filter(|entry| entry.read_only)
-        .map(|entry| format!("mcp__graphit__{}", entry.tool(&brand).name))
-        .collect()
-}
-
-/// What the agent is told: the systems it may read, how the modules fit together, and how to
-/// cite sources so the UI can link them.
-pub(crate) fn instructions(sources: &[Source], semantic: bool) -> String {
-    let mut text = String::from(
-        "You answer questions about one or more software systems the user works on. Use only the \
-         graphit tools; they are read-only. Each system is a project; pass its project id as the \
-         `project` argument of every call. The systems you may read:\n",
-    );
-    for source in sources {
-        text.push_str(&format!(
-            "- {} (project id {}, version {})\n",
-            source.name, source.id, source.version
-        ));
-    }
-    text.push_str(
-        "\nEvery system has the same modules, and good answers combine them:\n\
-         - Code (ast_*): search symbols, read source, follow callers and callees, run graph queries.\n\
-         - Knowledge (knowledge_*): the project's documentation pages.\n\
-         - Memory (memory_*): decisions, conventions and corrections agents and people saved; \
-           `scope: user` reads the user's personal memories.\n\
-         - Tasks and sessions (task_*): the work that changed the code, with progress, notes and \
-           next steps; references link records to each other.\n\
-         For example: find the code, then the decision in Memory or Knowledge that explains it, \
-         then the task or session that changed it. Compare systems when the question spans them.\n\n\
-         Cite every source as a markdown link with these targets, so the reader can open it:\n\
-         - a symbol: [name](graphit:symbol/<project id>/<entity_key>)\n\
-         - a file line: [path:line](graphit:file/<project id>/<path>#L<line>)\n\
-         - a doc page: [title](graphit:doc/<project id>/<slug>)\n\
-         - a memory: [title](graphit:memory/<project id>/<memory id>), or graphit:memory/user/<id>\n\
-         - a task or session: [title](graphit:task/<project id>/<id>) or graphit:session/<project id>/<id>\n\
-         Answer concisely; say so when the systems do not contain the answer.",
-    );
-    if !semantic {
-        text.push_str(
-            "\nNo embedding model is installed: search with `mode: fts` (names and words);              meaning search (semantic or hybrid) is unavailable.",
-        );
-    }
-    text
-}
-
-fn request(
-    launcher: &Launcher,
-    program: PathBuf,
-    session: &Session,
-    sources: &[Source],
-    native: Option<&str>,
-    prompt: &str,
-) -> io::Result<Request> {
-    let server = json!({"mcpServers":{"graphit":{
-        "command": launcher.graphit,
-        "args": ["mcp"],
-        "env": launcher.server_environment.iter().cloned().collect::<BTreeMap<_,_>>(),
-    }}});
-    let mut args: Vec<OsString> = [
-        "--print",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--strict-mcp-config",
-        "--mcp-config",
-    ]
-    .map(OsString::from)
-    .to_vec();
-    args.push(server.to_string().into());
-    // No built-in tools (files, shell, web): the catalogue is the only source.
-    args.extend(["--tools", ""].map(OsString::from));
-    args.push("--allowedTools".into());
-    args.push(allowed_tools().join(",").into());
-    args.extend(["--model".into(), session.model.clone().into()]);
-    args.extend([
-        "--append-system-prompt".into(),
-        OsString::from(instructions(sources, (launcher.semantic)())),
-    ]);
-    if let Some(native) = native {
-        args.extend(["--resume".into(), native.into()]);
-    }
-    let policy = CliLaunchPolicy::capture();
-    Ok(Request {
-        program,
-        args,
-        cwd: sources
-            .first()
-            .map(|s| s.dir.clone())
-            .ok_or(io::ErrorKind::InvalidInput)?,
-        environment: std::env::vars_os().collect(),
-        stdin: Some(zeroize::Zeroizing::new(prompt.as_bytes().to_vec())),
-        limits: policy.process,
-    })
+/// The `live-search` job text for the CLI agent: the systems it may read, how the modules fit
+/// together and how to cite sources so the UI can link them.
+pub(crate) fn instructions(sources: &[Source], semantic: bool) -> io::Result<String> {
+    use graphit_runtime::{
+        instructions::{InstructionValue, InstructionVariable},
+        policy_instructions::{FeatureJob, FeatureTransport},
+    };
+    let listed: Vec<String> = sources
+        .iter()
+        .map(|s| format!("{} (project id {}, version {})", s.name, s.id, s.version))
+        .collect();
+    let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
+    crate::agent_service::feature_text(
+        FeatureTransport::Cli,
+        FeatureJob::LiveSearch,
+        &[
+            InstructionVariable {
+                name: "sources",
+                value: InstructionValue::TextList(&listed),
+            },
+            InstructionVariable {
+                name: "semantic",
+                value: InstructionValue::Bool(semantic),
+            },
+        ],
+    )
 }
 
 async fn run_turn(
@@ -546,133 +456,95 @@ async fn run_turn(
     cancellation: Cancellation,
 ) -> (TurnOutcome, Option<FailureCode>, Option<String>) {
     let failed = |code| (TurnOutcome::Failed, Some(code), None);
-    let Some(program) = launcher.program(session.binding) else {
+    let Some(service) = launcher.agent.as_ref().and_then(|agent| agent.service()) else {
         return failed(FailureCode::Unavailable);
     };
-    let request = match request(
-        launcher,
-        program,
-        session,
-        sources,
-        native.as_deref(),
-        &input.text,
-    ) {
-        Ok(request) => request,
+    let Some(cwd) = sources.first().map(|s| s.dir.clone()) else {
+        return failed(FailureCode::InvalidContext);
+    };
+    let instructions = match instructions(sources, (launcher.semantic)()) {
+        Ok(text) => text,
         Err(_) => return failed(FailureCode::InvalidContext),
     };
-    let original = Arc::new(SnapshotContext::new(
-        Instant::now() + launcher.turn_timeout,
-        cancellation.clone(),
-    ));
-    let policy = CliLaunchPolicy::capture();
-    let limits = StreamLimits {
-        wire: policy.wire,
-        stdout_bytes: policy.process.stdout_bytes,
-        stderr_bytes: policy.process.stderr_bytes,
-        frames: 65536,
-        response_bytes: policy.completion.max_response_bytes,
-    };
+    let original =
+        SnapshotContext::new(Instant::now() + launcher.turn_timeout, cancellation.clone());
+    let mut run = Run::read_only(&cwd);
+    run.model = Some(&session.model);
+    run.resume = native.as_deref();
+    run.instructions = Some(instructions);
+    run.mcp = Some(launcher.mcp.clone());
+    run.tools = Some(crate::agent_service::read_only_tools());
     let mut sink = Transcript {
         entry: Arc::clone(entry),
         turn: input.turn_id.clone(),
+        session: None,
     };
-    let result = run_stream::<Claude, _>(&original, request, limits, &mut sink).await;
-    let (receipt, reason) = match &result {
-        Ok(receipt) => (receipt, None),
-        Err(failure) => (failure.receipt(), Some(failure.reason())),
-    };
-    let native = receipt.observed_init().map(|init| init.session_id.clone());
+    let result = service.run(run, &input.text, &original, &mut sink).await;
+    let native = sink.session.or(native);
     if cancellation.is_cancelled() {
         return (TurnOutcome::Cancelled, None, native);
     }
-    let error = reason.map(|reason| match reason {
-        StreamReason::Context(io::ErrorKind::TimedOut) => FailureCode::Deadline,
-        StreamReason::Context(io::ErrorKind::Interrupted) => FailureCode::Cancelled,
-        StreamReason::StdoutLimit
-        | StreamReason::StderrLimit
-        | StreamReason::FrameLimit
-        | StreamReason::ResponseLimit => FailureCode::Limit,
-        _ => FailureCode::Native,
-    });
-    let outcome = if error.is_some() {
-        TurnOutcome::Failed
-    } else {
-        TurnOutcome::Completed
-    };
-    (outcome, error, native)
+    match result {
+        Ok(_) => (TurnOutcome::Completed, None, native),
+        Err(error) => {
+            let code = match error {
+                agent::Error::TimedOut => FailureCode::Deadline,
+                agent::Error::Cancelled => FailureCode::Cancelled,
+                agent::Error::Limit => FailureCode::Limit,
+                agent::Error::Spawn(_) | agent::Error::Unsupported(_) => FailureCode::Unavailable,
+                agent::Error::Sink(_) | agent::Error::Agent(_) => FailureCode::Native,
+            };
+            (TurnOutcome::Failed, Some(code), native)
+        }
+    }
 }
 
 /// Copies the agent's messages into the session as they arrive.
 struct Transcript {
     entry: Arc<Mutex<LocalSession>>,
     turn: String,
+    session: Option<String>,
 }
 impl Transcript {
-    fn record(&self, data: Vec<EventData>) -> Result<(), SinkFailure> {
-        let mut state = self.entry.lock().map_err(|_| SinkFailure::ConsumerFailed)?;
-        for item in data {
-            state.push(Some(&self.turn), item);
-        }
+    fn record(&self, data: EventData) -> io::Result<()> {
+        let mut state = self
+            .entry
+            .lock()
+            .map_err(|_| io::Error::other("Live session lock"))?;
+        state.push(Some(&self.turn), data);
         Ok(())
     }
 }
-impl StreamSink<Claude> for Transcript {
-    async fn push<'a, 'e>(
-        &'a mut self,
-        event: &'a StreamEvent<'e, ClaudeEventData<'e>>,
-        original: &'a SnapshotContext,
-    ) -> Result<(), SinkFailure> {
-        original.check().map_err(|_| SinkFailure::ConsumerFailed)?;
-        let message = match &event.data {
-            ClaudeEventData::Assistant(m) | ClaudeEventData::User(m)
-                if m.parent_tool_use_id.is_none() =>
-            {
-                m.message.get()
+impl agent::Sink for Transcript {
+    async fn event(&mut self, event: agent::Event) -> io::Result<()> {
+        let data = match event {
+            agent::Event::Session { id } => {
+                self.session = Some(id);
+                return Ok(());
             }
-            _ => return Ok(()),
+            agent::Event::Text { text } if !text.trim().is_empty() => EventData::Text { text },
+            agent::Event::Thinking { text } if !text.trim().is_empty() => {
+                EventData::Thinking { text }
+            }
+            agent::Event::Text { .. } | agent::Event::Thinking { .. } => return Ok(()),
+            agent::Event::ToolCall { id, title, input } => EventData::ToolUse {
+                tool_call_id: id,
+                name: Some(title.clone()),
+                title: title.trim_start_matches("mcp__graphit__").to_owned(),
+                input,
+            },
+            agent::Event::ToolResult {
+                id,
+                output,
+                is_error,
+            } => EventData::ToolResult {
+                tool_call_id: id,
+                output,
+                is_error,
+            },
         };
-        let message: Value =
-            serde_json::from_str(message).map_err(|_| SinkFailure::ConsumerFailed)?;
-        self.record(transcript_events(&message))
+        self.record(data)
     }
-}
-
-/// Live events for one agent message: text, thinking, tool calls and their results.
-fn transcript_events(message: &Value) -> Vec<EventData> {
-    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
-    message["content"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|block| match block["type"].as_str()? {
-            "text" if !text(&block["text"]).trim().is_empty() => Some(EventData::Text {
-                text: text(&block["text"]),
-            }),
-            "thinking" if !text(&block["thinking"]).trim().is_empty() => {
-                Some(EventData::Thinking {
-                    text: text(&block["thinking"]),
-                })
-            }
-            "tool_use" => {
-                let name = text(&block["name"]);
-                Some(EventData::ToolUse {
-                    tool_call_id: text(&block["id"]),
-                    title: name
-                        .strip_prefix("mcp__graphit__")
-                        .unwrap_or(&name)
-                        .to_owned(),
-                    name: Some(name),
-                    input: block["input"].clone(),
-                })
-            }
-            "tool_result" => Some(EventData::ToolResult {
-                tool_call_id: text(&block["tool_use_id"]),
-                output: block["content"].clone(),
-                is_error: block["is_error"].as_bool().unwrap_or(false),
-            }),
-            _ => None,
-        })
-        .collect()
 }
 
 #[cfg(test)]

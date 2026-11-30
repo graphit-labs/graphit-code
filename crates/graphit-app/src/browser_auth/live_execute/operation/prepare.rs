@@ -11,7 +11,6 @@ use crate::{
 use graphit_auth::{Permission, Principal, ProjectSelection};
 use graphit_core::{artifact_store::PublicationScope, module_settings::Module};
 use graphit_hub::{
-    NativeBinding,
     native::{
         RenderedContent,
         mcp_config::{NativeServerSpec, NativeServerTransport},
@@ -100,13 +99,8 @@ pub(super) async fn execute<'a>(
     let service = ask
         .service()
         .ok_or_else(|| io_failure(io::ErrorKind::Unsupported.into()))?;
-    use graphit_ai::cli_kiro::KiroEngine;
-    if session.binding != resources.policy.binding
-        || !matches!(
-            (session.binding, service.kiro_engine()),
-            (NativeBinding::KiroV3, Some(KiroEngine::V3))
-        )
-    {
+    // Live runs on the default agent; a session made for another agent cannot continue.
+    if session.binding != resources.policy.binding || session.binding != service.binding() {
         return Err(io_failure(io::ErrorKind::Unsupported.into()));
     }
     principal
