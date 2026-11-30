@@ -289,8 +289,9 @@ exports: {strategy: none}
             std::env::var_os("GRAPHIT_EMBEDDINGGEMMA2_MODEL")
                 .ok_or("missing GRAPHIT_EMBEDDINGGEMMA2_MODEL")?,
         );
+        // Installing copies and hashes the whole GGUF, as model_provision's real tests budget.
         let original = std::sync::Arc::new(graphit_core::file_io::SnapshotContext::new(
-            Instant::now() + Duration::from_secs(60),
+            Instant::now() + Duration::from_secs(1200),
             Cancellation::default(),
         ));
         let producer =
@@ -326,27 +327,28 @@ exports: {strategy: none}
         let relative =
             PathBuf::from(name).join(graphit_app::model_provision::manifest_name(dimensions));
         producer.select(&relative, None, &mut gate)?;
-        let settings: model_api::ModelSettings = producer
+        let mut settings: model_api::ModelSettings = producer
             .config()
             .load()?
             .get(&ConfigKey::new("daemon.models")?)?
             .ok_or("missing selected model")?;
-        let captured = model_api::CapturedModelInput::capture(
-            graphit_app::models::DEFAULT_SLOT,
-            &installed.bundle,
-            &producer.limits().snapshot,
-            producer.limits().read,
-            original.clone(),
-        )?;
-        let resolved = model_api::ResolvedConfig::resolve(
+        // Admit the selection as Source does: manifests only; the child checks the weights.
+        for slot in &mut settings.slots {
+            if slot.bundle.is_relative() {
+                slot.bundle = self.paths.root().join(&slot.bundle);
+            }
+        }
+        let options = graphit_daemon::model_child::ChildOptions::standard()?;
+        let resolved = model_api::ResolvedConfig::resolve_declared(
             settings,
             model_api::LocalExecutionSelection {
                 rerank: None,
                 ..model_fixture::cpu_selection()
             },
-            [captured],
             &original,
-            &producer.limits().manifest,
+            &options.capture,
+            options.source,
+            &options.manifest,
         )?;
         self.expected_model = Some(model_api::ExpectedModel::new(
             &resolved,
@@ -691,6 +693,7 @@ exports: {strategy: none}
         let output = checked(
             self.command()?
                 .args([
+                    "--json",
                     "ast",
                     "query",
                     query,
@@ -714,15 +717,10 @@ exports: {strategy: none}
                     .any(|row| row[0]["value"] == true && row[1]["value"] == true)
             {
                 let old = self.search("próximo")?;
-                let output = self
-                    .command()?
-                    .args(["ast", "source", "model.native", "--project-version", "main"])
-                    .output()?;
                 if old["results"]
                     .as_array()
                     .is_some_and(|hits| hits.iter().all(|hit| hit["path"] != "model.native"))
-                    && output.status.success()
-                    && output.stdout.is_empty()
+                    && self.source_is("")?
                 {
                     return Ok(payload.clone());
                 }
@@ -745,6 +743,7 @@ exports: {strategy: none}
         let output = checked(
             self.command()?
                 .args([
+                    "--json",
                     "ast",
                     "search",
                     name,
@@ -757,37 +756,50 @@ exports: {strategy: none}
         )?;
         Ok(serde_json::from_slice(&output.stdout)?)
     }
+    /// Whether the CLI prints `expected` as the indexed Source of model.native.
+    /// The CLI ends printed text with a newline.
+    fn source_is(&self, expected: &str) -> Result<bool> {
+        let output = self
+            .command()?
+            .args(["ast", "source", "--path", "model.native"])
+            .args(["--project-version", "main"])
+            .output()?;
+        let printed = expected.strip_suffix('\n').unwrap_or(expected);
+        Ok(output.status.success() && output.stdout == format!("{printed}\n").as_bytes())
+    }
     async fn hit(&self, name: &str, expected_source: &str, after_raw: u64) -> Result<(Value, u64)> {
         let until = self.deadline()?;
         loop {
+            // Each step reports its own last observation when the deadline expires.
             let last = match self.search(name) {
-                Ok(payload) => {
-                    if let Some(hit) = payload["results"].as_array().and_then(|hits| {
-                        hits.iter().find(|hit| {
-                            hit["name"] == name
-                                && hit["kind"] == "Pair"
-                                && hit["path"] == "model.native"
-                        })
-                    }) {
-                        let output = self
-                            .command()?
-                            .args(["ast", "source", "model.native", "--project-version", "main"])
-                            .output()?;
-                        if output.status.success()
-                            && output.stdout == expected_source.as_bytes()
-                            && let Ok(file) = self.file_observation()
-                        {
-                            let version = &file["rows"][0][2]["value"];
-                            if let Some(version) =
-                                version.as_u64().or_else(|| version.as_str()?.parse().ok())
-                                && version > after_raw
-                            {
-                                return Ok((hit.clone(), version));
+                Ok(payload) => match payload["results"].as_array().and_then(|hits| {
+                    hits.iter().find(|hit| {
+                        hit["name"] == name
+                            && hit["kind"] == "Pair"
+                            && hit["path"] == "model.native"
+                    })
+                }) {
+                    None => payload.to_string(),
+                    Some(hit) => {
+                        if !self.source_is(expected_source)? {
+                            format!("source differs from {expected_source:?}")
+                        } else {
+                            match self.file_observation() {
+                                Ok(file) => {
+                                    let version = &file["rows"][0][2]["value"];
+                                    if let Some(version) =
+                                        version.as_u64().or_else(|| version.as_str()?.parse().ok())
+                                        && version > after_raw
+                                    {
+                                        return Ok((hit.clone(), version));
+                                    }
+                                    file.to_string()
+                                }
+                                Err(cause) => cause.to_string(),
                             }
                         }
                     }
-                    payload.to_string()
-                }
+                },
                 Err(cause) => cause.to_string(),
             };
             if Instant::now() >= until {
