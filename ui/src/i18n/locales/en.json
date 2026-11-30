@@ -203,6 +203,38 @@
         "title": "No docs yet",
         "body": "This project has no docs wiki. Pages appear here when agents or people write them."
       }
+    },
+    "presence": {
+      "title": "Working now",
+      "status": {
+        "connecting": "Connecting…",
+        "live": "Live",
+        "reconnecting": "Reconnecting…",
+        "denied": "Not permitted",
+        "unavailable": "Unavailable"
+      },
+      "you": "You",
+      "others": "Others",
+      "other": "Other",
+      "yourAgents": "Your agents",
+      "agentsOn": "Agents on installation …{{id}}",
+      "thisInstallation": "This installation",
+      "installation": "Installation …{{id}}",
+      "workingOn": "Working on",
+      "emptyYou": "None of your agents is working on this project right now.",
+      "emptyOthers": "Nobody else is working on this project right now. Other people's sessions show up here, live, while their agents work.",
+      "denied": {
+        "title": "You can't see who is working here",
+        "body": "Your Broker account has no presence access to this project. Ask an administrator for presence read access."
+      },
+      "unavailable": {
+        "title": "Live activity is unavailable",
+        "body": "This project isn't open on this installation, so its live activity can't be followed."
+      },
+      "quiet": {
+        "idle": "is online, with no active session.",
+        "unreadable": "is online; its sessions can't be read right now."
+      }
     }
   },
   "work": {

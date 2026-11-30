@@ -203,6 +203,38 @@
         "title": "Nenhum doc ainda",
         "body": "Este projeto não tem wiki de documentação. As páginas aparecem aqui quando agentes ou pessoas as escrevem."
       }
+    },
+    "presence": {
+      "title": "Trabalhando agora",
+      "status": {
+        "connecting": "Conectando…",
+        "live": "Ao vivo",
+        "reconnecting": "Reconectando…",
+        "denied": "Sem permissão",
+        "unavailable": "Indisponível"
+      },
+      "you": "Você",
+      "others": "Outras pessoas",
+      "other": "Outra pessoa",
+      "yourAgents": "Seus agentes",
+      "agentsOn": "Agentes da instalação …{{id}}",
+      "thisInstallation": "Esta instalação",
+      "installation": "Instalação …{{id}}",
+      "workingOn": "Trabalhando em",
+      "emptyYou": "Nenhum dos seus agentes está trabalhando neste projeto agora.",
+      "emptyOthers": "Ninguém mais está trabalhando neste projeto agora. As sessões de outras pessoas aparecem aqui, ao vivo, enquanto os agentes delas trabalham.",
+      "denied": {
+        "title": "Você não pode ver quem está trabalhando aqui",
+        "body": "Sua conta no Broker não tem acesso de presença a este projeto. Peça a um administrador acesso de leitura de presença."
+      },
+      "unavailable": {
+        "title": "A atividade ao vivo está indisponível",
+        "body": "Este projeto não está aberto nesta instalação, então a atividade ao vivo não pode ser acompanhada."
+      },
+      "quiet": {
+        "idle": "está online, sem sessão ativa.",
+        "unreadable": "está online; as sessões dela não podem ser lidas agora."
+      }
     }
   },
   "work": {

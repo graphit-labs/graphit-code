@@ -59,7 +59,7 @@ memory or a docs page.
 
 | Area | What it is for |
 |---|---|
-| **Now** (home) | What agents are doing in this project: active sessions with progress and next step, tasks in progress, flagged or blocked tasks, recent memories and docs |
+| **Now** (home) | What agents are doing in this project: active sessions with progress and next step, tasks in progress, flagged or blocked tasks, recent memories and docs. With a Broker account, *Working now* also follows live what every signed-in installation's agents are doing, yours apart from other people's |
 | **Work** | Sessions and tasks: read the plan and the activity, change a task's status, flag it, leave a note or a progress update |
 | **Code** | Search the code, read a symbol's source next to its callers, calls and impact; graph queries under *Advanced query* |
 | **Memory** | Project and personal memories: search, filter, read earlier versions, create, edit and delete |
@@ -86,3 +86,16 @@ extension).
 
 `graphit now --provider <broker> --project-id <id>` follows a project's live activity (instances
 and versions in use) through a Graphit Broker.
+
+In the web UI, the **Working now** section of Now shows the same feed while you are signed in
+through a Broker account with presence read access to the project. Each installation whose daemon
+is signed in to the Broker publishes its active sessions and tasks; the section lists yours (this
+installation, *You*) apart from other people's (*Others*, named by their installation), with the
+tasks done, the task in progress and, when the session's record is readable here, the latest
+progress note and next step. It updates without a reload (*Live*, or *Reconnecting…* after a
+dropped connection) and an entry goes away when its session ends or its daemon stops. Other
+people's names are not shown: the Broker relays installations, not who signed them in.
+
+The stream behind it is `POST /api/now/web/subscribe` (JSON lines). Besides the snapshot, each
+line carries `viewer` (this installation's instance id and the signed-in user's actor) and
+`agents` (each instance's runtime actor, the owner of what its daemon and agents write).
