@@ -216,9 +216,13 @@ async fn compiled_fresh_init_opens_anonymous_local_ui_without_browser_configurat
         .post(format!("{origin}/api/user-memory/create"))
         .header(header::ORIGIN, origin)
         .header("x-graphit-request", "ui")
-        .json(&json!({"input":{"title":"Related local memory","body":"Uses the standing memory",
-            "references":[{"target_kind":"memory","scope":{"User":scope},"id":target,"context":null,"relation":"supports","field":null}]}}))
-        .send().await.unwrap();
+        .json(
+            &json!({"input":{"title":"Related local memory","body":"Uses the standing memory",
+            "references":[{"target":{"type":"memory","id":target},"relation":"supports"}]}}),
+        )
+        .send()
+        .await
+        .unwrap();
     let status = linked.status();
     let linked = linked.text().await.unwrap();
     assert_eq!(status, StatusCode::OK, "{linked}");

@@ -10,6 +10,7 @@ pub use hybrid::UserMemoryHybridSearchRead;
 mod model;
 pub use embeddings::*;
 mod native;
+pub(crate) use native::owner;
 mod references;
 pub(crate) mod rows;
 mod search;

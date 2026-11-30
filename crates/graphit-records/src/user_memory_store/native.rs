@@ -13,7 +13,7 @@ use graphit_data::{
 };
 use std::sync::Arc;
 
-pub(super) fn owner(scope: &PublicationScope) -> Result<UserMemoryOwner, MemoryStoreError> {
+pub(crate) fn owner(scope: &PublicationScope) -> Result<UserMemoryOwner, MemoryStoreError> {
     match scope.owner() {
         StoreOwner::User {
             installation_id,

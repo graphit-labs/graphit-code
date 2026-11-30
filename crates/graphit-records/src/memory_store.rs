@@ -45,6 +45,7 @@ use std::{
     fmt, io,
     num::{NonZeroU32, NonZeroUsize},
 };
+pub use write::resolve_authored_references;
 
 #[derive(Clone, Copy)]
 pub struct MemoryStoreReadLimits {

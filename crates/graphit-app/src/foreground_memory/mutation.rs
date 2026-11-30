@@ -7,8 +7,8 @@ use graphit_hub::native::ContentLimits;
 use graphit_records::{
     memory_attributes::{MemoryAttributes, MemoryClass},
     memory_store::{
-        CreateMemory, Memory, MemoryId, MemoryReference, MemoryStoreError, MemoryStoreWriteLimits,
-        NativeMemoryStore, UpdateMemory,
+        AuthoredReference, CreateMemory, Memory, MemoryId, MemoryReference, MemoryStoreError,
+        MemoryStoreWriteLimits, NativeMemoryStore, UpdateMemory, resolve_authored_references,
     },
     user_memory_store::NativeUserMemoryStore,
 };
@@ -28,11 +28,12 @@ pub(crate) struct Create {
     important: bool,
     #[serde(default)]
     tags: Vec<String>,
-    references: Option<Vec<MemoryReference>>,
+    references: Option<Vec<AuthoredReference>>,
 }
-impl From<Create> for CreateMemory {
-    fn from(input: Create) -> Self {
-        Self {
+impl Create {
+    fn into_native(self, writer: Writer<'_>) -> Result<CreateMemory, MemoryStoreError> {
+        let input = self;
+        Ok(CreateMemory {
             title: input.title,
             body: input.body,
             attributes: MemoryAttributes {
@@ -43,8 +44,8 @@ impl From<Create> for CreateMemory {
                 important: input.important,
             },
             tags: input.tags,
-            references: input.references,
-        }
+            references: writer.resolve(input.references)?,
+        })
     }
 }
 #[derive(Deserialize, Serialize)]
@@ -57,11 +58,11 @@ pub(crate) struct Update {
     mandatory: Option<bool>,
     important: Option<bool>,
     tags: Option<Vec<String>>,
-    references: Option<Vec<MemoryReference>>,
+    references: Option<Vec<AuthoredReference>>,
 }
 impl Update {
-    fn into_native(self) -> (MemoryId, UpdateMemory) {
-        (
+    fn into_native(self, writer: Writer<'_>) -> Result<(MemoryId, UpdateMemory), MemoryStoreError> {
+        Ok((
             self.id,
             UpdateMemory {
                 title: self.title,
@@ -70,9 +71,28 @@ impl Update {
                 mandatory: self.mandatory,
                 important: self.important,
                 tags: self.tags,
-                references: self.references,
+                references: writer.resolve(self.references)?,
             },
-        )
+        ))
+    }
+}
+/// The writer whose own scope resolves authored references without `target.scope`.
+#[derive(Clone, Copy)]
+struct Writer<'a> {
+    original: &'a SnapshotContext,
+    admission: &'a Principal,
+    user: bool,
+}
+impl Writer<'_> {
+    fn resolve(
+        self,
+        references: Option<Vec<AuthoredReference>>,
+    ) -> Result<Option<Vec<MemoryReference>>, MemoryStoreError> {
+        references
+            .map(|refs| {
+                resolve_authored_references(self.original, self.admission, self.user, &refs)
+            })
+            .transpose()
     }
 }
 #[derive(Deserialize, Serialize)]
@@ -157,12 +177,17 @@ pub(crate) async fn project(
     input: Input,
 ) -> Result<Output, MemoryStoreError> {
     let limits = write_limits(policy)?;
+    let writer = Writer {
+        original,
+        admission,
+        user: false,
+    };
     match input {
         Input::Create(input) => {
-            NativeMemoryStore::create(original, admission, input.into(), limits).await
+            NativeMemoryStore::create(original, admission, input.into_native(writer)?, limits).await
         }
         Input::Update(input) => {
-            let (id, input) = input.into_native();
+            let (id, input) = input.into_native(writer)?;
             NativeMemoryStore::update(original, admission, id, input, limits).await
         }
         Input::Delete(input) => {
@@ -178,12 +203,18 @@ pub(crate) async fn user(
     input: Input,
 ) -> Result<Output, MemoryStoreError> {
     let limits = write_limits(policy)?;
+    let writer = Writer {
+        original,
+        admission,
+        user: true,
+    };
     match input {
         Input::Create(input) => {
-            NativeUserMemoryStore::create(original, admission, input.into(), limits).await
+            let input = input.into_native(writer)?;
+            NativeUserMemoryStore::create(original, admission, input, limits).await
         }
         Input::Update(input) => {
-            let (id, input) = input.into_native();
+            let (id, input) = input.into_native(writer)?;
             NativeUserMemoryStore::update(original, admission, id, input, limits).await
         }
         Input::Delete(input) => {

@@ -64,6 +64,26 @@ pub struct MemoryReference {
     pub relation: String,
     pub field: Option<String>,
 }
+/// A reference as agents and HTTP clients author it:
+/// `{target: {type, id, scope?, scope_id?, context?}, relation, field?}`.
+/// See [`super::resolve_authored_references`].
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthoredReference {
+    pub target: AuthoredTarget,
+    pub relation: String,
+    pub field: Option<String>,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthoredTarget {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub id: String,
+    pub scope: Option<String>,
+    pub scope_id: Option<String>,
+    pub context: Option<String>,
+}
 /// Owned authored library input. Host JSON omission/null/shape parsing is separate.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct CreateMemory {

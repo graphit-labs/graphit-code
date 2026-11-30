@@ -79,7 +79,7 @@ struct Insert {
     important: bool,
     #[serde(default)]
     tags: Vec<String>,
-    references: Option<Vec<MemoryReference>>,
+    references: Option<Vec<AuthoredReference>>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -91,7 +91,7 @@ struct Update {
     mandatory: Option<bool>,
     important: Option<bool>,
     tags: Option<Vec<String>>,
-    references: Option<Vec<MemoryReference>>,
+    references: Option<Vec<AuthoredReference>>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -154,6 +154,14 @@ pub(super) async fn execute(
             authorize(grant, Permission::WriteMemory)
                 .map_err(|_| error("authentication_or_permission_denied"))?;
             let admission = grant;
+            let resolve = |references: Option<Vec<AuthoredReference>>| {
+                references
+                    .map(|refs| {
+                        resolve_authored_references(original.snapshot(), admission, false, &refs)
+                    })
+                    .transpose()
+                    .map_err(failure)
+            };
             let result = match operation {
                 Operation::MemoryInsert => {
                     let v: Insert = parse(input)?;
@@ -169,7 +177,7 @@ pub(super) async fn execute(
                                 important: v.important,
                             },
                             tags: v.tags,
-                            references: v.references,
+                            references: resolve(v.references)?,
                         },
                         state.policy.memory_write,
                     )
@@ -188,7 +196,7 @@ pub(super) async fn execute(
                             mandatory: v.mandatory,
                             important: v.important,
                             tags: v.tags,
-                            references: v.references,
+                            references: resolve(v.references)?,
                         },
                         state.policy.memory_write,
                     )

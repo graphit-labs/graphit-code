@@ -49,13 +49,52 @@ pub(crate) fn validate_references_in_scope(
             })
         })
         .collect();
+    project(original, scope, &candidates)
+}
+/// Resolve references as agents author them against the writer's own scope: its selected
+/// project, or its USER namespace when `user`. Omitted `target.scope` means that scope.
+pub fn resolve_authored_references(
+    original: &SnapshotContext,
+    admission: &Principal,
+    user: bool,
+    refs: &[AuthoredReference],
+) -> Result<Vec<MemoryReference>, MemoryStoreError> {
+    let user_scope;
+    let scope = if user {
+        let owner = crate::user_memory_store::owner(admission.user()?)?;
+        user_scope = crate::user_memory_store::UserMemoryScopeId::from_owner(&owner)?;
+        LogicalScope::User(user_scope.as_str())
+    } else {
+        LogicalScope::Project(native::project_id(admission.project()?.scope)?)
+    };
+    let candidates: Vec<_> = refs
+        .iter()
+        .map(|r| {
+            AuthoredReferenceEntry::Tuple(ReferenceCandidate {
+                target_type: &r.target.kind,
+                id: &r.target.id,
+                scope: r.target.scope.as_deref(),
+                scope_id: r.target.scope_id.as_deref(),
+                context: r.target.context.as_deref(),
+                relation: &r.relation,
+                field: r.field.as_deref(),
+            })
+        })
+        .collect();
+    project(original, scope, &candidates)
+}
+fn project(
+    original: &SnapshotContext,
+    scope: LogicalScope<'_>,
+    candidates: &[AuthoredReferenceEntry<'_>],
+) -> Result<Vec<MemoryReference>, MemoryStoreError> {
     let AuthoredReferenceUpdate::Replace(projected) = project_authored_references(
         original,
         SourceNamespace {
             scope,
             context: None,
         },
-        AuthoredReferencesField::Sequence(&candidates),
+        AuthoredReferencesField::Sequence(candidates),
     )?
     else {
         return Err(MemoryStoreError::Invalid("reference projection"));
