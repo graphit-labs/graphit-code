@@ -602,15 +602,17 @@ async fn human_prompt_project(
     let original = owner.policy.request_context(Instant::now(), &cancel)?;
     let arguments = crate::session_hook_entry::Arguments {
         recipient: crate::session_hook_entry::Recipient::Coordinator,
-        engine: crate::session_hook_entry::Engine::Kiro,
-        event: crate::session_hook_entry::Event::UserPromptSubmit,
+        engine: NativeBinding::KiroV3,
+        event: graphit_hub::agents::HookEvent::UserPromptSubmit,
         project_dir: Some(project.root().to_owned()),
         task_session: None,
         task_ids: Vec::new(),
+        host: Default::default(),
     };
     let mut output = Vec::new();
     crate::session_hook_entry::call(
         &fixture.installation,
+        &arguments.host,
         arguments.recipient,
         crate::session_hook_entry::prepare(
             &fixture.installation,

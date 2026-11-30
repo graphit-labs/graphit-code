@@ -67,45 +67,14 @@ impl HookRequest {
         Ok(())
     }
 }
-pub(crate) fn hook_engine(binding: NativeBinding) -> crate::session_hook_entry::Engine {
-    crate::session_hook_entry::Engine::ALL
-        .into_iter()
-        .find(|engine| engine.binding() == binding)
-        .expect("closed native host binding")
-}
-pub(crate) fn context_events(
-    binding: NativeBinding,
-) -> &'static [crate::session_hook_entry::Event] {
-    use crate::session_hook_entry::Event::*;
-    match binding {
-        NativeBinding::Codex
-        | NativeBinding::Claude
-        | NativeBinding::Qwen
-        | NativeBinding::KiroV3 => &[SessionStart, UserPromptSubmit],
-        NativeBinding::Cursor => &[SessionStart],
-        NativeBinding::Kimi => &[UserPromptSubmit],
-        NativeBinding::Antigravity => &[PreInvocation, PostInvocation],
-        NativeBinding::OpenCode => &[SystemTransform, SessionCompacting],
-    }
-}
-
-pub(crate) fn hook_events(
-    binding: NativeBinding,
-) -> impl Iterator<Item = crate::session_hook_entry::Event> {
-    use crate::session_hook_entry::Event;
-    context_events(binding).iter().copied().chain(
-        [Event::Stop, Event::SessionEnd]
-            .into_iter()
-            .filter(move |event| event.semantic().native_name(binding).is_ok()),
-    )
-}
 pub(crate) fn kiro_plans(
     resources: &InstallResources<'_>,
     input: &HookRequest,
     paths: &graphit_core::project_paths::ProjectPaths,
     original: &RequestContext<'_>,
 ) -> io::Result<Vec<graphit_hub::native::kiro_hooks::KiroHookPlan>> {
-    use crate::session_hook_entry::{Event, Recipient};
+    use crate::session_hook_entry::Recipient;
+    use graphit_hub::agents::HookEvent as Event;
     let mut plans = Vec::new();
     for (event, suffix, trigger) in [
         (
@@ -129,7 +98,7 @@ pub(crate) fn kiro_plans(
             &resources.policy.installation,
             Some(paths),
             input.project_version.as_deref(),
-            hook_engine(input.binding),
+            input.binding,
             event,
             Recipient::Coordinator,
         )?;
@@ -233,22 +202,30 @@ pub fn execute(
         let hub = &resources.policy.native_install.hub;
         let core = ArtifactStore::new(scope.clone(), hub.artifacts());
         if input.binding != NativeBinding::KiroV3 {
-            let mcp = (input.operation == HookOperation::Remove)
-                .then(|| {
-                    graphit_hub::native::mcp_config::NativeServerSpec::graphit(paths.brand().key())
-                        .plan(input.binding)
+            let target = crate::host_install::Target {
+                installation: &resources.policy.installation,
+                project: paths,
+                binding: input.binding,
+                version: input.project_version.as_deref(),
+                timeout: resources.policy.timeout,
+                kimi_home: input.kimi_config_dir.clone(),
+            };
+            let report = match input.operation {
+                HookOperation::Install => crate::host_install::sync(&target, original.snapshot())?,
+                HookOperation::Remove => crate::host_install::remove(&target)?,
+            };
+            outcome.hooks = report
+                .changed
+                .iter()
+                .map(|path| HookEffect {
+                    event: path.display().to_string(),
+                    change: "Applied".into(),
                 })
-                .transpose()
-                .map_err(io::Error::other)?;
-            outcome.mcp = native_publication::publish(
-                &resources,
-                input,
-                (paths, id, &scope),
-                mcp.as_ref(),
-                original,
-                &before,
-                &mut outcome,
-            )?;
+                .chain(report.conflicts.iter().map(|path| HookEffect {
+                    event: path.display().to_string(),
+                    change: "Conflict".into(),
+                }))
+                .collect();
             return Ok(());
         }
         let binding = input.binding;

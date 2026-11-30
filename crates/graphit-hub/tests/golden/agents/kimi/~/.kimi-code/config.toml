@@ -1,0 +1,14 @@
+[[hooks]]
+event = "UserPromptSubmit"
+command = "graphit _session-hook --engine kimi --event UserPromptSubmit --project-dir ."
+timeout = 30
+
+[[hooks]]
+event = "Stop"
+command = "graphit _session-hook --engine kimi --event Stop --project-dir ."
+timeout = 30
+
+[[hooks]]
+event = "SessionEnd"
+command = "graphit _session-hook --engine kimi --event SessionEnd --project-dir ."
+timeout = 3

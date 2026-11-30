@@ -39,31 +39,8 @@ impl std::error::Error for UnsupportedPolicyModule {}
 /// A closed selection of generic policy; contains no live context.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PolicyPrompt {
-    RouterPreamble,
-    ModuleWrapper,
-    Router,
-    CoreInvariant,
-    CursorCompensation,
-    AntigravityCompensation,
     DocumentationConsistencyReminder,
-    RoutingFallback,
-    BootstrapHeader,
-    ProjectVersionNotice,
-    BootstrapMemoryFetch,
-    BootstrapMemoryEmpty,
-    BootstrapMemoryLoadedNotice,
-    BootstrapMemoryRecall,
-    BootstrapTaskSession,
-    BootstrapTaskLifecycle,
-    BootstrapTaskRecall,
-    BootstrapTaskPlanning,
-    WorkerMemoryFetch,
-    WorkerMemoryLoadedNotice,
-    WorkerMemoryRecall,
-    WorkerTaskRecall,
     WorkerDelegatedContract,
-    WorkerDeliveryValidation,
-    WorkerProtocolHeader,
     DreamConsolidation,
     UserDreamConsolidation,
     ProjectHookContext,
@@ -160,77 +137,15 @@ pub fn module_mandate(
 /// Select a fragment without resolving configuration or runtime lifecycle.
 pub fn policy_prompt(prompt: PolicyPrompt) -> PolicyTemplateSet {
     match prompt {
-        PolicyPrompt::RouterPreamble => policy_set!(
-            "policy/hooks/router-preamble.md",
-            None,
-            "shared/agent-workflow.md"
-        ),
-        PolicyPrompt::ModuleWrapper => policy_set!("policy/hooks/module-wrapper.md", None),
-        PolicyPrompt::Router => policy_set!(
-            "policy/hooks/router.md",
-            None,
-            "policy/hooks/router-preamble.md",
-            "shared/agent-workflow.md"
-        ),
-        PolicyPrompt::CoreInvariant => policy_set!("policy/hooks/core-invariant.md", None),
-        PolicyPrompt::CursorCompensation => {
-            policy_set!("policy/hooks/cursor-compensation.md", None)
-        }
-        PolicyPrompt::AntigravityCompensation => {
-            policy_set!("policy/hooks/antigravity-compensation.md", None)
-        }
         PolicyPrompt::DocumentationConsistencyReminder => {
             policy_set!("policy/hooks/documentation-consistency-reminder.md", None)
         }
-        PolicyPrompt::RoutingFallback => policy_set!("policy/hooks/routing-fallback.md", None),
-        PolicyPrompt::BootstrapHeader => policy_set!("policy/hooks/bootstrap-header.md", None),
-        PolicyPrompt::ProjectVersionNotice => {
-            policy_set!("policy/hooks/project-version-notice.md", None)
-        }
-        PolicyPrompt::BootstrapMemoryFetch => {
-            policy_set!("policy/hooks/bootstrap-memory-fetch.md", None)
-        }
-        PolicyPrompt::BootstrapMemoryEmpty => {
-            policy_set!("policy/hooks/bootstrap-memory-empty.md", None)
-        }
-        PolicyPrompt::BootstrapMemoryLoadedNotice => {
-            policy_set!("policy/hooks/bootstrap-memory-loaded-notice.md", None)
-        }
-        PolicyPrompt::BootstrapMemoryRecall => {
-            policy_set!("policy/hooks/bootstrap-memory-recall.md", None)
-        }
-        PolicyPrompt::BootstrapTaskSession => {
-            policy_set!("policy/hooks/bootstrap-task-session.md", None)
-        }
-        PolicyPrompt::BootstrapTaskLifecycle => {
-            policy_set!("policy/hooks/bootstrap-task-lifecycle.md", None)
-        }
-        PolicyPrompt::BootstrapTaskRecall => {
-            policy_set!("policy/hooks/bootstrap-task-recall.md", None)
-        }
-        PolicyPrompt::BootstrapTaskPlanning => {
-            policy_set!("policy/hooks/bootstrap-task-planning.md", None)
-        }
-        PolicyPrompt::WorkerMemoryFetch => policy_set!("policy/hooks/worker-memory-fetch.md", None),
-        PolicyPrompt::WorkerMemoryLoadedNotice => {
-            policy_set!("policy/hooks/worker-memory-loaded-notice.md", None)
-        }
-        PolicyPrompt::WorkerMemoryRecall => {
-            policy_set!("policy/hooks/worker-memory-recall.md", None)
-        }
-        PolicyPrompt::WorkerTaskRecall => policy_set!("policy/hooks/worker-task-recall.md", None),
         PolicyPrompt::WorkerDelegatedContract => policy_set!(
             "policy/hooks/worker-delegated-contract.md",
             None,
             "protocol.md",
             "shared/agent-workflow.md"
         ),
-        PolicyPrompt::WorkerDeliveryValidation => {
-            policy_set!("policy/hooks/worker-delivery-validation.md", None)
-        }
-        PolicyPrompt::WorkerProtocolHeader => {
-            policy_set!("policy/hooks/worker-protocol-header.md", None)
-        }
         PolicyPrompt::DreamConsolidation => {
             policy_set!("policy/prompts/dream-consolidation.md", None)
         }

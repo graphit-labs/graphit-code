@@ -594,7 +594,7 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
         }
         // Controlled peers consume the actual published native documents and invoke
         // the compiled Graphit CLI against the same authorized Source.
-        use graphit_app::session_hook_entry::{Engine, Event};
+        use graphit_hub::agents::HookEvent;
 
         let mut peer_install = command(&peer_root, &installation, &path, &home);
         peer_install
@@ -619,21 +619,22 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
         );
         assert!(peer_outcome.failure.is_none());
         for (engine, event, selected_root) in [
-            (Engine::Codex, Event::SessionStart, &root),
-            (Engine::Claude, Event::SessionStart, &root),
-            (Engine::Cursor, Event::SessionStart, &root),
-            (Engine::Qwen, Event::SessionStart, &root),
-            (Engine::Kimi, Event::UserPromptSubmit, &root),
-            (Engine::Kimi, Event::UserPromptSubmit, &peer_root),
-            (Engine::Antigravity, Event::PreInvocation, &root),
+            (NativeBinding::Codex, HookEvent::SessionStart, &root),
+            (NativeBinding::Claude, HookEvent::SessionStart, &root),
+            (NativeBinding::Copilot, HookEvent::SessionStart, &root),
+            (NativeBinding::Cursor, HookEvent::SessionStart, &root),
+            (NativeBinding::Qwen, HookEvent::SessionStart, &root),
+            (NativeBinding::Kimi, HookEvent::UserPromptSubmit, &root),
+            (NativeBinding::Kimi, HookEvent::UserPromptSubmit, &peer_root),
+            (NativeBinding::Antigravity, HookEvent::PreInvocation, &root),
         ] {
             let mut install = command(selected_root, &installation, &path, &home);
             install
                 .args([
                     "coordinator",
                     "install",
-                    "--binding",
-                    engine.binding().as_str(),
+                    "--agent",
+                    engine.as_str(),
                     "--source-dir",
                 ])
                 .arg(
@@ -648,8 +649,7 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
             );
             let published: CoordinatorOutcome = serde_json::from_slice(&result.stdout)?;
             assert!(published.failure.is_none());
-            assert!(published.mcp.is_some());
-            if matches!(engine, Engine::Codex) {
+            if matches!(engine, NativeBinding::Codex) {
                 let config = fs::read_to_string(selected_root.join(".codex/config.toml"))?;
                 let names = project_hook_install::client::mcp_environment_variables(
                     &brand,
@@ -661,30 +661,28 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
                 }
                 assert_portable_artifact(&config, selected_root, &installation);
             }
-            if matches!(engine, Engine::Antigravity) {
-                assert!(published.profile.is_none());
-            } else {
-                let profile =
-                    fs::read_to_string(selected_root.join(published.profile.as_ref().unwrap()))?;
+            // The mandates now live in the AGENTS.md block, not a coordinator profile.
+            assert!(published.profile.is_none());
+            let agents = fs::read_to_string(selected_root.join("AGENTS.md"))?;
+            assert!(agents.contains("Use the connected MCP tools for every Graphit operation"));
+            for tag in ["task_rule", "mem_rule", "ast_rule", "hub_rule", "doc_rule"] {
                 assert!(
-                    profile.contains("Use the connected MCP tools for every Graphit operation")
+                    agents.contains(&format!("<{tag}>")),
+                    "{engine:?}: missing {tag}"
                 );
-                for tag in ["task_rule", "mem_rule", "ast_rule", "hub_rule", "doc_rule"] {
-                    assert!(
-                        profile.contains(&format!("<{tag}>")),
-                        "{engine:?}: missing {tag}"
-                    );
-                }
-                assert_portable_artifact(&profile, selected_root, &installation);
             }
+            assert_portable_artifact(&agents, selected_root, &installation);
             let invocation =
                 published_hook_command(selected_root, &home, brand.key(), engine, event)?;
-            let native_event = event.semantic().native_name(engine.binding())?;
+            let native_event = event.native_name(engine)?;
             let input = match engine {
-                Engine::Cursor => {
+                NativeBinding::Copilot => {
+                    json!({"cwd":selected_root, "sessionId":"native-only-not-a-graphit-session", "timestamp":1})
+                }
+                NativeBinding::Cursor => {
                     json!({"hook_event_name":native_event, "workspace_roots":[selected_root], "conversation_id":"native-only-not-a-graphit-session"})
                 }
-                Engine::Antigravity => {
+                NativeBinding::Antigravity => {
                     json!({"workspacePaths":[selected_root], "conversationId":"native-only-not-a-graphit-session"})
                 }
                 _ => {
@@ -696,7 +694,7 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
             let mut shell = Command::new("/bin/sh");
             shell
                 .args(["-c", &invocation])
-                .current_dir(if matches!(engine, Engine::Kimi) {
+                .current_dir(if matches!(engine, NativeBinding::Kimi) {
                     &home
                 } else {
                     selected_root
@@ -727,7 +725,7 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
                 assert!(context.contains("PROJECT Memory state: no_corpus."));
             }
             assert!(!context.contains("native-only-not-a-graphit-session"));
-            if matches!(engine, Engine::Codex) {
+            if matches!(engine, NativeBinding::Codex) {
                 let mismatch = json!({"hook_event_name": native_event, "cwd": peer_root});
                 fs::write(&input_path, serde_json::to_vec(&mismatch)?)?;
                 let mut denied = Command::new("/bin/sh");
@@ -749,25 +747,25 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
                     String::from_utf8_lossy(&result.stderr).contains("Native hook input invalid")
                 );
             }
-            if !matches!(engine, Engine::Kimi) {
+            if !matches!(engine, NativeBinding::Kimi) {
                 let output: Value = serde_json::from_str(&context)?;
                 assert!(output.is_object());
             }
-            for event in [Event::Stop, Event::SessionEnd] {
-                let Ok(native_event) = event.semantic().native_name(engine.binding()) else {
+            for event in [HookEvent::Stop, HookEvent::SessionEnd] {
+                let Ok(native_event) = event.native_name(engine) else {
                     continue;
                 };
                 let invocation =
                     published_hook_command(selected_root, &home, brand.key(), engine, event)?;
                 let mut native_input = input.clone();
-                if !matches!(engine, Engine::Antigravity) {
+                if !matches!(engine, NativeBinding::Antigravity) {
                     native_input["hook_event_name"] = json!(native_event);
                 }
                 fs::write(&input_path, serde_json::to_vec(&native_input)?)?;
                 let mut shell = Command::new("/bin/sh");
                 shell
                     .args(["-c", &invocation])
-                    .current_dir(if matches!(engine, Engine::Kimi) {
+                    .current_dir(if matches!(engine, NativeBinding::Kimi) {
                         &home
                     } else {
                         selected_root
@@ -786,14 +784,7 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
                     "{engine:?}/{event:?}: {}",
                     String::from_utf8_lossy(&result.stderr)
                 );
-                if matches!(engine, Engine::Antigravity) {
-                    assert_eq!(
-                        serde_json::from_slice::<Value>(&result.stdout)?,
-                        json!({"decision":"stop"})
-                    );
-                } else {
-                    assert!(result.stdout.is_empty());
-                }
+                assert!(result.stdout.is_empty());
             }
         }
         let mut install = command(&root, &installation, &path, &home);
@@ -899,12 +890,12 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
         }
         // Withdraw using the actual CLI, preserving a shared Kimi transport until the peer leaves.
         for (binding, selected_root) in NativeBinding::ALL
-            .into_iter()
-            .map(|binding| (binding, &root))
+            .iter()
+            .map(|binding| (*binding, &root))
             .chain([(NativeBinding::Kimi, &peer_root)])
         {
             let mut remove = command(selected_root, &installation, &path, &home);
-            remove.args(["coordinator", "remove", "--binding", binding.as_str()]);
+            remove.args(["coordinator", "remove", "--agent", binding.as_str()]);
             let result = tokio::task::spawn_blocking(move || remove.output()).await??;
             assert!(
                 result.status.success(),
@@ -920,14 +911,10 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
             let removed: CoordinatorOutcome = serde_json::from_slice(&result.stdout)?;
             assert!(removed.failure.is_none());
             if binding == NativeBinding::Kimi {
-                let global: Value =
-                    serde_json::from_slice(&fs::read(home.join(".kimi-code/mcp.json"))?)?;
-                if selected_root == &root {
-                    assert_eq!(removed.mcp.as_deref(), Some("RetainedReferences"));
-                    assert!(global["mcpServers"][brand.key()].is_object());
-                } else {
-                    assert!(global["mcpServers"].get(brand.key()).is_none());
-                }
+                // Global Kimi hooks stay until the last project removes its integration.
+                let global =
+                    fs::read_to_string(home.join(".kimi-code/config.toml")).unwrap_or_default();
+                assert_eq!(global.contains("_session-hook"), selected_root == &root);
             }
         }
         // Native SIGTERM preserves the original Interrupted cause after owned joins.
@@ -1096,103 +1083,42 @@ async fn native_hook_cli_deadline_joins_when_host_keeps_stdin_open()
 fn published_hook_command(
     root: &Path,
     home: &Path,
-    brand: &str,
-    engine: graphit_app::session_hook_entry::Engine,
-    event: graphit_app::session_hook_entry::Event,
+    _brand: &str,
+    engine: NativeBinding,
+    event: HookEvent,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    use clap::ValueEnum;
-    use graphit_app::session_hook_entry::Engine;
-    use graphit_hub::native::{
-        DocumentFormat, FieldValue, NativeDocument,
-        hooks::{CommandHookInput, plan_command_hook},
+    use graphit_hub::agents::HookFamily;
+    let path = match engine.spec().hooks.family {
+        HookFamily::Grouped { file, .. }
+        | HookFamily::Cursor { file }
+        | HookFamily::Copilot { file }
+        | HookFamily::Antigravity { file } => root.join(file),
+        HookFamily::KimiToml { file } => home.join(".kimi-code").join(file),
+        _ => return Err(io::Error::from(io::ErrorKind::Unsupported).into()),
     };
-    let cancel = Cancellation::default();
-    let original = request(&cancel);
-    let hub = graphit_hub::policy::HubResourcePolicy::resolve(&ConfigSnapshot::new(
-        &Brand::new(brand)?,
-        [],
-    )?)?;
-    let native_event = event.semantic().native_name(engine.binding())?;
-    let identifier = format!("{brand}-{}-context", native_event.to_ascii_lowercase());
-    let plan = plan_command_hook(
-        engine.binding(),
-        CommandHookInput {
-            identifier: &identifier,
-            native_event,
-            command: "true",
-            matcher: None,
-            timeout: None,
-        },
-        hub.shared(),
-        &original,
-    )?;
-    let path = if matches!(engine, Engine::Kimi) {
-        home.join(".kimi-code/config.toml")
-    } else {
-        root.join(
-            plan.project_config_path()
-                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?,
-        )
-    };
-    let bytes = fs::read(&path)?;
-    let document = NativeDocument::parse(
-        if matches!(engine, Engine::Kimi) {
-            DocumentFormat::Toml
-        } else {
-            DocumentFormat::Jsonc
-        },
-        &bytes,
-        hub.shared(),
-        &original,
-    )?;
-    fn collect(value: &FieldValue, event: &str, commands: &mut Vec<String>) {
-        match value {
-            FieldValue::Object(fields) => {
-                if let Some(FieldValue::String(command)) = fields.get("command") {
-                    let args = shlex::split(command).unwrap();
-                    if args.iter().any(|arg| arg == "_session-hook")
-                        && args
-                            .windows(2)
-                            .any(|args| args[0] == "--event" && args[1] == event)
-                    {
-                        commands.push(command.clone());
-                    }
-                }
-                for value in fields.values() {
-                    collect(value, event, commands);
-                }
-            }
-            FieldValue::Array(values) => {
-                for value in values {
-                    collect(value, event, commands);
-                }
-            }
-            _ => {}
-        }
-    }
-    let hooks = match engine {
-        Engine::Antigravity => document.get(&[plan.identifier(), native_event]),
-        Engine::Kimi => document.get(&["hooks"]),
-        _ => document.get(&["hooks", native_event]),
-    }
-    .map_err(|cause| io::Error::other(format!("published {engine:?}/{event:?} hooks: {cause}")))?
-    .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
-    let mut commands = Vec::new();
-    collect(
-        &hooks,
-        event.to_possible_value().unwrap().get_name(),
-        &mut commands,
-    );
+    let text = fs::read_to_string(&path)?;
+    let wanted = format!("--event {}", event.as_str());
+    let commands: Vec<String> = text
+        .lines()
+        .filter(|line| line.contains("_session-hook") && line.contains(&wanted))
+        .filter_map(|line| {
+            let start = ["\"command\": \"", "\"bash\": \"", "command = \""]
+                .iter()
+                .find_map(|key| line.find(key).map(|at| at + key.len()))?;
+            let rest = &line[start..];
+            Some(rest[..rest.find('"')?].to_owned())
+        })
+        .collect();
     assert_eq!(
         commands.len(),
         1,
-        "published {engine:?}/{event:?} command must be unique"
+        "published {engine}/{event:?} command must be unique"
     );
-    if matches!(engine, Engine::Kimi) {
+    if matches!(engine, NativeBinding::Kimi) {
         assert!(!commands[0].contains("--project-dir"));
         assert!(!commands[0].contains("--project-version"));
     }
-    Ok(commands.remove(0))
+    Ok(commands[0].clone())
 }
 
 #[test]
@@ -1209,16 +1135,11 @@ fn native_coordinator_reports_hooks_when_workspace_mcp_collides() {
     let cancel = Cancellation::default();
     let original = request(&cancel);
     let installed = fixture.install(&input, &fixture.raw, &original);
-    assert_eq!(
-        installed.cause.unwrap().kind(),
-        io::ErrorKind::AlreadyExists
-    );
+    assert!(installed.cause.is_none(), "{:?}", installed.cause);
     assert!(installed.outcome.profile.is_none());
-    assert!(installed.outcome.failure.is_some());
-    assert_eq!(installed.outcome.hooks.len(), 3);
-    assert_eq!(installed.outcome.hooks[0].event, "PreInvocation");
-    assert_eq!(installed.outcome.hooks[1].event, "PostInvocation");
-    assert_eq!(installed.outcome.hooks[2].event, "Stop");
+    assert!(installed.outcome.hooks.iter().any(|effect| {
+        effect.change == "Conflict" && effect.event == ".agents/mcp_config.json"
+    }));
     assert_eq!(fs::read(&path).unwrap(), foreign);
     let hooks = fs::read_to_string(parent.join("hooks.json")).unwrap();
     assert!(hooks.contains("_session-hook"));
@@ -1226,17 +1147,11 @@ fn native_coordinator_reports_hooks_when_workspace_mcp_collides() {
 }
 
 #[test]
-fn coordinator_removal_keeps_kimi_mcp_until_the_last_project_reference() {
-    use graphit_hub::native::{DocumentFormat, NativeDocument};
+fn coordinator_removal_keeps_global_kimi_hooks_until_the_last_project() {
     let fixture = Fixture::new();
     let global = fixture._temp.path().join("native-kimi");
     fs::create_dir(&global).unwrap();
     fs::write(global.join("config.toml"), "theme = \"foreign\"\n").unwrap();
-    fs::write(
-        global.join("mcp.json"),
-        br#"{"mcpServers":{"foreign":{"command":"foreign","args":[]}},"extension":true}"#,
-    )
-    .unwrap();
     let cancel = Cancellation::default();
     let original = request(&cancel);
     for selected in 0..2 {
@@ -1245,8 +1160,15 @@ fn coordinator_removal_keeps_kimi_mcp_until_the_last_project_reference() {
         input.kimi_config_dir = Some(global.clone());
         let installed = fixture.install(&input, &fixture.raw, &original);
         assert!(installed.cause.is_none(), "{:?}", installed.cause);
-        assert!(installed.outcome.profile.is_some());
+        assert!(installed.outcome.profile.is_none());
+        let mcp = fixture.projects[selected]
+            .0
+            .root()
+            .join(".kimi-code/mcp.json");
+        assert!(fs::read_to_string(mcp).unwrap().contains("--stdio"));
     }
+    let config = || fs::read_to_string(global.join("config.toml")).unwrap();
+    assert_eq!(config().matches("_session-hook").count(), 3);
     let mut input = fixture.input(0);
     input.operation = project_hook_install::HookOperation::Remove;
     input.binding = NativeBinding::Kimi;
@@ -1254,43 +1176,19 @@ fn coordinator_removal_keeps_kimi_mcp_until_the_last_project_reference() {
     input.kimi_config_dir = Some(global.clone());
     let removed = fixture.install(&input, &fixture.raw, &original);
     assert!(removed.cause.is_none(), "{:?}", removed.cause);
-    assert_eq!(removed.outcome.mcp.as_deref(), Some("RetainedReferences"));
-    let mcp: Value = serde_json::from_slice(&fs::read(global.join("mcp.json")).unwrap()).unwrap();
-    assert!(mcp["mcpServers"][fixture.policy.installation.brand().key()].is_object());
+    assert!(config().contains("_session-hook"));
+    assert!(
+        !fixture.projects[0]
+            .0
+            .root()
+            .join(".kimi-code/mcp.json")
+            .exists()
+    );
     input.project_dir = fixture.projects[1].0.root().to_owned();
     let removed = fixture.install(&input, &fixture.raw, &original);
     assert!(removed.cause.is_none(), "{:?}", removed.cause);
-    let mcp: Value = serde_json::from_slice(&fs::read(global.join("mcp.json")).unwrap()).unwrap();
-    assert!(
-        mcp["mcpServers"]
-            .get(fixture.policy.installation.brand().key())
-            .is_none()
-    );
-    assert_eq!(mcp["mcpServers"]["foreign"]["command"], "foreign");
-    assert_eq!(mcp["extension"], true);
-    let config = fs::read(global.join("config.toml")).unwrap();
-    let document = NativeDocument::parse(
-        DocumentFormat::Toml,
-        &config,
-        fixture.policy.native_install.hub.shared(),
-        &original,
-    )
-    .unwrap();
-    assert!(document.get(&["hooks"]).unwrap().is_none_or(
-        |value| matches!(value, graphit_hub::native::FieldValue::Array(values) if values.is_empty())
-    ));
-    assert!(String::from_utf8(config).unwrap().contains("foreign"));
-    for (paths, _, _) in &fixture.projects {
-        assert!(
-            !paths
-                .root()
-                .join(format!(
-                    ".kimi-code/agents/{}-coordinator.md",
-                    paths.brand().key()
-                ))
-                .exists()
-        );
-    }
+    assert!(!config().contains("_session-hook"));
+    assert!(config().contains("foreign"));
 }
 
 #[test]

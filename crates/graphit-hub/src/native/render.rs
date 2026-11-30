@@ -433,10 +433,7 @@ fn render_agent_document(
             NativeBinding::Claude | NativeBinding::Qwen | NativeBinding::Kimi => {
                 Some(format!("mcp__{server}__*"))
             }
-            NativeBinding::Codex
-            | NativeBinding::Cursor
-            | NativeBinding::OpenCode
-            | NativeBinding::Antigravity => None,
+            _ => None,
         }
     });
     let mcp_servers = mcp
@@ -796,7 +793,7 @@ fn read_tool(binding: NativeBinding, name: &str) -> bool {
         NativeBinding::KiroV3 => matches!(name, "read" | "web"),
         NativeBinding::OpenCode => matches!(name, "read" | "grep" | "glob"),
         NativeBinding::Antigravity => matches!(name, "view_file" | "grep_search"),
-        NativeBinding::Codex | NativeBinding::Cursor => false,
+        _ => false,
     }
 }
 

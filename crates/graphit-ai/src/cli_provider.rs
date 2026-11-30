@@ -46,21 +46,29 @@ impl CliCompletionProvider {
         }
     }
 
+    /// The agent this provider drives, from the one agent registry.
+    pub fn binding(self) -> graphit_hub::NativeBinding {
+        self.as_str()
+            .parse()
+            .expect("every CLI provider is a registered agent")
+    }
+
+    /// The provider for a host agent, if Graphit has a CLI driver for it.
+    pub fn for_binding(binding: graphit_hub::NativeBinding) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|provider| provider.as_str() == binding.as_str())
+    }
+
     /// The native executable name, never a discovery or fallback instruction.
-    pub const fn executable(self) -> &'static str {
-        match self {
-            Self::Antigravity => "agy",
-            Self::Cursor => "cursor-agent",
-            Self::KiroV3 => "kiro-cli",
-            provider => provider.as_str(),
-        }
+    pub fn executable(self) -> &'static str {
+        self.binding().executable()
     }
 
     /// Classify one explicitly selected executable basename, without resolving it.
     pub fn for_executable(name: &str) -> Result<Self, InvalidCliCompletionProvider> {
-        Self::ALL
-            .into_iter()
-            .find(|provider| provider.executable() == name)
+        graphit_hub::NativeBinding::for_executable(name)
+            .and_then(Self::for_binding)
             .ok_or(InvalidCliCompletionProvider)
     }
 }

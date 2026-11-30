@@ -42,6 +42,7 @@ mod foreground_user_memory;
 pub mod git_hook_commands;
 pub mod git_records;
 pub mod graph_server;
+pub(crate) mod host_install;
 mod index_control;
 pub mod index_entry;
 mod instruction_overrides;

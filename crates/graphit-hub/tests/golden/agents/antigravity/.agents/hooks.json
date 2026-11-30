@@ -1,0 +1,33 @@
+{
+  "graphit-context": {
+    "PostInvocation": [
+      {
+        "command": "graphit _session-hook --engine antigravity --event PostInvocation --project-dir .",
+        "timeout": 30,
+        "type": "command"
+      }
+    ],
+    "PreInvocation": [
+      {
+        "command": "graphit _session-hook --engine antigravity --event PreInvocation --project-dir .",
+        "timeout": 30,
+        "type": "command"
+      }
+    ],
+    "SessionStart": [
+      {
+        "command": "graphit _session-hook --engine antigravity --event SessionStart --project-dir .",
+        "timeout": 30,
+        "type": "command"
+      }
+    ],
+    "Stop": [
+      {
+        "command": "graphit _session-hook --engine antigravity --event Stop --project-dir .",
+        "timeout": 30,
+        "type": "command"
+      }
+    ],
+    "enabled": true
+  }
+}

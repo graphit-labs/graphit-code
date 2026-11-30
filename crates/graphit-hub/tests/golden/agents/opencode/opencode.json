@@ -1,0 +1,10 @@
+{
+  "mcp": {
+    "servers": {
+      "graphit": {
+        "command": ["graphit", "mcp", "--stdio"],
+        "type": "local"
+      }
+    }
+  }
+}

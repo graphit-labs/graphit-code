@@ -94,16 +94,8 @@ pub(crate) fn captured_cli(
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         return Ok((provider, OsString::from(program)));
     }
-    let provider = match binding {
-        NativeBinding::Antigravity => CliCompletionProvider::Antigravity,
-        NativeBinding::Claude => CliCompletionProvider::Claude,
-        NativeBinding::Codex => CliCompletionProvider::Codex,
-        NativeBinding::Cursor => CliCompletionProvider::Cursor,
-        NativeBinding::KiroV3 => CliCompletionProvider::KiroV3,
-        NativeBinding::OpenCode => CliCompletionProvider::OpenCode,
-        NativeBinding::Qwen => CliCompletionProvider::Qwen,
-        NativeBinding::Kimi => CliCompletionProvider::Kimi,
-    };
+    let provider = CliCompletionProvider::for_binding(binding)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "agent has no CLI driver"))?;
     Ok((provider, OsString::from(provider.executable())))
 }
 
@@ -762,7 +754,9 @@ pub(crate) mod tests {
     #[test]
     fn cli_capture_separates_hosts_and_keeps_an_explicit_program_path() {
         for host in NativeBinding::ALL {
-            let (provider, program) = captured_cli(host, None).unwrap();
+            let Ok((provider, program)) = captured_cli(host, None) else {
+                continue;
+            };
             assert_eq!(program, OsStr::new(provider.executable()));
             assert_eq!(provider.as_str(), host.as_str());
         }

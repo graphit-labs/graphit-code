@@ -4550,6 +4550,7 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "sha2 0.11.0",
+ "shlex 2.0.1",
  "tempfile",
  "toml_edit",
  "toml_parser",

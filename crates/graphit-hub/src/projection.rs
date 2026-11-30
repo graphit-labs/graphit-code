@@ -370,13 +370,6 @@ impl ProjectionPlanner {
         let (folder, canonical, extension) = match request.source.artifact_type() {
             ArtifactType::Skill => (Some(layout.skills), None, ""),
             ArtifactType::Command | ArtifactType::Workflow => {
-                // Kiro workflows require the selected engine's hook producer, not Markdown.
-                if request.binding.adapter() == crate::AdapterId::Kiro {
-                    return Err(ProjectionError::new(
-                        ProjectionStage::Unsupported,
-                        io::ErrorKind::Unsupported,
-                    ));
-                }
                 let folder = layout.commands.ok_or_else(|| {
                     ProjectionError::new(ProjectionStage::Unsupported, io::ErrorKind::Unsupported)
                 })?;
@@ -397,20 +390,12 @@ impl ProjectionPlanner {
                 format!("{name}.{extension}")
             };
             validate_name(&file)?;
-            Some(self.limits.append(
-                self.destination_root.as_path(),
-                &[
-                    if request.source.artifact_type() == ArtifactType::Skill
-                        && request.binding == NativeBinding::Codex
-                    {
-                        ".agents"
-                    } else {
-                        layout.root
-                    },
-                    folder,
-                    &file,
-                ],
-            )?)
+            let mut parts: Vec<&str> = folder.split('/').collect();
+            parts.push(&file);
+            Some(
+                self.limits
+                    .append(self.destination_root.as_path(), &parts)?,
+            )
         } else {
             None
         };

@@ -2330,6 +2330,10 @@ fn init_dispatch(
         match delivery {
             Ok(status) => {
                 outcome["status"] = "ok".into();
+                let spec = configured.agent.spec();
+                // One-time steps only the user can take: trust prompts, approvals, logins.
+                outcome["next_steps"] = serde_json::json!(spec.trust);
+                outcome["limits"] = serde_json::json!(spec.limits);
                 outcome
                     .as_object_mut()
                     .expect("onboarding outcome")
@@ -2712,6 +2716,10 @@ async fn run_session_hook(
         );
     }
     graphit_app::session_hook_entry::read_host_stdin(&mut arguments, original).await?;
+    if !graphit_app::session_hook_entry::admitted(installation, &arguments) {
+        // Another config already injected this context, or the host drops this event.
+        return Ok(ExitCode::SUCCESS);
+    }
     let project = ProjectPaths::discover(
         arguments.project_dir.as_deref().unwrap_or(cwd),
         installation,
@@ -2731,6 +2739,7 @@ async fn run_session_hook(
     }
     graphit_app::session_hook_entry::call(
         installation,
+        &arguments.host,
         arguments.recipient,
         prepared,
         policy,
@@ -3521,7 +3530,7 @@ mod tests {
         .unwrap();
         assert_eq!(args.project_version.as_deref(), Some("feature"));
         assert!(matches!(args.command, Some(Command::SessionHook(ref hook))
-            if matches!(hook.event, graphit_app::session_hook_entry::Event::SessionStart)));
+            if matches!(hook.event, graphit_hub::agents::HookEvent::SessionStart)));
         let prompt = Arguments::try_parse_from([
             "graphit",
             "_session-hook",
@@ -3533,7 +3542,7 @@ mod tests {
         .unwrap();
         assert!(
             matches!(prompt.command, Some(Command::SessionHook(ref hook))
-            if matches!(hook.event, graphit_app::session_hook_entry::Event::UserPromptSubmit))
+            if matches!(hook.event, graphit_hub::agents::HookEvent::UserPromptSubmit))
         );
         for legacy in ["agentSpawn", "userPromptSubmit"] {
             assert!(

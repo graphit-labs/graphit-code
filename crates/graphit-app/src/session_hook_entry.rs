@@ -2,116 +2,19 @@
 mod input;
 use crate::project_hook_context::TaskContextSelection;
 use graphit_core::{native_path::NativePath, project_paths::InstallationPaths};
+use graphit_hub::agents::HookEvent;
 use graphit_hub::{
     native::NativeBinding,
     policy::{HubResourcePolicy, RequestContext, ResourceSetting},
 };
-use graphit_runtime::HookEvent;
-pub use input::{read as read_host_input, read_stdin as read_host_stdin};
+pub use input::{HostInput, read as read_host_input, read_stdin as read_host_stdin};
+mod dedupe;
 use rmcp::model::CallToolRequestParams;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{
     io::{self, Write},
     path::PathBuf,
 };
-
-#[derive(Clone, Copy, Debug, clap::ValueEnum, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Engine {
-    Codex,
-    Claude,
-    Cursor,
-    #[value(name = "opencode")]
-    OpenCode,
-    Kiro,
-    Qwen,
-    Kimi,
-    Antigravity,
-}
-impl Engine {
-    pub const ALL: [Self; 8] = [
-        Self::Codex,
-        Self::Claude,
-        Self::Cursor,
-        Self::OpenCode,
-        Self::Kiro,
-        Self::Qwen,
-        Self::Kimi,
-        Self::Antigravity,
-    ];
-    pub const fn binding(self) -> NativeBinding {
-        match self {
-            Self::Codex => NativeBinding::Codex,
-            Self::Claude => NativeBinding::Claude,
-            Self::Cursor => NativeBinding::Cursor,
-            Self::OpenCode => NativeBinding::OpenCode,
-            Self::Kiro => NativeBinding::KiroV3,
-            Self::Qwen => NativeBinding::Qwen,
-            Self::Kimi => NativeBinding::Kimi,
-            Self::Antigravity => NativeBinding::Antigravity,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, clap::ValueEnum, Deserialize, Serialize)]
-pub enum Event {
-    #[value(name = "SessionStart")]
-    SessionStart,
-    #[value(name = "UserPromptSubmit")]
-    UserPromptSubmit,
-    #[value(name = "SubagentStart")]
-    SubagentStart,
-    #[value(name = "BeforeAgent")]
-    BeforeAgent,
-    #[value(name = "PostToolUse")]
-    PostToolUse,
-    #[value(name = "AfterTool")]
-    AfterTool,
-    #[value(name = "PreInvocation")]
-    PreInvocation,
-    #[value(name = "PostInvocation")]
-    PostInvocation,
-    #[value(name = "Stop")]
-    Stop,
-    #[value(name = "SessionEnd")]
-    SessionEnd,
-    #[value(name = "SystemTransform")]
-    SystemTransform,
-    #[value(name = "SessionCompacting")]
-    SessionCompacting,
-}
-impl Event {
-    pub const ALL: [Self; 12] = [
-        Self::SessionStart,
-        Self::UserPromptSubmit,
-        Self::SubagentStart,
-        Self::BeforeAgent,
-        Self::PostToolUse,
-        Self::AfterTool,
-        Self::PreInvocation,
-        Self::PostInvocation,
-        Self::Stop,
-        Self::SessionEnd,
-        Self::SystemTransform,
-        Self::SessionCompacting,
-    ];
-    pub const fn semantic(self) -> HookEvent {
-        match self {
-            Self::SessionStart => HookEvent::SessionStart,
-            Self::UserPromptSubmit => HookEvent::UserPromptSubmit,
-            Self::SubagentStart => HookEvent::SubagentStart,
-            Self::BeforeAgent => HookEvent::BeforeAgent,
-            Self::PostToolUse => HookEvent::PostToolUse,
-            Self::AfterTool => HookEvent::AfterTool,
-            Self::PreInvocation => HookEvent::PreInvocation,
-            Self::PostInvocation => HookEvent::PostInvocation,
-            Self::Stop => HookEvent::Stop,
-            Self::SessionEnd => HookEvent::SessionEnd,
-            Self::SystemTransform => HookEvent::SystemTransform,
-            Self::SessionCompacting => HookEvent::SessionCompacting,
-        }
-    }
-}
 
 #[derive(Clone, Copy, Default, clap::ValueEnum, PartialEq, Eq)]
 pub enum Recipient {
@@ -125,10 +28,12 @@ pub struct Arguments {
     /// Explicitly select the authenticated managed-role transport.
     #[arg(long, value_enum, default_value = "coordinator")]
     pub recipient: Recipient,
-    #[arg(long, value_enum)]
-    pub engine: Engine,
-    #[arg(long, value_enum)]
-    pub event: Event,
+    /// The agent whose hook config runs this command. The real host is detected from the
+    /// hook payload when another agent runs the same config.
+    #[arg(long)]
+    pub engine: NativeBinding,
+    #[arg(long)]
+    pub event: HookEvent,
     /// Select a retained local project; this path grants no access.
     #[arg(long)]
     pub project_dir: Option<PathBuf>,
@@ -138,16 +43,15 @@ pub struct Arguments {
     /// Explicit Graphit task in the selected session. Repeat to select more tasks.
     #[arg(long = "task-id", requires = "task_session")]
     pub task_ids: Vec<String>,
-}
-
-pub(crate) fn binding_event(engine: Engine, event: Event) -> (NativeBinding, HookEvent) {
-    (engine.binding(), event.semantic())
+    /// What the host payload revealed: the session and the dedupe key.
+    #[arg(skip)]
+    pub host: input::HostInput,
 }
 
 #[derive(Serialize)]
 struct Input<'a> {
-    engine: Engine,
-    event: Event,
+    engine: NativeBinding,
+    event: HookEvent,
     #[serde(skip_serializing_if = "Option::is_none")]
     project_dir: Option<NativePath>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -163,8 +67,10 @@ pub fn prepare(
     original: &RequestContext<'_>,
 ) -> io::Result<CallToolRequestParams> {
     original.snapshot().required_deadline()?;
-    let (binding, event) = binding_event(arguments.engine, arguments.event);
-    event.native_name(binding).map_err(io::Error::other)?;
+    arguments
+        .event
+        .native_name(arguments.engine)
+        .map_err(io::Error::other)?;
     if arguments.recipient == Recipient::Role
         && (arguments.task_session.is_some() || !arguments.task_ids.is_empty())
     {
@@ -250,8 +156,20 @@ pub fn prepare(
     }
 }
 
+/// Whether this invocation should run: false when the detected host cannot inject this
+/// event or another config already injected the same context.
+pub fn admitted(installation: &InstallationPaths, arguments: &Arguments) -> bool {
+    !arguments.host.skip
+        && arguments
+            .host
+            .claim
+            .as_ref()
+            .is_none_or(|claim| dedupe::claim(&installation.root().join("hook-claims"), claim))
+}
+
 pub async fn call(
     installation: &InstallationPaths,
+    host: &HostInput,
     recipient: Recipient,
     prepared: CallToolRequestParams,
     policy: &HubResourcePolicy,
@@ -310,6 +228,11 @@ pub async fn call(
     })?;
     if text.text.len() > policy.content().max_output_bytes {
         return Err(io::ErrorKind::InvalidData.into());
+    }
+    if let Some(claim) = host.content_claim(&text.text)
+        && !dedupe::claim(&installation.root().join("hook-claims"), &claim)
+    {
+        return original.snapshot().check();
     }
     output.write_all(text.text.as_bytes())?;
     output.flush()?;

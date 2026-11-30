@@ -21,8 +21,6 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
 };
-mod hooks;
-use hooks::CommandHookEntry;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,19 +56,18 @@ struct HookEntry {
 enum Entry {
     Mcp(McpEntry),
     Hook(HookEntry),
-    CommandHook(CommandHookEntry),
 }
 impl Entry {
     fn mcp(&self) -> Option<&McpEntry> {
         match self {
             Self::Mcp(entry) => Some(entry),
-            Self::Hook(_) | Self::CommandHook(_) => None,
+            Self::Hook(_) => None,
         }
     }
     fn mcp_mut(&mut self) -> Option<&mut McpEntry> {
         match self {
             Self::Mcp(entry) => Some(entry),
-            Self::Hook(_) | Self::CommandHook(_) => None,
+            Self::Hook(_) => None,
         }
     }
 }

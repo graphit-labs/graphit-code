@@ -1,0 +1,4 @@
+[mcp_servers.graphit]
+args = ["mcp", "--stdio"]
+command = "graphit"
+env_vars = ["GRAPHIT_GLOBAL_DIR"]

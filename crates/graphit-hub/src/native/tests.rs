@@ -1300,7 +1300,7 @@ mod mcp_grants;
 
 #[test]
 fn root_native_profiles_link_only_documented_mcp_contracts() {
-    for binding in NativeBinding::ALL {
+    for binding in NativeBinding::HUB_ROLE_AGENTS {
         let cancel = Cancellation::default();
         let mut ctx = context(&cancel);
         let descriptor = AgentDescriptor::new(
@@ -1437,7 +1437,7 @@ fn root_native_profiles_link_only_documented_mcp_contracts() {
                     json!(["mcp", "--stdio"])
                 );
             }
-            NativeBinding::Codex | NativeBinding::Antigravity => unreachable!(),
+            _ => unreachable!(),
         }
         assert!(!text.contains("inheritMcp"));
     }

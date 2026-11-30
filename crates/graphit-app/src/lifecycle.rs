@@ -123,7 +123,8 @@ impl Context<'_> {
             outcome["failed_step"] = "agent_integrations".into();
             outcome["agent_integrations"] = json!([]);
             for binding in NativeBinding::ALL
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|binding| agent.is_none_or(|agent| agent == *binding))
             {
                 let body = coordinator::prepare(
@@ -286,7 +287,7 @@ impl Context<'_> {
                 "managed-role" => agent.is_none_or(|agent| key.adapter() == agent.as_str()),
                 "module-skill" => agent.is_none_or(|agent| {
                     let adapter = skill_adapter(agent);
-                    let shared = NativeBinding::ALL.into_iter().any(|other| {
+                    let shared = NativeBinding::ALL.iter().copied().any(|other| {
                         other != agent
                             && skill_adapter(other) == adapter
                             && owned.entries().iter().any(|entry| {
@@ -417,11 +418,7 @@ impl Context<'_> {
 }
 
 fn skill_adapter(binding: NativeBinding) -> AdapterId {
-    if binding == NativeBinding::Codex {
-        AdapterId::Antigravity
-    } else {
-        binding.adapter()
-    }
+    binding.skill_adapter()
 }
 
 /// Delete Graphit's own data directories and files under the installation root.

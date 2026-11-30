@@ -553,9 +553,9 @@ async fn disabled_and_validation_boundaries_do_not_require_memory() {
         HookContextError::MissingMemoryAdmission
     ));
     for (binding, event) in [
-        (NativeBinding::Claude, HookEvent::BeforeAgent),
-        (NativeBinding::KiroV3, HookEvent::BeforeAgent),
-        (NativeBinding::Kimi, HookEvent::BeforeAgent),
+        (NativeBinding::Claude, HookEvent::PreInvocation),
+        (NativeBinding::Copilot, HookEvent::UserPromptSubmit),
+        (NativeBinding::Zed, HookEvent::SessionStart),
     ] {
         let mut selected = input(&mem, &variables);
         selected.binding = binding;

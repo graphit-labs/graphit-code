@@ -1,1 +1,0 @@
-When your context cannot answer a system or decision question, read `{{ skill_name_memory }}` and search `{{ mcp_tool_memory_search }}` with `{text: "<topic>", limit: 5}`; open a hit with `{{ mcp_tool_memory_get }}`.

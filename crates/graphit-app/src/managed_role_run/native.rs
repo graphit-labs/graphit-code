@@ -54,5 +54,10 @@ pub(super) async fn run(
                 cleanup: Some(NativeCleanup::Acp(result.process)),
             })
         }
+        // Role runs for the other agents arrive with the generic driver work.
+        _ => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "role runs are not available for this agent yet",
+        )),
     }
 }

@@ -116,7 +116,7 @@ impl InstallationTarget {
     }
     const fn engine_specific(adapter: AdapterId, kind: ArtifactType) -> bool {
         matches!(kind, ArtifactType::Agent)
-            || (matches!(adapter, AdapterId::Kiro)
+            || (matches!(adapter, AdapterId::KiroV3)
                 && matches!(
                     kind,
                     ArtifactType::Command

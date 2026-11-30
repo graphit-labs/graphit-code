@@ -1,0 +1,212 @@
+//! Install Graphit's baseline for one agent: the AGENTS.md block (and the CLAUDE.md import),
+//! the MCP entry, context hooks or plugins, and helper subagents where the Hub role
+//! pipeline does not write them. Formats come from the agent registry.
+use graphit_core::{
+    brand::Brand,
+    file_io::SnapshotContext,
+    project_paths::{InstallationPaths, ProjectPaths},
+};
+use graphit_hub::agents::{
+    HookEvent, HookFamily, NativeBinding, SubagentFormat,
+    apply::{self, Report, State},
+    files::{self, Context, HostFile, Role},
+};
+use graphit_runtime::{
+    ManagedRole,
+    instructions::InstructionLimits,
+    policy_instructions::append_coordinator_mandates,
+    role_instructions::{RoleAliases, render_role, role_templates},
+};
+use std::{
+    io,
+    num::{NonZeroU64, NonZeroUsize},
+    path::PathBuf,
+    time::Duration,
+};
+
+/// Files earlier Graphit versions wrote that the baseline replaces.
+const LEGACY: &[&str] = &[
+    ".opencode/plugins/graphit-runtime-context.js",
+    ".cursor/rules/graphit-workflow.mdc",
+];
+
+pub(crate) struct Target<'a> {
+    pub installation: &'a InstallationPaths,
+    pub project: &'a ProjectPaths,
+    pub binding: NativeBinding,
+    pub version: Option<&'a str>,
+    pub timeout: Duration,
+    /// Kimi Code's global configuration directory, for its global hooks.
+    pub kimi_home: Option<PathBuf>,
+}
+
+fn states(target: &Target<'_>) -> io::Result<[State; 2]> {
+    Ok([
+        State::load(&target.project.brand_directory().join("hosts.json"))?,
+        State::load(&target.installation.root().join("hosts.json"))?,
+    ])
+}
+fn owners(target: &Target<'_>) -> [String; 2] {
+    let agent = target.binding.as_str();
+    [
+        agent.to_owned(),
+        format!("{agent}@{}", target.project.root().display()),
+    ]
+}
+
+/// Install or refresh the agent's baseline. Unchanged files are not rewritten, so hosts
+/// that re-approve changed hooks (Codex) ask only when the content changed.
+pub(crate) fn sync(target: &Target<'_>, original: &SnapshotContext) -> io::Result<Report> {
+    let files = render(target, original)?;
+    let [mut project, mut global] = states(target)?;
+    let [owner, global_owner] = owners(target);
+    let report = apply::install(
+        target.project.root(),
+        target.project.brand().key(),
+        [&owner, &global_owner],
+        &files,
+        &mut [&mut project, &mut global],
+    )?;
+    project.save()?;
+    global.save()?;
+    if target.binding != NativeBinding::KiroV3 {
+        remove_legacy(target);
+    }
+    Ok(report)
+}
+
+/// Remove what this agent installed and no other installed agent still uses.
+pub(crate) fn remove(target: &Target<'_>) -> io::Result<Report> {
+    let [mut project, mut global] = states(target)?;
+    let [owner, global_owner] = owners(target);
+    let report = apply::remove(
+        target.project.root(),
+        target.project.brand().key(),
+        [&owner, &global_owner],
+        &mut [&mut project, &mut global],
+    )?;
+    project.save()?;
+    global.save()?;
+    Ok(report)
+}
+
+fn remove_legacy(target: &Target<'_>) {
+    let root = target.project.root();
+    let spec = target.binding.spec();
+    let mut paths: Vec<PathBuf> = LEGACY.iter().map(|path| root.join(path)).collect();
+    // The shared-document journal now only serves Kiro's profile.
+    for file in [spec.mcp.file, spec.root] {
+        if let Some(parent) = root.join(file).parent() {
+            paths.push(parent.join(".graphit-shared-documents"));
+        }
+    }
+    paths.push(root.join(spec.root).join(".graphit-shared-documents"));
+    for path in paths {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn render(target: &Target<'_>, original: &SnapshotContext) -> io::Result<Vec<HostFile>> {
+    let brand = target.project.brand();
+    let spec = target.binding.spec();
+    // Global hooks serve every project: they select the project from the hook's cwd.
+    let global_hooks = matches!(spec.hooks.family, HookFamily::KimiToml { .. });
+    let hook_argv = |event: HookEvent| -> Vec<String> {
+        crate::project_hook_install::client::native_invocation(
+            target.installation,
+            (!global_hooks).then_some(target.project),
+            target.version.filter(|_| !global_hooks),
+            target.binding,
+            event,
+            crate::session_hook_entry::Recipient::Coordinator,
+        )
+        .map(|command| {
+            std::iter::once(command.get_program())
+                .chain(command.get_args())
+                .map(|part| part.to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+    };
+    let roles = if spec.subagents.dir.is_some() && spec.subagents.format != SubagentFormat::Hub {
+        roles(brand, original)?
+    } else {
+        Vec::new()
+    };
+    let mcp_args = ["mcp".to_owned(), "--stdio".to_owned()];
+    let env_vars =
+        crate::project_hook_install::client::mcp_environment_variables(brand, target.binding)?;
+    let mandates = mandates(brand, original)?;
+    let context = Context {
+        brand: brand.key(),
+        mcp_command: brand.binary_name(),
+        mcp_args: &mcp_args,
+        mcp_env_vars: &env_vars,
+        hook_argv: &hook_argv,
+        mandates: &mandates,
+        roles: &roles,
+        timeout_secs: target.timeout.as_secs().max(1),
+        kimi_home: target.kimi_home.clone(),
+    };
+    Ok(files::render(spec, &context))
+}
+
+fn limits() -> InstructionLimits {
+    let n = |value| NonZeroUsize::new(value).expect("nonzero");
+    InstructionLimits {
+        max_templates: n(64),
+        max_template_bytes: n(1 << 20),
+        max_values: n(4096),
+        max_variable_bytes: n(1 << 16),
+        max_output_bytes: n(1 << 20),
+        fuel: NonZeroU64::new(1 << 20).expect("nonzero"),
+        recursion: n(64),
+    }
+}
+
+/// The managed AGENTS.md block: the coordinator mandates and module routing.
+pub(crate) fn mandates(brand: &Brand, original: &SnapshotContext) -> io::Result<String> {
+    let name = brand.key();
+    let header = format!(
+        "# {name}\n\nThis project uses {name} through the `{name}` MCP server and the `{name}-*` skills. `{name} sync` manages this block; edit outside it.\n\nWhen this session received no {name} context at start (hosts without context hooks), begin each task by recalling project memory and the current task session with the {name} tools before other work.\n"
+    );
+    append_coordinator_mandates(header, brand, limits(), original).map_err(io::Error::other)
+}
+
+/// Graphit's helper roles rendered from the compiled role templates.
+pub(crate) fn roles(brand: &Brand, original: &SnapshotContext) -> io::Result<Vec<Role>> {
+    let module_skill = brand.mcp_tool_name(&["module", "skill"])?;
+    [
+        ManagedRole::Scout,
+        ManagedRole::Tracker,
+        ManagedRole::Scribe,
+    ]
+    .into_iter()
+    .map(|role| {
+        let skills = role
+            .modules()
+            .iter()
+            .map(|module| brand.skill_name(module))
+            .collect::<io::Result<Vec<_>>>()?;
+        let skills: Vec<&str> = skills.iter().map(String::as_str).collect();
+        let rendered = render_role(
+            role,
+            brand,
+            role_templates(role).candidates(),
+            RoleAliases {
+                module_skill: &module_skill,
+                skills: &skills,
+            },
+            limits(),
+            original,
+        )
+        .map_err(io::Error::other)?;
+        Ok(Role {
+            name: rendered.name().to_owned(),
+            description: rendered.summary().to_owned(),
+            body: rendered.body().to_owned(),
+            read_only: role.read_only(),
+        })
+    })
+    .collect()
+}

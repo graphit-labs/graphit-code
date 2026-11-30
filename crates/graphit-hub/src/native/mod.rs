@@ -1,18 +1,15 @@
 //! Native content codecs, host configuration plans and managed document publication.
 //! Publication uses the Core writer; host qualification and MCP dispatch use
 //! their dedicated runtime APIs.
-mod binding;
 mod content;
 mod document;
-pub mod hooks;
 pub mod kiro_hooks;
 pub mod mcp_config;
-pub mod opencode_plugin;
 mod render;
 mod role;
 pub mod role_publication;
 pub mod shared_document;
-pub use binding::{BindingParseError, NativeBinding};
+pub use crate::agents::{BindingParseError, NativeBinding};
 pub use content::{
     AgentDescriptor, ContentError, ContentLimits, RenderContext, SkillDescriptor,
     inspect_kiro_coordinator_profile,

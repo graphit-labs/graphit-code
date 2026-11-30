@@ -1,0 +1,17 @@
+[[hooks]]
+name = "graphit-session-start"
+type = "session_start"
+command = "graphit _session-hook --engine vibe --event SessionStart --project-dir ."
+timeout = 30
+
+[[hooks]]
+name = "graphit-pre-agent"
+type = "pre_agent"
+command = "graphit _session-hook --engine vibe --event UserPromptSubmit --project-dir ."
+timeout = 30
+
+[[hooks]]
+name = "graphit-post-agent"
+type = "post_agent"
+command = "graphit _session-hook --engine vibe --event Stop --project-dir ."
+timeout = 30

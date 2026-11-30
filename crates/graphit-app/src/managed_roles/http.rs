@@ -292,7 +292,10 @@ impl ManagedRolesHttp {
             project_version: input.project_version.clone(),
             binding: input.agent,
             roles: Vec::new(),
-            skills_only: false,
+            // Agents outside the Hub role pipeline get their helper roles from the baseline.
+            skills_only: input.agent.is_some_and(|agent| {
+                agent.spec().subagents.format != graphit_hub::agents::SubagentFormat::Hub
+            }),
             rules: Vec::new(),
             skill_aliases: Default::default(),
             skill_bundles: Default::default(),

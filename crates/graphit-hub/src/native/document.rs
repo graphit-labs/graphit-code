@@ -12,8 +12,6 @@ use std::{
     io,
     ops::Range,
 };
-mod hooks;
-pub(crate) use hooks::HookMatch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DocumentFormat {

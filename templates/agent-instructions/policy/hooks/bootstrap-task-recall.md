@@ -1,1 +1,0 @@
-Before project work, read `{{ skill_name_task }}`. Find related work with `{{ mcp_tool_task_find }}` `{text: "<topic>", limit: 5}`, or read an assigned id with `{{ mcp_tool_task_get }}`. Search again whenever a new doubt about past work comes up.

@@ -7,8 +7,6 @@ use graphit_core::{
     project_paths::{InstallationPaths, ProjectPaths},
 };
 use std::time::{Duration, Instant};
-mod command_hooks;
-mod opencode_plugin;
 
 fn limits() -> SharedWriteLimits {
     SharedWriteLimits {

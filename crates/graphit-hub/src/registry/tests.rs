@@ -641,7 +641,7 @@ fn kiro_native_mcp_metadata_and_strict_target_type_survive_roundtrip_without_inf
     ] {
         assert!(
             InstallationTarget::SharedAdapter {
-                adapter: crate::AdapterId::Kiro
+                adapter: crate::AdapterId::KiroV3
             }
             .key(kind, "org/repo")
             .is_err()

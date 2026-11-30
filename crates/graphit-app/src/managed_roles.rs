@@ -560,12 +560,12 @@ pub(crate) fn compile_definition(
             for (identifier, event, trigger) in [
                 (
                     "project-memory-session",
-                    crate::session_hook_entry::Event::SessionStart,
+                    graphit_hub::agents::HookEvent::SessionStart,
                     KiroHookTrigger::SessionStart,
                 ),
                 (
                     "project-memory-prompt",
-                    crate::session_hook_entry::Event::UserPromptSubmit,
+                    graphit_hub::agents::HookEvent::UserPromptSubmit,
                     KiroHookTrigger::UserPromptSubmit,
                 ),
             ] {
@@ -581,7 +581,7 @@ pub(crate) fn compile_definition(
                     } else {
                         None
                     },
-                    crate::session_hook_entry::Engine::Kiro,
+                    NativeBinding::KiroV3,
                     event,
                     crate::session_hook_entry::Recipient::Role,
                 )?;
@@ -742,6 +742,7 @@ fn native_grants(binding: NativeBinding, role: ManagedRole) -> ToolGrants {
         NativeBinding::Qwen => &["read_file", "grep_search", "glob"],
         NativeBinding::OpenCode => &["read", "grep", "glob"],
         NativeBinding::Antigravity => &["view_file", "grep_search"],
+        _ => &[],
     };
     ToolGrants {
         binding,
