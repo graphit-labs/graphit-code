@@ -266,12 +266,18 @@ impl RecordStorageResolver {
             )
             .await
             .map_err(io::Error::from)?;
+            // The Broker answers with the route's base prefix; the scope root lies below it.
+            let prefix = format!(
+                "{}/{}",
+                storage.prefix,
+                broker_root(scope, user_namespace.as_deref())?
+            );
             RemoteRecordStorage {
                 corpus_key: corpus_key(
                     storage.endpoint.as_deref(),
-                    &table_uri(&storage.bucket, &storage.prefix)?,
+                    &table_uri(&storage.bucket, &prefix)?,
                 ),
-                uri: table_uri(&storage.bucket, &storage.prefix)?,
+                uri: table_uri(&storage.bucket, &prefix)?,
                 credentials: Arc::clone(storage.store.credentials()),
                 storage_options: storage_options(
                     &storage.region,
@@ -614,6 +620,19 @@ fn corpus_key(endpoint: Option<&str>, uri: &str) -> String {
     }
     URL_SAFE_NO_PAD.encode(hash.finalize())
 }
+/// The object root the Broker grants for a record scope, below its base prefix.
+fn broker_root(scope: &RecordStorageScope, user_namespace: Option<&str>) -> io::Result<String> {
+    Ok(match scope {
+        RecordStorageScope::Project { project_id, module } => {
+            format!("v1/projects/{project_id}/corpora/{module}")
+        }
+        RecordStorageScope::User { installation_id } => format!(
+            "v1/installations/{}/users/{}/corpora/memory",
+            installation_id.as_str(),
+            user_namespace.ok_or(io::ErrorKind::PermissionDenied)?
+        ),
+    })
+}
 fn table_uri(bucket: &str, prefix: &str) -> io::Result<String> {
     let mut uri =
         url::Url::parse(&format!("s3://{bucket}/")).map_err(|_| io::ErrorKind::InvalidData)?;
@@ -741,6 +760,31 @@ mod tests {
             assert_eq!(effective[&Key::ConditionalPut], "etag");
             assert_eq!(effective[&Key::Region], "eu-west-1");
         }
+    }
+    #[test]
+    fn broker_roots_match_the_scopes_the_broker_grants() {
+        let project_id: graphit_core::project_identity::ProjectId =
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let project = RecordStorageScope::Project {
+            project_id,
+            module: "task",
+        };
+        assert_eq!(
+            broker_root(&project, None).unwrap(),
+            "v1/projects/01ARZ3NDEKTSV4RRFFQ69G5FAV/corpora/task"
+        );
+        let user = RecordStorageScope::User {
+            installation_id: graphit_core::installation_identity::InstallationId::new("laptop-1")
+                .unwrap(),
+        };
+        assert_eq!(
+            broker_root(&user, Some("ab12")).unwrap(),
+            "v1/installations/laptop-1/users/ab12/corpora/memory"
+        );
+        assert_eq!(
+            broker_root(&user, None).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
     }
     #[test]
     fn table_uri_preserves_literal_unicode_percent_and_segments() {
