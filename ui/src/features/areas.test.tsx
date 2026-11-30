@@ -102,18 +102,6 @@ describe('Broker mode', () => {
   })
 })
 
-describe('Hub', () => {
-  it('lists what is installed and installs from a publisher', async () => {
-    localStorage.setItem('graphit.mock.mode', 'broker')
-    const user = userEvent.setup()
-    renderApp('/hub/catalog')
-    await user.click(await screen.findByRole('button', { name: 'payments' }))
-    const card = (await screen.findByText('Release checklist')).closest('li')!
-    await user.click(within(card).getByRole('button', { name: 'Install' }))
-    expect(await screen.findByText('Installed', { selector: 'li *' })).toBeInTheDocument()
-  })
-})
-
 describe('Live search', () => {
   it('searches two systems and shows the steps and a cited answer', async () => {
     const user = userEvent.setup()

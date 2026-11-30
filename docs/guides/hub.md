@@ -93,8 +93,26 @@ Agents see three Hub tools: `graphit_hub_search`, `graphit_hub_read` and `graphi
 
 ## In the web UI
 
-With a Broker account, **Hub** has two tabs. **Installed** lists the skills, commands, agents and
-rules installed for the current project (update or remove each) and the code indexes, docs and
-languages installed on this machine. **Catalogue** lists publishers; pick one to see what it shares
-and install an artifact for one of your agents. Code indexes and docs install with
-`graphit hub install-native`, and publishing stays in the CLI.
+With a Broker account the UI first asks you to sign in, then **Hub** has three tabs. The provider is
+your account's; you never type a provider or a producer ID.
+
+- **Find** searches everything shared on the Broker, across publishers, by name, description, tag or
+  publisher, and filters by kind or publisher. Open a result to see its versions and description.
+  - A **code index** or **docs set** opens a reader: search its symbols and read their source, or
+    browse and search its pages and follow links between them. The reads go straight to the Broker's
+    storage, so nothing is installed or downloaded. To give your agents that context in every
+    project, copy the `graphit hub install-native` command shown under the reader.
+  - Any other kind shows its files (type another path to read more) and installs for one of your
+    agents, at the version you pick; once installed it offers *Update to* the latest version.
+  - An artifact this project publishes can be unpublished: one version or all of them. Unpublishing
+    takes it out of the catalogue; projects that installed it keep working and its packages stay in
+    storage. Unpublishing the latest version leaves the artifact without a latest version until you
+    publish again.
+- **Installed** lists the skills, commands, agents and rules installed for this project (or in this
+  machine's Hub cache), with *Update*, *Update all* (per agent), a look at their files, *Remove* and
+  *Forget* (Graphit stops tracking them; the files stay). Below are the code indexes, docs and
+  languages installed on this machine; open a code index or docs set to read it.
+- **Share** lists what this project publishes, the resources it keeps under `.graphit/artifacts`
+  (look at their files, publish a version, or install one for an agent without publishing), and a
+  guided upload of a ready package: a `.zip` for FILE kinds, or an exported `.ast` / `.knowledge`
+  file.

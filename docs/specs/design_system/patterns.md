@@ -14,6 +14,9 @@ sessions, symbols, memories, docs pages, theme), *Preferences* (theme, language)
 menu. Areas that the daemon does not offer (`/api/capabilities`) are not in the navigation and
 their routes show "not found".
 
+With a Broker account and no session, a **sign-in page** replaces the shell: the product mark, one
+sentence, and one button per Broker provider (`components/shell/SignIn.tsx`).
+
 ## Page layouts
 
 - **Page** (`components/page.tsx`): centred column with a `PageHeader` (title, description,
@@ -26,6 +29,11 @@ their routes show "not found".
   code for “retry”") that open to the arguments and result, answers are markdown whose `graphit:`
   citations open the cited record in its area and project. The follow-up box sits under the
   transcript; *Stop* and *Close search* are in the header.
+- **Catalogue and in-place reader** (Hub): one search over everything shared, with kind and
+  publisher filters, as a list; the picked item opens beside it (its own view with a `BackLink` on
+  narrow screens). What can be read is read right there (`features/hub/ContextReader.tsx`: search,
+  then a source or page view with *Back to results*), and the install action sits next to it, so
+  reading never requires installing.
 - **Search and result** (Code): one search box, results list, then the symbol view (source next to
   callers, calls and impact; stacked on narrow screens). Rarely used settings sit under
   *Advanced*.

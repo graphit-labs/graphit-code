@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { Bot, Loader2, MessagesSquare, Search } from 'lucide-react'
 import { useCapabilities, useLiveActions, useLiveAgents, useLiveCatalog, type LiveCreate } from '@/api/queries'
@@ -173,7 +173,9 @@ function Question({ value, onChange }: { value: string; onChange: (value: string
 function BrokerForm() {
   const { t } = useTranslation()
   const catalog = useLiveCatalog()
-  const [picked, setPicked] = useState<string[]>([])
+  // `?hub=<type>:<id>@<version>` (from the Hub) starts with that installed context picked.
+  const wanted = useSearchParams()[0].get('hub')
+  const [chosen, setPicked] = useState<string[] | null>(null)
   const [agentId, setAgentId] = useState<string>()
   const [model, setModel] = useState(() => storage(MODEL_KEY) ?? '')
   const [question, setQuestion] = useState('')
@@ -191,6 +193,7 @@ function BrokerForm() {
       </EmptyState>
     )
   }
+  const picked = chosen ?? sources.filter((s) => s.ref.source === 'hub' && `${s.ref.type}:${s.ref.id}@${s.ref.version}` === wanted).map((s) => s.id)
   const agent = agents.find((a) => a.id === agentId) ?? agents[0]!
   const ready = picked.length > 0 && question.trim().length > 0 && model.trim().length > 0
   const submit = (event: FormEvent) => {
@@ -217,7 +220,7 @@ function BrokerForm() {
           {sources.map((s) => (
             <li key={s.id}>
               <label className="flex min-h-11 items-center gap-3 rounded-md border px-3 py-2">
-                <Checkbox checked={picked.includes(s.id)} onCheckedChange={(on) => setPicked((c) => (on === true ? [...c, s.id] : c.filter((k) => k !== s.id)))} />
+                <Checkbox checked={picked.includes(s.id)} onCheckedChange={(on) => setPicked(on === true ? [...picked, s.id] : picked.filter((k) => k !== s.id))} />
                 <span className="min-w-0">
                   <span className="block truncate font-medium">{s.name}</span>
                   <span className="block truncate text-xs text-fg-muted">{s.project_name ?? s.type}</span>
