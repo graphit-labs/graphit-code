@@ -21,7 +21,7 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-![Graphit Code tracing incoming and outgoing calls around Checkout](docs/site/assets/code-investigation.jpg)
+![Graphit Code showing the Checkout function with its callers, the code it calls and its impact](docs/site/assets/code-investigation.jpg)
 
 ## What it is
 

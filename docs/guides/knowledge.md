@@ -80,3 +80,5 @@ its markdown with links to other pages kept in the app. *Docs health* lists the 
 (missing metadata, broken links, orphan and stale pages). With a Broker account, *Ask the docs*
 sends a question to your agent CLI and answers with its sources. Documentation installed from the
 Hub is listed under **Hub → Installed**.
+
+![Docs reader showing an order fulfillment contract with steps, an error table and an example](../site/assets/code-knowledge.jpg)

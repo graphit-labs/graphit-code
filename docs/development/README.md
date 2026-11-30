@@ -104,6 +104,11 @@ compares the key sets). `make ui` writes the single self-contained
 change, CI rebuilds it and fails on a difference. Visual rules: [design
 system](../specs/design_system.md).
 
+The screenshots in `docs/site/assets` come from the invented Aster Delivery project:
+`scripts/docs-screenshots.py demo <dir>` writes it, `seed <dir>` adds its session, tasks and
+memories through the `graphit` CLI, and `capture --code <url> [--broker <url>]` takes them at
+1600×1100 with Playwright. Use a scratch `HOME` so your own Graphit data stays out of them.
+
 ## Repository Git hooks
 
 The repository's own checks are in `.graphit/project.json` (`githooks`) and run once you have run

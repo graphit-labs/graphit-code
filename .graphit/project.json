@@ -22,7 +22,7 @@
       "cargo xtask cargo test --locked -p graphit-runtime --test policy_instructions --test skill_instructions --test role_instructions",
       "cargo xtask cargo test --locked -p graphit-app --test integration -- help_cli:: config_executable:: auth_executable:: auth_entry:: auth_active:: source_executable:: task_executable:: models_cli:: package:: knowledge_source_cli:: now_executable:: native_install_executable:: managed_roles:: project_hook_install:: project_coordinator_install:: role_hook_v3_executable:: daemon_control:: compiled_managed_empty_inventory_outside_project_maintains_and_retires_real_checkout mcp_source:: git_hooks_executable:: managed_role_run:: foreground_tasks::open_ui:: --test-threads=2",
       "node scripts/test-native-packaging.mjs",
-      "npm --prefix ui run test -- src/components/wiki",
+      "npm --prefix ui run test",
       "cargo xtask cargo test --locked -p graphit-daemon --bin graphit-model-server"
     ]
   },

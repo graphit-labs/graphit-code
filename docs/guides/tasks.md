@@ -67,6 +67,8 @@ task's status (cancelling asks first), flag it for attention, add a note, decisi
 lesson, or post a progress update with the next step for the agent. These are the same operations
 as `graphit task save` and `graphit task note`.
 
+![Task detail with its done-when criteria, the task it waits for and the agent's notes](../site/assets/code-evidence.jpg)
+
 ## Branches and teams
 
 Tasks follow the project version: each branch has its own view, and with Git hooks installed the

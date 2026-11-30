@@ -79,6 +79,8 @@ graphit ast export --output code.pkg                # package this project's gra
   references). Each symbol has its own link (`/code/symbol/<key>`) to share.
 - **Advanced query** runs read-only Cypher against the project's graph, with examples to start from.
 
+![Code view with the source of Checkout, its callers, the code it calls and its impact](../site/assets/code-investigation.jpg)
+
 ## Indexing
 
 The daemon indexes the project after `graphit init` and re-indexes changed files as you work:
