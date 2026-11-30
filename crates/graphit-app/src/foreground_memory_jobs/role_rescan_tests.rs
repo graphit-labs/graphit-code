@@ -221,6 +221,22 @@ async fn ast_publications(foreground: &ForegroundSource, selected: usize) -> (u6
             {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
+            // The vector index is committed after the vectors; publication settles with it.
+            use lance::index::DatasetIndexExt;
+            let indexed = lance::Dataset::open(nn.corpus_uri())
+                .await
+                .map_err(io::Error::other)?
+                .checkout_version((nn.physical_branch(), Some(nn.version())))
+                .await
+                .map_err(io::Error::other)?
+                .load_indices()
+                .await
+                .map_err(io::Error::other)?
+                .iter()
+                .any(|index| index.name == "entity_vector");
+            if !indexed {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
             let raw = graphit_ast::source_index_locator::open_local_source_index(
                 foreground.auth.installation(),
                 project,

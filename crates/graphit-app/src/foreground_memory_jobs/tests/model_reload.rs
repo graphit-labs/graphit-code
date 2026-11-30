@@ -155,7 +155,6 @@ async fn global_model_refresh_with_all_module_jobs() {
 #[tokio::test]
 #[ignore = "requires a model-server executable and the pinned EmbeddingGemma GGUF for concurrent native inference"]
 async fn supervisor_knowledge_publishes_while_ast_models_response_is_pending() {
-    use futures_util::TryStreamExt;
     use graphit_ast::native_nn_index_locator::{NativeNnIndexPresence, open_local_native_nn_index};
     use graphit_data::knowledge_index::{KnowledgeDateRead, read_native_knowledge_dates};
 
@@ -294,41 +293,33 @@ async fn supervisor_knowledge_publishes_while_ast_models_response_is_pending() {
             crate::foreground_tasks::task_policy(&foreground.policy, NativeBinding::KiroV3)
                 .unwrap();
         let limits = crate::foreground_knowledge::limits(&policy).unwrap();
-        let (baseline_documents, baseline_nn) =
-            tokio::time::timeout(Duration::from_secs(30), async {
-                loop {
-                    let documents = read_native_knowledge_dates(original.snapshot(), &read, limits)
+        let baseline_documents = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let documents = read_native_knowledge_dates(original.snapshot(), &read, limits)
+                    .await
+                    .unwrap();
+                if let KnowledgeDateRead::Published { generation, dates } = documents
+                    && dates.len() == 1
+                    && let NativeNnIndexPresence::Available(index) =
+                        Box::pin(open_local_native_nn_index(
+                            auth.installation(),
+                            ProjectSelection {
+                                scope: &scope,
+                                version: &selected.2,
+                            },
+                            original.snapshot(),
+                        ))
                         .await
-                        .unwrap();
-                    if let KnowledgeDateRead::Published { generation, dates } = documents
-                        && dates.len() == 1
-                        && let NativeNnIndexPresence::Available(index) =
-                            Box::pin(open_local_native_nn_index(
-                                auth.installation(),
-                                ProjectSelection {
-                                    scope: &scope,
-                                    version: &selected.2,
-                                },
-                                original.snapshot(),
-                            ))
-                            .await
-                            .unwrap()
-                    {
-                        let scan = index.snapshot(original.snapshot()).unwrap().scan();
-                        let mut stream = scan.try_into_stream().await.unwrap();
-                        let mut has_rows = false;
-                        while let Some(batch) = stream.try_next().await.unwrap() {
-                            has_rows |= batch.num_rows() > 0;
-                        }
-                        if has_rows {
-                            break (generation.version, index.version());
-                        }
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+                        .unwrap()
+                    && vector_rows(&index, original.snapshot(), "initial.rs").await > 0
+                {
+                    break generation.version;
                 }
-            })
-            .await
-            .expect("actual supervisor baseline publishes documents and nonempty AST NN");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("actual supervisor baseline publishes documents and nonempty AST NN");
 
         // Keep the existing supervisor. attach_jobs refreshes the genuine
         // child selection and would replace a test transport address. Publish
@@ -415,9 +406,10 @@ async fn supervisor_knowledge_publishes_while_ast_models_response_is_pending() {
         .unwrap() else {
             panic!("held AST retains its actual baseline corpus")
         };
+        // The shared corpus may commit lexical rows and its vector index meanwhile.
         assert_eq!(
-            held.version(),
-            baseline_nn,
+            vector_rows(&held, original.snapshot(), "pending_fresh.rs").await,
+            0,
             "fresh AST NN cannot publish without its Models response"
         );
         drop(held);
@@ -438,20 +430,8 @@ async fn supervisor_knowledge_publishes_while_ast_models_response_is_pending() {
                 .unwrap() else {
                     panic!("fresh AST cannot erase the existing corpus")
                 };
-                if index.version() > baseline_nn {
-                    let scan = index.snapshot(original.snapshot()).unwrap().scan();
-                    let mut stream = scan.try_into_stream().await.unwrap();
-                    while let Some(batch) = stream.try_next().await.unwrap() {
-                        let paths = batch
-                            .column_by_name("path")
-                            .unwrap()
-                            .as_any()
-                            .downcast_ref::<arrow_array::StringArray>()
-                            .unwrap();
-                        if paths.iter().any(|path| path == Some("pending_fresh.rs")) {
-                            return;
-                        }
-                    }
+                if vector_rows(&index, original.snapshot(), "pending_fresh.rs").await > 0 {
+                    return;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -474,6 +454,29 @@ async fn supervisor_knowledge_publishes_while_ast_models_response_is_pending() {
     joined.unwrap().unwrap();
     assert!(TcpStream::connect(child_address).await.is_err());
     assert!(TcpStream::connect(boundary_address).await.is_err());
+}
+
+/// Rows of `path` that carry a vector in the observed AST corpus.
+async fn vector_rows(
+    index: &graphit_ast::native_nn_index_locator::LocalNativeNnIndex<'_>,
+    original: &Arc<graphit_core::file_io::SnapshotContext>,
+    path: &str,
+) -> usize {
+    use graphit_data::lance_branch_store::{col, lit};
+    if index
+        .schema()
+        .field_with_name(graphit_ast::corpus::VECTOR)
+        .is_err()
+    {
+        return 0;
+    }
+    let mut scan = index.snapshot(original).unwrap().scan();
+    scan.filter_expr(
+        col("path")
+            .eq(lit(path))
+            .and(col(graphit_ast::corpus::VECTOR).is_not_null()),
+    );
+    scan.try_into_batch().await.unwrap().num_rows()
 }
 
 async fn run_global_model_refresh(disabled_modules: &[&str]) {
