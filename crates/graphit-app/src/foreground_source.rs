@@ -2740,6 +2740,9 @@ impl ForegroundSource {
             Some(control) => additional.merge(control.control.router()),
             None => additional,
         };
+        // Unit tests reach the handlers by name on the composed `/handlers` route.
+        #[cfg(test)]
+        let additional = additional.merge(crate::source_server::Handlers::router(&server));
         let ui_url = self.tasks.as_ref().map(|tasks| tasks.ui_url().to_owned());
         // HTTP admission is independent of the first Now snapshot/welcome. Own the
         // server task here so other startup/refresh awaits cannot stop polling it.
