@@ -81,8 +81,16 @@ request a rescan.
 `graphit-app/src/managed_roles*`) are installed with `graphit roles sync` and run through
 `graphit roles run`. A run gets a short-lived role credential and talks to `/roles/mcp`.
 
-**Live search.** The UI's `/live` page runs an agent CLI with `graphit mcp --live-user` and the
-Live catalogue, scoped to the selected installed contexts, and streams its activity to the browser.
+**Live search.** The UI's Live search runs an agent CLI over one or more systems and streams its
+steps to the browser. On a local daemon (`live_local.rs`, routes in `source_server/local_ui/live.rs`)
+the systems are the daemon's projects: each question runs `claude --print` with `graphit mcp` as
+its only MCP server, the built-in tools off and only the read-only catalogue tools allowed, so the
+agent reads code, docs, memories, tasks and sessions of the chosen projects and changes nothing.
+Its instructions say how to combine the modules and to cite records as `graphit:` links, which the
+UI opens in the right area and project. Sessions live in daemon memory and end on restart. With a
+Broker account (`browser_auth/live*.rs`, `knowledge_live/`) the sources are installed Hub
+contexts, read by a Hub agent through Kiro over ACP with the Live catalogue
+(`graphit mcp --live-user`), and sessions are kept in the user's store.
 
 ## Web UI
 
@@ -90,7 +98,7 @@ Live catalogue, scoped to the selected installed contexts, and streams its activ
 zod, react-i18next) built into one self-contained `index.html` (scripts, styles and fonts inlined)
 and committed under `crates/graphit-app/assets/ui/`; `foreground_ui.rs` embeds it and serves it at
 `/now`, `/work[/sessions|tasks/{id}]`, `/code[/symbol/{key}]`, `/memory[/{scope}/{id}]`,
-`/docs[/{slug}]`, `/hub[/{section}]` and `/status` (`/` redirects to `/now`). Visual rules:
+`/docs[/{slug}]`, `/live[/{session}]`, `/hub[/{section}]` and `/status` (`/` redirects to `/now`). Visual rules:
 [design system](../specs/design_system.md).
 
 In local mode (`source_server/local_ui.rs`) the UI's same-origin loopback requests run with the
@@ -100,7 +108,7 @@ knowledge,ast,hub,live}/…`), the UI uses:
 
 | Route | Purpose |
 |---|---|
-| `GET /api/capabilities` | mode (`local`/`broker`) and the features on (`hub`, `live`, `ask`, `dream`, `status`, `task_write`, `memory_write`, `semantic_search`); the UI hides what is off |
+| `GET /api/capabilities` | mode (`local`/`broker`) and the features on (`hub`, `live` when an agent CLI Live can drive is installed, `ask`, `dream`, `status`, `task_write`, `memory_write`, `semantic_search`); the UI hides what is off |
 | `GET /api/status` | daemon pid, state and version; configured local models with the last observed outcome and device per slot |
 | `POST /api/index/status`, `/api/index/run` | a project's index phases, and a rescan request |
 | `POST /api/dream/status` | Dream settings and whether its worker is attached |
@@ -109,6 +117,10 @@ knowledge,ast,hub,live}/…`), the UI uses:
 | `POST /api/ast/symbol` | one symbol by entity key |
 | `POST /api/ast/impact` | what reaches a symbol (or what it reaches) within 1–3 hops of calls and references |
 | `POST /api/knowledge/lint` | docs health findings |
+| `GET /api/live/agents` | local: the agent CLIs found on this machine that Live can drive, with their models |
+| `GET`/`POST /api/live/sessions`, `GET /api/live/sessions/{id}` | list, start (sources, agent, model, first question) and read Live searches |
+| `POST /api/live/sessions/{id}/messages`, `/cancel`, `/close` | follow-up question, stop the running turn, end the search |
+| `GET /api/live/sessions/{id}/events` | server-sent events: `opened`, then each transcript `event`, then `closed` |
 
 Replies that mention actor ids (task owners and history, comments, memory authors, Now items)
 carry an `actors` map: `{id: {name, kind: person|agent|unknown}}`. The runtime key's actor is

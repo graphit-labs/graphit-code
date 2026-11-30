@@ -23,6 +23,7 @@ agents produced and to steer them. The areas follow those jobs, not the server's
 | Code | Find code and read a symbol with its callers, calls and impact |
 | Memory | Recall and curate what agents remember, for the project and for you |
 | Docs | Read and search the project's documentation; ask it questions (Broker) |
+| Live search | Ask an agent about one or more systems; follow its steps and open what it cites |
 | Hub | Install and maintain context your organisation shares (Broker) |
 | Status | Check the daemon, indexing, models and Dream; connect an agent |
 

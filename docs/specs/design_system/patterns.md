@@ -21,6 +21,11 @@ their routes show "not found".
 - **List and detail** (Work, Memory, Docs): the list is a fixed-width pane, the detail fills the
   rest; on narrow screens the detail is its own route with a `BackLink`. Selection is the URL, so
   every record has a link.
+- **Conversation** (Live search): searches in the list pane; the detail is the new-search form or a
+  transcript. Questions are right-aligned bubbles, agent steps are collapsed one-line rows ("Searched
+  code for “retry”") that open to the arguments and result, answers are markdown whose `graphit:`
+  citations open the cited record in its area and project. The follow-up box sits under the
+  transcript; *Stop* and *Close search* are in the header.
 - **Search and result** (Code): one search box, results list, then the symbol view (source next to
   callers, calls and impact; stacked on narrow screens). Rarely used settings sit under
   *Advanced*.

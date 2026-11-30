@@ -64,8 +64,13 @@ memory or a docs page.
 | **Code** | Search the code, read a symbol's source next to its callers, calls and impact; graph queries under *Advanced query* |
 | **Memory** | Project and personal memories: search, filter, read earlier versions, create, edit and delete |
 | **Docs** | The project's documentation as a wiki, grouped by folder and searchable; *Ask the docs* with a Broker account |
+| **Live search** | Ask a question about one or more projects; an agent CLI on this machine (Claude Code) reads their code, docs, memories, tasks and sessions, read-only, shows each step and cites what it used as links |
 | **Hub** | With a Broker account: what is installed for this project and machine, and the catalogue to install from |
 | **Status** | Daemon, indexing per project with *Rescan*, local models and the device they run on, Dream, and how to connect an agent |
+
+Live search appears when an agent CLI it can drive is installed and signed in (locally, Claude
+Code; with a Broker account, Kiro). It never edits anything: the agent's only tools are Graphit's
+read-only ones. Searches last until the daemon restarts.
 
 The UI shows only what this daemon offers: Hub and Ask appear with a Broker account, and Status
 shows indexing and models for local daemons. It works offline, in English and Brazilian Portuguese
