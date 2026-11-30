@@ -268,43 +268,66 @@ impl Fixture {
             .join(id.to_string())
             .join("ast");
         let model = expected_native_nn_model(&self.expected)?;
-        let expires = Instant::now() + Duration::from_secs(30);
-        let nn = loop {
-            match graphit_data::lance_branch_store::BranchSnapshot::capture_observed(
+        let cancel = Cancellation::default();
+        let request = self.policy.request_context(Instant::now(), &cancel)?;
+        // Lexical rows share the corpus and publish first; vectors follow once the
+        // model child has started and verified its GGUF.
+        let expires = Instant::now() + Duration::from_secs(120);
+        let (raw, rust_found, json_found) = loop {
+            let nn = match graphit_data::lance_branch_store::BranchSnapshot::capture_observed(
                 root.join("corpus.lance").to_str().unwrap(),
                 None,
                 None,
             )
             .await
             {
-                Ok(store) => break store,
-                Err(error) => {
-                    if Instant::now() >= expires {
-                        return Err(io::Error::other(format!(
-                            "productive NativeNN Main not published: {error}"
-                        ))
-                        .into());
-                    }
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+                Ok(store) => Some(store),
+                Err(error) if Instant::now() >= expires => {
+                    return Err(io::Error::other(format!(
+                        "productive NativeNN Main not published: {error}"
+                    ))
+                    .into());
+                }
+                Err(_) => None,
+            };
+            if let Some(nn) = nn {
+                let found = self
+                    .published_rows(&root, nn, &model, request.snapshot())
+                    .await?;
+                if found.1 && found.2 || Instant::now() >= expires {
+                    break found;
                 }
             }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         };
-        let cancel = Cancellation::default();
-        let request = self.policy.request_context(Instant::now(), &cancel)?;
-        let raw = BranchSnapshot::capture_ast_corpus(
-            &root.join("source.lance"),
-            None,
-            request.snapshot(),
-        )
-        .await?;
+        assert!(rust_found, "real stock Rust Function was not published");
+        assert!(json_found, "real stock JSON Pair was not published");
+        for (path, expected) in [("alpha.rs", RUST), ("answer.json", JSON)] {
+            let read = read_branch_source(&raw, path, request.snapshot()).await?;
+            assert!(
+                matches!(read.source(request.snapshot())?, graphit_ast::source_inspection::IndexedSource::Available(text) if text==expected)
+            );
+        }
+        Ok(())
+    }
+
+    /// Raw Source and whether the stock Rust and JSON rows carry vectors in `nn`.
+    async fn published_rows(
+        &self,
+        root: &Path,
+        nn: BranchSnapshot,
+        model: &graphit_ast::native_nn::NativeNnModel<'_>,
+        original: &std::sync::Arc<graphit_core::file_io::SnapshotContext>,
+    ) -> TestResult<(BranchSnapshot, bool, bool)> {
+        let raw =
+            BranchSnapshot::capture_ast_corpus(&root.join("source.lance"), None, original).await?;
         graphit_ast::corpus::validate_schema(nn.schema())?;
-        let snapshot = nn;
-        let mut stream = snapshot.scan().try_into_stream().await?;
+        let mut stream = nn.scan().try_into_stream().await?;
         let mut rust_found = false;
         let mut json_found = false;
         while let Some(batch) = stream.try_next().await? {
-            let batch = graphit_ast::corpus::vectors(&batch, &model, request.snapshot())?;
-            validate_native_nn(&batch, &model, request.snapshot())?;
+            let batch = graphit_ast::corpus::vectors(&batch, model, original)?;
+            validate_native_nn(&batch, model, original)?;
             let strings = |name: &str| {
                 batch
                     .column_by_name(name)
@@ -343,7 +366,7 @@ impl Fixture {
                     path,
                     &json!(versions.value(row).to_string()),
                     source,
-                    request.snapshot(),
+                    original,
                 )
                 .await?;
                 assert_eq!(
@@ -366,15 +389,7 @@ impl Fixture {
                     && strings("language").value(row) == "json";
             }
         }
-        assert!(rust_found, "real stock Rust Function was not published");
-        assert!(json_found, "real stock JSON Pair was not published");
-        for (path, expected) in [("alpha.rs", RUST), ("answer.json", JSON)] {
-            let read = read_branch_source(&raw, path, request.snapshot()).await?;
-            assert!(
-                matches!(read.source(request.snapshot())?, graphit_ast::source_inspection::IndexedSource::Available(text) if text==expected)
-            );
-        }
-        Ok(())
+        Ok((raw, rust_found, json_found))
     }
 
     async fn rows(&self) -> TestResult<(u64, Vec<RecordBatch>)> {
@@ -507,12 +522,17 @@ impl Fixture {
             return Ok(None);
         };
         let snapshot = nn.snapshot(original.snapshot())?;
+        // The corpus also holds lexical rows; NativeNN rows are those with this model's vectors.
+        let model = expected_native_nn_model(&self.expected)?;
         let batches = snapshot
             .scan()
             .try_into_stream()
             .await?
             .try_collect::<Vec<_>>()
-            .await?;
+            .await?
+            .iter()
+            .map(|batch| graphit_ast::corpus::vectors(batch, &model, original.snapshot()))
+            .collect::<io::Result<Vec<_>>>()?;
         nn.check_request(original.snapshot())?;
         original.check()?;
         Ok(Some(batches))
@@ -1486,8 +1506,14 @@ async fn current_raw_preserves_vectors_then_profile_control_refreshes_real_nn() 
                 fs::write(fixture.project.root().join("beta.rs"), "pub fn beta() {}")?;
                 let changed = r#"{"answer":43}"#;
                 fs::write(fixture.project.root().join("answer.json"), changed)?;
-                let current = fixture.wait_current_rows(before, "refreshed_pairs").await?;
-                let (raw, _) = fixture.rows().await?;
+                // The same watcher applies the profile control and publishes the new FILE;
+                // their vectors may land in separate commits.
+                let (raw, _) = fixture
+                    .wait_rows_for(&fixture.project, before, |rows| {
+                        has_named_row(rows, "answer.json", "answer", "refreshed_pairs")
+                            && has_named_row(rows, "beta.rs", "beta", "functions")
+                    })
+                    .await?;
                 fixture
                     .graph_observations(
                         address,
@@ -1500,25 +1526,6 @@ async fn current_raw_preserves_vectors_then_profile_control_refreshes_real_nn() 
                 fixture
                     .graph_pair_data_key(address, &fixture.project, "refreshed_pairs", raw)
                     .await?;
-                assert!(
-                    current.iter().any(|batch| {
-                        let names = batch
-                            .column_by_name("name")
-                            .unwrap()
-                            .as_any()
-                            .downcast_ref::<StringArray>()
-                            .unwrap();
-                        let paths = batch
-                            .column_by_name("path")
-                            .unwrap()
-                            .as_any()
-                            .downcast_ref::<StringArray>()
-                            .unwrap();
-                        (0..batch.num_rows())
-                            .any(|i| names.value(i) == "beta" && paths.value(i) == "beta.rs")
-                    }),
-                    "the same watcher applies the profile control and publishes the new FILE"
-                );
                 Ok(())
             }
         })
