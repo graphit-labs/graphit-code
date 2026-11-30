@@ -1,7 +1,10 @@
 //! Logical payload contents and conventional file access. No directory identity protocol.
 use super::{codec::Kind, *};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, io::Read};
+use std::{
+    collections::BTreeSet,
+    io::{Read, Write},
+};
 
 pub(super) const BUFFER_BYTES: usize = 64 * 1024;
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -132,11 +135,13 @@ pub(super) fn node_path(root: &Path, relative: &Path) -> PathBuf {
         root.join(relative)
     }
 }
+/// Hash exactly `expected` bytes of `file`, copying them to `sink`.
 fn digest_file(
     file: &mut fs::File,
     expected: u64,
     context: Option<&SnapshotContext>,
     cancellation: &Cancellation,
+    sink: &mut impl Write,
 ) -> io::Result<(u64, [u8; 32])> {
     let mut digest = Sha256::new();
     let mut bytes = 0u64;
@@ -160,6 +165,7 @@ fn digest_file(
             ));
         }
         digest.update(&buffer[..n]);
+        sink.write_all(&buffer[..n])?;
     }
     if bytes != expected {
         return Err(io::Error::new(
@@ -193,6 +199,34 @@ impl SourcePlan {
     }
     pub fn open_file(&self, node: &SourceNode) -> io::Result<fs::File> {
         fs::File::open(node_path(&self.source, &node.relative.0))
+    }
+    /// Copy one captured file to a new `destination`, failing when the source no longer
+    /// has the captured length and digest.
+    pub fn copy_file(
+        &self,
+        node: &SourceNode,
+        destination: &Path,
+        context: &SnapshotContext,
+    ) -> io::Result<()> {
+        let Content::File { bytes, digest } = node.content else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let mut input = self.open_file(node)?;
+        let mut output = fs::File::create_new(destination)?;
+        let (_, actual) = digest_file(
+            &mut input,
+            bytes,
+            Some(context),
+            context.cancellation(),
+            &mut output,
+        )?;
+        if actual != digest {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "source file changed after capture",
+            ));
+        }
+        Ok(())
     }
     pub fn fingerprint(&self) -> [u8; 32] {
         fingerprint(
@@ -362,7 +396,8 @@ impl SourcePlan {
                     retained.insert(relative.clone(), bytes);
                     content
                 } else {
-                    let (bytes, digest) = digest_file(&mut file, metadata.len(), context, cancel)?;
+                    let (bytes, digest) =
+                        digest_file(&mut file, metadata.len(), context, cancel, &mut io::sink())?;
                     Content::File { bytes, digest }
                 }
             } else {
@@ -395,9 +430,7 @@ impl SourcePlan {
             if node.content.directory() {
                 fs::create_dir(&destination)?;
             } else {
-                let mut input = self.open_file(node)?;
-                let mut output = fs::File::create_new(&destination)?;
-                io::copy(&mut input, &mut output)?;
+                self.copy_file(node, &destination, context)?;
             }
         }
         for node in self.nodes.iter().rev() {

@@ -70,6 +70,19 @@ fn unrelated_source_changes_and_directory_metadata_do_not_invalidate_output() {
     assert!(!target.join("unrelated").exists());
 }
 #[test]
+fn copied_source_files_must_keep_their_captured_length_and_digest() {
+    let ctx = context();
+    for changed in [&b"87654321"[..], b"123456789", b"1234"] {
+        let (source, plan) = fixture(&ctx);
+        fs::write(source.path().join("asset"), changed).unwrap();
+        let output = tempfile::tempdir().unwrap();
+        let error = plan
+            .write_to(&output.path().join("payload"), &ctx)
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{changed:?}");
+    }
+}
+#[test]
 fn generated_paths_are_validated_at_the_external_entry_boundary() {
     for path in ["../outside", "/absolute", "nested/../../outside"] {
         assert!(

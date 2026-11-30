@@ -332,8 +332,7 @@ impl ValidatedPayloadPlan {
                         .as_ref()
                         .ok_or(io::ErrorKind::InvalidData)?
                         .plan();
-                    let mut input = source.open_file(source.indexed_node(*index)?)?;
-                    io::copy(&mut input, &mut std::fs::File::create_new(&path)?)?;
+                    source.copy_file(source.indexed_node(*index)?, &path, context)?;
                 }
                 Data::Inline { bytes, .. } => std::fs::write(&path, bytes.as_slice())?,
             }
