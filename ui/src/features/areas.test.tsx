@@ -92,6 +92,16 @@ describe('Code', () => {
   })
 })
 
+describe('Broker mode', () => {
+  it('builds Now from the module reads and shows work read-only', async () => {
+    localStorage.setItem('graphit.mock.mode', 'broker')
+    renderApp('/now')
+    const sessions = await screen.findByRole('region', { name: /Active sessions/ })
+    expect(await within(sessions).findAllByRole('link')).not.toHaveLength(0)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})
+
 describe('Hub', () => {
   it('lists what is installed and installs from a publisher', async () => {
     localStorage.setItem('graphit.mock.mode', 'broker')
