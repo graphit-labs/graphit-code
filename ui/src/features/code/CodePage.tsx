@@ -1,11 +1,10 @@
 import { useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { useQuery } from '@tanstack/react-query'
 import { Braces, Info, SearchX, TerminalSquare } from 'lucide-react'
-import { post } from '@/api/client'
-import { useAstSearch, useSelection, type SearchSettings } from '@/api/queries'
-import { astSearch, type AstSearch, type Entity } from '@/api/schemas'
+import { ApiError } from '@/api/client'
+import { useAstSearch, useSymbol, type SearchSettings } from '@/api/queries'
+import type { AstSearch } from '@/api/schemas'
 import { BackLink } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -203,28 +202,20 @@ function Unavailable({ status, onFallback }: { status: AstSearch['status']; onFa
   )
 }
 
-/**
- * Resolves a deep-linked symbol key to its entity. The daemon has no "get entity" call, so this
- * runs a text search for the symbol's name and picks the exact key.
- */
+/** Loads a deep-linked symbol by its key. */
 function SymbolLoader({ entityKey, query }: { entityKey: string; query: string }) {
   const { t } = useTranslation()
-  const selection = useSelection()
-  const name = entityKey.split('#').pop() ?? entityKey
-  const lookup = useQuery({
-    queryKey: ['ast', 'entity', selection, entityKey],
-    queryFn: ({ signal }) => post('/api/ast/search', { selection, search: { query: name, mode: 'fts', k: 50, rerank: false } }, astSearch, signal),
-    enabled: !!selection,
-    select: (data): Entity | null => data.results.find((e) => e.entity_key === entityKey) ?? null,
-  })
-  if (lookup.isPending) return <SkeletonList rows={8} label={t('common.loading')} />
-  if (lookup.isError) return <ErrorState message={errorMessage(lookup.error, t)} onRetry={() => void lookup.refetch()} retrying={lookup.isFetching} />
-  if (!lookup.data) {
-    return (
-      <EmptyState icon={<SearchX />} title={t('code.gone.title')}>
-        {t('code.gone.body')}
-      </EmptyState>
-    )
+  const symbol = useSymbol(entityKey)
+  if (symbol.isPending) return <SkeletonList rows={8} label={t('common.loading')} />
+  if (symbol.isError) {
+    if (symbol.error instanceof ApiError && symbol.error.code === 'symbol_not_found') {
+      return (
+        <EmptyState icon={<SearchX />} title={t('code.gone.title')}>
+          {t('code.gone.body')}
+        </EmptyState>
+      )
+    }
+    return <ErrorState message={errorMessage(symbol.error, t)} onRetry={() => void symbol.refetch()} retrying={symbol.isFetching} />
   }
-  return <SymbolView entity={lookup.data} query={query} />
+  return <SymbolView entity={symbol.data} query={query} />
 }

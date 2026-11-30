@@ -1,4 +1,5 @@
 import type { z } from 'zod'
+import { rememberActors } from './actors'
 
 /** Error envelope from the daemon: `{error:{code,message?}}`. */
 export class ApiError extends Error {
@@ -26,6 +27,7 @@ async function parse<T>(response: Response, schema: z.ZodType<T>): Promise<T> {
     const error = (body as { error?: { code?: string; message?: string } } | undefined)?.error
     throw new ApiError(response.status, error?.code ?? `http_${response.status}`, error?.message)
   }
+  rememberActors((body as { actors?: unknown } | undefined)?.actors)
   const result = schema.safeParse(body)
   if (!result.success) {
     console.error('Unexpected response shape', response.url, result.error.issues)

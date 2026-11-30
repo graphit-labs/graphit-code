@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { ArrowRight, BookOpen, Brain, CheckCheck, CornerDownRight, ListChecks, RefreshCw, Sparkles } from 'lucide-react'
-import { useCatalogue, useNowSnapshot, useSessionRecord } from '@/api/queries'
+import { useCatalogue, useNowSnapshot } from '@/api/queries'
 import type { NowSnapshot } from '@/api/schemas'
 import { useProject } from '@/app/project'
 import { Actor, BlockedBadge, FlagBadge } from '@/components/domain'
@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 import { RelativeTime } from '@/components/ui/relative-time'
-import { Skeleton, SkeletonList } from '@/components/ui/skeleton'
+import { SkeletonList } from '@/components/ui/skeleton'
 import { EmptyState, ErrorState } from '@/components/ui/states'
 import { Tooltip } from '@/components/ui/tooltip'
 import { errorMessage } from '@/lib/errors'
@@ -183,8 +183,6 @@ function ActiveSessions({ sections, className }: { sections?: Sections; classNam
 
 function SessionCard({ session }: { session: Sections['sessions']['items'][number] }) {
   const { t } = useTranslation()
-  // The snapshot has counts only; the next step comes from the session record.
-  const record = useSessionRecord(session.id)
   const done = session.completed_tasks === session.total_tasks && session.total_tasks > 0
   return (
     <Card className="group relative flex h-full flex-col gap-3 p-4 transition-colors focus-within:border-accent hover:border-border-strong">
@@ -204,17 +202,15 @@ function SessionCard({ session }: { session: Sections['sessions']['items'][numbe
         </div>
       </div>
       <div className="min-h-10 rounded-md bg-surface-2 px-3 py-2 text-sm">
-        {record.isPending ? (
-          <Skeleton className="my-1 h-3.5 w-4/5" />
-        ) : record.data?.progress?.next_step ? (
+        {session.next_step ? (
           <p className="flex gap-1.5">
             <CornerDownRight aria-hidden className="mt-0.5 size-3.5 shrink-0 text-accent" />
-            <span>
-              <span className="font-medium">{t('now.next')}</span> {record.data.progress.next_step}
+            <span className="min-w-0 break-words">
+              <span className="font-medium">{t('now.next')}</span> {session.next_step}
             </span>
           </p>
         ) : (
-          <p className="text-fg-muted">{record.data?.progress?.summary ?? t('now.noNextStep')}</p>
+          <p className="break-words text-fg-muted">{session.progress_summary ?? t('now.noNextStep')}</p>
         )}
       </div>
       <Actor id={session.owner} className="text-sm" />
@@ -309,7 +305,7 @@ function RecentMemories({ sections, className }: { sections?: Sections; classNam
           <ul className="divide-y">
             {section?.items.slice(0, 5).map((memory) => (
               <li key={memory.id}>
-                <Link to="/memory" className="block px-4 py-2.5 hover:bg-surface-2 focus-visible:-outline-offset-2">
+                <Link to={`/memory/project/${memory.id}`} className="block px-4 py-2.5 hover:bg-surface-2 focus-visible:-outline-offset-2">
                   <span className="line-clamp-2 text-base">{memory.title}</span>
                   <span className="mt-0.5 flex items-center gap-2 text-sm text-fg-muted">
                     <Actor id={memory.updated_by} />
@@ -336,7 +332,7 @@ function RecentDocs({ sections, className }: { sections?: Sections; className?: 
           <ul className="divide-y">
             {section?.items.slice(0, 5).map((page) => (
               <li key={page.slug}>
-                <Link to="/docs" className="flex items-center gap-3 px-4 py-2.5 hover:bg-surface-2 focus-visible:-outline-offset-2">
+                <Link to={`/docs/${encodeURIComponent(page.slug)}`} className="flex items-center gap-3 px-4 py-2.5 hover:bg-surface-2 focus-visible:-outline-offset-2">
                   <BookOpen aria-hidden className="size-4 shrink-0 text-fg-subtle" />
                   <span className="min-w-0 flex-1 truncate">{page.title}</span>
                   <RelativeTime value={page.updated_at} className="shrink-0 text-sm text-fg-muted" />

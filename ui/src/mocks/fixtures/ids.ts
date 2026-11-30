@@ -24,3 +24,10 @@ const BASE = 1764500000000 // 2025-11-30T10:53:20Z; fixtures are shifted to "now
 export const SHIFT = Date.now() - BASE
 export const at = (minutesAgo: number) => BASE + SHIFT - minutesAgo * 60_000
 export const ns = (minutesAgo: number) => `${at(minutesAgo)}000000`
+
+/** The actor map the daemon sends next to replies that mention these ids. */
+export const ACTORS = {
+  [ACTOR.claude]: { name: 'Local agents', kind: 'agent' },
+  [ACTOR.codex]: { name: 'Actor 9PB0', kind: 'unknown' },
+  [ACTOR.human]: { name: 'ana.souza', kind: 'person' },
+} as const

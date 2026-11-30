@@ -11,7 +11,10 @@
     "error": {
       "title": "Algo deu errado",
       "unexpected": "Esta página encontrou um erro inesperado"
-    }
+    },
+    "edit": "Editar",
+    "delete": "Excluir",
+    "save": "Salvar"
   },
   "errors": {
     "network": "O Graphit não está respondendo. Confira se o daemon está rodando e tente de novo.",
@@ -25,7 +28,14 @@
     "runtime_unavailable": "O daemon ainda não está pronto. Aguarde um momento e tente de novo.",
     "model_disabled": "O modelo de embeddings está desligado.",
     "model_unavailable": "O modelo de embeddings não está instalado.",
-    "invalid_arguments": "O daemon recusou este pedido."
+    "invalid_arguments": "O daemon recusou este pedido.",
+    "memory_not_found": "Esta memória não existe mais.",
+    "symbol_not_found": "Este símbolo não está mais no índice.",
+    "ast_unavailable": "O índice de código não pode responder agora. Ele ainda pode estar sendo construído.",
+    "configuration_unavailable": "O Graphit não conseguiu ler a configuração.",
+    "supervisor_unavailable": "Este projeto não está sendo acompanhado agora, então não pode ser reprocessado.",
+    "authentication_or_permission_denied": "Você não tem permissão para fazer isso.",
+    "invalid_native_input": "O daemon recusou esta alteração."
   },
   "nav": {
     "label": "Principal",
@@ -103,7 +113,9 @@
     "lightTheme": "Usar tema claro",
     "hintMove": "mover",
     "hintOpen": "abrir",
-    "hintClose": "fechar"
+    "hintClose": "fechar",
+    "memories": "Memórias",
+    "docs": "Documentação"
   },
   "status": {
     "open": "Aberta",
@@ -112,8 +124,13 @@
     "cancelled": "Cancelada"
   },
   "actor": {
-    "agent": "Agente",
-    "nobody": "Sem responsável"
+    "nobody": "Sem responsável",
+    "localAgents": "Agentes locais",
+    "kind": {
+      "person": "Pessoa",
+      "agent": "Agente",
+      "unknown": "Ator"
+    }
   },
   "now": {
     "title": "Agora",
@@ -381,7 +398,6 @@
     "callees": "Chama",
     "calleesHint": "Código que este chama",
     "impact": "Impacto",
-    "impactHint": "Tudo que chega aqui em até duas chamadas",
     "noCallers": "Nada no índice chama este símbolo.",
     "noCallees": "Este símbolo não chama nada do índice.",
     "noImpact": "Mudar este símbolo não afeta mais nada no índice.",
@@ -414,18 +430,271 @@
       "idleBody": "Comece a partir de um exemplo ou escreva a sua.",
       "resultCaption_one": "{{count}} linha",
       "resultCaption_other": "{{count}} linhas"
+    },
+    "impactHint_one": "Tudo que chega aqui em até um salto",
+    "impactHint_other": "Tudo que chega aqui em até {{count}} saltos",
+    "depth": "Saltos a seguir",
+    "hops_one": "{{count}} salto",
+    "hops_other": "{{count}} saltos",
+    "noGraph": {
+      "title": "Ainda sem grafo de chamadas para esta linguagem",
+      "body": "O índice tem este símbolo e seu código, mas nenhuma chamada ou referência entre símbolos neste projeto. Quem chama, chamadas e impacto aparecem quando as linguagens do projeto os fornecem."
     }
-  },
-  "soon": {
-    "memory": "Consulte e organize o que os agentes lembram: memórias do projeto e pessoais em um só lugar, com selos claros de Obrigatória e Importante, edição e histórico legível.",
-    "docs": "Leia e pesquise a wiki de documentação do projeto, veja os apontamentos de lint e o registro de mudanças, e faça perguntas quando houver um agente configurado.",
-    "hub": "Busque contexto compartilhado entre publicadores, veja tudo o que está instalado em um só lugar e atualize ou remova.",
-    "status": "Saúde do daemon, andamento do índice com reindexação, modelos de embeddings e de reordenação, e o trecho de MCP para conectar um agente.",
-    "note": "Chega na fase de construção.",
-    "back": "Voltar para Agora"
   },
   "notFound": {
     "title": "Esta página não existe",
     "body": "O link pode estar desatualizado, ou esta área não está disponível aqui."
+  },
+  "memory": {
+    "title": "Memória",
+    "new": "Nova memória",
+    "back": "Memória",
+    "scope": "De quem são as memórias",
+    "scopes": {
+      "project": "Este projeto",
+      "user": "Pessoais"
+    },
+    "search": "Buscar memórias",
+    "markers": "Marcadores",
+    "marker": {
+      "all": "Todas",
+      "mandatory": "Obrigatória",
+      "important": "Importante"
+    },
+    "classification": "Tipo",
+    "anyKind": "Qualquer tipo",
+    "noKind": "Sem tipo",
+    "class": {
+      "fact": "Fato",
+      "skill": "Habilidade",
+      "tension": "Tensão",
+      "decision": "Decisão",
+      "convention": "Convenção",
+      "correction": "Correção"
+    },
+    "removeTag": "Parar de filtrar por #{{tag}}",
+    "listLabel": "Memórias",
+    "clearFilters": "Limpar filtros",
+    "empty": {
+      "filtered": "Nenhuma memória corresponde a estes filtros",
+      "project": {
+        "title": "Ainda não há memórias do projeto",
+        "body": "Os agentes salvam aqui decisões, convenções e correções enquanto trabalham. Você também pode adicionar uma."
+      },
+      "user": {
+        "title": "Ainda não há memórias pessoais",
+        "body": "Memórias pessoais acompanham você em todos os projetos: suas preferências e hábitos."
+      }
+    },
+    "pick": {
+      "title": "Escolha uma memória",
+      "body": "O texto completo, quem escreveu e como mudou aparecem aqui."
+    },
+    "gone": {
+      "title": "Esta memória não existe mais",
+      "body": "Ela pode ter sido excluída por um agente ou em outra janela."
+    },
+    "updatedBy": "Atualizada por",
+    "tags": "Tags",
+    "history": {
+      "title": "Versões anteriores",
+      "none": "Nenhuma versão anterior.",
+      "unchanged": "Sem alterações desde que foi escrita por"
+    },
+    "delete": {
+      "title": "Excluir esta memória?",
+      "impact": {
+        "project": "Os agentes que trabalham neste projeto deixarão de lembrar dela.",
+        "user": "Seus agentes deixarão de lembrar dela em qualquer projeto."
+      },
+      "impactMandatory": "Ela é obrigatória: os agentes a recebem no início de cada sessão. Eles deixarão de recebê-la.",
+      "done": "Memória excluída",
+      "failed": "A memória não foi excluída"
+    },
+    "editor": {
+      "newTitle": "Nova memória",
+      "editTitle": "Editar memória",
+      "scope": {
+        "project": "Os agentes que trabalham neste projeto vão lembrar dela.",
+        "user": "Seus agentes vão lembrar dela em todos os projetos."
+      },
+      "title": "Título",
+      "body": "Texto",
+      "bodyHint": "Markdown é aceito.",
+      "tagsHint": "Separe as tags com vírgulas.",
+      "required": "Obrigatório",
+      "mandatoryHint": "Entregue aos agentes no início de cada sessão.",
+      "importantHint": "Aparece primeiro quando os agentes buscam.",
+      "create": "Criar",
+      "created": "Memória criada",
+      "saved": "Memória salva",
+      "failed": "A memória não foi salva"
+    }
+  },
+  "docs": {
+    "title": "Docs",
+    "back": "Docs",
+    "search": "Buscar na documentação",
+    "results": "Resultados da busca",
+    "noResults": "Nenhuma página menciona “{{query}}”",
+    "rootDomain": "Projeto",
+    "empty": {
+      "title": "Ainda não há documentação",
+      "body": "O Graphit lê a pasta docs e o README do projeto. Adicione markdown lá e ele aparece aqui."
+    },
+    "pick": {
+      "title": "Escolha uma página",
+      "body": "As páginas são agrupadas pela pasta em que ficam. A busca encontra palavras em todas elas."
+    },
+    "gone": {
+      "title": "Esta página não está mais na documentação",
+      "body": "O arquivo pode ter sido movido ou excluído."
+    },
+    "copyPath": "Copiar caminho do arquivo",
+    "updated": "Atualizada",
+    "pager": "Página anterior e seguinte",
+    "ask": {
+      "open": "Perguntar à documentação",
+      "question": "Pergunta",
+      "model": "Modelo",
+      "modelHint": "O modelo que o CLI do seu agente deve usar.",
+      "submit": "Perguntar",
+      "thinking_one": "Lendo a documentação… ({{count}} passo)",
+      "thinking_other": "Lendo a documentação… ({{count}} passos)",
+      "sources": "Fontes:"
+    }
+  },
+  "health": {
+    "title": "Status",
+    "description": "Se o Graphit está rodando, seus projetos estão indexados e os modelos funcionam, e como conectar um agente.",
+    "copyCommand": "Copiar comando",
+    "daemon": {
+      "title": "Daemon",
+      "down": "O daemon não está respondendo",
+      "state": "Estado",
+      "states": {
+        "running": "Rodando",
+        "stopping": "Parando"
+      },
+      "version": "Versão",
+      "pid": "Processo"
+    },
+    "index": {
+      "title": "Indexação",
+      "none": "Nenhum projeto nesta máquina foi indexado ainda. Rode graphit init em um projeto.",
+      "rescan": "Reprocessar",
+      "requested": "Reprocessamento solicitado",
+      "failed": "O reprocessamento não foi solicitado",
+      "phase": {
+        "ast": {
+          "source_graph": "Grafo de código",
+          "lexical": "Busca de código",
+          "embeddings": "Busca de código por significado"
+        },
+        "knowledge": {
+          "documents_lexical": "Busca na documentação",
+          "embeddings": "Busca na documentação por significado"
+        }
+      },
+      "state": {
+        "completed": "Atualizado",
+        "running": "Indexando",
+        "pending": "Na fila",
+        "failed": "Falhou",
+        "no_corpus": "Nada a indexar",
+        "unobserved": "Ainda não rodou",
+        "models_unavailable": "Precisa do modelo de embeddings"
+      }
+    },
+    "models": {
+      "title": "Modelos",
+      "none": "Nenhum modelo local está instalado. A busca por nomes e texto funciona sem ele; a busca por significado precisa do modelo de embeddings.",
+      "task": {
+        "embedding": "Embeddings (busca por significado)",
+        "rerank": "Rerank (melhores primeiros resultados)"
+      },
+      "idle": "Ainda não usado",
+      "idleHint": "Ele carrega na primeira vez que uma busca precisar.",
+      "working": "Funcionando",
+      "failing": "Falhando",
+      "device": "Última execução em {{device}}",
+      "lastError": "A última chamada falhou ({{error}})"
+    },
+    "dream": {
+      "title": "Dream",
+      "about": "Enquanto você está fora, o Dream deixa um agente organizar as memórias e a documentação deste projeto.",
+      "enabled": "Dream",
+      "on": "Ligado",
+      "off": "Desligado",
+      "worker": "Worker",
+      "attached": "Conectado",
+      "detached": "Não conectado",
+      "idle": "Começa após",
+      "max": "Roda no máximo",
+      "minutes_one": "{{count}} minuto",
+      "minutes_other": "{{count}} minutos"
+    },
+    "connect": {
+      "title": "Conectar um agente",
+      "sync": "Em um projeto, isto configura MCP, skills e hooks para seus agentes:",
+      "manual": "Ou adicione o Graphit à configuração MCP do seu agente manualmente:",
+      "copy": "Copiar configuração MCP"
+    }
+  },
+  "hub": {
+    "title": "Hub",
+    "description": "Contexto compartilhado da sua organização: o que está instalado aqui e o catálogo para adicionar mais.",
+    "sections": "Seções do Hub",
+    "kind": {
+      "skill": "Skill",
+      "command": "Comando",
+      "workflow": "Workflow",
+      "agent": "Agente",
+      "rule": "Regra",
+      "mcp": "Servidor MCP",
+      "language": "Linguagem",
+      "power": "Power",
+      "ast": "Índice de código",
+      "knowledge": "Documentação"
+    },
+    "installed": {
+      "tab": "Instalados",
+      "files": "Para este projeto",
+      "filesHint": "Skills, comandos, agentes e regras que seus agentes usam neste projeto.",
+      "libraries": "Nesta máquina",
+      "librariesHint": "Índices de código, documentação e linguagens instalados para todos os projetos. Os agentes podem buscar neles.",
+      "noFiles": "Nada instalado para este projeto",
+      "noFilesBody": "Instale skills e comandos que sua equipe compartilha a partir do catálogo.",
+      "noLibraries": "Nenhuma biblioteca compartilhada nesta máquina",
+      "noLibrariesBody": "Instale índices de código e documentação com graphit hub install-native.",
+      "forAgent": "Para {{agent}}",
+      "allAgents": "todos os agentes",
+      "update": "Atualizar",
+      "updated": "Atualizado para a versão mais recente",
+      "updateFailed": "A atualização não terminou",
+      "remove": "Remover",
+      "removeTitle": "Remover {{name}}?",
+      "removeImpact": "Os arquivos são removidos deste projeto e {{agent}} deixa de usá-lo. Você pode instalá-lo de novo pelo catálogo.",
+      "removed": "Removido",
+      "removeFailed": "Não foi removido"
+    },
+    "catalog": {
+      "tab": "Catálogo",
+      "browse": "Ver o catálogo",
+      "publishers": "Publicadores",
+      "findPublisher": "Encontrar um publicador",
+      "noPublishers": "Nenhum publicador corresponde.",
+      "artifacts": "Artefatos",
+      "installFor": "Instalar para",
+      "pick": {
+        "title": "Escolha um publicador",
+        "body": "Cada equipe ou projeto que compartilha contexto é um publicador. Os artefatos dele aparecem aqui."
+      },
+      "empty": "Este publicador ainda não compartilhou nada",
+      "install": "Instalar",
+      "installed": "Instalado",
+      "installFailed": "Não foi instalado",
+      "cliOnly": "Instalado para todos os projetos com {{command}}."
+    }
   }
 }

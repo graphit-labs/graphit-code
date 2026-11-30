@@ -1,15 +1,15 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { RouterProvider } from 'react-router'
-import '@fontsource-variable/inter'
-import '@fontsource-variable/jetbrains-mono'
+import './styles/fonts.css'
 import './styles/index.css'
 import './i18n'
 import { createQueryClient, Providers } from './app/providers'
 import { createRouter } from './app/router'
 
 async function enableMocking() {
-  if (!import.meta.env.DEV) return
+  // Production builds and the dev proxy to a real daemon never load the mock API.
+  if (!import.meta.env.DEV || !__USE_MOCKS__) return
   const { worker } = await import('./mocks/browser')
   try {
     await worker.start({ onUnhandledRequest: 'bypass', quiet: true })

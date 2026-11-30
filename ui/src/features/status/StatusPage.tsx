@@ -1,0 +1,306 @@
+import type { ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Cpu, Database, Moon, Plug, RefreshCw, Server } from 'lucide-react'
+import { useDaemonStatus, useDreamStatus, useFeature, useIndexStatus, useRunIndex, useStatus } from '@/api/queries'
+import type { IndexStatus, ModelSlot, Project } from '@/api/schemas'
+import { useProjectState } from '@/app/project'
+import { Page, PageHeader } from '@/components/page'
+import { Badge, StatusDot } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { CopyButton } from '@/components/ui/copy-button'
+import { RelativeTime } from '@/components/ui/relative-time'
+import { SkeletonList } from '@/components/ui/skeleton'
+import { ErrorState } from '@/components/ui/states'
+import { useToast } from '@/components/ui/toast'
+import { errorMessage } from '@/lib/errors'
+import { cn } from '@/lib/utils'
+
+type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger' | 'info'
+
+const PHASES = ['ast.source_graph', 'ast.lexical', 'ast.embeddings', 'knowledge.documents_lexical', 'knowledge.embeddings'] as const
+const PHASE_TONE: Record<string, Tone> = {
+  completed: 'success',
+  running: 'accent',
+  pending: 'accent',
+  failed: 'danger',
+  models_unavailable: 'warning',
+  no_corpus: 'neutral',
+  unobserved: 'neutral',
+}
+
+const MCP_SNIPPET = JSON.stringify({ mcpServers: { graphit: { command: 'graphit', args: ['mcp'] } } }, null, 2)
+
+/** Status: is Graphit healthy, are projects indexed, are the models working, and how to connect an agent. */
+export function StatusPage() {
+  const { t } = useTranslation()
+  const full = useFeature('status')
+  const dream = useFeature('dream')
+  return (
+    <Page>
+      <PageHeader title={t('health.title')} description={t('health.description')} />
+      <div className="grid gap-6 lg:grid-cols-2 lg:items-start">
+        <div className="grid gap-6">
+          <DaemonCard full={full} />
+          {full && <IndexCard />}
+        </div>
+        <div className="grid gap-6">
+          {full && <ModelsCard />}
+          {dream && <DreamCard />}
+          <ConnectCard />
+        </div>
+      </div>
+    </Page>
+  )
+}
+
+function Panel({ id, icon, title, action, children }: { id: string; icon: ReactNode; title: ReactNode; action?: ReactNode; children: ReactNode }) {
+  return (
+    <section aria-labelledby={id} className="min-w-0 rounded-lg border bg-surface shadow-sm">
+        <header className="flex items-center gap-2 border-b px-4 py-3">
+          <span aria-hidden className="text-fg-muted [&_svg]:size-4">
+            {icon}
+          </span>
+          <h2 id={id} className="min-w-0 flex-1 text-md font-semibold">
+            {title}
+          </h2>
+          {action}
+        </header>
+      <div className="p-4">{children}</div>
+    </section>
+  )
+}
+
+function Facts({ items }: { items: Array<[ReactNode, ReactNode]> }) {
+  return (
+    <dl className="grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-6 gap-y-2 text-base">
+      {items.map(([label, value], i) => (
+        <div key={i} className="contents">
+          <dt className="text-fg-muted">{label}</dt>
+          <dd className="min-w-0 break-words">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+function DaemonCard({ full }: { full: boolean }) {
+  const { t } = useTranslation()
+  const status = useStatus()
+  const daemon = useDaemonStatus()
+  const data = full ? status.data?.daemon : daemon.data
+  const query = full ? status : daemon
+  return (
+    <Panel id="status-daemon" icon={<Server />} title={t('health.daemon.title')}>
+      {query.isPending ? (
+        <SkeletonList rows={3} label={t('common.loading')} />
+      ) : query.isError ? (
+        <ErrorState compact title={t('health.daemon.down')} message={errorMessage(query.error, t)} onRetry={() => void query.refetch()} retrying={query.isFetching} />
+      ) : (
+        <Facts
+          items={[
+            [
+              t('health.daemon.state'),
+              <span key="state" className="inline-flex items-center gap-2">
+                <StatusDot tone={data?.state === 'running' ? 'success' : 'warning'} pulse={data?.state === 'running'} />
+                {t(`health.daemon.states.${data?.state ?? 'running'}`)}
+              </span>,
+            ],
+            ...(status.data && full ? ([[t('health.daemon.version'), <span key="v" className="font-mono">{status.data.daemon.version}</span>]] as Array<[ReactNode, ReactNode]>) : []),
+            [t('health.daemon.pid'), <span key="pid" className="font-mono tabular">{data?.pid}</span>],
+          ]}
+        />
+      )}
+    </Panel>
+  )
+}
+
+function IndexCard() {
+  const { t } = useTranslation()
+  const { projects, project: current } = useProjectState()
+  const local = projects.filter((p) => p.dir)
+  return (
+    <Panel id="status-index" icon={<Database />} title={t('health.index.title')}>
+      {local.length === 0 ? (
+        <p className="text-sm text-fg-muted">{t('health.index.none')}</p>
+      ) : (
+        <ul className="grid gap-4">
+          {[...local].sort((a, b) => Number(b.id === current?.id) - Number(a.id === current?.id)).map((project) => (
+            <li key={`${project.id}@${project.version}`}>
+              <ProjectIndex project={project} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </Panel>
+  )
+}
+
+function ProjectIndex({ project }: { project: Project }) {
+  const { t } = useTranslation()
+  const status = useIndexStatus(project)
+  const run = useRunIndex()
+  const toast = useToast()
+  const running = status.data?.observation.running || run.isPending
+  const rescan = () =>
+    run.mutate(project, {
+      onSuccess: () => toast({ tone: 'success', title: t('health.index.requested'), description: project.name }),
+      onError: (error) => toast({ tone: 'danger', title: t('health.index.failed'), description: errorMessage(error, t) }),
+    })
+  return (
+    <div className="grid gap-2 rounded-lg border p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-medium">{project.name}</span>
+          <span className="block truncate font-mono text-xs text-fg-muted" title={project.dir ?? undefined}>
+            {project.dir} {project.version && `· ${project.version}`}
+          </span>
+        </span>
+        {status.data && <Badge tone={PHASE_TONE[status.data.state] ?? 'neutral'}>{t(`health.index.state.${status.data.state}`)}</Badge>}
+        <Button size="sm" variant="secondary" onClick={rescan} disabled={running || status.data?.supervisor_available === false}>
+          <RefreshCw className={cn(running && 'motion-safe:animate-spin')} />
+          {t('health.index.rescan')}
+        </Button>
+      </div>
+      {status.isPending ? (
+        <SkeletonList rows={2} label={t('common.loading')} />
+      ) : status.isError ? (
+        <ErrorState compact message={errorMessage(status.error, t)} onRetry={() => void status.refetch()} retrying={status.isFetching} />
+      ) : (
+        <Phases status={status.data} />
+      )}
+    </div>
+  )
+}
+
+function Phases({ status }: { status: IndexStatus }) {
+  const { t } = useTranslation()
+  return (
+    <ul className="grid gap-1.5 text-sm">
+      {PHASES.filter((name) => status.observation.phases[name]).map((name) => {
+        const phase = status.observation.phases[name]!
+        return (
+          <li key={name} className="grid gap-0.5">
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <StatusDot tone={PHASE_TONE[phase.state] ?? 'neutral'} pulse={phase.state === 'running'} />
+              <span className="min-w-0 flex-1">{t(`health.index.phase.${name}`)}</span>
+              <span className="text-fg-muted">{t(`health.index.state.${phase.state}`, { defaultValue: phase.state.replaceAll('_', ' ') })}</span>
+              {phase.last_completed_at ? <RelativeTime value={phase.last_completed_at} className="text-fg-subtle" /> : null}
+            </span>
+            {phase.last_error && <span className="break-words pl-4 text-danger">{phase.last_error}</span>}
+          </li>
+        )
+      })}
+      {status.observation.last_batch_error && <li className="break-words text-danger">{status.observation.last_batch_error}</li>}
+    </ul>
+  )
+}
+
+function ModelsCard() {
+  const { t } = useTranslation()
+  const status = useStatus()
+  const models = status.data?.models
+  return (
+    <Panel id="status-models" icon={<Cpu />} title={t('health.models.title')}>
+      {status.isPending ? (
+        <SkeletonList rows={2} label={t('common.loading')} />
+      ) : status.isError ? (
+        <ErrorState compact message={errorMessage(status.error, t)} onRetry={() => void status.refetch()} retrying={status.isFetching} />
+      ) : !models?.configured || models.slots.length === 0 ? (
+        <div className="grid gap-2 text-sm">
+          <p>{t('health.models.none')}</p>
+          <Command value="graphit models install embeddinggemma2" />
+        </div>
+      ) : (
+        <ul className="grid gap-3">
+          {models.slots.map((slot) => (
+            <li key={slot.slot}>
+              <ModelRow slot={slot} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </Panel>
+  )
+}
+
+function ModelRow({ slot }: { slot: ModelSlot }) {
+  const { t } = useTranslation()
+  const seen = slot.observation
+  const tone: Tone = !seen ? 'neutral' : seen.error ? 'danger' : 'success'
+  return (
+    <div className="grid gap-1 rounded-lg border p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="min-w-0 flex-1">
+          <span className="block font-medium">{t(`health.models.task.${slot.task}`)}</span>
+          <span className="block truncate font-mono text-xs text-fg-muted">
+            {slot.model} · {slot.revision}
+          </span>
+        </span>
+        <Badge tone={tone}>{!seen ? t('health.models.idle') : seen.error ? t('health.models.failing') : t('health.models.working')}</Badge>
+      </div>
+      {seen && (
+        <p className="text-sm text-fg-muted">
+          {seen.error
+            ? t('health.models.lastError', { error: seen.error })
+            : t('health.models.device', { device: seen.device ? `${seen.device.provider}${seen.device.provider === 'CPU' ? '' : ` #${seen.device.device_id}`}` : '—' })}{' '}
+          · <RelativeTime value={seen.at} />
+        </p>
+      )}
+      {!seen && <p className="text-sm text-fg-muted">{t('health.models.idleHint')}</p>}
+    </div>
+  )
+}
+
+function DreamCard() {
+  const { t } = useTranslation()
+  const dream = useDreamStatus()
+  return (
+    <Panel id="status-dream" icon={<Moon />} title={t('health.dream.title')}>
+      {dream.isPending ? (
+        <SkeletonList rows={2} label={t('common.loading')} />
+      ) : dream.isError ? (
+        <ErrorState compact message={errorMessage(dream.error, t)} onRetry={() => void dream.refetch()} retrying={dream.isFetching} />
+      ) : (
+        <div className="grid gap-3">
+          <p className="text-sm text-fg-muted">{t('health.dream.about')}</p>
+          <Facts
+            items={[
+              [t('health.dream.enabled'), dream.data.enabled ? t('health.dream.on') : t('health.dream.off')],
+              [t('health.dream.worker'), dream.data.worker_attached ? t('health.dream.attached') : t('health.dream.detached')],
+              [t('health.dream.idle'), t('health.dream.minutes', { count: Math.round(dream.data.idle_timeout_seconds / 60) })],
+              [t('health.dream.max'), t('health.dream.minutes', { count: Math.round(dream.data.max_duration_seconds / 60) })],
+            ]}
+          />
+          {!dream.data.enabled && <Command value="graphit config set dream.enabled true" />}
+        </div>
+      )}
+    </Panel>
+  )
+}
+
+function ConnectCard() {
+  const { t } = useTranslation()
+  return (
+    <Panel id="status-connect" icon={<Plug />} title={t('health.connect.title')}>
+      <div className="grid gap-3 text-sm">
+        <p>{t('health.connect.sync')}</p>
+        <Command value="graphit sync" />
+        <p>{t('health.connect.manual')}</p>
+        <div className="relative">
+          <pre className="overflow-x-auto rounded-md border bg-code-bg p-3 pr-11 font-mono text-xs scrollbar-thin">{MCP_SNIPPET}</pre>
+          <CopyButton value={MCP_SNIPPET} label={t('health.connect.copy')} className="absolute right-1.5 top-1.5" />
+        </div>
+      </div>
+    </Panel>
+  )
+}
+
+function Command({ value }: { value: string }) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex min-w-0 items-center gap-1 rounded-md border bg-code-bg py-1 pl-3 pr-1">
+      <code className="min-w-0 flex-1 truncate font-mono text-xs">{value}</code>
+      <CopyButton value={value} label={t('health.copyCommand')} />
+    </div>
+  )
+}

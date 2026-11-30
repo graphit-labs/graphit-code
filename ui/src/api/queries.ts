@@ -20,14 +20,34 @@ export const sessionQuery = queryOptions({
   staleTime: 5 * 60_000,
 })
 
-export const projectsQuery = queryOptions({
-  queryKey: ['projects'],
-  queryFn: ({ signal }) => get('/api/projects', s.projectsPage, signal),
-  staleTime: 60_000,
-})
+/** Local mode lists the daemon's projects; Broker mode, the projects the account may read. */
+export function projectsQuery(mode: s.Capabilities['mode'] | undefined) {
+  return queryOptions({
+    queryKey: ['projects', mode],
+    enabled: !!mode,
+    staleTime: 60_000,
+    queryFn: async ({ signal }): Promise<s.Project[]> => {
+      if (mode === 'local') return (await get('/api/projects', s.projectsPage, signal)).items
+      const page = await post('/api/tasks/contexts', { selection: {} }, s.contextsPage, signal)
+      const names = new Map((page.projects ?? []).map((p) => [p.project_id, p.name]))
+      return page.contexts.map((context) => ({
+        id: context.project_id ?? '',
+        name: names.get(context.project_id ?? '') ?? context.project_dir?.split(/[\\/]/).pop() ?? '',
+        dir: context.project_dir ?? null,
+        version: context.project_version ?? null,
+        current: context.project_id === page.current?.project_id && context.project_version === page.current?.project_version,
+        index_state: 'ready' as const,
+      }))
+    },
+  })
+}
 
 export function useCapabilities() {
   return useQuery(capabilitiesQuery)
+}
+
+export function useFeature(feature: keyof s.Capabilities['features']): boolean {
+  return useCapabilities().data?.features[feature] ?? false
 }
 
 export function useSelection(): s.Selection | undefined {
@@ -35,6 +55,70 @@ export function useSelection(): s.Selection | undefined {
   if (!project) return undefined
   return { project_dir: project.dir ?? undefined, project_id: project.id, project_version: project.version ?? undefined }
 }
+
+/** Selection for graph endpoints, which accept only project_dir and project_version. */
+function useGraphSelection() {
+  const selection = useSelection()
+  return selection?.project_dir && selection.project_version
+    ? { project_dir: selection.project_dir, project_version: selection.project_version }
+    : undefined
+}
+
+// ── Status ──────────────────────────────────────────────────────────────────
+
+export function useStatus() {
+  const enabled = useFeature('status')
+  return useQuery({
+    queryKey: ['status'],
+    queryFn: ({ signal }) => get('/api/status', s.status, signal),
+    enabled,
+    refetchInterval: 10_000,
+  })
+}
+
+export function useDaemonStatus() {
+  return useQuery({
+    queryKey: ['daemon'],
+    queryFn: ({ signal }) => get('/api/daemon/status', s.daemonStatus, signal),
+    refetchInterval: 10_000,
+  })
+}
+
+export function useIndexStatus(project: s.Project | undefined) {
+  const enabled = useFeature('status')
+  const selection = project && { project_dir: project.dir ?? undefined, project_id: project.id, project_version: project.version ?? undefined }
+  return useQuery({
+    queryKey: ['index', selection],
+    queryFn: ({ signal }) => post('/api/index/status', { selection, input: {} }, s.indexStatus, signal),
+    enabled: enabled && !!project?.dir,
+    refetchInterval: (query) => (query.state.data?.observation.running ? 2_000 : 15_000),
+  })
+}
+
+export function useRunIndex() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (project: s.Project) =>
+      post(
+        '/api/index/run',
+        { selection: { project_dir: project.dir ?? undefined, project_id: project.id, project_version: project.version ?? undefined }, input: {} },
+        s.indexStatus,
+      ),
+    onSettled: () => Promise.all([client.invalidateQueries({ queryKey: ['index'] }), client.invalidateQueries({ queryKey: ['projects'] })]),
+  })
+}
+
+export function useDreamStatus() {
+  const selection = useSelection()
+  const enabled = useFeature('dream')
+  return useQuery({
+    queryKey: ['dream', selection],
+    queryFn: ({ signal }) => post('/api/dream/status', { selection }, s.dreamStatus, signal),
+    enabled: enabled && !!selection,
+  })
+}
+
+// ── Now and Work ────────────────────────────────────────────────────────────
 
 export function useNowSnapshot() {
   const selection = useSelection()
@@ -93,27 +177,33 @@ export function useSessionRecord(id: string | undefined) {
   })
 }
 
-/** PROPOSED endpoint: change status or flag on a task. */
+function useInvalidateWork() {
+  const client = useQueryClient()
+  return () => Promise.all([client.invalidateQueries({ queryKey: ['tasks'] }), client.invalidateQueries({ queryKey: ['now'] })])
+}
+
+/** Change status or flag on a task or session (graphit_task_save on an existing record). */
 export function useSaveTask() {
   const selection = useSelection()
-  const client = useQueryClient()
+  const invalidate = useInvalidateWork()
   return useMutation({
-    mutationFn: (input: { id: string; status?: s.TaskStatus; flagged?: boolean }) =>
-      post('/api/tasks/save', { selection, input }, s.saveResult),
-    onSettled: () => client.invalidateQueries({ queryKey: ['tasks'] }).then(() => client.invalidateQueries({ queryKey: ['now'] })),
+    mutationFn: (input: { id: string; status?: s.TaskStatus; flagged?: boolean }) => post('/api/tasks/save', { selection, input }, s.saveResult),
+    onSettled: invalidate,
   })
 }
 
-/** PROPOSED endpoint: leave a note (or a progress update) on a task or session. */
+/** Leave a note or a progress update on a task or session (graphit_task_note). */
 export function useAddNote() {
   const selection = useSelection()
-  const client = useQueryClient()
+  const invalidate = useInvalidateWork()
   return useMutation({
     mutationFn: (input: { id: string; body: string; kind?: s.CommentKind | 'progress'; next_step?: string }) =>
       post('/api/tasks/note', { selection, input }, s.noteResult),
-    onSettled: () => client.invalidateQueries({ queryKey: ['tasks'] }),
+    onSettled: invalidate,
   })
 }
+
+// ── Code ────────────────────────────────────────────────────────────────────
 
 export type SearchSettings = { mode: s.SearchMode; k: number; metric: 'cosine' | 'l2' | 'dot'; rerank: boolean }
 export const DEFAULT_SEARCH: SearchSettings = { mode: 'hybrid', k: 20, metric: 'cosine', rerank: false }
@@ -144,13 +234,18 @@ export function useAstSearch(query: string, settings: SearchSettings) {
   })
 }
 
-/** Selection for graph endpoints, which accept only project_dir and project_version. */
-function useGraphSelection() {
-  const selection = useSelection()
-  return selection ? { project_dir: selection.project_dir, project_version: selection.project_version } : undefined
+/** One symbol by its entity key: the direct link to a symbol. */
+export function useSymbol(entityKey: string | undefined) {
+  const selection = useGraphSelection()
+  return useQuery({
+    queryKey: ['ast', 'symbol', selection, entityKey],
+    queryFn: ({ signal }) => post('/api/ast/symbol', { selection, entity_key: entityKey }, s.symbol, signal),
+    enabled: !!selection && !!entityKey,
+    select: (data) => data.entity,
+  })
 }
 
-export function useAstSource(entity: s.Entity | undefined) {
+export function useAstSource(entity: { path: string } | undefined) {
   const selection = useSelection()
   return useQuery({
     queryKey: ['ast', 'source', selection, entity?.path],
@@ -159,48 +254,13 @@ export function useAstSource(entity: s.Entity | undefined) {
   })
 }
 
-export function useNeighborhood(entity: s.Entity | undefined) {
+/** What reaches the symbol (incoming) or what it reaches (outgoing) within `depth` hops. */
+export function useReach(entityKey: string | undefined, direction: 'incoming' | 'outgoing', depth: number) {
   const selection = useGraphSelection()
   return useQuery({
-    queryKey: ['ast', 'neighborhood', selection, entity?.entity_key],
-    queryFn: ({ signal }) =>
-      post(
-        '/api/ast/neighborhood',
-        {
-          selection,
-          neighborhood: {
-            anchor_label: entity!.kind,
-            anchor_key: { type: 'string', value: entity!.entity_key },
-            relationship: 'CALLS',
-            limit: 200,
-          },
-        },
-        s.neighborhood,
-        signal,
-      ),
-    enabled: !!selection && !!entity,
-  })
-}
-
-/** Impact = everything that reaches the symbol within two CALLS hops (as the old explorer did). */
-export function useImpact(entity: s.Entity | undefined) {
-  const selection = useGraphSelection()
-  return useQuery({
-    queryKey: ['ast', 'impact', selection, entity?.entity_key],
-    queryFn: ({ signal }) =>
-      post(
-        '/api/ast/query',
-        {
-          selection,
-          query: {
-            query: `MATCH (n:${entity!.kind})-[:CALLS*1..2]->(anchor:${entity!.kind}) WHERE anchor.entity_key = $anchor_key RETURN DISTINCT n LIMIT 100`,
-            parameters: { anchor_key: entity!.entity_key },
-          },
-        },
-        s.queryResult,
-        signal,
-      ),
-    enabled: !!selection && !!entity,
+    queryKey: ['ast', 'impact', selection, entityKey, direction, depth],
+    queryFn: ({ signal }) => post('/api/ast/impact', { selection, entity_key: entityKey, direction, depth }, s.impact, signal),
+    enabled: !!selection && !!entityKey,
   })
 }
 
@@ -209,4 +269,233 @@ export function useCypher() {
   return useMutation({
     mutationFn: (query: string) => post('/api/ast/query', { selection, query: { query } }, s.queryResult),
   })
+}
+
+// ── Memory ──────────────────────────────────────────────────────────────────
+
+export type MemoryScope = 'project' | 'user'
+export type MemoryFilter = { classification?: s.MemoryClass; tag?: string; mandatory?: boolean; important?: boolean }
+
+function memoryBase(scope: MemoryScope) {
+  return scope === 'user' ? '/api/user-memory' : '/api/memory'
+}
+
+/** Project memory sends the project selection; personal memory belongs to the user, not a project. */
+function useMemoryBody(scope: MemoryScope) {
+  const selection = useSelection()
+  return {
+    ready: scope === 'user' || !!selection,
+    body: (input: unknown) => (scope === 'user' ? { input } : { selection, input }),
+    key: scope === 'user' ? 'user' : selection,
+  }
+}
+
+function clean<T extends object>(value: T): T {
+  return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined && v !== '')) as T
+}
+
+export function useMemories(scope: MemoryScope, filter: MemoryFilter, text: string) {
+  const { ready, body, key } = useMemoryBody(scope)
+  const trimmed = text.trim()
+  const semantic = useFeature('semantic_search')
+  return useQuery({
+    queryKey: ['memory', scope, key, filter, trimmed],
+    queryFn: async ({ signal }) => {
+      if (!trimmed) {
+        const list = await post(`${memoryBase(scope)}/list`, body(clean(filter)), s.memoryList, signal)
+        return { state: list.native.state, items: list.native.memories ?? [] }
+      }
+      const found = await post(
+        `${memoryBase(scope)}/search`,
+        body({ text: trimmed, top_k: 50, mode: semantic ? 'hybrid' : 'fts', filter: clean(filter) }),
+        s.memorySearch,
+        signal,
+      )
+      const items = (found.native.hits ?? []).filter((hit) => !hit.deleted).map((hit) => hit.current ?? hit.matched)
+      return { state: found.native.state, items }
+    },
+    enabled: ready,
+    placeholderData: keepPreviousData,
+  })
+}
+
+export function useMemory(scope: MemoryScope, id: string | undefined) {
+  const { ready, body, key } = useMemoryBody(scope)
+  return useQuery({
+    queryKey: ['memory', scope, key, 'get', id],
+    queryFn: ({ signal }) => post(`${memoryBase(scope)}/get`, body({ id }), s.memoryGet, signal),
+    enabled: ready && !!id,
+    select: (data) => data.native.memory ?? null,
+  })
+}
+
+export function useMemoryHistory(scope: MemoryScope, id: string | undefined) {
+  const { ready, body, key } = useMemoryBody(scope)
+  return useQuery({
+    queryKey: ['memory', scope, key, 'history', id],
+    queryFn: ({ signal }) => post(`${memoryBase(scope)}/history`, body({ id }), s.memoryHistory, signal),
+    enabled: ready && !!id,
+    select: (data) => data.native,
+  })
+}
+
+export type MemoryDraft = {
+  title: string
+  body: string
+  classification?: s.MemoryClass
+  mandatory: boolean
+  important: boolean
+  tags: string[]
+}
+
+export function useMemoryWrite(scope: MemoryScope) {
+  const { body } = useMemoryBody(scope)
+  const client = useQueryClient()
+  const invalidate = () => Promise.all([client.invalidateQueries({ queryKey: ['memory', scope] }), client.invalidateQueries({ queryKey: ['now'] })])
+  const base = memoryBase(scope)
+  return {
+    create: useMutation({
+      mutationFn: (draft: MemoryDraft) => post(`${base}/create`, body({ ...clean(draft), references: [] }), s.memoryWrite),
+      onSettled: invalidate,
+    }),
+    update: useMutation({
+      mutationFn: ({ id, ...draft }: MemoryDraft & { id: string }) => post(`${base}/update`, body({ id, ...clean(draft) }), s.memoryWrite),
+      onSettled: invalidate,
+    }),
+    remove: useMutation({
+      mutationFn: (id: string) => post(`${base}/delete`, body({ id }), s.memoryWrite),
+      onSettled: invalidate,
+    }),
+  }
+}
+
+// ── Docs (Knowledge) ────────────────────────────────────────────────────────
+
+export function useDocHeads() {
+  const selection = useSelection()
+  return useQuery({
+    queryKey: ['docs', 'heads', selection],
+    queryFn: ({ signal }) => post('/api/knowledge/heads', { selection, input: {} }, s.knowledgeHeads, signal),
+    enabled: !!selection,
+    select: (data) => ({ state: data.native.state, heads: data.native.heads ?? [] }),
+  })
+}
+
+export function useDocPage(slug: string | undefined) {
+  const selection = useSelection()
+  return useQuery({
+    queryKey: ['docs', 'page', selection, slug],
+    queryFn: ({ signal }) => post('/api/knowledge/page', { selection, input: { slug } }, s.knowledgePage, signal),
+    enabled: !!selection && !!slug,
+    select: (data) => data.native.page,
+  })
+}
+
+export function useDocSearch(text: string) {
+  const selection = useSelection()
+  const trimmed = text.trim()
+  const semantic = useFeature('semantic_search')
+  return useQuery({
+    queryKey: ['docs', 'search', selection, trimmed, semantic],
+    queryFn: ({ signal }) =>
+      post(
+        '/api/knowledge/search',
+        { selection, input: { query: trimmed, mode: semantic ? 'hybrid' : 'fts', page_size: 20, preview: true } },
+        s.knowledgeSearch,
+        signal,
+      ),
+    enabled: !!selection && trimmed.length > 0,
+    placeholderData: keepPreviousData,
+    select: (data) => data.native.hits ?? [],
+  })
+}
+
+// ── Hub (Broker mode) ───────────────────────────────────────────────────────
+
+/** The Hub provider is the Broker account's provider. */
+function useHubProvider() {
+  return useQuery(sessionQuery).data?.provider
+}
+
+export function useInstalledLibraries() {
+  const enabled = useFeature('hub')
+  return useQuery({
+    queryKey: ['hub', 'libraries'],
+    queryFn: ({ signal }) => post('/api/hub/installed/native', { scope: 'global_installation', offset: 0, limit: 200 }, s.installedLibraries, signal),
+    enabled,
+  })
+}
+
+function useProjectScope() {
+  const selection = useSelection()
+  return selection?.project_id && selection.project_version
+    ? { kind: 'project' as const, project_id: selection.project_id, project_version: selection.project_version }
+    : undefined
+}
+
+export function useInstalledFiles() {
+  const enabled = useFeature('hub')
+  const scope = useProjectScope()
+  return useQuery({
+    queryKey: ['hub', 'files', scope],
+    queryFn: ({ signal }) => post('/api/hub/installed/files', { scope, offset: 0, limit: 200 }, s.installedFiles, signal),
+    enabled: enabled && !!scope,
+  })
+}
+
+export function usePublishers(prefix: string) {
+  const provider = useHubProvider()
+  const trimmed = prefix.trim()
+  return useQuery({
+    queryKey: ['hub', 'publishers', provider, trimmed],
+    queryFn: ({ signal }) =>
+      post('/api/hub/remote/projects', { transport: 'broker', provider, limit: 50, ...(trimmed ? { name_prefix: trimmed } : {}) }, s.publishers, signal),
+    enabled: !!provider,
+    placeholderData: keepPreviousData,
+  })
+}
+
+export function useCatalog(producer: string | undefined) {
+  const provider = useHubProvider()
+  return useQuery({
+    queryKey: ['hub', 'catalog', provider, producer],
+    queryFn: ({ signal }) => post('/api/hub/remote/search', { transport: 'broker', provider, producer, limit: 100 }, s.catalogPage, signal),
+    enabled: !!provider && !!producer,
+  })
+}
+
+export function useHubActions() {
+  const provider = useHubProvider()
+  const scope = useProjectScope()
+  const client = useQueryClient()
+  const invalidate = () => client.invalidateQueries({ queryKey: ['hub'] })
+  return {
+    install: useMutation({
+      mutationFn: ({ producer, artifact, binding }: { producer: string; artifact: s.CatalogArtifact; binding: s.NativeBinding }) =>
+        post(
+          '/api/hub/files/install',
+          {
+            selection: { transport: 'broker', provider, producer, artifact_type: artifact.artifact_type, id: artifact.id, version: 'latest', exact: false },
+            scope,
+            binding,
+          },
+          s.hubOutcome,
+        ),
+      onSettled: invalidate,
+    }),
+    update: useMutation({
+      mutationFn: (file: s.InstalledFile) =>
+        post('/api/hub/files/update', { scope, artifact_type: file.artifact_type, id: file.id, ...bindingOf(file) }, s.hubOutcome),
+      onSettled: invalidate,
+    }),
+    remove: useMutation({
+      mutationFn: (file: s.InstalledFile) =>
+        post('/api/hub/files/remove', { scope, artifact_type: file.artifact_type, id: file.id, version: file.version, ...bindingOf(file) }, s.hubOutcome),
+      onSettled: invalidate,
+    }),
+  }
+}
+
+function bindingOf(file: s.InstalledFile) {
+  return file.target.kind === 'native_binding' ? { binding: file.target.binding } : {}
 }

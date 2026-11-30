@@ -35,8 +35,12 @@ const LANGUAGE: Record<string, string> = {
   kt: 'kotlin',
 }
 
+const NAMES = new Set(Object.values(LANGUAGE))
+
+/** Prism language for a file path or a fenced block's language name. */
 function languageOf(path: string): string {
-  return LANGUAGE[path.split('.').pop()?.toLowerCase() ?? ''] ?? 'clike'
+  const ext = path.split('.').pop()?.toLowerCase() ?? ''
+  return LANGUAGE[ext] ?? (NAMES.has(ext) ? ext : 'clike')
 }
 
 /**
@@ -50,6 +54,7 @@ export function CodeView({
   highlight,
   label,
   className,
+  numbered = true,
 }: {
   code: string
   path: string
@@ -57,6 +62,8 @@ export function CodeView({
   highlight?: { start: number; end: number }
   label: string
   className?: string
+  /** Line numbers in a gutter; off for short snippets in prose. */
+  numbered?: boolean
 }) {
   const scroller = useRef<HTMLDivElement>(null)
   const target = useRef<HTMLDivElement>(null)
@@ -90,6 +97,7 @@ export function CodeView({
                   {...lineProps}
                   className={cn(lineClass, 'flex', inRange && 'bg-code-highlight')}
                 >
+                  {numbered && (
                   <span
                     aria-hidden
                     className={cn(
@@ -99,6 +107,7 @@ export function CodeView({
                   >
                     {number}
                   </span>
+                  )}
                   <span className="pl-4 pr-6">
                     {line.map((token, key) => (
                       <span key={key} {...getTokenProps({ token })} />

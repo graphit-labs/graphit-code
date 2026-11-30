@@ -1,11 +1,12 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { ArrowDownLeft, ArrowUpRight, Waypoints } from 'lucide-react'
-import { useAstSource, useImpact, useNeighborhood } from '@/api/queries'
-import type { Entity, GraphNode, QueryResult } from '@/api/schemas'
+import { useAstSource, useReach } from '@/api/queries'
+import type { Impact, SymbolEntity } from '@/api/schemas'
 import { Badge } from '@/components/ui/badge'
 import { CopyButton } from '@/components/ui/copy-button'
+import { Segmented, SegmentedItem } from '@/components/ui/segmented'
 import { Skeleton, SkeletonList } from '@/components/ui/skeleton'
 import { ErrorState } from '@/components/ui/states'
 import { errorMessage } from '@/lib/errors'
@@ -13,10 +14,8 @@ import { CodeView } from './CodeView'
 import { symbolPath } from './paths'
 import { SymbolIcon } from './SymbolIcon'
 
-type Ref = { key: string; name: string; path: string; line: number | null; kind: string }
-
 /** A symbol: its source with line numbers next to callers, callees and impact. */
-export function SymbolView({ entity, query }: { entity: Entity; query: string }) {
+export function SymbolView({ entity, query }: { entity: SymbolEntity; query: string }) {
   const { t } = useTranslation()
   const lines = entity.start_line ? `${entity.start_line}${entity.end_line && entity.end_line !== entity.start_line ? `–${entity.end_line}` : ''}` : null
   const location = `${entity.path}${entity.start_line ? `:${entity.start_line}` : ''}`
@@ -47,7 +46,7 @@ export function SymbolView({ entity, query }: { entity: Entity; query: string })
   )
 }
 
-function Source({ entity }: { entity: Entity }) {
+function Source({ entity }: { entity: SymbolEntity }) {
   const { t } = useTranslation()
   const source = useAstSource(entity)
   if (source.isPending) {
@@ -75,67 +74,44 @@ function Source({ entity }: { entity: Entity }) {
   )
 }
 
-function fromNode(node: GraphNode): Ref {
-  const prop = (name: string) => {
-    const value = node.properties.find((p) => p.name === name)?.value
-    return value && 'value' in value ? String(value.value) : null
-  }
-  const line = prop('line_number')
-  return { key: node.primary_key.value.value, name: prop('name') ?? node.primary_key.value.value, path: prop('path') ?? '', line: line ? Number(line) : null, kind: node.label }
-}
+const DEPTHS = [1, 2, 3] as const
 
-function fromQuery(result: QueryResult): Ref[] {
-  return result.rows.flatMap((row) => {
-    const cell = row[0]
-    if (cell?.type !== 'NODE') return []
-    const value = cell.value as { label?: { value?: string }; properties?: { value?: Record<string, { value?: string }> } }
-    const props = value.properties?.value ?? {}
-    const key = props.entity_key?.value ?? props.uid?.value
-    if (!key) return []
-    const line = props.line_number?.value
-    return [{ key, name: props.name?.value ?? key, path: props.path?.value ?? '', line: line ? Number(line) : null, kind: value.label?.value ?? '' }]
-  })
-}
-
-function Relations({ entity, query }: { entity: Entity; query: string }) {
+function Relations({ entity, query }: { entity: SymbolEntity; query: string }) {
   const { t } = useTranslation()
-  const hood = useNeighborhood(entity)
-  const impact = useImpact(entity)
-
-  const anchor = hood.data?.anchor
-  const same = (a: { table: number; row: string }, b?: { table: number; row: string }) => !!b && a.table === b.table && a.row === b.row
-  const node = (id: { table: number; row: string }) => hood.data?.nodes.find((n) => same(n.id, id))
-  const callers = (hood.data?.edges ?? []).filter((e) => same(e.to, anchor)).flatMap((e) => (node(e.from) ? [fromNode(node(e.from)!)] : []))
-  const callees = (hood.data?.edges ?? []).filter((e) => same(e.from, anchor)).flatMap((e) => (node(e.to) ? [fromNode(node(e.to)!)] : []))
-
+  const [depth, setDepth] = useState<number>(2)
+  const callers = useReach(entity.entity_key, 'incoming', 1)
+  const callees = useReach(entity.entity_key, 'outgoing', 1)
+  const impact = useReach(entity.entity_key, 'incoming', depth)
+  // Projects whose languages produce no call graph say so once instead of three empty lists.
+  if (callers.data?.status === 'no_relations') {
+    return (
+      <aside aria-label={t('code.relations')} className="h-fit rounded-lg border bg-surface p-4 text-sm text-fg-muted">
+        <p className="mb-1 font-medium text-fg">{t('code.noGraph.title')}</p>
+        <p>{t('code.noGraph.body')}</p>
+      </aside>
+    )
+  }
   return (
     <aside aria-label={t('code.relations')} className="grid min-w-0 grid-cols-1 content-start gap-4">
-      <RelationList
-        title={t('code.callers')}
-        hint={t('code.callersHint')}
-        icon={<ArrowDownLeft />}
-        state={hood}
-        items={callers}
-        empty={t('code.noCallers')}
-        query={query}
-      />
-      <RelationList
-        title={t('code.callees')}
-        hint={t('code.calleesHint')}
-        icon={<ArrowUpRight />}
-        state={hood}
-        items={callees}
-        empty={t('code.noCallees')}
-        query={query}
-      />
+      <RelationList title={t('code.callers')} hint={t('code.callersHint')} icon={<ArrowDownLeft />} state={callers} empty={t('code.noCallers')} query={query} />
+      <RelationList title={t('code.callees')} hint={t('code.calleesHint')} icon={<ArrowUpRight />} state={callees} empty={t('code.noCallees')} query={query} />
       <RelationList
         title={t('code.impact')}
-        hint={t('code.impactHint')}
+        hint={t('code.impactHint', { count: depth })}
         icon={<Waypoints />}
         state={impact}
-        items={impact.data ? fromQuery(impact.data) : []}
         empty={t('code.noImpact')}
         query={query}
+        showDistance
+        control={
+          <Segmented aria-label={t('code.depth')} value={String(depth)} onValueChange={(value) => setDepth(Number(value))} className="h-7 pointer-coarse:h-11">
+            {DEPTHS.map((d) => (
+              <SegmentedItem key={d} value={String(d)} aria-label={t('code.hops', { count: d })} className="px-2 tabular">
+                {d}
+              </SegmentedItem>
+            ))}
+          </Segmented>
+        }
       />
     </aside>
   )
@@ -146,21 +122,24 @@ function RelationList({
   hint,
   icon,
   state,
-  items,
   empty,
   query,
+  control,
+  showDistance = false,
 }: {
   title: string
   hint: string
   icon: ReactNode
-  state: { isPending: boolean; isError: boolean; error: unknown; refetch: () => unknown; isFetching: boolean }
-  items: Ref[]
+  state: { data?: Impact; isPending: boolean; isError: boolean; error: unknown; refetch: () => unknown; isFetching: boolean }
   empty: string
   query: string
+  control?: ReactNode
+  showDistance?: boolean
 }) {
   const { t } = useTranslation()
+  const items = state.data?.items ?? []
   return (
-    <section className="rounded-lg border bg-surface">
+    <section className="min-w-0 rounded-lg border bg-surface">
       <header className="flex items-center gap-2 border-b px-3 py-2">
         <span aria-hidden className="text-fg-muted [&_svg]:size-4">
           {icon}
@@ -169,6 +148,7 @@ function RelationList({
           <h2 className="text-base font-semibold">{title}</h2>
           <p className="truncate text-xs text-fg-muted">{hint}</p>
         </div>
+        {control}
         {!state.isPending && !state.isError && <span className="tabular text-sm text-fg-muted">{items.length}</span>}
       </header>
       {state.isPending ? (
@@ -178,17 +158,20 @@ function RelationList({
       ) : items.length === 0 ? (
         <p className="px-3 py-3 text-sm text-fg-muted">{empty}</p>
       ) : (
-        <ul className="max-h-72 overflow-y-auto py-1 scrollbar-thin">
+        <ul className="max-h-72 overflow-y-auto py-1 scrollbar-thin" aria-busy={state.isFetching}>
           {items.map((item) => (
-            <li key={item.key}>
-              <Link to={symbolPath(item.key, query)} className="block px-3 py-1.5 hover:bg-surface-2 focus-visible:-outline-offset-2 pointer-coarse:py-2.5">
-                <span className="flex items-center gap-2">
+            <li key={item.entity_key}>
+              <Link to={symbolPath(item.entity_key, query)} className="block px-3 py-1.5 hover:bg-surface-2 focus-visible:-outline-offset-2 pointer-coarse:py-2.5">
+                <span className="flex min-w-0 items-center gap-2">
                   <SymbolIcon kind={item.kind} className="size-3.5 shrink-0 text-fg-subtle" />
-                  <span className="truncate font-mono text-sm font-medium">{item.name}</span>
+                  <span className="min-w-0 flex-1 truncate font-mono text-sm font-medium">{item.name}</span>
+                  {showDistance && item.distance && item.distance > 1 ? (
+                    <span className="shrink-0 text-xs text-fg-subtle tabular">{t('code.hops', { count: item.distance })}</span>
+                  ) : null}
                 </span>
                 <span className="block truncate pl-5.5 font-mono text-xs text-fg-muted" title={item.path}>
                   {item.path.split('/').pop()}
-                  {item.line ? `:${item.line}` : ''}
+                  {item.start_line ? `:${item.start_line}` : ''}
                 </span>
               </Link>
             </li>

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { projectsQuery } from '@/api/queries'
+import { projectsQuery, useCapabilities } from '@/api/queries'
 import type { Project } from '@/api/schemas'
 import { storage, store } from '@/lib/utils'
 
@@ -21,9 +21,10 @@ const KEY = 'graphit.project'
 const ProjectContext = createContext<ProjectState | null>(null)
 
 export function ProjectProvider({ children }: { children: ReactNode }) {
-  const query = useQuery(projectsQuery)
+  const caps = useCapabilities()
+  const query = useQuery(projectsQuery(caps.data?.mode))
   const [chosen, setChosen] = useState(() => storage(KEY))
-  const projects = useMemo(() => query.data?.items ?? [], [query.data])
+  const projects = useMemo(() => query.data ?? [], [query.data])
   const project = projects.find((p) => p.id === chosen) ?? projects.find((p) => p.current) ?? projects[0]
 
   const setProject = useCallback((id: string) => {
@@ -33,8 +34,15 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 
   const { refetch } = query
   const value = useMemo<ProjectState>(
-    () => ({ project, projects, loading: query.isPending, error: query.error, retry: () => void refetch(), setProject }),
-    [project, projects, query.isPending, query.error, refetch, setProject],
+    () => ({
+      project,
+      projects,
+      loading: caps.isPending || query.isPending,
+      error: caps.error ?? query.error,
+      retry: () => void (caps.isError ? caps.refetch() : refetch()),
+      setProject,
+    }),
+    [project, projects, caps, query.isPending, query.error, refetch, setProject],
   )
   return <ProjectContext.Provider value={value}>{children}</ProjectContext.Provider>
 }

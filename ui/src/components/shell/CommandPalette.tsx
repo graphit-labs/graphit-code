@@ -3,9 +3,9 @@ import { useNavigate } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
 import { Dialog as DialogPrimitive } from 'radix-ui'
-import { FolderGit2, ListChecks, Moon, Search, Sun } from 'lucide-react'
+import { Brain, FileText, FolderGit2, ListChecks, Moon, Search, Sun } from 'lucide-react'
 import { post } from '@/api/client'
-import { useCapabilities, useSelection, useSessionHeads } from '@/api/queries'
+import { useCapabilities, useDocHeads, useMemories, useSelection, useSessionHeads } from '@/api/queries'
 import { astSearch } from '@/api/schemas'
 import { visibleNav } from '@/app/nav'
 import { usePalette } from '@/app/palette'
@@ -40,7 +40,7 @@ function filter(value: string, search: string, keywords?: string[]): number {
   return words.every((word) => new RegExp(`(^|[\\s/_.:-])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(haystack)) ? 1 : 0.5
 }
 
-/** Ctrl/Cmd+K: go to an area, switch project, open a session, or jump to a symbol. */
+/** Ctrl/Cmd+K: go to an area, switch project, or open a session, symbol, memory or doc page. */
 export function CommandPalette() {
   const { t } = useTranslation()
   const { open, setOpen } = usePalette()
@@ -52,6 +52,8 @@ export function CommandPalette() {
   const sessions = useSessionHeads()
   const selection = useSelection()
   const { resolved, setPreference } = useTheme()
+  const docs = useDocHeads()
+  const memories = useMemories('project', {}, deferred.length >= 2 ? deferred : '')
 
   // Quick text search over symbol names while the palette is open.
   const symbols = useQuery({
@@ -128,6 +130,34 @@ export function CommandPalette() {
                   >
                     <ListChecks />
                     <span className="truncate">{session.title}</span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            )}
+
+            {(memories.data?.items.length ?? 0) > 0 && (
+              <CommandGroup heading={t('palette.memories')}>
+                {memories.data!.items.slice(0, 6).map((memory) => (
+                  <CommandItem
+                    key={memory.id}
+                    value={`memory ${memory.title} ${memory.id}`}
+                    keywords={deferred ? [deferred] : undefined}
+                    onSelect={() => run(() => navigate(`/memory/project/${memory.id}`))}
+                  >
+                    <Brain />
+                    <span className="truncate">{memory.title}</span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            )}
+
+            {(docs.data?.heads.length ?? 0) > 0 && (
+              <CommandGroup heading={t('palette.docs')}>
+                {docs.data!.heads.slice(0, deferred ? 200 : 6).map((head) => (
+                  <CommandItem key={head.slug} value={`doc ${head.title} ${head.source_path ?? ''}`} onSelect={() => run(() => navigate(`/docs/${encodeURIComponent(head.slug)}`))}>
+                    <FileText />
+                    <span className="truncate">{head.title}</span>
+                    {head.source_path && <span className="ml-auto min-w-0 truncate font-mono text-xs text-fg-muted">{head.source_path}</span>}
                   </CommandItem>
                 ))}
               </CommandGroup>

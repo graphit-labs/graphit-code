@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next'
-import { Bot, CheckCircle2, Circle, CircleDashed, CircleSlash, Flag, Lock } from 'lucide-react'
+import { Bot, CheckCircle2, Circle, CircleDashed, CircleSlash, CircleUser, Flag, Lock, User } from 'lucide-react'
+import { useActor } from '@/api/actors'
 import type { TaskStatus } from '@/api/schemas'
 import { Badge } from '@/components/ui/badge'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -55,20 +56,24 @@ export function BlockedBadge() {
   )
 }
 
-/**
- * Who did something. The daemon only knows actor ids (ULIDs) today, so this shows a short,
- * stable tag; the full id is in the tooltip.
- */
+/** Who did something: a name and whether it is a person or an agent, from the server's actor map. */
 export function Actor({ id, className }: { id?: string | null; className?: string }) {
   const { t } = useTranslation()
+  const info = useActor(id)
   if (!id) return <span className={cn('text-fg-subtle', className)}>{t('actor.nobody')}</span>
+  const Icon = info?.kind === 'person' ? User : info?.kind === 'agent' ? Bot : CircleUser
+  const name = info?.kind === 'agent' && info.name === 'Local agents' ? t('actor.localAgents') : info?.name
   return (
-    <Tooltip content={<span className="font-mono">{id}</span>}>
-      <span className={cn('inline-flex min-w-0 items-center gap-1 text-fg-muted', className)}>
-        <Bot aria-hidden className="size-3.5 shrink-0" />
-        <span className="truncate">
-          {t('actor.agent')} <span className="font-mono text-xs">·{shortId(id)}</span>
+    <Tooltip
+      content={
+        <span>
+          {info ? t(`actor.kind.${info.kind}`) : t('actor.kind.unknown')} · <span className="font-mono">{shortId(id, 8)}</span>
         </span>
+      }
+    >
+      <span className={cn('inline-flex min-w-0 items-center gap-1 text-fg-muted', className)}>
+        <Icon aria-hidden className="size-3.5 shrink-0" />
+        <span className="truncate">{name ?? `${t('actor.kind.unknown')} ·${shortId(id)}`}</span>
       </span>
     </Tooltip>
   )

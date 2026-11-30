@@ -1,12 +1,16 @@
 import { createBrowserRouter, Navigate, type RouteObject } from 'react-router'
 import { AppShell } from '@/components/shell/AppShell'
-import { ComingSoon } from '@/features/ComingSoon'
 import { NotFound, RouteError } from '@/features/RouteError'
 import { NowPage } from '@/features/now/NowPage'
 import { WorkPage } from '@/features/work/WorkPage'
 import { CodePage } from '@/features/code/CodePage'
+import { MemoryPage } from '@/features/memory/MemoryPage'
+import { DocsPage } from '@/features/docs/DocsPage'
+import { HubPage } from '@/features/hub/HubPage'
+import { StatusPage } from '@/features/status/StatusPage'
 import { CapabilityGate } from './CapabilityGate'
 
+// The daemon serves the page for exactly these paths (crates/graphit-app/src/foreground_ui.rs).
 export const routes: RouteObject[] = [
   {
     element: <AppShell />,
@@ -19,17 +23,19 @@ export const routes: RouteObject[] = [
       { path: 'work/tasks/:taskId', element: <WorkPage /> },
       { path: 'code', element: <CodePage /> },
       { path: 'code/symbol/:entityKey', element: <CodePage /> },
-      { path: 'memory', element: <ComingSoon area="memory" /> },
-      { path: 'docs', element: <ComingSoon area="docs" /> },
-      {
-        path: 'hub',
+      { path: 'memory', element: <MemoryPage /> },
+      { path: 'memory/:scope/:memoryId', element: <MemoryPage /> },
+      { path: 'docs', element: <DocsPage /> },
+      { path: 'docs/:slug', element: <DocsPage /> },
+      ...['hub', 'hub/:section'].map((path) => ({
+        path,
         element: (
           <CapabilityGate feature="hub">
-            <ComingSoon area="hub" />
+            <HubPage />
           </CapabilityGate>
         ),
-      },
-      { path: 'status', element: <ComingSoon area="status" /> },
+      })),
+      { path: 'status', element: <StatusPage /> },
       { path: '*', element: <NotFound /> },
     ],
   },

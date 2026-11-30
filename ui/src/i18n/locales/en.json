@@ -11,7 +11,10 @@
     "error": {
       "title": "Something went wrong",
       "unexpected": "This page hit an unexpected error"
-    }
+    },
+    "edit": "Edit",
+    "delete": "Delete",
+    "save": "Save"
   },
   "errors": {
     "network": "Graphit isn't answering. Check that the daemon is running, then retry.",
@@ -25,7 +28,14 @@
     "runtime_unavailable": "The daemon isn't ready yet. Wait a moment and retry.",
     "model_disabled": "The embedding model is turned off.",
     "model_unavailable": "The embedding model isn't installed.",
-    "invalid_arguments": "The daemon rejected this request."
+    "invalid_arguments": "The daemon rejected this request.",
+    "memory_not_found": "This memory no longer exists.",
+    "symbol_not_found": "This symbol isn't in the index anymore.",
+    "ast_unavailable": "The code index can't answer right now. It may still be building.",
+    "configuration_unavailable": "Graphit couldn't read its configuration.",
+    "supervisor_unavailable": "This project isn't being watched right now, so it can't be rescanned.",
+    "authentication_or_permission_denied": "You don't have permission to do this.",
+    "invalid_native_input": "The daemon rejected this change."
   },
   "nav": {
     "label": "Main",
@@ -103,7 +113,9 @@
     "lightTheme": "Use light theme",
     "hintMove": "move",
     "hintOpen": "open",
-    "hintClose": "close"
+    "hintClose": "close",
+    "memories": "Memories",
+    "docs": "Docs"
   },
   "status": {
     "open": "Open",
@@ -112,8 +124,13 @@
     "cancelled": "Cancelled"
   },
   "actor": {
-    "agent": "Agent",
-    "nobody": "Unassigned"
+    "nobody": "Unassigned",
+    "localAgents": "Local agents",
+    "kind": {
+      "person": "Person",
+      "agent": "Agent",
+      "unknown": "Actor"
+    }
   },
   "now": {
     "title": "Now",
@@ -381,7 +398,6 @@
     "callees": "Calls",
     "calleesHint": "Code this calls",
     "impact": "Impact",
-    "impactHint": "Everything that reaches this within two calls",
     "noCallers": "Nothing in the index calls this.",
     "noCallees": "This doesn't call anything in the index.",
     "noImpact": "Changing this affects nothing else in the index.",
@@ -414,18 +430,271 @@
       "idleBody": "Pick an example to start from, or write your own.",
       "resultCaption_one": "{{count}} row",
       "resultCaption_other": "{{count}} rows"
+    },
+    "impactHint_one": "Everything that reaches this within one hop",
+    "impactHint_other": "Everything that reaches this within {{count}} hops",
+    "depth": "Hops to follow",
+    "hops_one": "{{count}} hop",
+    "hops_other": "{{count}} hops",
+    "noGraph": {
+      "title": "No call graph for this language yet",
+      "body": "The index has this symbol and its source, but no calls or references between symbols in this project. Callers, calls and impact appear when the project's languages provide them."
     }
-  },
-  "soon": {
-    "memory": "Recall and curate what agents remember: project and personal memories in one place, with clear Mandatory and Important badges, edits, and readable history.",
-    "docs": "Read and search this project's docs wiki, see lint findings and the change log, and ask questions when an agent is set up.",
-    "hub": "Search shared context across publishers, see everything installed in one view, and update or remove it.",
-    "status": "Daemon health, index progress with rescan, embedding and rerank models, and the MCP snippet to connect an agent.",
-    "note": "Coming in the build phase.",
-    "back": "Back to Now"
   },
   "notFound": {
     "title": "This page doesn't exist",
     "body": "The link may be old, or this area isn't available here."
+  },
+  "memory": {
+    "title": "Memory",
+    "new": "New memory",
+    "back": "Memory",
+    "scope": "Whose memories",
+    "scopes": {
+      "project": "This project",
+      "user": "Personal"
+    },
+    "search": "Search memories",
+    "markers": "Markers",
+    "marker": {
+      "all": "All",
+      "mandatory": "Mandatory",
+      "important": "Important"
+    },
+    "classification": "Kind",
+    "anyKind": "Any kind",
+    "noKind": "No kind",
+    "class": {
+      "fact": "Fact",
+      "skill": "Skill",
+      "tension": "Tension",
+      "decision": "Decision",
+      "convention": "Convention",
+      "correction": "Correction"
+    },
+    "removeTag": "Stop filtering by #{{tag}}",
+    "listLabel": "Memories",
+    "clearFilters": "Clear filters",
+    "empty": {
+      "filtered": "No memories match these filters",
+      "project": {
+        "title": "No project memories yet",
+        "body": "Agents save decisions, conventions and corrections here as they work. You can add one too."
+      },
+      "user": {
+        "title": "No personal memories yet",
+        "body": "Personal memories follow you across projects: your preferences and habits."
+      }
+    },
+    "pick": {
+      "title": "Pick a memory",
+      "body": "Its full text, who wrote it and how it changed appear here."
+    },
+    "gone": {
+      "title": "This memory no longer exists",
+      "body": "It may have been deleted by an agent or from another window."
+    },
+    "updatedBy": "Updated by",
+    "tags": "Tags",
+    "history": {
+      "title": "Earlier versions",
+      "none": "No earlier versions.",
+      "unchanged": "Unchanged since it was written by"
+    },
+    "delete": {
+      "title": "Delete this memory?",
+      "impact": {
+        "project": "Agents working on this project will no longer recall it.",
+        "user": "Your agents will no longer recall it in any project."
+      },
+      "impactMandatory": "It is mandatory: agents get it at the start of every session. They will stop receiving it.",
+      "done": "Memory deleted",
+      "failed": "The memory wasn't deleted"
+    },
+    "editor": {
+      "newTitle": "New memory",
+      "editTitle": "Edit memory",
+      "scope": {
+        "project": "Agents working on this project will recall it.",
+        "user": "Your agents will recall it in every project."
+      },
+      "title": "Title",
+      "body": "Text",
+      "bodyHint": "Markdown is supported.",
+      "tagsHint": "Separate tags with commas.",
+      "required": "Required",
+      "mandatoryHint": "Given to agents at the start of every session.",
+      "importantHint": "Ranked first when agents search.",
+      "create": "Create",
+      "created": "Memory created",
+      "saved": "Memory saved",
+      "failed": "The memory wasn't saved"
+    }
+  },
+  "docs": {
+    "title": "Docs",
+    "back": "Docs",
+    "search": "Search docs",
+    "results": "Search results",
+    "noResults": "No page mentions “{{query}}”",
+    "rootDomain": "Project",
+    "empty": {
+      "title": "No docs yet",
+      "body": "Graphit reads the project's docs folder and README. Add markdown there and it appears here."
+    },
+    "pick": {
+      "title": "Pick a page",
+      "body": "Pages are grouped by the folder they live in. Search finds words across all of them."
+    },
+    "gone": {
+      "title": "This page isn't in the docs anymore",
+      "body": "Its file may have been moved or deleted."
+    },
+    "copyPath": "Copy file path",
+    "updated": "Updated",
+    "pager": "Previous and next page",
+    "ask": {
+      "open": "Ask the docs",
+      "question": "Question",
+      "model": "Model",
+      "modelHint": "The model your agent CLI should use.",
+      "submit": "Ask",
+      "thinking_one": "Reading the docs… ({{count}} step)",
+      "thinking_other": "Reading the docs… ({{count}} steps)",
+      "sources": "Sources:"
+    }
+  },
+  "health": {
+    "title": "Status",
+    "description": "Whether Graphit is running, your projects are indexed and the models work, and how to connect an agent.",
+    "copyCommand": "Copy command",
+    "daemon": {
+      "title": "Daemon",
+      "down": "The daemon isn't answering",
+      "state": "State",
+      "states": {
+        "running": "Running",
+        "stopping": "Stopping"
+      },
+      "version": "Version",
+      "pid": "Process"
+    },
+    "index": {
+      "title": "Indexing",
+      "none": "No project on this machine is indexed yet. Run graphit init in a project.",
+      "rescan": "Rescan",
+      "requested": "Rescan requested",
+      "failed": "The rescan wasn't requested",
+      "phase": {
+        "ast": {
+          "source_graph": "Code graph",
+          "lexical": "Code search",
+          "embeddings": "Code meaning search"
+        },
+        "knowledge": {
+          "documents_lexical": "Docs search",
+          "embeddings": "Docs meaning search"
+        }
+      },
+      "state": {
+        "completed": "Up to date",
+        "running": "Indexing",
+        "pending": "Queued",
+        "failed": "Failed",
+        "no_corpus": "Nothing to index",
+        "unobserved": "Not run yet",
+        "models_unavailable": "Needs the embedding model"
+      }
+    },
+    "models": {
+      "title": "Models",
+      "none": "No local model is installed. Search by names and text works without one; meaning search needs the embedding model.",
+      "task": {
+        "embedding": "Embeddings (meaning search)",
+        "rerank": "Rerank (sharper top results)"
+      },
+      "idle": "Not used yet",
+      "idleHint": "It loads the first time a search needs it.",
+      "working": "Working",
+      "failing": "Failing",
+      "device": "Last run on {{device}}",
+      "lastError": "Last call failed ({{error}})"
+    },
+    "dream": {
+      "title": "Dream",
+      "about": "While you're away, Dream lets an agent tidy this project's memories and docs.",
+      "enabled": "Dream",
+      "on": "On",
+      "off": "Off",
+      "worker": "Worker",
+      "attached": "Connected",
+      "detached": "Not connected",
+      "idle": "Starts after",
+      "max": "Runs at most",
+      "minutes_one": "{{count}} minute",
+      "minutes_other": "{{count}} minutes"
+    },
+    "connect": {
+      "title": "Connect an agent",
+      "sync": "In a project, this sets up MCP, skills and hooks for your agents:",
+      "manual": "Or add Graphit to your agent's MCP configuration by hand:",
+      "copy": "Copy MCP configuration"
+    }
+  },
+  "hub": {
+    "title": "Hub",
+    "description": "Shared context from your organisation: what is installed here, and the catalogue to add more.",
+    "sections": "Hub sections",
+    "kind": {
+      "skill": "Skill",
+      "command": "Command",
+      "workflow": "Workflow",
+      "agent": "Agent",
+      "rule": "Rule",
+      "mcp": "MCP server",
+      "language": "Language",
+      "power": "Power",
+      "ast": "Code index",
+      "knowledge": "Docs"
+    },
+    "installed": {
+      "tab": "Installed",
+      "files": "For this project",
+      "filesHint": "Skills, commands, agents and rules your agents use in this project.",
+      "libraries": "On this machine",
+      "librariesHint": "Code indexes, docs and languages installed for every project. Agents can search them.",
+      "noFiles": "Nothing installed for this project",
+      "noFilesBody": "Install skills and commands your team shares from the catalogue.",
+      "noLibraries": "No shared libraries on this machine",
+      "noLibrariesBody": "Install code indexes and docs with graphit hub install-native.",
+      "forAgent": "For {{agent}}",
+      "allAgents": "every agent",
+      "update": "Update",
+      "updated": "Updated to the latest version",
+      "updateFailed": "The update didn't finish",
+      "remove": "Remove",
+      "removeTitle": "Remove {{name}}?",
+      "removeImpact": "Its files are removed from this project and {{agent}} stops using it. You can install it again from the catalogue.",
+      "removed": "Removed",
+      "removeFailed": "It wasn't removed"
+    },
+    "catalog": {
+      "tab": "Catalogue",
+      "browse": "Browse the catalogue",
+      "publishers": "Publishers",
+      "findPublisher": "Find a publisher",
+      "noPublishers": "No publisher matches.",
+      "artifacts": "Artifacts",
+      "installFor": "Install for",
+      "pick": {
+        "title": "Pick a publisher",
+        "body": "Each team or project that shares context is a publisher. Their artifacts appear here."
+      },
+      "empty": "This publisher hasn't shared anything yet",
+      "install": "Install",
+      "installed": "Installed",
+      "installFailed": "It wasn't installed",
+      "cliOnly": "Installed for every project with {{command}}."
+    }
   }
 }

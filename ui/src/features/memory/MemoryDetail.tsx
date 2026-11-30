@@ -1,0 +1,167 @@
+import { useState } from 'react'
+import { Link, useNavigate } from 'react-router'
+import { useTranslation } from 'react-i18next'
+import { History, Pencil, SearchX, Trash2 } from 'lucide-react'
+import { ApiError } from '@/api/client'
+import { useFeature, useMemory, useMemoryHistory, useMemoryWrite, type MemoryScope } from '@/api/queries'
+import type { Memory } from '@/api/schemas'
+import { Actor } from '@/components/domain'
+import { Markdown } from '@/components/markdown'
+import { SectionTitle } from '@/components/page'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { RelativeTime } from '@/components/ui/relative-time'
+import { SkeletonList } from '@/components/ui/skeleton'
+import { EmptyState, ErrorState } from '@/components/ui/states'
+import { useToast } from '@/components/ui/toast'
+import { errorMessage } from '@/lib/errors'
+import { MemoryBadges } from './MemoryBadges'
+import { MemoryEditor } from './MemoryEditor'
+
+/** One memory: its text, who wrote it, how it changed, and the edit and delete actions. */
+export function MemoryDetail({ scope, id }: { scope: MemoryScope; id: string }) {
+  const { t } = useTranslation()
+  const memory = useMemory(scope, id)
+  const writable = useFeature('memory_write')
+  const [editing, setEditing] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+
+  if (memory.isPending) return <SkeletonList rows={6} label={t('common.loading')} />
+  if (memory.isError && !(memory.error instanceof ApiError && memory.error.status === 404)) {
+    return <ErrorState message={errorMessage(memory.error, t)} onRetry={() => void memory.refetch()} retrying={memory.isFetching} />
+  }
+  if (!memory.data) {
+    return (
+      <EmptyState icon={<SearchX />} title={t('memory.gone.title')}>
+        {t('memory.gone.body')}
+      </EmptyState>
+    )
+  }
+  const item = memory.data
+  return (
+    <article className="grid gap-6">
+      <header className="grid gap-2">
+        <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+          <h1 className="min-w-0 flex-1 basis-64 break-words text-xl font-semibold tracking-tight">{item.title}</h1>
+          {writable && (
+            <div className="flex gap-2">
+              <Button variant="secondary" size="sm" onClick={() => setEditing(true)}>
+                <Pencil />
+                {t('common.edit')}
+              </Button>
+              <Button variant="ghost" size="sm" className="text-danger hover:bg-danger-soft" onClick={() => setDeleting(true)}>
+                <Trash2 />
+                {t('common.delete')}
+              </Button>
+            </div>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <MemoryBadges memory={item} />
+        </div>
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-fg-muted">
+          {t('memory.updatedBy')} <Actor id={item.updated_by} /> <span aria-hidden>·</span> <RelativeTime value={item.updated_at} />
+        </p>
+      </header>
+
+      <Card className="p-5">
+        <Markdown>{item.body}</Markdown>
+      </Card>
+
+      {item.tags.length > 0 && (
+        <section aria-labelledby="memory-tags">
+          <SectionTitle id="memory-tags">{t('memory.tags')}</SectionTitle>
+          <div className="flex flex-wrap gap-2">
+            {item.tags.map((tag) => (
+              <Link key={tag} to={`/memory?${new URLSearchParams({ ...(scope === 'user' ? { scope } : {}), tag })}`} className="rounded-md border bg-surface px-2 py-1 text-sm hover:border-border-strong">
+                #{tag}
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <Revisions scope={scope} id={id} />
+
+      {editing && <MemoryEditor scope={scope} memory={item} open onOpenChange={setEditing} />}
+      <DeleteMemory scope={scope} memory={item} open={deleting} onOpenChange={setDeleting} />
+    </article>
+  )
+}
+
+function DeleteMemory({ scope, memory, open, onOpenChange }: { scope: MemoryScope; memory: Memory; open: boolean; onOpenChange: (open: boolean) => void }) {
+  const { t } = useTranslation()
+  const { remove } = useMemoryWrite(scope)
+  const toast = useToast()
+  const navigate = useNavigate()
+  return (
+    <ConfirmDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t('memory.delete.title')}
+      impact={
+        <>
+          <p className="font-medium text-fg">{memory.title}</p>
+          <p className="mt-1">{t(memory.attributes.mandatory ? 'memory.delete.impactMandatory' : `memory.delete.impact.${scope}`)}</p>
+        </>
+      }
+      confirmLabel={t('common.delete')}
+      pending={remove.isPending}
+      onConfirm={() =>
+        remove.mutate(memory.id, {
+          onSuccess: () => {
+            onOpenChange(false)
+            toast({ tone: 'success', title: t('memory.delete.done'), description: memory.title })
+            navigate(`/memory${scope === 'user' ? '?scope=user' : ''}`)
+          },
+          onError: (error) => toast({ tone: 'danger', title: t('memory.delete.failed'), description: errorMessage(error, t) }),
+        })
+      }
+    />
+  )
+}
+
+/** Earlier versions as readable text: what the title and body said, and who changed them. */
+function Revisions({ scope, id }: { scope: MemoryScope; id: string }) {
+  const { t } = useTranslation()
+  const history = useMemoryHistory(scope, id)
+  const revisions = history.data?.revisions ?? []
+  return (
+    <section aria-labelledby="memory-history">
+      <SectionTitle id="memory-history" count={history.data ? revisions.length : undefined}>
+        {t('memory.history.title')}
+      </SectionTitle>
+      {history.isPending ? (
+        <SkeletonList rows={2} label={t('common.loading')} />
+      ) : history.isError ? (
+        <ErrorState compact message={errorMessage(history.error, t)} onRetry={() => void history.refetch()} retrying={history.isFetching} />
+      ) : revisions.length === 0 ? (
+        <p className="flex items-center gap-2 text-sm text-fg-muted">
+          <History aria-hidden className="size-4" />
+          {history.data?.creation ? (
+            <span className="flex flex-wrap items-center gap-1">
+              {t('memory.history.unchanged')} <Actor id={history.data.creation.actor} />
+            </span>
+          ) : (
+            t('memory.history.none')
+          )}
+        </p>
+      ) : (
+        <ol className="grid gap-3">
+          {[...revisions].reverse().map((revision) => (
+            <li key={revision.revision}>
+              <Card className="p-4">
+                <p className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-fg-muted">
+                  <Actor id={revision.updated_by} /> <span aria-hidden>·</span> <RelativeTime value={revision.updated_at} />
+                </p>
+                <p className="font-medium">{revision.title}</p>
+                <p className="mt-1 line-clamp-4 whitespace-pre-wrap text-sm text-fg-muted">{revision.body}</p>
+              </Card>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  )
+}

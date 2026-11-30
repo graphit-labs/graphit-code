@@ -2,10 +2,15 @@ import { z } from 'zod'
 
 /*
  * Shapes of the daemon's UI API, validated at the boundary.
- * Paths and fields follow crates/graphit-app (source_server/local_ui.rs, task_protocol/output.rs,
- * graph_server, project_now.rs). Objects are loose: extra fields are tolerated, missing required
- * ones fail. Proposed endpoints (not in the daemon yet) are marked PROPOSED.
+ * Paths and fields follow crates/graphit-app (source_server/local_ui.rs and local_ui/api.rs,
+ * task_protocol/output.rs, graph_server, project_now.rs, foreground_memory, foreground_knowledge).
+ * Objects are loose: extra fields are tolerated, missing required ones fail.
  */
+
+/** Who an actor id names. Replies that mention actor ids carry this map next to the data. */
+export const actorInfo = z.object({ name: z.string(), kind: z.enum(['person', 'agent', 'unknown']) })
+export type ActorInfo = z.infer<typeof actorInfo>
+export const actors = z.record(z.string(), actorInfo)
 
 export const selection = z.object({
   project_dir: z.string().optional(),
@@ -14,7 +19,7 @@ export const selection = z.object({
 })
 export type Selection = z.infer<typeof selection>
 
-// PROPOSED: GET /api/capabilities. The UI shows only what the server says is available.
+// GET /api/capabilities. The UI shows only what the server says is available.
 export const capabilities = z.object({
   mode: z.enum(['local', 'broker']),
   features: z.object({
@@ -22,7 +27,9 @@ export const capabilities = z.object({
     live: z.boolean(),
     ask: z.boolean(),
     dream: z.boolean(),
+    status: z.boolean(),
     task_write: z.boolean(),
+    memory_write: z.boolean(),
     semantic_search: z.boolean(),
   }),
 })
@@ -52,6 +59,60 @@ export const projectsPage = z.object({ items: z.array(project), cursor: z.string
 
 export const daemonStatus = z.object({ pid: z.number(), state: z.enum(['running', 'stopping']) })
 
+/** Broker mode lists projects through the module contexts instead of /api/projects. */
+export const contextsPage = z.object({
+  current: selection.nullable(),
+  contexts: z.array(selection),
+  projects: z.array(z.object({ project_id: z.string(), name: z.string() })).optional(),
+})
+
+// GET /api/status
+const device = z.object({ provider: z.string(), device_id: z.number(), fallback_reason: z.string().nullable() })
+export const modelSlot = z.object({
+  slot: z.string(),
+  task: z.enum(['embedding', 'rerank']),
+  model: z.string(),
+  revision: z.string(),
+  backend: z.string().nullable(),
+  observation: z
+    .object({ at: z.number(), model: z.string(), revision: z.string(), device: device.nullable(), error: z.string().nullable() })
+    .nullable(),
+})
+export type ModelSlot = z.infer<typeof modelSlot>
+export const status = z.object({
+  daemon: z.object({ pid: z.number(), state: z.enum(['running', 'stopping']), version: z.string() }),
+  models: z.object({ configured: z.boolean(), slots: z.array(modelSlot) }),
+})
+export type Status = z.infer<typeof status>
+
+// POST /api/index/status and /api/index/run (index_control.rs)
+const phase = z.object({
+  state: z.string(),
+  observed_at: z.number().nullable().optional(),
+  last_completed_at: z.number().nullable().optional(),
+  last_error: z.string().nullable().optional(),
+})
+export const indexStatus = z.object({
+  accepted: z.boolean(),
+  supervisor_available: z.boolean(),
+  state: z.enum(['running', 'pending', 'failed', 'no_corpus', 'completed', 'unobserved']),
+  observation: z.object({
+    phases: z.record(z.string(), phase),
+    running: z.boolean(),
+    last_batch_error: z.string().nullable(),
+  }),
+})
+export type IndexStatus = z.infer<typeof indexStatus>
+
+// POST /api/dream/status
+export const dreamStatus = z.object({
+  enabled: z.boolean(),
+  worker_attached: z.boolean(),
+  idle_timeout_seconds: z.number(),
+  max_duration_seconds: z.number(),
+})
+export type DreamStatus = z.infer<typeof dreamStatus>
+
 // ── Now ─────────────────────────────────────────────────────────────────────
 const sectionBase = {
   availability: z.enum(['available', 'no_corpus', 'failed']),
@@ -67,10 +128,13 @@ export const nowSession = z.object({
   updated_at: z.string(),
   completed_tasks: z.number(),
   total_tasks: z.number(),
+  progress_summary: z.string().nullish(),
+  next_step: z.string().nullish(),
 })
 export const nowMemory = z.object({ id: z.string(), title: z.string(), updated_by: z.string(), updated_at: z.string() })
 export const nowKnowledge = z.object({ slug: z.string(), title: z.string(), updated_at: z.string().nullable() })
 export const nowSnapshot = z.object({
+  actors: actors.optional(),
   selection,
   snapshot: z.object({
     project_id: z.string(),
@@ -114,7 +178,7 @@ export const sessionHead = z.object({
   updated_at: z.number(),
 })
 export type SessionHead = z.infer<typeof sessionHead>
-export const sessionHeads = z.object({ items: z.array(sessionHead) })
+export const sessionHeads = z.object({ items: z.array(sessionHead), actors: actors.optional() })
 
 export const taskSummary = z.object({
   id: z.string(),
@@ -138,7 +202,7 @@ export const catalogueItem = z.discriminatedUnion('kind', [
   taskSummary.extend({ kind: z.literal('task'), score: z.number().optional() }),
   sessionHead.extend({ kind: z.literal('session'), score: z.number().optional() }),
 ])
-export const cataloguePage = z.object({ items: z.array(catalogueItem), cursor: z.string().optional() })
+export const cataloguePage = z.object({ items: z.array(catalogueItem), cursor: z.string().optional(), actors: actors.optional() })
 
 export const taskRecord = taskSummary.extend({
   kind: z.literal('task'),
@@ -171,7 +235,7 @@ export const sessionRecord = z.object({
 })
 export type SessionRecord = z.infer<typeof sessionRecord>
 
-// PROPOSED: /api/tasks/save and /api/tasks/note, mirroring graphit_task_save / graphit_task_note.
+// /api/tasks/save and /api/tasks/note: graphit_task_save / graphit_task_note on existing records.
 export const saveResult = z.object({ id: z.string(), status: taskStatus })
 export const noteResult = z.object({ id: z.string() })
 
@@ -239,8 +303,141 @@ export type QueryCell = z.infer<typeof queryCell>
 export const queryResult = z.object({ columns: z.array(z.string()), rows: z.array(z.array(queryCell)) })
 export type QueryResult = z.infer<typeof queryResult>
 
-export const contexts = z.object({
-  current: selection.nullable(),
-  contexts: z.array(selection),
-  projects: z.array(z.object({ project_id: z.string(), name: z.string() })).optional(),
+// POST /api/ast/symbol and /api/ast/impact (local_ui/api.rs)
+export const symbolEntity = z.object({
+  kind: z.string(),
+  entity_key: z.string(),
+  name: z.string(),
+  path: z.string(),
+  start_line: z.number().nullable(),
+  end_line: z.number().nullable(),
+  language: z.string().nullable(),
+  distance: z.number().nullable().optional(),
 })
+export type SymbolEntity = z.infer<typeof symbolEntity>
+export const symbol = z.object({ entity: symbolEntity })
+export const impact = z.object({ status: z.enum(['available', 'no_relations']), items: z.array(symbolEntity) })
+export type Impact = z.infer<typeof impact>
+
+// ── Memory ──────────────────────────────────────────────────────────────────
+export const memoryClass = z.enum(['fact', 'skill', 'tension', 'decision', 'convention', 'correction'])
+export type MemoryClass = z.infer<typeof memoryClass>
+export const memory = z.object({
+  id: z.string(),
+  revision: z.number(),
+  title: z.string(),
+  body: z.string(),
+  attributes: z.object({ classification: memoryClass.nullish(), mandatory: z.boolean(), important: z.boolean() }),
+  tags: z.array(z.string()),
+  references: z.array(z.unknown()),
+  created_by: z.string(),
+  updated_by: z.string(),
+  created_at: z.number(),
+  updated_at: z.number(),
+})
+export type Memory = z.infer<typeof memory>
+export const memoryList = z.object({
+  actors: actors.optional(),
+  native: z.object({ state: z.string(), memories: z.array(memory).optional() }),
+})
+export const memoryGet = z.object({ actors: actors.optional(), native: z.object({ memory: memory.nullish() }) })
+export const memorySearch = z.object({
+  actors: actors.optional(),
+  native: z.object({
+    state: z.string(),
+    mode: z.string().optional(),
+    reason: z.string().optional(),
+    hits: z.array(z.object({ current: memory.nullish(), matched: memory, deleted: z.boolean(), score: z.number().optional() })).optional(),
+  }),
+})
+export const memoryHistory = z.object({
+  actors: actors.optional(),
+  native: z.object({
+    current: memory.nullish(),
+    deleted: z.boolean(),
+    revisions: z.array(memory),
+    creation: z.object({ actor: z.string(), memory }).nullish(),
+  }),
+})
+export type MemoryHistory = z.infer<typeof memoryHistory>
+export const memoryWrite = z.object({ id: z.string(), revision: z.number().optional() })
+
+// ── Knowledge ───────────────────────────────────────────────────────────────
+export const knowledgeHead = z.object({ slug: z.string(), title: z.string(), updated_at: z.string().nullable(), source_path: z.string().nullish() })
+export type KnowledgeHead = z.infer<typeof knowledgeHead>
+export const knowledgeHeads = z.object({ native: z.object({ state: z.string(), heads: z.array(knowledgeHead).optional() }) })
+export const knowledgeDocument = z.object({
+  slug: z.string(),
+  title: z.string(),
+  body: z.string(),
+  source_path: z.string().nullish(),
+  previous: z.object({ slug: z.string(), title: z.string() }).nullish(),
+  next: z.object({ slug: z.string(), title: z.string() }).nullish(),
+})
+export type KnowledgeDocument = z.infer<typeof knowledgeDocument>
+export const knowledgePage = z.object({
+  native: z.object({
+    state: z.string(),
+    page: z.object({ state: z.enum(['found', 'page_absent', 'published_empty']), document: knowledgeDocument.optional() }).optional(),
+  }),
+})
+export const knowledgeSearch = z.object({
+  native: z.object({
+    state: z.string(),
+    total: z.number().optional(),
+    hits: z
+      .array(z.object({ slug: z.string(), title: z.string(), preview: z.object({ text: z.string(), truncated: z.boolean() }).nullish() }))
+      .optional(),
+  }),
+})
+export const knowledgeLint = z.object({
+  findings: z.array(z.object({ slug: z.string().nullish(), kind: z.string(), message: z.string().optional() }).passthrough()).optional(),
+}).passthrough()
+
+// ── Hub (Broker mode) ───────────────────────────────────────────────────────
+export const fileKind = z.enum(['skill', 'command', 'workflow', 'agent', 'rule', 'mcp', 'language', 'power'])
+export type FileKind = z.infer<typeof fileKind>
+export const NATIVE_BINDINGS = ['claude', 'codex', 'cursor', 'kiro-v3', 'opencode', 'antigravity', 'qwen', 'kimi'] as const
+export type NativeBinding = (typeof NATIVE_BINDINGS)[number]
+const hubDisplay = z.object({ name: z.string(), description: z.string().nullable(), tags: z.array(z.string()) }).nullable()
+export const installedLibrary = z.object({
+  artifact_type: z.enum(['ast', 'knowledge', 'language']),
+  id: z.string(),
+  version: z.string(),
+  producer: z.string(),
+  origin: z.string(),
+  provider: z.string().nullable(),
+  display: hubDisplay,
+})
+export type InstalledLibrary = z.infer<typeof installedLibrary>
+export const installedLibraries = z.object({ entries: z.array(installedLibrary), next_offset: z.number().nullable() })
+const fileTarget = z.union([
+  z.object({ kind: z.literal('global_cache') }),
+  z.object({ kind: z.literal('native_binding'), binding: z.string() }),
+  z.object({ kind: z.literal('shared_adapter'), adapter: z.string() }),
+])
+export const installedFile = z.object({
+  artifact_type: fileKind,
+  id: z.string(),
+  version: z.string(),
+  producer: z.string(),
+  target: fileTarget,
+  source_origin: z.string(),
+  display: hubDisplay,
+})
+export type InstalledFile = z.infer<typeof installedFile>
+export const installedFiles = z.object({ entries: z.array(installedFile), next_offset: z.number().nullable() })
+export const publishers = z.object({ projects: z.array(z.object({ id: z.string(), name: z.string() })), next_cursor: z.string().nullable() })
+export const catalogArtifact = z.object({
+  artifact_type: z.string(),
+  id: z.string(),
+  name: z.string(),
+  description: z.string().nullable(),
+  tags: z.array(z.string()),
+  author: z.string().nullable(),
+  latest: z.string().nullable(),
+  versions: z.array(z.string()),
+})
+export type CatalogArtifact = z.infer<typeof catalogArtifact>
+export const catalogPage = z.object({ producer: z.string(), artifacts: z.array(catalogArtifact), next_cursor: z.string().nullable() })
+export const hubOutcome = z.object({ status: z.string(), operation: z.string() }).passthrough()

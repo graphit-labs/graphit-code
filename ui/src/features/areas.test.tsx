@@ -1,0 +1,105 @@
+import { describe, expect, it } from 'vitest'
+import { screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { renderApp } from '@/test/render'
+import { entities } from '@/mocks/fixtures/ast'
+import { symbolPath } from '@/features/code/paths'
+
+describe('Memory', () => {
+  it('lists project memories with their markers and opens one', async () => {
+    const user = userEvent.setup()
+    const { router } = renderApp('/memory')
+    const list = await screen.findByRole('list', { name: 'Memories' })
+    const item = await within(list).findByRole('link', { name: /One cargo build at a time/ })
+    expect(item).toHaveTextContent('Mandatory')
+    await user.click(item)
+    await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/memory\/project\//))
+    expect(await screen.findByRole('heading', { level: 1, name: 'One cargo build at a time' })).toBeInTheDocument()
+    expect(screen.getByText('CARGO_BUILD_JOBS=8')).toBeInTheDocument()
+  })
+
+  it('creates a personal memory', async () => {
+    const user = userEvent.setup()
+    renderApp('/memory?scope=user')
+    await user.click(await screen.findByRole('button', { name: 'New memory' }))
+    const dialog = await screen.findByRole('dialog', { name: 'New memory' })
+    await user.type(within(dialog).getByRole('textbox', { name: 'Title' }), 'Prefer tabs')
+    await user.type(within(dialog).getByRole('textbox', { name: /Text/ }), 'Use tabs in Makefiles.')
+    await user.click(within(dialog).getByRole('button', { name: 'Create' }))
+    expect(await screen.findByText('Memory created')).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Prefer tabs' })).toBeInTheDocument()
+  })
+
+  it('asks before deleting and states that agents stop receiving a mandatory memory', async () => {
+    const user = userEvent.setup()
+    renderApp('/memory')
+    await user.click(await screen.findByRole('link', { name: /One cargo build at a time/ }))
+    await user.click(await screen.findByRole('button', { name: 'Delete' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Delete this memory?' })
+    expect(dialog).toHaveTextContent(/start of every session/)
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    expect(await screen.findByText('Memory deleted')).toBeInTheDocument()
+  })
+})
+
+describe('Docs', () => {
+  it('groups pages by folder and renders markdown without raw HTML', async () => {
+    renderApp('/docs/3XJWHQPDTPZP2TM83D7W7JGCKF')
+    const nav = await screen.findByRole('navigation', { name: 'Docs' })
+    expect(await within(nav).findByRole('heading', { name: 'guides' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Troubleshooting' })).toBeInTheDocument()
+    expect(document.querySelector('.markdown script')).toBeNull()
+  })
+
+  it('keeps links between pages inside the app', async () => {
+    renderApp('/docs/3RKY7HD5DKWXX7WNGNVWM1NNQF')
+    const link = await screen.findByRole('link', { name: 'architecture' })
+    expect(link).toHaveAttribute('href', '/docs/2XBCSHJT3GBPG7PPW2YH9ND17G')
+  })
+
+  it('finds pages by their words', async () => {
+    const user = userEvent.setup()
+    renderApp('/docs')
+    await user.type(await screen.findByRole('searchbox', { name: 'Search docs' }), 'daemon')
+    const results = await screen.findByRole('list', { name: 'Search results' })
+    expect(await within(results).findByRole('link', { name: /Daemon and web UI/ })).toBeInTheDocument()
+  })
+})
+
+describe('Status', () => {
+  it('shows the daemon, the models with their device, and starts a rescan', async () => {
+    const user = userEvent.setup()
+    renderApp('/status')
+    expect(await screen.findByText('2.0.0-dev')).toBeInTheDocument()
+    expect(await screen.findByText(/Last run on CUDA #0/)).toBeInTheDocument()
+    const rescan = (await screen.findAllByRole('button', { name: 'Rescan' }))[0]!
+    await waitFor(() => expect(rescan).toBeEnabled())
+    await user.click(rescan)
+    expect(await screen.findByText('Rescan requested')).toBeInTheDocument()
+  })
+})
+
+describe('Code', () => {
+  it('opens a symbol by its key with callers, calls and impact', async () => {
+    const execute = entities.find((e) => e.name === 'execute')!
+    renderApp(symbolPath(execute.entity_key, ''))
+    expect(await screen.findByRole('heading', { level: 1, name: 'execute' })).toBeInTheDocument()
+    const relations = screen.getByRole('complementary', { name: 'Relations' })
+    const callers = within(relations).getByRole('heading', { name: 'Callers' }).closest('section')!
+    const calls = within(relations).getByRole('heading', { name: 'Calls' }).closest('section')!
+    expect(await within(callers).findByRole('link', { name: /handle_request/ })).toBeInTheDocument()
+    expect(await within(calls).findByRole('link', { name: /route_operation/ })).toBeInTheDocument()
+  })
+})
+
+describe('Hub', () => {
+  it('lists what is installed and installs from a publisher', async () => {
+    localStorage.setItem('graphit.mock.mode', 'broker')
+    const user = userEvent.setup()
+    renderApp('/hub/catalog')
+    await user.click(await screen.findByRole('button', { name: 'payments' }))
+    const card = (await screen.findByText('Release checklist')).closest('li')!
+    await user.click(within(card).getByRole('button', { name: 'Install' }))
+    expect(await screen.findByText('Installed', { selector: 'li *' })).toBeInTheDocument()
+  })
+})

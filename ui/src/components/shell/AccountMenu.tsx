@@ -61,7 +61,7 @@ export function AccountMenu() {
             </DropdownMenuItem>
           </>
         )}
-        {import.meta.env.DEV && (
+        {import.meta.env.DEV && __USE_MOCKS__ && (
           <>
             <DropdownMenuSeparator />
             <MockMenu />

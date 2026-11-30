@@ -1,21 +1,23 @@
-import { delay, http, HttpResponse } from 'msw'
-import type { Entity, GraphNode, SessionRecord, TaskRecord, TaskStatus } from '@/api/schemas'
+import { http, HttpResponse } from 'msw'
+import type { Entity, SessionRecord, TaskRecord, TaskStatus } from '@/api/schemas'
 import { mockMode, mockScenario } from './control'
 import { calls, entities, files } from './fixtures/ast'
 import { knowledge, memories } from './fixtures/context'
-import { ACTOR, PROJECT, ns } from './fixtures/ids'
+import { ACTOR, ACTORS, PROJECT, ns } from './fixtures/ids'
+import { data, empty, fail, latency, projectOf, withActors } from './util'
 import { projectSelection, projects } from './fixtures/projects'
 import { sessions as seedSessions, tasks as seedTasks } from './fixtures/tasks'
+import { docsHandlers } from './docs'
+import { hubHandlers, resetHub } from './hub'
+import { memoryHandlers, resetMemories } from './memory'
+import { statusHandlers } from './status'
 
 /*
  * Mock daemon for development and tests. Paths, bodies and response shapes follow the real
  * UI API (crates/graphit-app/src/source_server/local_ui.rs and the modules it routes to).
- * Endpoints marked PROPOSED do not exist in the daemon yet.
  */
 
-type Body = { selection?: { project_id?: string }; input?: Record<string, unknown> } & Record<string, unknown>
-
-// Mutable copies so the proposed write endpoints change what later reads return.
+// Mutable copies so the write endpoints change what later reads return.
 const db = {
   sessions: structuredClone(seedSessions),
   tasks: structuredClone(seedTasks),
@@ -24,43 +26,9 @@ const db = {
 export function resetMockDb() {
   db.sessions = structuredClone(seedSessions)
   db.tasks = structuredClone(seedTasks)
+  resetMemories()
+  resetHub()
 }
-
-const fail = (status: number, code: string, message?: string) =>
-  HttpResponse.json({ error: message ? { code, message } : { code } }, { status })
-
-async function latency() {
-  if (import.meta.env.MODE === 'test') return
-  await delay(250 + Math.random() * 400)
-}
-
-function projectOf(body: Body): string {
-  return body.selection?.project_id ?? PROJECT.code
-}
-
-async function read(request: Request): Promise<Body> {
-  try {
-    return (await request.json()) as Body
-  } catch {
-    return {}
-  }
-}
-
-/** Wraps a data handler with latency and the dev "error" scenario. */
-function data(handler: (body: Body) => Response | Promise<Response>) {
-  return async ({ request }: { request: Request }) => {
-    await latency()
-    if (request.method === 'POST' && request.headers.get('x-graphit-request') !== 'ui') {
-      return fail(403, 'local_origin_required')
-    }
-    if (mockScenario() === 'error') {
-      return fail(503, 'selection_unavailable', 'The daemon could not open the record store for this project.')
-    }
-    return handler(request.method === 'POST' ? await read(request) : {})
-  }
-}
-
-const empty = () => mockScenario() === 'empty'
 
 function sessionHead(s: (typeof db.sessions)[number]) {
   const linked = db.tasks.filter((t) => t.session_id === s.id && t.status !== 'cancelled')
@@ -90,45 +58,40 @@ function sessionRecord(s: (typeof db.sessions)[number]): SessionRecord {
 }
 
 // ── AST graph helpers ───────────────────────────────────────────────────────
-const nodeId = (e: Entity) => ({ table: 4, row: String(entities.indexOf(e) + 17) })
 const byName = (name: string) => entities.find((e) => e.name === name)!
 const byKey = (key: string) => entities.find((e) => e.entity_key === key)
 
-function graphNode(e: Entity): GraphNode {
+function symbolEntity(e: Entity, distance?: number) {
   return {
-    id: nodeId(e),
-    label: e.kind,
-    primary_key: { name: 'entity_key', value: { type: 'string', value: e.entity_key } },
-    properties: [
-      { name: 'name', value: { type: 'string', value: e.name } },
-      { name: 'path', value: { type: 'string', value: e.path } },
-      { name: 'line_number', value: { type: 'int64', value: String(e.start_line ?? 0) } },
-      { name: 'cluster', value: { type: 'null' } },
-    ],
-  }
-}
-
-function queryNode(e: Entity) {
-  return {
-    type: 'NODE',
-    value: {
-      id: { type: 'INTERNAL_ID', value: nodeId(e) },
-      label: { type: 'STRING', value: e.kind },
-      properties: {
-        type: 'PROPERTIES',
-        value: {
-          entity_key: { type: 'STRING', value: e.entity_key },
-          name: { type: 'STRING', value: e.name },
-          path: { type: 'STRING', value: e.path },
-          line_number: { type: 'INT64', value: String(e.start_line ?? 0) },
-        },
-      },
-    },
+    kind: e.kind,
+    entity_key: e.entity_key,
+    name: e.name,
+    path: e.path,
+    start_line: e.start_line,
+    end_line: e.end_line,
+    language: e.language ?? null,
+    ...(distance === undefined ? {} : { distance }),
   }
 }
 
 function callersOf(name: string) {
   return calls.filter(([, callee]) => callee === name).map(([caller]) => caller)
+}
+
+function calleesOf(name: string) {
+  return calls.filter(([caller]) => caller === name).map(([, callee]) => callee)
+}
+
+/** Breadth-first reach over the CALLS fixture, nearest first. */
+function reach(name: string, step: (name: string) => string[], depth: number) {
+  const seen = new Map<string, number>([[name, 0]])
+  let frontier = [name]
+  for (let hop = 1; hop <= depth; hop++) {
+    frontier = frontier.flatMap(step).filter((next) => !seen.has(next))
+    frontier.forEach((next) => seen.set(next, hop))
+  }
+  seen.delete(name)
+  return [...seen].map(([next, hop]) => symbolEntity(byName(next), hop))
 }
 
 function searchScore(e: Entity, terms: string[], semantic: boolean): number {
@@ -152,7 +115,7 @@ function searchScore(e: Entity, terms: string[], semantic: boolean): number {
 }
 
 export const handlers = [
-  // PROPOSED: tells the UI which deployment it talks to and which features exist.
+  // Which deployment the UI talks to and which features exist (local_ui/api.rs).
   http.get('/api/capabilities', async () => {
     await latency()
     const broker = mockMode() === 'broker'
@@ -163,7 +126,9 @@ export const handlers = [
         live: broker,
         ask: broker,
         dream: !broker,
-        task_write: true,
+        status: !broker,
+        task_write: !broker,
+        memory_write: true,
         semantic_search: mockScenario() !== 'no_model',
       },
     })
@@ -192,7 +157,7 @@ export const handlers = [
     return HttpResponse.json({ pid: 41233, state: 'running' })
   }),
 
-  ...['/api/now/web/contexts', '/api/tasks/contexts', '/api/ast/contexts'].map((path) =>
+  ...['/api/tasks/contexts'].map((path) =>
     http.post(
       path,
       data(() =>
@@ -222,7 +187,15 @@ export const handlers = [
             .sort(byRecent)
             .map((s) => {
               const head = sessionHead(s)
-              return { id: s.id, title: s.title, owner: s.owner!, updated_at: `${s.updated_at}000000`, completed_tasks: head.completed_tasks, total_tasks: head.total_tasks }
+              return {
+                id: s.id,
+                title: s.title,
+                owner: s.owner!,
+                updated_at: `${s.updated_at}000000`,
+                completed_tasks: head.completed_tasks,
+                total_tasks: head.total_tasks,
+                ...(s.progress ? { progress_summary: s.progress.summary, next_step: s.progress.next_step ?? null } : {}),
+              }
             })
       const taskItems = empty()
         ? []
@@ -237,6 +210,7 @@ export const handlers = [
           ? { availability: 'no_corpus', items: [], total: 0, has_more: false, error: null }
           : { availability: 'available', items: items.slice(0, 20), total: items.length, has_more: items.length > 20, error: null }
       return HttpResponse.json({
+        actors: ACTORS,
         selection: sel,
         snapshot: {
           project_id: project,
@@ -260,11 +234,11 @@ export const handlers = [
     data((body) => {
       const project = projectOf(body)
       const items = empty() ? [] : db.sessions.filter((s) => s.project === project).map(sessionHead)
-      return HttpResponse.json({ items: items.sort((a, b) => b.updated_at - a.updated_at) })
+      return HttpResponse.json(withActors({ items: items.sort((a, b) => b.updated_at - a.updated_at) }))
     }),
   ),
 
-  ...['/api/tasks/catalogue', '/api/tasks/search'].map((path) =>
+  ...['/api/tasks/catalogue'].map((path) =>
     http.post(
       path,
       data((body) => {
@@ -276,7 +250,7 @@ export const handlers = [
           const items = db.sessions
             .filter((s) => s.project === project && (!input.status || s.status === input.status) && (!text || s.title.toLowerCase().includes(text)))
             .map((s) => ({ kind: 'session', ...sessionHead(s) }))
-          return HttpResponse.json({ items })
+          return HttpResponse.json(withActors({ items }))
         }
         const items = db.tasks
           .filter(
@@ -291,27 +265,27 @@ export const handlers = [
           .sort((a, b) => b.updated_at - a.updated_at)
           .slice(0, input.limit ?? 20)
           .map((t) => ({ kind: 'task', ...taskSummary(t), ready: isReady(t) }))
-        return HttpResponse.json({ items })
+        return HttpResponse.json(withActors({ items }))
       }),
     ),
   ),
 
-  ...['/api/tasks/get', '/api/tasks/session'].map((path) =>
+  ...['/api/tasks/get'].map((path) =>
     http.post(
       path,
       data((body) => {
         const id = (body.input as { id?: string } | undefined)?.id
         const session = db.sessions.find((s) => s.id === id)
-        if (session) return HttpResponse.json(sessionRecord(session))
+        if (session) return HttpResponse.json(withActors(sessionRecord(session)))
         const t = db.tasks.find((item) => item.id === id)
         if (!t) return fail(404, 'task_not_found', 'task not found')
         const { project: _p, ...record } = t
-        return HttpResponse.json({ ...record, ready: isReady(t), history: record.history?.slice(-50) })
+        return HttpResponse.json(withActors({ ...record, ready: isReady(t), history: record.history?.slice(-50) }))
       }),
     ),
   ),
 
-  // PROPOSED: same input as graphit_task_save (status, flagged, …) for an existing record.
+  // Same input as graphit_task_save (status, flagged, …) for an existing record.
   http.post(
     '/api/tasks/save',
     data((body) => {
@@ -336,7 +310,7 @@ export const handlers = [
     }),
   ),
 
-  // PROPOSED: same input as graphit_task_note: {id, body, kind?, next_step?}.
+  // Same input as graphit_task_note: {id, body, kind?, next_step?}.
   http.post(
     '/api/tasks/note',
     data((body) => {
@@ -417,49 +391,45 @@ export const handlers = [
   ),
 
   http.post(
-    '/api/ast/neighborhood',
+    '/api/ast/symbol',
     data((body) => {
-      const n = (body.neighborhood ?? {}) as { anchor_key?: { value?: string } }
-      const anchor = byKey(n.anchor_key?.value ?? '')
-      if (!anchor) return fail(404, 'anchor_not_found', 'The symbol is not in the index.')
-      const edges = calls.filter(([a, b]) => a === anchor.name || b === anchor.name)
-      const others = [...new Set(edges.flat())].map(byName)
-      return HttpResponse.json({
-        anchor: nodeId(anchor),
-        nodes: others.map(graphNode),
-        edges: edges.map(([a, b], i) => ({
-          id: { member: 0, row: String(300 + i) },
-          from: nodeId(byName(a)),
-          to: nodeId(byName(b)),
-          relationship: 'CALLS',
-          uid: `e-${300 + i}`,
-          properties: [],
-        })),
-        next_cursor: null,
-      })
+      const entity = byKey(String(body.entity_key ?? ''))
+      return entity ? HttpResponse.json({ entity: symbolEntity(entity) }) : fail(404, 'symbol_not_found')
+    }),
+  ),
+
+  http.post(
+    '/api/ast/impact',
+    data((body) => {
+      const input = body as { entity_key?: string; direction?: 'incoming' | 'outgoing'; depth?: number }
+      const entity = byKey(input.entity_key ?? '')
+      if (!entity) return HttpResponse.json({ status: 'available', items: [] })
+      const step = input.direction === 'outgoing' ? calleesOf : callersOf
+      return HttpResponse.json({ status: 'available', items: reach(entity.name, step, input.depth ?? 2) })
     }),
   ),
 
   http.post(
     '/api/ast/query',
     data((body) => {
-      const q = (body.query ?? {}) as { query?: string; parameters?: { anchor_key?: string } }
+      const q = (body.query ?? {}) as { query?: string }
       const text = (q.query ?? '').trim()
       if (!/^(MATCH|OPTIONAL|CALL|RETURN|WITH|UNWIND)\b/i.test(text)) {
-        return fail(400, 'ast_query_failed', `Parser exception: extraneous input '${text.split(/\s+/)[0] ?? ''}' at line 1.`)
-      }
-      if (/CALLS\*1\.\.2/.test(text)) {
-        const anchor = byKey(q.parameters?.anchor_key ?? '')
-        const direct = anchor ? callersOf(anchor.name) : []
-        const second = direct.flatMap(callersOf)
-        const impacted = [...new Set([...direct, ...second])].map(byName)
-        return HttpResponse.json({ columns: ['n'], rows: impacted.map((e) => [queryNode(e)]) })
+        return new HttpResponse(`Parser exception: extraneous input '${text.split(/\s+/)[0] ?? ''}' at line 1.`, { status: 400 })
       }
       const fns = entities.filter((e) => e.kind === 'Function')
       return HttpResponse.json({
-        columns: ['f', 'callers'],
-        rows: fns.map((e) => [queryNode(e), { type: 'INT64', value: String(callersOf(e.name).length) }]),
+        columns: ['f.name', 'callers'],
+        rows: fns.map((e) => [
+          { type: 'STRING', value: e.name },
+          { type: 'INT64', value: String(callersOf(e.name).length) },
+        ]),
       })
     }),
   ),
+
+  ...memoryHandlers,
+  ...docsHandlers,
+  ...statusHandlers,
+  ...hubHandlers,
 ]
