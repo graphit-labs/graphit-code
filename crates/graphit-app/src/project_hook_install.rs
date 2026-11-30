@@ -100,7 +100,6 @@ pub(crate) fn kiro_plans(
         let command = client::native_command(
             &resources.policy.installation,
             Some(paths),
-            input.project_version.as_deref(),
             input.binding,
             event,
             Recipient::Coordinator,
@@ -209,7 +208,6 @@ pub fn execute(
                 installation: &resources.policy.installation,
                 project: paths,
                 binding: input.binding,
-                version: input.project_version.as_deref(),
                 timeout: resources.policy.timeout,
                 kimi_home: input.kimi_config_dir.clone(),
             };

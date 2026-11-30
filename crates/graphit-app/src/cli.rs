@@ -2725,8 +2725,20 @@ async fn run_session_hook(
         installation,
     )?;
     arguments.project_dir = Some(project.root().to_owned());
-    let prepared =
-        graphit_app::session_hook_entry::prepare(installation, &arguments, version, original)?;
+    // Hook files carry no version: resolve it from the current checkout, as other commands do.
+    let version = match version {
+        Some(version) => version.to_owned(),
+        None => {
+            graphit_app::cli_catalog::checkout_version(installation, project.root(), original)
+                .await?
+        }
+    };
+    let prepared = graphit_app::session_hook_entry::prepare(
+        installation,
+        &arguments,
+        Some(&version),
+        original,
+    )?;
     if arguments.recipient == graphit_app::session_hook_entry::Recipient::Coordinator {
         ensure_source(
             installation,
