@@ -10,11 +10,7 @@ mod exclusive_rename;
 pub use exclusive_rename::rename_exclusive;
 
 mod private_file;
-pub use private_file::{
-    create_private_database_directory, create_private_database_file, create_private_directory,
-    create_private_file, verify_private_database_directory_path, verify_private_file,
-    verify_private_file_path,
-};
+pub use private_file::{create_private_directory, create_private_file, verify_private_file};
 
 #[cfg(any(windows, test))]
 mod junction_buffer;

@@ -39,24 +39,6 @@ pub fn verify_private_file(file: &File) -> io::Result<()> {
     owner_only(&file.metadata()?)
 }
 
-/// Path form of [`verify_private_file`] (follows links).
-pub fn verify_private_file_path(path: &Path) -> io::Result<()> {
-    owner_only(&std::fs::metadata(path)?)
-}
-
-/// Owner-only check for a directory path (follows links).
-pub fn verify_private_database_directory_path(path: &Path) -> io::Result<()> {
-    owner_only(&std::fs::metadata(path)?)
-}
-
-// The database names below are kept for the Broker's SQLite store.
-pub fn create_private_database_file(path: &Path) -> io::Result<File> {
-    create_private_file(path)
-}
-pub fn create_private_database_directory(path: &Path) -> io::Result<File> {
-    create_private_directory(path)
-}
-
 fn owner_only(metadata: &std::fs::Metadata) -> io::Result<()> {
     #[cfg(unix)]
     {
