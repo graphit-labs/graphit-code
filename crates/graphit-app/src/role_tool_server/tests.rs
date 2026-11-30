@@ -631,11 +631,17 @@ second line","classification":"decision","mandatory":true,"important":false,"tag
         &scribe,
         "graphit_memory_save",
         json!({"id":memory_id,"body":"Nebula updated
-line2"}),
+line2","references":[{"target":{"type":"task","id":task_id},"relation":"supports"}]}),
         false,
     )
     .await;
     assert_eq!(changed["revision"], 2);
+    // A catalogue reference without a scope resolves to the writer's own project.
+    let referenced = call(&scout, "graphit_memory_get", json!({"id":memory_id}), false).await;
+    let reference = &referenced["memory"]["references"][0];
+    assert_eq!(reference["target_kind"], "task");
+    assert_eq!(reference["id"], task_id);
+    assert!(reference["scope"]["Project"].is_string(), "{reference}");
     let history = call(
         &scout,
         "graphit_memory_get",
@@ -791,6 +797,29 @@ async fn module_skill_captured_precedence_exact_reference_and_denied_module() {
     std::fs::remove_file(global.join("entry.md")).unwrap();
     std::fs::write(project.join("entry.md"), "{{ missing_live_secret }}").unwrap();
     assert_eq!(run(json!({"module":"task"})).await.is_error, Some(true));
+    // Roles have no `projects` tool, so the Hub skill never names it for them.
+    let (_hub_run, hub_reference, hub_bearer) = credential(
+        &server,
+        &raw,
+        Role::Scout,
+        &[Permission::Read(Module::Hub)],
+        Duration::from_secs(60),
+    );
+    for reference in [None, Some("references/discovery-cases.md")] {
+        let hub = dispatch(
+            &server,
+            "graphit_module_skill",
+            json!({"module":"hub","reference":reference}),
+            role_credential(&hub_reference, &hub_bearer, server.0.task.content),
+            CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(hub.is_error, Some(false));
+        let value: Value = typed_value(&hub);
+        let source = value["source"].as_str().unwrap();
+        assert!(source.contains("graphit_hub_search"), "{source}");
+        assert!(!source.contains("graphit_projects"), "{source}");
+    }
     server.shutdown().await.unwrap();
 }
 #[tokio::test]

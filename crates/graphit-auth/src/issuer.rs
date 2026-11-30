@@ -106,6 +106,13 @@ impl RoleIssuer {
     pub fn store(&self) -> &AuthStore {
         &self.shared.store
     }
+    /// The active profile's provider name when that provider is a Broker.
+    pub fn active_broker(&self) -> Option<String> {
+        let snapshot = self.shared.store.load().ok()?;
+        let (provider, _) = snapshot.document().active().ok()?;
+        matches!(provider.config().kind, ProviderKind::Broker(_))
+            .then(|| provider.name().to_owned())
+    }
     pub fn installation(&self) -> &PublicationScope {
         &self.shared.realm
     }

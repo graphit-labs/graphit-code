@@ -1,7 +1,9 @@
 //! Reads edges from the admitted source corpus; never resolves a foreign target.
 use super::{State, ToolResult, catalog::Operation, error, parse};
 use graphit_auth::{Permission, Principal, authorize};
-use graphit_core::module_settings::Module;
+use graphit_core::{
+    artifact_store::StoreOwner, module_settings::Module, project_identity::ProjectId,
+};
 use graphit_data::knowledge_reference_query::{
     KnowledgeReferenceQueryError, KnowledgeReferencesCursor,
 };
@@ -24,13 +26,14 @@ use std::num::NonZeroUsize;
 #[serde(deny_unknown_fields)]
 struct Incoming {
     target_kind: TaskReferenceKind,
-    scope: TaskReferenceScope,
+    /// Omitted: the admitted project.
+    scope: Option<TaskReferenceScope>,
     id: String,
     context: Option<String>,
 }
 impl Incoming {
-    fn borrow(&self) -> KnowledgeLogicalTarget<'_> {
-        KnowledgeLogicalTarget {
+    fn borrow(&self, project: Option<ProjectId>) -> Option<KnowledgeLogicalTarget<'_>> {
+        Some(KnowledgeLogicalTarget {
             target_kind: match self.target_kind {
                 TaskReferenceKind::Task => ReferenceTargetKind::Task,
                 TaskReferenceKind::Session => ReferenceTargetKind::Session,
@@ -38,12 +41,13 @@ impl Incoming {
                 TaskReferenceKind::Knowledge => ReferenceTargetKind::Knowledge,
             },
             scope: match &self.scope {
-                TaskReferenceScope::Project(id) => LogicalScope::Project(*id),
-                TaskReferenceScope::User(id) => LogicalScope::User(id),
+                Some(TaskReferenceScope::Project(id)) => LogicalScope::Project(*id),
+                Some(TaskReferenceScope::User(id)) => LogicalScope::User(id),
+                None => LogicalScope::Project(project?),
             },
             id: &self.id,
             context: self.context.as_deref(),
-        }
+        })
     }
 }
 #[derive(Deserialize)]
@@ -142,12 +146,24 @@ pub(crate) async fn read_admitted(
         }
         Operation::KnowledgeReferences => {
             let query: Knowledge = parse(input)?;
+            let project = match admission.project().map(|project| project.scope.owner()) {
+                Ok(StoreOwner::Project { project_id }) => Some(*project_id),
+                _ => None,
+            };
+            let incoming = match &query.incoming {
+                Some(incoming) => Some(
+                    incoming
+                        .borrow(project)
+                        .ok_or_else(|| error("invalid_arguments"))?,
+                ),
+                None => None,
+            };
             let result = read_native_knowledge_references(
                 original.snapshot(),
                 admission,
                 KnowledgeReferencesQuery {
                     outgoing: query.outgoing.as_deref(),
-                    incoming: query.incoming.as_ref().map(Incoming::borrow),
+                    incoming,
                     page_size: query.page_size,
                     outgoing_cursor: query.outgoing_cursor.as_ref(),
                     incoming_cursor: query.incoming_cursor.as_ref(),

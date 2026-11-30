@@ -258,6 +258,17 @@ async fn role_knowledge_references_native_states_and_foreign_targets() {
     .await;
     assert_eq!(empty["published"]["read"]["outgoing"]["total"], 0);
     assert_eq!(empty["published"]["read"]["outgoing"]["complete"], true);
+    // Incoming lists the pages that link to beta, not beta's own links.
+    let backlinks = call(
+        &client,
+        "graphit_references",
+        json!({"id":"beta","kind":"knowledge","direction":"incoming"}),
+        false,
+    )
+    .await;
+    let read = &backlinks["published"]["read"];
+    assert!(read["outgoing"].is_null(), "{backlinks}");
+    assert_eq!(read["incoming"]["total"], 1, "{backlinks}");
     assert_eq!(
         call(
             &client,

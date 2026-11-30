@@ -2,7 +2,7 @@
 
 ## A neighbouring project is named
 
-"Check how the billing service validates invoices." Call `{{ mcp_tool_projects }}` `{"query": "billing"}`. With a local match, use its id as `project` on `{{ mcp_tool_ast_search }}` and `{{ mcp_tool_knowledge_search }}`. Without one, search the published projects (`{{ mcp_tool_hub_search }}` `{"remote": true, "query": "billing"}`); a published AST or Knowledge library can then be installed and read as `project: "<id>@<version>"`.
+"Check how the billing service validates invoices." {% if skill_audience | default("") == "role" %}A role reads only its own project, so search{% else %}Call `{{ mcp_tool_projects }}` `{"query": "billing"}`. With a local match, use its id as `project` on `{{ mcp_tool_ast_search }}` and `{{ mcp_tool_knowledge_search }}`. Without one, search{% endif %} the published projects (`{{ mcp_tool_hub_search }}` `{"remote": true, "query": "billing"}`); a published AST or Knowledge library can then be installed and read as `project: "<id>@<version>"`.
 
 ## The engineer wants a shared artifact
 

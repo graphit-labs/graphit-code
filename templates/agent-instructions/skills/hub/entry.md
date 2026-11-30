@@ -6,14 +6,14 @@ Hub answers two questions: where is another project of this ecosystem (the local
 
 ## Workflow
 
-Look for a named project locally with `{{ mcp_tool_projects }}` and explore it by passing its id or directory as `project` to the AST and Knowledge tools. Without a local match, search the published catalogue, pick the artifact, install it if the engineer wants it, then read it. Installing never means running: read runnable content before using it. See [references/discovery-cases.md](references/discovery-cases.md) for worked cases.
+{% if skill_audience | default("") == "role" %}A role works in its own project only: search the published catalogue, pick the artifact, then read it. Installing never means running: read runnable content before using it.{% else %}Look for a named project locally with `{{ mcp_tool_projects }}` and explore it by passing its id or directory as `project` to the AST and Knowledge tools. Without a local match, search the published catalogue, pick the artifact, install it if the engineer wants it, then read it. Installing never means running: read runnable content before using it.{% endif %} See [references/discovery-cases.md](references/discovery-cases.md) for worked cases.
 
 ## Tools
 
 | Need | Tool |
 | --- | --- |
-| Local projects of the cluster | `{{ mcp_tool_projects }}` |
-| List installed artifacts, or search the catalogue with `remote: true` | `{{ mcp_tool_hub_search }}` |
+{% if skill_audience | default("") != "role" %}| Local projects of the cluster | `{{ mcp_tool_projects }}` |
+{% endif %}| List installed artifacts, or search the catalogue with `remote: true` | `{{ mcp_tool_hub_search }}` |
 | Read an installed artifact's manifest, or one of its files (`path`) | `{{ mcp_tool_hub_read }}` |
 | Install, update or remove an artifact | `{{ mcp_tool_hub_install }}` |
 

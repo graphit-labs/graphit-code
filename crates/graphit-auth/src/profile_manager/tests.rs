@@ -212,6 +212,7 @@ async fn interactive_login_then_refresh_rotates_the_stored_tokens() {
         received.publish(10).await.unwrap(),
         AuthPublicationEffect::Applied
     );
+    assert_eq!(f.issuer.active_broker().as_deref(), Some("broker"));
     let stored = |field: fn(&crate::profile::OidcTokens) -> String| {
         let snapshot = f.issuer.store().load().unwrap();
         let (_, profile) = snapshot.document().active().unwrap();

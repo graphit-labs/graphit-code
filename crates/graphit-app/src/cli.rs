@@ -2887,16 +2887,11 @@ fn catalog_dispatch(
             }
             (selector, _) => selector,
         };
-        if call.mount == Mount::Admin {
-            call.set_project(None);
-            let selection = selector.map_or_else(
-                || serde_json::json!({}),
-                |id| serde_json::json!({ "project_id": id }),
-            );
-            call.args.insert("selection".into(), selection);
-        } else {
-            call.set_project(selector);
+        // Admin record tools resolve `project` like every catalogue call.
+        if call.mount == Mount::Admin && selector.is_none() {
+            call.args.insert("selection".into(), serde_json::json!({}));
         }
+        call.set_project(selector);
     }
     runtime.block_on(ensure_source(
         installation,

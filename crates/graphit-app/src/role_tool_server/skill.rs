@@ -165,6 +165,8 @@ pub(super) fn read(
         .map_err(|_| error("invalid_docs_dir"))?
         .unwrap_or_else(|| "docs".into());
     values.insert("docs_dir".to_owned(), docs_dir);
+    // Roles have no catalogue `projects` tool; templates word their steps for the role.
+    values.insert("skill_audience".to_owned(), "role".to_owned());
     // Names come from the maintained templates; authored overrides cannot add grants or facts.
     for candidate in set.candidates() {
         for (offset, _) in candidate.markdown.match_indices("mcp_tool_") {

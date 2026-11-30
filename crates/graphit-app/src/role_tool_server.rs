@@ -803,6 +803,7 @@ impl RoleToolServer {
             entry,
             args,
             self.0.policy.source.native_install.hub.content(),
+            || self.0.auth.issuer().active_broker(),
         ) {
             Ok(translated) => translated,
             Err(code) => return failed(code),

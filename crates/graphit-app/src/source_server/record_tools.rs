@@ -21,12 +21,20 @@ pub(super) async fn call(
         KNOWLEDGE_REFERENCES => "knowledge_references",
         _ => return failure("unknown record tool"),
     };
+    let mut arguments = call.arguments.unwrap_or_default();
+    if let Some(project) = arguments.remove("project") {
+        let selection = match project
+            .as_str()
+            .map(|project| server.project_selection(project))
+        {
+            Some(Ok(selection)) => selection,
+            Some(Err(code)) => return failure(code),
+            None => return failure("invalid_project"),
+        };
+        arguments.insert("selection".into(), selection);
+    }
     server
-        .forward(
-            operation,
-            Value::Object(call.arguments.unwrap_or_default()),
-            context,
-        )
+        .forward(operation, Value::Object(arguments), context)
         .await
 }
 
@@ -241,6 +249,13 @@ mod tests {
         let status = call(&admin, INDEX_STATUS, json!({"input":{}})).await;
         assert_ne!(status.is_error, Some(true), "{status:?}");
         assert!(status.structured_content.is_some(), "admin delivers JSON");
+        // `--project <id@version>` resolves like any catalogue `project` selector.
+        let (_, id, version) = &source.projects[0];
+        let project = format!("{id}@{}", version.version());
+        let selected = call(&admin, INDEX_STATUS, json!({"input":{},"project":project})).await;
+        assert_ne!(selected.is_error, Some(true), "{selected:?}");
+        let unknown = call(&admin, INDEX_STATUS, json!({"input":{},"project":"absent"})).await;
+        assert_eq!(unknown.is_error, Some(true), "{unknown:?}");
         let request = call(&admin, INDEX_RUN, json!({"input":{}})).await;
         assert_eq!(request.is_error, Some(true));
         assert!(

@@ -122,6 +122,7 @@ pub(super) fn translate(
     entry: &Entry,
     mut args: Args,
     content: graphit_hub::native::ContentLimits,
+    active_broker: impl FnOnce() -> Option<String>,
 ) -> Result<(Operation, Value), &'static str> {
     let mut out = Args::new();
     if take(&mut args, "scope").is_some_and(|scope| scope != "project") {
@@ -258,7 +259,11 @@ pub(super) fn translate(
             out.insert("limit".into(), limit);
             if take(&mut args, "remote") == Some(Value::Bool(true)) {
                 out.insert("transport".into(), json!("broker"));
-                rename(&mut args, &mut out, "provider", "provider");
+                if let Some(provider) =
+                    take(&mut args, "provider").or_else(|| active_broker().map(Value::from))
+                {
+                    out.insert("provider".into(), provider);
+                }
                 rename(&mut args, &mut out, "cursor", "cursor");
                 if args.contains_key("producer") {
                     rename(&mut args, &mut out, "producer", "producer");
@@ -309,7 +314,14 @@ pub(super) fn translate(
                     Operation::TaskReferences
                 }
                 Some("knowledge") => {
-                    out.insert("outgoing".into(), id);
+                    if incoming {
+                        out.insert(
+                            "incoming".into(),
+                            json!({"target_kind":"knowledge","id":id}),
+                        );
+                    } else {
+                        out.insert("outgoing".into(), id);
+                    }
                     if let Some(cursor) = decode_cursor(&mut args)? {
                         out.insert(cursor_key.into(), cursor);
                     }
@@ -332,4 +344,38 @@ pub(super) fn translate(
         _ => return Err("unknown_tool"),
     };
     Ok((operation, Value::Object(out)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_hub_search_defaults_to_the_active_broker() {
+        let brand = graphit_core::brand::Brand::default();
+        let entry =
+            catalog::find(&brand, catalog::Surface::Role, "graphit_hub_search").expect("entry");
+        let content = graphit_hub::native::ContentLimits {
+            max_input_bytes: 8192,
+            max_output_bytes: 8192,
+            max_depth: 8,
+            max_nodes: 64,
+            max_scalar_bytes: 1024,
+            max_collection_entries: 64,
+        };
+        let search = |args: Value, active: Option<&str>| {
+            let Value::Object(args) = args else {
+                unreachable!()
+            };
+            let (operation, input) =
+                translate(entry, args, content, || active.map(str::to_owned)).unwrap();
+            assert!(operation == Operation::HubProjects);
+            input["provider"].clone()
+        };
+        let remote = json!({"remote": true, "query": "graph"});
+        assert_eq!(search(remote.clone(), Some("broker")), json!("broker"));
+        assert_eq!(search(remote, None), Value::Null);
+        let named = json!({"remote": true, "provider": "other"});
+        assert_eq!(search(named, Some("broker")), json!("other"));
+    }
 }

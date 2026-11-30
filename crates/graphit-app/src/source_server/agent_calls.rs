@@ -75,6 +75,20 @@ fn opaque(mut result: CallToolResult) -> CallToolResult {
 }
 
 impl SourceServer {
+    /// The native record `selection` for a `project` selector (name, id, directory or
+    /// `id@version`), resolved like every catalogue call.
+    pub(super) fn project_selection(&self, project: &str) -> Result<Value, &'static str> {
+        self.select(Some(project))?.selection()
+    }
+    /// The remote Hub `provider`, defaulting to the active Broker.
+    fn provider(&self, args: &mut Args, out: &mut Args) {
+        if let Some(provider) = args
+            .remove("provider")
+            .or_else(|| self.0.auth.issuer().active_broker().map(Value::from))
+        {
+            out.insert("provider".into(), provider);
+        }
+    }
     fn select(&self, project: Option<&str>) -> Result<Selected, &'static str> {
         let Some(project) = project else {
             return Ok(Selected::Default);
@@ -304,7 +318,7 @@ impl SourceServer {
                 let limit = args.remove("limit").unwrap_or_else(|| json!(20));
                 if args.remove("remote") == Some(Value::Bool(true)) {
                     out.insert("transport".into(), json!("broker"));
-                    move_key(&mut args, &mut out, "provider", "provider");
+                    self.provider(&mut args, &mut out);
                     out.insert("limit".into(), limit);
                     move_key(&mut args, &mut out, "cursor", "cursor");
                     let name = if args.contains_key("producer") {
@@ -365,7 +379,7 @@ impl SourceServer {
                 };
                 let mut remote = Args::new();
                 remote.insert("transport".into(), json!("broker"));
-                move_key(&mut args, &mut remote, "provider", "provider");
+                self.provider(&mut args, &mut remote);
                 move_key(&mut args, &mut remote, "producer", "producer");
                 move_key(&mut args, &mut remote, "type", "artifact_type");
                 move_key(&mut args, &mut remote, "id", "id");
@@ -398,7 +412,14 @@ impl SourceServer {
                         "task_references"
                     }
                     Some("knowledge") => {
-                        input.insert("outgoing".into(), id);
+                        if incoming {
+                            input.insert(
+                                "incoming".into(),
+                                json!({"target_kind":"knowledge","id":id}),
+                            );
+                        } else {
+                            input.insert("outgoing".into(), id);
+                        }
                         if let Some(cursor) = decode_cursor(&mut args).map_err(Ok)? {
                             input.insert(cursor_key.into(), cursor);
                         }

@@ -371,6 +371,7 @@ fn local_key_authenticates_the_active_local_profile() {
     let f = fixture(&[]);
     assert!(f.issuer.authenticate_local("local-key").is_err());
     f.local_profile("local-key", AiService::Disabled);
+    assert_eq!(f.issuer.active_broker(), None);
     let principal = f.issuer.authenticate_local("local-key").unwrap();
     assert!(matches!(principal.kind(), PrincipalKind::Local { profile, .. } if profile == "me"));
     assert_eq!(
