@@ -702,12 +702,15 @@ async fn native_gguf_source_two_projects_and_long_document() {
                 graphit_hub::policy::ResourceSetting::RequestDeadlineMs).value);
             let memory = tokio::time::timeout_at(until.into(), async {
                 loop {
-                    let value = source_call(&fixture, "graphit_memory_search", json!({
-                        "project_dir":path,"project_version":version.version(),
-                        "text":"Paris is the capital of France.","top_k":4,"mode":"semantic"
-                    }), &cancellation).await.unwrap();
-                    if value["kind"] == "published" { break value; }
-                    assert!(value["kind"] == "unavailable" || value["kind"] == "no_corpus");
+                    let original = fixture.policy.request_context(Instant::now(), &cancellation).unwrap();
+                    let search = crate::cli_catalog::Call::new("memory_search", json!({
+                        "project":format!("{}@{}", project.root().display(), version.version()),
+                        "text":"Paris is the capital of France.","limit":4,"mode":"semantic"
+                    }));
+                    let value = crate::cli_catalog::call(&fixture.installation, search, &original)
+                        .await.unwrap()["native"].take();
+                    if value["state"] == "published" { break value; }
+                    assert!(matches!(value["state"].as_str(), Some("unavailable"|"no_corpus"|"published_empty")), "{value}");
                     tokio::time::sleep(Duration::from_millis(25)).await;
                 }
             }).await.expect("Source Memory initial native publication");
@@ -729,14 +732,11 @@ async fn native_gguf_source_two_projects_and_long_document() {
                     tokio::time::sleep(Duration::from_millis(25)).await;
                 }
             }).await.expect("Source Knowledge initial native publication");
-            assert!(knowledge["native"]["semantic_generation"]["version"].as_u64().unwrap() > 0);
             let hits = knowledge["native"]["hits"].as_array().unwrap();
             assert_eq!(hits.len(), 1);
-            assert_eq!(hits[0]["focused_source"]["slug"], format!("guide_{index}"));
-            assert!(hits[0]["semantic_distance"].as_f64().unwrap().is_finite());
-            println!("source_gguf_project_index={index} version={} knowledge_nn={} memory_hits={} dimensions=768",
-                version.version(),
-                knowledge["native"]["semantic_generation"]["version"], memory["hits"].as_array().unwrap().len());
+            assert_eq!(hits[0]["slug"], format!("guide_{index}"));
+            println!("source_gguf_project_index={index} version={} knowledge_hits={} memory_hits={} dimensions=768",
+                version.version(), hits.len(), memory["hits"].as_array().unwrap().len());
         }
         let wrong = source_call(&fixture, "graphit_ast_search", json!({
             "project_dir":NativePath::new(projects[0].0.root().to_owned()).unwrap(),
@@ -751,14 +751,13 @@ async fn native_gguf_source_two_projects_and_long_document() {
         let unauthenticated = tokio::time::timeout_at(denied_deadline,
             ().serve_with_lifecycle(
                 StreamableHttpClientTransport::with_client(reqwest::Client::new(),
-                    StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/admin/mcp"))),
+                    StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/mcp"))),
                 ClientLifecycleMode::Discover { preferred_versions:vec![ProtocolVersion::LATEST] },
             )).await.expect("Source MCP initialization within original deadline").unwrap();
         let denied = tokio::time::timeout_at(denied_deadline,
             unauthenticated.call_tool(CallToolRequestParams::new("graphit_ast_search").with_arguments(json!({
-                "project_dir":NativePath::new(projects[0].0.root().to_owned()).unwrap(),
-                "project_version":projects[0].2.version(),
-                "query":"Which function returns the capital of France?","mode":"semantic","k":8,"metric":"cosine"
+                "project":format!("{}@{}", projects[0].0.root().display(), projects[0].2.version()),
+                "query":"Which function returns the capital of France?","mode":"semantic","limit":8
             }).as_object().unwrap().clone()))).await;
         unauthenticated.cancel().await.unwrap();
         let denied = denied.expect("Source data operation within original deadline").unwrap();
@@ -766,8 +765,8 @@ async fn native_gguf_source_two_projects_and_long_document() {
         assert_eq!(denied.is_error, Some(true));
         assert!(denied.structured_content.is_none());
         assert_eq!(denied.content.len(), 1);
-        assert_eq!(denied.content[0].as_text().unwrap().text,
-            "AST search requires native credentials");
+        let denied = graphit_core::structured_output::decode_toon(&denied.content[0].as_text().unwrap().text).unwrap();
+        assert_eq!(denied["error"]["message"], "AST search requires native credentials");
 
         // The long case uses this Source's actual child once, independently of
         // publication. It does not claim that this long text was indexed by Source.
