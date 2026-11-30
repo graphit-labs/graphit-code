@@ -646,12 +646,19 @@ async fn assert_indexed(foreground: &ForegroundSource, index: usize, memory: &Me
             if let MemorySemanticSearchRead::Published {
                 generation, hits, ..
             } = result
-                && let Some(hit) = hits.iter().find(|hit| hit.current.id == memory.id)
+                // An earlier revision's vector may still be the only one published.
+                && let Some(hit) = hits.iter().find(|hit| {
+                    hit.current.id == memory.id && hit.matched_revision.get() == memory.revision
+                })
             {
                 assert_eq!(generation.project_id, *id);
                 assert_eq!(generation.project_version, version.version());
                 assert_eq!(hit.current.revision, memory.revision);
-                assert!(hit.distance.abs() < 1e-4);
+                assert!(
+                    hit.distance.abs() < 1e-4,
+                    "re-embedded distance {}",
+                    hit.distance
+                );
                 return;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
