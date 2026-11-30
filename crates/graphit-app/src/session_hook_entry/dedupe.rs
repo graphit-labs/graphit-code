@@ -30,10 +30,7 @@ impl Claim {
 /// True when this caller is the first to claim `claim` (or the window expired). Any I/O
 /// failure admits the caller: a duplicate context is better than a missing one.
 pub fn claim(dir: &Path, claim: &Claim) -> bool {
-    match try_claim(dir, claim) {
-        Ok(admitted) => admitted,
-        Err(_) => true,
-    }
+    try_claim(dir, claim).unwrap_or(true)
 }
 
 fn try_claim(dir: &Path, claim: &Claim) -> io::Result<bool> {

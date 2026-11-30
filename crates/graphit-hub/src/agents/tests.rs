@@ -126,3 +126,12 @@ fn hub_role_agents_are_exactly_the_hub_subagent_formats() {
         .collect();
     assert_eq!(hub, NativeBinding::HUB_ROLE_AGENTS);
 }
+
+#[test]
+fn driver_capability_names_the_agents_that_can_run_headless() {
+    assert!(NativeBinding::Claude.has_driver());
+    assert!(NativeBinding::Copilot.has_driver());
+    assert!(!NativeBinding::Zed.has_driver());
+    assert!(NativeBinding::with_driver().all(NativeBinding::has_driver));
+    assert!(NativeBinding::with_driver().count() >= 15);
+}

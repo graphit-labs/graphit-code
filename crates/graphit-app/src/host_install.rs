@@ -173,6 +173,25 @@ pub(crate) fn mandates(brand: &Brand, original: &SnapshotContext) -> io::Result<
     append_coordinator_mandates(header, brand, limits(), original).map_err(io::Error::other)
 }
 
+/// The MCP `initialize` instructions: the same mandates for any MCP client, local or web,
+/// which may have no hooks, skills or instruction files. The bottom of the fallback chain.
+pub(crate) fn mcp_instructions(brand: &Brand) -> io::Result<String> {
+    let name = brand.key();
+    let tool = |parts: &[&str]| brand.mcp_tool_name(parts);
+    let header = format!(
+        "# {name}\n\n{name} gives you the project's code graph (AST), documentation (Knowledge), durable memory, task sessions and Hub artifacts through these tools. No hooks, skills or instruction files are needed.\n\nFirst, in every session and before other work: call `{projects}` to see the selected project, then `{memory}` to recall project memory and `{task}` to find the open task session. Call `{skill}` to read a module's full guide when a task needs it.\n",
+        projects = tool(&["projects"])?,
+        memory = tool(&["memory", "search"])?,
+        task = tool(&["task", "find"])?,
+        skill = tool(&["module", "skill"])?,
+    );
+    let original = SnapshotContext::new(
+        std::time::Instant::now() + Duration::from_secs(10),
+        graphit_core::file_lock::Cancellation::default(),
+    );
+    append_coordinator_mandates(header, brand, limits(), &original).map_err(io::Error::other)
+}
+
 /// Graphit's helper roles rendered from the compiled role templates.
 pub(crate) fn roles(brand: &Brand, original: &SnapshotContext) -> io::Result<Vec<Role>> {
     let module_skill = brand.mcp_tool_name(&["module", "skill"])?;
@@ -209,4 +228,29 @@ pub(crate) fn roles(brand: &Brand, original: &SnapshotContext) -> io::Result<Vec
         })
     })
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_instructions_lead_with_the_first_step_and_carry_the_mandates() {
+        let brand = Brand::default();
+        let text = mcp_instructions(&brand).unwrap();
+        // ChatGPT shows the first 512 characters as the summary: the first step must fit.
+        let head: String = text.chars().take(512).collect();
+        assert!(head.contains("First, in every session"), "{head}");
+        assert!(head.contains(&brand.mcp_tool_name(&["memory", "search"]).unwrap()));
+        assert!(text.contains("Use the connected MCP tools for every Graphit operation"));
+        for tag in ["task_rule", "mem_rule", "ast_rule", "hub_rule", "doc_rule"] {
+            assert!(text.contains(&format!("<{tag}>")), "{tag}");
+        }
+        let original = SnapshotContext::new(
+            std::time::Instant::now() + Duration::from_secs(10),
+            graphit_core::file_lock::Cancellation::default(),
+        );
+        let block = mandates(&brand, &original).unwrap();
+        assert!(block.contains("<task_rule>"));
+    }
 }

@@ -37,6 +37,8 @@ Several agents can share a project: run `init` or `sync` once per agent. Shared 
    changed, because Antigravity keeps injected steps in history).
 4. The AGENTS.md block, which tells the agent to recall memory and the task session at the start
    of each task when no context arrived.
+5. The MCP server's `initialize` instructions, which carry the same mandates to any MCP client
+   (below).
 
 Stop and session-end hooks request a rescan and inject nothing.
 
@@ -163,15 +165,36 @@ In a **new** agent session, ask which Graphit tools it has, then a question that
 graph or the docs, then "what were we working on?". If hooks run but tools are missing (or the
 reverse), check the MCP configuration and the agent's tool permissions; they are separate.
 
-## Any other MCP client
+## Any MCP client, local or web
 
-Local, over stdio, started from the project folder:
+Graphit works through MCP alone. Every client gets the same mandates and module routing in the
+server's `initialize` instructions, including the first step of each session: check the selected
+project, recall project memory and find the open task session with the Graphit tools. Hooks,
+skills and instruction files only add to that; nothing depends on them.
+
+**Local**, over stdio, started from the project folder:
 
 ```json
 { "mcpServers": { "graphit": { "command": "graphit", "args": ["mcp", "--stdio"] } } }
 ```
 
-Use `graphit mcp --stdio --project-dir <path>` if the client starts elsewhere. The daemon also
-serves MCP over HTTP at `http://<mcp.host>:<mcp.port>/mcp`; remote access needs Graphit Broker
-sign-in (see [Remote sharing](remote-sharing.md#http-mcp-for-remote-agents)). With a custom
+Use `graphit mcp --stdio --project-dir <path>` if the client starts elsewhere. With a custom
 `GRAPHIT_GLOBAL_DIR`, the agent process needs the same variable and `graphit` on its `PATH`.
+
+**Web agents** (Claude web custom connectors, ChatGPT connectors in developer mode, and other
+remote MCP clients) connect to the daemon's HTTP MCP endpoint, `https://<host>/mcp`, served over
+streamable HTTP behind HTTPS and signed in through a Graphit Broker (see
+[Remote sharing](remote-sharing.md#http-mcp-for-remote-agents)):
+
+1. Register the public MCP URL on the Broker provider (`graphit provider add … --mcp-resource
+   https://<host>/mcp`) and enable dynamic client registration on the Broker.
+2. In Claude web, add a custom connector with that URL; in ChatGPT, enable developer mode and
+   create a connector with that URL and OAuth.
+3. Sign in when the client opens the Broker page. Each request then runs with that user's
+   permissions.
+
+What web agents get: every Graphit tool their account may use, and the instructions above
+(ChatGPT reads the first 512 characters as the summary; Graphit's first paragraph stands alone).
+What they cannot get: hooks (no per-session context injection), skill files, helper subagents and
+project instruction files. They also cannot reach a daemon on `localhost`; the endpoint must be
+public.

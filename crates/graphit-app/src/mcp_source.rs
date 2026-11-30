@@ -320,7 +320,11 @@ impl Drop for CancelOnDrop {
 
 impl ServerHandler for SourceProxy {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        let info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
+        match crate::host_install::mcp_instructions(self.0.installation.brand()) {
+            Ok(text) => info.with_instructions(text),
+            Err(_) => info,
+        }
     }
     fn get_tool(&self, name: &str) -> Option<Tool> {
         self.0

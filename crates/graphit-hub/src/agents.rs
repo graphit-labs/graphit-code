@@ -1348,6 +1348,20 @@ impl NativeBinding {
     ];
 }
 
+impl NativeBinding {
+    /// Whether Graphit can drive this agent headless, with today's driver or its documented
+    /// ACP entry point. Features that drive the user's default agent check this and, when it
+    /// is false, name the agents for which it is true.
+    pub fn has_driver(self) -> bool {
+        let driver = &self.spec().driver;
+        driver.protocol.is_some() || driver.acp.is_some()
+    }
+    /// The agents Graphit can drive headless.
+    pub fn with_driver() -> impl Iterator<Item = Self> {
+        Self::ALL.into_iter().filter(|binding| binding.has_driver())
+    }
+}
+
 impl AgentSpec {
     pub fn hook(&self, event: HookEvent) -> Option<&'static HookBinding> {
         self.hooks.events.iter().find(|hook| hook.event == event)
