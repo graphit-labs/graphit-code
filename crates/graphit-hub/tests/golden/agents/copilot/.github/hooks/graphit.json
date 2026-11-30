@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "type": "command",
+        "bash": "graphit _session-hook --engine copilot --event SessionStart --project-dir .",
+        "timeoutSec": 30
+      }
+    ],
+    "subagentStart": [
+      {
+        "type": "command",
+        "bash": "graphit _session-hook --engine copilot --event SubagentStart --project-dir .",
+        "timeoutSec": 30
+      }
+    ],
+    "agentStop": [
+      {
+        "type": "command",
+        "bash": "graphit _session-hook --engine copilot --event Stop --project-dir .",
+        "timeoutSec": 30
+      }
+    ],
+    "sessionEnd": [
+      {
+        "type": "command",
+        "bash": "graphit _session-hook --engine copilot --event SessionEnd --project-dir .",
+        "timeoutSec": 3
+      }
+    ]
+  }
+}

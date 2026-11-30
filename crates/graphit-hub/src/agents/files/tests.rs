@@ -1,0 +1,195 @@
+//! Golden files for every agent: `UPDATE_GOLDEN=1` rewrites them from the renderers.
+use super::*;
+use crate::agents::{
+    NativeBinding,
+    apply::{self, State},
+};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+pub(crate) fn roles() -> Vec<Role> {
+    vec![
+        Role {
+            name: "graphit-scout".into(),
+            description: "Recall and locate: answer from Memory, Task and AST.".into(),
+            body: "You are the scout.".into(),
+            read_only: true,
+        },
+        Role {
+            name: "graphit-scribe".into(),
+            description: "Transcribe decided content into Task and Memory.".into(),
+            body: "You are the scribe.".into(),
+            read_only: false,
+        },
+    ]
+}
+
+/// Render the agent's files with a fixed context. Kimi's global config goes under `home`.
+pub(crate) fn rendered(binding: NativeBinding, home: &Path) -> Vec<HostFile> {
+    let hook_argv = move |event: HookEvent| {
+        [
+            "graphit",
+            "_session-hook",
+            "--engine",
+            binding.as_str(),
+            "--event",
+            event.as_str(),
+            "--project-dir",
+            ".",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    };
+    let args = ["mcp".to_owned(), "--stdio".to_owned()];
+    let env_vars = ["GRAPHIT_GLOBAL_DIR".to_owned()];
+    let roles = roles();
+    let context = Context {
+        brand: "graphit",
+        mcp_command: "graphit",
+        mcp_args: &args,
+        mcp_env_vars: &env_vars,
+        hook_argv: &hook_argv,
+        mandates: "# graphit\n\nFollow the Graphit mandates.\n",
+        roles: &roles,
+        timeout_secs: 30,
+        kimi_home: Some(home.join(".kimi-code")),
+    };
+    render(binding.spec(), &context)
+}
+
+fn tree(root: &Path, skip: &[&str]) -> BTreeMap<PathBuf, String> {
+    fn walk(root: &Path, dir: &Path, skip: &[&str], out: &mut BTreeMap<PathBuf, String>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let relative = path.strip_prefix(root).unwrap().to_owned();
+            if skip.iter().any(|s| relative == Path::new(s)) {
+                continue;
+            }
+            if path.is_dir() {
+                walk(root, &path, skip, out);
+            } else {
+                out.insert(relative, fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, skip, &mut out);
+    out
+}
+
+fn install(project: &Path, home: &Path, binding: NativeBinding) -> apply::Report {
+    let files = rendered(binding, home);
+    let mut local = State::load(&project.join(".graphit/hosts.json")).unwrap();
+    let mut global = State::load(&home.join("hosts.json")).unwrap();
+    let owner = format!("{binding}@{}", project.display());
+    let report = apply::install(
+        project,
+        "graphit",
+        [binding.as_str(), &owner],
+        &files,
+        &mut [&mut local, &mut global],
+    )
+    .unwrap();
+    local.save().unwrap();
+    global.save().unwrap();
+    report
+}
+
+fn uninstall(project: &Path, home: &Path, binding: NativeBinding) -> apply::Report {
+    let mut local = State::load(&project.join(".graphit/hosts.json")).unwrap();
+    let mut global = State::load(&home.join("hosts.json")).unwrap();
+    let owner = format!("{binding}@{}", project.display());
+    let report = apply::remove(
+        project,
+        "graphit",
+        [binding.as_str(), &owner],
+        &mut [&mut local, &mut global],
+    )
+    .unwrap();
+    local.save().unwrap();
+    global.save().unwrap();
+    report
+}
+
+fn golden_dir(binding: NativeBinding) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden/agents")
+        .join(binding.as_str())
+}
+
+#[test]
+fn every_agent_matches_its_golden_files_and_reinstalls_idempotently() {
+    let update = std::env::var_os("UPDATE_GOLDEN").is_some();
+    for binding in NativeBinding::ALL {
+        let project = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let first = install(project.path(), home.path(), binding);
+        assert!(first.conflicts.is_empty(), "{binding}: {first:?}");
+        let again = install(project.path(), home.path(), binding);
+        assert!(again.changed.is_empty(), "{binding} rewrote {again:?}");
+        let mut actual = tree(project.path(), &[".graphit"]);
+        for (path, content) in tree(home.path(), &["hosts.json"]) {
+            actual.insert(Path::new("~").join(path), content);
+        }
+        let dir = golden_dir(binding);
+        if update {
+            let _ = fs::remove_dir_all(&dir);
+            for (path, content) in &actual {
+                let target = dir.join(path);
+                fs::create_dir_all(target.parent().unwrap()).unwrap();
+                fs::write(target, content).unwrap();
+            }
+        }
+        let expected = tree(&dir, &[]);
+        assert_eq!(
+            actual.keys().collect::<Vec<_>>(),
+            expected.keys().collect::<Vec<_>>(),
+            "{binding}: generated file set differs (UPDATE_GOLDEN=1 to refresh)"
+        );
+        for (path, content) in &actual {
+            assert_eq!(content, &expected[path], "{binding}: {}", path.display());
+        }
+        // Hook scripts must be executable.
+        #[cfg(unix)]
+        if let HookFamily::Scripts { dir } = binding.spec().hooks.family {
+            use std::os::unix::fs::PermissionsExt;
+            for entry in fs::read_dir(project.path().join(dir)).unwrap() {
+                let mode = entry.unwrap().metadata().unwrap().permissions().mode();
+                assert_eq!(mode & 0o111, 0o111, "{binding}");
+            }
+        }
+        uninstall(project.path(), home.path(), binding);
+        assert!(
+            tree(project.path(), &[]).is_empty(),
+            "{binding} left {:?}",
+            tree(project.path(), &[])
+        );
+        assert!(tree(home.path(), &[]).is_empty(), "{binding}");
+    }
+}
+
+#[test]
+fn plugins_and_hook_files_run_the_hook_command_for_every_injecting_event() {
+    let home = tempfile::tempdir().unwrap();
+    for binding in NativeBinding::ALL {
+        let files = rendered(binding, home.path());
+        let text = format!("{files:?}");
+        for hook in binding.spec().hooks.events {
+            if binding.spec().hooks.family == HookFamily::KiroProfile {
+                continue;
+            }
+            assert!(
+                text.contains(&format!("--event {}", hook.event.as_str()))
+                    || text.contains(&format!("\\\"{}\\\"", hook.event.as_str())),
+                "{binding} misses {:?}",
+                hook.event
+            );
+        }
+    }
+}

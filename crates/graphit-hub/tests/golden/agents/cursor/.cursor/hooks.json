@@ -1,0 +1,33 @@
+{
+  "hooks": {
+    "sessionStart": [
+      {
+        "type": "command",
+        "command": "graphit _session-hook --engine cursor --event SessionStart --project-dir .",
+        "timeout": 30
+      }
+    ],
+    "postToolUse": [
+      {
+        "type": "command",
+        "command": "graphit _session-hook --engine cursor --event PostToolUse --project-dir .",
+        "timeout": 30
+      }
+    ],
+    "stop": [
+      {
+        "type": "command",
+        "command": "graphit _session-hook --engine cursor --event Stop --project-dir .",
+        "timeout": 30
+      }
+    ],
+    "sessionEnd": [
+      {
+        "type": "command",
+        "command": "graphit _session-hook --engine cursor --event SessionEnd --project-dir .",
+        "timeout": 3
+      }
+    ]
+  },
+  "version": 1
+}

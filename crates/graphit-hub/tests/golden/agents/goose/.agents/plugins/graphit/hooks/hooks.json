@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphit _session-hook --engine goose --event Stop --project-dir .",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

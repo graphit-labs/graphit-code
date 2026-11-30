@@ -26,23 +26,18 @@ pub enum Command {
 }
 #[derive(clap::Args)]
 pub struct Selection {
-    /// Native agent schema selected explicitly.
-    #[arg(long, value_parser = parse_binding)]
+    /// The agent to install for.
+    #[arg(long = "agent", visible_alias = "binding", value_parser = parse_binding)]
     pub binding: NativeBinding,
     /// Existing Coordinator Markdown filename; required only for Kiro.
     #[arg(long)]
     pub profile: Option<String>,
 }
 pub(crate) fn parse_binding(value: &str) -> Result<NativeBinding, String> {
-    NativeBinding::ALL
-        .into_iter()
-        .find(|binding| binding.as_str() == value)
-        .ok_or_else(|| {
-            format!(
-                "native binding must be one of: {}",
-                NativeBinding::ALL.map(NativeBinding::as_str).join(", ")
-            )
-        })
+    value.parse().map_err(|_| {
+        let names: Vec<_> = NativeBinding::ALL.iter().map(|b| b.as_str()).collect();
+        format!("agent must be one of: {}", names.join(", "))
+    })
 }
 
 /// Names forwarded by the native host; values belong only to the launching process.
@@ -74,21 +69,11 @@ pub fn native_invocation(
     installation: &InstallationPaths,
     project: Option<&ProjectPaths>,
     version: Option<&str>,
-    engine: crate::session_hook_entry::Engine,
-    event: crate::session_hook_entry::Event,
+    binding: NativeBinding,
+    event: graphit_hub::agents::HookEvent,
     recipient: crate::session_hook_entry::Recipient,
 ) -> io::Result<std::process::Command> {
-    use clap::ValueEnum;
-    event
-        .semantic()
-        .native_name(engine.binding())
-        .map_err(io::Error::other)?;
-    let engine = engine
-        .to_possible_value()
-        .expect("closed native host selection");
-    let event = event
-        .to_possible_value()
-        .expect("closed native event selection");
+    event.native_name(binding).map_err(io::Error::other)?;
     let mut command = std::process::Command::new(installation.brand().binary_name());
     if let Some(version) = version {
         command.args(["--project-version", version]);
@@ -96,9 +81,9 @@ pub fn native_invocation(
     command.args([
         "_session-hook",
         "--engine",
-        engine.get_name(),
+        binding.as_str(),
         "--event",
-        event.get_name(),
+        event.as_str(),
     ]);
     if project.is_some() {
         command.args(["--project-dir", "."]);
@@ -116,11 +101,11 @@ pub fn native_command(
     installation: &InstallationPaths,
     project: Option<&ProjectPaths>,
     version: Option<&str>,
-    engine: crate::session_hook_entry::Engine,
-    event: crate::session_hook_entry::Event,
+    binding: NativeBinding,
+    event: graphit_hub::agents::HookEvent,
     recipient: crate::session_hook_entry::Recipient,
 ) -> io::Result<String> {
-    let command = native_invocation(installation, project, version, engine, event, recipient)?;
+    let command = native_invocation(installation, project, version, binding, event, recipient)?;
     let argv = std::iter::once(command.get_program())
         .chain(command.get_args())
         .map(|argument| argument.to_str().ok_or(io::ErrorKind::InvalidInput))
@@ -320,7 +305,7 @@ pub async fn run(
 #[cfg(test)]
 mod command_tests {
     use super::*;
-    use crate::session_hook_entry::{Engine, Event, Recipient};
+    use crate::session_hook_entry::Recipient;
 
     #[test]
     fn native_hook_keeps_literal_explicit_version_and_relative_project() {
@@ -337,8 +322,8 @@ mod command_tests {
             &installation,
             Some(&project),
             Some("feature/windows"),
-            Engine::Codex,
-            Event::SessionStart,
+            NativeBinding::Codex,
+            graphit_hub::agents::HookEvent::SessionStart,
             Recipient::Role,
         )
         .unwrap();
@@ -415,8 +400,8 @@ mod command_tests {
             &installation,
             Some(&project),
             Some("feature/windows"),
-            Engine::Codex,
-            Event::SessionStart,
+            NativeBinding::Codex,
+            graphit_hub::agents::HookEvent::SessionStart,
             Recipient::Role,
         )
         .unwrap();

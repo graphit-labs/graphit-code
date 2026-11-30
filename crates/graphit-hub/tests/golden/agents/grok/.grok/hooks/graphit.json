@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphit _session-hook --engine grok --event PostToolUse --project-dir .",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphit _session-hook --engine grok --event Stop --project-dir .",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

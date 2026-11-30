@@ -20,14 +20,14 @@ pub enum Command {
     Install(Selection),
     /// Withdraw the owned Coordinator, its hooks and MCP selection.
     Remove {
-        #[arg(long, value_parser = crate::project_hook_install::client::parse_binding)]
+        #[arg(long = "agent", visible_alias = "binding", value_parser = crate::project_hook_install::client::parse_binding)]
         binding: graphit_hub::NativeBinding,
     },
 }
 #[derive(clap::Args)]
 pub struct Selection {
     /// Native host schema for this publication.
-    #[arg(long, value_parser = crate::project_hook_install::client::parse_binding)]
+    #[arg(long = "agent", visible_alias = "binding", value_parser = crate::project_hook_install::client::parse_binding)]
     pub binding: graphit_hub::NativeBinding,
     /// Override the bundled versioned Graphit/Coordinator artifact directory.
     #[arg(long)]

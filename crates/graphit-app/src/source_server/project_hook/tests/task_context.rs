@@ -270,8 +270,8 @@ async fn explicit_task_context_uses_current_records_over_root_mcp_and_cli() {
     .unwrap();
     let arguments = crate::session_hook_entry::Arguments {
         recipient: crate::session_hook_entry::Recipient::Coordinator,
-        engine: Engine::Kiro,
-        event: Event::UserPromptSubmit,
+        engine: graphit_hub::NativeBinding::KiroV3,
+        event: graphit_hub::agents::HookEvent::UserPromptSubmit,
         project_dir: Some(paths.root().to_owned()),
         task_session: Some(
             serde_json::to_value(seed.session)
@@ -284,6 +284,7 @@ async fn explicit_task_context_uses_current_records_over_root_mcp_and_cli() {
             .iter()
             .map(|id| serde_json::to_value(id).unwrap().as_str().unwrap().into())
             .collect(),
+        host: Default::default(),
     };
     let transport_policy = graphit_hub::policy::HubResourcePolicy::resolve(
         &fixture.server.0.hook.as_ref().unwrap().base,
@@ -299,6 +300,7 @@ async fn explicit_task_context_uses_current_records_over_root_mcp_and_cli() {
     let mut bytes = Vec::new();
     crate::session_hook_entry::call(
         &fixture.paths,
+        &arguments.host,
         arguments.recipient,
         prepared,
         &transport_policy,
@@ -422,11 +424,12 @@ async fn task_selection_is_closed_and_cli_role_denies_before_transport_discovery
     ] {
         let arguments = CliArguments {
             recipient,
-            engine: Engine::Kiro,
-            event: Event::UserPromptSubmit,
+            engine: graphit_hub::NativeBinding::KiroV3,
+            event: graphit_hub::agents::HookEvent::UserPromptSubmit,
             project_dir: None,
             task_session: selected.map(str::to_owned),
             task_ids: tasks.into_iter().map(str::to_owned).collect(),
+            host: Default::default(),
         };
         assert!(
             crate::session_hook_entry::prepare(&fixture.paths, &arguments, None, &original)

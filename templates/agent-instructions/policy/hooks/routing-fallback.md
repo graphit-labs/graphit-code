@@ -1,1 +1,0 @@
-If module routing was not injected, read the installed module skills, or fetch one with `{{ mcp_tool_module_skill }}`. Project instructions remain authoritative.

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Managed by graphit: runs the graphit context hook.
+exec graphit _session-hook --engine cline --event UserPromptSubmit --project-dir .

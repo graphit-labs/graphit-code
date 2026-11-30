@@ -69,6 +69,7 @@ mod knowledge_search;
 mod knowledge_source;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 mod local_file_install;
+pub(crate) mod mcp_oauth;
 mod memory_index;
 mod module_skill;
 mod native_installation;
@@ -191,6 +192,7 @@ struct State {
     user_activity: Option<tokio::sync::watch::Sender<Option<std::time::Instant>>>,
     ask: Option<Arc<crate::knowledge_ask_service::AskAvailability>>,
     conversations: Option<crate::knowledge_conversation::ConversationAccess>,
+    mcp_oauth: Option<mcp_oauth::McpOAuth>,
     graph: crate::graph_server::GraphServer,
     admin: crate::admin_auth::AdminAuth,
     install: crate::native_install_http::NativeInstallHttp,
@@ -510,6 +512,7 @@ impl SourceServer {
                 user_activity: None,
                 ask: None,
                 conversations: None,
+                mcp_oauth: None,
                 graph,
                 admin,
                 install,
@@ -786,6 +789,25 @@ impl SourceServer {
         Ok(())
     }
 
+    /// Require Broker tokens for the public MCP resource from web MCP clients (RFC 9728).
+    pub fn attach_mcp_oauth(
+        &mut self,
+        resource: &str,
+        issuer: &str,
+        verifier: Arc<graphit_auth::broker::BrokerVerifier>,
+    ) -> io::Result<()> {
+        let state = Arc::get_mut(&mut self.0)
+            .ok_or_else(|| io::Error::other("MCP OAuth must be captured before serving"))?;
+        state.mcp_oauth = Some(mcp_oauth::McpOAuth::new(
+            resource,
+            issuer,
+            verifier,
+            state.policy.content,
+            state.policy.timeout,
+        )?);
+        Ok(())
+    }
+
     /// Capture the selected Ask provider once before cloning/serving this handler.
     /// Failed readiness retains the installed owner for observed shutdown.
     pub async fn attach_ask(
@@ -909,9 +931,19 @@ impl SourceServer {
         let listener = listener.into_listener();
         listener.set_nonblocking(true)?;
         let mut listener = tokio::net::TcpListener::from_std(listener)?;
+        // Loopback hosts plus the public UI origin and MCP resource, which reach the
+        // listener through a reverse proxy with their own Host header.
+        let mut allowed_hosts = StreamableHttpServerConfig::default().allowed_hosts;
+        allowed_hosts.extend(mcp_oauth::public_hosts(
+            ui_url
+                .iter()
+                .map(String::as_str)
+                .chain(self.0.mcp_oauth.as_ref().map(mcp_oauth::McpOAuth::resource)),
+        ));
         let service = |mount| {
             let factory = Self(Arc::clone(&self.0), mount);
             let mut config = StreamableHttpServerConfig::default();
+            config.allowed_hosts = allowed_hosts.clone();
             config.cancellation_token = self.0.stop.clone();
             config.max_request_body_bytes = self.0.policy.content.max_input_bytes;
             StreamableHttpService::new(
@@ -948,10 +980,23 @@ impl SourceServer {
             Some(now) => router.merge(now.router()),
             None => router,
         };
+        // Routes merge before the layers: a layered router's fallback carries the UI
+        // middleware, and merging afterwards would replace it.
+        let router = match &self.0.mcp_oauth {
+            Some(oauth) => router.merge(oauth.router()),
+            None => router,
+        };
         let router = router.layer(axum::middleware::from_fn_with_state(
             local_ui::LocalUi::new(self.clone(), local_address, broker_configured),
             local_ui::dispatch,
         ));
+        let router = match &self.0.mcp_oauth {
+            Some(oauth) => router.layer(axum::middleware::from_fn_with_state(
+                oauth.clone(),
+                mcp_oauth::guard,
+            )),
+            None => router,
+        };
         let mut connections = JoinSet::new();
         let mut result = Ok(());
         loop {
@@ -1585,7 +1630,14 @@ fn admin_tool(name: String) -> Tool {
 
 impl ServerHandler for SourceServer {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        let info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
+        if self.1 != Mount::Agent {
+            return info;
+        }
+        match crate::host_install::mcp_instructions(self.0.policy.installation.brand()) {
+            Ok(text) => info.with_instructions(text),
+            Err(_) => info,
+        }
     }
     fn get_tool(&self, name: &str) -> Option<Tool> {
         let brand = self.0.policy.installation.brand();

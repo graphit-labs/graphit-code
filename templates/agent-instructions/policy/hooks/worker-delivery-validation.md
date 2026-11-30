@@ -1,1 +1,0 @@
-- For delivery work, add any missing quality and test commands as project-relative or PATH commands, never machine paths: fast ones in pre-commit, long ones in pre-push. Run them.

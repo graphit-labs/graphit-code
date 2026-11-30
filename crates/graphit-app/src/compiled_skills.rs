@@ -218,7 +218,8 @@ pub(crate) fn publish(
                             .next()
                             .ok_or(io::ErrorKind::InvalidData)?;
                         let adapter = AdapterId::ALL
-                            .into_iter()
+                            .iter()
+                            .copied()
                             .find(|adapter| {
                                 Path::new(adapter.layout().root) == Path::new(root.as_os_str())
                             })

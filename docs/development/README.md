@@ -68,6 +68,9 @@ cargo xtask cuda test -p graphit-ai --features cuda --lib
 cargo xtask cuda build --release -p graphit-app --features graphit-app/cuda
 ```
 
+The same container builds the Linux release for the container image on hosts with a newer
+glibc ([release packaging](native-runtime-packaging.md#container-image)).
+
 ## Test, lint, format
 
 ```sh

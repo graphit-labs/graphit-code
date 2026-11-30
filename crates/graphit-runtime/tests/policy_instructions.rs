@@ -94,31 +94,8 @@ fn catalog() -> Vec<PolicyTemplateSet> {
         sets.push(module_mandate(module, MandateAudience::Delegate).unwrap());
     }
     for prompt in [
-        PolicyPrompt::RouterPreamble,
-        PolicyPrompt::ModuleWrapper,
-        PolicyPrompt::Router,
-        PolicyPrompt::CoreInvariant,
-        PolicyPrompt::CursorCompensation,
-        PolicyPrompt::AntigravityCompensation,
         PolicyPrompt::DocumentationConsistencyReminder,
-        PolicyPrompt::RoutingFallback,
-        PolicyPrompt::BootstrapHeader,
-        PolicyPrompt::ProjectVersionNotice,
-        PolicyPrompt::BootstrapMemoryFetch,
-        PolicyPrompt::BootstrapMemoryEmpty,
-        PolicyPrompt::BootstrapMemoryLoadedNotice,
-        PolicyPrompt::BootstrapMemoryRecall,
-        PolicyPrompt::BootstrapTaskSession,
-        PolicyPrompt::BootstrapTaskLifecycle,
-        PolicyPrompt::BootstrapTaskRecall,
-        PolicyPrompt::BootstrapTaskPlanning,
-        PolicyPrompt::WorkerMemoryFetch,
-        PolicyPrompt::WorkerMemoryLoadedNotice,
-        PolicyPrompt::WorkerMemoryRecall,
-        PolicyPrompt::WorkerTaskRecall,
         PolicyPrompt::WorkerDelegatedContract,
-        PolicyPrompt::WorkerDeliveryValidation,
-        PolicyPrompt::WorkerProtocolHeader,
     ] {
         sets.push(policy_prompt(prompt));
     }
@@ -131,9 +108,9 @@ fn complete_normative_fixtures_cover_both_brands_and_effective_catalog_aliases()
         serde_json::from_str(include_str!("fixtures/policy-instructions/catalog.json")).unwrap();
     // GRAPHIT_UPDATE_INSTRUCTION_FIXTURES=1 rewrites the fixture from the current templates.
     let update = std::env::var_os("GRAPHIT_UPDATE_INSTRUCTION_FIXTURES").is_some();
-    assert_eq!(expected.len(), 37);
+    assert_eq!(expected.len(), 14);
     let sets = catalog();
-    assert_eq!(sets.len(), 31);
+    assert_eq!(sets.len(), 8);
     let names: BTreeSet<_> = expected
         .iter()
         .map(|f| f["entry"].as_str().unwrap())
@@ -322,7 +299,7 @@ fn delegate_policy_is_lean_and_live_memory_never_leaks() {
             }
         }
     }
-    let set = policy_prompt(PolicyPrompt::RouterPreamble);
+    let set = policy_prompt(PolicyPrompt::WorkerDelegatedContract);
     let boundary = render_instruction(
         "shared/persistence-boundary.md",
         set.candidates(),
@@ -336,79 +313,6 @@ fn delegate_policy_is_lean_and_live_memory_never_leaks() {
         boundary
             .body()
             .contains("Never persist personal or sensitive")
-    );
-}
-
-#[test]
-fn router_consumes_ordered_supplied_modules_and_preserves_literal_content() {
-    let mut data = data("orbit");
-    let original = request();
-    let mut tagged = Vec::new();
-    for module in [
-        Module::Task,
-        Module::Memory,
-        Module::Ast,
-        Module::Hub,
-        Module::Knowledge,
-    ] {
-        let set = module_mandate(module, MandateAudience::Delegate).unwrap();
-        let body = render_with_request(set, &data, &original).into_body();
-        data.insert("module_tag".into(), set.module_tag().unwrap().into());
-        data.insert("module_content".into(), body.into());
-        tagged.push(
-            render_with_request(policy_prompt(PolicyPrompt::ModuleWrapper), &data, &original)
-                .into_body(),
-        );
-    }
-    let router = policy_prompt(PolicyPrompt::Router);
-    for count in [0, 1, 5] {
-        let modules: Vec<_> = tagged[..count].iter().map(String::as_str).collect();
-        let output = render_instruction(
-            router.entry(),
-            router.candidates(),
-            &variables(&data, &modules),
-            limits(),
-            &original,
-        )
-        .unwrap();
-        if count == 0 {
-            assert!(
-                output
-                    .body()
-                    .contains("Use the connected MCP tools for every Graphit operation")
-            );
-            assert!(!output.body().contains("<ORBIT_SYSTEM_MANDATE>"));
-        } else {
-            assert!(output.body().starts_with("<ORBIT_SYSTEM_MANDATE>\n"));
-            assert!(output.body().ends_with("\n</ORBIT_SYSTEM_MANDATE>"));
-            assert!(output.body().contains(&modules.join("\n")));
-        }
-    }
-    data.insert("module_tag".into(), "task_rule".into());
-    data.insert(
-        "module_content".into(),
-        "{{ unknown }} ${var} ação<&>".into(),
-    );
-    assert_eq!(
-        render(policy_prompt(PolicyPrompt::ModuleWrapper), &data).body(),
-        "<task_rule>{{ unknown }} ${var} ação<&></task_rule>"
-    );
-    let header = policy_prompt(PolicyPrompt::WorkerProtocolHeader);
-    data.insert("role_name".into(), "".into());
-    assert_eq!(render(header, &data).body(), "ORBIT_PROTOCOL_1\n");
-    data.remove("role_name");
-    let modules = fixture_modules(&data);
-    assert_eq!(
-        render_instruction(
-            header.entry(),
-            header.candidates(),
-            &variables(&data, &modules),
-            limits(),
-            &original
-        )
-        .unwrap_err()
-        .kind(),
-        InstructionErrorKind::Template(minijinja::ErrorKind::UndefinedError)
     );
 }
 
@@ -540,7 +444,7 @@ fn knowledge_catalog_supplies_its_page_tool_and_missing_alias_is_undefined() {
 
 #[test]
 fn original_cancellation_deadline_and_real_utf8_byte_limits_are_enforced() {
-    let set = policy_prompt(PolicyPrompt::BootstrapHeader);
+    let set = policy_prompt(PolicyPrompt::DocumentationConsistencyReminder);
     let mut data = data("orbit");
     data.insert("brand_display".into(), "Órbit 🌍".into());
     let modules = fixture_modules(&data);

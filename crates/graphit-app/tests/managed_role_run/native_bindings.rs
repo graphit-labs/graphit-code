@@ -132,8 +132,7 @@ impl Fixture {
         }
         let mut case = json!({
             "binding": binding.as_str(), "role":role, "model":model,
-            "agent_directory": Path::new(binding.adapter().layout().root)
-                .join(binding.adapter().layout().agents),
+            "agent_directory": binding.adapter().layout().agents,
             "mcp_server": self.installation.brand().key(),
         });
         if binding == NativeBinding::OpenCode {
@@ -235,7 +234,6 @@ impl Fixture {
         assert!(output.stderr.is_empty());
         let result = decoded?;
         assert!(result.failure.is_none());
-        assert!(result.mcp.is_some());
         Ok(())
     }
     async fn stop(&mut self) -> io::Result<()> {

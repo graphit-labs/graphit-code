@@ -409,7 +409,7 @@ fn project_hook_native_denies_authority_inputs_roles_aliases_and_preserves_parti
     fs::write(&file, &original).unwrap();
     // The second effect collides; the real SDK retains the first, never rolls it back.
     let (mut collision, original_body) = profile_document(&original);
-    collision["hooks"].as_array_mut().unwrap().push(json!({"name":format!("{}-prompt-context", fixture.policy.installation.brand().key()),"trigger":"UserPromptSubmit","action":{"type":"command","command":project_hook_install::client::native_command(&fixture.policy.installation, Some(&fixture.projects[0].0), input.project_version.as_deref(), graphit_app::session_hook_entry::Engine::Kiro, graphit_app::session_hook_entry::Event::UserPromptSubmit, graphit_app::session_hook_entry::Recipient::Coordinator).unwrap()},"foreign":true}));
+    collision["hooks"].as_array_mut().unwrap().push(json!({"name":format!("{}-prompt-context", fixture.policy.installation.brand().key()),"trigger":"UserPromptSubmit","action":{"type":"command","command":project_hook_install::client::native_command(&fixture.policy.installation, Some(&fixture.projects[0].0), input.project_version.as_deref(), graphit_hub::NativeBinding::KiroV3, graphit_hub::agents::HookEvent::UserPromptSubmit, graphit_app::session_hook_entry::Recipient::Coordinator).unwrap()},"foreign":true}));
     write_profile(&file, &collision, original_body).unwrap();
     let partial = fixture.install(&input, &fixture.raw, &ctx);
     assert_eq!(partial.cause.unwrap().kind(), io::ErrorKind::AlreadyExists);
@@ -916,14 +916,12 @@ fn project_hook_native_configured_directory_links_update_profile_and_preserve_fo
 }
 
 #[test]
-fn native_hooks_publish_current_host_documents_and_single_global_kimi_hook() {
-    use graphit_hub::native::{
-        DocumentFormat, FieldValue, NativeDocument,
-        hooks::{CommandHookInput, plan_command_hook},
-    };
+fn native_hooks_publish_the_registry_baseline_for_every_agent_and_remove_it() {
     let fixture = Fixture::new();
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
+    let root = fixture.projects[0].0.root().to_owned();
+    let brand = fixture.policy.installation.brand().key().to_owned();
     for binding in NativeBinding::ALL
         .into_iter()
         .filter(|binding| *binding != NativeBinding::KiroV3)
@@ -933,119 +931,38 @@ fn native_hooks_publish_current_host_documents_and_single_global_kimi_hook() {
         input.profile = None;
         input.kimi_config_dir =
             (binding == NativeBinding::Kimi).then(|| fixture._temp.path().join("global-kimi"));
-        let user_rule = fixture.projects[0].0.root().join(".cursor/rules/team.mdc");
-        if binding == NativeBinding::Cursor {
-            fs::create_dir_all(user_rule.parent().unwrap()).unwrap();
-            fs::write(
-                &user_rule,
-                "---\nalwaysApply: true\n---\nTeam instructions.",
-            )
-            .unwrap();
-        }
         let installed = fixture.install(&input, &fixture.raw, &ctx);
         assert!(
             installed.cause.is_none(),
-            "{binding:?}: {:?}",
+            "{binding}: {:?}",
             installed.cause
         );
-        if binding == NativeBinding::OpenCode {
-            let plugin = fixture.projects[0].0.root().join(format!(
-                ".opencode/plugins/{}-runtime-context.js",
-                fixture.policy.installation.brand().key()
-            ));
-            let bytes = fs::read(&plugin).unwrap();
-            assert!(!bytes.is_empty());
-            assert_eq!(installed.outcome.hooks.len(), 1);
-            let repeat = fixture.install(&input, &fixture.raw, &ctx);
-            assert!(repeat.cause.is_none());
-            assert_eq!(fs::read(plugin).unwrap(), bytes);
-            continue;
+        let agents = fs::read_to_string(root.join("AGENTS.md")).unwrap();
+        assert!(
+            agents.contains(&format!("<!-- {brand}:begin -->")),
+            "{binding}"
+        );
+        assert!(agents.contains("Use the connected MCP tools for every Graphit operation"));
+        let spec = binding.spec();
+        if !spec.mcp.file.is_empty() && spec.mcp.shape != graphit_hub::agents::McpShape::None {
+            let mcp = fs::read_to_string(root.join(spec.mcp.file)).unwrap();
+            assert!(mcp.contains("--stdio"), "{binding}: {mcp}");
         }
-        if binding == NativeBinding::Cursor {
-            let rule = fixture.projects[0].0.root().join(format!(
-                ".cursor/rules/{}-workflow.mdc",
-                fixture.policy.installation.brand().key()
-            ));
-            let contents = fs::read_to_string(&rule).unwrap();
-            assert!(contents.starts_with("---\nalwaysApply: true\n---"));
-            assert!(contents.contains("Use the connected MCP tools for every Graphit operation"));
-            assert!(contents.contains("<task_rule>"));
-            assert!(contents.contains("<doc_rule>"));
-            let mut remove = input.clone();
-            remove.operation = project_hook_install::HookOperation::Remove;
-            assert!(fixture.install(&remove, &fixture.raw, &ctx).cause.is_none());
-            assert!(!rule.exists());
-            assert!(
-                fs::read_to_string(&user_rule)
-                    .unwrap()
-                    .ends_with("Team instructions.")
-            );
-            assert!(fixture.install(&input, &fixture.raw, &ctx).cause.is_none());
-        }
-        if binding == NativeBinding::Antigravity {
-            assert!(
-                installed
-                    .outcome
-                    .hooks
-                    .iter()
-                    .any(|effect| effect.event == "PostInvocation")
-            );
-        }
-        let event = match binding {
-            NativeBinding::Cursor => "sessionStart",
-            NativeBinding::Antigravity => "PreInvocation",
-            NativeBinding::Kimi => "UserPromptSubmit",
-            _ => "SessionStart",
-        };
-        let plan = plan_command_hook(
-            binding,
-            CommandHookInput {
-                identifier: "path-selector",
-                native_event: event,
-                command: "true",
-                matcher: None,
-                timeout: None,
-            },
-            fixture.policy.native_install.hub.shared(),
-            &ctx,
-        )
-        .unwrap();
-        let path = if binding == NativeBinding::Kimi {
-            input.kimi_config_dir.as_ref().unwrap().join("config.toml")
-        } else {
-            fixture.projects[0]
-                .0
-                .root()
-                .join(plan.project_config_path().unwrap())
-        };
-        let bytes = fs::read(&path).unwrap();
-        assert!(!bytes.is_empty());
         let repeat = fixture.install(&input, &fixture.raw, &ctx);
-        assert!(repeat.cause.is_none(), "{binding:?}: {:?}", repeat.cause);
-        assert_eq!(fs::read(&path).unwrap(), bytes);
-        if binding == NativeBinding::Kimi {
-            input.project_dir = fixture.projects[1].0.root().to_owned();
-            assert!(fixture.install(&input, &fixture.raw, &ctx).cause.is_none());
-            assert_eq!(fs::read(&path).unwrap(), bytes);
-            let document = NativeDocument::parse(
-                DocumentFormat::Toml,
-                &bytes,
-                fixture.policy.native_install.hub.shared(),
-                &ctx,
-            )
-            .unwrap();
-            let Some(FieldValue::Array(hooks)) = document.get(&["hooks"]).unwrap() else {
-                panic!("missing native Kimi hooks");
-            };
-            assert_eq!(hooks.len(), 3);
-            let FieldValue::Object(fields) = &hooks[0] else {
-                panic!("invalid native Kimi hook");
-            };
-            let Some(FieldValue::String(command)) = fields.get("command") else {
-                panic!("missing Kimi command");
-            };
-            assert!(!command.contains("--project-dir"));
-            assert!(!command.contains("--project-version"));
-        }
+        assert!(repeat.cause.is_none());
+        assert!(
+            repeat.outcome.hooks.is_empty(),
+            "{binding} rewrote {:?}",
+            repeat
+                .outcome
+                .hooks
+                .iter()
+                .map(|effect| &effect.event)
+                .collect::<Vec<_>>()
+        );
+        let mut remove = input.clone();
+        remove.operation = project_hook_install::HookOperation::Remove;
+        assert!(fixture.install(&remove, &fixture.raw, &ctx).cause.is_none());
+        assert!(!root.join("AGENTS.md").exists(), "{binding}");
     }
 }

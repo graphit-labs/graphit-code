@@ -83,9 +83,9 @@ fn rendered(
     limits: InstructionLimits,
     original: &RequestContext<'_>,
 ) -> Result<RenderedInstruction, graphit_runtime::instructions::InstructionError> {
-    let set = policy_prompt(PolicyPrompt::BootstrapHeader);
+    let set = policy_prompt(PolicyPrompt::ProjectHookContext);
     render_instruction(
-        set.entry(),
+        "policy/hooks/bootstrap-header.md",
         set.candidates(),
         vars,
         limits,

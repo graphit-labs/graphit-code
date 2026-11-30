@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "graphit": {
+      "args": ["mcp", "--stdio"],
+      "command": "graphit",
+      "type": "stdio"
+    }
+  }
+}

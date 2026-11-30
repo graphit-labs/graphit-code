@@ -284,27 +284,19 @@ fn invalid_membership_fails_whole_input_and_valid_storage_is_bounded_by_ten() {
 }
 
 #[test]
-fn eight_binding_layouts_are_fixed_and_distinguish_dynamic_rules_and_native_formats() {
-    let expected = [
-        (".agents", Some("workflows"), "md"),
-        (".claude", Some("commands"), "md"),
-        (".codex", Some("commands"), "toml"),
-        (".cursor", Some("commands"), "md"),
-        (".kiro", Some("hooks"), "md"),
-        (".opencode", Some("commands"), "md"),
-        (".qwen", Some("commands"), "md"),
-        (".kimi-code", None, "md"),
-    ];
-    assert_eq!(NativeBinding::ALL.len(), expected.len());
-    assert_eq!(crate::AdapterId::ALL.len(), 8);
-    for (id, (root, commands, extension)) in NativeBinding::ALL.into_iter().zip(expected) {
+fn layouts_come_from_the_agent_registry() {
+    for id in NativeBinding::ALL {
+        let spec = id.spec();
         let layout = id.adapter().layout();
-        assert_eq!(
-            (layout.root, layout.commands, id.agent_extension()),
-            (root, commands, extension)
-        );
-        assert_eq!((layout.skills, layout.agents), ("skills", "agents"));
+        assert_eq!(layout.root, spec.root);
+        assert_eq!(layout.commands, spec.commands);
+        assert_eq!(layout.skills, spec.skills.unwrap_or(".agents/skills"));
     }
+    assert_eq!(
+        NativeBinding::Codex.adapter().layout().skills,
+        ".agents/skills"
+    );
+    assert_eq!(NativeBinding::KiroV3.adapter().layout().commands, None);
 }
 
 #[test]
@@ -420,7 +412,9 @@ fn current_kiro_binding_has_no_legacy_aliases_or_preview_membership() {
             .binding,
         NativeBinding::KiroV3
     );
-    for legacy in ["kiro", "kiro-v2", "kiro-v3-preview"] {
+    // `kiro` stays an alias: hooks written by earlier versions pass `--engine kiro`.
+    assert_eq!("kiro".parse(), Ok(NativeBinding::KiroV3));
+    for legacy in ["kiro-v2", "kiro-v3-preview"] {
         assert!(AgentMembership::parse([legacy]).is_err());
         assert!(select_agent(&snapshot(&[]), Some(legacy), &members).is_err());
     }

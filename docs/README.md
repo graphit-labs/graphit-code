@@ -12,7 +12,7 @@ New here? Start with [Getting started](guides/getting-started.md).
 | Guide | Read it to… |
 |---|---|
 | [Getting started](guides/getting-started.md) | install, initialize a project and check that it works |
-| [Agent integration](guides/agents-integration.md) | connect Codex, Claude Code, Cursor, Kiro, OpenCode or any MCP client |
+| [Agent integration](guides/agents-integration.md) | connect Claude Code, Codex, Copilot, Cursor, Antigravity, Kiro and 20 more agents, or any MCP client |
 | [Code investigation (AST)](guides/code-investigation.md) | search code, query the code graph and read source |
 | [Knowledge](guides/knowledge.md) | turn your docs into a searchable wiki and ask questions |
 | [Memory](guides/memory.md) | keep decisions and corrections across sessions |

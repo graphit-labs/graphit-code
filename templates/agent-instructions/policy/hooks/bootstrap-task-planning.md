@@ -1,1 +1,0 @@
-For multi-step work, save the plan as dependency-ordered tasks with acceptance criteria before executing. A single umbrella task is not a plan.

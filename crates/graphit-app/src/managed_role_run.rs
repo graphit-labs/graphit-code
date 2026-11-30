@@ -7,7 +7,7 @@ use crate::managed_roles::{
 use graphit_ai::cli_provider::CliCompletionProvider;
 use graphit_auth::{ExternalEffect, Permission, ProjectSelection, RunId, authorize};
 use graphit_core::artifact_store::{ArtifactStore, PublicationScope};
-use graphit_hub::{NativeBinding, native::role_publication, policy::RequestContext};
+use graphit_hub::{native::role_publication, policy::RequestContext};
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path, time::Instant};
 use zeroize::Zeroizing;
@@ -45,15 +45,16 @@ pub async fn execute_run(
     original: &RequestContext<'_>,
 ) -> RunExecution {
     let binding = input.install.binding.unwrap_or(resources.policy.binding);
-    let provider = match binding {
-        NativeBinding::Codex => CliCompletionProvider::Codex,
-        NativeBinding::Claude => CliCompletionProvider::Claude,
-        NativeBinding::Cursor => CliCompletionProvider::Cursor,
-        NativeBinding::Qwen => CliCompletionProvider::Qwen,
-        NativeBinding::Antigravity => CliCompletionProvider::Antigravity,
-        NativeBinding::KiroV3 => CliCompletionProvider::KiroV3,
-        NativeBinding::OpenCode => CliCompletionProvider::OpenCode,
-        NativeBinding::Kimi => CliCompletionProvider::Kimi,
+    let Some(provider) = CliCompletionProvider::for_binding(binding) else {
+        return RunExecution {
+            outcome: RunOutcome::default(),
+            cause: Some(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "agent has no CLI driver",
+            )),
+            native: None,
+            residual: None,
+        };
     };
     execute_with_program(
         resources,

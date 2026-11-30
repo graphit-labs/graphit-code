@@ -1,0 +1,8 @@
+{
+  "context_servers": {
+    "graphit": {
+      "args": ["mcp", "--stdio"],
+      "command": "graphit"
+    }
+  }
+}

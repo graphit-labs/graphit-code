@@ -14,6 +14,7 @@ cuda = ["llama-cpp-sys-2/cuda-no-vmm", "llama-cpp-sys-2/dynamic-link"]
 llama-cpp-sys-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "424d1ffe6c1c4212d5da8e6075f473e33e35fb7f", default-features = false, features = ["metal"] }
 
 [dependencies]
+graphit-hub = { path = "../graphit-hub" }
 hex.workspace = true
 uuid = { version = "=1.28.0", features = ["v4"] }
 agent-client-protocol = { version = "=3.3.0", features = ["process"] }
@@ -39,7 +40,6 @@ cxx-build = "=1.0.205"
 
 [dev-dependencies]
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio", "json", "ws"] }
-graphit-hub = { path = "../graphit-hub" }
 
 [[test]]
 name = "integration"
