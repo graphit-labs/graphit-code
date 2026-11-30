@@ -28,7 +28,6 @@ pub struct NowTaskData {
     pub session_id: String,
     pub title: String,
     pub owner: String,
-    pub lease_expires_at: String,
     pub updated_at: String,
 }
 
@@ -38,7 +37,6 @@ pub struct NowSessionData {
     pub id: String,
     pub title: String,
     pub owner: String,
-    pub lease_expires_at: String,
     pub updated_at: String,
     pub completed_tasks: u64,
     pub total_tasks: u64,

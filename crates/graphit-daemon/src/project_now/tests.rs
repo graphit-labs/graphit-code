@@ -756,6 +756,10 @@ async fn native_populated_sdk_lifecycle_counts_metadata_and_allowlist() {
         &wire["sections"]["knowledge"]["items"][0],
         &["slug", "title", "updated_at"],
     );
+    // The Now subscriber decodes exactly what the publisher sends.
+    let relayed: crate::broker_wire::NowSnapshotData =
+        serde_json::from_value(wire.clone()).unwrap();
+    assert!(relayed.valid());
     assert!(!wire.to_string().contains("PRIVATE_"));
     assert!(!wire.to_string().contains(f.root.to_str().unwrap()));
     assert_eq!(
