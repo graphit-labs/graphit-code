@@ -35,6 +35,11 @@ it('preserves native progress and completion integers and coded HTTP/SSE failure
  await expect(readAgentStream(new Response('event: error\ndata: {"error":{"code":"response_limit"}}\n\n',{headers:{'Content-Type':'text/event-stream'}}))).rejects.toThrow('response_limit');
 });
 
+it('keeps the server message of a structured error', async () => {
+ await expect(readAgentStream(new Response('{"error":{"code":"invalid_native_input","message":"blank title"}}',{status:400}))).rejects.toMatchObject({status:400,code:'invalid_native_input',message:'blank title'});
+ await expect(readAgentStream(new Response('event: error\ndata: {"error":{"code":"model_failed","message":"model is offline"}}\n\n',{headers:{'Content-Type':'text/event-stream'}}))).rejects.toThrow('model is offline');
+});
+
 it('cancels and releases the stream after a malformed frame', async () => {
  const cancel = vi.fn(), stream = new ReadableStream<Uint8Array>({start(controller){controller.enqueue(new TextEncoder().encode('event: progress\ndata: invalid\n\n'));},cancel});
  await expect(readAgentStream(new Response(stream,{headers:{'Content-Type':'text/event-stream'}}))).rejects.toThrow();

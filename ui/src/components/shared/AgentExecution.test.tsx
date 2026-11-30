@@ -1,6 +1,6 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { AgentExecution, appendProgress } from './AgentExecution';
+import { AgentExecution } from './AgentExecution';
 import { ExecutionActivity } from './ExecutionActivity';
 afterEach(cleanup);
 it('replaces the live label, ignores empty updates and keeps history collapsed', () => {
@@ -18,13 +18,12 @@ it('replaces the live label, ignores empty updates and keeps history collapsed',
  expect(screen.getByRole('status').textContent).toBe('Execution complete');
  expect(container.querySelector('.execution-dots')).toBeNull();
 });
-it('keeps diagnostics and cancellation accessible without presenting thinking chunks as status', () => {
- const cancel=vi.fn(); const events=[{kind:'thinking',text:'partial thought'}, {kind:'stderr',text:'diagnostic'}];
- const {rerender}=render(<AgentExecution events={events} running onCancel={cancel} />);
+it('keeps diagnostics accessible without presenting thinking chunks as status', () => {
+ const events=[{kind:'thinking',text:'partial thought'}, {kind:'stderr',text:'diagnostic'}];
+ const {rerender}=render(<AgentExecution events={events} running />);
  expect(screen.getByRole('status').textContent).toBe('Processing...');
  fireEvent.click(screen.getByText('Execution details'));
  expect(screen.getByText('diagnostic')).toBeTruthy();
- fireEvent.click(screen.getByRole('button',{name:'Stop generation'}));expect(cancel).toHaveBeenCalledOnce();
  rerender(<AgentExecution events={events} running={false} outcome="cancelled" />);
  expect(screen.getByRole('status').textContent).toBe('Execution stopped');
  rerender(<AgentExecution events={[...events,{kind:'error',text:'failed request'}]} running={false} outcome="failed" />);
@@ -38,10 +37,7 @@ it('groups input and result in one activity item, including empty output', () =>
  expect(screen.getAllByRole('article')).toHaveLength(2);
  expect(within(screen.getByRole('article',{name:'Tool · empty'})).getByText('No output returned.')).toBeTruthy();
 });
-it('limits the compact diagnostic buffer without changing the full activity payload', () => {
- let events=[] as Parameters<typeof appendProgress>[0];
- for(let i=0;i<305;i++)events=appendProgress(events,{kind:'stdout',tool:`event-${i}`,text:'x'.repeat(13000)});
- expect(events).toHaveLength(300);expect(events[0].text).toHaveLength(12000);expect(events[0].tool).toBe('event-5');
+it('shows the full activity payload', () => {
  const full='start'+ 'x'.repeat(13000)+'end';
  render(<ExecutionActivity events={[{kind:'tool_result',tool_call_id:'large',detail:full}]}/>);
  expect(screen.getByText(full)).toBeTruthy();

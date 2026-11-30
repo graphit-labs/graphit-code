@@ -7,16 +7,24 @@ export type NativeRecordContexts = TaskContexts
 export const nativeRecordContexts = (module: Exclude<ProjectReadModule, 'task'>, signal?: AbortSignal) =>
   nativeRecordRead<NativeRecordContexts>(module === 'now' ? '/now/web/contexts' : '/' + module + '/contexts', module === 'ast' || module === 'now' || module === 'hub' ? {} : { input: {} }, signal)
 
+/** A failed record request; the server's own message, when it sent one, is the error text. */
 export class NativeRecordReadError extends Error {
-  constructor(public readonly status: number, public readonly code: string | null = null) { super('Record request failed (HTTP ' + status + (code ? ', ' + code : '') + ')') }
+  constructor(public readonly status: number, public readonly code: string | null = null, public readonly detail: string | null = null) { super(detail || 'Record request failed (HTTP ' + status + (code ? ', ' + code : '') + ')') }
+}
+
+/** The `{error: {code, message}}` body of a failed record response. */
+export function recordFailure(status: number, value: { error?: unknown }): NativeRecordReadError {
+  const error = value.error && typeof value.error === 'object' ? value.error as { code?: unknown; message?: unknown } : {}
+  const text = (field: unknown) => typeof field === 'string' && field ? field : null
+  return new NativeRecordReadError(status, text(error.code), text(error.message))
 }
 
 export async function nativeRecordRead<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
   const response = await nativeRecordResponse(path, body, signal)
   if (!response.ok) {
-    let code: string | null = null
-    try { const error = parseNativeJson<{ error?: { code?: string } }>(await response.text()); code = error.error?.code ?? null } catch { /* Preserve the actual HTTP status when no JSON error is available. */ }
-    throw new NativeRecordReadError(response.status, code)
+    let failure = new NativeRecordReadError(response.status)
+    try { failure = recordFailure(response.status, parseNativeJson<{ error?: unknown }>(await response.text())) } catch { /* Preserve the actual HTTP status when no JSON error is available. */ }
+    throw failure
   }
   return parseNativeJson<T>(await response.text())
 }

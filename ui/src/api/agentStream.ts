@@ -1,12 +1,11 @@
 import { parseNativeJson } from './nativeJson';
-import { NativeRecordReadError } from './nativeRecordRead';
+import { NativeRecordReadError, recordFailure } from './nativeRecordRead';
 export interface AgentProgress { kind: string; text?: string; tool?: string; tool_call_id?: string; detail?: string; at?: string }
 
 function streamError(value: { error?: unknown }, status?: number): Error {
   if (typeof value.error === 'string' && value.error) return new Error(value.error);
-  const code = value.error && typeof value.error === 'object' && 'code' in value.error && typeof value.error.code === 'string' ? value.error.code : null;
-  if (status !== undefined) return new NativeRecordReadError(status, code);
-  return new Error(code || 'Agent request failed');
+  const failure = recordFailure(status ?? 0, value);
+  return status !== undefined ? failure : new Error(failure.detail ?? failure.code ?? 'Agent request failed');
 }
 
 export async function readAgentStream<T, P = AgentProgress>(response: Response, onProgress?: (event: P) => void): Promise<T> {
