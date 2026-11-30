@@ -9,9 +9,7 @@ use crate::model_service::{
     ResolvedConfig, RuntimeSecret,
 };
 use graphit_ai::{model_manifest::ModelTask, native_embedding::NativeSdkRoot};
-use graphit_core::{
-    artifact_store::SourceReadLimits, file_io::SnapshotContext, file_lock::Cancellation,
-};
+use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
 use graphit_records::{
     memory_attributes::{MemoryAttributes, MemoryClass},
     memory_store::{
@@ -166,7 +164,7 @@ async fn configuration_change_preserves_admitted_owner_and_unchanged_sibling() {
 async fn project_profile_change_keeps_borrowed_generation_and_sibling_independent() {
     let (_snapshot_root, snapshot_parent) = fixture::snapshot_parent();
     let setup_cancel = Cancellation::default();
-    let end = Instant::now() + Duration::from_secs(120);
+    let end = Instant::now() + Duration::from_secs(300);
     let setup = project::request_until(&setup_cancel, end);
     let a = project::Fixture::new_for(&setup, "main", "01D39ZY06FGSCTVN4T2V9PKHFZ");
     let b = project::Fixture::new_for(&setup, "main", "01D39ZY06FGSCTVN4T2V9PKHG0");
@@ -317,7 +315,7 @@ async fn project_profile_change_keeps_borrowed_generation_and_sibling_independen
                 &slot.name,
                 &slot.bundle,
                 &fixture::capture_policy(),
-                SourceReadLimits::new(65536, 512, 65536).unwrap(),
+                fixture::read_limits(),
                 setup.snapshot().clone(),
             )
         })

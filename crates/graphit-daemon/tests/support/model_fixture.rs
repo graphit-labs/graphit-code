@@ -27,8 +27,9 @@ pub fn cpu_selection() -> LocalExecutionSelection {
     });
     LocalExecutionSelection::from_services(&cpu, &cpu, true).unwrap()
 }
+/// Real-artifact requests also cover hashing a pinned GGUF in an unoptimized test build.
 pub fn context(cancel: &Cancellation) -> InferenceContext<'_> {
-    InferenceContext::new(cancel, Instant::now() + Duration::from_secs(30))
+    InferenceContext::new(cancel, Instant::now() + Duration::from_secs(120))
 }
 pub fn snapshot_parent() -> (tempfile::TempDir, Arc<std::path::PathBuf>) {
     let root = tempfile::tempdir().unwrap();
@@ -71,6 +72,11 @@ pub fn capture_policy() -> SnapshotPolicy {
         retention,
     )
     .unwrap()
+}
+/// Binding streams each whole artifact to check its digest, so a real GGUF needs a stream
+/// bound as large as the capture's copy bound.
+pub fn read_limits() -> SourceReadLimits {
+    SourceReadLimits::new(65536, 65536, 4 * 1024 * 1024 * 1024).unwrap()
 }
 pub fn capture(path: &Path, original: &Arc<SnapshotContext>) -> CapturedSourceReader {
     CapturedSourceReader::capture(
@@ -247,7 +253,7 @@ impl Fixture {
         selection: LocalExecutionSelection,
     ) -> ModelResult<ResolvedConfig> {
         let original = Arc::new(SnapshotContext::new(
-            Instant::now() + Duration::from_secs(30),
+            Instant::now() + Duration::from_secs(300),
             Cancellation::default(),
         ));
         self.resolve_with_original(settings, selection, &original)
@@ -286,7 +292,7 @@ impl Fixture {
                     name,
                     self.directory.path(),
                     &capture_policy(),
-                    SourceReadLimits::new(65536, 512, 65536).unwrap(),
+                    read_limits(),
                     Arc::clone(original),
                 )
             })

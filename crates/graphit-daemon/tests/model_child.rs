@@ -577,11 +577,12 @@ async fn native_gemma_child_installed_relative_four_roles_and_configured_restart
             }],
         };
         let options = ChildOptions::standard().unwrap();
+        // Binding streams the whole GGUF; the child's own source limit bounds only manifests.
         let input = CapturedModelInput::capture(
             "embedding",
             &bundle,
             &options.capture,
-            options.source,
+            fixture::read_limits(),
             ctx.snapshot().clone(),
         )
         .unwrap();

@@ -497,7 +497,7 @@ async fn actual_gguf_idle_release_reload_and_inflight_peer_independence() {
                 &slot.name,
                 &slot.bundle,
                 &fixture::capture_policy(),
-                graphit_core::artifact_store::SourceReadLimits::new(65536, 512, 65536).unwrap(),
+                fixture::read_limits(),
                 original.clone(),
             )
         })

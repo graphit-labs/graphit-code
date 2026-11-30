@@ -567,9 +567,12 @@ async fn actual_memory_gemma_rpc_index_query_identity_and_partial_failure() {
         matches!(error.cause, MemoryEmbeddingCause::Store(ref e) if matches!(**e, MemoryStoreError::Request(ref request) if request.kind() == io::ErrorKind::TimedOut))
     );
     auth::revoke_service(&store);
+    // The provider changed under the bound profile, so its service is refused as stale.
     assert!(matches!(
         issuer.service(&issuer.installation_principal(), ServicePurpose::Embedding),
-        Err(graphit_auth::ServiceUseError::Disabled)
+        Err(graphit_auth::ServiceUseError::Profile(
+            graphit_auth::profile::ProfileError::Stale
+        ))
     ));
     cancel.cancel();
     let error = boxed_phase(|| {
@@ -1245,9 +1248,12 @@ async fn actual_gguf_memory_hybrid_rpc_uses_borrowed_owners_and_queries_fully_co
     task.await.unwrap().unwrap();
     assert_eq!(original.deadline(), None);
     auth::revoke_service(&store);
+    // The provider changed under the bound profile, so its service is refused as stale.
     assert!(matches!(
         issuer.service(&issuer.installation_principal(), ServicePurpose::Embedding),
-        Err(graphit_auth::ServiceUseError::Disabled)
+        Err(graphit_auth::ServiceUseError::Profile(
+            graphit_auth::profile::ProfileError::Stale
+        ))
     ));
     let denied_connect = std::sync::atomic::AtomicBool::new(false);
     cancel.cancel();
