@@ -272,6 +272,30 @@ async fn source_call(
     crate::cli_catalog::handler_call(&fixture.installation, tool, arguments, &original).await
 }
 
+/// The NN index can publish before the graph and search index; retry until both serve.
+async fn published_call(
+    fixture: &Fixture,
+    name: &str,
+    arguments: serde_json::Value,
+    cancellation: &Cancellation,
+) -> serde_json::Value {
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        match source_call(fixture, name, arguments.clone(), cancellation).await {
+            Ok(value)
+                if !matches!(
+                    value["status"].as_str(),
+                    Some("index_absent" | "index_empty")
+                ) =>
+            {
+                return value;
+            }
+            other if Instant::now() >= end => panic!("{name} never served: {other:?}"),
+            _ => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+}
+
 async fn wait_nn(
     fixture: &Fixture,
     auth: &graphit_daemon::auth_startup::DaemonAuth,
@@ -360,10 +384,10 @@ async fn native_gguf_source_one_file_commits_nn_and_reads_matching_identity() {
         let (project, id, version) = &projects[0];
         wait_nn(&fixture, &auth, project, *id, version).await;
         let path = json!(NativePath::new(project.root().to_owned()).unwrap());
-        let graph = source_call(&fixture, "graphit_ast_query", json!({
+        let graph = published_call(&fixture, "graphit_ast_query", json!({
             "project_dir":path,"project_version":version.version(),
             "query":"MATCH (n:Function) WHERE n.name = 'capital' RETURN n.uid, n.data_key, n.path, n.source_sha256, n.raw_version"
-        }), &cancellation).await.unwrap();
+        }), &cancellation).await;
         let graph_row = &graph["rows"].as_array().unwrap()[0];
         assert_eq!(graph["rows"].as_array().unwrap().len(), 1);
         assert_eq!(graph_row[2]["value"], "calls.js");
@@ -375,7 +399,7 @@ async fn native_gguf_source_one_file_commits_nn_and_reads_matching_identity() {
         let original = fixture.policy.request_context(Instant::now(), &cancellation).unwrap();
         let source_address = crate::source_entry::address(&fixture.installation, &original)
             .await.unwrap();
-        let source_connection = crate::ast_source::connect_admin(&fixture.installation, source_address, &reqwest::Client::new(), &original, ()).await.unwrap();
+        let source_connection = crate::ast_source::connect_handlers(&fixture.installation, source_address, &reqwest::Client::new(), &original, ()).await.unwrap();
         let source = source_connection.peer().call_tool(
             CallToolRequestParams::new("graphit_ast_source".to_owned()).with_arguments(
                 json!({"project_dir":project.root().to_str().unwrap(),"project_version":version.version(),"path":"calls.js"})
@@ -386,10 +410,10 @@ async fn native_gguf_source_one_file_commits_nn_and_reads_matching_identity() {
         assert_ne!(source.is_error, Some(true), "{source:?}");
         assert_eq!(source.content.iter().filter_map(|part| part.as_text())
             .map(|part| part.text.as_str()).collect::<String>(), text);
-        let nn = source_call(&fixture, "graphit_ast_search", json!({
+        let nn = published_call(&fixture, "graphit_ast_search", json!({
             "project_dir":path,"project_version":version.version(),
             "query":"function returning Paris","mode":"semantic","k":3,"metric":"cosine"
-        }), &cancellation).await.unwrap();
+        }), &cancellation).await;
         assert_eq!(nn["status"], "available");
         assert_eq!(nn["model"]["id"], crate::model_provision::MODEL_ID);
         assert_eq!(nn["model"]["revision"], crate::model_provision::MODEL_REVISION);
@@ -656,10 +680,10 @@ async fn native_gguf_source_two_projects_and_long_document() {
         for (index, (project, id, version)) in projects.iter().enumerate() {
             wait_nn(&fixture, &auth, project, *id, version).await;
             let path = serde_json::to_value(NativePath::new(project.root().to_owned()).unwrap()).unwrap();
-            let ast = source_call(&fixture, "graphit_ast_search", json!({
+            let ast = published_call(&fixture, "graphit_ast_search", json!({
                 "project_dir":path,"project_version":version.version(),
                 "query":"Which function returns the capital of France?","mode":"semantic","k":8,"metric":"cosine"
-            }), &cancellation).await.unwrap();
+            }), &cancellation).await;
             assert_eq!(ast["status"], "available");
             assert_eq!(ast["model"]["id"], crate::model_provision::MODEL_ID);
             assert_eq!(ast["model"]["revision"], crate::model_provision::MODEL_REVISION);
@@ -1025,13 +1049,8 @@ async fn model_child_exit_retires_local_resources_keeps_task_and_allows_normal_r
             let role = sdk_task_role(&auth, &selected);
             let task_client =
                 sdk_task_client(source_address, &role, fixture.policy.content(), &original).await;
-            let tasks = live_task_call(
-                &task_client,
-                "graphit_task_find",
-                json!({"input":{"limit":1}}),
-                false,
-            )
-            .await;
+            let tasks =
+                live_task_call(&task_client, "graphit_task_find", json!({"limit":1}), false).await;
             task_client.cancel().await.unwrap();
             auth.issuer().close_run(role.0).unwrap();
             assert_eq!(tasks, json!({"items":[]}));

@@ -95,6 +95,10 @@ impl ModelChild {
     pub fn stop(&self) {
         self.stop.cancel();
     }
+    /// The token whose cancellation stops this child, for an owner that outlives the borrow.
+    pub fn stop_handle(&self) -> Cancellation {
+        self.stop.clone()
+    }
     pub async fn start(
         launch: ChildLaunch,
         runtime: &RuntimeKeyOwner,

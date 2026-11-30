@@ -761,7 +761,10 @@ impl ForegroundMemoryJobs {
 
     #[cfg(all(test, target_os = "linux"))]
     pub(super) fn child_lifetime_for_test(&self) -> Cancellation {
-        self.stop.clone()
+        self.child
+            .as_ref()
+            .expect("live model child owner")
+            .stop_handle()
     }
 
     /// Wait for the same owned runner; no health request or restart is issued.
