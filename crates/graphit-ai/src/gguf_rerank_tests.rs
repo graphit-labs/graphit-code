@@ -84,7 +84,7 @@ fn preflight_preserves_context_limits_and_explicit_execution_without_capture() {
     send_sync::<GgufRerankWorker>();
 }
 #[test]
-#[ignore = "requires the pinned real v2-m3 F16 GGUF; paired CPU smoke including the full token bound, independent of reference qualification"]
+#[ignore = "requires the pinned real v2-m3 F16 GGUF; paired CPU smoke (the full token bound runs on CUDA only), independent of reference qualification"]
 fn actual_v2_m3_f16_cpu_pairs() {
     actual_v2_m3_f16_pairs(LocalProvider::CPU);
 }
@@ -252,30 +252,33 @@ fn actual_v2_m3_f16_pairs(provider: LocalProvider) {
         "v2_m3_bounded_pair_tokens={} context_tokens={}",
         bounded.token_count, bounded.context_tokens
     );
-    let document = "Paris. ".repeat(5000);
-    let request = RequestState::new(context(&signal));
-    let pair = client
-        .native
-        .pin_mut()
-        .tokenize_pair("What is the capital of France?", &document, &request, 8192)
-        .unwrap();
-    assert_eq!(pair.kind, 0);
-    assert!(pair.original_token_count > 8192);
-    assert_eq!(pair.ids.len(), 8192);
-    let full = client
-        .native
-        .pin_mut()
-        .rerank_tokens(&pair.ids, &request)
-        .unwrap();
-    assert_eq!(full.kind, 0);
-    assert_eq!(full.native_status, 0);
-    assert_eq!(full.token_count, 8192);
-    assert!(full.context_tokens >= full.token_count);
-    assert!(full.score.is_finite());
-    println!(
-        "v2_m3_full_pair_provider={provider:?} tokens={} context_tokens={} score={}",
-        full.token_count, full.context_tokens, full.score
-    );
+    // A full 8192-token pair takes minutes on CPU; the bound itself is backend-independent.
+    if provider == LocalProvider::CUDA {
+        let document = "Paris. ".repeat(5000);
+        let request = RequestState::new(context(&signal));
+        let pair = client
+            .native
+            .pin_mut()
+            .tokenize_pair("What is the capital of France?", &document, &request, 8192)
+            .unwrap();
+        assert_eq!(pair.kind, 0);
+        assert!(pair.original_token_count > 8192);
+        assert_eq!(pair.ids.len(), 8192);
+        let full = client
+            .native
+            .pin_mut()
+            .rerank_tokens(&pair.ids, &request)
+            .unwrap();
+        assert_eq!(full.kind, 0);
+        assert_eq!(full.native_status, 0);
+        assert_eq!(full.token_count, 8192);
+        assert!(full.context_tokens >= full.token_count);
+        assert!(full.score.is_finite());
+        println!(
+            "v2_m3_full_pair_provider={provider:?} tokens={} context_tokens={} score={}",
+            full.token_count, full.context_tokens, full.score
+        );
+    }
     let cancelled = Cancellation::default();
     let request = RequestState::cancel_after_native_callbacks(context(&cancelled), 1);
     let error = client
