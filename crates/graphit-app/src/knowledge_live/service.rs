@@ -709,11 +709,11 @@ pub(super) fn append(
     stored.session.updated_at = timestamp();
     Ok(event)
 }
-fn timestamp() -> String {
+pub(crate) fn timestamp() -> String {
     chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
         .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
 }
-pub(super) fn generation() -> io::Result<String> {
+pub(crate) fn generation() -> io::Result<String> {
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random).map_err(io::Error::other)?;
     Ok(hex::encode(random))

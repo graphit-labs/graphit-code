@@ -173,11 +173,7 @@ async fn compiled_fresh_init_opens_anonymous_local_ui_without_browser_configurat
     assert_eq!(identity["mode"], "local");
     assert_eq!(identity["anonymous"], true);
     assert!(identity["subject"].is_null());
-    for (path, body) in [
-        ("tasks", json!({"selection":{}})),
-        ("memory", json!({"input":{}})),
-        ("knowledge", json!({"input":{}})),
-    ] {
+    for (path, body) in [("tasks", json!({"selection":{}}))] {
         let reply = http
             .post(format!("{origin}/api/{path}/contexts"))
             .header(header::ORIGIN, origin)

@@ -66,6 +66,7 @@ mod live_agent_contexts;
 mod live_agent_preparation;
 mod live_agent_read;
 mod live_agent_tools;
+mod live_local;
 mod live_project_selections;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 pub mod local_file_install;

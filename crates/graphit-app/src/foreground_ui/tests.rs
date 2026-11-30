@@ -45,6 +45,8 @@ async fn shipped_assets_have_exact_bytes_mime_head_and_finite_routes() {
         ("/docs/page-slug", INDEX, "text/html; charset=utf-8"),
         ("/hub", INDEX, "text/html; charset=utf-8"),
         ("/hub/installed", INDEX, "text/html; charset=utf-8"),
+        ("/live", INDEX, "text/html; charset=utf-8"),
+        ("/live/session-id", INDEX, "text/html; charset=utf-8"),
         ("/status", INDEX, "text/html; charset=utf-8"),
         ("/logo.svg", LOGO, "image/svg+xml"),
         ("/favicon.svg", FAVICON, "image/svg+xml"),

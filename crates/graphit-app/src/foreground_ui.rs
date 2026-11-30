@@ -29,6 +29,8 @@ pub(crate) fn router() -> Router {
         .route("/docs/{slug}", get(index))
         .route("/hub", get(index))
         .route("/hub/{section}", get(index))
+        .route("/live", get(index))
+        .route("/live/{session_id}", get(index))
         .route("/status", get(index))
         .route("/logo.svg", get(logo))
         .route("/favicon.svg", get(favicon))

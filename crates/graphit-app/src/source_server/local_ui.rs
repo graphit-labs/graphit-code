@@ -17,6 +17,7 @@ pub(super) struct LocalUi {
     address: std::net::SocketAddr,
     origin: String,
     broker_configured: bool,
+    live: crate::live_local::LiveLocal,
 }
 impl LocalUi {
     pub(super) fn new(
@@ -25,6 +26,7 @@ impl LocalUi {
         broker_configured: bool,
     ) -> Self {
         Self {
+            live: live::service(&source),
             source,
             address,
             origin: format!("http://{address}"),
@@ -140,6 +142,7 @@ fn ui_path(path: &str) -> bool {
         || path == "/api/records/references"
         || [
             "/api/index/",
+            "/api/live/",
             "/api/tasks/",
             "/api/memory/",
             "/api/user-memory/",
@@ -199,6 +202,11 @@ pub(super) async fn dispatch(
     }
     if !ui.allowed(&request) {
         return private(failure(StatusCode::FORBIDDEN, "local_origin_required"));
+    }
+    if request.uri().path().starts_with("/api/live/") {
+        // Live turns run on their own tasks and the event stream stays open, so these
+        // routes answer directly instead of through the bounded request job below.
+        return private(live::route(&ui, request).await);
     }
     let owned_write = request.method() == Method::POST
         && matches!(
@@ -691,6 +699,7 @@ fn dream_status<'a>(
     }
 }
 mod api;
+mod live;
 struct CancelOnDrop(Cancellation);
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {

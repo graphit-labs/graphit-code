@@ -1,0 +1,284 @@
+#![cfg(unix)]
+use super::*;
+use std::os::unix::fs::PermissionsExt;
+
+/// A stand-in for the agent CLI: records its arguments, then prints Claude Code stream-json.
+fn fake_agent(dir: &std::path::Path, body: &str) -> PathBuf {
+    let path = dir.join("fake-claude");
+    std::fs::write(
+        &path,
+        format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\ncat > \"$0.prompt\"\n{body}\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+const ANSWER: &str = r#"cat <<'JSON'
+{"type":"system","subtype":"init","session_id":"native-1","model":"claude-sonnet"}
+{"type":"assistant","session_id":"native-1","message":{"role":"assistant","model":"claude-sonnet","content":[{"type":"thinking","thinking":"Find the code first.","signature":"sig"},{"type":"tool_use","id":"call-1","name":"mcp__graphit__graphit_ast_search","input":{"query":"retry","project":"P1"}}]}}
+{"type":"user","session_id":"native-1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call-1","content":[{"type":"text","text":"retry in pay.go:12"}],"is_error":false}]}}
+{"type":"assistant","session_id":"native-1","message":{"role":"assistant","model":"claude-sonnet","content":[{"type":"text","text":"Retries live in [pay.go:12](graphit:file/P1/pay.go#L12)."}]}}
+{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"duration_api_ms":4,"num_turns":2,"session_id":"native-1","result":"Retries live in pay.go."}
+JSON"#;
+
+fn live(program: PathBuf) -> LiveLocal {
+    LiveLocal::new(Launcher {
+        programs: vec![(NativeBinding::Claude, program)],
+        graphit: PathBuf::from("/usr/bin/graphit"),
+        server_environment: vec![("GRAPHIT_GLOBAL_DIR".into(), "/tmp/install".into())],
+        turn_timeout: Duration::from_secs(30),
+        semantic: Arc::new(|| false),
+    })
+}
+fn source(dir: &std::path::Path, id: &str) -> Source {
+    Source {
+        id: id.into(),
+        version: "main".into(),
+        name: format!("system-{id}"),
+        dir: dir.to_owned(),
+    }
+}
+fn create(id: &str, sources: &[&str], model: &str) -> CreateRequest {
+    CreateRequest {
+        request_id: id.into(),
+        sources: sources
+            .iter()
+            .map(|id| ProjectSelection {
+                project_id: (*id).into(),
+                project_version: "main".into(),
+            })
+            .collect(),
+        binding: NativeBinding::Claude,
+        model: model.into(),
+        title: None,
+        prompt: "Where are retries?".into(),
+    }
+}
+/// Wait until the session has finished `turns` turns.
+async fn settled(live: &LiveLocal, id: &str, turns: usize) -> Replay {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let (replay, mut changed) = live.observe(id, 0).unwrap();
+        let done = replay
+            .events
+            .iter()
+            .filter(|e| matches!(e.data, EventData::TurnDone { .. }))
+            .count();
+        if done >= turns && replay.session.state != SessionState::Running {
+            return replay;
+        }
+        assert!(Instant::now() < deadline, "turn never finished: {replay:?}");
+        let _ = tokio::time::timeout(Duration::from_millis(200), changed.changed()).await;
+    }
+}
+
+#[tokio::test]
+async fn a_turn_runs_the_agent_read_only_over_the_chosen_systems_and_records_its_transcript() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = fake_agent(dir.path(), ANSWER);
+    let live = live(program.clone());
+    assert_eq!(live.agents()[0].binding, NativeBinding::Claude);
+    assert_eq!(live.agents()[0].default_model, "sonnet");
+    let resolve = |s: &ProjectSelection| Some(source(dir.path(), &s.project_id));
+    let session = live
+        .create(create("s1", &["P1", "P2"], "sonnet"), resolve)
+        .unwrap();
+    assert_eq!(session.artifacts.len(), 2);
+    let replay = settled(&live, "s1", 1).await;
+    let kinds: Vec<_> = replay
+        .events
+        .iter()
+        .map(|e| serde_json::to_value(&e.data).unwrap()["type"].clone())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "state",
+            "prompt",
+            "thinking",
+            "tool_use",
+            "tool_result",
+            "text",
+            "turn_done",
+            "state"
+        ]
+    );
+    assert!(replay.events.iter().any(|e| matches!(&e.data,
+        EventData::ToolUse { title, input, .. } if title == "graphit_ast_search" && input["project"] == "P1")));
+    assert!(matches!(
+        replay.events[6].data,
+        EventData::TurnDone {
+            outcome: TurnOutcome::Completed,
+            ..
+        }
+    ));
+    assert_eq!(replay.session.state, SessionState::Ready);
+
+    let args = std::fs::read_to_string(program.with_extension("args")).unwrap();
+    let args: Vec<&str> = args.lines().collect();
+    let after = |flag: &str| args[args.iter().position(|a| *a == flag).unwrap() + 1];
+    assert!(args.contains(&"--strict-mcp-config"));
+    assert_eq!(after("--tools"), "");
+    assert_eq!(after("--model"), "sonnet");
+    let allowed = after("--allowedTools");
+    for read in [
+        "graphit_ast_search",
+        "graphit_knowledge_search",
+        "graphit_memory_search",
+        "graphit_task_get",
+    ] {
+        assert!(
+            allowed.contains(&format!("mcp__graphit__{read}")),
+            "{read}: {allowed}"
+        );
+    }
+    for write in [
+        "graphit_task_save",
+        "graphit_task_note",
+        "graphit_memory_save",
+        "graphit_memory_delete",
+    ] {
+        assert!(!allowed.contains(write), "{write} must not be allowed");
+    }
+    let mcp: Value = serde_json::from_str(after("--mcp-config")).unwrap();
+    assert_eq!(mcp["mcpServers"]["graphit"]["args"], json!(["mcp"]));
+    assert_eq!(
+        mcp["mcpServers"]["graphit"]["env"]["GRAPHIT_GLOBAL_DIR"],
+        "/tmp/install"
+    );
+    // The instructions span lines; the recorded arguments are one per line.
+    let all = args.join("\n");
+    assert!(all.contains("project id P1") && all.contains("project id P2"));
+    assert!(all.contains("graphit:symbol/") && all.contains("Memory (memory_*)"));
+    assert!(
+        all.contains("mode: fts"),
+        "no model: the agent is told to search by words"
+    );
+    assert!(!args.contains(&"--resume"));
+    assert_eq!(
+        std::fs::read_to_string(program.with_extension("prompt")).unwrap(),
+        "Where are retries?"
+    );
+
+    // A follow-up continues the agent's own conversation.
+    live.send(
+        "s1",
+        SendRequest {
+            turn_id: "t2".into(),
+            text: "And the backoff?".into(),
+        },
+    )
+    .unwrap();
+    settled(&live, "s1", 2).await;
+    let args = std::fs::read_to_string(program.with_extension("args")).unwrap();
+    assert!(args.contains("--resume\nnative-1"), "{args}");
+}
+
+#[tokio::test]
+async fn failures_cancel_and_close_are_recorded_and_bad_requests_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let resolve = |s: &ProjectSelection| Some(source(dir.path(), &s.project_id));
+    let failing = live(fake_agent(dir.path(), "echo boom >&2; exit 3"));
+    failing
+        .create(create("f1", &["P1"], "opus"), resolve)
+        .unwrap();
+    let replay = settled(&failing, "f1", 1).await;
+    assert!(replay.events.iter().any(|e| matches!(
+        e.data,
+        EventData::Error {
+            code: FailureCode::Native
+        }
+    )));
+    assert!(replay.events.iter().any(|e| matches!(
+        e.data,
+        EventData::TurnDone {
+            outcome: TurnOutcome::Failed,
+            ..
+        }
+    )));
+    assert_eq!(
+        replay.session.state,
+        SessionState::Ready,
+        "a failed turn can be retried"
+    );
+
+    let slow = live(fake_agent(dir.path(), "sleep 20"));
+    slow.create(create("c1", &["P1"], "haiku"), resolve)
+        .unwrap();
+    assert!(matches!(
+        slow.send(
+            "c1",
+            SendRequest {
+                turn_id: "t2".into(),
+                text: "again".into()
+            }
+        ),
+        Err(LiveLocalError::Busy)
+    ));
+    slow.cancel("c1").unwrap();
+    let replay = settled(&slow, "c1", 1).await;
+    assert!(replay.events.iter().any(|e| matches!(
+        e.data,
+        EventData::TurnDone {
+            outcome: TurnOutcome::Cancelled,
+            ..
+        }
+    )));
+
+    let closed = slow.close("c1").unwrap();
+    assert_eq!(closed.state, SessionState::Closed);
+    assert!(matches!(
+        slow.send(
+            "c1",
+            SendRequest {
+                turn_id: "t3".into(),
+                text: "more".into()
+            }
+        ),
+        Err(LiveLocalError::Closed)
+    ));
+    assert!(matches!(
+        slow.observe("missing", 0),
+        Err(LiveLocalError::NotFound)
+    ));
+    for bad in [create("b1", &["P1"], "gpt-5"), create("b2", &[], "sonnet")] {
+        assert!(matches!(
+            slow.create(bad, resolve),
+            Err(LiveLocalError::Invalid)
+        ));
+    }
+    assert!(matches!(
+        slow.create(create("b3", &["P9"], "sonnet"), |_| None),
+        Err(LiveLocalError::Invalid)
+    ));
+    let none = LiveLocal::new(Launcher {
+        programs: vec![(NativeBinding::Codex, PathBuf::from("/nonexistent"))],
+        graphit: PathBuf::new(),
+        server_environment: vec![],
+        turn_timeout: Duration::from_secs(1),
+        semantic: Arc::new(|| true),
+    });
+    assert!(none.agents().is_empty());
+    assert!(matches!(
+        none.create(create("n1", &["P1"], "sonnet"), resolve),
+        Err(LiveLocalError::NoAgent)
+    ));
+}
+
+#[test]
+fn citations_and_tool_calls_become_readable_transcript_events() {
+    let events = transcript_events(&json!({"content":[
+        {"type":"text","text":"  "},
+        {"type":"tool_use","id":"c","name":"mcp__graphit__graphit_memory_search","input":{"text":"retry"}},
+        {"type":"tool_result","tool_use_id":"c","content":"none","is_error":true},
+        {"type":"image"}
+    ]}));
+    assert_eq!(events.len(), 2);
+    assert!(
+        matches!(&events[0], EventData::ToolUse { title, .. } if title == "graphit_memory_search")
+    );
+    assert!(matches!(
+        &events[1],
+        EventData::ToolResult { is_error: true, .. }
+    ));
+}

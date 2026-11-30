@@ -467,6 +467,38 @@ async fn routes_only_the_old_ui_used_are_gone() {
     );
     f.server.shutdown().await.unwrap();
 }
+#[tokio::test]
+async fn live_routes_answer_locally_with_the_broker_shapes() {
+    let f = fixture();
+    let router = app(&f);
+    let agents = value(
+        router
+            .clone()
+            .oneshot(request("/api/live/agents", None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(agents["agents"].is_array());
+    let sessions = value(
+        router
+            .clone()
+            .oneshot(request("/api/live/sessions", None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(sessions, json!({"sessions": []}));
+    assert_eq!(
+        status_of(&router, "/api/live/sessions/missing", None).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        status_of(&router, "/api/live/sessions", Some(json!({"prompt": "hi"}))).await,
+        StatusCode::BAD_REQUEST
+    );
+    f.server.shutdown().await.unwrap();
+}
 #[test]
 fn actors_are_named_or_labelled_wherever_an_identifier_appears() {
     let runtime = ulid::Ulid::generate();

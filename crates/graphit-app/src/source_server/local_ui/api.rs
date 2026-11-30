@@ -14,9 +14,10 @@ pub(super) fn capabilities(ui: &LocalUi, mode: &Mode) -> Value {
     json!({
         "mode": if local { "local" } else { "broker" },
         "features": {
-            // Hub, Live and Ask are served only through a Broker account.
+            // Hub and Ask are served only through a Broker account.
             "hub": !local,
-            "live": !local,
+            // Live needs an agent CLI: one Live can drive locally, Kiro behind a Broker.
+            "live": if local { !ui.live.agents().is_empty() } else { which::which("kiro-cli").is_ok() },
             "ask": !local,
             "dream": local,
             "status": local,
