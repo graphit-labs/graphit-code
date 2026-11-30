@@ -546,3 +546,76 @@ export function useDocLint() {
     enabled: local && !!selection,
   })
 }
+
+// ── Live search ─────────────────────────────────────────────────────────────
+
+export function useLiveAgents() {
+  const local = useCapabilities().data?.mode === 'local'
+  const live = useFeature('live')
+  return useQuery({
+    queryKey: ['live', 'agents'],
+    queryFn: ({ signal }) => get('/api/live/agents', s.liveAgents, signal),
+    enabled: local && live,
+    select: (data) => data.agents,
+  })
+}
+
+/** Broker mode: the installed contexts and agents a session may use. */
+export function useLiveCatalog() {
+  const broker = useCapabilities().data?.mode === 'broker'
+  const live = useFeature('live')
+  return useQuery({
+    queryKey: ['live', 'catalog'],
+    queryFn: ({ signal }) => get('/api/live/artifacts', s.liveCatalog, signal),
+    enabled: broker && live,
+  })
+}
+
+export function useLiveSessions() {
+  const enabled = useFeature('live')
+  return useQuery({
+    queryKey: ['live', 'sessions'],
+    queryFn: ({ signal }) => get('/api/live/sessions', s.liveSessions, signal),
+    enabled,
+    select: (data) => data.sessions,
+  })
+}
+
+export type LiveCreate =
+  | { mode: 'local'; request_id: string; sources: Array<{ project_id: string; project_version: string }>; binding: string; model: string; title?: string; prompt: string }
+  | {
+      mode: 'broker'
+      request_id: string
+      project: { project_id: string; project_version: string }
+      binding: string
+      agent: s.LiveSelection
+      artifacts: s.LiveSelection[]
+      model: string
+      title?: string
+      prompt: string
+    }
+
+export function useLiveActions() {
+  const client = useQueryClient()
+  const invalidate = () => client.invalidateQueries({ queryKey: ['live', 'sessions'] })
+  const session = (path: string, body: unknown) => post(path, body, s.liveSession)
+  return {
+    create: useMutation({
+      mutationFn: ({ mode: _mode, ...body }: LiveCreate) => session('/api/live/sessions', body),
+      onSettled: invalidate,
+    }),
+    send: useMutation({
+      mutationFn: ({ id, text }: { id: string; text: string }) =>
+        session(`/api/live/sessions/${encodeURIComponent(id)}/messages`, { turn_id: crypto.randomUUID(), text }),
+      onSettled: invalidate,
+    }),
+    cancel: useMutation({
+      mutationFn: (id: string) => session(`/api/live/sessions/${encodeURIComponent(id)}/cancel`, {}),
+      onSettled: invalidate,
+    }),
+    close: useMutation({
+      mutationFn: (id: string) => session(`/api/live/sessions/${encodeURIComponent(id)}/close`, {}),
+      onSettled: invalidate,
+    }),
+  }
+}

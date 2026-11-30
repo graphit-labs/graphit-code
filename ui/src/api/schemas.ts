@@ -456,3 +456,60 @@ export const catalogArtifact = z.object({
 export type CatalogArtifact = z.infer<typeof catalogArtifact>
 export const catalogPage = z.object({ producer: z.string(), artifacts: z.array(catalogArtifact), next_cursor: z.string().nullable() })
 export const hubOutcome = z.object({ status: z.string(), operation: z.string() }).passthrough()
+
+// ── Live search (knowledge_live::wire; local mode: live_local.rs) ───────────
+export const liveAgent = z.object({ binding: z.string(), models: z.array(z.string()), default_model: z.string() })
+export type LiveAgent = z.infer<typeof liveAgent>
+export const liveAgents = z.object({ agents: z.array(liveAgent) })
+export const liveSelection = z.object({
+  source: z.string(),
+  project_id: z.string().nullish(),
+  instance_id: z.string().nullish(),
+  project_kind: z.string().nullish(),
+  type: z.string(),
+  id: z.string(),
+  version: z.string(),
+})
+export type LiveSelection = z.infer<typeof liveSelection>
+export const liveState = z.enum(['preparing', 'ready', 'running', 'failed', 'closed'])
+export const liveSession = z.object({
+  id: z.string(),
+  project: z.object({ project_id: z.string(), project_version: z.string() }),
+  binding: z.string(),
+  agent: liveSelection,
+  artifacts: z.array(liveSelection),
+  title: z.string().nullish(),
+  model: z.string(),
+  state: liveState,
+  cursor: z.object({ generation: z.string(), sequence: z.string() }),
+  created_at: z.string(),
+  updated_at: z.string(),
+})
+export type LiveSession = z.infer<typeof liveSession>
+export const liveEventData = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('state'), state: liveState }),
+  z.object({ type: z.literal('prep'), message: z.string() }).passthrough(),
+  z.object({ type: z.literal('prompt'), text: z.string() }),
+  z.object({ type: z.literal('text'), text: z.string() }),
+  z.object({ type: z.literal('thinking'), text: z.string() }),
+  z.object({ type: z.literal('tool_use'), tool_call_id: z.string(), name: z.string().nullish(), title: z.string(), input: z.unknown() }),
+  z.object({ type: z.literal('tool_result'), tool_call_id: z.string(), output: z.unknown(), is_error: z.boolean() }),
+  z.object({ type: z.literal('stdout'), text: z.string() }),
+  z.object({ type: z.literal('stderr'), text: z.string() }),
+  z.object({ type: z.literal('error'), code: z.string() }),
+  z.object({ type: z.literal('turn_done'), outcome: z.enum(['completed', 'cancelled', 'failed']), joined: z.boolean(), clean: z.boolean() }),
+])
+export type LiveEventData = z.infer<typeof liveEventData>
+export const liveEvent = z.object({ sequence: z.string(), turn_id: z.string().nullish(), data: liveEventData })
+export type LiveEvent = z.infer<typeof liveEvent>
+export const liveReplay = z.object({ session: liveSession, events: z.array(liveEvent) })
+export const liveSessions = z.object({ sessions: z.array(liveSession) })
+/** Broker mode: installed Hub contexts and agents a session may use. */
+export const liveCatalog = z.object({
+  entries: z.array(
+    z.object({ id: z.string(), name: z.string(), description: z.string().nullish(), project_name: z.string().nullish(), type: z.string(), ref: liveSelection, unavailable: z.string().nullish() }),
+  ),
+  projects: z.array(z.object({ project_id: z.string(), project_version: z.string() })),
+  bindings: z.array(z.object({ binding: z.string(), available: z.boolean(), model_selection: z.string() })),
+})
+export type LiveCatalog = z.infer<typeof liveCatalog>

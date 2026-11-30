@@ -113,3 +113,29 @@ describe('Hub', () => {
     expect(await screen.findByText('Installed', { selector: 'li *' })).toBeInTheDocument()
   })
 })
+
+describe('Live search', () => {
+  it('searches two systems and shows the steps and a cited answer', async () => {
+    const user = userEvent.setup()
+    const { router } = renderApp('/live')
+    const sources = await screen.findByRole('group', { name: 'Systems to search' })
+    await user.click(within(sources).getByRole('checkbox', { name: /graphit-broker/ }))
+    await user.type(screen.getByRole('textbox', { name: 'Question' }), 'Why is search hybrid?')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/live\/./))
+    expect(await screen.findByText('Why is search hybrid?')).toBeInTheDocument()
+    expect(await screen.findByText(/Searched code for/)).toBeInTheDocument()
+    expect(screen.getByText(/Searched memories for/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'search_entities' })).toHaveAttribute('href', expect.stringMatching(/^\/code\/symbol\/.+\?project=/))
+    expect(screen.getByRole('link', { name: 'this memory' })).toHaveAttribute('href', expect.stringMatching(/^\/memory\/project\//))
+
+    await user.click(screen.getByRole('button', { name: 'Close search' }))
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Close search' }))
+    expect(await screen.findByText(/This search is closed/)).toBeInTheDocument()
+  })
+
+  it('says when a search ended with a restart', async () => {
+    renderApp('/live/missing')
+    expect(await screen.findByText('This search has ended')).toBeInTheDocument()
+  })
+})

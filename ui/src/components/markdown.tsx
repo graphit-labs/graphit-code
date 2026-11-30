@@ -1,11 +1,16 @@
 import type { ComponentProps } from 'react'
 import { Link } from 'react-router'
-import ReactMarkdown, { type Components } from 'react-markdown'
-import rehypeSanitize from 'rehype-sanitize'
+import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
+import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
 import remarkFrontmatter from 'remark-frontmatter'
 import remarkGfm from 'remark-gfm'
 import { CodeView } from '@/features/code/CodeView'
+import { citationRoute } from '@/lib/links'
 import { cn } from '@/lib/utils'
+
+// Live answers cite records with `graphit:` links; everything else keeps the safe defaults.
+const schema = { ...defaultSchema, protocols: { ...defaultSchema.protocols, href: [...(defaultSchema.protocols?.href ?? []), 'graphit'] } }
+const urlTransform = (url: string) => (url.startsWith('graphit:') ? url : defaultUrlTransform(url))
 
 /**
  * Markdown for docs and memories: GitHub-flavoured, front matter hidden, raw HTML never rendered
@@ -15,9 +20,10 @@ import { cn } from '@/lib/utils'
 export function Markdown({ children, resolveLink, className }: { children: string; resolveLink?: (href: string) => string | null; className?: string }) {
   const components: Components = {
     a: ({ href = '', children: label, node: _node, ...props }) => {
-      const internal = resolveLink?.(href)
+      const internal = citationRoute(href) ?? resolveLink?.(href)
       if (internal) return <Link to={internal}>{label}</Link>
       if (href.startsWith('#')) return <a href={href} {...props}>{label}</a>
+      if (href.startsWith('graphit:')) return <span>{label}</span>
       return (
         <a href={href} target="_blank" rel="noreferrer noopener" {...props}>
           {label}
@@ -40,7 +46,7 @@ export function Markdown({ children, resolveLink, className }: { children: strin
   }
   return (
     <div className={cn('markdown', className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm, remarkFrontmatter]} rehypePlugins={[rehypeSanitize]} components={components}>
+      <ReactMarkdown remarkPlugins={[remarkGfm, remarkFrontmatter]} rehypePlugins={[[rehypeSanitize, schema]]} urlTransform={urlTransform} components={components}>
         {children}
       </ReactMarkdown>
     </div>

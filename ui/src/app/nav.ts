@@ -1,8 +1,8 @@
-import { Activity, BookOpen, Boxes, Braces, Brain, Gauge, ListChecks, type LucideIcon } from 'lucide-react'
+import { Activity, BookOpen, Boxes, Braces, Brain, Gauge, ListChecks, MessagesSquare, type LucideIcon } from 'lucide-react'
 import type { Capabilities } from '@/api/schemas'
 
 export type NavArea = {
-  id: 'now' | 'work' | 'code' | 'memory' | 'docs' | 'hub' | 'status'
+  id: 'now' | 'work' | 'code' | 'memory' | 'docs' | 'live' | 'hub' | 'status'
   path: string
   icon: LucideIcon
   /** Shown in the phone tab bar; the rest go to the "More" sheet. */
@@ -16,6 +16,7 @@ export const NAV: NavArea[] = [
   { id: 'code', path: '/code', icon: Braces, primary: true },
   { id: 'memory', path: '/memory', icon: Brain, primary: true },
   { id: 'docs', path: '/docs', icon: BookOpen, primary: false },
+  { id: 'live', path: '/live', icon: MessagesSquare, primary: false, available: (caps) => caps.features.live },
   { id: 'hub', path: '/hub', icon: Boxes, primary: false, available: (caps) => caps.features.hub },
   { id: 'status', path: '/status', icon: Gauge, primary: false },
 ]

@@ -35,7 +35,11 @@
     "configuration_unavailable": "O Graphit não conseguiu ler a configuração.",
     "supervisor_unavailable": "Este projeto não está sendo acompanhado agora, então não pode ser reprocessado.",
     "authentication_or_permission_denied": "Você não tem permissão para fazer isso.",
-    "invalid_native_input": "O daemon recusou esta alteração."
+    "invalid_native_input": "O daemon recusou esta alteração.",
+    "live_session_busy": "O agente ainda está respondendo. Aguarde ou interrompa.",
+    "live_session_closed": "Esta busca foi encerrada.",
+    "live_session_not_found": "Esta busca terminou.",
+    "live_agent_unavailable": "Nenhum CLI de agente está disponível nesta máquina."
   },
   "nav": {
     "label": "Principal",
@@ -49,7 +53,8 @@
     "status": "Status",
     "more": "Mais",
     "collapse": "Recolher menu",
-    "expand": "Expandir menu"
+    "expand": "Expandir menu",
+    "live": "Busca ao vivo"
   },
   "project": {
     "switch": "Projeto: {{name}}. Trocar de projeto",
@@ -723,6 +728,89 @@
       "session": "Sessão",
       "memory": "Memória",
       "knowledge": "Documento"
+    }
+  },
+  "live": {
+    "title": "Busca ao vivo",
+    "new": "Nova busca",
+    "about": "Um agente responde à sua pergunta lendo os sistemas que você escolher: código, documentação, memórias, tarefas e sessões. Ele só lê, e cada passo que dá aparece aqui.",
+    "sources": {
+      "label": "Sistemas a consultar",
+      "hint": "Escolha um ou mais projetos. O agente pode compará-los."
+    },
+    "agent": "Agente",
+    "agents": {
+      "claude": "Claude Code",
+      "codex": "Codex",
+      "kiro-v3": "Kiro"
+    },
+    "model": "Modelo",
+    "modelHint": "O id do modelo que sua conta Kiro usa.",
+    "defaultModel": "{{model}} (padrão)",
+    "question": "Pergunta",
+    "questionHint": "Por exemplo: onde os pagamentos são repetidos, e qual decisão explica isso? Ctrl+Enter inicia.",
+    "start": "Buscar",
+    "noAgent": {
+      "title": "Nenhum CLI de agente encontrado",
+      "body": "A busca ao vivo usa um CLI de agente instalado nesta máquina. Instale o Claude Code e faça login, depois recarregue esta página.",
+      "broker": "A busca ao vivo precisa do CLI do Kiro nesta máquina e de um agente instalado pelo Hub."
+    },
+    "list": {
+      "label": "Buscas",
+      "empty": {
+        "title": "Ainda não há buscas",
+        "body": "As buscas ficam aqui até o Graphit reiniciar."
+      }
+    },
+    "state": {
+      "preparing": "Preparando",
+      "ready": "Pronta",
+      "running": "Trabalhando",
+      "failed": "Falhou",
+      "closed": "Encerrada"
+    },
+    "untitled": "Busca",
+    "cancel": "Parar",
+    "close": "Encerrar busca",
+    "closeTitle": "Encerrar esta busca?",
+    "closeImpact": "O agente para e você não pode mais fazer perguntas aqui. A transcrição continua legível até o Graphit reiniciar.",
+    "closed": "Esta busca foi encerrada. Comece outra para perguntar mais.",
+    "working": "O agente está trabalhando…",
+    "you": "Você",
+    "thinking": "Raciocínio",
+    "cancelled": "Interrompida.",
+    "failed": "O agente parou com um erro",
+    "errors": {
+      "native": "{{agent}} falhou. Verifique se ele roda em um terminal e está com login, depois pergunte de novo.",
+      "deadline": "O agente demorou demais e foi interrompido.",
+      "limit": "A resposta era longa demais para guardar.",
+      "unavailable": "O CLI do agente não está mais disponível nesta máquina.",
+      "cancelled": "A busca foi interrompida."
+    },
+    "gone": {
+      "title": "Esta busca terminou",
+      "body": "As buscas duram até o Graphit reiniciar, e esta não existe mais. Comece uma nova busca para perguntar de novo."
+    },
+    "loadFailed": "A busca não carregou.",
+    "toolFailed": "Falhou",
+    "emptyResult": "(sem resultado)",
+    "followUp": "Faça outra pergunta",
+    "send": "Perguntar",
+    "tools": {
+      "ast_search": "Buscou no código",
+      "ast_source": "Leu o código-fonte",
+      "ast_query": "Consultou o grafo de código",
+      "ast_schema": "Leu o esquema do grafo de código",
+      "knowledge_search": "Buscou na documentação",
+      "knowledge_get": "Leu a página",
+      "knowledge_list": "Listou a documentação",
+      "memory_search": "Buscou nas memórias",
+      "memory_get": "Leu a memória",
+      "task_find": "Buscou tarefas e sessões",
+      "task_get": "Leu a tarefa ou sessão",
+      "references": "Seguiu as referências de",
+      "projects": "Listou os projetos",
+      "hub_search": "Buscou no Hub"
     }
   }
 }

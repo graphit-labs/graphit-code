@@ -9,6 +9,7 @@ import { projectSelection, projects } from './fixtures/projects'
 import { sessions as seedSessions, tasks as seedTasks } from './fixtures/tasks'
 import { docsHandlers } from './docs'
 import { hubHandlers, resetHub } from './hub'
+import { liveHandlers, resetLive } from './live'
 import { memoryHandlers, resetMemories } from './memory'
 import { statusHandlers } from './status'
 
@@ -28,6 +29,7 @@ export function resetMockDb() {
   db.tasks = structuredClone(seedTasks)
   resetMemories()
   resetHub()
+  resetLive()
 }
 
 function sessionHead(s: (typeof db.sessions)[number]) {
@@ -123,7 +125,7 @@ export const handlers = [
       mode: broker ? 'broker' : 'local',
       features: {
         hub: broker,
-        live: broker,
+        live: true,
         ask: broker,
         dream: !broker,
         status: !broker,
@@ -432,4 +434,5 @@ export const handlers = [
   ...docsHandlers,
   ...statusHandlers,
   ...hubHandlers,
+  ...liveHandlers,
 ]

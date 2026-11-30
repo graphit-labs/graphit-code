@@ -35,7 +35,11 @@
     "configuration_unavailable": "Graphit couldn't read its configuration.",
     "supervisor_unavailable": "This project isn't being watched right now, so it can't be rescanned.",
     "authentication_or_permission_denied": "You don't have permission to do this.",
-    "invalid_native_input": "The daemon rejected this change."
+    "invalid_native_input": "The daemon rejected this change.",
+    "live_session_busy": "The agent is still answering. Wait for it, or stop it.",
+    "live_session_closed": "This search is closed.",
+    "live_session_not_found": "This search has ended.",
+    "live_agent_unavailable": "No agent CLI is available on this machine."
   },
   "nav": {
     "label": "Main",
@@ -49,7 +53,8 @@
     "status": "Status",
     "more": "More",
     "collapse": "Collapse sidebar",
-    "expand": "Expand sidebar"
+    "expand": "Expand sidebar",
+    "live": "Live search"
   },
   "project": {
     "switch": "Project: {{name}}. Switch project",
@@ -723,6 +728,89 @@
       "session": "Session",
       "memory": "Memory",
       "knowledge": "Doc"
+    }
+  },
+  "live": {
+    "title": "Live search",
+    "new": "New search",
+    "about": "An agent answers your question by reading the systems you pick: their code, docs, memories, tasks and sessions. It only reads, and every step it takes is shown.",
+    "sources": {
+      "label": "Systems to search",
+      "hint": "Pick one or more projects. The agent can compare them."
+    },
+    "agent": "Agent",
+    "agents": {
+      "claude": "Claude Code",
+      "codex": "Codex",
+      "kiro-v3": "Kiro"
+    },
+    "model": "Model",
+    "modelHint": "The model id your Kiro account uses.",
+    "defaultModel": "{{model}} (default)",
+    "question": "Question",
+    "questionHint": "For example: where are payments retried, and what decision explains it? Ctrl+Enter starts.",
+    "start": "Search",
+    "noAgent": {
+      "title": "No agent CLI found",
+      "body": "Live search runs an agent CLI installed on this machine. Install Claude Code and sign in, then reload this page.",
+      "broker": "Live search needs the Kiro CLI on this machine and an agent installed from the Hub."
+    },
+    "list": {
+      "label": "Searches",
+      "empty": {
+        "title": "No searches yet",
+        "body": "Searches stay here until Graphit restarts."
+      }
+    },
+    "state": {
+      "preparing": "Preparing",
+      "ready": "Ready",
+      "running": "Working",
+      "failed": "Failed",
+      "closed": "Closed"
+    },
+    "untitled": "Search",
+    "cancel": "Stop",
+    "close": "Close search",
+    "closeTitle": "Close this search?",
+    "closeImpact": "The agent stops and you can't ask more questions here. The transcript stays readable until Graphit restarts.",
+    "closed": "This search is closed. Start a new one to ask more.",
+    "working": "The agent is working…",
+    "you": "You",
+    "thinking": "Thinking",
+    "cancelled": "Stopped.",
+    "failed": "The agent stopped with an error",
+    "errors": {
+      "native": "{{agent}} failed. Check that it runs in a terminal and is signed in, then ask again.",
+      "deadline": "The agent took too long and was stopped.",
+      "limit": "The answer was too long to keep.",
+      "unavailable": "The agent CLI is no longer available on this machine.",
+      "cancelled": "The search was stopped."
+    },
+    "gone": {
+      "title": "This search has ended",
+      "body": "Searches last until Graphit restarts, and this one is gone. Start a new search to ask again."
+    },
+    "loadFailed": "The search didn't load.",
+    "toolFailed": "Failed",
+    "emptyResult": "(no result)",
+    "followUp": "Ask a follow-up question",
+    "send": "Ask",
+    "tools": {
+      "ast_search": "Searched code for",
+      "ast_source": "Read source",
+      "ast_query": "Queried the code graph",
+      "ast_schema": "Read the code graph schema",
+      "knowledge_search": "Searched docs for",
+      "knowledge_get": "Read doc",
+      "knowledge_list": "Listed docs",
+      "memory_search": "Searched memories for",
+      "memory_get": "Read memory",
+      "task_find": "Searched tasks and sessions",
+      "task_get": "Read task or session",
+      "references": "Followed references of",
+      "projects": "Listed projects",
+      "hub_search": "Searched the Hub"
     }
   }
 }

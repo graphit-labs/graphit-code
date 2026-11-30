@@ -1,7 +1,8 @@
-import { useState } from 'react'
-import { Outlet, useLocation } from 'react-router'
+import { useEffect, useState } from 'react'
+import { Outlet, useLocation, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { PaletteProvider } from '@/app/palette'
+import { useProjectState } from '@/app/project'
 import { useMediaQuery } from '@/lib/use-media'
 import { storage, store } from '@/lib/utils'
 import { BottomTabs } from './BottomTabs'
@@ -16,6 +17,7 @@ export function AppShell() {
   const [railCollapsed, setRailCollapsed] = useState(() => storage('graphit.rail') === 'collapsed')
   const [moreOpen, setMoreOpen] = useState(false)
   const { pathname } = useLocation()
+  useProjectFromLink()
 
   // Tablets always get the icon rail; desktops follow the saved choice.
   const collapsed = !desktop || railCollapsed
@@ -46,4 +48,18 @@ export function AppShell() {
       <CommandPalette />
     </PaletteProvider>
   )
+}
+
+/** Links that cite another project (`?project=<id>`, from Live answers) switch to it first. */
+function useProjectFromLink() {
+  const [params, setParams] = useSearchParams()
+  const { projects, setProject } = useProjectState()
+  const wanted = params.get('project')
+  useEffect(() => {
+    if (!wanted || projects.length === 0) return
+    if (projects.some((p) => p.id === wanted)) setProject(wanted)
+    const next = new URLSearchParams(params)
+    next.delete('project')
+    setParams(next, { replace: true })
+  }, [wanted, projects, params, setParams, setProject])
 }
