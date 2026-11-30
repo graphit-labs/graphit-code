@@ -1,5 +1,5 @@
 import { keepPreviousData, queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { get, post } from './client'
+import { ApiError, get, post } from './client'
 import * as s from './schemas'
 import { useProject } from '@/app/project'
 
@@ -18,6 +18,8 @@ export const sessionQuery = queryOptions({
   queryKey: ['auth', 'session'],
   queryFn: ({ signal }) => get('/auth/session', s.authSession, signal),
   staleTime: 5 * 60_000,
+  // Signed out is an answer, not a failure: the sign-in page shows at once.
+  retry: (count, error) => !(error instanceof ApiError && error.status === 401) && count < 3,
 })
 
 /** Local mode lists the daemon's projects; Broker mode, the projects the account may read. */
@@ -245,7 +247,8 @@ export type SearchSettings = { mode: s.SearchMode; k: number; metric: 'cosine' |
 export const DEFAULT_SEARCH: SearchSettings = { mode: 'hybrid', k: 20, metric: 'cosine', rerank: 'config' }
 
 export function useAstSearch(query: string, settings: SearchSettings) {
-  const selection = useSelection()
+  // Broker graph routes take only the directory and version; local ones accept them too.
+  const selection = useGraphSelection()
   const trimmed = query.trim()
   return useQuery({
     queryKey: ['ast', 'search', selection, trimmed, settings],
@@ -282,7 +285,7 @@ export function useSymbol(entityKey: string | undefined) {
 }
 
 export function useAstSource(entity: { path: string } | undefined) {
-  const selection = useSelection()
+  const selection = useGraphSelection()
   return useQuery({
     queryKey: ['ast', 'source', selection, entity?.path],
     queryFn: ({ signal }) => post('/api/ast/source', { selection, source: { path: entity!.path } }, s.astSource, signal),

@@ -39,7 +39,8 @@
     "live_session_busy": "The agent is still answering. Wait for it, or stop it.",
     "live_session_closed": "This search is closed.",
     "live_session_not_found": "This search has ended.",
-    "live_agent_unavailable": "No agent CLI is available on this machine."
+    "live_agent_unavailable": "No agent CLI is available on this machine.",
+    "branch_failure": "The Broker storage for this project can't be read right now. Retry later, or ask the Broker admin to check its storage access."
   },
   "nav": {
     "label": "Main",
@@ -812,5 +813,13 @@
       "projects": "Listed projects",
       "hub_search": "Searched the Hub"
     }
+  },
+  "signIn": {
+    "title": "Sign in",
+    "body": "This Graphit is shared through a Broker. Sign in with your organisation account to see your projects.",
+    "with": "Sign in with {{provider}}",
+    "opening": "Opening the sign-in page…",
+    "none": "No Broker is configured for this Graphit.",
+    "failed": "The sign-in didn't start"
   }
 }

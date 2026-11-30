@@ -35,12 +35,13 @@ export const capabilities = z.object({
 })
 export type Capabilities = z.infer<typeof capabilities>
 
+/** Local daemons answer with `mode` and `anonymous`; Broker sessions only name the account. */
 export const authSession = z.object({
   mode: z.string().optional(),
   provider: z.string(),
   username: z.string().nullable(),
   subject: z.string().nullable(),
-  anonymous: z.boolean(),
+  anonymous: z.boolean().default(false),
   expires_at: z.union([z.string(), z.number()]).nullable(),
 })
 export type AuthSession = z.infer<typeof authSession>

@@ -39,7 +39,8 @@
     "live_session_busy": "O agente ainda está respondendo. Aguarde ou interrompa.",
     "live_session_closed": "Esta busca foi encerrada.",
     "live_session_not_found": "Esta busca terminou.",
-    "live_agent_unavailable": "Nenhum CLI de agente está disponível nesta máquina."
+    "live_agent_unavailable": "Nenhum CLI de agente está disponível nesta máquina.",
+    "branch_failure": "O armazenamento do Broker para este projeto não pode ser lido agora. Tente mais tarde, ou peça ao admin do Broker para verificar o acesso ao armazenamento."
   },
   "nav": {
     "label": "Principal",
@@ -812,5 +813,13 @@
       "projects": "Listou os projetos",
       "hub_search": "Buscou no Hub"
     }
+  },
+  "signIn": {
+    "title": "Entrar",
+    "body": "Este Graphit é compartilhado por um Broker. Entre com a conta da sua organização para ver seus projetos.",
+    "with": "Entrar com {{provider}}",
+    "opening": "Abrindo a página de entrada…",
+    "none": "Nenhum Broker está configurado para este Graphit.",
+    "failed": "A entrada não começou"
   }
 }
