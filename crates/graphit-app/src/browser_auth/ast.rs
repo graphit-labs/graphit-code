@@ -36,6 +36,8 @@ pub(super) fn router(
         .route("/api/ast/schema", post(schema))
         .route("/api/ast/sample", post(sample))
         .route("/api/ast/neighborhood", post(neighborhood))
+        .route("/api/ast/symbol", post(symbol))
+        .route("/api/ast/impact", post(impact))
         .layer(DefaultBodyLimit::max(
             graphs.browser_policy().0.content.max_input_bytes,
         ))
@@ -220,3 +222,71 @@ async fn source(
 
 route!(search, BrowserOperation::Search);
 route!(imported_search, BrowserOperation::ImportedSearch);
+
+/// One symbol by key, and what reaches it, through the same per-request Broker decisions as
+/// the graph reads they are built from.
+async fn symbol(
+    State(routes): State<Routes>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let run = graph_runner(&routes, &jar, &headers);
+    crate::ast_symbol::symbol(&body, run).await
+}
+async fn impact(
+    State(routes): State<Routes>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let run = graph_runner(&routes, &jar, &headers);
+    crate::ast_symbol::impact(&body, run).await
+}
+fn graph_runner(
+    routes: &Routes,
+    jar: &CookieJar,
+    headers: &HeaderMap,
+) -> impl Fn(
+    crate::ast_symbol::GraphRead,
+    serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<serde_json::Value, Box<Response>>> + Send>,
+> {
+    let (routes, jar, headers) = (routes.clone(), jar.clone(), headers.clone());
+    move |graph, value| {
+        let (routes, jar, headers) = (routes.clone(), jar.clone(), headers.clone());
+        Box::pin(async move {
+            let operation = match graph {
+                crate::ast_symbol::GraphRead::Query => BrowserOperation::Query,
+                crate::ast_symbol::GraphRead::Schema => BrowserOperation::Schema,
+            };
+            let limit = routes.graphs.browser_policy().0.content.max_output_bytes;
+            let response = read(
+                routes,
+                jar,
+                headers,
+                Bytes::from(value.to_string()),
+                operation,
+            )
+            .await;
+            if !response.status().is_success() {
+                return Err(Box::new(response));
+            }
+            let bytes = axum::body::to_bytes(response.into_body(), limit)
+                .await
+                .map_err(|_| {
+                    Box::new(crate::ast_symbol::failure(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "response_limit",
+                    ))
+                })?;
+            serde_json::from_slice(&bytes).map_err(|_| {
+                Box::new(crate::ast_symbol::failure(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "ast_unavailable",
+                ))
+            })
+        })
+    }
+}

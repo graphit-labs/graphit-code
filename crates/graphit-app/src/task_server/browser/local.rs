@@ -60,15 +60,7 @@ impl TaskServer {
         } else {
             Module::Task
         };
-        if matches!(
-            operation,
-            "contexts"
-                | "memory_contexts"
-                | "knowledge_contexts"
-                | "ast_contexts"
-                | "hub_contexts"
-                | "now_contexts"
-        ) {
+        if operation == "contexts" {
             if arguments.input.is_some()
                 || arguments.selection.project_dir.is_some()
                 || arguments.selection.project_id.is_some()
@@ -76,11 +68,6 @@ impl TaskServer {
             {
                 return Err(fail("invalid_arguments"));
             }
-            let module = match operation {
-                "ast_contexts" => Module::Ast,
-                "hub_contexts" => Module::Hub,
-                _ => module,
-            };
             let mut contexts = Vec::new();
             let mut current = None;
             for (index, (paths, id, version)) in snapshot.projects.iter().enumerate() {
@@ -287,14 +274,7 @@ impl TaskServer {
             .map_err(ReadFailure::knowledge)?;
             return Ok(BrowserReadOutput::Json(value));
         }
-        let output = if operation == "context" {
-            if input.is_some() {
-                return Err(fail("invalid_arguments"));
-            }
-            BrowserReadOutput::Json(
-                serde_json::to_value(&selection).map_err(|_| fail("response_encoding_failed"))?,
-            )
-        } else if operation.starts_with("knowledge_") {
+        let output = if operation.starts_with("knowledge_") {
             let query = serde_json::from_value(input.ok_or_else(|| fail("invalid_arguments"))?)
                 .map_err(|_| fail("invalid_arguments"))?;
             let resources = self.memory_model().map_err(|_| fail("model_failure"))?;
@@ -316,19 +296,6 @@ impl TaskServer {
                 )
                 .await
                 .map_err(ReadFailure::knowledge)?,
-            )
-        } else if operation == "references" {
-            let query = serde_json::from_value(input.ok_or_else(|| fail("invalid_arguments"))?)
-                .map_err(|_| fail("invalid_arguments"))?;
-            BrowserReadOutput::Json(
-                crate::foreground_task_references::read(
-                    original.snapshot(),
-                    &admission,
-                    &self.0.policy,
-                    query,
-                )
-                .await
-                .map_err(|e| ReadFailure::task(Failure::store(e)))?,
             )
         } else {
             let Operation::Read(query) = Operation::parse(operation, false, input).map_err(fail)?

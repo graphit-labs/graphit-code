@@ -12,6 +12,7 @@ mod ast_parser_resources;
 mod ast_profile_loader;
 pub mod ast_semantic;
 pub mod ast_source;
+mod ast_symbol;
 pub mod auth_cli;
 pub mod auth_entry;
 pub mod browser_auth;

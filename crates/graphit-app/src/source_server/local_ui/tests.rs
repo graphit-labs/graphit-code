@@ -91,12 +91,7 @@ async fn d0_identity_and_native_records_need_no_broker_or_login() {
     let seed=tasks.call(serde_json::from_value(json!({"input":{"kind":"session","title":"Local session","description":"Real persisted task data","strategy":"Local UI regression"}})).unwrap(),"save",true,crate::task_server::request::Credential{role_binding:None,bearer:Zeroizing::new(f.raw.clone()),origin:crate::task_server::request::Origin::Runtime},CancellationToken::new()).await.unwrap_or_else(|_|panic!("native session seed failed"));
     let session_id = seed["id"].clone();
     assert!(session_id.is_string());
-    for (path, body) in [
-        ("/api/tasks/contexts", json!({"selection":{}})),
-        ("/api/memory/contexts", json!({"input":{}})),
-        ("/api/knowledge/contexts", json!({"input":{}})),
-        ("/api/ast/contexts", json!({})),
-    ] {
+    for (path, body) in [("/api/tasks/contexts", json!({"selection":{}}))] {
         let reply = value(
             router
                 .clone()
@@ -436,6 +431,39 @@ async fn ui_api_reports_capabilities_status_task_writes_actors_and_symbols() {
         )
         .await,
         StatusCode::NOT_FOUND
+    );
+    f.server.shutdown().await.unwrap();
+}
+#[tokio::test]
+async fn routes_only_the_old_ui_used_are_gone() {
+    let f = fixture();
+    let router = app(&f);
+    for path in [
+        "/api/tasks/search",
+        "/api/tasks/session",
+        "/api/memory/contexts",
+        "/api/knowledge/contexts",
+        "/api/ast/contexts",
+        "/api/hub/contexts",
+        "/api/now/web/contexts",
+        "/api/ast/imports",
+        "/api/ast/sample",
+    ] {
+        assert_eq!(
+            status_of(&router, path, Some(json!({"selection":{}}))).await,
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
+    // No longer a UI path at all: it reaches the next router (this fixture's 401 fallback).
+    assert_eq!(
+        status_of(
+            &router,
+            "/api/dream/local/status",
+            Some(json!({"selection":{}}))
+        )
+        .await,
+        StatusCode::UNAUTHORIZED
     );
     f.server.shutdown().await.unwrap();
 }

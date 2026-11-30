@@ -367,8 +367,8 @@ async fn execute(
     match path.as_str() {
         "/api/tasks/save" => return api::task_write(ui, "save", &bytes, raw, original).await,
         "/api/tasks/note" => return api::task_write(ui, "note", &bytes, raw, original).await,
-        "/api/ast/symbol" => return api::symbol(ui, &bytes, raw, original).await,
-        "/api/ast/impact" => return api::impact(ui, &bytes, raw, original).await,
+        "/api/ast/symbol" => return api::symbol(ui, &bytes, raw, original, false).await,
+        "/api/ast/impact" => return api::symbol(ui, &bytes, raw, original, true).await,
         _ => {}
     }
     if path == "/api/ast/source" {
@@ -467,18 +467,11 @@ async fn execute(
         };
     }
     if let Some(op) = path.strip_prefix("/api/ast/")
-        && matches!(
-            op,
-            "query" | "schema" | "sample" | "neighborhood" | "imports"
-        )
+        && op == "query"
     {
         let mut request = Request::builder()
             .method(Method::POST)
-            .uri(if op == "imports" {
-                "/api/graphs/imports".to_owned()
-            } else {
-                format!("/api/graphs/project/{op}")
-            })
+            .uri(format!("/api/graphs/project/{op}"))
             .header(header::CONTENT_TYPE, "application/json")
             .header("x-graphit-auth-origin", "runtime")
             .header(header::AUTHORIZATION, authorization(raw))
@@ -544,16 +537,9 @@ async fn execute(
     }
     let operation = match (domain, operation) {
         ("tasks", "contexts") => "contexts",
-        ("tasks", "context") => "context",
-        ("tasks", "catalogue" | "search") => "find",
-        ("tasks", "get" | "session") => "get",
+        ("tasks", "catalogue") => "find",
+        ("tasks", "get") => "get",
         ("tasks", "session-heads") => "session_heads",
-        ("tasks", "references") => "references",
-        ("memory", "contexts") => "memory_contexts",
-        ("knowledge", "contexts") => "knowledge_contexts",
-        ("ast", "contexts") => "ast_contexts",
-        ("hub", "contexts") => "hub_contexts",
-        ("now", "web/contexts") => "now_contexts",
         ("now", "web/snapshot") => "now_snapshot",
         ("memory", "list") => "memory_list",
         ("memory", "get") => "memory_get",
@@ -571,9 +557,7 @@ async fn execute(
         _ => return failure(StatusCode::NOT_FOUND, "unknown_operation"),
     };
     let limits = ui.source.0.policy.content;
-    let parsed = if matches!(operation, "memory_contexts" | "knowledge_contexts") {
-        crate::reference_explorer::parse(&bytes, limits, operation)
-    } else if operation.starts_with("memory_") {
+    let parsed = if operation.starts_with("memory_") {
         crate::foreground_memory::parse(&bytes, limits, operation)
     } else if operation == "knowledge_lint" {
         #[derive(Deserialize)]
@@ -589,18 +573,6 @@ async fn execute(
             .map_err(|_| "invalid_arguments")
     } else if operation.starts_with("knowledge_") {
         crate::foreground_knowledge::parse(&bytes, limits, operation)
-    } else if operation == "references" {
-        crate::foreground_task_references::parse(&bytes, limits)
-    } else if matches!(operation, "ast_contexts" | "hub_contexts" | "now_contexts") {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Empty {}
-        serde_json::from_slice::<Empty>(&bytes)
-            .map(|_| crate::task_server::request::Arguments {
-                selection: Default::default(),
-                input: None,
-            })
-            .map_err(|_| "invalid_arguments")
     } else {
         serde_json::from_slice(&bytes).map_err(|_| "invalid_arguments")
     };
