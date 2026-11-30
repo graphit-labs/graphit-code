@@ -39,7 +39,7 @@ export const routes: RouteObject[] = [
       ...['live', 'live/:sessionId'].map((path) => ({
         path,
         element: (
-          <CapabilityGate feature="live">
+          <CapabilityGate feature="live" agent>
             <LivePage />
           </CapabilityGate>
         ),

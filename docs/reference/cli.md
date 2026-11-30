@@ -67,7 +67,7 @@ Agents: `codex`, `claude`, `cursor`, `kiro-v3`, `opencode`, `antigravity`, `qwen
 | `knowledge search <query> [--mode fts\|semantic\|hybrid] [--limit N] [--cursor C]` | search pages |
 | `knowledge get <slug> \| --path P [--start A] [--end B]` | read a page |
 | `knowledge list [--view heads\|lint\|log] [--limit N] [--cursor C]` | pages, lint findings or the change log |
-| `knowledge ask <question> --model M [--slug S]…` | answer from the pages (`{answer, sources}`) |
+| `knowledge ask <question> [--model M] [--slug S]…` | the default agent answers from the pages (`{answer, sources}`) |
 | `knowledge export --output O [--format native\|markdown\|okf\|obsidian]` | export |
 | `references <id> --kind task\|session\|knowledge [--direction outgoing\|incoming] [--cursor C]` | links between records and pages |
 

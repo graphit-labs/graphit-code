@@ -98,7 +98,8 @@
       "normal": "Normal",
       "empty": "Vazio",
       "error": "Erros",
-      "no_model": "Sem modelo"
+      "no_model": "Sem modelo",
+      "no_agent": "Sem agente"
     }
   },
   "palette": {
@@ -570,7 +571,6 @@
       "open": "Perguntar à documentação",
       "question": "Pergunta",
       "model": "Modelo",
-      "modelHint": "O modelo que o CLI do seu agente deve usar.",
       "submit": "Perguntar",
       "thinking_one": "Lendo a documentação… ({{count}} passo)",
       "thinking_other": "Lendo a documentação… ({{count}} passos)",
@@ -742,18 +742,19 @@
     "agents": {
       "claude": "Claude Code",
       "codex": "Codex",
-      "kiro-v3": "Kiro"
+      "kiro-v3": "Kiro",
+      "cursor": "Cursor",
+      "opencode": "OpenCode",
+      "copilot": "GitHub Copilot"
     },
     "model": "Modelo",
-    "modelHint": "O id do modelo que sua conta Kiro usa.",
-    "defaultModel": "{{model}} (padrão)",
     "question": "Pergunta",
     "questionHint": "Por exemplo: onde os pagamentos são repetidos, e qual decisão explica isso? Ctrl+Enter inicia.",
     "start": "Buscar",
     "noAgent": {
       "title": "Nenhum CLI de agente encontrado",
-      "body": "A busca ao vivo usa um CLI de agente instalado nesta máquina. Instale o Claude Code e faça login, depois recarregue esta página.",
-      "broker": "A busca ao vivo precisa do CLI do Kiro nesta máquina e de um agente instalado pelo Hub."
+      "body": "A busca ao vivo usa seu agente padrão nesta máquina. Escolha um com graphit init --agent <id> e recarregue esta página.",
+      "broker": "A busca ao vivo precisa do seu agente padrão e de um agente instalado pelo Hub."
     },
     "list": {
       "label": "Buscas",
@@ -811,6 +812,15 @@
       "references": "Seguiu as referências de",
       "projects": "Listou os projetos",
       "hub_search": "Buscou no Hub"
+    }
+  },
+  "agent": {
+    "default": "Agente padrão",
+    "modelDefault": "Padrão do agente",
+    "unavailableTitle": "{{agent}} não pode ser usado aqui",
+    "unavailable": {
+      "agent_has_no_driver": "{{agent}} não tem um modo headless que o Graphit consiga controlar. Agentes que podem: {{agents}}. Escolha um com graphit init --agent <id>.",
+      "agent_not_installed": "{{agent}} é seu agente padrão, mas não está instalado onde o Graphit roda. Instale-o ou escolha outro agente com graphit init --agent <id>: {{agents}}."
     }
   }
 }

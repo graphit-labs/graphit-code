@@ -5,9 +5,9 @@ import { storage, store } from '@/lib/utils'
  * be, and which data scenario it serves. Stored in localStorage; changing them reloads the page.
  */
 export type MockMode = 'local' | 'broker'
-export type MockScenario = 'normal' | 'empty' | 'error' | 'no_model'
+export type MockScenario = 'normal' | 'empty' | 'error' | 'no_model' | 'no_agent'
 
-export const MOCK_SCENARIOS: MockScenario[] = ['normal', 'empty', 'error', 'no_model']
+export const MOCK_SCENARIOS: MockScenario[] = ['normal', 'empty', 'error', 'no_model', 'no_agent']
 
 export function mockMode(): MockMode {
   return storage('graphit.mock.mode') === 'broker' ? 'broker' : 'local'

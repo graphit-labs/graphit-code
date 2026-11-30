@@ -13,6 +13,9 @@ import { EmptyState, ErrorState } from '@/components/ui/states'
 import { Checkbox } from '@/components/ui/switch'
 import { errorMessage } from '@/lib/errors'
 import { storage, store } from '@/lib/utils'
+import { pickModel } from './agent'
+import { AgentUnavailable } from './AgentUnavailable'
+import { ModelSelect } from './ModelSelect'
 
 const MODEL_KEY = 'graphit.live.model'
 
@@ -51,22 +54,23 @@ function LocalForm() {
   // Until the user picks, the project open in the header is the source.
   const [chosen, setPicked] = useState<string[]>()
   const picked = chosen ?? (project?.dir ? [`${project.id}@${project.version}`] : [])
-  const [binding, setBinding] = useState<string>()
   const [model, setModel] = useState<string>()
   const [question, setQuestion] = useState('')
   const { start, create } = useStart()
 
   if (agents.isPending) return <SkeletonList rows={4} label={t('common.loading')} />
   if (agents.isError) return <ErrorState message={errorMessage(agents.error, t)} onRetry={() => void agents.refetch()} />
-  if (agents.data.length === 0) {
+  // The server lists one agent: the user's default.
+  const agent = agents.data[0]
+  if (!agent) {
     return (
       <EmptyState icon={<Bot />} title={t('live.noAgent.title')}>
         {t('live.noAgent.body')}
       </EmptyState>
     )
   }
-  const agent = agents.data.find((a) => a.binding === binding) ?? agents.data[0]!
-  const chosenModel = model && agent.models.includes(model) ? model : (agent.models.find((m) => m === storage(MODEL_KEY)) ?? agent.default_model)
+  if (!agent.available) return <AgentUnavailable agent={agent} />
+  const chosenModel = pickModel(agent.models, model, storage(MODEL_KEY))
   const toggle = (key: string, on: boolean) => setPicked(on ? [...picked, key] : picked.filter((k) => k !== key))
   const ready = picked.length > 0 && question.trim().length > 0
 
@@ -111,33 +115,11 @@ function LocalForm() {
         </ul>
       </fieldset>
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field id="live-agent" label={t('live.agent')}>
-          <Select value={agent.binding} onValueChange={setBinding}>
-            <SelectTrigger id="live-agent">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {agents.data.map((a) => (
-                <SelectItem key={a.binding} value={a.binding}>
-                  {t(`live.agents.${a.binding}`, { defaultValue: a.binding })}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+        <Field id="live-agent" label={t('agent.default')}>
+          <Input id="live-agent" value={agent.name} readOnly />
         </Field>
         <Field id="live-model" label={t('live.model')}>
-          <Select value={chosenModel} onValueChange={setModel}>
-            <SelectTrigger id="live-model">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {agent.models.map((m) => (
-                <SelectItem key={m} value={m}>
-                  {m === agent.default_model ? t('live.defaultModel', { model: m }) : m}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <ModelSelect id="live-model" models={agent.models} value={chosenModel} onChange={setModel} />
         </Field>
       </div>
       <Question value={question} onChange={setQuestion} />
@@ -169,18 +151,19 @@ function Question({ value, onChange }: { value: string; onChange: (value: string
   )
 }
 
-/** Broker accounts search installed Hub contexts with a Hub agent through Kiro. */
+/** Broker accounts search installed Hub contexts with a Hub agent on the default agent. */
 function BrokerForm() {
   const { t } = useTranslation()
   const catalog = useLiveCatalog()
   const [picked, setPicked] = useState<string[]>([])
   const [agentId, setAgentId] = useState<string>()
-  const [model, setModel] = useState(() => storage(MODEL_KEY) ?? '')
+  const [model, setModel] = useState<string>()
   const [question, setQuestion] = useState('')
   const { start, create } = useStart()
   if (catalog.isPending) return <SkeletonList rows={4} label={t('common.loading')} />
   if (catalog.isError) return <ErrorState message={errorMessage(catalog.error, t)} onRetry={() => void catalog.refetch()} />
-  const binding = catalog.data.bindings.find((b) => b.available)
+  const binding = catalog.data.bindings[0]
+  if (binding && !binding.available) return <AgentUnavailable agent={binding} />
   const sources = catalog.data.entries.filter((e) => e.type !== 'agent' && !e.unavailable)
   const agents = catalog.data.entries.filter((e) => e.type === 'agent' && !e.unavailable)
   const project = catalog.data.projects[0]
@@ -192,11 +175,12 @@ function BrokerForm() {
     )
   }
   const agent = agents.find((a) => a.id === agentId) ?? agents[0]!
-  const ready = picked.length > 0 && question.trim().length > 0 && model.trim().length > 0
+  const chosenModel = pickModel(binding.models, model, storage(MODEL_KEY))
+  const ready = picked.length > 0 && question.trim().length > 0
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (!ready) return
-    store(MODEL_KEY, model.trim())
+    store(MODEL_KEY, chosenModel)
     start({
       mode: 'broker',
       request_id: crypto.randomUUID(),
@@ -204,7 +188,7 @@ function BrokerForm() {
       binding: binding.binding,
       agent: agent.ref,
       artifacts: sources.filter((s) => picked.includes(s.id)).map((s) => s.ref),
-      model: model.trim(),
+      model: chosenModel,
       title: titleOf(question),
       prompt: question.trim(),
     })
@@ -242,9 +226,8 @@ function BrokerForm() {
             </SelectContent>
           </Select>
         </Field>
-        {/* Kiro takes any model id the account can use; there is no list to offer. */}
-        <Field id="live-hub-model" label={t('live.model')} hint={t('live.modelHint')}>
-          <Input id="live-hub-model" value={model} onChange={(e) => setModel(e.target.value)} className="font-mono" />
+        <Field id="live-hub-model" label={t('live.model')}>
+          <ModelSelect id="live-hub-model" models={binding.models} value={chosenModel} onChange={setModel} />
         </Field>
       </div>
       <Question value={question} onChange={setQuestion} />
