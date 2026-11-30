@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { FactList, WorkBadge, WorkEmpty, WorkHeader, WorkNotice, WorkPage, WorkSearch, WorkSection } from '@/components/shared/EngineeringUI'
 import { LoadingSpinner } from '@/components/shared/LoadingSpinner'
 import { usePageRefresh } from '@/components/layout/WorkspaceRefresh'
-import { projectsApi, type Project } from '@/api/projects'
+import { isCheckout, projectsApi, type Project, type ProjectRow } from '@/api/projects'
 import { encodeProjectLocator } from '@/api/nativeRecordNavigation'
 import { taskContextKey, useTaskWorkspace } from '@/components/task/taskWorkspaceState'
 import { useAppStore } from '@/store/appStore'
@@ -13,7 +13,7 @@ export default function EcosystemDashboard() {
   const { activeProjectDir, switchProject } = useAppStore()
   const { contexts, selection, select } = useTaskWorkspace()
   const navigate = useNavigate(), location = useLocation()
-  const [projects, setProjects] = useState<Project[] | null>(null)
+  const [projects, setProjects] = useState<ProjectRow[] | null>(null)
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
   const [inspected, setInspected] = useState('')
@@ -26,8 +26,10 @@ export default function EcosystemDashboard() {
   usePageRefresh(refresh)
   const activeDir = selection?.project_dir ?? activeProjectDir
   const text = query.trim().toLowerCase()
-  const visible = (projects ?? []).filter(project => !text || [project.name, project.id, project.dir, project.version].some(value => value.toLowerCase().includes(text)))
-  const shown = (projects ?? []).find(project => project.dir === inspected) ?? (projects ?? []).find(project => project.dir === activeDir)
+  const visible = (projects ?? []).filter(project => !text || [project.name, project.id, project.dir, project.version].some(value => value?.toLowerCase().includes(text)))
+  const key = (project: ProjectRow) => project.dir ?? project.id
+  const shown = (projects ?? []).find(project => key(project) === inspected) ?? (projects ?? []).find(project => project.dir === activeDir)
+  const shownDir = shown?.dir ?? null
   const choose = (project: Project) => {
     switchProject(project.dir)
     const context = contexts.find(candidate => candidate.project_id === project.id && candidate.project_dir === project.dir)
@@ -52,21 +54,21 @@ export default function EcosystemDashboard() {
       <section className="work-table-wrap" aria-label="Project directory">
         <table className="work-table">
           <thead><tr><th>Project</th><th>Version</th><th>Index</th><th>Context</th></tr></thead>
-          <tbody>{visible.map(project => <tr key={project.dir} className={shown?.dir === project.dir ? 'selected' : ''}>
-            <td><button className="record-title" onClick={() => setInspected(project.dir)}>{project.name}</button><small><code>{project.id}</code> · {project.dir}</small></td>
+          <tbody>{visible.map(project => <tr key={key(project)} className={shown && key(shown) === key(project) ? 'selected' : ''}>
+            <td><button className="record-title" onClick={() => setInspected(key(project))}>{project.name}</button><small><code>{project.id}</code> · {project.dir ?? 'No local checkout'}</small></td>
             <td>{project.version}</td>
             <td>{project.index_state}</td>
-            <td>{project.dir === activeDir ? <WorkBadge tone="success">Active</WorkBadge> : project.current ? <WorkBadge>Current</WorkBadge> : <span>Available</span>}</td>
+            <td>{project.dir !== null && project.dir === activeDir ? <WorkBadge tone="success">Active</WorkBadge> : project.current ? <WorkBadge>Current</WorkBadge> : <span>Available</span>}</td>
           </tr>)}</tbody>
         </table>
         {!visible.length && <WorkEmpty title={projects.length ? 'No projects match' : 'No registered projects'} />}
       </section>
       <aside className="work-panel" aria-label="Project dossier">
         {shown ? <WorkSection title={shown.name}>
-          <FactList items={[['Project ID', <code>{shown.id}</code>], ['Directory', shown.dir], ['Version', shown.version], ['Index', shown.index_state]]} />
+          <FactList items={[['Project ID', <code>{shown.id}</code>], ['Directory', shown.dir ?? 'No local checkout'], ['Version', shown.version ?? '—'], ['Index', shown.index_state]]} />
           <div className="work-actions mt-5">
-            {shown.dir !== activeDir && <button className="work-button primary" onClick={() => choose(shown)}>Use project</button>}
-            <button className="work-button" onClick={() => void copyPath(shown.dir)}>Copy path</button>
+            {isCheckout(shown) && shown.dir !== activeDir && <button className="work-button primary" onClick={() => choose(shown)}>Use project</button>}
+            {shownDir !== null && <button className="work-button" onClick={() => void copyPath(shownDir)}>Copy path</button>}
           </div>
         </WorkSection> : <WorkEmpty title="Inspect a project">Choose a project to see its checkout and index state.</WorkEmpty>}
       </aside>

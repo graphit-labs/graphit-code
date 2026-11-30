@@ -166,6 +166,14 @@ async fn d0_identity_and_native_records_need_no_broker_or_login() {
             .iter()
             .any(|item| item["id"] == selection["project_id"] && item["dir"].is_string())
     );
+    // `?cursor=` reaches the paged inventory; unknown parameters are rejected.
+    for (path, status) in [
+        ("/api/projects?cursor=bad", StatusCode::SERVICE_UNAVAILABLE),
+        ("/api/projects?page=2", StatusCode::BAD_REQUEST),
+    ] {
+        let response = router.clone().oneshot(request(path, None)).await.unwrap();
+        assert_eq!(response.status(), status, "{path}");
+    }
     let activity = value(
         router
             .clone()

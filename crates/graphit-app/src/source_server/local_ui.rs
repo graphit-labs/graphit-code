@@ -290,18 +290,23 @@ async fn execute(
             }
             "/auth/providers" => Json(json!({"providers":[]})).into_response(),
             "/api/daemon/status" => Json(ui.source.daemon_status()).into_response(),
-            "/api/projects" => match runtime_caller(ui, &mut None, original) {
-                Some(caller) => match super::projects::items(
-                    &ui.source.0,
-                    super::projects::ItemArguments::default(),
-                    &caller,
-                    original,
-                ) {
-                    Ok(value) => Json(value).into_response(),
-                    Err(code) => failure(StatusCode::SERVICE_UNAVAILABLE, code),
-                },
-                None => failure(StatusCode::UNAUTHORIZED, "runtime_unavailable"),
-            },
+            "/api/projects" => {
+                // `?cursor=` continues the 20-row page of the previous response.
+                let Ok(axum::extract::Query(input)) =
+                    axum::extract::Query::try_from_uri(request.uri())
+                else {
+                    return failure(StatusCode::BAD_REQUEST, "invalid_arguments");
+                };
+                match runtime_caller(ui, &mut None, original) {
+                    Some(caller) => {
+                        match super::projects::items(&ui.source.0, input, &caller, original) {
+                            Ok(value) => Json(value).into_response(),
+                            Err(code) => failure(StatusCode::SERVICE_UNAVAILABLE, code),
+                        }
+                    }
+                    None => failure(StatusCode::UNAUTHORIZED, "runtime_unavailable"),
+                }
+            }
             _ => failure(StatusCode::NOT_FOUND, "unknown_operation"),
         };
     }

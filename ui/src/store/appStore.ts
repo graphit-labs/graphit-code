@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { getAppMode, getApiBase } from '@/lib/utils'
-import { projectsApi, type Project } from '@/api/projects'
+import { isCheckout, projectsApi, type Project } from '@/api/projects'
 
 export type WebIdentity = { state: 'loading' | 'unavailable' } | { state: 'anonymous'; local?: boolean; provider?: string } | { state: 'authenticated'; provider: string; subject: string }
 
@@ -70,7 +70,7 @@ export const useAppStore = create<AppState>()(
       loadProjects: async () => {
         set({ projectsError: '' })
         let projects: Project[]
-        try { projects = await projectsApi.list() }
+        try { projects = (await projectsApi.list()).filter(isCheckout) }
         catch (error) {
           set({ projectsLoaded: true, projectsError: error instanceof Error ? error.message : 'Projects are unavailable.' })
           return

@@ -2,7 +2,7 @@ import { describe, test, expect, vi, beforeEach } from 'vitest'
 import { useAppStore } from './appStore'
 import { projectsApi, type Project } from '@/api/projects'
 
-vi.mock('@/api/projects', () => ({ projectsApi: { list: vi.fn() } }))
+vi.mock('@/api/projects', async importOriginal => ({ ...await importOriginal<typeof import('@/api/projects')>(), projectsApi: { list: vi.fn() } }))
 const platform: Project = { id: 'p1', name: 'Platform', dir: '/work/platform', version: 'main', current: false, index_state: 'ready' }
 const service: Project = { id: 'p2', name: 'Service', dir: '/work/service', version: 'feature', current: true, index_state: 'indexing' }
 
@@ -72,7 +72,9 @@ describe('appStore', () => {
   })
 
   test('loadProjects selects the server current project on first load', async () => {
-    vi.mocked(projectsApi.list).mockResolvedValue([platform, service])
+    // An offline project has no checkout to select.
+    const offline = { id: 'p3', name: 'Archive', dir: null, version: null, current: false, index_state: 'offline' }
+    vi.mocked(projectsApi.list).mockResolvedValue([platform, offline, service])
     await useAppStore.getState().loadProjects()
     const state = useAppStore.getState()
     expect(state.projectsLoaded).toBe(true)
