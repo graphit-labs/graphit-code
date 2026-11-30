@@ -243,12 +243,35 @@ impl PreparedRead {
         source: &crate::ast_source::SourceParameters,
     ) -> Result<graphit_ast::source_inspection::SourceInspection, ReadError> {
         self.check_active(live)?;
-        source.validate().map_err(|message| {
-            ReadError::Operation(io::Error::new(io::ErrorKind::InvalidInput, message))
-        })?;
         if source.has_entity() {
             self.open_live(registry, policy, base, live).await?;
         }
+        // A named entity without its file: the graph supplies the one file holding it.
+        let located;
+        let source = match &source.entity {
+            Some(entity) if source.path.is_empty() => {
+                let live = self.live_index().ok_or(ReadError::Absent)?;
+                let path = tokio::task::block_in_place(|| {
+                    graphit_ast::project_entity_source::resolve_live_entity_path(
+                        &live.graph,
+                        &self.original,
+                        entity,
+                        source.entity_type.as_deref(),
+                        policy.graph_query,
+                    )
+                })
+                .map_err(ReadError::Entity)?;
+                located = crate::ast_source::SourceParameters {
+                    path,
+                    ..source.clone()
+                };
+                &located
+            }
+            _ => source,
+        };
+        source.validate().map_err(|message| {
+            ReadError::Operation(io::Error::new(io::ErrorKind::InvalidInput, message))
+        })?;
         let entity = if source.has_entity() {
             let live = self.live_index().ok_or(ReadError::Absent)?;
             Some(

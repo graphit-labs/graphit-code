@@ -502,6 +502,12 @@ async fn progressive_first_file_and_incremental_mcp_reads_do_not_wait_for_eof_or
             (&selected.0,selected.1,&selected.2), &parameters,&credential,false,&original,
         ).await?;
         assert!(serde_json::to_string(&inspected)?.contains("pub fn alpha"));
+        // An entity alone: the graph supplies its file.
+        let located = serde_json::from_value(json!({"entity":"alpha"}))?;
+        let inspected = source.graph_server().inspect_source_native(
+            (&selected.0,selected.1,&selected.2), &located,&credential,false,&original,
+        ).await?;
+        assert!(serde_json::to_string(&inspected)?.contains("pub fn alpha"));
 
         fs::rename(selected.0.root().join("b.rs"),selected.0.root().join("c.rs"))?;
         ast.index(&selected.0,&context(&selected),ChangeBatch {

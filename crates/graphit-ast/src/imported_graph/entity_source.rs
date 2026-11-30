@@ -128,7 +128,7 @@ pub fn resolve_imported_entity_window(
     resolve_named(
         schema_fields(schema),
         original,
-        path,
+        Some(path),
         entity,
         entity_type,
         options,
@@ -155,7 +155,7 @@ pub fn resolve_remote_entity_window(
     resolve_named(
         schema_fields(graph.schema()),
         original,
-        path,
+        Some(path),
         entity,
         entity_type,
         options,

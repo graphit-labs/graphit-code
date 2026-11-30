@@ -221,7 +221,7 @@ pub fn resolve_project_entity_source(
     let result = resolve_named(
         schema,
         original,
-        path,
+        Some(path),
         entity,
         entity_type,
         options,
@@ -251,7 +251,7 @@ pub fn resolve_live_project_entity_source(
         resolve_named(
             schema,
             original,
-            path,
+            Some(path),
             entity,
             entity_type,
             options,
@@ -260,6 +260,41 @@ pub fn resolve_live_project_entity_source(
                 catalog.execute(captured, original, &runtime, query, parameters, options)
             },
             binding,
+        )
+    })?
+}
+
+/// The file of the one entity named `entity` in the transactional native graph, for a
+/// Source request that names an entity without its path.
+pub fn resolve_live_entity_path(
+    graph: &crate::live_graph::LiveGraph,
+    original: &Arc<SnapshotContext>,
+    entity: &str,
+    entity_type: Option<&str>,
+    options: QueryOptions,
+) -> Result<String, EntitySourceError> {
+    let schema: Vec<_> = graph.schema()?.nodes.into_iter().collect();
+    let runtime = Handle::try_current().map_err(io::Error::other)?;
+    graph.with_graph(original, |captured| {
+        let catalog = QueryCatalog::new();
+        resolve_named(
+            schema,
+            original,
+            None,
+            entity,
+            entity_type,
+            options,
+            false,
+            |query, parameters| {
+                catalog.execute(captured, original, &runtime, query, parameters, options)
+            },
+            |row| {
+                let path = scalar(
+                    row.first().ok_or(EntitySourceError::InvalidExtent)?,
+                    "STRING",
+                )?;
+                Ok(path.to_owned())
+            },
         )
     })?
 }
@@ -285,9 +320,17 @@ pub(crate) fn validate_name_request(
     entity_type: Option<&str>,
     options: QueryOptions,
 ) -> Result<(), EntitySourceError> {
-    if path.is_empty()
-        || path.contains('\0')
-        || entity.is_empty()
+    if path.is_empty() || path.contains('\0') {
+        return Err(EntitySourceError::InvalidRequest);
+    }
+    validate_entity(entity, entity_type, options)
+}
+fn validate_entity(
+    entity: &str,
+    entity_type: Option<&str>,
+    options: QueryOptions,
+) -> Result<(), EntitySourceError> {
+    if entity.is_empty()
         || entity.contains('\0')
         || entity_type.is_some_and(|s| s.is_empty() || s.contains('\0'))
         || options.max_rows < 2
@@ -299,12 +342,13 @@ pub(crate) fn validate_name_request(
 
 /// Resolve `entity` by name in every compatible label with one query per label.
 /// An exact name wins over a case-folded one; more than one match is ambiguous.
-/// With `hash`, rows also return the FILE association digest.
+/// With `hash`, rows also return the FILE association digest. Without `path`, the
+/// entity may be in any file and rows start with its `source_path`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_named<T>(
     schema: impl IntoIterator<Item = (String, BTreeMap<String, String>)>,
     original: &SnapshotContext,
-    path: &str,
+    path: Option<&str>,
     entity: &str,
     entity_type: Option<&str>,
     options: QueryOptions,
@@ -313,7 +357,10 @@ pub(crate) fn resolve_named<T>(
     decode: impl Fn(&[Value]) -> Result<T, EntitySourceError>,
 ) -> Result<T, EntitySourceError> {
     original.check()?;
-    validate_name_request(path, entity, entity_type, options)?;
+    match path {
+        Some(path) => validate_name_request(path, entity, entity_type, options)?,
+        None => validate_entity(entity, entity_type, options)?,
+    }
     let required: &[(&str, &str)] = &[
         ("name", "STRING"),
         ("path", "STRING"),
@@ -343,25 +390,33 @@ pub(crate) fn resolve_named<T>(
     if entity_type.is_some() && !known {
         return Err(EntitySourceError::UnknownType);
     }
-    let parameters = BTreeMap::from([
-        ("path".into(), Value::String(path.into())),
-        ("entity".into(), Value::String(entity.into())),
-    ]);
-    let (hash_column, columns): (&str, &[&str]) = if hash {
-        (
-            ", n.source_sha256 AS source_hash",
-            &["source_start", "source_end", "source_hash", "exact"],
-        )
-    } else {
-        ("", &["source_start", "source_end", "exact"])
+    let mut parameters = BTreeMap::from([("entity".into(), Value::String(entity.into()))]);
+    let mut columns = Vec::new();
+    let (path_filter, path_column) = match path {
+        Some(path) => {
+            parameters.insert("path".into(), Value::String(path.into()));
+            ("n.path = $path AND ", "")
+        }
+        None => {
+            columns.push("source_path");
+            ("", "n.path AS source_path, ")
+        }
     };
+    columns.extend(["source_start", "source_end"]);
+    let hash_column = if hash {
+        columns.push("source_hash");
+        ", n.source_sha256 AS source_hash"
+    } else {
+        ""
+    };
+    columns.push("exact");
     let (mut exact, mut folded) = (Vec::new(), Vec::new());
     for label in tables {
         original.check()?;
         // Values are parameters; only captured schema identifiers are quoted.
         let label = label.replace('`', "``");
         let query = format!(
-            "MATCH (n:`{label}`) WHERE n.path = $path AND lower(n.name) = lower($entity) AND n.available = true AND n.extent_status = 'Exact' RETURN n.start_line AS source_start, n.end_line AS source_end{hash_column}, n.name = $entity AS exact ORDER BY exact DESC LIMIT 2"
+            "MATCH (n:`{label}`) WHERE {path_filter}lower(n.name) = lower($entity) AND n.available = true AND n.extent_status = 'Exact' RETURN {path_column}n.start_line AS source_start, n.end_line AS source_end{hash_column}, n.name = $entity AS exact ORDER BY exact DESC LIMIT 2"
         );
         let result = run(&query, &parameters)?;
         if result.columns != columns || result.rows.len() > 2 {
@@ -383,5 +438,65 @@ pub(crate) fn resolve_named<T>(
         0 => Err(EntitySourceError::Unavailable),
         1 => Ok(found.remove(0)),
         _ => Err(EntitySourceError::Ambiguous),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::icebug_query::QueryResult;
+    use graphit_core::file_lock::Cancellation;
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn an_entity_without_a_path_is_found_in_any_file() {
+        let options = QueryOptions {
+            buffer_pool_bytes: 0,
+            query_threads: 1,
+            max_rows: 16,
+            max_bytes: 65536,
+            max_depth: 8,
+        };
+        let fields = [
+            ("name", "STRING"),
+            ("path", "STRING"),
+            ("start_line", "INT64"),
+            ("end_line", "INT64"),
+            ("available", "BOOL"),
+            ("extent_status", "STRING"),
+        ]
+        .map(|(name, kind)| (name.to_owned(), kind.to_owned()))
+        .into();
+        let original = SnapshotContext::new(
+            Instant::now() + Duration::from_secs(10),
+            Cancellation::default(),
+        );
+        let path = resolve_named(
+            [("Function".to_owned(), fields)],
+            &original,
+            None,
+            "alpha",
+            None,
+            options,
+            false,
+            |query, parameters| {
+                assert!(!query.contains("$path") && !parameters.contains_key("path"));
+                Ok(QueryResult {
+                    columns: ["source_path", "source_start", "source_end", "exact"]
+                        .map(String::from)
+                        .to_vec(),
+                    rows: vec![vec![
+                        json!({"type": "STRING", "value": "src/a.rs"}),
+                        json!({"type": "INT64", "value": "1"}),
+                        json!({"type": "INT64", "value": "2"}),
+                        json!({"type": "BOOL", "value": true}),
+                    ]],
+                })
+            },
+            |row| Ok(scalar(&row[0], "STRING")?.to_owned()),
+        )
+        .unwrap();
+        assert_eq!(path, "src/a.rs");
     }
 }

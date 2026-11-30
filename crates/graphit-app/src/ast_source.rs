@@ -179,6 +179,9 @@ impl StreamableHttpClient for SourceHttpClient {
 #[derive(Clone, Debug, Args, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceParameters {
+    /// Omitted with `entity`: the graph resolves the entity's file.
+    #[arg(default_value = "")]
+    #[serde(default)]
     pub path: String,
     #[arg(long)]
     #[serde(
