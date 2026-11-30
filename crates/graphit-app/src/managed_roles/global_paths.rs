@@ -108,6 +108,15 @@ impl NativeGlobalPaths {
                 )?;
                 (root.join("agents"), root.join("skills"))
             }
+            // Newer agents: user-level skills in their project skill path under HOME
+            // (`~/.agents/skills` for most); helper agents come from the baseline instead.
+            other => {
+                let spec = other.spec();
+                (
+                    self.home.join(spec.root).join("agents"),
+                    self.home.join(spec.skills.unwrap_or(".agents/skills")),
+                )
+            }
         };
         NativePath::new(agents.clone())?;
         NativePath::new(skills.clone())?;

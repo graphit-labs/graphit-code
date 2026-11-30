@@ -14,35 +14,48 @@ async fn root_native_hosts_use_the_shared_codec_and_current_project_admission() 
         Instant::now() + Duration::from_secs(30),
     )
     .unwrap();
-    for engine in Engine::ALL {
-        for event in Event::ALL {
-            let Ok(true) = event.semantic().accepts_context(engine.binding()) else {
-                continue;
-            };
+    use graphit_hub::agents::{NativeBinding, Wire};
+    let root = fixture.projects[0].0.root();
+    for engine in NativeBinding::ALL {
+        for hook in engine
+            .spec()
+            .hooks
+            .events
+            .iter()
+            .filter(|hook| hook.wire.injects())
+        {
+            let event = hook.event;
             let mut arguments = crate::session_hook_entry::Arguments {
                 recipient: crate::session_hook_entry::Recipient::Coordinator,
                 engine,
                 event,
-                project_dir: Some(fixture.projects[0].0.root().to_owned()),
+                project_dir: Some(root.to_owned()),
                 task_session: None,
                 task_ids: Vec::new(),
+                host: Default::default(),
             };
             let payload = match engine {
-                Engine::Cursor => {
-                    json!({"hook_event_name":event.semantic().native_name(engine.binding()).unwrap(),"workspace_roots":[fixture.projects[0].0.root()],"conversation_id":"not-a-Graphit-session"})
+                NativeBinding::Cursor => {
+                    json!({"hook_event_name":hook.native,"workspace_roots":[root],"conversation_id":"not-a-Graphit-session","generation_id":"g"})
                 }
-                Engine::Antigravity => {
-                    json!({"workspacePaths":[fixture.projects[0].0.root()],"conversationId":"not-a-Graphit-session","invocationNum":0})
+                NativeBinding::Antigravity => {
+                    json!({"workspacePaths":[root],"conversationId":"not-a-Graphit-session","invocationNum":0})
                 }
-                Engine::OpenCode => json!({"sessionID":"not-a-Graphit-session","messages":[]}),
+                NativeBinding::Grok => {
+                    json!({"hookEventName":hook.native,"cwd":root,"sessionId":"not-a-Graphit-session"})
+                }
+                NativeBinding::Copilot => {
+                    json!({"cwd":root,"sessionId":"not-a-Graphit-session","timestamp":1})
+                }
                 _ => {
-                    json!({"hook_event_name":event.semantic().native_name(engine.binding()).unwrap(),"cwd":fixture.projects[0].0.root(),"session_id":"not-a-Graphit-session"})
+                    json!({"hook_event_name":hook.native,"cwd":root,"session_id":"not-a-Graphit-session"})
                 }
             };
             let input = serde_json::to_vec(&payload).unwrap();
             crate::session_hook_entry::read_host_input(&mut arguments, input.as_slice(), &original)
                 .await
                 .unwrap();
+            assert_eq!(arguments.engine, engine);
             let prepared = crate::session_hook_entry::prepare(
                 &fixture.paths,
                 &arguments,
@@ -59,47 +72,44 @@ async fn root_native_hosts_use_the_shared_codec_and_current_project_admission() 
                     .is_none()
             );
             let result = connection.call_tool(prepared).await.unwrap();
-            assert_eq!(result.is_error, Some(false), "{engine:?}/{event:?}");
+            assert_eq!(result.is_error, Some(false), "{engine}/{event:?}");
             let wire = &result.content[0].as_text().unwrap().text;
-            let body = match engine {
-                Engine::Codex | Engine::Claude | Engine::Qwen => {
+            let text = |value: &Value| value.as_str().unwrap().to_owned();
+            let body = match hook.wire {
+                Wire::Text => wire.clone(),
+                Wire::HookSpecific => {
                     let value: Value = serde_json::from_str(wire).unwrap();
-                    assert_eq!(
-                        value["hookSpecificOutput"]["hookEventName"],
-                        event.semantic().native_name(engine.binding()).unwrap()
-                    );
-                    value["hookSpecificOutput"]["additionalContext"]
-                        .as_str()
-                        .unwrap()
-                        .to_owned()
+                    assert_eq!(value["hookSpecificOutput"]["hookEventName"], hook.native);
+                    text(&value["hookSpecificOutput"]["additionalContext"])
                 }
-                Engine::Cursor => {
-                    serde_json::from_str::<Value>(wire).unwrap()["additional_context"]
-                        .as_str()
-                        .unwrap()
-                        .to_owned()
+                Wire::SnakeContext => {
+                    text(&serde_json::from_str::<Value>(wire).unwrap()["additional_context"])
                 }
-                Engine::Antigravity => serde_json::from_str::<Value>(wire).unwrap()["injectSteps"]
-                    [0]["ephemeralMessage"]
-                    .as_str()
-                    .unwrap()
-                    .to_owned(),
-                Engine::Kiro | Engine::Kimi | Engine::OpenCode => wire.clone(),
+                Wire::CamelContext => {
+                    text(&serde_json::from_str::<Value>(wire).unwrap()["additionalContext"])
+                }
+                Wire::InjectSteps => text(
+                    &serde_json::from_str::<Value>(wire).unwrap()["injectSteps"][0]["systemMessage"],
+                ),
+                Wire::ClineContext => {
+                    text(&serde_json::from_str::<Value>(wire).unwrap()["context"])
+                }
+                Wire::VibeContext => text(
+                    &serde_json::from_str::<Value>(wire).unwrap()["hook_specific_output"]["additional_context"],
+                ),
+                Wire::Observe => unreachable!(),
             };
-            if matches!(event, Event::PostInvocation) {
+            if engine == NativeBinding::Antigravity
+                && event == graphit_hub::agents::HookEvent::PostInvocation
+            {
                 assert!(body.contains("note progress on the task and session"));
                 assert!(!body.contains("PROJECT Memory state:"));
             } else {
-                assert!(body.contains("PROJECT Memory state: no_corpus."));
+                assert!(
+                    body.contains("PROJECT Memory state: no_corpus."),
+                    "{engine}/{event:?}"
+                );
                 assert!(body.contains("Use the connected MCP tools for every Graphit operation"));
-                assert_eq!(
-                    body.contains("Cursor: apply the workflow"),
-                    matches!(engine, Engine::Cursor)
-                );
-                assert_eq!(
-                    body.contains("Antigravity: PreInvocation supplies project context"),
-                    matches!(engine, Engine::Antigravity)
-                );
             }
             assert!(!body.contains("not-a-Graphit-session"));
         }
@@ -110,22 +120,9 @@ async fn root_native_hosts_use_the_shared_codec_and_current_project_admission() 
 }
 
 #[tokio::test]
-async fn quiet_native_boundaries_do_not_require_record_permissions() {
+async fn antigravity_post_invocation_reminder_needs_no_record_permissions() {
     let fixture = configured(&[], json!({}));
     let (connection, serving) = client(&fixture).await;
-    for (engine, event, expected) in [
-        ("kimi", "SessionStart", ""),
-        ("kimi", "SubagentStart", ""),
-        ("kimi", "PostToolUse", ""),
-        ("antigravity", "PostToolUse", "{}"),
-    ] {
-        let result = connection
-            .call_tool(request(json!({"engine":engine,"event":event})))
-            .await
-            .unwrap();
-        assert_eq!(result.is_error, Some(false));
-        assert_eq!(result.content[0].as_text().unwrap().text, expected);
-    }
     let reminder = connection
         .call_tool(request(
             json!({"engine":"antigravity","event":"PostInvocation"}),
@@ -207,23 +204,18 @@ async fn stop_and_session_end_dispatch_exact_owned_rescans_with_configure_author
         .attach_memory_rescans(Arc::from([owner.rescan_handle()]))
         .unwrap();
     let (connection, serving) = client(&fixture).await;
-    for engine in Engine::ALL {
-        for event in [Event::Stop, Event::SessionEnd] {
-            if event.semantic().native_name(engine.binding()).is_err() {
+    for engine in graphit_hub::NativeBinding::ALL {
+        for event in [
+            graphit_hub::agents::HookEvent::Stop,
+            graphit_hub::agents::HookEvent::SessionEnd,
+        ] {
+            if event.native_name(engine).is_err() {
                 continue;
             }
             let prepared = json!({"engine":engine,"event":event});
             let result = connection.call_tool(request(prepared)).await.unwrap();
             assert_eq!(result.is_error, Some(false), "{engine:?}/{event:?}");
-            if matches!(engine, Engine::Antigravity) {
-                assert_eq!(
-                    serde_json::from_str::<Value>(&result.content[0].as_text().unwrap().text)
-                        .unwrap(),
-                    json!({"decision":"stop"})
-                );
-            } else {
-                assert!(result.content[0].as_text().unwrap().text.is_empty());
-            }
+            assert!(result.content[0].as_text().unwrap().text.is_empty());
             let batch = tokio::time::timeout(Duration::from_secs(5), batches.recv())
                 .await
                 .unwrap()

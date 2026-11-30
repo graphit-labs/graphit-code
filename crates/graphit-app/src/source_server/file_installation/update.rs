@@ -159,7 +159,7 @@ async fn execute_mode(
                     InstallationTarget::for_artifact(*selected, kind) == installed.target
                 })
                 .or_else(|| {
-                    NativeBinding::ALL.into_iter().find(|selected| {
+                    NativeBinding::ALL.iter().copied().find(|selected| {
                         InstallationTarget::for_artifact(*selected, kind) == installed.target
                     })
                 })
@@ -327,7 +327,7 @@ fn installations(
                     } else {
                         binding.map_or_else(
                             || {
-                                NativeBinding::ALL.into_iter().any(|selected| {
+                                NativeBinding::ALL.iter().copied().any(|selected| {
                                     installed.target
                                         == InstallationTarget::for_artifact(selected, kind)
                                 })

@@ -1,1 +1,0 @@
-When a question about the system, a rationale or a past lesson comes up, read `{{ skill_name_memory }}` and search `{{ mcp_tool_memory_search }}` with `{text: "<topic>", limit: 5}`; open a hit with `{{ mcp_tool_memory_get }}`.

@@ -1,9 +1,6 @@
 //! Memory-only Kiro V3 context under the already verified Role grant.
 use super::{State, ToolResult, error, parse};
-use crate::{
-    project_hook_context::ProjectMemoryRows,
-    session_hook_entry::{Engine, Event, binding_event},
-};
+use crate::project_hook_context::ProjectMemoryRows;
 use graphit_auth::{Permission, Principal, authorize};
 use graphit_core::{
     config::{ConfigSnapshot, ConfigSource, ConfigStore},
@@ -114,8 +111,8 @@ pub(crate) fn compose_memory(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
-    engine: Engine,
-    event: Event,
+    engine: graphit_hub::NativeBinding,
+    event: graphit_hub::agents::HookEvent,
 }
 pub(super) async fn read(
     state: &State,
@@ -126,7 +123,7 @@ pub(super) async fn read(
 ) -> ToolResult {
     let input: Input = parse(input)?;
     let recipient = super::role_of(grant).ok_or_else(|| error("invalid_hook_recipient"))?;
-    let (binding, event) = binding_event(input.engine, input.event);
+    let (binding, event) = (input.engine, input.event);
     if binding != NativeBinding::KiroV3
         || state.task.binding != binding
         || !matches!(recipient, Role::Scout | Role::Tracker | Role::Scribe)

@@ -1585,7 +1585,14 @@ fn admin_tool(name: String) -> Tool {
 
 impl ServerHandler for SourceServer {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        let info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
+        if self.1 != Mount::Agent {
+            return info;
+        }
+        match crate::host_install::mcp_instructions(self.0.policy.installation.brand()) {
+            Ok(text) => info.with_instructions(text),
+            Err(_) => info,
+        }
     }
     fn get_tool(&self, name: &str) -> Option<Tool> {
         let brand = self.0.policy.installation.brand();

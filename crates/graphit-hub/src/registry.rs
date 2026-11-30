@@ -422,7 +422,7 @@ impl InstalledArtifact {
                     ) || (matches!(kind, ArtifactType::Command | ArtifactType::Workflow)
                         && matches!(
                             installation.target.adapter(),
-                            Some(crate::AdapterId::Kimi | crate::AdapterId::Kiro)
+                            Some(crate::AdapterId::Kimi | crate::AdapterId::KiroV3)
                         ))
                         || (*node_kind == NodeKind::Directory) != (kind == ArtifactType::Skill)
                         || name != expected_name

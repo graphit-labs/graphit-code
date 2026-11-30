@@ -1,1 +1,0 @@
-At each meaningful outcome, record progress with `{{ mcp_tool_task_note }}` (it replaces the current progress; `next_step` says what comes next). When the scope changes, update the session with `{{ mcp_tool_task_save }}` before the affected work. Close finished work with `{{ mcp_tool_task_save }}` `{id, status: "completed"}`, and a withdrawn demand with `status: "cancelled"`.

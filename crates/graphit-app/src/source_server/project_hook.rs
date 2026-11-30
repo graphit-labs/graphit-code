@@ -1,10 +1,7 @@
 //! Readonly hook composition under the Source service's existing authentication.
 use super::*;
-use crate::{
-    project_hook_context::{
-        ProjectHookInput, TaskContextSelection, UserContext, render_captured_hook,
-    },
-    session_hook_entry::{Engine, Event, binding_event},
+use crate::project_hook_context::{
+    ProjectHookInput, TaskContextSelection, UserContext, render_captured_hook,
 };
 use graphit_auth::Permission;
 use graphit_core::{
@@ -170,8 +167,8 @@ impl HookPolicy {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
-    engine: Engine,
-    event: Event,
+    engine: graphit_hub::NativeBinding,
+    event: graphit_hub::agents::HookEvent,
     #[serde(default, deserialize_with = "present")]
     project_dir: Option<NativePath>,
     #[serde(default, deserialize_with = "present")]
@@ -339,7 +336,7 @@ async fn execute(
         .map_err(|_| "Session hook project configuration unavailable")?;
     let live =
         PublicationScope::project(paths, *id).map_err(|_| "Session hook project capture failed")?;
-    let (binding, event) = binding_event(input.engine, input.event);
+    let (binding, event) = (input.engine, input.event);
     let delivers_context = event
         .accepts_context(binding)
         .map_err(|_| "Session hook boundary unsupported")?;
@@ -783,15 +780,17 @@ mod tests {
         .unwrap();
         let arguments = crate::session_hook_entry::Arguments {
             recipient: crate::session_hook_entry::Recipient::Coordinator,
-            engine: Engine::Kiro,
-            event: Event::UserPromptSubmit,
+            engine: graphit_hub::NativeBinding::KiroV3,
+            event: graphit_hub::agents::HookEvent::UserPromptSubmit,
             project_dir: Some(fixture.projects[0].0.root().to_owned()),
             task_session: None,
             task_ids: Vec::new(),
+            host: Default::default(),
         };
         let mut cli_bytes = Vec::new();
         crate::session_hook_entry::call(
             &fixture.paths,
+            &arguments.host,
             arguments.recipient,
             crate::session_hook_entry::prepare(
                 &fixture.paths,
@@ -1254,15 +1253,17 @@ mod tests {
         .unwrap();
         let arguments = crate::session_hook_entry::Arguments {
             recipient: crate::session_hook_entry::Recipient::Coordinator,
-            engine: Engine::Kiro,
-            event: Event::SessionStart,
+            engine: graphit_hub::NativeBinding::KiroV3,
+            event: graphit_hub::agents::HookEvent::SessionStart,
             project_dir: Some(fixture.projects[0].0.root().to_owned()),
             task_session: None,
             task_ids: Vec::new(),
+            host: Default::default(),
         };
         let mut bytes = Vec::new();
         crate::session_hook_entry::call(
             &fixture.paths,
+            &arguments.host,
             arguments.recipient,
             crate::session_hook_entry::prepare(
                 &fixture.paths,
@@ -1284,6 +1285,7 @@ mod tests {
         for flush_failure in [false, true] {
             let error = crate::session_hook_entry::call(
                 &fixture.paths,
+                &arguments.host,
                 arguments.recipient,
                 crate::session_hook_entry::prepare(&fixture.paths, &arguments, None, &original)
                     .unwrap(),
@@ -1303,6 +1305,7 @@ mod tests {
         assert!(
             crate::session_hook_entry::call(
                 &fixture.paths,
+                &arguments.host,
                 arguments.recipient,
                 prepared,
                 &transport_policy,

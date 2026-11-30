@@ -130,6 +130,14 @@ pub fn execute(
             project_version: input.project_version.clone(),
         };
         hook_request.validate()?;
+        let host = crate::host_install::Target {
+            installation: &resources.policy.installation,
+            project: paths,
+            binding,
+            version: input.project_version.as_deref(),
+            timeout: resources.policy.timeout,
+            kimi_home: input.kimi_config_dir.clone(),
+        };
         let mcp = NativeServerSpec {
             name: server_name.into(),
             transport: NativeServerTransport::Stdio {
@@ -145,39 +153,51 @@ pub fn execute(
         }
         .plan(binding)
         .map_err(io::Error::other)?;
+        // Earlier versions published a coordinator profile for these agents; AGENTS.md
+        // now carries the mandates, so only Kiro keeps one.
+        let legacy_profile = matches!(
+            binding,
+            NativeBinding::Claude
+                | NativeBinding::Codex
+                | NativeBinding::Cursor
+                | NativeBinding::KiroV3
+                | NativeBinding::OpenCode
+                | NativeBinding::Qwen
+                | NativeBinding::Kimi
+        );
+        let remove_profile = |outcome: &mut CoordinatorOutcome| -> io::Result<()> {
+            if !legacy_profile {
+                return Ok(());
+            }
+            let core = ArtifactStore::new(scope.clone(), hub.artifacts());
+            let identity = ProjectIdentityStore::at(paths)
+                .load()?
+                .ok_or(io::ErrorKind::NotFound)?;
+            if identity.id() != *id {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let registry = HubRegistry::project(paths, &identity, hub.hub())?;
+            let coordinator =
+                ScopedCoordinator::new(registry, core, NativePath::new(paths.root().into())?)?;
+            let key = graphit_hub::InstallationTarget::for_artifact(binding, ArtifactType::Agent)
+                .key(ArtifactType::Agent, ARTIFACT_ID)?;
+            before()?;
+            let mut writer = coordinator.writer(original).map_err(publication_error)?;
+            match writer.remove(&key) {
+                Ok(result) => outcome.publication = Some(format!("{:?}", result.change)),
+                Err(error) => {
+                    outcome.publication = Some(format!("{:?}", error.effect));
+                    return Err(publication_error(error));
+                }
+            }
+            Ok(())
+        };
         if input.operation == project_hook_install::HookOperation::Remove {
             if input.source_dir.is_some() {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
             let core = ArtifactStore::new(scope.clone(), hub.artifacts());
-            if binding != NativeBinding::Antigravity {
-                let identity = ProjectIdentityStore::at(paths)
-                    .load()?
-                    .ok_or(io::ErrorKind::NotFound)?;
-                if identity.id() != *id {
-                    return Err(io::ErrorKind::InvalidData.into());
-                }
-                let registry = HubRegistry::project(paths, &identity, hub.hub())?;
-                let coordinator = ScopedCoordinator::new(
-                    registry,
-                    core.clone(),
-                    NativePath::new(paths.root().into())?,
-                )?;
-                let key =
-                    graphit_hub::InstallationTarget::for_artifact(binding, ArtifactType::Agent)
-                        .key(ArtifactType::Agent, ARTIFACT_ID)?;
-                before()?;
-                let mut writer = coordinator.writer(original).map_err(publication_error)?;
-                match writer.remove(&key) {
-                    Ok(result) => {
-                        outcome.publication = Some(format!("{:?}", result.change));
-                    }
-                    Err(error) => {
-                        outcome.publication = Some(format!("{:?}", error.effect));
-                        return Err(publication_error(error));
-                    }
-                }
-            }
+            remove_profile(&mut outcome)?;
             if binding == NativeBinding::KiroV3 {
                 // The complete Hub profile was removed above. Other owned hook
                 // tuples belong to independently installed profile integrations.
@@ -218,20 +238,9 @@ pub fn execute(
                     original,
                     &before,
                 )?;
-            } else {
-                let mut hooks_outcome = project_hook_install::HookOutcome::default();
-                let result = project_hook_install::native_publication::publish(
-                    &resources,
-                    &hook_request,
-                    (paths, id, &scope),
-                    Some(&mcp),
-                    original,
-                    &before,
-                    &mut hooks_outcome,
-                );
-                outcome.hooks = hooks_outcome.hooks;
-                outcome.mcp = result?;
             }
+            let report = crate::host_install::remove(&host)?;
+            outcome.hooks.extend(host_effects(&report));
             return before();
         }
         let source_root = fs::canonicalize(
@@ -267,22 +276,11 @@ pub fn execute(
             ));
         }
         before()?;
-        if binding == NativeBinding::Antigravity {
-            let mut hooks_outcome = project_hook_install::HookOutcome::default();
-            let publication = project_hook_install::native_publication::publish(
-                &resources,
-                &hook_request,
-                (paths, id, &scope),
-                Some(&mcp),
-                original,
-                &before,
-                &mut hooks_outcome,
-            );
-            outcome.hooks = hooks_outcome.hooks;
-            if hooks_outcome.publication.is_some() {
-                outcome.publication = hooks_outcome.publication;
-            }
-            outcome.mcp = publication?;
+        if binding != NativeBinding::KiroV3 {
+            // Other agents read the mandates from AGENTS.md; no coordinator profile.
+            remove_profile(&mut outcome)?;
+            let report = crate::host_install::sync(&host, original.snapshot())?;
+            outcome.hooks = host_effects(&report);
             return before();
         }
         let variables = [
@@ -493,31 +491,17 @@ pub fn execute(
             }
         }
         before()?;
-        if binding == NativeBinding::KiroV3 {
-            outcome.mcp = project_hook_install::native_publication::publish_mcp(
-                &resources,
-                &hook_request,
-                paths.root(),
-                &core,
-                Some(&mcp),
-                original,
-                &before,
-            )?;
-        } else {
-            let mut hooks_outcome = project_hook_install::HookOutcome::default();
-            let publication = project_hook_install::native_publication::publish(
-                &resources,
-                &hook_request,
-                (paths, id, &scope),
-                Some(&mcp),
-                original,
-                &before,
-                &mut hooks_outcome,
-            );
-            outcome.hooks = hooks_outcome.hooks;
-            outcome.mcp = publication?;
-        }
-
+        outcome.mcp = project_hook_install::native_publication::publish_mcp(
+            &resources,
+            &hook_request,
+            paths.root(),
+            &core,
+            Some(&mcp),
+            original,
+            &before,
+        )?;
+        let report = crate::host_install::sync(&host, original.snapshot())?;
+        outcome.hooks.extend(host_effects(&report));
         before()?;
         before()
     })();
@@ -548,6 +532,23 @@ pub fn execute(
     }
     CoordinatorExecution { outcome, cause }
 }
+fn host_effects(
+    report: &graphit_hub::agents::apply::Report,
+) -> Vec<project_hook_install::HookEffect> {
+    let effect = |change: &'static str| {
+        move |path: &PathBuf| project_hook_install::HookEffect {
+            event: path.display().to_string(),
+            change: change.into(),
+        }
+    };
+    report
+        .changed
+        .iter()
+        .map(effect("Applied"))
+        .chain(report.conflicts.iter().map(effect("Conflict")))
+        .collect()
+}
+
 fn denied(error: impl std::error::Error + Send + Sync + 'static) -> io::Error {
     project_hook_install::private_error(
         io::ErrorKind::PermissionDenied,

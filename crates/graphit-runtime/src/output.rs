@@ -1,39 +1,12 @@
 use graphit_core::file_io::SnapshotContext;
 use graphit_hub::native::NativeBinding;
-use serde::Serialize;
 use std::{
     fmt,
     io::{self, Write},
 };
 
-/// Semantic events. Native spelling is selected by the explicit binding.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HookEvent {
-    SessionStart,
-    UserPromptSubmit,
-    SubagentStart,
-    BeforeAgent,
-    PostToolUse,
-    AfterTool,
-    PreInvocation,
-    PostInvocation,
-    Stop,
-    SessionEnd,
-    SystemTransform,
-    SessionCompacting,
-}
-impl HookEvent {
-    pub fn native_name(self, binding: NativeBinding) -> Result<&'static str, OutputError> {
-        Ok(profile(binding, self)?.name)
-    }
-    /// Output capability only; it grants no access to context or lifecycle effects.
-    pub fn accepts_context(self, binding: NativeBinding) -> Result<bool, OutputError> {
-        Ok(!matches!(
-            profile(binding, self)?.wire,
-            Wire::Observe | Wire::EmptyObject | Wire::StopDecision
-        ))
-    }
-}
+pub use graphit_hub::agents::HookEvent;
+use graphit_hub::agents::Wire;
 
 /// Already composed input, never evidence of authorization or successful delivery.
 pub enum OutputMessage<'a> {
@@ -107,57 +80,18 @@ impl EncodedOutput {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Wire {
-    EventJson,
-    AdditionalContext,
-    Text,
-    InjectSteps,
-    Observe,
-    EmptyObject,
-    StopDecision,
-}
 struct Profile {
     name: &'static str,
     wire: Wire,
 }
 fn profile(binding: NativeBinding, event: HookEvent) -> Result<Profile, OutputError> {
-    use HookEvent::*;
-    use NativeBinding::*;
-    use Wire::*;
-    let (name, wire) = match (binding, event) {
-        (Codex | Claude | Qwen, SessionStart) => ("SessionStart", EventJson),
-        (Codex | Claude | Qwen, UserPromptSubmit) => ("UserPromptSubmit", EventJson),
-        (Codex | Claude | Qwen, SubagentStart) => ("SubagentStart", EventJson),
-        (Codex | Claude | Qwen, PostToolUse) => ("PostToolUse", EventJson),
-        (Codex | Claude | Qwen, Stop) => ("Stop", Observe),
-        (Codex | Claude | Qwen, SessionEnd) => ("SessionEnd", Observe),
-        (Cursor, SessionStart) => ("sessionStart", AdditionalContext),
-        (Cursor, PostToolUse) => ("postToolUse", AdditionalContext),
-        (Cursor, Stop) => ("stop", Observe),
-        (Cursor, SessionEnd) => ("sessionEnd", Observe),
-        (NativeBinding::KiroV3, SessionStart) => ("SessionStart", Text),
-        (NativeBinding::KiroV3, UserPromptSubmit) => ("UserPromptSubmit", Text),
-        (NativeBinding::KiroV3, PostToolUse) => ("PostToolUse", Text),
-        (NativeBinding::KiroV3, Stop) => ("Stop", Observe),
-        (NativeBinding::KiroV3, SessionEnd) => ("SessionEnd", Observe),
-        (Kimi, UserPromptSubmit) => ("UserPromptSubmit", Text),
-        (Kimi, SessionStart) => ("SessionStart", Observe),
-        (Kimi, SubagentStart) => ("SubagentStart", Observe),
-        (Kimi, PostToolUse) => ("PostToolUse", Observe),
-        (Kimi, Stop) => ("Stop", Observe),
-        (Kimi, SessionEnd) => ("SessionEnd", Observe),
-        (Antigravity, PreInvocation) => ("PreInvocation", InjectSteps),
-        (Antigravity, PostInvocation) => ("PostInvocation", InjectSteps),
-        (Antigravity, PostToolUse) => ("PostToolUse", EmptyObject),
-        (Antigravity, Stop) => ("Stop", StopDecision),
-        (OpenCode, SystemTransform) => ("context", Text),
-        (OpenCode, SessionCompacting) => ("compaction", Text),
-        (OpenCode, Stop) => ("session.idle", Observe),
-        (OpenCode, SessionEnd) => ("session.deleted", Observe),
-        _ => return Err(OutputError::UnsupportedBoundary),
-    };
-    Ok(Profile { name, wire })
+    let hook = event
+        .binding(binding)
+        .map_err(|_| OutputError::UnsupportedBoundary)?;
+    Ok(Profile {
+        name: hook.native,
+        wire: hook.wire,
+    })
 }
 
 /// Serialize without lifecycle effects. No returned bytes exist on any error.
@@ -172,10 +106,7 @@ pub fn encode(
     let text = match message {
         OutputMessage::Quiet => None,
         OutputMessage::Context(text) => {
-            if matches!(
-                profile.wire,
-                Wire::Observe | Wire::EmptyObject | Wire::StopDecision
-            ) {
+            if !profile.wire.injects() {
                 return Err(OutputError::ContextUnavailable);
             }
             if text.len() > context.limits.max_context_bytes {
@@ -222,82 +153,29 @@ fn nonblank(text: &str, request: &SnapshotContext) -> Result<bool, OutputError> 
     }
     Ok(false)
 }
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct EventOutput<'a> {
-    hook_specific_output: EventContext<'a>,
-}
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct EventContext<'a> {
-    hook_event_name: &'a str,
-    additional_context: &'a str,
-}
-#[derive(Serialize)]
-struct AdditionalOutput<'a> {
-    additional_context: &'a str,
-}
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Injection<'a> {
-    inject_steps: [Ephemeral<'a>; 1],
-}
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Ephemeral<'a> {
-    ephemeral_message: &'a str,
-}
-#[derive(Serialize)]
-struct StopOutput {
-    decision: &'static str,
-}
-#[derive(Serialize)]
-struct EmptyOutput {}
-
 fn serialize<W: Write>(profile: &Profile, text: Option<&str>, writer: &mut W) -> io::Result<()> {
-    let json_error = |_: serde_json::Error| io::Error::from(io::ErrorKind::Other);
-    match (profile.wire, text) {
-        (Wire::EventJson, Some(body)) => serde_json::to_writer(
-            writer,
-            &EventOutput {
-                hook_specific_output: EventContext {
-                    hook_event_name: profile.name,
-                    additional_context: body,
-                },
-            },
-        )
-        .map_err(json_error),
-        (Wire::AdditionalContext, Some(body)) => serde_json::to_writer(
-            writer,
-            &AdditionalOutput {
-                additional_context: body,
-            },
-        )
-        .map_err(json_error),
-        (Wire::InjectSteps, Some(body)) => serde_json::to_writer(
-            writer,
-            &Injection {
-                inject_steps: [Ephemeral {
-                    ephemeral_message: body,
-                }],
-            },
-        )
-        .map_err(json_error),
-        (Wire::Text, Some(body)) => {
+    use serde_json::json;
+    let Some(body) = text else {
+        return Ok(());
+    };
+    let value = match profile.wire {
+        Wire::Text => {
             for chunk in body.as_bytes().chunks(4096) {
                 writer.write_all(chunk)?;
             }
-            Ok(())
+            return Ok(());
         }
-        (Wire::StopDecision, None) => {
-            serde_json::to_writer(writer, &StopOutput { decision: "stop" }).map_err(json_error)
-        }
-        (Wire::EmptyObject, None) => {
-            serde_json::to_writer(writer, &EmptyOutput {}).map_err(json_error)
-        }
-        (_, None) => Ok(()),
-        _ => Err(io::ErrorKind::InvalidInput.into()),
-    }
+        Wire::HookSpecific => json!({"hookSpecificOutput": {
+            "hookEventName": profile.name, "additionalContext": body,
+        }}),
+        Wire::SnakeContext => json!({"additional_context": body}),
+        Wire::CamelContext => json!({"additionalContext": body}),
+        Wire::InjectSteps => json!({"injectSteps": [{"systemMessage": body}]}),
+        Wire::ClineContext => json!({"context": body}),
+        Wire::VibeContext => json!({"hook_specific_output": {"additional_context": body}}),
+        Wire::Observe => return Err(io::ErrorKind::InvalidInput.into()),
+    };
+    serde_json::to_writer(writer, &value).map_err(|_| io::Error::from(io::ErrorKind::Other))
 }
 
 struct BufferWriter<'a> {

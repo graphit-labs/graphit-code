@@ -29,7 +29,7 @@ app. Check with `graphit --version`. Update later with `graphit self-update`.
 ```bash
 cd your-project
 graphit init                  # Codex by default
-graphit init --agent claude   # claude, codex, cursor, kiro-v3, opencode, antigravity, qwen, kimi
+graphit init --agent claude   # see the agent list in agents-integration.md
 ```
 
 `init`:

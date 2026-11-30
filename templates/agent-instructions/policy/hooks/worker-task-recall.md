@@ -1,1 +1,0 @@
-Read the IDs the coordinator gave you with `{{ mcp_tool_task_get }}`. Search `{{ mcp_tool_task_find }}` `{text: "<topic>", limit: 5}` only while a relevant gap remains.

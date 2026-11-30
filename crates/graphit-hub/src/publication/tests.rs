@@ -318,7 +318,6 @@ impl Fixture {
     fn destination(&self, binding: NativeBinding, name: &str) -> std::path::PathBuf {
         self.project
             .root()
-            .join(binding.adapter().layout().root)
             .join(binding.adapter().layout().commands.unwrap())
             .join(format!("{name}.md"))
     }

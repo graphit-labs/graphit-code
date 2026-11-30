@@ -1,5 +1,5 @@
 //! Captured adapter selection and bounded artifact projection. No implicit environment.
-mod adapter;
+pub mod agents;
 mod installation;
 pub use installation::InstallationTarget;
 pub use native::NativeBinding;
@@ -19,7 +19,7 @@ pub mod remote_storage;
 pub mod remote_version;
 mod selection;
 mod source;
-pub use adapter::{AdapterId, AdapterParseError, Layout};
+pub use agents::{AdapterId, AdapterParseError, Layout};
 pub use projection::{
     NativeCapability, Projection, ProjectionError, ProjectionLimits, ProjectionPlan,
     ProjectionPlanner, ProjectionRequest, ProjectionStage, ProjectionTarget, RulePlan,

@@ -1,0 +1,46 @@
+{
+  "mcpServers": {
+    "graphit": {
+      "args": ["mcp", "--stdio"],
+      "command": "graphit"
+    }
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphit _session-hook --engine auggie --event PostToolUse --project-dir .",
+            "timeout": 30000
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphit _session-hook --engine auggie --event Stop --project-dir .",
+            "timeout": 30000
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphit _session-hook --engine auggie --event SessionEnd --project-dir .",
+            "timeout": 3000
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -304,7 +304,7 @@ impl NativeMcpPlan {
             NativeBinding::OpenCode => "opencode.json",
             NativeBinding::KiroV3 => ".kiro/settings/mcp.json",
             NativeBinding::Antigravity => ".agents/mcp_config.json",
-            NativeBinding::Kimi => return None,
+            _ => return None,
         })
     }
     pub fn entry(&self) -> &[String] {

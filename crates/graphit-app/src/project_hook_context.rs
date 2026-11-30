@@ -334,7 +334,7 @@ pub(crate) async fn render_captured_hook(
     if !input
         .event
         .accepts_context(input.binding)
-        .map_err(HookContextError::Output)?
+        .map_err(|_| HookContextError::UnsupportedEvent)?
     {
         return encode(input.binding, input.event, OutputMessage::Quiet, &output)
             .map_err(HookContextError::Output);

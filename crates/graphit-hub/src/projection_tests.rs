@@ -64,7 +64,7 @@ impl Fixture {
                 .into_iter()
                 .flatten()
             {
-                fs::create_dir_all(self.project.root().join(layout.root).join(folder)).unwrap();
+                fs::create_dir_all(self.project.root().join(folder)).unwrap();
             }
         }
         fs::create_dir_all(self.project.root().join(".agents/skills")).unwrap();
@@ -155,7 +155,7 @@ fn all_adapters_and_types_have_explicit_routes_without_planner_writes() {
         for source in &sources {
             let result = planner.plan(request(source, binding));
             let kind = source.artifact_type();
-            if matches!(binding, NativeBinding::Kimi | NativeBinding::KiroV3)
+            if binding.spec().commands.is_none()
                 && matches!(kind, ArtifactType::Command | ArtifactType::Workflow)
             {
                 assert_eq!(result.unwrap_err().stage(), ProjectionStage::Unsupported);
@@ -178,18 +178,7 @@ fn all_adapters_and_types_have_explicit_routes_without_planner_writes() {
                     };
                     assert_eq!(
                         plan.destination().as_path(),
-                        fixture
-                            .project
-                            .root()
-                            .join(
-                                if kind == ArtifactType::Skill && binding == NativeBinding::Codex {
-                                    ".agents"
-                                } else {
-                                    layout.root
-                                }
-                            )
-                            .join(folder)
-                            .join(file)
+                        fixture.project.root().join(folder).join(file)
                     );
                     assert_eq!(
                         plan.key().adapter(),
