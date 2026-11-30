@@ -139,7 +139,8 @@ fn check_read(
     Ok(())
 }
 
-/// Infer bounded input batches, then publish once after the source cursor reaches EOF.
+/// Infer bounded input batches and publish each one as it completes; a later failure
+/// keeps the batches already published.
 pub async fn index_knowledge_semantics<E, F, C>(
     original: &Arc<SnapshotContext>,
     read: &Principal,

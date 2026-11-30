@@ -546,11 +546,12 @@ fn model_config(
             },
         }],
     };
+    // Binding streams the whole GGUF; the child's own source limit bounds only manifests.
     let input = CapturedModelInput::capture(
         "embedding",
         bundle,
         &options.capture,
-        options.source,
+        descriptor_fixture::read_limits(),
         ctx.snapshot().clone(),
     )
     .unwrap();
@@ -839,15 +840,23 @@ read_limits(),
         .await.unwrap_err(), KnowledgeSemanticError::Models(ref e) if e.kind() == ModelErrorKind::Limit));
     assert_eq!(polled.load(Ordering::SeqCst), polls_before);
 
-    // A failed second RPC must retain Source and report the schema publication
-    // already needed for the first vector, without committing partial vectors.
+    // The scalar backend receives separate RPCs even when the source and client
+    // would permit both documents in one batch. Each vector batch publishes
+    // independently, so a failed second RPC keeps Source and the first vector
+    // and reports the publication it reached.
+    assert!(limits.max_texts > 1);
+    let two_documents = || {
+        let mut limits = index_limits();
+        limits.read.batch_rows = NonZeroU32::new(2).unwrap();
+        limits
+    };
     let attempts = AtomicUsize::new(0);
     let failed_second = index_knowledge_semantics(
         ctx.snapshot(),
         &read,
         &model.pipeline(&EmbeddingMetadata::local(model.expected).unwrap()),
         KnowledgeEmbeddingWriteMode::Attach,
-        index_limits(),
+        two_documents(),
         |operation| {
             model.infer(operation, {
                 let attempt = attempts.fetch_add(1, Ordering::SeqCst) + 1;
@@ -881,7 +890,7 @@ read_limits(),
     };
     let after_failed_second = capture(&ctx, &read).await;
     assert_eq!(after_failed_second.source_generation(), generation);
-    assert_eq!(after_failed_second.stored_inputs().count(), 0);
+    assert_eq!(after_failed_second.stored_inputs().count(), 1);
     assert!(
         f.project
             .runtime_root()
@@ -906,24 +915,21 @@ read_limits(),
     .await
     .unwrap();
     join_rpc(&mut tasks).await;
-    assert!(matches!(
-        result,
-        KnowledgeSemanticQueryResult::Published(KnowledgeSemanticQuery::Unavailable(
-            KnowledgeEmbeddingUnavailable::Incomplete
-        ))
-    ));
-    // The scalar backend receives separate RPCs even when the source and client
-    // would permit both documents in one batch.
-    assert!(limits.max_texts > 1);
-    let mut two_documents = index_limits();
-    two_documents.read.batch_rows = NonZeroU32::new(2).unwrap();
+    // The published first vector is already searchable.
+    let KnowledgeSemanticQueryResult::Published(KnowledgeSemanticQuery::Hits { hits, .. }) = result
+    else {
+        panic!("the first published vector is searchable: {result:?}")
+    };
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].distance.is_finite());
+    // Only the document without a vector is inferred.
     let count_connections = AtomicUsize::new(0);
     let result = index_knowledge_semantics(
         ctx.snapshot(),
         &read,
         &model.pipeline(&EmbeddingMetadata::local(model.expected).unwrap()),
         KnowledgeEmbeddingWriteMode::Attach,
-        two_documents,
+        two_documents(),
         |operation| {
             model.infer(operation, {
                 count_connections.fetch_add(1, Ordering::SeqCst);
@@ -933,7 +939,7 @@ read_limits(),
     )
     .await
     .unwrap();
-    assert_eq!(count_connections.load(Ordering::SeqCst), 2);
+    assert_eq!(count_connections.load(Ordering::SeqCst), 1);
     join_rpc(&mut tasks).await;
     assert!(matches!(
         result,
@@ -1307,8 +1313,9 @@ read_limits(),
     assert!(matches!(error, KnowledgeSemanticError::Data(_)));
     assert!(error.source().is_some());
     assert_eq!(connected.load(Ordering::SeqCst), before);
-    // Cancellation after one completed RPC must preserve the documentary
-    // generation and its pending vectors, without committing the partial batch.
+    // Cancellation after one completed RPC reports the request's own cause and
+    // keeps the documentary generation. The first batch may already be published
+    // (each batch publishes on its own); the cancelled batch commits nothing.
     paris.body = Some("fresh Paris before second RPC cancellation");
     database.body = Some("fresh database before second RPC cancellation");
     let before_cancel = reconcile_pages(&f, &ctx, &read, &[paris, database]).await;
@@ -1316,6 +1323,13 @@ read_limits(),
         expected: latest_expected.as_ref().unwrap(),
         ..model
     };
+    let stored = |corpus: KnowledgeEmbeddingCapture| {
+        corpus
+            .stored_inputs()
+            .map(|(input, _)| (input.slug.to_owned(), input.input_fingerprint))
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let stored_before = stored(capture(&ctx, &read).await);
     let cancel_attempts = AtomicUsize::new(0);
     let cancelled_batch = index_knowledge_semantics(
         ctx.snapshot(),
@@ -1347,9 +1361,14 @@ read_limits(),
     .unwrap_err();
     join_rpc(&mut tasks).await;
     assert_eq!(cancel_attempts.load(Ordering::SeqCst), 2);
+    let cause = match &cancelled_batch {
+        KnowledgeSemanticError::Publication { cause, .. } => cause.as_ref(),
+        other => other,
+    };
     assert!(
-        matches!(cancelled_batch, KnowledgeSemanticError::Models(ref cause)
-        if cause.kind() == ModelErrorKind::Cancelled)
+        matches!(cause, KnowledgeSemanticError::Request(cause)
+        if cause.kind() == io::ErrorKind::Interrupted),
+        "{cancelled_batch:?}"
     );
     let uri = url::Url::from_file_path(f.project.runtime_root().join("knowledge/index.lance"))
         .unwrap()
@@ -1358,7 +1377,13 @@ read_limits(),
         graphit_data::lance_branch_store::BranchSnapshot::capture_observed(&uri, None, None)
             .await
             .unwrap();
-    assert_eq!(actual.version(), before_cancel.version);
+    assert!(actual.version() >= before_cancel.version);
+    let observe = Cancellation::default();
+    let stored_after = stored(capture(&request(&observe), &read).await);
+    assert!(
+        stored_after.difference(&stored_before).count() <= 1,
+        "only the first batch can be published"
+    );
     let before = connected.load(Ordering::SeqCst);
     cancel.cancel();
     assert!(matches!(index_knowledge_semantics(ctx.snapshot(),
