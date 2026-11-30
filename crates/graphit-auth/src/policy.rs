@@ -46,6 +46,8 @@ pub enum ExternalEffect {
 pub enum Permission {
     Read(Module),
     WriteMemory,
+    /// Add a note or progress to any Task. Claims and ownership are gone, so this is a note
+    /// permission, not ownership; session progress (checkpoints) needs `CoordinateTask`.
     WriteOwnTask,
     WriteFencedMemory,
     InspectGit,

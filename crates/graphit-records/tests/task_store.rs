@@ -936,6 +936,71 @@ async fn legacy_rows_with_fences_leases_keys_and_test_checks_still_decode() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn write_own_task_notes_any_task_but_not_session_progress() {
+    let cancel = Cancellation::default();
+    let ctx = request(&cancel);
+    let f = Fixture::new(&ctx, "main");
+    admissions!(f, issuer, read, write);
+    let session = NativeTaskStore::create_session(
+        ctx.snapshot(),
+        &write,
+        session_input("notes"),
+        AuthoredReferencesField::Omitted,
+        write_limits(),
+    )
+    .await
+    .unwrap();
+    let task = NativeTaskStore::create_task(
+        ctx.snapshot(),
+        &write,
+        task_input(session.id, "noted"),
+        AuthoredReferencesField::Omitted,
+        write_limits(),
+    )
+    .await
+    .unwrap();
+    let scribe = f.role(
+        &issuer,
+        Role::Scribe,
+        &[Permission::Read(Module::Task), Permission::WriteOwnTask],
+    );
+    assert!(matches!(
+        note(
+            &ctx,
+            &scribe,
+            task.specification.id,
+            NoteKind::Decision,
+            "Use X"
+        )
+        .await,
+        NoteTarget::Comment { .. }
+    ));
+    let progress = |principal| {
+        NativeTaskStore::add_note(
+            ctx.snapshot(),
+            principal,
+            session.id.into(),
+            Note {
+                kind: NoteKind::Progress,
+                body: "Checkpoint".into(),
+                next_step: None,
+            },
+            AuthoredReferencesField::Omitted,
+            write_limits(),
+        )
+    };
+    assert!(matches!(
+        progress(&scribe).await,
+        Err(TaskStoreError::Auth(AuthError::Denied))
+    ));
+    assert!(matches!(
+        progress(&write).await.unwrap(),
+        NoteTarget::Session(_)
+    ));
+    let _ = read;
+}
+
 #[path = "task_store/catalogue_filters.rs"]
 mod catalogue_filters;
 #[path = "task_store/embeddings.rs"]

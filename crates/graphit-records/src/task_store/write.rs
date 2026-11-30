@@ -737,6 +737,7 @@ impl NativeTaskStore {
                 })
             }
             Some(rows::Row::Session(stored)) => {
+                native::require(admission, &[Permission::CoordinateTask])?;
                 if note.kind != NoteKind::Progress {
                     return Err(TaskStoreError::Invalid(
                         "a session note must be a progress note",
