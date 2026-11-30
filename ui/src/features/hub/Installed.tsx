@@ -107,7 +107,7 @@ function Files({ scope }: { scope: Scope | undefined }) {
           <EmptyState
             compact
             icon={<Boxes />}
-            title={t('hub.installed.noFiles')}
+            title={scope.kind === 'global_cache' ? t('hub.installed.noCache') : t('hub.installed.noFiles')}
             action={
               <Button asChild size="sm">
                 <Link to="/hub/catalog">{t('hub.find.browse')}</Link>

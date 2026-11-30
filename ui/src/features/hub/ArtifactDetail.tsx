@@ -28,7 +28,9 @@ import { mainFile, publishError, useBinding, type Installed } from './lib'
  */
 export function ArtifactDetail({ listing, installed }: { listing: Listing; installed: Installed }) {
   const { t } = useTranslation()
-  const [version, setVersion] = useState(listing.latest ?? listing.versions[0] ?? '')
+  const [picked, setVersion] = useState(listing.latest ?? listing.versions[0] ?? '')
+  // A version unpublished while open falls back to what the catalogue still has.
+  const version = listing.versions.includes(picked) ? picked : (listing.latest ?? listing.versions[0] ?? '')
   const scope = useProjectScope()
   const own = scope?.project_id === listing.producer
   const context = isContext(listing.artifact_type)

@@ -778,7 +778,8 @@
       "forgetTitle": "Parar de gerenciar {{name}}?",
       "forgetImpact": "Os arquivos ficam onde estão e {{agent}} continua usando, mas o Graphit deixa de acompanhá-los: Atualizar, Atualizar todos e sync os ignoram, e você os remove à mão.",
       "forgotten": "Não é mais gerenciado",
-      "forgetFailed": "Ainda é gerenciado"
+      "forgetFailed": "Ainda é gerenciado",
+      "noCache": "Nada no cache do Hub desta máquina"
     },
     "provider": "Broker: {{provider}}",
     "agent": "Agente",

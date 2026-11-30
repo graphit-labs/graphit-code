@@ -778,7 +778,8 @@
       "forgetTitle": "Stop managing {{name}}?",
       "forgetImpact": "Its files stay where they are and {{agent}} keeps using them, but Graphit stops tracking them: Update, Update all and sync skip them, and you remove them by hand.",
       "forgotten": "No longer managed",
-      "forgetFailed": "It is still managed"
+      "forgetFailed": "It is still managed",
+      "noCache": "Nothing in this machine's Hub cache"
     },
     "provider": "Broker: {{provider}}",
     "agent": "Agent",
