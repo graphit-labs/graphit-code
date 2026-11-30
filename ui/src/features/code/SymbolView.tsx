@@ -109,7 +109,7 @@ function Relations({ entity, query }: { entity: Entity; query: string }) {
   const callees = (hood.data?.edges ?? []).filter((e) => same(e.from, anchor)).flatMap((e) => (node(e.to) ? [fromNode(node(e.to)!)] : []))
 
   return (
-    <aside aria-label={t('code.relations')} className="grid content-start gap-4">
+    <aside aria-label={t('code.relations')} className="grid min-w-0 grid-cols-1 content-start gap-4">
       <RelationList
         title={t('code.callers')}
         hint={t('code.callersHint')}
