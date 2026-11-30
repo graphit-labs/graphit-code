@@ -1,0 +1,431 @@
+{
+  "common": {
+    "cancel": "Cancelar",
+    "close": "Fechar",
+    "copied": "Copiado",
+    "dismiss": "Dispensar",
+    "loading": "Carregando",
+    "notifications": "Notificações",
+    "retry": "Tentar de novo",
+    "undo": "Desfazer",
+    "error": {
+      "title": "Algo deu errado",
+      "unexpected": "Esta página encontrou um erro inesperado"
+    }
+  },
+  "errors": {
+    "network": "O Graphit não está respondendo. Confira se o daemon está rodando e tente de novo.",
+    "unknown": "Aconteceu algo inesperado. Tente de novo e, se continuar falhando, confira o log do daemon.",
+    "invalid_response": "O daemon enviou uma resposta que esta página não entende. O Graphit e a interface podem estar em versões diferentes.",
+    "selection_unavailable": "Os registros deste projeto não podem ser lidos agora. Ele ainda pode estar sendo indexado.",
+    "invalid_selection": "Este projeto não está disponível nesta máquina.",
+    "task_not_found": "Esta tarefa não existe mais. Um agente pode tê-la removido.",
+    "unknown_operation": "Esta versão do Graphit ainda não oferece esta ação.",
+    "local_origin_required": "O daemon recusou o pedido porque ele não veio da interface do Graphit.",
+    "runtime_unavailable": "O daemon ainda não está pronto. Aguarde um momento e tente de novo.",
+    "model_disabled": "O modelo de embeddings está desligado.",
+    "model_unavailable": "O modelo de embeddings não está instalado.",
+    "invalid_arguments": "O daemon recusou este pedido."
+  },
+  "nav": {
+    "label": "Principal",
+    "skip": "Pular para o conteúdo",
+    "now": "Agora",
+    "work": "Trabalho",
+    "code": "Código",
+    "memory": "Memória",
+    "docs": "Docs",
+    "hub": "Hub",
+    "status": "Status",
+    "more": "Mais",
+    "collapse": "Recolher menu",
+    "expand": "Expandir menu"
+  },
+  "project": {
+    "switch": "Projeto: {{name}}. Trocar de projeto",
+    "search": "Procurar projeto",
+    "heading": "Projetos",
+    "none": "Nenhum projeto encontrado.",
+    "noCheckout": "Sem cópia local nesta máquina",
+    "loadFailed": "Os projetos não carregaram. Tentar de novo",
+    "index": {
+      "ready": "Pronto",
+      "indexing": "Indexando",
+      "pending": "Na fila",
+      "failed": "Falha no índice",
+      "offline": "Offline"
+    }
+  },
+  "prefs": {
+    "theme": "Tema",
+    "themeCurrent": "Tema: {{theme}}",
+    "language": "Idioma",
+    "themes": {
+      "light": "Claro",
+      "dark": "Escuro",
+      "system": "Sistema"
+    }
+  },
+  "account": {
+    "label": "Conta",
+    "localUser": "Este computador",
+    "local": "Modo local, sem login",
+    "broker": "Conectado via {{provider}}",
+    "signOut": "Sair"
+  },
+  "mock": {
+    "title": "Servidor simulado",
+    "mode": "Implantação",
+    "local": "Local",
+    "broker": "Broker",
+    "data": "Dados",
+    "scenarios": {
+      "normal": "Normal",
+      "empty": "Vazio",
+      "error": "Erros",
+      "no_model": "Sem modelo"
+    }
+  },
+  "palette": {
+    "title": "Paleta de comandos",
+    "trigger": "Buscar ou ir para…",
+    "placeholder": "Digite um comando, um símbolo ou uma sessão…",
+    "empty": "Nada encontrado.",
+    "goTo": "Ir para",
+    "symbols": "Símbolos",
+    "searching": "Buscando…",
+    "searchCode": "Buscar “{{query}}” no código",
+    "sessions": "Sessões",
+    "projects": "Trocar de projeto",
+    "switchTo": "Trocar para {{name}}",
+    "preferences": "Preferências",
+    "darkTheme": "Usar tema escuro",
+    "lightTheme": "Usar tema claro",
+    "hintMove": "mover",
+    "hintOpen": "abrir",
+    "hintClose": "fechar"
+  },
+  "status": {
+    "open": "Aberta",
+    "in_progress": "Em andamento",
+    "completed": "Concluída",
+    "cancelled": "Cancelada"
+  },
+  "actor": {
+    "agent": "Agente",
+    "nobody": "Sem responsável"
+  },
+  "now": {
+    "title": "Agora",
+    "live": "Ao vivo",
+    "updated": "Atualizado",
+    "refresh": "Atualizar agora",
+    "error": "Não foi possível carregar o que está acontecendo neste projeto",
+    "sessions": "Sessões ativas",
+    "tasks": "Tarefas em andamento",
+    "attention": "Precisa de atenção",
+    "memories": "Memórias recentes",
+    "docs": "Docs alterados recentemente",
+    "allWork": "Todo o trabalho",
+    "next": "Próximo:",
+    "noNextStep": "Nenhum progresso informado ainda.",
+    "tasksDone": "{{done}} de {{total}} tarefas concluídas",
+    "progressLabel": "{{done}} de {{total}} tarefas concluídas",
+    "sectionError": {
+      "forbidden": "Você não tem acesso a esta seção.",
+      "unavailable": "Esta seção não pôde ser lida agora.",
+      "invalid_data": "Esta seção tem dados que o Graphit não conseguiu ler.",
+      "limit_exceeded": "Há coisas demais para mostrar de uma vez.",
+      "counts_unavailable": "Os totais não puderam ser contados agora."
+    },
+    "empty": {
+      "sessions": {
+        "title": "Nenhum agente está trabalhando aqui agora",
+        "body": "As sessões aparecem quando um agente conectado ao Graphit começa a trabalhar neste projeto e informa o progresso.",
+        "link": "Conectar um agente"
+      },
+      "tasks": {
+        "title": "Nenhuma tarefa em andamento",
+        "body": "As tarefas aparecem aqui enquanto um agente trabalha nelas."
+      },
+      "attention": {
+        "title": "Nada precisa de você",
+        "body": "Tarefas sinalizadas e tarefas que esperam outro trabalho aparecem aqui."
+      },
+      "memories": {
+        "title": "Nenhuma memória ainda",
+        "body": "Os agentes guardam aqui decisões, convenções e lições enquanto trabalham."
+      },
+      "docs": {
+        "title": "Nenhum doc ainda",
+        "body": "Este projeto não tem wiki de documentação. As páginas aparecem aqui quando agentes ou pessoas as escrevem."
+      }
+    }
+  },
+  "work": {
+    "title": "Trabalho",
+    "view": "Mostrar",
+    "sessions": "Sessões",
+    "tasks": "Tarefas",
+    "searchSessions": "Buscar sessões",
+    "searchTasks": "Buscar tarefas",
+    "filter": "Filtrar por status",
+    "filters": {
+      "active": "Ativas",
+      "open": "Abertas",
+      "done": "Concluídas",
+      "all": "Todas"
+    },
+    "flaggedOnly": "Sinalizadas",
+    "clearFilters": "Mostrar tudo",
+    "back": "Trabalho",
+    "pick": {
+      "title": "Escolha uma sessão ou uma tarefa",
+      "body": "O plano, o progresso e a atividade aparecem aqui. Você pode mudar o status de uma tarefa, sinalizá-la ou deixar uma nota para o agente."
+    },
+    "empty": {
+      "filtered": "Nada corresponde a estes filtros",
+      "sessions": {
+        "title": "Nenhuma sessão ainda",
+        "body": "Uma sessão é um pedido em que um agente está trabalhando. Elas aparecem quando um agente conectado ao Graphit começa a trabalhar."
+      },
+      "tasks": {
+        "title": "Nenhuma tarefa ainda",
+        "body": "Os agentes dividem as sessões em tarefas ao planejar o trabalho."
+      }
+    }
+  },
+  "session": {
+    "loadFailed": "Esta sessão não carregou",
+    "progress": "Progresso",
+    "noProgress": "O agente ainda não informou o progresso.",
+    "strategy": "Como o agente planeja fazer",
+    "tasks": "Tarefas",
+    "noTasks": {
+      "title": "Nenhuma tarefa nesta sessão",
+      "body": "O agente ainda não dividiu esta sessão em tarefas."
+    },
+    "openFull": "Abrir em página inteira"
+  },
+  "task": {
+    "title": "Tarefa",
+    "loadFailed": "Esta tarefa não carregou",
+    "flagged": "Sinalizada",
+    "blocked": "Aguardando",
+    "blockedHint": "Esta tarefa espera até que as tarefas acima sejam concluídas.",
+    "flag": "Sinalizar",
+    "unflag": "Remover sinalização",
+    "flaggedToast": "Sinalizada para atenção",
+    "unflaggedToast": "Sinalização removida",
+    "flagFailed": "A sinalização não mudou",
+    "setStatus": "Definir status",
+    "changeStatus": "Status: {{status}}. Mudar status",
+    "statusChanged": "Marcada como {{status}}",
+    "statusFailed": "O status não mudou",
+    "cancelTitle": "Cancelar esta tarefa?",
+    "cancelImpact": "Os agentes vão parar de pegá-la e ela deixa de contar no progresso da sessão. Você pode reabri-la depois.",
+    "cancelConfirm": "Cancelar tarefa",
+    "owner": "Responsável",
+    "priority": "Prioridade",
+    "priorityValue": "P{{value}}",
+    "type": "Tipo",
+    "updated": "Atualizado",
+    "due": "Prazo",
+    "session": "Sessão",
+    "commit": "Commit",
+    "copyCommit": "Copiar commit",
+    "description": "Descrição",
+    "acceptance": "Pronta quando",
+    "dependsOn": "Aguarda",
+    "activity": "Notas e atividade",
+    "actions": "Mais ações",
+    "actionsFor": "Mais ações para {{title}}",
+    "openAndNote": "Abrir e adicionar nota",
+    "types": {
+      "implementation": "Implementação",
+      "content": "Redação",
+      "review": "Revisão",
+      "docs": "Documentação",
+      "research": "Pesquisa",
+      "bug": "Correção de bug"
+    }
+  },
+  "note": {
+    "title": "Deixe uma nota para o agente",
+    "progressTitle": "Publicar atualização de progresso",
+    "kind": "Tipo de nota",
+    "label": "Nota",
+    "progressLabel": "O que mudou",
+    "kinds": {
+      "note": "Nota",
+      "decision": "Decisão",
+      "problem": "Problema",
+      "lesson": "Lição",
+      "knowledge": "Conhecimento"
+    },
+    "placeholders": {
+      "note": "Contexto ou pedido que o agente deve ver na próxima vez que abrir esta tarefa…",
+      "decision": "O que foi decidido e por quê…",
+      "problem": "O que está errado ou bloqueando…",
+      "lesson": "O que lembrar na próxima vez…"
+    },
+    "progressPlaceholder": "Em que pé as coisas estão…",
+    "nextStep": "Próximo passo (opcional)",
+    "nextStepPlaceholder": "O que deve acontecer em seguida",
+    "add": "Adicionar nota",
+    "postProgress": "Publicar",
+    "sent": "Nota adicionada. O agente a verá na próxima vez que ler esta tarefa.",
+    "progressSent": "Progresso atualizado.",
+    "agentsSee": "Os agentes leem as notas quando reabrem a tarefa."
+  },
+  "activity": {
+    "none": "Nenhuma atividade ainda.",
+    "created": "criou",
+    "updated": "fez alterações",
+    "changed": "alterou {{fields}}",
+    "kinds": {
+      "claimed": "assumiu",
+      "released": "liberou",
+      "completed": "concluiu",
+      "cancelled": "cancelou",
+      "progress": "informou progresso",
+      "flag_updated": "mudou a sinalização",
+      "commit_updated": "vinculou um commit"
+    }
+  },
+  "fields": {
+    "title": "título",
+    "description": "descrição",
+    "task_type": "tipo",
+    "priority": "prioridade",
+    "schedule": "datas",
+    "acceptance": "critérios de pronto",
+    "status": "status",
+    "owner": "responsável",
+    "flagged": "sinalização",
+    "commit": "commit",
+    "parent_id": "tarefa-mãe",
+    "depends_on": "dependências",
+    "progress": "progresso",
+    "strategy": "plano"
+  },
+  "code": {
+    "title": "Código",
+    "searchLabel": "Buscar no código",
+    "placeholder": "Busque pelo nome ou descreva o que o código faz",
+    "search": "Buscar",
+    "advanced": "Avançado",
+    "advancedQuery": "Consulta avançada",
+    "mode": "Modo de busca",
+    "modes": {
+      "hybrid": "Inteligente (nomes e significado)",
+      "fts": "Só nomes e texto",
+      "semantic": "Só significado"
+    },
+    "modeHelp": {
+      "hybrid": "Melhor padrão. Usa só texto quando o modelo não está instalado.",
+      "fts": "Rápido e exato. Não precisa de modelo.",
+      "semantic": "Precisa do modelo de embeddings."
+    },
+    "results": "Resultados",
+    "metric": "Similaridade",
+    "metrics": {
+      "cosine": "Cosseno",
+      "l2": "Euclidiana (L2)",
+      "dot": "Produto escalar"
+    },
+    "rerank": "Reordenar",
+    "rerankHelp": "Mais lento, resultados do topo mais precisos",
+    "resetSettings": "Voltar ao padrão",
+    "idle": {
+      "title": "Encontre código neste projeto",
+      "body": "Busque pelo nome de um símbolo ou descreva com suas palavras o que procura. Experimente:"
+    },
+    "noResults": {
+      "title": "Nada corresponde a “{{query}}”",
+      "body": "Tente um nome mais curto ou descreva o que o código faz."
+    },
+    "resultsLabel": "Resultados da busca",
+    "resultCount_one": "{{count}} resultado",
+    "resultCount_other": "{{count}} resultados",
+    "textOnly": "Mostrando só correspondências de nome e texto: o modelo de embeddings não está instalado.",
+    "textOnlyLink": "Configurar",
+    "unavailable": {
+      "index_absent": {
+        "title": "Este projeto ainda não foi indexado",
+        "body": "O Graphit monta o índice de código em segundo plano. Acompanhe o andamento na página Status."
+      },
+      "index_empty": {
+        "title": "O índice de código está vazio",
+        "body": "O Graphit não encontrou arquivos de código compatíveis neste projeto."
+      },
+      "model_disabled": {
+        "title": "A busca por significado está desligada",
+        "body": "Busque por nomes e texto, ou ligue o modelo de embeddings."
+      },
+      "model_unavailable": {
+        "title": "A busca por significado precisa do modelo de embeddings",
+        "body": "Busque por nomes e texto, ou instale o modelo na página Status."
+      },
+      "useText": "Buscar nomes e texto",
+      "openStatus": "Abrir Status"
+    },
+    "backToResults": "Resultados",
+    "backToSearch": "Busca",
+    "copyLocation": "Copiar arquivo e linha",
+    "sourceOf": "Código-fonte de {{name}}",
+    "sourceFailed": "O código-fonte não carregou",
+    "relations": "Relações",
+    "callers": "Chamado por",
+    "callersHint": "Código que chama este",
+    "callees": "Chama",
+    "calleesHint": "Código que este chama",
+    "impact": "Impacto",
+    "impactHint": "Tudo que chega aqui em até duas chamadas",
+    "noCallers": "Nada no índice chama este símbolo.",
+    "noCallees": "Este símbolo não chama nada do índice.",
+    "noImpact": "Mudar este símbolo não afeta mais nada no índice.",
+    "gone": {
+      "title": "Este símbolo não está mais no índice",
+      "body": "Ele pode ter sido renomeado ou removido depois que o link foi criado. Busque de novo."
+    },
+    "kinds": {
+      "Function": "Função",
+      "Method": "Método",
+      "Struct": "Struct",
+      "Class": "Classe",
+      "Enum": "Enum",
+      "Trait": "Trait",
+      "Interface": "Interface"
+    },
+    "query": {
+      "label": "Consulta ao grafo (Cypher)",
+      "examples": "Exemplos",
+      "example": {
+        "mostCalled": "Funções mais chamadas",
+        "inFile": "Funções de um arquivo",
+        "uncalled": "Funções que nada chama"
+      },
+      "help": "Somente leitura. Roda sobre o grafo de código deste projeto.",
+      "run": "Executar",
+      "failed": "A consulta não rodou",
+      "noRows": "A consulta não retornou linhas",
+      "idleTitle": "Execute uma consulta para ver resultados",
+      "idleBody": "Comece a partir de um exemplo ou escreva a sua.",
+      "resultCaption_one": "{{count}} linha",
+      "resultCaption_other": "{{count}} linhas"
+    }
+  },
+  "soon": {
+    "memory": "Consulte e organize o que os agentes lembram: memórias do projeto e pessoais em um só lugar, com selos claros de Obrigatória e Importante, edição e histórico legível.",
+    "docs": "Leia e pesquise a wiki de documentação do projeto, veja os apontamentos de lint e o registro de mudanças, e faça perguntas quando houver um agente configurado.",
+    "hub": "Busque contexto compartilhado entre publicadores, veja tudo o que está instalado em um só lugar e atualize ou remova.",
+    "status": "Saúde do daemon, andamento do índice com reindexação, modelos de embeddings e de reordenação, e o trecho de MCP para conectar um agente.",
+    "note": "Chega na fase de construção.",
+    "back": "Voltar para Agora"
+  },
+  "notFound": {
+    "title": "Esta página não existe",
+    "body": "O link pode estar desatualizado, ou esta área não está disponível aqui."
+  }
+}

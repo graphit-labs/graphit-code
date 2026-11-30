@@ -5,96 +5,54 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
-export function getApiBase(): string {
-  if (window.__API_BASE__) return window.__API_BASE__
-
-  return '/api'
+/** Last characters of a ULID, enough to tell actors apart at a glance. */
+export function shortId(id: string, size = 4): string {
+  return id.length > size ? id.slice(-size) : id
 }
 
-export function getAppMode(): 'hub' | 'ast' | 'unified' {
-  const mode = window.__APP_MODE__
-  if (mode === 'ast' || mode === 'unified') return mode
-  return 'hub'
+/** The server sends epoch milliseconds (records) or epoch nanoseconds as decimal strings (Now, Knowledge). */
+export function toDate(value: number | string | null | undefined): Date | null {
+  if (value === null || value === undefined) return null
+  if (typeof value === 'number') return new Date(value)
+  if (!/^\d+$/.test(value)) return new Date(value)
+  // Nanosecond strings exceed 2^53; drop the sub-millisecond digits before converting.
+  return new Date(Number(value.length > 6 ? value.slice(0, -6) : '0'))
 }
 
-export function isWebMode(): boolean {
-  return !!window.__WEB_MODE__
-}
-
-
-export function agentFeaturesEnabled(): boolean {
-  return window.__AGENT_FEATURES__ !== false
-}
-
-export function getWebUser(): string {
-  return window.__WEB_USER__ ?? ''
-}
-
-export function bumpPatch(version: string): string {
-  const parts = version.split('.')
-  if (parts.length === 3) {
-    parts[2] = String(parseInt(parts[2] || '0') + 1)
-    return parts.join('.')
-  }
-  return version
-}
-
-export function formatCount(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
-  return String(n)
-}
-
-export function truncatePath(p: string, maxLen = 60): string {
-  if (p.length <= maxLen) return p
-  return '…' + p.slice(-(maxLen - 1))
-}
-
-export function debounce<T extends (...args: unknown[]) => void>(fn: T, ms: number): T {
-  let timer: ReturnType<typeof setTimeout>
-  return ((...args: unknown[]) => {
-    clearTimeout(timer)
-    timer = setTimeout(() => fn(...args), ms)
-  }) as T
-}
-
-export const NO_LANG = '(no language)'
-
-export function langKey(lang: string): string {
-  return lang || NO_LANG
-}
-
-const colorCache = new Map<string, string>()
-const palette = [
-  '#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6',
-  '#06b6d4', '#ec4899', '#14b8a6', '#f97316', '#6366f1',
-  '#84cc16', '#e11d48', '#0ea5e9', '#d97706', '#7c3aed',
+const UNITS: Array<[Intl.RelativeTimeFormatUnit, number]> = [
+  ['year', 365 * 24 * 3600],
+  ['month', 30 * 24 * 3600],
+  ['week', 7 * 24 * 3600],
+  ['day', 24 * 3600],
+  ['hour', 3600],
+  ['minute', 60],
 ]
 
-export function labelColor(label: string): string {
-  if (colorCache.has(label)) return colorCache.get(label)!
-  let hash = 0
-  for (let i = 0; i < label.length; i++) hash = (hash * 31 + label.charCodeAt(i)) >>> 0
-  const color = palette[hash % palette.length]
-  colorCache.set(label, color)
-  return color
+export function formatRelative(date: Date, locale: string, now = Date.now()): string {
+  const seconds = Math.round((date.getTime() - now) / 1000)
+  const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto', style: 'short' })
+  for (const [unit, size] of UNITS) {
+    if (Math.abs(seconds) >= size) return rtf.format(Math.round(seconds / size), unit)
+  }
+  return rtf.format(0, 'second')
 }
 
-/** Shorten context-qualified citation labels without changing their targets. */
-export function compactWikiLabel(target: string): string {
-  const page = /^(?!ADR:)[^\s:]+[:/](.+)$/.exec(target)?.[1] || target;
-  return wikiLinkFriendlyName(page);
+export function formatDateTime(date: Date, locale: string): string {
+  return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(date)
 }
 
-export function wikiLinkFriendlyName(raw: string): string {
-  return raw
-    .replace(/\.md$/, '')
-    .replace(/^ADR-_/, 'ADR: ')
-    .replace(/^ADR:_/, 'ADR: ')
-    .replace(/^community-/, '')
-    .replace(/^god-node-/, '')
-    .replace(/_/g, ' ')
-    .replace(/—/g, ' — ')
-    .replace(/\s+/g, ' ')
-    .trim()
+export function storage(key: string): string | null {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+export function store(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    // Private windows can refuse storage; the preference then lasts for this page only.
+  }
 }

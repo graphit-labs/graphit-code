@@ -1,0 +1,431 @@
+{
+  "common": {
+    "cancel": "Cancel",
+    "close": "Close",
+    "copied": "Copied",
+    "dismiss": "Dismiss",
+    "loading": "Loading",
+    "notifications": "Notifications",
+    "retry": "Retry",
+    "undo": "Undo",
+    "error": {
+      "title": "Something went wrong",
+      "unexpected": "This page hit an unexpected error"
+    }
+  },
+  "errors": {
+    "network": "Graphit isn't answering. Check that the daemon is running, then retry.",
+    "unknown": "Something unexpected happened. Retry, and if it keeps failing check the daemon log.",
+    "invalid_response": "The daemon sent an answer this page doesn't understand. Graphit and the UI may be different versions.",
+    "selection_unavailable": "This project's records can't be read right now. It may still be indexing.",
+    "invalid_selection": "This project isn't available on this machine.",
+    "task_not_found": "This task no longer exists. It may have been removed by an agent.",
+    "unknown_operation": "This Graphit version doesn't support this action yet.",
+    "local_origin_required": "The daemon refused the request because it didn't come from the Graphit UI.",
+    "runtime_unavailable": "The daemon isn't ready yet. Wait a moment and retry.",
+    "model_disabled": "The embedding model is turned off.",
+    "model_unavailable": "The embedding model isn't installed.",
+    "invalid_arguments": "The daemon rejected this request."
+  },
+  "nav": {
+    "label": "Main",
+    "skip": "Skip to content",
+    "now": "Now",
+    "work": "Work",
+    "code": "Code",
+    "memory": "Memory",
+    "docs": "Docs",
+    "hub": "Hub",
+    "status": "Status",
+    "more": "More",
+    "collapse": "Collapse sidebar",
+    "expand": "Expand sidebar"
+  },
+  "project": {
+    "switch": "Project: {{name}}. Switch project",
+    "search": "Find a project",
+    "heading": "Projects",
+    "none": "No project matches.",
+    "noCheckout": "No checkout on this machine",
+    "loadFailed": "Projects didn't load. Retry",
+    "index": {
+      "ready": "Ready",
+      "indexing": "Indexing",
+      "pending": "Queued",
+      "failed": "Index failed",
+      "offline": "Offline"
+    }
+  },
+  "prefs": {
+    "theme": "Theme",
+    "themeCurrent": "Theme: {{theme}}",
+    "language": "Language",
+    "themes": {
+      "light": "Light",
+      "dark": "Dark",
+      "system": "System"
+    }
+  },
+  "account": {
+    "label": "Account",
+    "localUser": "This computer",
+    "local": "Local mode, no sign-in needed",
+    "broker": "Signed in through {{provider}}",
+    "signOut": "Sign out"
+  },
+  "mock": {
+    "title": "Mock server",
+    "mode": "Deployment",
+    "local": "Local",
+    "broker": "Broker",
+    "data": "Data",
+    "scenarios": {
+      "normal": "Normal",
+      "empty": "Empty",
+      "error": "Errors",
+      "no_model": "No model"
+    }
+  },
+  "palette": {
+    "title": "Command palette",
+    "trigger": "Search or jump to…",
+    "placeholder": "Type a command, a symbol or a session…",
+    "empty": "Nothing found.",
+    "goTo": "Go to",
+    "symbols": "Symbols",
+    "searching": "Searching…",
+    "searchCode": "Search code for “{{query}}”",
+    "sessions": "Sessions",
+    "projects": "Switch project",
+    "switchTo": "Switch to {{name}}",
+    "preferences": "Preferences",
+    "darkTheme": "Use dark theme",
+    "lightTheme": "Use light theme",
+    "hintMove": "move",
+    "hintOpen": "open",
+    "hintClose": "close"
+  },
+  "status": {
+    "open": "Open",
+    "in_progress": "In progress",
+    "completed": "Done",
+    "cancelled": "Cancelled"
+  },
+  "actor": {
+    "agent": "Agent",
+    "nobody": "Unassigned"
+  },
+  "now": {
+    "title": "Now",
+    "live": "Live",
+    "updated": "Updated",
+    "refresh": "Refresh now",
+    "error": "Couldn't load what's happening in this project",
+    "sessions": "Active sessions",
+    "tasks": "Tasks in progress",
+    "attention": "Needs attention",
+    "memories": "Recent memories",
+    "docs": "Recently changed docs",
+    "allWork": "All work",
+    "next": "Next:",
+    "noNextStep": "No progress reported yet.",
+    "tasksDone": "{{done}} of {{total}} tasks done",
+    "progressLabel": "{{done}} of {{total}} tasks done",
+    "sectionError": {
+      "forbidden": "You don't have access to this section.",
+      "unavailable": "This section couldn't be read right now.",
+      "invalid_data": "This section has data Graphit couldn't read.",
+      "limit_exceeded": "There's too much here to show at once.",
+      "counts_unavailable": "Totals couldn't be counted right now."
+    },
+    "empty": {
+      "sessions": {
+        "title": "No agent is working here right now",
+        "body": "Sessions appear when an agent connected to Graphit starts work on this project and reports progress.",
+        "link": "Connect an agent"
+      },
+      "tasks": {
+        "title": "No tasks in progress",
+        "body": "Tasks show up here while an agent is working on them."
+      },
+      "attention": {
+        "title": "Nothing needs you",
+        "body": "Flagged tasks and tasks waiting on other work show up here."
+      },
+      "memories": {
+        "title": "No memories yet",
+        "body": "Agents save decisions, conventions and lessons here as they work."
+      },
+      "docs": {
+        "title": "No docs yet",
+        "body": "This project has no docs wiki. Pages appear here when agents or people write them."
+      }
+    }
+  },
+  "work": {
+    "title": "Work",
+    "view": "Show",
+    "sessions": "Sessions",
+    "tasks": "Tasks",
+    "searchSessions": "Search sessions",
+    "searchTasks": "Search tasks",
+    "filter": "Filter by status",
+    "filters": {
+      "active": "Active",
+      "open": "Open",
+      "done": "Done",
+      "all": "All"
+    },
+    "flaggedOnly": "Flagged",
+    "clearFilters": "Show everything",
+    "back": "Work",
+    "pick": {
+      "title": "Pick a session or a task",
+      "body": "Its plan, progress and activity show here. You can change task status, flag a task, or leave a note for the agent."
+    },
+    "empty": {
+      "filtered": "Nothing matches these filters",
+      "sessions": {
+        "title": "No sessions yet",
+        "body": "A session is one request an agent is working on. They appear when an agent connected to Graphit starts work."
+      },
+      "tasks": {
+        "title": "No tasks yet",
+        "body": "Agents break sessions into tasks as they plan their work."
+      }
+    }
+  },
+  "session": {
+    "loadFailed": "This session didn't load",
+    "progress": "Progress",
+    "noProgress": "The agent hasn't reported progress yet.",
+    "strategy": "How the agent plans to do it",
+    "tasks": "Tasks",
+    "noTasks": {
+      "title": "No tasks in this session",
+      "body": "The agent hasn't split this session into tasks yet."
+    },
+    "openFull": "Open as a full page"
+  },
+  "task": {
+    "title": "Task",
+    "loadFailed": "This task didn't load",
+    "flagged": "Flagged",
+    "blocked": "Waiting",
+    "blockedHint": "This task waits until the tasks above are done.",
+    "flag": "Flag",
+    "unflag": "Remove flag",
+    "flaggedToast": "Flagged for attention",
+    "unflaggedToast": "Flag removed",
+    "flagFailed": "The flag didn't change",
+    "setStatus": "Set status",
+    "changeStatus": "Status: {{status}}. Change status",
+    "statusChanged": "Marked as {{status}}",
+    "statusFailed": "The status didn't change",
+    "cancelTitle": "Cancel this task?",
+    "cancelImpact": "Agents will stop picking it up, and it no longer counts toward the session's progress. You can reopen it later.",
+    "cancelConfirm": "Cancel task",
+    "owner": "Owner",
+    "priority": "Priority",
+    "priorityValue": "P{{value}}",
+    "type": "Type",
+    "updated": "Updated",
+    "due": "Due",
+    "session": "Session",
+    "commit": "Commit",
+    "copyCommit": "Copy commit",
+    "description": "Description",
+    "acceptance": "Done when",
+    "dependsOn": "Waits for",
+    "activity": "Notes and activity",
+    "actions": "More actions",
+    "actionsFor": "More actions for {{title}}",
+    "openAndNote": "Open and add a note",
+    "types": {
+      "implementation": "Implementation",
+      "content": "Writing",
+      "review": "Review",
+      "docs": "Docs",
+      "research": "Research",
+      "bug": "Bug fix"
+    }
+  },
+  "note": {
+    "title": "Leave a note for the agent",
+    "progressTitle": "Post a progress update",
+    "kind": "Note type",
+    "label": "Note",
+    "progressLabel": "What changed",
+    "kinds": {
+      "note": "Note",
+      "decision": "Decision",
+      "problem": "Problem",
+      "lesson": "Lesson",
+      "knowledge": "Knowledge"
+    },
+    "placeholders": {
+      "note": "Context or a request the agent should see next time it opens this task…",
+      "decision": "What was decided, and why…",
+      "problem": "What's wrong or blocking…",
+      "lesson": "What to remember next time…"
+    },
+    "progressPlaceholder": "Where things stand…",
+    "nextStep": "Next step (optional)",
+    "nextStepPlaceholder": "What should happen next",
+    "add": "Add note",
+    "postProgress": "Post update",
+    "sent": "Note added. The agent sees it next time it reads this task.",
+    "progressSent": "Progress updated.",
+    "agentsSee": "Agents read notes when they reopen the task."
+  },
+  "activity": {
+    "none": "No activity yet.",
+    "created": "created this",
+    "updated": "made changes",
+    "changed": "changed {{fields}}",
+    "kinds": {
+      "claimed": "picked this up",
+      "released": "let go of this",
+      "completed": "marked this done",
+      "cancelled": "cancelled this",
+      "progress": "reported progress",
+      "flag_updated": "changed the flag",
+      "commit_updated": "linked a commit"
+    }
+  },
+  "fields": {
+    "title": "title",
+    "description": "description",
+    "task_type": "type",
+    "priority": "priority",
+    "schedule": "dates",
+    "acceptance": "done-when list",
+    "status": "status",
+    "owner": "owner",
+    "flagged": "flag",
+    "commit": "commit",
+    "parent_id": "parent task",
+    "depends_on": "dependencies",
+    "progress": "progress",
+    "strategy": "plan"
+  },
+  "code": {
+    "title": "Code",
+    "searchLabel": "Search code",
+    "placeholder": "Search by name or describe what the code does",
+    "search": "Search",
+    "advanced": "Advanced",
+    "advancedQuery": "Advanced query",
+    "mode": "Search mode",
+    "modes": {
+      "hybrid": "Smart (names and meaning)",
+      "fts": "Names and text only",
+      "semantic": "Meaning only"
+    },
+    "modeHelp": {
+      "hybrid": "Best default. Uses text matches alone when the model isn't installed.",
+      "fts": "Fast, exact. No model needed.",
+      "semantic": "Needs the embedding model."
+    },
+    "results": "Results",
+    "metric": "Similarity",
+    "metrics": {
+      "cosine": "Cosine",
+      "l2": "Euclidean (L2)",
+      "dot": "Dot product"
+    },
+    "rerank": "Rerank",
+    "rerankHelp": "Slower, sharper top results",
+    "resetSettings": "Back to defaults",
+    "idle": {
+      "title": "Find code in this project",
+      "body": "Search by a symbol's name, or describe what you're looking for in plain words. Try:"
+    },
+    "noResults": {
+      "title": "Nothing matches “{{query}}”",
+      "body": "Try a shorter name, or describe what the code does."
+    },
+    "resultsLabel": "Search results",
+    "resultCount_one": "{{count}} result",
+    "resultCount_other": "{{count}} results",
+    "textOnly": "Showing name and text matches only: the embedding model isn't installed.",
+    "textOnlyLink": "Set it up",
+    "unavailable": {
+      "index_absent": {
+        "title": "This project isn't indexed yet",
+        "body": "Graphit builds the code index in the background. Check its progress on the Status page."
+      },
+      "index_empty": {
+        "title": "The code index is empty",
+        "body": "Graphit found no supported source files in this project."
+      },
+      "model_disabled": {
+        "title": "Meaning search is turned off",
+        "body": "Search by names and text instead, or turn the embedding model on."
+      },
+      "model_unavailable": {
+        "title": "Meaning search needs the embedding model",
+        "body": "Search by names and text instead, or install the model from the Status page."
+      },
+      "useText": "Search names and text",
+      "openStatus": "Open Status"
+    },
+    "backToResults": "Results",
+    "backToSearch": "Search",
+    "copyLocation": "Copy file and line",
+    "sourceOf": "Source of {{name}}",
+    "sourceFailed": "The source didn't load",
+    "relations": "Relations",
+    "callers": "Callers",
+    "callersHint": "Code that calls this",
+    "callees": "Calls",
+    "calleesHint": "Code this calls",
+    "impact": "Impact",
+    "impactHint": "Everything that reaches this within two calls",
+    "noCallers": "Nothing in the index calls this.",
+    "noCallees": "This doesn't call anything in the index.",
+    "noImpact": "Changing this affects nothing else in the index.",
+    "gone": {
+      "title": "This symbol isn't in the index anymore",
+      "body": "It may have been renamed or removed since the link was made. Search for it again."
+    },
+    "kinds": {
+      "Function": "Function",
+      "Method": "Method",
+      "Struct": "Struct",
+      "Class": "Class",
+      "Enum": "Enum",
+      "Trait": "Trait",
+      "Interface": "Interface"
+    },
+    "query": {
+      "label": "Graph query (Cypher)",
+      "examples": "Examples",
+      "example": {
+        "mostCalled": "Most-called functions",
+        "inFile": "Functions in a file",
+        "uncalled": "Functions nothing calls"
+      },
+      "help": "Read-only. Runs against this project's code graph.",
+      "run": "Run",
+      "failed": "The query didn't run",
+      "noRows": "The query returned no rows",
+      "idleTitle": "Run a query to see results",
+      "idleBody": "Pick an example to start from, or write your own.",
+      "resultCaption_one": "{{count}} row",
+      "resultCaption_other": "{{count}} rows"
+    }
+  },
+  "soon": {
+    "memory": "Recall and curate what agents remember: project and personal memories in one place, with clear Mandatory and Important badges, edits, and readable history.",
+    "docs": "Read and search this project's docs wiki, see lint findings and the change log, and ask questions when an agent is set up.",
+    "hub": "Search shared context across publishers, see everything installed in one view, and update or remove it.",
+    "status": "Daemon health, index progress with rescan, embedding and rerank models, and the MCP snippet to connect an agent.",
+    "note": "Coming in the build phase.",
+    "back": "Back to Now"
+  },
+  "notFound": {
+    "title": "This page doesn't exist",
+    "body": "The link may be old, or this area isn't available here."
+  }
+}

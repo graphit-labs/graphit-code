@@ -1,65 +1,52 @@
-import { getApiBase } from '@/lib/utils'
-import { useAppStore } from '@/store/appStore'
+import type { z } from 'zod'
 
+/** Error envelope from the daemon: `{error:{code,message?}}`. */
 export class ApiError extends Error {
   constructor(
-    public status: number,
-    message: string,
+    readonly status: number,
+    readonly code: string,
+    message?: string,
   ) {
-    super(message)
+    super(message ?? code.replaceAll('_', ' '))
     this.name = 'ApiError'
   }
 }
 
-async function request<T>(
-  path: string,
-  options: RequestInit = {},
-): Promise<T> {
-  const base = getApiBase()
-
-  const fullBase = base.endsWith('/api') ? base : `${base}/api`
-  const cleanPath = path.startsWith('/api/') ? path.slice(4) : path
-
-  const url = `${fullBase}${cleanPath}`
-
-  if (options.method && options.method !== 'GET') {
-    options.headers = { ...(options.headers ?? {}), 'X-Graphit-Request': 'ui' }
-  }
-
-  useAppStore.getState().incrementLoading()
-  try {
-    const res = await fetch(url, { credentials: 'same-origin', ...options })
-    if (!res.ok) {
-      let msg = `HTTP ${res.status}`
-      try {
-        const { error } = await res.json() as { error?: unknown }
-        if (typeof error === 'string' && error.trim()) msg = error
-        else if (error && typeof error === 'object') {
-          if ('message' in error && typeof error.message === 'string' && error.message.trim()) msg = error.message
-          else if ('code' in error && typeof error.code === 'string' && error.code.trim()) msg += ` (${error.code})`
-        }
-      } catch { /* Keep the HTTP status when no readable message was returned. */ }
-      throw new ApiError(res.status, msg)
+async function parse<T>(response: Response, schema: z.ZodType<T>): Promise<T> {
+  const text = await response.text()
+  let body: unknown = undefined
+  if (text) {
+    try {
+      body = JSON.parse(text)
+    } catch {
+      throw new ApiError(response.status, 'invalid_response')
     }
-    return await res.json() as T
-  } finally {
-    useAppStore.getState().decrementLoading()
   }
+  if (!response.ok) {
+    const error = (body as { error?: { code?: string; message?: string } } | undefined)?.error
+    throw new ApiError(response.status, error?.code ?? `http_${response.status}`, error?.message)
+  }
+  const result = schema.safeParse(body)
+  if (!result.success) {
+    console.error('Unexpected response shape', response.url, result.error.issues)
+    throw new ApiError(response.status, 'invalid_response')
+  }
+  return result.data
 }
 
-export const api = {
-  get: <T>(path: string, options?: RequestInit) => request<T>(path, options),
-  post: <T>(path: string, body: unknown) =>
-    request<T>(path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    }),
-  patch: <T>(path: string, body: unknown) =>
-    request<T>(path, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    }),
-  delete: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
+export async function get<T>(path: string, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, { headers: { Accept: 'application/json' }, signal, credentials: 'same-origin' })
+  return parse(response, schema)
+}
+
+/** Every daemon operation is a JSON POST marked as a UI request (the server rejects others). */
+export async function post<T>(path: string, body: unknown, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Graphit-Request': 'ui' },
+    body: JSON.stringify(body ?? {}),
+    signal,
+    credentials: 'same-origin',
+  })
+  return parse(response, schema)
 }
