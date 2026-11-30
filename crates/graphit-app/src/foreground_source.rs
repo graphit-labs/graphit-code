@@ -596,7 +596,8 @@ impl ForegroundSource {
             .write()
             .map_err(|_| io::Error::other("Dream activity state poisoned"))? = active_dream;
         let ast_resources = self.ast_jobs.clone();
-        if self.tasks.is_some() && self.external_watcher.is_none() {
+        // Global configuration (models, USER Memory) applies with or without projects or Browser.
+        if self.external_watcher.is_none() {
             self.external_watcher = Some(graphit_daemon::watcher::ProjectWatcher::start_external(
                 graphit_daemon::watcher::ExternalControls {
                     files: vec![graphit_core::config::ConfigStore::global(installation)?.path()],

@@ -671,7 +671,15 @@ async fn run_global_model_refresh(disabled_modules: &[&str]) {
                 assert!(TcpStream::connect(address).await.is_ok(), "remaining project retains lightweight control");
             }
         }
-        assert!(TcpStream::connect(address).await.is_err(), "last model consumer closes child before Source shutdown");
+        // Global USER Memory embedding still needs the child without any checkout.
+        assert!(TcpStream::connect(address).await.is_ok(), "USER Memory embedding keeps the child after the last checkout");
+        refreshes.borrow_and_update();
+        global.set(Module::Embedding.key(), json!(false), Duration::from_secs(5), &cancellation).unwrap();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while TcpStream::connect(address).await.is_ok() {
+                refreshes.changed().await.unwrap();
+            }
+        }).await.expect("the child closes once nothing needs it, before Source shutdown");
         tokio::time::timeout(Duration::from_secs(30), async {
             while old_metadata.upgrade().is_some() { tokio::task::yield_now().await; }
         }).await.expect("old App metadata released after its borrowers completed");
