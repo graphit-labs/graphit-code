@@ -71,8 +71,10 @@ pub fn detect(configured: NativeBinding, payload: &Value, ancestors: &[String]) 
 }
 
 /// Executable basenames of up to four parent processes, nearest first.
+/// Unit tests see none: cargo runs under whichever agent launched it, and that tree must not
+/// decide the host a test payload asserts.
 fn ancestors() -> Vec<String> {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(test)))]
     {
         let mut names = Vec::new();
         let mut pid = std::os::unix::process::parent_id();
@@ -96,7 +98,7 @@ fn ancestors() -> Vec<String> {
         }
         names
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(any(not(target_os = "linux"), test))]
     Vec::new()
 }
 
