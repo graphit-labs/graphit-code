@@ -19,7 +19,7 @@ const section = <T extends z.ZodType>(item: T) =>
 export const presenceInstance = z.object({
   instance_id: z.string(),
   version: z.string(),
-  /** The display name of the person whose installation this is; older Brokers send none. */
+  /** The display name (or username) of the person whose installation this is; absent when the Broker knows neither. */
   person: z.string().optional(),
   now: z.object({
     generated_at: z.string(),

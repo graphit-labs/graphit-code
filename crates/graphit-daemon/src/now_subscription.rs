@@ -209,7 +209,8 @@ impl Serialize for RemoteNowSnapshot {
 pub struct RemoteNowInstance {
     instance_id: String,
     version: String,
-    /// The display name of the person who publishes the instance; older Brokers send none.
+    /// The display name of the person who publishes the instance, or else their username;
+    /// absent when the Broker knows neither.
     #[serde(skip_serializing_if = "Option::is_none")]
     person: Option<String>,
     now: NowSnapshotData,
@@ -835,12 +836,12 @@ mod tests {
     #[test]
     fn instance_person_is_optional_and_passed_through() {
         let project = PROJECT.parse().unwrap();
-        let mut value = snapshot_data(&[("carla", "main"), ("older", "main")]);
+        let mut value = snapshot_data(&[("carla", "main"), ("unnamed", "main")]);
         value["instances"][0]["person"] = serde_json::json!("Carla");
         let bytes = serde_json::to_vec(&value).unwrap();
         let actual = decode_now_snapshot(&bytes, project, None, None, n(bytes.len())).unwrap();
         assert_eq!(actual.instances()[0].person(), Some("Carla"));
-        // An older Broker names nobody.
+        // A person with neither a display name nor a username is not named.
         assert_eq!(actual.instances()[1].person(), None);
         assert_eq!(serde_json::to_value(&actual).unwrap(), value);
     }
