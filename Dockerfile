@@ -25,7 +25,7 @@ EOF
 FROM ${BASE_IMAGE}
 RUN <<'EOF' sh -eu
 apt-get update
-apt-get install -y --no-install-recommends ca-certificates libcurl4t64 libexpat1 tzdata
+apt-get install -y --no-install-recommends ca-certificates libcurl4t64 libexpat1 openssh-client tzdata
 rm -rf /var/lib/apt/lists/*
 groupadd --gid 10001 graphit
 useradd --uid 10001 --gid graphit --create-home --shell /bin/bash graphit
