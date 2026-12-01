@@ -301,6 +301,40 @@ impl GraphServer {
     }
 }
 
+impl GraphServer {
+    /// The MCP caller (local or runtime credential) behind `headers`.
+    pub(crate) fn mcp_caller(&self, headers: &HeaderMap) -> Result<Principal, ReadFailure> {
+        let (raw, local) = credential(headers).map_err(|_| ReadFailure::Context)?;
+        let issuer = self.0.auth.issuer();
+        if local {
+            issuer.authenticate_local(&raw)
+        } else {
+            issuer.authenticate_runtime(&raw)
+        }
+        .map_err(|error| ReadFailure::Imported(ImportedGraphError::Authentication(error)))
+    }
+    /// A catalogue AST read of a published release that is not installed: the same imported
+    /// read the web UI makes (`/api/ast/imported/*` with `published`), for an MCP caller.
+    pub(crate) async fn read_published(
+        &self,
+        headers: &HeaderMap,
+        operation: BrowserOperation,
+        body: serde_json::Value,
+        sources: &crate::source_server::SourceServer,
+        cancel: &Cancellation,
+    ) -> Result<Vec<u8>, ReadFailure> {
+        let caller = self.mcp_caller(headers)?;
+        let deadline = Instant::now()
+            .checked_add(self.0.policy.timeout)
+            .ok_or(ReadFailure::Context)?;
+        let original = RequestContext::new(self.0.policy.content, cancel, deadline)
+            .map_err(|_| ReadFailure::Context)?;
+        let body = serde_json::to_vec(&body).map_err(|_| ReadFailure::BadInput)?;
+        self.read_imported_broker(body.into(), operation, &caller, sources, &original)
+            .await
+    }
+}
+
 #[cfg(test)]
 mod published_tests {
     use super::*;
@@ -336,39 +370,5 @@ mod published_tests {
                 .is_err()
             );
         }
-    }
-}
-
-impl GraphServer {
-    /// The MCP caller (local or runtime credential) behind `headers`.
-    pub(crate) fn mcp_caller(&self, headers: &HeaderMap) -> Result<Principal, ReadFailure> {
-        let (raw, local) = credential(headers).map_err(|_| ReadFailure::Context)?;
-        let issuer = self.0.auth.issuer();
-        if local {
-            issuer.authenticate_local(&raw)
-        } else {
-            issuer.authenticate_runtime(&raw)
-        }
-        .map_err(|error| ReadFailure::Imported(ImportedGraphError::Authentication(error)))
-    }
-    /// A catalogue AST read of a published release that is not installed: the same imported
-    /// read the web UI makes (`/api/ast/imported/*` with `published`), for an MCP caller.
-    pub(crate) async fn read_published(
-        &self,
-        headers: &HeaderMap,
-        operation: BrowserOperation,
-        body: serde_json::Value,
-        sources: &crate::source_server::SourceServer,
-        cancel: &Cancellation,
-    ) -> Result<Vec<u8>, ReadFailure> {
-        let caller = self.mcp_caller(headers)?;
-        let deadline = Instant::now()
-            .checked_add(self.0.policy.timeout)
-            .ok_or(ReadFailure::Context)?;
-        let original = RequestContext::new(self.0.policy.content, cancel, deadline)
-            .map_err(|_| ReadFailure::Context)?;
-        let body = serde_json::to_vec(&body).map_err(|_| ReadFailure::BadInput)?;
-        self.read_imported_broker(body.into(), operation, &caller, sources, &original)
-            .await
     }
 }
