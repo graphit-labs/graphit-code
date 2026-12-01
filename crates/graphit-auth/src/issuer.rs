@@ -370,7 +370,7 @@ impl RoleIssuer {
     }
 
     /// Ask the Broker whether a Web or Incoming user may use `need` in `project`.
-    /// `need` is `Read(module)`, or `WriteMemory`/`WriteFencedMemory` for a Web user.
+    /// `need` is `Read(module)`, or `WriteMemory`/`WriteFencedMemory`.
     pub async fn broker_project(
         &self,
         principal: &Principal,
@@ -381,11 +381,8 @@ impl RoleIssuer {
     ) -> Result<Principal, BrokerProjectError> {
         let (module, write) = match need {
             Permission::Read(module) => (module, false),
-            Permission::WriteMemory | Permission::WriteFencedMemory
-                if matches!(principal.kind(), PrincipalKind::Web { .. }) =>
-            {
-                (Module::Memory, true)
-            }
+            // Web users and web MCP clients (Incoming) write Memory the same way.
+            Permission::WriteMemory | Permission::WriteFencedMemory => (Module::Memory, true),
             _ => return Err(AuthError::Denied.into()),
         };
         let identity = match principal.kind() {

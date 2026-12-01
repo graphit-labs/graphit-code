@@ -34,7 +34,6 @@ pub(crate) struct Target<'a> {
     pub installation: &'a InstallationPaths,
     pub project: &'a ProjectPaths,
     pub binding: NativeBinding,
-    pub version: Option<&'a str>,
     pub timeout: Duration,
     /// Kimi Code's global configuration directory, for its global hooks.
     pub kimi_home: Option<PathBuf>,
@@ -115,7 +114,6 @@ fn render(target: &Target<'_>, original: &SnapshotContext) -> io::Result<Vec<Hos
         crate::project_hook_install::client::native_invocation(
             target.installation,
             (!global_hooks).then_some(target.project),
-            target.version.filter(|_| !global_hooks),
             target.binding,
             event,
             crate::session_hook_entry::Recipient::Coordinator,
@@ -147,6 +145,7 @@ fn render(target: &Target<'_>, original: &SnapshotContext) -> io::Result<Vec<Hos
         roles: &roles,
         timeout_secs: target.timeout.as_secs().max(1),
         kimi_home: target.kimi_home.clone(),
+        claude_import: files::claude_import_target(target.project.root(), brand.key()),
     };
     Ok(files::render(spec, &context))
 }

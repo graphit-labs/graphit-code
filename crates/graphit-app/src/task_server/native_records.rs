@@ -48,18 +48,8 @@ pub(crate) async fn http(
     if input.scope == crate::memory_index_entry::Scope::User && !operation.starts_with("memory_") {
         return failure(StatusCode::BAD_REQUEST, "user_scope_requires_memory");
     }
-    let query = match operation.as_str() {
-        "task_references" | "knowledge_references" | "index_status" | "index_run" => input.input,
-        "knowledge_list" => json!({"List": input.input}),
-        "knowledge_lint" => json!({"Lint": input.input}),
-        "memory_list" => json!({"List":input.input}),
-        "memory_get" => json!({"Get":input.input}),
-        "memory_history" => json!({"History":input.input}),
-        "memory_search" => json!({"Search":input.input}),
-        "memory_create" => json!({"Mutation":{"Create":input.input}}),
-        "memory_update" => json!({"Mutation":{"Update":input.input}}),
-        "memory_delete" => json!({"Mutation":{"Delete":input.input}}),
-        _ => return failure(StatusCode::NOT_FOUND, "unknown_operation"),
+    let Some(query) = query(&operation, input.input) else {
+        return failure(StatusCode::NOT_FOUND, "unknown_operation");
     };
     let arguments = if matches!(
         operation.as_str(),
@@ -154,6 +144,23 @@ pub(crate) async fn http(
     receive
         .await
         .unwrap_or_else(|_| failure(StatusCode::REQUEST_TIMEOUT, "request_cancelled_or_expired"))
+}
+
+/// The typed query of one native record operation, shared with Broker MCP callers.
+pub(crate) fn query(operation: &str, input: Value) -> Option<Value> {
+    Some(match operation {
+        "task_references" | "knowledge_references" | "index_status" | "index_run" => input,
+        "knowledge_list" => json!({"List": input}),
+        "knowledge_lint" => json!({"Lint": input}),
+        "memory_list" => json!({"List": input}),
+        "memory_get" => json!({"Get": input}),
+        "memory_history" => json!({"History": input}),
+        "memory_search" => json!({"Search": input}),
+        "memory_create" => json!({"Mutation": {"Create": input}}),
+        "memory_update" => json!({"Mutation": {"Update": input}}),
+        "memory_delete" => json!({"Mutation": {"Delete": input}}),
+        _ => return None,
+    })
 }
 
 async fn user_memory(

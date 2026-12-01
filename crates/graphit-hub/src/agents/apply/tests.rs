@@ -1,5 +1,8 @@
 use super::*;
-use crate::agents::{NativeBinding, files::tests::rendered};
+use crate::agents::{
+    NativeBinding,
+    files::tests::{rendered, rendered_for},
+};
 
 struct Project {
     root: tempfile::TempDir,
@@ -30,7 +33,7 @@ impl Project {
         )
     }
     fn install(&self, binding: NativeBinding) -> Report {
-        let files = rendered(binding, self.home.path());
+        let files = rendered_for(binding, self.home.path(), Some(self.root.path()));
         let (mut local, mut global) = self.states();
         let report = install(
             self.root.path(),
@@ -276,4 +279,72 @@ fn kimi_global_hooks_stay_while_another_project_uses_them() {
     )
     .unwrap();
     assert!(!config.exists());
+}
+
+#[test]
+fn claude_gets_no_claude_file_when_none_exists() {
+    let project = Project::new();
+    project.install(NativeBinding::Claude);
+    assert!(project.read("AGENTS.md").contains("graphit:begin"));
+    for file in ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"] {
+        assert!(!project.path(file).exists(), "{file}");
+    }
+}
+
+#[test]
+fn an_existing_claude_file_gets_the_import_in_preference_order() {
+    for (existing, target) in [
+        (&["CLAUDE.md", ".claude/CLAUDE.md"][..], "CLAUDE.md"),
+        (
+            &[".claude/CLAUDE.md", "CLAUDE.local.md"][..],
+            ".claude/CLAUDE.md",
+        ),
+        (&["CLAUDE.local.md"][..], "CLAUDE.local.md"),
+    ] {
+        let project = Project::new();
+        for file in existing {
+            project.write(file, "# Mine\n");
+        }
+        project.install(NativeBinding::Claude);
+        assert!(project.read(target).starts_with("# Mine\n"));
+        assert!(project.read(target).contains("@AGENTS.md"), "{target}");
+        for other in existing.iter().filter(|file| **file != target) {
+            assert_eq!(project.read(other), "# Mine\n");
+        }
+        project.remove(NativeBinding::Claude);
+        assert_eq!(project.read(target), "# Mine\n");
+    }
+}
+
+#[test]
+fn sync_follows_claude_files_added_or_left_only_with_the_block() {
+    let project = Project::new();
+    // An earlier Graphit version created CLAUDE.md holding only its block.
+    let files = vec![HostFile::Block {
+        path: "CLAUDE.md".into(),
+        body: "@AGENTS.md".into(),
+    }];
+    let (mut local, mut global) = project.states();
+    install(
+        project.root.path(),
+        "graphit",
+        ["claude", "global"],
+        &files,
+        &mut [&mut local, &mut global],
+    )
+    .unwrap();
+    local.save().unwrap();
+    assert!(project.path("CLAUDE.md").exists());
+    project.install(NativeBinding::Claude);
+    assert!(
+        !project.path("CLAUDE.md").exists(),
+        "a block-only CLAUDE.md is removed"
+    );
+    // The user adds a CLAUDE.md later: the next sync imports AGENTS.md there.
+    project.write("CLAUDE.md", "# Team notes\n");
+    project.install(NativeBinding::Claude);
+    let text = project.read("CLAUDE.md");
+    assert!(text.starts_with("# Team notes\n") && text.contains("@AGENTS.md"));
+    let again = project.install(NativeBinding::Claude);
+    assert!(again.changed.is_empty(), "{again:?}");
 }

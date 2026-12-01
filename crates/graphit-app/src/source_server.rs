@@ -51,6 +51,7 @@ use zeroize::Zeroizing;
 
 const TOOL: &str = "graphit_ast_source";
 mod agent_calls;
+mod broker_calls;
 mod entity;
 mod local_ui;
 pub(crate) mod now;
@@ -193,6 +194,8 @@ struct State {
     ask: Option<Arc<crate::knowledge_ask_service::AskAvailability>>,
     conversations: Option<crate::knowledge_conversation::ConversationAccess>,
     mcp_oauth: Option<mcp_oauth::McpOAuth>,
+    /// Problems reported in Status while the daemon keeps serving.
+    problems: std::sync::Mutex<Vec<String>>,
     graph: crate::graph_server::GraphServer,
     admin: crate::admin_auth::AdminAuth,
     install: crate::native_install_http::NativeInstallHttp,
@@ -295,7 +298,23 @@ pub struct SourceServer(Arc<State>, Mount);
 
 impl SourceServer {
     pub(crate) fn daemon_status(&self) -> crate::daemon_control::Reply {
-        crate::daemon_control::Reply::status(&self.0.stop)
+        let mut reply = crate::daemon_control::Reply::status(&self.0.stop);
+        reply.problems = self
+            .0
+            .problems
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        reply
+    }
+
+    /// Record a problem the daemon serves through; Status reports it.
+    pub(crate) fn report_problem(&self, problem: String) {
+        eprintln!("Graphit: {problem}");
+        let mut problems = self.0.problems.lock().unwrap_or_else(|e| e.into_inner());
+        if !problems.contains(&problem) {
+            problems.push(problem);
+        }
     }
 
     pub(crate) fn graph_server(&self) -> crate::graph_server::GraphServer {
@@ -513,6 +532,7 @@ impl SourceServer {
                 ask: None,
                 conversations: None,
                 mcp_oauth: None,
+                problems: Default::default(),
                 graph,
                 admin,
                 install,
@@ -795,6 +815,8 @@ impl SourceServer {
         resource: &str,
         issuer: &str,
         verifier: Arc<graphit_auth::broker::BrokerVerifier>,
+        provider: &str,
+        backend: Arc<graphit_auth::broker::project_access::BrokerProjectAccess>,
     ) -> io::Result<()> {
         let state = Arc::get_mut(&mut self.0)
             .ok_or_else(|| io::Error::other("MCP OAuth must be captured before serving"))?;
@@ -802,6 +824,8 @@ impl SourceServer {
             resource,
             issuer,
             verifier,
+            provider,
+            backend,
             state.policy.content,
             state.policy.timeout,
         )?);
@@ -1695,6 +1719,18 @@ impl ServerHandler for SourceServer {
         } else {
             crate::mcp_output::toon_response
         };
+        // Web MCP clients signed in through the Broker use the web UI's Broker-mode path.
+        if let Some(caller) = context
+            .extensions
+            .get::<Parts>()
+            .and_then(|parts| parts.extensions.get::<mcp_oauth::BrokerCaller>())
+            .cloned()
+        {
+            return Ok(self
+                .call_broker(call, &caller, context.ct.clone())
+                .await
+                .into());
+        }
         let brand = self.0.policy.installation.brand();
         let Some(entry) =
             crate::agent_catalog::find(brand, crate::agent_catalog::Surface::Root, &call.name)
