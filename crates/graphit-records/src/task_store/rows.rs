@@ -18,16 +18,19 @@ pub(super) const COLUMNS: &[&str] = &[
     "end_date",
     "due_date",
     "owner",
-    "claim_epoch",
     "claimed_at",
-    "heartbeat_at",
-    "lease_expires_at",
     "progress",
     "flagged",
     "revision",
     "created_at",
     "updated_at",
-    "checks",
+];
+const NUMBERS: &[&str] = &[
+    "priority",
+    "revision",
+    "created_at",
+    "updated_at",
+    "claimed_at",
 ];
 pub(super) fn schema() -> Arc<Schema> {
     static SCHEMA: LazyLock<Arc<Schema>> = LazyLock::new(|| {
@@ -37,18 +40,7 @@ pub(super) fn schema() -> Arc<Schema> {
             Field::new("idempotency_key", DataType::Utf8, false),
         ];
         for name in COLUMNS {
-            let data = if [
-                "priority",
-                "revision",
-                "created_at",
-                "updated_at",
-                "claim_epoch",
-                "claimed_at",
-                "heartbeat_at",
-                "lease_expires_at",
-            ]
-            .contains(name)
-            {
+            let data = if NUMBERS.contains(name) {
                 DataType::UInt64
             } else if *name == "flagged" {
                 DataType::Boolean
@@ -65,8 +57,6 @@ pub(super) fn schema() -> Arc<Schema> {
                     "due_date",
                     "owner",
                     "claimed_at",
-                    "heartbeat_at",
-                    "lease_expires_at",
                     "progress",
                 ]
                 .contains(name),
@@ -246,7 +236,7 @@ pub(super) fn batch(rows: &[Row]) -> Result<RecordBatch, TaskStoreError> {
                     "record_id" => Some(id(e.document.task_id.get())),
                     "session_id" | "title" | "task_type" => Some(String::new()),
                     "status" => Some("embedding".into()),
-                    "dependencies" | "checks" => Some("[]".into()),
+                    "dependencies" => Some("[]".into()),
                     _ => None,
                 });
             }
@@ -255,7 +245,7 @@ pub(super) fn batch(rows: &[Row]) -> Result<RecordBatch, TaskStoreError> {
                     "record_id" => Some(p.source.identifier()),
                     "session_id" | "title" | "task_type" => Some(String::new()),
                     "status" => Some("references".into()),
-                    "dependencies" | "checks" => Some("[]".into()),
+                    "dependencies" => Some("[]".into()),
                     _ => None,
                 });
             }
@@ -265,7 +255,7 @@ pub(super) fn batch(rows: &[Row]) -> Result<RecordBatch, TaskStoreError> {
                     "session_id" => Some(id(c.session_id.get())),
                     "title" | "task_type" => Some(String::new()),
                     "status" => Some("comment".into()),
-                    "dependencies" | "checks" => Some("[]".into()),
+                    "dependencies" => Some("[]".into()),
                     _ => None,
                 });
             }
@@ -317,7 +307,6 @@ pub(super) fn batch(rows: &[Row]) -> Result<RecordBatch, TaskStoreError> {
                     .or_else(|| s.and_then(|x| x.progress.as_ref()))
                     .map(|x| serde_json::to_string(&x.observation))
                     .transpose()?,
-                "checks" => Some("[]".into()),
                 _ => None,
             })
         };
@@ -327,18 +316,7 @@ pub(super) fn batch(rows: &[Row]) -> Result<RecordBatch, TaskStoreError> {
                     .map(|r| r.task().is_some_and(|x| x.flagged))
                     .collect::<Vec<_>>(),
             )));
-        } else if [
-            "priority",
-            "revision",
-            "created_at",
-            "updated_at",
-            "claim_epoch",
-            "claimed_at",
-            "heartbeat_at",
-            "lease_expires_at",
-        ]
-        .contains(name)
-        {
+        } else if NUMBERS.contains(name) {
             columns.push(Arc::new(UInt64Array::from(
                 rows.iter()
                     .map(|r| {
@@ -348,13 +326,13 @@ pub(super) fn batch(rows: &[Row]) -> Result<RecordBatch, TaskStoreError> {
                         if let Row::ReferenceProjection(p) = r {
                             return match *name {
                                 "revision" => Some(p.revision),
-                                "priority" | "claim_epoch" | "created_at" | "updated_at" => Some(0),
+                                "priority" | "created_at" | "updated_at" => Some(0),
                                 _ => None,
                             };
                         }
                         if let Some(c) = r.comment() {
                             return match *name {
-                                "priority" | "claim_epoch" => Some(0),
+                                "priority" => Some(0),
                                 "revision" => Some(c.revision),
                                 "created_at" | "updated_at" => Some(c.at),
                                 _ => None,
@@ -366,13 +344,11 @@ pub(super) fn batch(rows: &[Row]) -> Result<RecordBatch, TaskStoreError> {
                             "priority" => {
                                 Some(t.map(|x| u64::from(x.specification.priority)).unwrap_or(0))
                             }
-                            "claim_epoch" => Some(0),
                             "claimed_at" => {
                                 t.map(|x| &x.ownership)
                                     .unwrap_or_else(|| &s.unwrap().ownership)
                                     .claimed_at
                             }
-                            "heartbeat_at" | "lease_expires_at" => None,
                             "revision" => Some(
                                 t.map(|x| x.specification.revision)
                                     .unwrap_or_else(|| s.unwrap().revision),
