@@ -1435,7 +1435,7 @@ impl FromStr for NativeBinding {
             .ok_or(ParseError("unknown or empty agent name"))
     }
 }
-/// Accepts the same names as `FromStr`, so older spellings such as `kiro` keep loading.
+/// Accepts the same names as `FromStr`.
 impl<'de> Deserialize<'de> for NativeBinding {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let name = String::deserialize(deserializer)?;

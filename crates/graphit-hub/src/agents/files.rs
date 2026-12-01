@@ -30,17 +30,12 @@ pub struct Context<'a> {
 }
 
 /// Claude Code reads AGENTS.md natively, but only when no CLAUDE.md, `.claude/CLAUDE.md` or
-/// CLAUDE.local.md exists. The first of those with content of the user's own gets the
-/// managed `@AGENTS.md` import; a file holding only Graphit's block does not count, so a
-/// CLAUDE.md that Graphit created earlier is removed on the next sync.
-pub fn claude_import_target(root: &std::path::Path, brand: &str) -> Option<PathBuf> {
+/// CLAUDE.local.md exists. The first of those that exists gets the managed `@AGENTS.md` import.
+pub fn claude_import_target(root: &std::path::Path) -> Option<PathBuf> {
     ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"]
         .into_iter()
         .map(PathBuf::from)
-        .find(|path| {
-            std::fs::read_to_string(root.join(path))
-                .is_ok_and(|text| !super::apply::without_block(&text, brand).trim().is_empty())
-        })
+        .find(|path| root.join(path).is_file())
 }
 
 /// A helper subagent rendered from Graphit's role templates.

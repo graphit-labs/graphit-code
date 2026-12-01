@@ -39,8 +39,7 @@ Agents: `codex`, `claude`, `cursor`, `kiro-v3`, `opencode`, `antigravity`, `qwen
 Agent integration is always per project: `init` and `sync` write only inside the project (and
 Graphit's own installation directory), never an agent's home configuration such as
 `~/.claude` or `~/.codex` (Kimi Code's hooks are the one exception; see
-[Agent integration](../guides/agents-integration.md#known-limits)). `sync` also removes agent files that earlier versions published there,
-when Graphit's catalogue shows they are its own and unchanged; an edited file is left in place.
+[Agent integration](../guides/agents-integration.md#known-limits)).
 
 ## Agent integration
 

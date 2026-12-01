@@ -412,7 +412,7 @@ fn current_kiro_binding_has_no_legacy_aliases_or_preview_membership() {
             .binding,
         NativeBinding::KiroV3
     );
-    // `kiro` stays an alias: hooks written by earlier versions pass `--engine kiro`.
+    // `kiro` is an accepted short name for the current binding.
     assert_eq!("kiro".parse(), Ok(NativeBinding::KiroV3));
     for legacy in ["kiro-v2", "kiro-v3-preview"] {
         assert!(AgentMembership::parse([legacy]).is_err());
