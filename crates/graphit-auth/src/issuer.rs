@@ -383,6 +383,7 @@ impl RoleIssuer {
             Permission::Read(module) => (module, false),
             // Web users and web MCP clients (Incoming) write Memory the same way.
             Permission::WriteMemory | Permission::WriteFencedMemory => (Module::Memory, true),
+            Permission::WriteTask | Permission::WriteOwnTask => (Module::Task, true),
             _ => return Err(AuthError::Denied.into()),
         };
         let identity = match principal.kind() {
@@ -595,7 +596,8 @@ impl Principal {
     /// Web users need the provider's `imported_reads` policy; Incoming users never get them.
     pub fn authorize_imported(&self, module: Module) -> Result<(), AuthError> {
         match self.kind() {
-            PrincipalKind::Web { provider, .. } => self
+            // Web MCP clients read what the same provider's web users read.
+            PrincipalKind::Web { provider, .. } | PrincipalKind::Incoming { provider, .. } => self
                 .shared
                 .policy
                 .web
@@ -603,7 +605,6 @@ impl Principal {
                 .any(|web| &web.provider == provider && web.imported_reads)
                 .then_some(())
                 .ok_or(AuthError::Denied),
-            PrincipalKind::Incoming { .. } => Err(AuthError::Denied),
             _ => crate::authorize(self, Permission::Read(module)),
         }
     }

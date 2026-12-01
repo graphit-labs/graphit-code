@@ -3005,6 +3005,14 @@ impl ForegroundSource {
         }
     }
 
+    /// Problems the daemon serves through, as Status reports them.
+    pub fn problems(&self) -> Vec<String> {
+        self.server.as_ref().map_or_else(
+            || self.startup_problems.clone(),
+            |server| server.daemon_status().problems,
+        )
+    }
+
     /// Retry cleanup using the retained owner from a failed startup or shutdown.
     pub async fn shutdown(mut self) -> Result<(), ForegroundFailure> {
         if let Some(mut watcher) = self.external_watcher.take() {

@@ -909,6 +909,25 @@ pub(crate) enum Target {
     Context { id: String, version: String },
 }
 
+/// The local project a web MCP caller's `project` argument names, or the current one.
+/// Installed contexts are not offered to web MCP callers.
+pub(crate) fn local_project(
+    snapshot: &crate::live_project_selections::LiveProjectSnapshot,
+    project: Option<Value>,
+) -> Result<&(ProjectPaths, ProjectId, VersionContext), &'static str> {
+    let index = match project {
+        None => snapshot.current.ok_or("project_unavailable")?,
+        Some(Value::String(project)) => {
+            match resolve_project(&project, &snapshot.projects, snapshot.current)? {
+                Target::Local(index) => index,
+                Target::Context { .. } => return Err("project_context_unsupported"),
+            }
+        }
+        Some(_) => return Err("invalid_project"),
+    };
+    Ok(&snapshot.projects[index])
+}
+
 /// Resolve one `project` selector against the retained roster. Selectors grant no access.
 pub(crate) fn resolve_project(
     selector: &str,
@@ -1059,6 +1078,52 @@ pub(crate) fn memory_input(
             (operation, Value::Object(args))
         }
     }
+}
+
+/// The native record operation and input of one `references` call.
+pub(crate) fn references_input(
+    mut args: serde_json::Map<String, Value>,
+) -> Result<(&'static str, Value), &'static str> {
+    use serde_json::json;
+    let take = |args: &mut serde_json::Map<String, Value>, key: &str| match args.remove(key) {
+        Some(Value::String(value)) => Some(value),
+        _ => None,
+    };
+    let id = args.remove("id").unwrap_or(Value::Null);
+    let kind = take(&mut args, "kind");
+    let incoming = take(&mut args, "direction").as_deref() == Some("incoming");
+    let cursor_key = if incoming {
+        "incoming_cursor"
+    } else {
+        "outgoing_cursor"
+    };
+    let mut input = serde_json::Map::new();
+    input.insert("page_size".into(), json!(20));
+    let operation = match kind.as_deref() {
+        Some(kind @ ("task" | "session")) => {
+            input.insert("focus".into(), json!({ kind: id }));
+            if let Some(cursor) = args.remove("cursor") {
+                input.insert(cursor_key.into(), cursor);
+            }
+            "task_references"
+        }
+        Some("knowledge") => {
+            if incoming {
+                input.insert(
+                    "incoming".into(),
+                    json!({"target_kind":"knowledge","id":id}),
+                );
+            } else {
+                input.insert("outgoing".into(), id);
+            }
+            if let Some(cursor) = decode_cursor(args.remove("cursor"))? {
+                input.insert(cursor_key.into(), cursor);
+            }
+            "knowledge_references"
+        }
+        _ => return Err("invalid_kind"),
+    };
+    Ok((operation, Value::Object(input)))
 }
 
 #[cfg(test)]

@@ -28,6 +28,10 @@ pub(super) fn router(
         .route("/api/tasks/session", post(get_session))
         .route("/api/tasks/session-heads", post(session_heads))
         .route("/api/tasks/references", post(references))
+        // Work actions (status, flag, note) under Broker sign-in: Task writes decided by
+        // the Broker per project, the same path web MCP clients use.
+        .route("/api/tasks/save", post(save_task))
+        .route("/api/tasks/note", post(note_task))
         .route("/api/memory/contexts", post(memory_contexts))
         .route("/api/knowledge/contexts", post(knowledge_contexts))
         .route("/api/memory/list", post(memory_list))
@@ -376,6 +380,8 @@ route!(search, "find");
 route!(get_task, "get");
 route!(get_session, "get");
 route!(session_heads, "session_heads");
+route!(save_task, "save");
+route!(note_task, "note");
 
 async fn references(
     State(routes): State<Routes>,

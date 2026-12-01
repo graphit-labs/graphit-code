@@ -6,17 +6,6 @@ use super::*;
 use crate::agent_catalog as catalog;
 use serde_json::Map;
 
-/// Catalogue tools a Broker MCP caller can use today.
-pub(crate) const TOOLS: [&str; 7] = [
-    catalog::PROJECTS,
-    catalog::TASK_FIND,
-    catalog::TASK_GET,
-    catalog::MEMORY_SEARCH,
-    catalog::MEMORY_GET,
-    catalog::MEMORY_SAVE,
-    catalog::MEMORY_DELETE,
-];
-
 impl TaskServer {
     /// Run one catalogue tool for a Broker principal. `project` selects a local project by
     /// name, id, directory or `id@version`; without it the current project is used.
@@ -29,29 +18,11 @@ impl TaskServer {
         original: &RequestContext<'_>,
     ) -> Result<BrowserReadOutput, ReadFailure> {
         let failure = |code| ReadFailure::task(Failure::new(code));
-        let project = match args.remove("project") {
-            Some(Value::String(project)) => Some(project),
-            None => None,
-            Some(_) => return Err(failure("invalid_project")),
-        };
+        let project = args.remove("project");
         let selection = || -> Result<Selection, ReadFailure> {
             let snapshot = self.record_snapshot()?;
-            let index = match project.as_deref() {
-                None => snapshot
-                    .current
-                    .ok_or_else(|| failure("selection_unavailable"))?,
-                Some(project) => {
-                    match catalog::resolve_project(project, &snapshot.projects, snapshot.current)
-                        .map_err(failure)?
-                    {
-                        catalog::Target::Local(index) => index,
-                        catalog::Target::Context { .. } => {
-                            return Err(failure("project_context_unsupported"));
-                        }
-                    }
-                }
-            };
-            let (paths, id, version) = &snapshot.projects[index];
+            let (paths, id, version) =
+                catalog::local_project(&snapshot, project.clone()).map_err(failure)?;
             Ok(Selection {
                 project_dir: Some(
                     graphit_core::native_path::NativePath::new(paths.root().to_owned())
@@ -69,17 +40,95 @@ impl TaskServer {
                     input: None,
                 },
             ),
-            catalog::TASK_FIND | catalog::TASK_GET => (
-                if tool == catalog::TASK_FIND {
-                    "find"
-                } else {
-                    "get"
-                },
+            catalog::TASK_FIND | catalog::TASK_GET | catalog::TASK_SAVE | catalog::TASK_NOTE => (
+                tool.strip_prefix("task_").expect("task tool"),
                 Arguments {
                     selection: selection()?,
                     input: Some(Value::Object(args)),
                 },
             ),
+            catalog::KNOWLEDGE_SEARCH => {
+                let mut input = Map::new();
+                for (from, to) in [("query", "query"), ("mode", "mode"), ("limit", "page_size")] {
+                    if let Some(value) = args.remove(from) {
+                        input.insert(to.into(), value);
+                    }
+                }
+                input.entry("mode").or_insert_with(|| "fts".into());
+                if let Some(cursor) =
+                    catalog::decode_cursor(args.remove("cursor")).map_err(failure)?
+                {
+                    input.insert("cursor".into(), cursor);
+                }
+                (
+                    "knowledge_search",
+                    Arguments {
+                        selection: selection()?,
+                        input: Some(serde_json::json!({ "Search": input })),
+                    },
+                )
+            }
+            catalog::KNOWLEDGE_GET => {
+                let slug = match (args.remove("slug"), args.remove("path")) {
+                    (Some(Value::String(slug)), None) => slug,
+                    (None, Some(path)) => crate::knowledge_id::calculate(
+                        Some(serde_json::json!({ "path": path })),
+                        self.0.policy.content,
+                    )
+                    .ok()
+                    .and_then(|value| value["id"].as_str().map(str::to_owned))
+                    .ok_or_else(|| failure("invalid_path"))?,
+                    _ => return Err(failure("slug_or_path_required")),
+                };
+                (
+                    "knowledge_page",
+                    Arguments {
+                        selection: selection()?,
+                        input: Some(serde_json::json!({ "Page": { "slug": slug } })),
+                    },
+                )
+            }
+            catalog::KNOWLEDGE_LIST => {
+                let limit = args.remove("limit");
+                let view = args.remove("view");
+                let (operation, query) = match view.as_ref().map(Value::as_str) {
+                    None | Some(Some("heads")) => {
+                        let mut list = Map::new();
+                        if let Some(limit) = limit {
+                            list.insert("page_size".into(), limit);
+                        }
+                        if let Some(cursor) =
+                            catalog::decode_cursor(args.remove("cursor")).map_err(failure)?
+                        {
+                            list.insert("cursor".into(), cursor);
+                        }
+                        ("knowledge_list", serde_json::json!({ "List": list }))
+                    }
+                    Some(Some("lint")) => ("knowledge_lint", serde_json::json!({ "Lint": {} })),
+                    _ => {
+                        return Err(failure(
+                            "the Knowledge log reads the daemon's local Git history; web MCP callers can list heads or lint",
+                        ));
+                    }
+                };
+                (
+                    operation,
+                    Arguments {
+                        selection: selection()?,
+                        input: Some(query),
+                    },
+                )
+            }
+            catalog::REFERENCES => {
+                let (operation, input) = catalog::references_input(args).map_err(failure)?;
+                (
+                    operation,
+                    Arguments {
+                        selection: selection()?,
+                        input: Some(input),
+                    },
+                )
+            }
             catalog::MEMORY_SEARCH
             | catalog::MEMORY_GET
             | catalog::MEMORY_SAVE

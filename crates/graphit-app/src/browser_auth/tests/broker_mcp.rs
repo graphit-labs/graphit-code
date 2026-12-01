@@ -3,8 +3,7 @@
 //! denies does not.
 use super::*;
 use crate::task_server::{
-    browser::{broker_tools, user_memory_fixture as native},
-    tests::fixture_with_user_permissions,
+    browser::user_memory_fixture as native, tests::fixture_with_user_permissions,
 };
 use graphit_auth::{Permission, broker::BrokerPolicy};
 use graphit_core::module_settings::Module;
@@ -162,9 +161,46 @@ async fn a_broker_mcp_caller_reads_and_writes_granted_projects_only() {
     let project_id = projects["current"]["project_id"].clone();
     assert!(project_id.is_string(), "{projects}");
 
+    // Task writes and reads, decided by the Broker's Task decision.
+    let session = call(
+        server,
+        &principal,
+        &backend,
+        "task_save",
+        json!({"kind":"session","title":"Web MCP session","description":"From a web agent","strategy":"native"}),
+    )
+    .await
+    .expect("granted task write");
+    let session_id = session["id"].clone();
+    assert!(session_id.is_string(), "{session}");
+    let task = call(
+        server,
+        &principal,
+        &backend,
+        "task_save",
+        json!({"kind":"task","session_id":session_id,"title":"Web MCP task","description":"A step"}),
+    )
+    .await
+    .expect("granted task write");
+    call(
+        server,
+        &principal,
+        &backend,
+        "task_note",
+        json!({"id":task["id"],"body":"Progress from a web agent"}),
+    )
+    .await
+    .expect("granted task note");
+    let found = call(server, &principal, &backend, "task_find", json!({}))
+        .await
+        .expect("granted task read");
+    assert!(found.to_string().contains("Web MCP task"), "{found}");
+
     // The Broker denies the project: reads and writes are refused.
     f.issuer.denied_projects.lock().unwrap().push(project_id);
     for (tool, args) in [
+        // Denied projects are left out of the list; with none granted it is refused.
+        ("projects", json!({})),
         ("memory_search", json!({})),
         ("memory_get", json!({"id":saved["id"]})),
         (
@@ -192,5 +228,4 @@ async fn a_broker_mcp_caller_reads_and_writes_granted_projects_only() {
             .await
             .is_err()
     );
-    assert!(broker_tools::TOOLS.contains(&"memory_save"));
 }

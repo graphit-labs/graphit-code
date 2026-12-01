@@ -577,38 +577,7 @@ impl SourceServer {
             }
             catalog::PROJECTS => legacy(self.legacy(projects::ITEMS, args, context).await),
             catalog::REFERENCES => {
-                let id = args.remove("id").unwrap_or(Value::Null);
-                let kind = take_str(&mut args, "kind");
-                let incoming = take_str(&mut args, "direction").as_deref() == Some("incoming");
-                let cursor_key = if incoming {
-                    "incoming_cursor"
-                } else {
-                    "outgoing_cursor"
-                };
-                let mut input = Args::new();
-                input.insert("page_size".into(), json!(20));
-                let operation = match kind.as_deref() {
-                    Some(kind @ ("task" | "session")) => {
-                        input.insert("focus".into(), json!({ kind: id }));
-                        move_key(&mut args, &mut input, "cursor", cursor_key);
-                        "task_references"
-                    }
-                    Some("knowledge") => {
-                        if incoming {
-                            input.insert(
-                                "incoming".into(),
-                                json!({"target_kind":"knowledge","id":id}),
-                            );
-                        } else {
-                            input.insert("outgoing".into(), id);
-                        }
-                        if let Some(cursor) = decode_cursor(&mut args).map_err(Ok)? {
-                            input.insert(cursor_key.into(), cursor);
-                        }
-                        "knowledge_references"
-                    }
-                    _ => return Err(Ok("invalid_kind")),
-                };
+                let (operation, input) = catalog::references_input(args).map_err(Ok)?;
                 let body = json!({"selection":selected.selection().map_err(Ok)?,"input":input});
                 Ok(opaque(self.forward(operation, body, context).await).into())
             }

@@ -156,6 +156,14 @@ pub fn prepare(
     }
 }
 
+/// The version a managed-role run pinned in its transport selection
+/// (`GRAPHIT_ROLE_SELECTION`). Role hooks use it, so a role run on a selected version gets
+/// that version's context even when another one is checked out; other hooks use the checkout.
+pub fn role_version(selection: Option<&std::ffi::OsStr>) -> Option<String> {
+    let selection: serde_json::Value = serde_json::from_str(selection?.to_str()?).ok()?;
+    Some(selection.get("project_version")?.as_str()?.to_owned())
+}
+
 /// Whether this invocation should run: false when the detected host cannot inject this
 /// event or another config already injected the same context.
 pub fn admitted(installation: &InstallationPaths, arguments: &Arguments) -> bool {

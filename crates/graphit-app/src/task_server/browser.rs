@@ -8,6 +8,15 @@ pub(crate) mod user_memory_fixture;
 
 enum BrowserReadInput {
     Protocol(Box<graphit_records::task_protocol::ReadRequest>),
+    /// Task `save`/`note`, admitted by the Broker's Task write decision.
+    TaskWrite(Box<graphit_records::task_protocol::WriteRequest>),
+    /// Knowledge catalogue `List`/`Lint`.
+    Catalogue(Box<crate::knowledge_catalogue::Query>),
+    /// The agent `references` tool over Task or Knowledge links.
+    AgentReferences {
+        knowledge: bool,
+        input: Value,
+    },
     References(Box<graphit_records::task_store::TaskReferencesQuery>),
     Memory(Box<crate::foreground_memory::Query>),
     Knowledge(Box<crate::foreground_knowledge::Query>),
@@ -491,9 +500,11 @@ impl TaskServer {
             if snapshot.projects.len() > self.0.policy.content.max_collection_entries {
                 return Err(failure("response_limit"));
             }
+            // Only the projects the Broker grants are listed; a denied one is left out.
             let mut contexts = Vec::with_capacity(snapshot.projects.len());
-            for selected in snapshot.projects.iter() {
-                let BrowserReadOutput::Json(value) = Box::pin(self.read_selected_broker(
+            let mut granted = Vec::with_capacity(snapshot.projects.len());
+            for (index, selected) in snapshot.projects.iter().enumerate() {
+                let value = match Box::pin(self.read_selected_broker(
                     selected,
                     None,
                     principal,
@@ -502,19 +513,26 @@ impl TaskServer {
                     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
                     None,
                 ))
-                .await?
-                else {
-                    return Err(failure("response_encoding_failed"));
+                .await
+                {
+                    Ok(BrowserReadOutput::Json(value)) => value,
+                    Ok(_) => return Err(failure("response_encoding_failed")),
+                    Err(ReadFailure(Kind::Project(
+                        BrokerProjectError::Denied | BrokerProjectError::Authority(_),
+                    ))) => continue,
+                    Err(error) => return Err(error),
                 };
                 contexts.push(value);
+                granted.push(index);
             }
             let current = snapshot
                 .current
-                .and_then(|current| contexts.get(current))
-                .cloned()
-                .ok_or_else(|| failure("selection_unavailable"))?;
+                .and_then(|current| granted.iter().position(|index| *index == current))
+                .or((!granted.is_empty()).then_some(0))
+                .map(|position| contexts[position].clone())
+                .ok_or(ReadFailure(Kind::Project(BrokerProjectError::Denied)))?;
             let projects = crate::live_project_selections::project_names(
-                snapshot.projects.iter(),
+                granted.iter().map(|index| &snapshot.projects[*index]),
                 original.snapshot(),
             )
             .map_err(|error| failure(request_failure_code(&error)))?;
@@ -552,6 +570,29 @@ impl TaskServer {
                 return Err(failure("invalid_arguments"));
             }
             None
+        } else if matches!(operation, "task_references" | "knowledge_references") {
+            Some(BrowserReadInput::AgentReferences {
+                knowledge: operation == "knowledge_references",
+                input: arguments
+                    .input
+                    .ok_or_else(|| failure("invalid_arguments"))?,
+            })
+        } else if matches!(operation, "knowledge_list" | "knowledge_lint") {
+            Some(BrowserReadInput::Catalogue(Box::new(
+                serde_json::from_value(
+                    arguments
+                        .input
+                        .ok_or_else(|| failure("invalid_arguments"))?,
+                )
+                .map_err(|_| failure("invalid_arguments"))?,
+            )))
+        } else if matches!(operation, "save" | "note") {
+            let Operation::Write(input) =
+                Operation::parse(operation, true, arguments.input).map_err(failure)?
+            else {
+                return Err(failure("invalid_arguments"));
+            };
+            Some(BrowserReadInput::TaskWrite(Box::new(input)))
         } else if operation.starts_with("knowledge_") {
             let input = arguments
                 .input
@@ -647,9 +688,9 @@ impl TaskServer {
                 project_version: version.version().to_owned(),
             })
         };
-        let input =
-            match input {
-                Some(BrowserReadInput::Memory(query)) => match *query {
+        let input = match input {
+            Some(BrowserReadInput::Memory(query)) => {
+                match *query {
                     crate::foreground_memory::Query::Mutation(input) => {
                         let admission = self
                             .0
@@ -689,12 +730,54 @@ impl TaskServer {
                             .map_err(ReadFailure::memory);
                     }
                     query => Some(BrowserReadInput::Memory(Box::new(query))),
-                },
-                input => input,
-            };
+                }
+            }
+            Some(BrowserReadInput::TaskWrite(input)) => {
+                let admission = self
+                    .0
+                    .auth
+                    .issuer()
+                    .broker_project(
+                        web,
+                        backend,
+                        ProjectSelection {
+                            scope: &project,
+                            version,
+                        },
+                        Permission::WriteTask,
+                        original,
+                    )
+                    .await
+                    .map_err(ReadFailure::project)?;
+                if !input
+                    .accepted_permissions()
+                    .iter()
+                    .any(|permission| admission.has(*permission))
+                {
+                    return Err(ReadFailure::task(Failure::auth(AuthError::Denied)));
+                }
+                let value = graphit_records::task_protocol::execute_write(
+                    *input,
+                    original.snapshot(),
+                    &admission,
+                    self.0.policy.write,
+                )
+                .await
+                .map_err(|e| ReadFailure::task(Failure::store(e)))?;
+                return Ok(BrowserReadOutput::Json(
+                    serde_json::to_value(value).map_err(|_| failure("response_encoding_failed"))?,
+                ));
+            }
+            input => input,
+        };
         let module = match &input {
             Some(BrowserReadInput::Memory(_)) => Module::Memory,
-            Some(BrowserReadInput::Knowledge(_)) => Module::Knowledge,
+            Some(BrowserReadInput::Knowledge(_) | BrowserReadInput::Catalogue(_)) => {
+                Module::Knowledge
+            }
+            Some(BrowserReadInput::AgentReferences {
+                knowledge: true, ..
+            }) => Module::Knowledge,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             Some(BrowserReadInput::KnowledgeAsk(_)) => Module::Knowledge,
             _ => Module::Task,
@@ -929,6 +1012,31 @@ impl TaskServer {
                 // Lean task reads are the whole response body.
                 json!({ "result": output })
             }
+            Some(BrowserReadInput::Catalogue(query)) => {
+                json!({"result": crate::knowledge_catalogue::read(
+                original.snapshot(),
+                &admission,
+                &self.0.policy,
+                *query,
+                json!({"project_id":id,"project_version":version.version()}),
+            )
+            .await
+            .map_err(ReadFailure::knowledge)?})
+            }
+            Some(BrowserReadInput::AgentReferences { knowledge, input }) => {
+                json!({"result": crate::role_tool_server::references::read_admitted(
+                    &admission,
+                    knowledge,
+                    Some(input),
+                    original,
+                    self.0.policy.read,
+                    crate::foreground_knowledge::limits(&self.0.policy)
+                        .map_err(|error| ReadFailure::knowledge(error.into()))?,
+                )
+                .await
+                .map_err(ReadFailure::native)?})
+            }
+            Some(BrowserReadInput::TaskWrite(_)) => unreachable!("admitted above"),
             Some(BrowserReadInput::References(query)) => crate::foreground_task_references::read(
                 original.snapshot(),
                 &admission,
