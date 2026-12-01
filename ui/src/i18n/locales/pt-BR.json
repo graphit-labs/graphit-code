@@ -685,6 +685,21 @@
         "unobserved": "Ainda não rodou",
         "models_unavailable": "Precisa do modelo de embeddings",
         "no_publication": "Aguardando o primeiro índice"
+      },
+      "embeddings": {
+        "title": "Vetores da busca por significado",
+        "state": {
+          "complete": "Atualizado",
+          "reembedding": "Recalculando",
+          "no_model": "Sem modelo"
+        },
+        "module": {
+          "ast": "Código",
+          "knowledge": "Documentação",
+          "memory": "Memória",
+          "task": "Tarefas"
+        },
+        "count": "{{embedded}} de {{total}}"
       }
     },
     "models": {

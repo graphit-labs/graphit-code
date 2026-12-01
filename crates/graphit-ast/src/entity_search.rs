@@ -46,6 +46,37 @@ impl EntitySearch {
     pub fn nn_present(&self) -> bool {
         crate::corpus::vector_dimensions(self.corpus.schema()).is_some()
     }
+    /// Entities with an embedding projection, and how many of them have a vector in
+    /// `model`'s space. Vectors of another space count as not embedded.
+    pub async fn coverage(
+        &self,
+        model: &crate::native_nn::NativeNnModel<'_>,
+    ) -> io::Result<graphit_core::embedding_coverage::EmbeddingCoverage> {
+        use graphit_data::lance_branch_store::col;
+        self.original.check()?;
+        if self.corpus.schema().field_with_name("projection").is_err() {
+            return Ok(Default::default());
+        }
+        let mut scan = self.corpus.scan();
+        scan.filter_expr(col("projection").is_not_null());
+        let total = scan.count_rows().await.map_err(io::Error::other)?;
+        let embedded = match self.corpus.schema().field_with_name(crate::corpus::VECTOR) {
+            Ok(field) if crate::corpus::same_vectors(field, model) => {
+                let mut scan = self.corpus.scan();
+                scan.filter_expr(
+                    col("projection")
+                        .is_not_null()
+                        .and(crate::corpus::vector_filter(model)),
+                );
+                scan.count_rows().await.map_err(io::Error::other)?
+            }
+            _ => 0,
+        };
+        self.original.check()?;
+        Ok(graphit_core::embedding_coverage::EmbeddingCoverage::new(
+            embedded, total,
+        ))
+    }
     pub async fn nn(
         &self,
         model: &crate::native_nn::NativeNnModel<'_>,

@@ -7,7 +7,7 @@ use crate::{
     user_memory_store::{native, store},
 };
 use graphit_auth::Principal;
-use graphit_core::file_io::SnapshotContext;
+use graphit_core::{embedding_coverage::EmbeddingCoverage, file_io::SnapshotContext};
 use std::sync::Arc;
 
 impl NativeUserMemoryStore {
@@ -34,6 +34,32 @@ impl NativeUserMemoryStore {
         corpus
             .search_semantic(original, admission, query_vector, options)
             .await
+    }
+
+    /// [`Self::search_semantic`] with the share of eligible Memories that have a
+    /// vector in `identity`'s space.
+    pub async fn search_semantic_covered(
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        identity: MemoryEmbeddingIdentity,
+        query_vector: &[f32],
+        options: MemorySemanticSearchOptions,
+        limits: MemoryStoreReadLimits,
+    ) -> Result<(UserMemorySemanticSearchRead, EmbeddingCoverage), MemoryStoreError> {
+        native::check_read(original, admission)?;
+        let UserMemoryEmbeddingCorpusRead::Published(mut corpus) =
+            NativeUserMemoryStore::capture_embeddings(original, admission, identity, limits)
+                .await?
+        else {
+            return Ok((
+                UserMemorySemanticSearchRead::NoCorpus,
+                EmbeddingCoverage::default(),
+            ));
+        };
+        let read = corpus
+            .search_semantic(original, admission, query_vector, options)
+            .await?;
+        Ok((read, corpus.coverage().unwrap_or_default()))
     }
 }
 impl UserMemoryEmbeddingCorpus {
@@ -67,13 +93,14 @@ impl UserMemoryEmbeddingCorpus {
                 limits,
             },
             identity,
-            query_vector,
+            Some(query_vector),
             &options.filter,
             options.include_deleted_history,
             std::collections::HashMap::new(),
             &before,
         )
         .await?;
+        self.record_coverage(ranked.coverage);
         let mut scores = ranked.semantic;
         if let Some(reason) = ranked.unavailable.filter(|_| scores.is_empty()) {
             return Ok(UserMemorySemanticSearchRead::Unavailable { generation, reason });

@@ -17,6 +17,19 @@ function index() {
     supervisor_available: true,
     state: running ? 'running' : 'completed',
     corpora: { ast: { state: 'unobserved' }, knowledge: { state: 'published', generation: { version: 3 } } },
+    embeddings:
+      mockScenario() === 'no_model'
+        ? { state: 'no_model', space: null, modules: {} }
+        : {
+            state: 'reembedding',
+            space: { model: 'embeddinggemma-2', revision: 'r1', space_id: '9764a330bf9106bd5ac7911874dad4430bd01fbdc24914a76757ff61bf9abae3', dimensions: 768 },
+            modules: {
+              ast: { state: 'partial', embedded: 1840, total: 2412 },
+              knowledge: { state: 'complete', embedded: 38, total: 38 },
+              memory: { state: 'complete', embedded: 112, total: 112 },
+              task: { state: 'none', embedded: 0, total: 57 },
+            },
+          },
     observation: {
       phases: {
         'ast.source_graph': running ? { state: 'running', observed_at: now, last_completed_at: null, last_error: null } : done(12),

@@ -32,6 +32,7 @@ pub(in crate::memory_store) struct CorpusState {
     pub limits: MemoryStoreReadLimits,
     pub ids: Vec<MemoryId>,
     pub emitted: HashMap<(MemoryId, u64), [u8; 32]>,
+    pub coverage: std::sync::Mutex<Option<graphit_core::embedding_coverage::EmbeddingCoverage>>,
     next_id: usize,
     next_revision: u64,
 }
@@ -219,6 +220,7 @@ impl NativeMemoryStore {
                     limits,
                     ids,
                     emitted: HashMap::new(),
+                    coverage: std::sync::Mutex::new(None),
                     next_id: 0,
                     next_revision: 0,
                 }),

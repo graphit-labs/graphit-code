@@ -4,7 +4,7 @@ use crate::embedding_service::EmbeddingServiceError;
 use crate::foreground_memory_jobs::MemoryJobResources;
 use crate::task_server::{TaskPolicy, browser::codec};
 use graphit_auth::{Principal, Service};
-use graphit_core::artifact_store::StoreOwner;
+use graphit_core::{artifact_store::StoreOwner, embedding_coverage::EmbeddingCoverage};
 use graphit_daemon::model_service::EmbedInput;
 use graphit_hub::native::ContentLimits;
 use graphit_hub::policy::RequestContext;
@@ -56,8 +56,20 @@ impl Input {
 struct Response<'a, T> {
     mode: Mode,
     model: Option<Model>,
+    /// How much of the corpus has vectors in the query's space; absent for `fts`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    semantic: Option<EmbeddingCoverage>,
     #[serde(flatten)]
     result: &'a T,
+}
+/// While Memories wait for a vector in the query's space, a semantic query is answered as
+/// hybrid: vectors rank what is embedded and lexical ranking covers the rest.
+fn hybrid_options(options: &MemorySemanticSearchOptions) -> MemoryHybridSearchOptions {
+    MemoryHybridSearchOptions {
+        filter: options.filter.clone(),
+        top_k: options.top_k,
+        include_deleted_history: options.include_deleted_history,
+    }
 }
 #[derive(Serialize)]
 struct Unavailable {
@@ -201,6 +213,7 @@ pub(crate) async fn project<'a>(
             &Response {
                 mode,
                 model: None,
+                semantic: None,
                 result: &native,
             },
             maximum,
@@ -225,38 +238,69 @@ pub(crate) async fn project<'a>(
                 include_deleted_history: input.include_deleted_history,
             })
         };
+        let text = input.text.clone();
         let (identity, vector) = infer(resources, request, &service, input.text).await?;
         let model = Some(Model::from_identity(&identity));
+        let hybrid = |query| {
+            NativeMemoryStore::search_hybrid_covered(
+                original,
+                admission,
+                identity.clone(),
+                query,
+                &vector,
+                limits,
+            )
+        };
         let bytes = match query {
             PreparedQuery::Hybrid(query) => {
-                let native = NativeMemoryStore::search_hybrid(
-                    original, admission, identity, query, &vector, limits,
-                )
-                .await?;
+                let (native, coverage) = hybrid(query).await?;
                 codec::encode(
                     selection,
                     &Response {
                         mode,
                         model,
+                        semantic: Some(coverage),
                         result: &native,
                     },
                     maximum,
                 )?
             }
             PreparedQuery::Semantic(options) => {
-                let native = NativeMemoryStore::search_semantic(
-                    original, admission, identity, &vector, options, limits,
+                let fused = hybrid_options(&options);
+                let (native, coverage) = NativeMemoryStore::search_semantic_covered(
+                    original,
+                    admission,
+                    identity.clone(),
+                    &vector,
+                    options,
+                    limits,
                 )
                 .await?;
-                codec::encode(
-                    selection,
-                    &Response {
-                        mode,
-                        model,
-                        result: &native,
-                    },
-                    maximum,
-                )?
+                if coverage.incomplete() {
+                    let query = MemoryHybridQuery::new(&text, fused, limits)?;
+                    let (native, coverage) = hybrid(query).await?;
+                    codec::encode(
+                        selection,
+                        &Response {
+                            mode: Mode::Hybrid,
+                            model,
+                            semantic: Some(coverage),
+                            result: &native,
+                        },
+                        maximum,
+                    )?
+                } else {
+                    codec::encode(
+                        selection,
+                        &Response {
+                            mode,
+                            model,
+                            semantic: Some(coverage),
+                            result: &native,
+                        },
+                        maximum,
+                    )?
+                }
             }
         };
         service.check()?;
@@ -310,6 +354,7 @@ pub(crate) async fn user<'a>(
                 native: &Response {
                     mode,
                     model: None,
+                    semantic: None,
                     result: &native,
                 },
             },
@@ -335,44 +380,74 @@ pub(crate) async fn user<'a>(
                 include_deleted_history: input.include_deleted_history,
             })
         };
+        let text = input.text.clone();
         let (identity, vector) = infer(resources, request, &service, input.text).await?;
         let model = Some(Model::from_identity(&identity));
+        let hybrid = |query| {
+            NativeUserMemoryStore::search_hybrid_covered(
+                original,
+                admission,
+                identity.clone(),
+                query,
+                &vector,
+                limits,
+            )
+        };
+        let encode = |response: Response<'_, _>| {
+            codec::encode_response(
+                &crate::foreground_user_memory::Response {
+                    scope_id: &scope_id,
+                    current_owner: &owner,
+                    native: &response,
+                },
+                maximum,
+            )
+        };
         let bytes = match query {
             PreparedQuery::Hybrid(query) => {
-                let native = NativeUserMemoryStore::search_hybrid(
-                    original, admission, identity, query, &vector, limits,
-                )
-                .await?;
-                codec::encode_response(
-                    &crate::foreground_user_memory::Response {
-                        scope_id: &scope_id,
-                        current_owner: &owner,
-                        native: &Response {
-                            mode,
-                            model,
-                            result: &native,
-                        },
-                    },
-                    maximum,
-                )?
+                let (native, coverage) = hybrid(query).await?;
+                encode(Response {
+                    mode,
+                    model,
+                    semantic: Some(coverage),
+                    result: &native,
+                })?
             }
             PreparedQuery::Semantic(options) => {
-                let native = NativeUserMemoryStore::search_semantic(
-                    original, admission, identity, &vector, options, limits,
+                let fused = hybrid_options(&options);
+                let (native, coverage) = NativeUserMemoryStore::search_semantic_covered(
+                    original,
+                    admission,
+                    identity.clone(),
+                    &vector,
+                    options,
+                    limits,
                 )
                 .await?;
-                codec::encode_response(
-                    &crate::foreground_user_memory::Response {
-                        scope_id: &scope_id,
-                        current_owner: &owner,
-                        native: &Response {
-                            mode,
-                            model,
-                            result: &native,
+                if coverage.incomplete() {
+                    let query = MemoryHybridQuery::new(&text, fused, limits)?;
+                    let (native, coverage) = hybrid(query).await?;
+                    encode(Response {
+                        mode: Mode::Hybrid,
+                        model,
+                        semantic: Some(coverage),
+                        result: &native,
+                    })?
+                } else {
+                    codec::encode_response(
+                        &crate::foreground_user_memory::Response {
+                            scope_id: &scope_id,
+                            current_owner: &owner,
+                            native: &Response {
+                                mode,
+                                model,
+                                semantic: Some(coverage),
+                                result: &native,
+                            },
                         },
-                    },
-                    maximum,
-                )?
+                        maximum,
+                    )?
+                }
             }
         };
         service.check()?;

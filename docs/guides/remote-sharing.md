@@ -26,8 +26,9 @@ graphit refresh                    # renew a Broker session
 graphit logout --profile <profile>
 ```
 
-After `graphit provider update`, log in again. Restart the daemon after switching between local
-and Broker accounts.
+After `graphit provider update`, log in again. The running daemon follows account and provider
+changes: switching between local and Broker accounts re-embeds the indexes through the new
+provider in the background ([AI models](ai-models.md#signing-in-signing-out-and-switching-provider)).
 
 ## Option 1: your own S3 bucket
 
@@ -135,8 +136,10 @@ Any other configuration key works as a `GRAPHIT_*` variable
 `graphit --non-interactive daemon --managed`; a command given to `docker run` runs instead, so
 one-off commands use the same image and volume.
 
-The server needs no Broker account of its own: people sign in to the web UI through the Broker,
-and their requests run with their own tokens and project grants. Use one Broker provider for
+People sign in to the web UI through the Broker, and their requests run with their own tokens and
+project grants. Semantic search over the server's indexes needs the server itself signed in to the
+same Broker, since the indexes are embedded in the server's space; without that, web users get
+lexical results with `semantic` coverage `none`. Use one Broker provider for
 that and for web MCP clients. (`graphit login --device` gives an access token without refresh,
 which expires after the Broker's `oidc.access_ttl`, so it does not suit a long-running server.)
 

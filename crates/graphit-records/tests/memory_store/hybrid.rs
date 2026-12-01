@@ -204,22 +204,24 @@ async fn hybrid_channels_keep_different_archive_revisions_deleted_history_and_un
     )
     .await
     .unwrap();
-    assert!(matches!(
+    // No Memory has a vector in this space (not embedded yet): lexical ranking answers alone.
+    let (_, _, hits) = published(
         NativeMemoryStore::search_hybrid(
             ctx.snapshot(),
             &read,
             identity(1),
             prepared("needle", options(1)),
             &[1., 0.],
-            read_limits()
+            read_limits(),
         )
         .await
         .unwrap(),
-        MemoryHybridSearchRead::Unavailable {
-            reason: MemoryEmbeddingUnavailable::MissingCoverage,
-            ..
-        }
-    ));
+    );
+    assert!(!hits.is_empty());
+    assert!(
+        hits.iter()
+            .all(|hit| hit.lexical.is_some() && hit.semantic.is_none())
+    );
     cover(ctx.snapshot(), &read, &write, |d| {
         if d.revision() == 1 {
             vec![0., 1.]
@@ -253,22 +255,24 @@ async fn hybrid_channels_keep_different_archive_revisions_deleted_history_and_un
         MemoryMatchLocation::Current
     );
     assert_eq!(hits[0].semantic.unwrap().matched_revision.get(), 2);
-    assert!(matches!(
+    // No Memory has a vector in this space (another space): lexical ranking answers alone.
+    let (_, _, hits) = published(
         NativeMemoryStore::search_hybrid(
             ctx.snapshot(),
             &read,
             identity(2),
             prepared("needle", options(1)),
             &[1., 0.],
-            read_limits()
+            read_limits(),
         )
         .await
         .unwrap(),
-        MemoryHybridSearchRead::Unavailable {
-            reason: MemoryEmbeddingUnavailable::IncompatibleIdentity,
-            ..
-        }
-    ));
+    );
+    assert!(!hits.is_empty());
+    assert!(
+        hits.iter()
+            .all(|hit| hit.lexical.is_some() && hit.semantic.is_none())
+    );
     NativeMemoryStore::delete(ctx.snapshot(), &write, first.id, write_limits())
         .await
         .unwrap();
@@ -572,4 +576,154 @@ async fn hybrid_named_inherited_query_keeps_one_observed_generation_and_isolatio
     assert_eq!(generation.sdk_version, main.version());
     assert_eq!(total, 1);
     assert_eq!(hits[0].current, memory);
+}
+
+/// Attach `space`'s vectors to the first `limit` pending Memories.
+async fn cover_some(
+    original: &Arc<graphit_core::file_io::SnapshotContext>,
+    read: &graphit_auth::Principal,
+    write: &graphit_auth::Principal,
+    space: MemoryEmbeddingIdentity,
+    limit: usize,
+) {
+    let MemoryEmbeddingCorpusRead::Published(mut corpus) =
+        NativeMemoryStore::capture_embeddings(original, read, space, read_limits())
+            .await
+            .unwrap()
+    else {
+        panic!("actual corpus")
+    };
+    let mut attachments = Vec::new();
+    while let Some(documents) = corpus.next_documents(original, read).await.unwrap() {
+        for document in documents
+            .into_iter()
+            .take(limit - attachments.len().min(limit))
+        {
+            attachments.push(MemoryEmbeddingAttachment {
+                memory_id: document.memory_id(),
+                revision: NonZeroU64::new(document.revision()).unwrap(),
+                input_fingerprint: *document.fingerprint(),
+                vector: vec![1., 0.],
+            });
+        }
+    }
+    NativeMemoryStore::attach_embeddings(original, write, &corpus, attachments, write_limits())
+        .await
+        .unwrap();
+}
+
+/// After a space change (sign-in to a Broker), Memories embedded in the old space count as not
+/// embedded; search reports the coverage, hybrid ranking still finds the rest lexically, and
+/// once all are re-embedded the coverage is complete. The old space is never scored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn memory_space_change_reports_partial_coverage_until_reembedded() {
+    use graphit_core::embedding_coverage::{CoverageState, EmbeddingCoverage};
+    let cancel = Cancellation::default();
+    let ctx = request(&cancel);
+    let f = Fixture::new(&ctx, "main");
+    let issuer = f.issuer();
+    let read = f.principal(&issuer);
+    let write = read.clone();
+    for key in ["a", "b"] {
+        let mut value = input(key);
+        value.title = key.into();
+        value.body = "needle".into();
+        NativeMemoryStore::create(ctx.snapshot(), &write, value, write_limits())
+            .await
+            .unwrap();
+    }
+    cover(ctx.snapshot(), &read, &write, |_| vec![0., 1.]).await;
+    let coverage = |space: MemoryEmbeddingIdentity| {
+        let read = read.clone();
+        let ctx = &ctx;
+        async move {
+            NativeMemoryStore::embedding_coverage(ctx.snapshot(), &read, space, read_limits())
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    assert_eq!(coverage(identity(1)).await, EmbeddingCoverage::new(2, 2));
+    // The new space: nothing embedded yet.
+    assert_eq!(coverage(identity(2)).await.state(), CoverageState::None);
+    let semantic_options = MemorySemanticSearchOptions {
+        filter: MemoryListFilter::default(),
+        include_deleted_history: false,
+        top_k: NonZeroUsize::new(5).unwrap(),
+    };
+    let (_, observed) = NativeMemoryStore::search_semantic_covered(
+        ctx.snapshot(),
+        &read,
+        identity(2),
+        &[1., 0.],
+        semantic_options.clone(),
+        read_limits(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(observed, EmbeddingCoverage::new(0, 2));
+    let (hybrid, observed) = NativeMemoryStore::search_hybrid_covered(
+        ctx.snapshot(),
+        &read,
+        identity(2),
+        prepared("needle", options(5)),
+        &[1., 0.],
+        read_limits(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(observed.state(), CoverageState::None);
+    let (_, total, hits) = published(hybrid);
+    assert_eq!(total, 2);
+    assert!(hits.iter().all(|hit| hit.semantic.is_none()));
+
+    // Halfway through re-embedding.
+    cover_some(ctx.snapshot(), &read, &write, identity(2), 1).await;
+    let (semantic, observed) = NativeMemoryStore::search_semantic_covered(
+        ctx.snapshot(),
+        &read,
+        identity(2),
+        &[1., 0.],
+        semantic_options.clone(),
+        read_limits(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(observed, EmbeddingCoverage::new(1, 2));
+    assert!(matches!(
+        semantic,
+        MemorySemanticSearchRead::Published { total_hits: 1, .. }
+    ));
+    let (hybrid, observed) = NativeMemoryStore::search_hybrid_covered(
+        ctx.snapshot(),
+        &read,
+        identity(2),
+        prepared("needle", options(5)),
+        &[1., 0.],
+        read_limits(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(observed.state(), CoverageState::Partial);
+    let (_, total, hits) = published(hybrid);
+    assert_eq!(total, 2, "lexical ranking covers the Memory still pending");
+    assert_eq!(hits.iter().filter(|hit| hit.semantic.is_some()).count(), 1);
+
+    // Done.
+    cover_some(ctx.snapshot(), &read, &write, identity(2), 1).await;
+    assert_eq!(coverage(identity(2)).await, EmbeddingCoverage::new(2, 2));
+    // The same space again: nothing pending, the vectors are kept.
+    let MemoryEmbeddingCorpusRead::Published(mut corpus) =
+        NativeMemoryStore::capture_embeddings(ctx.snapshot(), &read, identity(2), read_limits())
+            .await
+            .unwrap()
+    else {
+        panic!("actual corpus")
+    };
+    while let Some(documents) = corpus.next_documents(ctx.snapshot(), &read).await.unwrap() {
+        assert!(
+            documents.iter().all(|d| d.reusable_vector().is_some()),
+            "compatible vectors are reused, not re-embedded"
+        );
+    }
 }

@@ -158,6 +158,8 @@ pub struct KnowledgeVectorSearchPage {
     pub generation: KnowledgeGeneration,
     pub semantic_generation: Option<crate::knowledge_embeddings::KnowledgeEmbeddingGeneration>,
     pub readiness: crate::knowledge_embeddings::KnowledgeEmbeddingSearchReadiness,
+    /// Current pages with a vector in the query's space.
+    pub coverage: graphit_core::embedding_coverage::EmbeddingCoverage,
     pub state: KnowledgeVectorSearchState,
     pub hits: Vec<KnowledgeVectorSearchHit>,
     pub total: usize,

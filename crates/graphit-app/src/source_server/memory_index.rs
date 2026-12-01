@@ -65,6 +65,23 @@ impl From<io::Error> for Failure {
         )
     }
 }
+/// Each project has one index, in the installation's embedding space. A caller whose service is
+/// in another space (a session of another Broker than the installation's) does not write its
+/// vectors into it; the installation's background services keep it in its own space.
+async fn same_space(
+    resources: &crate::foreground_memory_jobs::MemoryJobResources,
+    caller: &crate::embedding_service::EmbeddingMetadata,
+    request: &RequestContext<'_>,
+) -> Result<(), Failure> {
+    let installation = resources.metadata(request).await?;
+    if installation.vector_id != caller.vector_id {
+        return Err(Failure::new(
+            "index_space_mismatch",
+            "this installation indexes in another embedding space; sign it in to the same Broker",
+        ));
+    }
+    Ok(())
+}
 impl From<graphit_auth::AuthError> for Failure {
     fn from(cause: graphit_auth::AuthError) -> Self {
         Self::new("access_denied", cause)
@@ -353,6 +370,7 @@ async fn execute(
                 if let Some(resources) = model_resources(state, Some(paths), &request)? {
                     let service = issuer.service(&write, ServicePurpose::Embedding)?;
                     let metadata = crate::embedding_service::metadata(&service, &resources.execution()).await?;
+                    same_space(&resources, &metadata, &request).await?;
                     let identity = crate::foreground_memory_jobs::MemoryJobResources::memory_identity(&metadata)?;
                     let model = MemoryEmbeddingModel::new(request.snapshot(), identity, state.policy.timeout)?;
                     let limits = model_limits(limits, &resources, &metadata)?;
@@ -427,6 +445,7 @@ async fn execute(
                 if let Some(resources) = model_resources(state, None, &request)? {
                     let service = issuer.service(&write, ServicePurpose::Embedding)?;
                     let metadata = crate::embedding_service::metadata(&service, &resources.execution()).await?;
+                    same_space(&resources, &metadata, &request).await?;
                     let identity = crate::foreground_memory_jobs::MemoryJobResources::memory_identity(&metadata)?;
                     let model = MemoryEmbeddingModel::new(request.snapshot(), identity, state.policy.timeout)?;
                     let limits = model_limits(limits, &resources, &metadata)?;

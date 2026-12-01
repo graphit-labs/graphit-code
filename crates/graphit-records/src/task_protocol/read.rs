@@ -78,6 +78,7 @@ pub async fn execute_read(
         ReadRequest::SessionHeads => ReadResponse::SessionHeads(Page {
             items: Box::pin(NativeTaskStore::session_heads(original, admission, limits)).await?,
             cursor: None,
+            semantic: None,
         }),
     })
 }
@@ -121,6 +122,7 @@ async fn find_sessions(
             .map(FindItem::Session)
             .collect(),
         cursor,
+        semantic: None,
     })
 }
 fn opaque_offset(text: String) -> Result<usize, TaskStoreError> {

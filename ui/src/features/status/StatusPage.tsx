@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Cpu, Database, Moon, Plug, RefreshCw, Server } from 'lucide-react'
 import { useDaemonStatus, useDreamStatus, useFeature, useIndexStatus, useRunIndex, useStatus } from '@/api/queries'
-import type { IndexStatus, ModelSlot, Project } from '@/api/schemas'
+import type { EmbeddingStatus, IndexStatus, ModelSlot, Project } from '@/api/schemas'
 import { useProjectState } from '@/app/project'
 import { Page, PageHeader } from '@/components/page'
 import { Badge, StatusDot } from '@/components/ui/badge'
@@ -166,8 +166,44 @@ function ProjectIndex({ project }: { project: Project }) {
       ) : status.isError ? (
         <ErrorState compact message={errorMessage(status.error, t)} onRetry={() => void status.refetch()} retrying={status.isFetching} />
       ) : (
-        <Phases status={status.data} />
+        <>
+          <Phases status={status.data} />
+          {status.data.embeddings && <Embeddings status={status.data.embeddings} />}
+        </>
       )}
+    </div>
+  )
+}
+
+const COVERAGE_TONE: Record<string, Tone> = { complete: 'success', partial: 'accent', none: 'warning' }
+
+/** The installation's embedding space and how much of each module has vectors in it. */
+function Embeddings({ status }: { status: EmbeddingStatus }) {
+  const { t } = useTranslation()
+  if (!status.space) return null
+  const modules = Object.entries(status.modules).sort(([a], [b]) => a.localeCompare(b))
+  return (
+    <div className="grid gap-1.5 border-t pt-2 text-sm">
+      <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="min-w-0 flex-1">{t('health.index.embeddings.title')}</span>
+        <Badge tone={status.state === 'reembedding' ? 'accent' : 'success'}>{t(`health.index.embeddings.state.${status.state}`)}</Badge>
+      </span>
+      <span className="truncate font-mono text-xs text-fg-muted" title={status.space.space_id}>
+        {status.space.model} · {status.space.dimensions}d · {status.space.space_id.slice(0, 12)}
+      </span>
+      <ul className="grid gap-1">
+        {modules.map(([name, coverage]) => (
+          <li key={name} className="flex flex-wrap items-center gap-x-2">
+            <StatusDot tone={COVERAGE_TONE[coverage.state] ?? 'neutral'} pulse={coverage.state === 'partial'} />
+            <span className="min-w-0 flex-1">{t(`health.index.embeddings.module.${name}`, { defaultValue: name })}</span>
+            <span className="text-fg-muted">
+              {'embedded' in coverage
+                ? t('health.index.embeddings.count', { embedded: coverage.embedded, total: coverage.total })
+                : t(`health.index.state.${coverage.state}`)}
+            </span>
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }

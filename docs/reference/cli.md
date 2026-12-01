@@ -26,7 +26,7 @@ context `id@version` (default: the current checkout). Errors go to stderr, as
 
 | Command | Does |
 |---|---|
-| `init [--agent A] [--project-dir D] [--name N] [--project-id ID]` | prepare the project, start the daemon, install the agent integration in the project |
+| `init [--agent A] [--project-dir D] [--name N] [--project-id ID] [--broker URL [--broker-provider P] [--device]]` | prepare the project, start the daemon, install the agent integration in the project; `--broker` signs in to a Broker and makes it the provider (no local models) |
 | `sync [--agent A] [--project-dir D]` | reconcile Hub artifacts, skills, helper agents, Git and agent hooks, MCP config in the project |
 | `remove [--agent A] [--project-dir D]` | remove the project integration, or one agent's |
 | `uninstall` | stop and remove the user installation and its local data |
@@ -62,7 +62,7 @@ Graphit's own installation directory), never an agent's home configuration such 
 | `ast neighborhood <key> --label L [--relationship R] [--direction outgoing\|incoming] [--limit N] [--cursor C]` | an entity's neighbours |
 | `ast source --path P\|--entity E [--start A] [--end B] [--pattern P]` | read source |
 | `ast export --output F [--project-dir D \| --context ID@VERSION]` | package a code graph |
-| `index status` | indexing state |
+| `index status` | indexing state, and the embedding space with each module's `embedded` of `total` |
 | `index run [--module ast\|knowledge] [--wait-ms N]` | request a rescan |
 
 ## Knowledge

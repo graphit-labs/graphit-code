@@ -1248,3 +1248,120 @@ async fn task_search_inherited_cursor_keeps_parent_snapshot_after_child_material
     }
     assert!(query.cursor.is_none());
 }
+
+fn total_hits(read: &TaskLexicalSearchRead) -> usize {
+    match read {
+        TaskLexicalSearchRead::Published { total_hits, .. } => *total_hits,
+        _ => panic!("published"),
+    }
+}
+
+/// Signing in to a Broker changes the embedding space: the local vectors no longer count, every
+/// document is pending for the new space, search covers what is re-embedded and lexical ranking
+/// the rest, and once everything is re-embedded search is complete. A space whose vectors are
+/// already present (the same Broker again) has nothing pending.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn task_space_change_reembeds_progressively_and_keeps_compatible_vectors() {
+    use graphit_core::embedding_coverage::{CoverageState, EmbeddingCoverage};
+    let cancel = Cancellation::default();
+    let ctx = request(&cancel);
+    let f = Fixture::new(&ctx, "main");
+    admissions!(f, issuer, read, write);
+    let session = NativeTaskStore::create_session(
+        ctx.snapshot(),
+        &write,
+        session_input("space-session"),
+        AuthoredReferencesField::Omitted,
+        write_limits(),
+    )
+    .await
+    .unwrap();
+    for key in ["space-a", "space-b"] {
+        NativeTaskStore::create_task(
+            ctx.snapshot(),
+            &write,
+            task_input(session.id, key),
+            AuthoredReferencesField::Omitted,
+            write_limits(),
+        )
+        .await
+        .unwrap();
+    }
+    let local = identity(1);
+    let broker = identity(2);
+    let coverage = |identity: TaskEmbeddingIdentity| {
+        let read = read.clone();
+        let ctx = &ctx;
+        async move {
+            NativeTaskStore::embedding_coverage(ctx.snapshot(), &read, &identity, read_limits())
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    for document in pending(&ctx, &read, &local).await {
+        attach(&ctx, &write, document, vec![1., 0.]).await;
+    }
+    assert_eq!(coverage(local.clone()).await, EmbeddingCoverage::new(2, 2));
+
+    // The Broker's space: no local vector counts, both documents are pending again.
+    assert_eq!(coverage(broker.clone()).await.state(), CoverageState::None);
+    let mut documents = pending(&ctx, &read, &broker).await;
+    assert_eq!(documents.len(), 2);
+    let search = |identity: TaskEmbeddingIdentity, vector: [f32; 2]| {
+        let read = read.clone();
+        let ctx = &ctx;
+        async move {
+            NativeTaskStore::search_semantic_covered(
+                ctx.snapshot(),
+                &read,
+                identity,
+                &vector,
+                search_input(TaskSearchMode::Semantic),
+                read_limits(),
+                NonZeroUsize::new(4096).unwrap(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    // Nothing re-embedded yet: lexical ranking alone answers the semantic query.
+    let (none, observed) = search(broker.clone(), [0., 1.]).await;
+    assert_eq!(observed, EmbeddingCoverage::new(0, 2));
+    assert_eq!(total_hits(&none), 2);
+
+    // Halfway: the re-embedded task is ranked by its vector, the other by lexical ranking.
+    let first = documents.remove(0);
+    let first_id = first.task_id();
+    attach(&ctx, &write, first, vec![0., 1.]).await;
+    let (partial, observed) = search(broker.clone(), [0., 1.]).await;
+    assert_eq!(observed, EmbeddingCoverage::new(1, 2));
+    assert_eq!(observed.state(), CoverageState::Partial);
+    assert_eq!(total_hits(&partial), 2);
+    assert_eq!(hits(partial).0[0].task.id, first_id);
+    // Strict semantic search never scores the local vectors in the Broker's space.
+    let strict = NativeTaskStore::search_semantic(
+        ctx.snapshot(),
+        &read,
+        broker.clone(),
+        &[0., 1.],
+        search_input(TaskSearchMode::Semantic),
+        read_limits(),
+        NonZeroUsize::new(4096).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(total_hits(&strict), 1);
+
+    // Done: complete, and every hit has its vector in the Broker's space.
+    attach(&ctx, &write, documents.remove(0), vec![0.6, 0.8]).await;
+    let (complete, observed) = search(broker.clone(), [0., 1.]).await;
+    assert_eq!(observed, EmbeddingCoverage::new(2, 2));
+    assert_eq!(observed.state(), CoverageState::Complete);
+    assert_eq!(total_hits(&complete), 2);
+    // The same Broker again: its vectors are compatible and kept, nothing is pending.
+    assert!(pending(&ctx, &read, &broker).await.is_empty());
+    // Back to the local space: those vectors were replaced, so it re-embeds everything.
+    assert_eq!(coverage(local.clone()).await.state(), CoverageState::None);
+    assert_eq!(pending(&ctx, &read, &local).await.len(), 2);
+}

@@ -823,7 +823,7 @@ fn dispatch(
             return self_update_dispatch(&installation, &variables, inline, metadata.version());
         }
         Command::Init(arguments) => {
-            return init_dispatch(arguments, &installation, variables, inline);
+            return init_dispatch(arguments, &installation, variables, inline, non_interactive);
         }
         Command::Remove(arguments) => {
             return lifecycle_dispatch(Some(arguments), &installation, &variables, inline);
@@ -2042,7 +2042,25 @@ fn auth_dispatch(
             command_config(installation.brand(), inline)?,
         ],
     )?;
-    let policy = HubResourcePolicy::resolve(&config)?;
+    auth_execute(
+        command,
+        installation,
+        &config,
+        non_interactive,
+        &mut presentation::stdout(),
+    )
+}
+
+/// Run one auth command against the daemon that owns the installation, or locally when none
+/// runs; its JSON result goes to `output`.
+fn auth_execute(
+    command: auth_cli::Command,
+    installation: &InstallationPaths,
+    config: &ConfigSnapshot,
+    non_interactive: bool,
+    output: &mut dyn io::Write,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let policy = HubResourcePolicy::resolve(config)?;
     let cancellation = cancellation()?;
     let original = policy.request_context(Instant::now(), &cancellation)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -2066,7 +2084,7 @@ fn auth_dispatch(
         policy.content().max_input_bytes,
         policy.content().max_output_bytes,
         &original,
-        &mut presentation::stdout(),
+        &mut *output,
         &mut io::stderr().lock(),
         &mut announce,
     ))?;
@@ -2078,7 +2096,7 @@ fn auth_dispatch(
         installation,
         &policy,
         &original,
-        &mut presentation::stdout(),
+        output,
         &mut io::stderr().lock(),
         &mut announce,
     ) {
@@ -2100,6 +2118,7 @@ fn init_dispatch(
     installation: &InstallationPaths,
     variables: Vec<(OsString, OsString)>,
     inline: Vec<(ConfigKey, serde_json::Value)>,
+    non_interactive: bool,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     if variables
         .iter()
@@ -2134,6 +2153,10 @@ fn init_dispatch(
         .load()?
         .get::<String>(&key)?
         .is_none();
+    let broker = input
+        .broker
+        .clone()
+        .map(|endpoint| (input.broker_provider.clone(), endpoint, input.device));
     let arguments = crate::setup::Arguments {
         agent,
         project_dir: project.root().to_owned(),
@@ -2156,6 +2179,48 @@ fn init_dispatch(
             crate::setup::persist_agent(&configured, installation, original.snapshot())?;
         }
         let config = daemon_global_config(installation, &variables, inline)?;
+        if let Some((name, endpoint, device)) = &broker {
+            // The Broker becomes the installation's provider before the daemon starts, so no
+            // default local provider is created and no local model is set up. With a daemon
+            // already running, signing in switches its embedding space and it re-embeds.
+            outcome["failed_step"] = "broker_provider".into();
+            let mut quiet = Vec::new();
+            let mut status = auth_execute(
+                crate::setup::broker_provider(name, endpoint, false),
+                installation,
+                &config,
+                non_interactive,
+                &mut quiet,
+            )?;
+            if status != ExitCode::SUCCESS {
+                quiet.clear();
+                status = auth_execute(
+                    crate::setup::broker_provider(name, endpoint, true),
+                    installation,
+                    &config,
+                    non_interactive,
+                    &mut quiet,
+                )?;
+            }
+            if status != ExitCode::SUCCESS {
+                return Ok(status);
+            }
+            outcome["failed_step"] = "broker_login".into();
+            quiet.clear();
+            let status = auth_execute(
+                crate::setup::broker_login(name, *device),
+                installation,
+                &config,
+                non_interactive,
+                &mut quiet,
+            )?;
+            outcome["broker"] = serde_json::json!({
+                "provider": name, "endpoint": endpoint, "signed_in": status == ExitCode::SUCCESS,
+            });
+            if status != ExitCode::SUCCESS {
+                return Ok(status);
+            }
+        }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
