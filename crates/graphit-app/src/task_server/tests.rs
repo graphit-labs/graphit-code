@@ -273,6 +273,8 @@ pub(crate) fn fixture_with_reference_permissions(
                 Permission::Read(Module::Memory),
                 Permission::MutateUser,
                 Permission::WriteMemory,
+                Permission::Read(Module::Task),
+                Permission::WriteTask,
             ],
             imported_reads: false,
         });

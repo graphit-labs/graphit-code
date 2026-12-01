@@ -85,7 +85,7 @@ async fn contexts_admit_each_retained_native_scope_and_echo_exact_path_and_curre
 }
 
 #[tokio::test]
-async fn second_project_denial_returns_no_partial_contexts_and_sibling_remains_readable() {
+async fn second_project_denial_lists_only_the_granted_project_and_sibling_remains_readable() {
     let (_temp, tasks, raw) = browser_workspace_fixture(None, Duration::from_secs(5));
     let fixture = Fixture::with_tasks(policy(), Some((tasks, raw))).await;
     let cookie = fixture.login().await;
@@ -96,6 +96,9 @@ async fn second_project_denial_returns_no_partial_contexts_and_sibling_remains_r
         fixture.issuer.project_started.notified().await;
         fixture.issuer.project_grant.store(false, Ordering::Release);
         fixture.issuer.release_project.notify_one();
+        // The third selection is asked too, and is denied like the second.
+        fixture.issuer.project_started.notified().await;
+        fixture.issuer.release_project.notify_one();
     };
     let (response, ()) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(
@@ -105,12 +108,12 @@ async fn second_project_denial_returns_no_partial_contexts_and_sibling_remains_r
     })
     .await
     .unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let error = response.json::<Value>().await.unwrap();
-    assert_eq!(error["error"]["code"], "project_access_denied");
-    assert!(error.get("contexts").is_none() && error.get("current").is_none());
-    assert!(error.get("projects").is_none());
-    assert_eq!(fixture.issuer.project_calls.load(Ordering::SeqCst), 2);
+    // Grants are per project: the denied one is left out, names included.
+    assert_eq!(response.status(), StatusCode::OK);
+    let listed = response.json::<Value>().await.unwrap();
+    assert_eq!(listed["contexts"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["current"], listed["contexts"][0]);
+    assert_eq!(fixture.issuer.project_calls.load(Ordering::SeqCst), 3);
     fixture.issuer.hold_project.store(false, Ordering::Release);
     fixture.issuer.project_grant.store(true, Ordering::Release);
     let sibling = fixture.task_read(&cookie, "context", json!({})).await;
