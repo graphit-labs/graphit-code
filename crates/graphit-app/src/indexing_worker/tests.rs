@@ -314,6 +314,26 @@ async fn probe_scan_and_index_checks_run_through_the_ssh_path() {
     assert_eq!(unmarked.outcome, "succeeded");
     assert_eq!(unmarked.result.unwrap()["branch_status"], "no_marker");
 
+    // An index job's checkout has the branch checked out at the job's commit, so the daemon
+    // reads the branch as the project version; it is independent of the cache's refs.
+    let checkout = dir.path().join("checkout");
+    {
+        let repo = worker
+            .cache
+            .lock("01J9ZQ6M3V8Y5G2K7T4R1N0REP")
+            .await
+            .unwrap();
+        repo.checkout(&checkout, "feature/x", &main, &cancel)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        git(&checkout, &["symbolic-ref", "HEAD"]),
+        "refs/heads/feature/x"
+    );
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), main);
+    assert!(checkout.join(".graphit/project.json").is_file());
+
     // Job directories are removed and the clone stays cached.
     let jobs = dir.path().join("work_dir/jobs");
     assert!(std::fs::read_dir(&jobs).map_or(true, |mut d| d.next().is_none()));

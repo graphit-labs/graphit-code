@@ -1,10 +1,11 @@
-//! An `index` job runs the daemon's own pipeline on a detached worktree.
+//! An `index` job runs the daemon's own pipeline on a checkout of the job's commit.
 //!
 //! The job gets its own installation (`jobs/<id>/state`), so nothing it builds reaches the
 //! worker's inventory, UI or Now. That installation is connected to the Broker exactly like
 //! a Broker-connected daemon: a provider with the Broker's endpoint whose embeddings and
 //! rerank go through the Broker, and a profile whose Broker key is the job token. The job
-//! daemon (`graphit daemon foreground`, with the branch as the explicit version) indexes AST
+//! daemon (`graphit daemon foreground` on a checkout with the branch checked out, so the branch
+//! is the project version) indexes AST
 //! and Knowledge, embeds through the Broker when it serves embeddings, and publishes with
 //! the daemon's own native publication. Its `PATH` holds only `git` and `graphit`, so it
 //! never runs Docker (no SCIP) or other repository tooling.
@@ -46,7 +47,6 @@ pub(crate) struct JobDaemon {
     task: tokio::task::JoinHandle<()>,
     state: PathBuf,
     src: PathBuf,
-    branch: String,
 }
 
 impl Worker {
@@ -78,7 +78,8 @@ impl Worker {
             ("modules.hooks", json!(false)),
             ("modules.sync", json!(false)),
             ("modules.dream", json!(false)),
-            ("modules.daemon_ui", json!(false)),
+            // Index for the Broker without appearing in its inventory or Now.
+            ("broker.presence", json!(false)),
         ];
         if allow_loopback_http {
             settings.push(("broker.allow_loopback_http", json!(true)));
@@ -220,8 +221,6 @@ impl Worker {
             "--json".into(),
             "--global-dir".into(),
             daemon.state.clone().into_os_string(),
-            "--project-version".into(),
-            daemon.branch.clone().into(),
         ];
         argv.extend(args.iter().map(OsString::from));
         let request = graphit_process::Request {
@@ -266,13 +265,12 @@ impl Worker {
         }
     }
 
-    /// Starts the job daemon on the worktree with `branch` as the explicit version.
+    /// Starts the job daemon on the checkout; its branch is the project version.
     pub(crate) fn start_daemon(
         &self,
         job_dir: &Path,
         state: &Path,
         src: &Path,
-        branch: &str,
     ) -> Result<JobDaemon, StepError> {
         let bin = self.job_path(job_dir).map_err(step("job_setup_failed"))?;
         let log =
@@ -283,8 +281,6 @@ impl Worker {
                 "--non-interactive",
                 "--global-dir",
                 &state.to_string_lossy(),
-                "--project-version",
-                branch,
                 "daemon",
                 "foreground",
             ]
@@ -319,7 +315,6 @@ impl Worker {
             task,
             state: state.to_owned(),
             src: src.to_owned(),
-            branch: branch.to_owned(),
         })
     }
 

@@ -8,7 +8,8 @@
 //!
 //! Git runs as the system `git` with OpenSSH and the worker's own key ([`git`]). Each
 //! repository has a bare clone in the worker's cache ([`cache`]). An `index` job indexes a
-//! detached worktree with the daemon's own pipeline in an isolated installation and
+//! checkout of the job's commit, on its branch, with the daemon's own pipeline in an isolated
+//! installation and
 //! publishes with the job's token ([`index_run`]).
 mod broker;
 mod cache;

@@ -285,7 +285,7 @@ impl Worker {
                 code: "job_setup_failed",
                 message: e.to_string(),
             })?;
-            if let Err(error) = repo.add_worktree(&src, commit, cancel).await {
+            if let Err(error) = repo.checkout(&src, branch, commit, cancel).await {
                 let _ = std::fs::remove_dir_all(&job_dir);
                 return Err(error.into());
             }
@@ -295,7 +295,7 @@ impl Worker {
         let result = async {
             self.prepare_installation(&state, job, &token, allow_loopback)?;
             log.line(format!("indexing {branch} at {commit}"));
-            let daemon = self.start_daemon(&job_dir, &state, &src, branch)?;
+            let daemon = self.start_daemon(&job_dir, &state, &src)?;
             let outcome = async {
                 let deadline = Instant::now() + self.settings.job_timeout;
                 let embeddings = self.wait_indexed(&daemon, deadline, cancel).await?;
@@ -330,9 +330,6 @@ impl Worker {
             outcome
         }
         .await;
-        if let Ok(repo) = self.cache.lock(&job.repository.id).await {
-            repo.remove_worktree(&src, cancel).await;
-        }
         if result.is_err()
             && let Ok(log_text) = std::fs::read_to_string(job_dir.join("daemon.log"))
         {

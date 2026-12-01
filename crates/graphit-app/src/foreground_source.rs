@@ -289,6 +289,27 @@ pub(super) fn inventory_network_limits(policy: &HubResourcePolicy) -> io::Result
     })
 }
 
+/// The Broker provider this installation publishes its inventory and Now presence to: the
+/// active provider when it has a Broker, unless `broker.presence` is `false` (indexing job
+/// daemons, which index for the Broker without appearing in it).
+fn presence_provider<'a>(
+    provider: Option<&'a ProviderRecord>,
+    config: &ConfigSnapshot,
+) -> io::Result<Option<&'a ProviderRecord>> {
+    if config
+        .get::<bool>(&ConfigKey::new("broker.presence")?)?
+        .is_some_and(|enabled| !enabled)
+    {
+        return Ok(None);
+    }
+    Ok(provider.filter(|provider| {
+        !matches!(
+            provider.config().kind,
+            ProviderKind::Local { broker: None, .. }
+        )
+    }))
+}
+
 fn inventory_client(
     provider: &ProviderRecord,
     config: &ConfigSnapshot,
@@ -395,12 +416,17 @@ impl ForegroundSource {
                 });
             }
         }
-        if let Some(provider) = provider.as_ref().filter(|provider| {
-            !matches!(
-                provider.config().kind,
-                ProviderKind::Local { broker: None, .. }
-            )
-        }) {
+        let presence = match presence_provider(provider.as_ref(), config) {
+            Ok(presence) => presence,
+            Err(error) => {
+                return Err(ForegroundFailure {
+                    error,
+                    owner: Some(Box::new(owner)),
+                    service: None,
+                });
+            }
+        };
+        if let Some(provider) = presence {
             let client = match inventory_client(provider, config, &owner.policy) {
                 Ok(client) => client,
                 Err(error) => {
@@ -1887,12 +1913,7 @@ impl ForegroundSource {
             {
                 owner.projects = Some(Arc::clone(&projects));
             }
-            if let Some(provider) = publication.filter(|provider| {
-                !matches!(
-                    provider.config().kind,
-                    ProviderKind::Local { broker: None, .. }
-                )
-            }) {
+            if let Some(provider) = presence_provider(publication, config)? {
                 owner.now = Some(ForegroundNow::new(
                     Arc::clone(&owner.auth),
                     Arc::clone(&projects),
@@ -2335,15 +2356,10 @@ impl ForegroundSource {
         config: &ConfigSnapshot,
     ) -> io::Result<(Option<String>, Option<io::Error>)> {
         let provider = active_provider(installation, config, original)?;
-        let Some(provider) = provider.filter(|provider| {
-            !matches!(
-                provider.config().kind,
-                ProviderKind::Local { broker: None, .. }
-            )
-        }) else {
+        let Some(provider) = presence_provider(provider.as_ref(), config)? else {
             return Ok((None, None));
         };
-        let client = inventory_client(&provider, config, &self.policy)?;
+        let client = inventory_client(provider, config, &self.policy)?;
         match publish_maintained_inventory(
             &client,
             &self.auth,

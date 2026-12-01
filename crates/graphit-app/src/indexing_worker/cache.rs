@@ -3,8 +3,8 @@
 //!
 //! ```text
 //! work_dir/cache/<repo_id>.git   bare clone shared by the worker's jobs
-//! work_dir/cache/<repo_id>.lock  held for every fetch or worktree change
-//! work_dir/jobs/<job_id>/        a job's detached worktree and state (removed after it)
+//! work_dir/cache/<repo_id>.lock  held for every fetch or checkout
+//! work_dir/jobs/<job_id>/        a job's checkout and state (removed after it)
 //! ```
 use super::{
     git::{GitError, GitSettings},
@@ -340,50 +340,63 @@ impl Locked<'_> {
         }
     }
 
-    /// A detached worktree of `commit` at `path`.
-    pub async fn add_worktree(
+    /// A checkout of `commit` at `path` with `branch` checked out, so the daemon reads the
+    /// branch as the project version. It is a clone sharing the cache's objects (no copy),
+    /// independent of the cache's refs, so fetches never collide with a running job.
+    pub async fn checkout(
         &self,
         path: &Path,
+        branch: &str,
         commit: &str,
         cancel: &Cancellation,
     ) -> Result<(), GitError> {
-        self.git(
+        let git = &self.cache.git;
+        let dir = self.dir();
+        // The cache is the worker's own: the file transport is allowed for this clone only.
+        git.run(
+            &self.cache.root,
+            None,
             &[
-                OsStr::new("worktree"),
-                OsStr::new("add"),
+                OsStr::new("-c"),
+                OsStr::new("protocol.file.allow=always"),
+                OsStr::new("clone"),
                 OsStr::new("-q"),
-                OsStr::new("--detach"),
+                OsStr::new("--shared"),
+                OsStr::new("--no-checkout"),
+                OsStr::new("--no-tags"),
+                OsStr::new("--"),
+                dir.as_os_str(),
                 path.as_os_str(),
+            ],
+            LOCAL,
+            cancel,
+        )
+        .await?;
+        let branch_arg = format!("refs/heads/{branch}");
+        git.run(
+            path,
+            None,
+            &[OsStr::new("check-ref-format"), OsStr::new(&branch_arg)],
+            LOCAL,
+            cancel,
+        )
+        .await?;
+        git.run(
+            path,
+            None,
+            &[
+                OsStr::new("checkout"),
+                OsStr::new("-q"),
+                OsStr::new("-B"),
+                OsStr::new(branch),
                 OsStr::new(commit),
+                OsStr::new("--"),
             ],
             LOCAL,
             cancel,
         )
         .await?;
         Ok(())
-    }
-
-    /// Removes the worktree at `path` and forgets worktrees whose directories are gone.
-    pub async fn remove_worktree(&self, path: &Path, cancel: &Cancellation) {
-        let _ = self
-            .git(
-                &[
-                    OsStr::new("worktree"),
-                    OsStr::new("remove"),
-                    OsStr::new("--force"),
-                    path.as_os_str(),
-                ],
-                LOCAL,
-                cancel,
-            )
-            .await;
-        let _ = std::fs::remove_dir_all(path);
-        let _ = self.prune_worktrees(cancel).await;
-    }
-    pub async fn prune_worktrees(&self, cancel: &Cancellation) -> Result<(), GitError> {
-        self.git(&Self::os(&["worktree", "prune"]), LOCAL, cancel)
-            .await
-            .map(|_| ())
     }
     /// Deletes this repository's clone, after corruption.
     pub fn discard(&self) {
