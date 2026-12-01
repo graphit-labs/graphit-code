@@ -195,8 +195,13 @@ streamable HTTP behind HTTPS and signed in through a Graphit Broker (see
 3. Sign in when the client opens the Broker page. Each request then runs with that user's
    permissions.
 
-What web agents get: every Graphit tool their account may use, and the instructions above
-(ChatGPT reads the first 512 characters as the summary; Graphit's first paragraph stands alone).
+What web agents get: the instructions above (ChatGPT reads the first 512 characters as the
+summary; Graphit's first paragraph stands alone) and the tools, run with the same rights as the
+signed-in user has in the web UI: the Broker decides each project and module per call, so a user
+reads and writes only the projects the Broker grants. Today a web agent can list `projects`, read
+tasks (`task_find`, `task_get`) and read and write Memory (`memory_search`, `memory_get`,
+`memory_save`, `memory_delete`, project or USER scope); the other tools answer
+`tool_unavailable_for_broker_callers` until they gain a Broker-mode path.
 What they cannot get: hooks (no per-session context injection), skill files, helper subagents and
 project instruction files. They also cannot reach a daemon on `localhost`; the endpoint must be
 public.

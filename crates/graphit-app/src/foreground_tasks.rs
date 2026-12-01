@@ -41,6 +41,8 @@ pub(crate) struct McpOAuthConfig {
     pub resource: String,
     pub issuer: String,
     pub verifier: Arc<BrokerVerifier>,
+    /// The Broker provider name, for the incoming principal of each web MCP caller.
+    pub provider: String,
 }
 
 #[derive(Deserialize)]
@@ -363,6 +365,7 @@ impl ForegroundTasks {
                         resource: resource.to_owned(),
                         issuer: service.endpoint.clone(),
                         verifier: Arc::clone(&verifier),
+                        provider: name.clone(),
                     });
                 }
                 providers.push((name.clone(), verifier));
@@ -457,6 +460,10 @@ impl ForegroundTasks {
     /// The first Broker provider that names a public MCP resource.
     pub(crate) fn mcp_oauth(&self) -> Option<&McpOAuthConfig> {
         self.mcp_oauth.as_ref()
+    }
+    /// The Broker project-access decision the web UI uses, shared with web MCP callers.
+    pub(crate) fn backend(&self) -> Arc<BrokerProjectAccess> {
+        Arc::clone(&self.backend)
     }
     pub(crate) fn ui_url(&self) -> &str {
         &self.ui_url

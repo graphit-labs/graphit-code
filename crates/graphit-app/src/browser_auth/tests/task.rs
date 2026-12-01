@@ -5,7 +5,7 @@ use crate::task_server::{
 };
 use graphit_auth::broker::project_access::{BrokerProjectAccess, ProjectAccessPolicy};
 
-pub(super) fn backend(endpoint: &str) -> BrokerProjectAccess {
+pub(crate) fn backend(endpoint: &str) -> BrokerProjectAccess {
     BrokerProjectAccess::new(
         ProjectAccessPolicy {
             endpoint,
