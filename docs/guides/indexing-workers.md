@@ -122,12 +122,13 @@ The worker runs the system `git`, which runs OpenSSH, as the daemon's user.
 - **Host keys** are checked strictly on every connection
   (`StrictHostKeyChecking=yes`, `UserKnownHostsFile=<known_hosts_file>`): there is no trust on
   first use. An unknown or changed host key fails the job at once with `host_key_unknown` or
-  `host_key_changed`.
+  `host_key_changed`. OpenSSH also trusts the system-wide `/etc/ssh/ssh_known_hosts`.
 - **No prompts:** `BatchMode=yes`, so a key with a passphrase fails with `git_auth_failed`.
   Options given on the command line win over any ssh config.
 - **Environment:** every call starts from an empty environment with `HOME`, `PATH`,
-  `GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`,
-  `GIT_LFS_SKIP_SMUDGE=1` and `GIT_SSH_COMMAND`.
+  `LC_ALL=C`, `GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS=/bin/false`, `SSH_ASKPASS=/bin/false`,
+  `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_LFS_SKIP_SMUDGE=1` and
+  `GIT_SSH_COMMAND`.
 - **Only SSH:** `-c protocol.allow=never -c protocol.ssh.allow=always` blocks `file://`, `ext::`
   and local paths; hooks (`core.hooksPath=/dev/null`), fsmonitor and submodules are off. The
   repository URL from the Broker is checked again: SSH or scp form, no leading `-`, and the host
