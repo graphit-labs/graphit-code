@@ -299,14 +299,23 @@ pub(super) async fn execute<'a>(
             let Some((id, version)) = &selected.imported else {
                 continue;
             };
-            if let Some(selection) = crate::remote_native_mount::Selection::capture(
+            if let Some(selection) = crate::remote_native_mount::Selection::select(
                 read,
                 graphit_hub::ArtifactType::Knowledge,
                 original,
                 registry,
                 id,
                 version,
+                selected.published.as_ref(),
+                resources.auth.issuer(),
+                resources.native_http,
+                resources.native_allow_loopback_http,
+                crate::native_publication::metadata_limits(
+                    resources.policy.content,
+                    registry.limits().projection(),
+                ),
             )
+            .await
             .map_err(|cause| io_failure(io::Error::other(cause)))?
             {
                 remote_selections.push((ContextKind::Knowledge, index, selection));
@@ -320,14 +329,23 @@ pub(super) async fn execute<'a>(
             let Some((id, version)) = &selected.imported else {
                 continue;
             };
-            if let Some(selection) = crate::remote_native_mount::Selection::capture(
+            if let Some(selection) = crate::remote_native_mount::Selection::select(
                 read,
                 graphit_hub::ArtifactType::Ast,
                 original,
                 registry,
                 id,
                 version,
+                selected.published.as_ref(),
+                resources.auth.issuer(),
+                resources.native_http,
+                resources.native_allow_loopback_http,
+                crate::native_publication::metadata_limits(
+                    source.policy().content,
+                    registry.limits().projection(),
+                ),
             )
+            .await
             .map_err(|cause| io_failure(io::Error::other(cause)))?
             {
                 remote_selections.push((ContextKind::Ast, index, selection));

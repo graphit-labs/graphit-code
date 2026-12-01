@@ -219,14 +219,23 @@ pub(super) async fn read(
             .as_ref()
             .ok_or_else(|| invalid("selected_context_changed"))?;
         let registry = &source.policy().registry;
-        let remote = crate::remote_native_mount::Selection::capture(
+        let remote = crate::remote_native_mount::Selection::select(
             read,
             graphit_hub::ArtifactType::Ast,
             context.original,
             registry,
             id,
             version,
+            selected.published.as_ref(),
+            issuer,
+            r.native_http,
+            r.native_allow_loopback_http,
+            crate::native_publication::metadata_limits(
+                source.policy().content,
+                registry.limits().projection(),
+            ),
         )
+        .await
         .map_err(io::Error::other)?;
         if let Some(remote) = remote {
             let lease = issuer

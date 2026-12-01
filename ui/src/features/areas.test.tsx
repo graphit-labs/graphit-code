@@ -146,6 +146,32 @@ describe('Live search', () => {
     expect(await screen.findByText('Where are refunds retried?')).toBeInTheDocument()
   })
 
+  it('starts from a Hub release published on a Broker, without installing it', async () => {
+    const user = userEvent.setup()
+    const { router } = renderApp('/live?hub=knowledge:payments%2Fdocs@2026.11.1&provider=company&producer=01KSH1CRFFG8Z74B5ZS78WW808')
+    const sources = await screen.findByRole('group', { name: 'Systems to search' })
+    const context = within(sources).getByRole('checkbox', { name: /payments\/docs/ })
+    expect(context).toBeChecked()
+    expect(within(sources).getByText('Published on company · read without installing')).toBeInTheDocument()
+    await user.click(within(sources).getByRole('checkbox', { name: /graphit-broker/ }))
+    await user.type(screen.getByRole('textbox', { name: 'Question' }), 'How are refunds documented?')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/live\/./))
+    expect(await screen.findByText('How are refunds documented?')).toBeInTheDocument()
+  })
+
+  it('offers a published Hub release in Broker mode', async () => {
+    localStorage.setItem('graphit.mock.mode', 'broker')
+    const user = userEvent.setup()
+    const { router } = renderApp('/live?hub=knowledge:billing@2.0.0&provider=company&producer=01KSH1CRFFG8Z74B5ZS78WW808')
+    const sources = await screen.findByRole('group', { name: 'Systems to search' })
+    expect(within(sources).getByRole('checkbox', { name: /billing/ })).toBeChecked()
+    expect(within(sources).getByRole('checkbox', { name: /payments/ })).not.toBeChecked()
+    await user.type(screen.getByRole('textbox', { name: 'Question' }), 'Who owns invoices?')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/live\/./))
+  })
+
   it('says when a search ended with a restart', async () => {
     renderApp('/live/missing')
     expect(await screen.findByText('This search has ended')).toBeInTheDocument()

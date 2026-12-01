@@ -60,6 +60,7 @@ fn create(id: &str, sources: &[&str], model: &str) -> CreateRequest {
                 project_version: "main".into(),
             })
             .collect(),
+        contexts: Vec::new(),
         binding: NativeBinding::Claude,
         model: model.into(),
         title: None,
@@ -288,4 +289,61 @@ async fn failures_cancel_and_close_are_recorded_and_bad_requests_are_refused() {
         none.create(create("n1", &["P1"], "sonnet"), resolve),
         Err(LiveLocalError::NoAgent)
     ));
+}
+
+fn context(source: &str, provider: Option<&str>, producer: Option<&str>) -> ArtifactSelection {
+    ArtifactSelection {
+        source: source.into(),
+        project_id: producer.map(str::to_owned),
+        instance_id: provider.map(str::to_owned),
+        project_kind: None,
+        artifact_type: "knowledge".into(),
+        id: "payments/docs".into(),
+        version: "2026.11.1".into(),
+    }
+}
+
+#[tokio::test]
+async fn hub_contexts_installed_or_published_are_offered_to_the_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = fake_agent(dir.path(), ANSWER);
+    let live = live(program.clone());
+    let resolve = |s: &ProjectSelection| Some(source(dir.path(), &s.project_id));
+    let mut request = create("c1", &["P1"], "sonnet");
+    request.contexts = vec![
+        context("hub", None, None),
+        context(
+            "published",
+            Some("company"),
+            Some("01KSH1CRFFG8Z74B5ZS78WW808"),
+        ),
+    ];
+    let session = live.create(request, resolve).unwrap();
+    assert_eq!(session.artifacts.len(), 3);
+    assert_eq!(session.artifacts[2].source, "published");
+    settled(&live, "c1", 1).await;
+    let all = std::fs::read_to_string(program.with_extension("args")).unwrap();
+    assert!(
+        all.contains("docs set payments/docs@2026.11.1, installed here"),
+        "{all}"
+    );
+    assert!(
+        all.contains(r#"published on company (read without installing): pass `project: "payments/docs@2026.11.1"` and `published: {"provider": "company", "producer": "01KSH1CRFFG8Z74B5ZS78WW808"}`"#),
+        "{all}"
+    );
+
+    // A context names a Hub release: a published one needs its provider and producer.
+    for bad in [
+        context("published", Some("company"), None),
+        context("published", None, Some("01KSH1CRFFG8Z74B5ZS78WW808")),
+        context("hub", Some("company"), None),
+        context("project", None, None),
+    ] {
+        let mut request = create("c2", &["P1"], "sonnet");
+        request.contexts = vec![bad];
+        assert!(matches!(
+            live.create(request, resolve),
+            Err(LiveLocalError::Invalid)
+        ));
+    }
 }

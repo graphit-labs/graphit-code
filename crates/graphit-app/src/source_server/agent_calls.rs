@@ -137,6 +137,16 @@ impl SourceServer {
             return Ok(invalid(code).into());
         }
         let project = take_str(&mut args, "project");
+        if let Some(published) = args.remove("published") {
+            // A published release names itself (`id@version`); it is never resolved locally.
+            let Some((id, version)) = project.as_deref().and_then(|p| p.rsplit_once('@')) else {
+                return Ok(invalid("published_needs_id_at_version").into());
+            };
+            return Ok(self
+                .call_published(entry, args, id, version, published, context)
+                .await
+                .unwrap_or_else(|code| invalid(code).into()));
+        }
         let selected = match self.select(project.as_deref()) {
             Ok(selected) => selected,
             Err(code) => return Ok(invalid(code).into()),
@@ -146,6 +156,161 @@ impl SourceServer {
             Err(Ok(code)) => Ok(invalid(code).into()),
             Err(Err(error)) => Err(error),
         }
+    }
+
+    /// An AST or Knowledge read of a release published on a Broker provider and not installed:
+    /// the same imported reads the web UI makes with `published`, resolved from the provider's
+    /// catalogue with the caller's HubRead service. Live and connected agents read remote
+    /// projects this way without installing them.
+    async fn call_published(
+        &self,
+        entry: &Entry,
+        mut args: Args,
+        id: &str,
+        version: &str,
+        published: Value,
+        context: McpRequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, &'static str> {
+        use crate::graph_server::BrowserOperation as Ast;
+        let headers = context
+            .extensions
+            .get::<Parts>()
+            .map(|parts| parts.headers.clone())
+            .ok_or("native_credentials_required")?;
+        let ast_source = json!({"id": id, "version": version, "published": published});
+        let knowledge_source =
+            json!({"kind": "imported_knowledge", "artifact": {"id": id, "version": version}});
+        let mut out = Args::new();
+        let ast = |operation: Ast, body: Value| (Some(operation), body);
+        let (operation, body) = match entry.name {
+            catalog::AST_SEARCH => {
+                move_key(&mut args, &mut out, "query", "query");
+                move_key(&mut args, &mut out, "mode", "mode");
+                move_key(&mut args, &mut out, "limit", "k");
+                ast(
+                    Ast::ImportedSearch,
+                    json!({"source": ast_source, "search": out}),
+                )
+            }
+            catalog::AST_QUERY => {
+                move_key(&mut args, &mut out, "cypher", "query");
+                move_key(&mut args, &mut out, "params", "parameters");
+                ast(
+                    Ast::Imported(crate::graph_server::Operation::Query),
+                    json!({"source": ast_source, "query": out}),
+                )
+            }
+            catalog::AST_SCHEMA => {
+                let operation = if args.remove("sample") == Some(Value::Bool(true)) {
+                    crate::graph_server::Operation::Sample
+                } else {
+                    crate::graph_server::Operation::Schema
+                };
+                ast(Ast::Imported(operation), json!({"source": ast_source}))
+            }
+            catalog::AST_SOURCE => {
+                move_key(&mut args, &mut out, "path", "path");
+                move_key(&mut args, &mut out, "entity", "entity");
+                move_key(&mut args, &mut out, "pattern", "pattern");
+                if let Value::Object(lines) = lines_selectors(&mut args) {
+                    out.extend(lines);
+                }
+                ast(
+                    Ast::ImportedSource,
+                    json!({"source": ast_source, "input": out}),
+                )
+            }
+            catalog::AST_NEIGHBORHOOD => {
+                move_key(&mut args, &mut out, "label", "anchor_label");
+                if let Some(key) = args.remove("key") {
+                    out.insert("anchor_key".into(), json!({"type":"string","value":key}));
+                }
+                move_key(&mut args, &mut out, "relationship", "relationship");
+                move_key(&mut args, &mut out, "direction", "direction");
+                out.insert(
+                    "limit".into(),
+                    args.remove("limit").unwrap_or_else(|| json!(20)),
+                );
+                ast(
+                    Ast::Imported(crate::graph_server::Operation::Neighborhood),
+                    json!({"source": ast_source, "neighborhood": out}),
+                )
+            }
+            catalog::KNOWLEDGE_SEARCH => {
+                move_key(&mut args, &mut out, "query", "query");
+                out.insert(
+                    "mode".into(),
+                    args.remove("mode").unwrap_or_else(|| json!("fts")),
+                );
+                move_key(&mut args, &mut out, "limit", "page_size");
+                (
+                    None,
+                    json!({"operation": "imported_knowledge_search", "input": {
+                    "source": knowledge_source, "search": out, "published": published}}),
+                )
+            }
+            catalog::KNOWLEDGE_GET => {
+                let slug = take_str(&mut args, "slug").ok_or("slug_required")?;
+                (
+                    None,
+                    json!({"operation": "imported_knowledge_page", "input": {
+                    "source": knowledge_source, "slug": slug, "published": published}}),
+                )
+            }
+            catalog::KNOWLEDGE_LIST => (
+                None,
+                json!({"operation": "imported_knowledge_heads", "input": {
+                    "source": knowledge_source, "published": published}}),
+            ),
+            _ => return Err("published_unsupported_for_tool"),
+        };
+        let cancel = Cancellation::default();
+        let _guard = CancelOnDrop(cancel.clone());
+        let bytes = match operation {
+            Some(operation) => self
+                .graph_server()
+                .read_published(&headers, operation, body, self, &cancel)
+                .await
+                .map_err(|_| "published_read_failed")?,
+            None => self
+                .read_published_knowledge(&headers, body, &cancel)
+                .await
+                .map_err(|_| "published_read_failed")?,
+        };
+        let value: Value = serde_json::from_slice(&bytes).map_err(|_| "published_read_failed")?;
+        Ok(crate::mcp_output::typed(value).into())
+    }
+    /// The web UI's imported Knowledge read (`/api/knowledge/imported/*`) for an MCP caller.
+    async fn read_published_knowledge(
+        &self,
+        headers: &axum::http::HeaderMap,
+        body: Value,
+        cancel: &Cancellation,
+    ) -> io::Result<Vec<u8>> {
+        let operation = body["operation"].as_str().unwrap_or_default().to_owned();
+        let input = serde_json::to_vec(&json!({"input": body["input"]}))?;
+        let caller = self
+            .graph_server()
+            .mcp_caller(headers)
+            .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
+        let tasks = self.task_server().map_err(io::Error::other)?;
+        let deadline = Instant::now() + self.0.policy.timeout;
+        let original = RequestContext::new(self.0.policy.content, cancel, deadline)
+            .map_err(io::Error::other)?;
+        let arguments = crate::reference_explorer::parse(&input, self.0.policy.content, &operation)
+            .map_err(|code| io::Error::new(io::ErrorKind::InvalidInput, code))?;
+        let snapshot = tasks
+            .record_snapshot()
+            .map_err(|_| io::Error::other("record snapshot unavailable"))?;
+        crate::reference_explorer::read(
+            tasks.record_resources(&snapshot),
+            arguments,
+            &caller,
+            &original,
+            || tasks.memory_model(),
+        )
+        .await
+        .map_err(|_| io::Error::other("published Knowledge read failed"))
     }
 
     async fn call_mapped(

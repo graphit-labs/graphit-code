@@ -73,8 +73,10 @@ choosing among the models that agent lists. When that agent has no headless mode
 installed, the Live page says so and names the agents that can. It never edits anything: the agent
 gets Graphit's read-only tools and refused edits (see
 [Agent integration](agents-integration.md#headless-runs-live-search-ask-dream-and-role-runs)).
-Searches last until the daemon restarts. An agent connected over MCP can run the same job itself
-with the `live-search` prompt.
+Searches last until the daemon restarts. Besides projects, a search can read a Hub code index or docs
+set: *Ask with Live search* on a Hub release starts one with it picked, and a release published on
+your Broker but not installed here is read in place, without installing it. An agent connected over
+MCP can run the same job itself with the `live-search` prompt.
 
 The UI shows only what this daemon offers: Hub and Ask appear with a Broker account, and Status
 shows indexing and models for local daemons. It works offline, in English and Brazilian Portuguese

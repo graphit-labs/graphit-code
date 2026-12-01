@@ -76,6 +76,22 @@ pub(crate) fn selection(source: &SourceRef) -> ArtifactSelection {
     }
 }
 
+/// Whether `selected` names `source`: installed here, or published by its producer (the
+/// provider was checked when the release was resolved with that provider's HubRead).
+pub(crate) fn names(selected: &ArtifactSelection, source: &SourceRef) -> bool {
+    let installed = selection(source);
+    if selected.source == "published" {
+        *selected
+            == ArtifactSelection {
+                source: selected.source.clone(),
+                instance_id: selected.instance_id.clone(),
+                ..installed
+            }
+    } else {
+        *selected == installed
+    }
+}
+
 pub(crate) fn failure(error: Failure) -> Box<Response> {
     let (status, code) = error.response();
     Box::new((status, Json(serde_json::json!({"error":{"code":code}}))).into_response())

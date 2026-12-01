@@ -28,6 +28,8 @@ pub(crate) struct ContextSelection<'a> {
     pub(crate) selection: &'a ArtifactSelection,
     pub(crate) source: SourceKey,
     pub(crate) imported: Option<(ArtifactId, ConcreteVersion)>,
+    /// Where `imported` is published when it is read without being installed.
+    pub(crate) published: Option<crate::remote_native_mount::published::Published>,
     pub(crate) project_index: Option<usize>,
 }
 
@@ -66,6 +68,7 @@ pub(crate) fn select_contexts<'a>(
         if selection.artifact_type != "knowledge" {
             return Err(invalid());
         }
+        let mut published = None;
         let (source, project_index, imported) = match selection.source.as_str() {
             "project" => {
                 if selection.project_id.as_deref() != Some(selection.id.as_str())
@@ -102,6 +105,24 @@ pub(crate) fn select_contexts<'a>(
                     io::Error::new(kind, code)
                 })?;
                 (SourceKey::ProjectKnowledge, Some(index), None)
+            }
+            "published" => {
+                // Resolved from the provider's catalogue when read; never installed here.
+                published = Some(
+                    crate::remote_native_mount::published::Published::from_selection(selection)
+                        .ok_or_else(invalid)?,
+                );
+                let id = ArtifactId::new(&selection.id, resources.policy.role_reference)
+                    .map_err(|_| invalid())?;
+                let version =
+                    ConcreteVersion::new(&selection.version, resources.policy.role_reference)
+                        .map_err(|_| invalid())?;
+                resources
+                    .policy
+                    .imported_knowledge
+                    .as_ref()
+                    .ok_or_else(unavailable)?;
+                (imported_source(selection), None, Some((id, version)))
             }
             "hub" => {
                 let id = ArtifactId::new(&selection.id, resources.policy.role_reference)
@@ -140,17 +161,7 @@ pub(crate) fn select_contexts<'a>(
                 {
                     return Err(denied());
                 }
-                (
-                    SourceKey::ImportedKnowledge {
-                        artifact: ArtifactSelector {
-                            id: selection.id.clone(),
-                            version: selection.version.clone(),
-                            context_alias: None,
-                        },
-                    },
-                    None,
-                    Some((id, version)),
-                )
+                (imported_source(selection), None, Some((id, version)))
             }
             _ => return Err(invalid()),
         };
@@ -158,10 +169,21 @@ pub(crate) fn select_contexts<'a>(
             selection,
             source,
             imported,
+            published,
             project_index,
         });
     }
     Ok(selected)
+}
+
+fn imported_source(selection: &ArtifactSelection) -> SourceKey {
+    SourceKey::ImportedKnowledge {
+        artifact: ArtifactSelector {
+            id: selection.id.clone(),
+            version: selection.version.clone(),
+            context_alias: None,
+        },
+    }
 }
 
 /// Preserve each SDK cursor representation without coercing installation bindings.
@@ -420,7 +442,7 @@ pub(crate) async fn capture_remote_imported<'a>(
 ) -> io::Result<CapturedKnowledgeContext<'a>> {
     if !matches!(selected.source, SourceKey::ImportedKnowledge { .. })
         || opened.selection.source().artifact_type() != ArtifactType::Knowledge
-        || crate::live_agent_catalog::selection(opened.selection.source()) != *selected.selection
+        || !crate::live_agent_catalog::names(selected.selection, opened.selection.source())
     {
         return Err(denied());
     }

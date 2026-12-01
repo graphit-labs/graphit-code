@@ -48,6 +48,11 @@ pub(crate) struct Source {
 pub(crate) struct CreateRequest {
     pub request_id: String,
     pub sources: Vec<ProjectSelection>,
+    /// Hub contexts to read too: installed here (`source: "hub"`), or published on a Broker
+    /// provider and read without installing (`source: "published"`, `instance_id` the provider,
+    /// `project_id` the producing project).
+    #[serde(default)]
+    pub contexts: Vec<ArtifactSelection>,
     pub binding: NativeBinding,
     pub model: String,
     pub title: Option<String>,
@@ -186,6 +191,8 @@ impl LiveLocal {
             || request.sources.is_empty()
             || request.sources.len() > 16
             || request.model.len() > 256
+            || request.contexts.len() > 16
+            || !request.contexts.iter().all(valid_context)
             || request.title.as_deref().is_some_and(|t| !valid(t, 512))
         {
             return Err(LiveLocalError::Invalid);
@@ -230,6 +237,7 @@ impl LiveLocal {
                     id: source.name.clone(),
                     version: source.version.clone(),
                 })
+                .chain(request.contexts.iter().cloned())
                 .collect(),
             title: request.title.clone(),
             model: request.model.clone(),
@@ -418,9 +426,47 @@ impl LiveLocal {
     }
 }
 
+/// A Hub context a session may read: a code index or docs set, installed here or published.
+fn valid_context(context: &ArtifactSelection) -> bool {
+    let text = |value: &str| !value.trim().is_empty() && value.len() <= 512 && !value.contains('@');
+    matches!(context.artifact_type.as_str(), "ast" | "knowledge")
+        && text(&context.id)
+        && !context.version.trim().is_empty()
+        && context.version.len() <= 256
+        && context.project_kind.is_none()
+        && match context.source.as_str() {
+            "hub" => context.instance_id.is_none(),
+            "published" => {
+                context.instance_id.as_deref().is_some_and(text)
+                    && context.project_id.as_deref().is_some_and(text)
+            }
+            _ => false,
+        }
+}
+
+/// How the agent reads one Hub context through the Graphit tools.
+fn context_line(context: &ArtifactSelection) -> String {
+    let kind = if context.artifact_type == "ast" {
+        "code index"
+    } else {
+        "docs set"
+    };
+    let selector = format!("{}@{}", context.id, context.version);
+    match (&context.instance_id, &context.project_id) {
+        (Some(provider), Some(producer)) if context.source == "published" => format!(
+            "{kind} {selector}, published on {provider} (read without installing): pass `project: \"{selector}\"` and `published: {{\"provider\": \"{provider}\", \"producer\": \"{producer}\"}}`"
+        ),
+        _ => format!("{kind} {selector}, installed here: pass `project: \"{selector}\"`"),
+    }
+}
+
 /// The `live-search` job text for the CLI agent: the systems it may read, how the modules fit
 /// together and how to cite sources so the UI can link them.
-pub(crate) fn instructions(sources: &[Source], semantic: bool) -> io::Result<String> {
+pub(crate) fn instructions(
+    sources: &[Source],
+    contexts: &[ArtifactSelection],
+    semantic: bool,
+) -> io::Result<String> {
     use graphit_runtime::{
         instructions::{InstructionValue, InstructionVariable},
         policy_instructions::{FeatureJob, FeatureTransport},
@@ -428,6 +474,7 @@ pub(crate) fn instructions(sources: &[Source], semantic: bool) -> io::Result<Str
     let listed: Vec<String> = sources
         .iter()
         .map(|s| format!("{} (project id {}, version {})", s.name, s.id, s.version))
+        .chain(contexts.iter().map(context_line))
         .collect();
     let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
     crate::agent_service::feature_text(
@@ -462,7 +509,13 @@ async fn run_turn(
     let Some(cwd) = sources.first().map(|s| s.dir.clone()) else {
         return failed(FailureCode::InvalidContext);
     };
-    let instructions = match instructions(sources, (launcher.semantic)()) {
+    let contexts: Vec<ArtifactSelection> = session
+        .artifacts
+        .iter()
+        .filter(|artifact| matches!(artifact.artifact_type.as_str(), "ast" | "knowledge"))
+        .cloned()
+        .collect();
+    let instructions = match instructions(sources, &contexts, (launcher.semantic)()) {
         Ok(text) => text,
         Err(_) => return failed(FailureCode::InvalidContext),
     };

@@ -99,6 +99,7 @@ export const liveHandlers = [
         sources?: Array<{ project_id: string; project_version: string }>
         project?: { project_id: string; project_version: string }
         artifacts?: Array<Record<string, unknown>>
+        contexts?: Array<Record<string, unknown>>
         model: string
         title?: string
         prompt: string
@@ -114,7 +115,10 @@ export const liveHandlers = [
           project: input.sources[0],
           binding: input.binding,
           agent: { source: 'local', type: 'agent', id: 'graphit-live', version: '1' },
-          artifacts: input.artifacts ?? input.sources.map((s) => ({ source: 'local', project_id: s.project_id, type: 'project', id: s.project_id === PROJECT.code ? 'graphit-code' : s.project_id, version: s.project_version })),
+          artifacts: input.artifacts ?? [
+            ...input.sources.map((s) => ({ source: 'local', project_id: s.project_id, type: 'project', id: s.project_id === PROJECT.code ? 'graphit-code' : s.project_id, version: s.project_version })),
+            ...(input.contexts ?? []),
+          ],
           title: input.title ?? null,
           model: input.model,
           state: 'ready',

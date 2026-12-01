@@ -96,6 +96,7 @@ async fn live_ast_project_capture_without_graph_or_index_reads_only_authorized_d
         selection: &selection,
         project_index: Some(0),
         imported: None,
+        published: None,
     };
     let capture = ast::capture_project(
         &selected,
@@ -236,6 +237,7 @@ async fn live_ast_imported_source_opens_current_raw_snapshot_without_project_fal
             artifact.id.clone(),
             installed.original_source.version().clone(),
         )),
+        published: None,
     };
     // Use the admitted SDK to locate the actual Raw dataset, rather than
     // guessing the installed layout or adding a production getter for a test.

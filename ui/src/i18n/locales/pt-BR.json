@@ -1000,7 +1000,9 @@
     "about": "Um agente responde à sua pergunta lendo os sistemas que você escolher: código, documentação, memórias, tarefas e sessões. Ele só lê, e cada passo que dá aparece aqui.",
     "sources": {
       "label": "Sistemas a consultar",
-      "hint": "Escolha um ou mais projetos. O agente pode compará-los."
+      "hint": "Escolha um ou mais projetos. O agente pode compará-los.",
+      "published": "Publicado em {{provider}} · lido sem instalar",
+      "context": "Contexto do Hub"
     },
     "agent": "Agente",
     "agents": {

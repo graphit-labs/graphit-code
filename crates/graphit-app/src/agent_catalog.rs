@@ -386,6 +386,15 @@ pub(crate) mod input {
     type Project = Option<String>;
     /// Opaque cursor from the previous page.
     type Cursor = Option<String>;
+    /// With `project` = `id@version`: read that release where it is published (a Broker
+    /// provider and the producing project id) instead of an installed copy. Nothing is installed.
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct Published {
+        pub provider: String,
+        pub producer: String,
+    }
 
     #[derive(Deserialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]
@@ -565,6 +574,7 @@ pub(crate) mod input {
         pub mode: Option<AstMode>,
         pub limit: Option<u32>,
         pub project: Project,
+        pub published: Option<Published>,
     }
     #[derive(Deserialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]
@@ -573,6 +583,7 @@ pub(crate) mod input {
         pub cypher: String,
         pub params: Option<serde_json::Map<String, Value>>,
         pub project: Project,
+        pub published: Option<Published>,
     }
     #[derive(Deserialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]
@@ -581,6 +592,7 @@ pub(crate) mod input {
         /// Also return example rows.
         pub sample: Option<bool>,
         pub project: Project,
+        pub published: Option<Published>,
     }
     #[derive(Deserialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]
@@ -591,6 +603,7 @@ pub(crate) mod input {
         pub lines: Option<Lines>,
         pub pattern: Option<String>,
         pub project: Project,
+        pub published: Option<Published>,
     }
     #[derive(Deserialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]
@@ -603,6 +616,7 @@ pub(crate) mod input {
         pub limit: Option<u32>,
         pub cursor: Cursor,
         pub project: Project,
+        pub published: Option<Published>,
     }
     #[derive(Deserialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]
@@ -613,6 +627,7 @@ pub(crate) mod input {
         pub limit: Option<u32>,
         pub cursor: Cursor,
         pub project: Project,
+        pub published: Option<Published>,
     }
     #[derive(Deserialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]
@@ -623,6 +638,7 @@ pub(crate) mod input {
         pub path: Option<String>,
         pub lines: Option<Lines>,
         pub project: Project,
+        pub published: Option<Published>,
     }
     #[derive(Deserialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]
@@ -632,6 +648,7 @@ pub(crate) mod input {
         pub limit: Option<u32>,
         pub cursor: Cursor,
         pub project: Project,
+        pub published: Option<Published>,
     }
     #[derive(Deserialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]

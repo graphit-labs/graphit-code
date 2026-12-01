@@ -320,6 +320,8 @@ pub(crate) async fn call(
         .check(&args)
         .map_err(invalid)?;
     let project = text(&mut args, "project")?;
+    // The session's selection already says where a context is published.
+    args.remove("published");
     if is_ast_tool(call.name.as_ref()) {
         let selection = match project {
             Some(project) => context.project(&project, "ast")?,

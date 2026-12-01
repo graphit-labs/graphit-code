@@ -17,6 +17,23 @@
               "vector",
               "hybrid"
             ]
+          },
+          "Published": {
+            "description": "With `project` = `id@version`: read that release where it is published (a Broker\nprovider and the producing project id) instead of an installed copy. Nothing is installed.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "producer": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "producer"
+            ]
           }
         },
         "type": "object",
@@ -47,6 +64,16 @@
               "string",
               "null"
             ]
+          },
+          "published": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Published"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -59,10 +86,28 @@
       "name": "graphit_ast_query",
       "description": "Run readonly Cypher on the code graph.",
       "inputSchema": {
-        "additionalProperties": false,
         "required": [
           "cypher"
         ],
+        "$defs": {
+          "Published": {
+            "description": "With `project` = `id@version`: read that release where it is published (a Broker\nprovider and the producing project id) instead of an installed copy. Nothing is installed.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "producer": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "producer"
+            ]
+          }
+        },
         "type": "object",
         "properties": {
           "cypher": {
@@ -80,8 +125,19 @@
               "string",
               "null"
             ]
+          },
+          "published": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Published"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
-        }
+        },
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": true
@@ -91,6 +147,27 @@
       "name": "graphit_ast_schema",
       "description": "Read the code graph labels and relations; sample adds example rows.",
       "inputSchema": {
+        "additionalProperties": false,
+        "$defs": {
+          "Published": {
+            "description": "With `project` = `id@version`: read that release where it is published (a Broker\nprovider and the producing project id) instead of an installed copy. Nothing is installed.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "producer": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "producer"
+            ]
+          }
+        },
+        "type": "object",
         "properties": {
           "sample": {
             "description": "Also return example rows.",
@@ -104,10 +181,18 @@
               "string",
               "null"
             ]
+          },
+          "published": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Published"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
-        },
-        "additionalProperties": false,
-        "type": "object"
+        }
       },
       "annotations": {
         "readOnlyHint": true
@@ -140,6 +225,23 @@
               }
             },
             "additionalProperties": false
+          },
+          "Published": {
+            "description": "With `project` = `id@version`: read that release where it is published (a Broker\nprovider and the producing project id) instead of an installed copy. Nothing is installed.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "producer": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "producer"
+            ]
           }
         },
         "type": "object",
@@ -177,6 +279,16 @@
               "string",
               "null"
             ]
+          },
+          "published": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Published"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -198,6 +310,23 @@
             "enum": [
               "outgoing",
               "incoming"
+            ]
+          },
+          "Published": {
+            "description": "With `project` = `id@version`: read that release where it is published (a Broker\nprovider and the producing project id) instead of an installed copy. Nothing is installed.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "producer": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "producer"
             ]
           }
         },
@@ -244,6 +373,16 @@
               "string",
               "null"
             ]
+          },
+          "published": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Published"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -266,6 +405,23 @@
               "fts",
               "semantic",
               "hybrid"
+            ]
+          },
+          "Published": {
+            "description": "With `project` = `id@version`: read that release where it is published (a Broker\nprovider and the producing project id) instead of an installed copy. Nothing is installed.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "producer": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "producer"
             ]
           }
         },
@@ -303,6 +459,16 @@
               "string",
               "null"
             ]
+          },
+          "published": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Published"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -338,6 +504,23 @@
               }
             },
             "additionalProperties": false
+          },
+          "Published": {
+            "description": "With `project` = `id@version`: read that release where it is published (a Broker\nprovider and the producing project id) instead of an installed copy. Nothing is installed.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "producer": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "producer"
+            ]
           }
         },
         "type": "object",
@@ -370,6 +553,16 @@
               "string",
               "null"
             ]
+          },
+          "published": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Published"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -389,6 +582,23 @@
               "heads",
               "lint",
               "log"
+            ]
+          },
+          "Published": {
+            "description": "With `project` = `id@version`: read that release where it is published (a Broker\nprovider and the producing project id) instead of an installed copy. Nothing is installed.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "producer": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "producer"
             ]
           }
         },
@@ -423,6 +633,16 @@
               "string",
               "null"
             ]
+          },
+          "published": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Published"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -436,8 +656,7 @@
       "inputSchema": {
         "additionalProperties": false,
         "required": [
-          "question",
-          "model"
+          "question"
         ],
         "type": "object",
         "properties": {
@@ -445,7 +664,9 @@
             "type": "string"
           },
           "model": {
-            "type": "string"
+            "description": "A model the default agent lists; omitted: the agent's own default.",
+            "type": "string",
+            "default": ""
           },
           "slugs": {
             "type": [
@@ -837,6 +1058,33 @@
           }
         },
         "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "graphit_dream_apply",
+      "description": "Apply a Dream consolidation of the project's memories (the `dream` prompt): folds and deletions checked against current revisions; any invalid action rejects the whole proposal.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "required": [
+          "actions"
+        ],
+        "type": "object",
+        "properties": {
+          "actions": {
+            "description": "Each `{\"action\":\"fold\",…}` or `{\"action\":\"delete\",…}` of the `dream` prompt's schema.",
+            "type": "array",
+            "items": true
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "annotations": {
         "readOnlyHint": false

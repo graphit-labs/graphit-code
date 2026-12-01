@@ -1,8 +1,10 @@
 import { useState, type FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
+import type { TFunction } from 'i18next'
 import { Bot, Loader2, MessagesSquare, Search } from 'lucide-react'
 import { useCapabilities, useLiveActions, useLiveAgents, useLiveCatalog, type LiveCreate } from '@/api/queries'
+import type { LiveSelection } from '@/api/schemas'
 import { useProjectState } from '@/app/project'
 import { Button } from '@/components/ui/button'
 import { Input, Textarea } from '@/components/ui/input'
@@ -15,6 +17,7 @@ import { errorMessage } from '@/lib/errors'
 import { storage, store } from '@/lib/utils'
 import { pickModel } from './agent'
 import { AgentUnavailable } from './AgentUnavailable'
+import { handoff, sameRelease } from './handoff'
 import { ModelSelect } from './ModelSelect'
 
 const MODEL_KEY = 'graphit.live.model'
@@ -51,6 +54,9 @@ function LocalForm() {
   const agents = useLiveAgents()
   const { projects, project } = useProjectState()
   const local = projects.filter((p) => p.dir)
+  // A Hub context handed over from the Hub page, installed here or published.
+  const context = handoff(useSearchParams()[0])
+  const [withContext, setWithContext] = useState(true)
   // Until the user picks, the project open in the header is the source.
   const [chosen, setPicked] = useState<string[]>()
   const picked = chosen ?? (project?.dir ? [`${project.id}@${project.version}`] : [])
@@ -85,6 +91,7 @@ function LocalForm() {
         const [project_id = '', project_version = ''] = key.split('@')
         return { project_id, project_version }
       }),
+      contexts: context && withContext ? [context] : [],
       binding: agent.binding,
       model: chosenModel,
       title: titleOf(question),
@@ -112,6 +119,17 @@ function LocalForm() {
               </li>
             )
           })}
+          {context && (
+            <li>
+              <label className="flex min-h-11 items-center gap-3 rounded-md border px-3 py-2 hover:border-border-strong has-[[data-state=checked]]:border-accent has-[[data-state=checked]]:bg-accent-soft/40">
+                <Checkbox checked={withContext} onCheckedChange={(on) => setWithContext(on === true)} />
+                <span className="min-w-0">
+                  <span className="block truncate font-medium">{context.id}</span>
+                  <span className="block truncate text-xs text-fg-muted">{contextNote(t, context)}</span>
+                </span>
+              </label>
+            </li>
+          )}
         </ul>
       </fieldset>
       <div className="grid gap-4 sm:grid-cols-2">
@@ -132,6 +150,10 @@ function LocalForm() {
       </div>
     </form>
   )
+}
+
+function contextNote(t: TFunction, context: LiveSelection) {
+  return context.source === 'published' ? t('live.sources.published', { provider: context.instance_id }) : `${t('live.sources.context')} · ${context.version}`
 }
 
 function Question({ value, onChange }: { value: string; onChange: (value: string) => void }) {
@@ -155,8 +177,9 @@ function Question({ value, onChange }: { value: string; onChange: (value: string
 function BrokerForm() {
   const { t } = useTranslation()
   const catalog = useLiveCatalog()
-  // `?hub=<type>:<id>@<version>` (from the Hub) starts with that installed context picked.
-  const wanted = useSearchParams()[0].get('hub')
+  // `?hub=<type>:<id>@<version>` (from the Hub) starts with that context picked; a published
+  // release that is not installed is offered too.
+  const wanted = handoff(useSearchParams()[0])
   const [chosen, setPicked] = useState<string[] | null>(null)
   const [agentId, setAgentId] = useState<string>()
   const [model, setModel] = useState<string>()
@@ -166,7 +189,12 @@ function BrokerForm() {
   if (catalog.isError) return <ErrorState message={errorMessage(catalog.error, t)} onRetry={() => void catalog.refetch()} />
   const binding = catalog.data.bindings[0]
   if (binding && !binding.available) return <AgentUnavailable agent={binding} />
-  const sources = catalog.data.entries.filter((e) => e.type !== 'agent' && !e.unavailable)
+  const installed = catalog.data.entries.filter((e) => e.type !== 'agent' && !e.unavailable)
+  const published =
+    wanted?.source === 'published' && !installed.some((s) => sameRelease(s.ref, wanted))
+      ? [{ id: `published:${wanted.type}:${wanted.id}@${wanted.version}`, name: wanted.id, project_name: contextNote(t, wanted), type: wanted.type, ref: wanted }]
+      : []
+  const sources = [...installed, ...published]
   const agents = catalog.data.entries.filter((e) => e.type === 'agent' && !e.unavailable)
   const project = catalog.data.projects[0]
   if (!binding || agents.length === 0 || !project) {
@@ -176,7 +204,7 @@ function BrokerForm() {
       </EmptyState>
     )
   }
-  const picked = chosen ?? sources.filter((s) => s.ref.source === 'hub' && `${s.ref.type}:${s.ref.id}@${s.ref.version}` === wanted).map((s) => s.id)
+  const picked = chosen ?? sources.filter((s) => wanted && s.ref.source !== 'local' && sameRelease(s.ref, wanted)).map((s) => s.id)
   const agent = agents.find((a) => a.id === agentId) ?? agents[0]!
   const chosenModel = pickModel(binding.models, model, storage(MODEL_KEY))
   const ready = picked.length > 0 && question.trim().length > 0

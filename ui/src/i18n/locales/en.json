@@ -1000,7 +1000,9 @@
     "about": "An agent answers your question by reading the systems you pick: their code, docs, memories, tasks and sessions. It only reads, and every step it takes is shown.",
     "sources": {
       "label": "Systems to search",
-      "hint": "Pick one or more projects. The agent can compare them."
+      "hint": "Pick one or more projects. The agent can compare them.",
+      "published": "Published on {{provider}} · read without installing",
+      "context": "Hub context"
     },
     "agent": "Agent",
     "agents": {

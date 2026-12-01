@@ -495,7 +495,17 @@ export function useLiveSessions() {
 }
 
 export type LiveCreate =
-  | { mode: 'local'; request_id: string; sources: Array<{ project_id: string; project_version: string }>; binding: string; model: string; title?: string; prompt: string }
+  | {
+      mode: 'local'
+      request_id: string
+      sources: Array<{ project_id: string; project_version: string }>
+      /** Hub contexts to read too: installed here, or published and read without installing. */
+      contexts?: s.LiveSelection[]
+      binding: string
+      model: string
+      title?: string
+      prompt: string
+    }
   | {
       mode: 'broker'
       request_id: string

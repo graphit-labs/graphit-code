@@ -15,6 +15,9 @@ it. The full input schemas are generated into
 - **`project?`** selects what a tool reads or writes: a project ID, name, absolute directory, or an
   installed context `id@version`. Omitted: the current project. Memory tools also take
   **`scope?`**: `project` (default) or `user`.
+- **`published?`** `{provider, producer}` on the AST and Knowledge read tools, with
+  `project: "id@version"`: read a release published on that Broker provider by that project without
+  installing it, with your own Hub read access.
 - Lists take `limit?` (default 20) and return `{items, cursor?}`; pass `cursor` back for the next
   page.
 - Results are compact TOON text. Errors are `{error: {code, message}}`.
@@ -119,6 +122,7 @@ The helper agents run on a filtered set of the same tools:
 the Tracker role has it. **Live search** gives its agent the read-only tools: on a local daemon
 every read-only Root tool (AST, Knowledge, Memory, Task and sessions, references, projects, Hub
 reads) for the chosen projects; with a Broker account, AST search/query/schema/source, Knowledge
-search/get/list and `graphit_projects`, scoped to the selected installed contexts.
+search/get/list and `graphit_projects`, scoped to the selected Hub contexts, installed or
+published.
 
 The same operations are available from the [CLI](../reference/cli.md).
