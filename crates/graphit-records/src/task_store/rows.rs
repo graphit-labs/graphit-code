@@ -37,7 +37,6 @@ pub(super) fn schema() -> Arc<Schema> {
         let mut fields = vec![
             Field::new("row_key", DataType::Utf8, false),
             Field::new("kind", DataType::Utf8, false),
-            Field::new("idempotency_key", DataType::Utf8, false),
         ];
         for name in COLUMNS {
             let data = if NUMBERS.contains(name) {
@@ -213,19 +212,6 @@ pub(super) fn batch(rows: &[Row]) -> Result<RecordBatch, TaskStoreError> {
                 Row::SessionEvent(_) => "session_event",
                 Row::TaskCreation(_) => "task_creation",
                 Row::SessionCreation(_) => "session_creation",
-            })
-            .collect::<Vec<_>>(),
-    )));
-    columns.push(Arc::new(StringArray::from(
-        rows.iter()
-            .map(|r| {
-                if matches!(r, Row::ReferenceProjection(_) | Row::Embedding(_)) {
-                    return String::new();
-                }
-                r.comment()
-                    .map(|c| id(c.id.get()))
-                    .or_else(|| r.task().map(|t| id(t.specification.id.get())))
-                    .unwrap_or_else(|| id(r.session().unwrap().id.get()))
             })
             .collect::<Vec<_>>(),
     )));
