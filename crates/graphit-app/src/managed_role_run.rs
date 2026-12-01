@@ -1,10 +1,9 @@
 //! A managed-role run on the active daemon; only its child receives the bearer.
 mod context;
-mod native;
 use crate::managed_roles::{
     self, CompiledDefinition, InstallRequest, InstallResources, ManagedRoleName,
 };
-use graphit_ai::cli_provider::CliCompletionProvider;
+use graphit_ai::agent;
 use graphit_auth::{ExternalEffect, Permission, ProjectSelection, RunId, authorize};
 use graphit_core::artifact_store::{ArtifactStore, PublicationScope};
 use graphit_hub::{native::role_publication, policy::RequestContext};
@@ -35,7 +34,6 @@ pub struct RunExecution {
 }
 pub struct RunResidual {
     pub run: RunId,
-    native: Option<native::NativeCleanup>,
 }
 /// The retained Runtime caller authorizes the native effect; Role tools get only their own run.
 pub async fn execute_run(
@@ -45,25 +43,25 @@ pub async fn execute_run(
     original: &RequestContext<'_>,
 ) -> RunExecution {
     let binding = input.install.binding.unwrap_or(resources.policy.binding);
-    let Some(provider) = CliCompletionProvider::for_binding(binding) else {
+    let environment: Vec<_> = std::env::vars_os().collect();
+    let found = agent::resolve(binding, &environment, resources.policy.installation.root());
+    let Some(program) = found else {
+        let reason = if binding.has_driver() {
+            crate::agent_service::Unavailable::NotInstalled(binding)
+        } else {
+            crate::agent_service::Unavailable::NoDriver(binding)
+        };
         return RunExecution {
-            outcome: RunOutcome::default(),
-            cause: Some(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "agent has no CLI driver",
-            )),
+            outcome: RunOutcome {
+                failure: Some(reason.message()),
+                ..RunOutcome::default()
+            },
+            cause: Some(io::Error::new(io::ErrorKind::Unsupported, reason.message())),
             native: None,
             residual: None,
         };
     };
-    execute_with_program(
-        resources,
-        credential,
-        input,
-        original,
-        Path::new(provider.executable()),
-    )
-    .await
+    execute_with_program(resources, credential, input, original, &program).await
 }
 pub(crate) async fn execute_with_program(
     resources: InstallResources<'_>,
@@ -134,7 +132,6 @@ pub(crate) async fn execute_with_program(
         let reference = definition.reference().clone();
         let hub = &resources.policy.native_install.hub;
         let store = ArtifactStore::new(scope.clone(), hub.artifacts());
-        let profile = paths.root().join(&native.relative_entry);
         role_publication::publish_role(
             &store,
             role_publication::RoleDestination::Project(paths.root()),
@@ -219,16 +216,13 @@ pub(crate) async fn execute_with_program(
             environment,
             name,
             instructions,
-            profile,
             bearer,
             Zeroizing::new(reference_text),
             reference,
         ))
     })();
     match setup {
-        Ok((run, environment, name, instructions, profile, bearer, reference, role_reference)) => {
-            let content = resources.policy.content;
-            let mut native_cleanup = None;
+        Ok((run, environment, name, instructions, bearer, reference, role_reference)) => {
             let result = async {
                 let project = managed_roles::select_project(
                     resources.projects,
@@ -253,46 +247,60 @@ pub(crate) async fn execute_with_program(
                 )
                 .await?;
                 original.snapshot().check()?;
-                let recheck = || original.snapshot().check();
-                native::run(
-                    original.snapshot(),
-                    native::NativeInput {
-                        binding,
-                        program,
-                        cwd: project.0.root(),
-                        profile: &profile,
-                        environment,
-                        name: &name,
-                        instructions: &instructions,
-                        allows_shell: input.role.role().allows_shell(),
-                        model: input.model.as_deref(),
-                        prompt: prompt.into_owned(),
-                    },
-                    content,
-                    &recheck,
-                )
-                .await
+                // The role's own Graphit credential reaches its tools through `graphit mcp
+                // --role`; the agent runs the published role profile where it has one.
+                let mcp = agent::McpServer {
+                    command: std::env::current_exe()?,
+                    args: vec!["mcp".into(), "--role".into()],
+                    env: environment
+                        .iter()
+                        .filter(|(key, _)| {
+                            key.to_str().is_some_and(|key| {
+                                key.starts_with("GRAPHIT_ROLE_") || key.ends_with("GLOBAL_DIR")
+                            })
+                        })
+                        .map(|(key, value)| {
+                            (
+                                key.to_string_lossy().into_owned(),
+                                value.to_string_lossy().into_owned(),
+                            )
+                        })
+                        .collect(),
+                };
+                let launch = agent::Launch {
+                    binding,
+                    program: program.to_owned(),
+                    cwd: project.0.root().to_owned(),
+                    environment,
+                    access: agent::Access::Write,
+                    model: input.model.clone(),
+                    resume: None,
+                    instructions: Some(instructions.clone()),
+                    mcp: Some(mcp),
+                    tools: None,
+                    agent: Some(name.clone()),
+                    limits: crate::agent_service::AgentService::limits(),
+                };
+                agent::run(&launch, &prompt, original.snapshot(), &mut |_| Ok(()))
+                    .await
+                    .map_err(io::Error::from)
             }
             .await;
             match result {
-                Ok(native) => {
-                    native_cleanup = native.cleanup;
-                    execution.native = native.failure;
-                    if execution.native.is_some() {
-                        execution.outcome.failure = Some("native Role run failed".into());
-                    }
-                    execution.outcome.answer = native.answer.map(|answer| {
-                        answer
+                Ok(outcome) => {
+                    execution.outcome.answer = Some(
+                        outcome
+                            .answer
                             .replace(bearer.expose_for_transport(), "[redacted]")
-                            .replace(reference.as_str(), "[redacted]")
-                    });
+                            .replace(reference.as_str(), "[redacted]"),
+                    );
                 }
-                Err(error) => execution.cause = Some(error),
+                Err(error) => {
+                    execution.outcome.failure = Some(format!("the role run failed: {error}"));
+                    execution.cause = Some(error);
+                }
             }
-            execution.residual = Some(RunResidual {
-                run,
-                native: native_cleanup,
-            });
+            execution.residual = Some(RunResidual { run });
         }
         Err(error) => {
             execution.cause = Some(error);
@@ -312,8 +320,7 @@ pub(crate) async fn execute_with_program(
     }
     if let Some(cause) = &execution.cause {
         execution.outcome.answer = None;
-        execution.outcome.failure =
-            Some(format!("managed role operation failed: {:?}", cause.kind()));
+        execution.outcome.failure = Some(format!("managed role operation failed: {cause}"));
     }
     execution
 }
@@ -324,18 +331,10 @@ impl RunResidual {
         auth: &graphit_daemon::auth_startup::DaemonAuth,
         timeout: std::time::Duration,
     ) -> (bool, Option<io::Error>) {
-        let Some(deadline) = Instant::now().checked_add(timeout) else {
+        if Instant::now().checked_add(timeout).is_none() {
             return (false, Some(io::ErrorKind::InvalidInput.into()));
-        };
-        let mut first = None;
-        if let Some(native) = self.native.as_mut() {
-            let (joined, cause) = native.close(deadline).await;
-            first = cause;
-            if !joined {
-                return (false, first);
-            }
-            self.native = None;
         }
+        let mut first = None;
         let closed = auth.issuer().close_run(self.run).map_err(io::Error::other);
         let known = closed.is_ok();
         if let Err(cause) = closed {

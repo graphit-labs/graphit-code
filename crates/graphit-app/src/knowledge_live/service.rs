@@ -182,7 +182,6 @@ pub(super) struct SessionSlot {
     pub changed: watch::Sender<()>,
     pub active: Option<Cancellation>,
     pub(super) preparing_original: Option<Arc<graphit_core::file_io::SnapshotContext>>,
-    pub process: Option<Arc<crate::knowledge_kiro_process::KiroProcessOwner>>,
     pub workspace: Option<Arc<Mutex<super::workspace::Workspace>>>,
     pub prepared_original: Option<Arc<graphit_core::file_io::SnapshotContext>>,
     pub terminal: Option<KnownTerminal>,
@@ -198,7 +197,6 @@ impl SessionSlot {
             changed,
             active: None,
             preparing_original: None,
-            process: None,
             workspace: None,
             prepared_original: None,
             terminal: None,
@@ -213,7 +211,6 @@ impl SessionSlot {
         }
         if self.generation.is_some()
             && (self.active.is_some()
-                || self.process.is_some()
                 || self.workspace.is_some()
                 || self.preparing_original.is_some())
         {
@@ -378,7 +375,7 @@ impl LiveSessionService {
                 if super::preparation_guard::preparation_matches(&guard, access).is_err() {
                     return Err(io::Error::new(io::ErrorKind::WouldBlock, LiveError::Busy));
                 }
-                if guard.active.is_some() || guard.process.is_some() || guard.workspace.is_some() {
+                if guard.active.is_some() || guard.workspace.is_some() {
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
                 let session = Session {
@@ -577,12 +574,6 @@ impl LiveSessionService {
         }
         if let Some(active) = &guard.active {
             active.cancel();
-            if let Some(process) = &guard.process {
-                process.stop();
-            }
-            return Err(LiveError::Busy);
-        }
-        if guard.process.is_some() {
             return Err(LiveError::Busy);
         }
         guard.prepared_original = None;
@@ -620,10 +611,7 @@ impl LiveSessionService {
             let mut guard = slot
                 .lock()
                 .map_err(|_| io::Error::other("Live custody lock"))?;
-            if guard.active.is_some()
-                || guard.process.is_some()
-                || guard.preparing_original.is_some()
-            {
+            if guard.active.is_some() || guard.preparing_original.is_some() {
                 return Err(LiveError::Busy);
             }
             let stored = self

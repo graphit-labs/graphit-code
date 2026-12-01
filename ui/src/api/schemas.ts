@@ -19,6 +19,20 @@ export const selection = z.object({
 })
 export type Selection = z.infer<typeof selection>
 
+/**
+ * The user's default agent (graphit-app agent_service.rs). Live, Ask and Dream run on it; when
+ * it cannot, `unavailable` says why and `drivable` lists the agent ids that could.
+ */
+export const agentStatus = z.object({
+  binding: z.string(),
+  name: z.string(),
+  available: z.boolean(),
+  unavailable: z.string().nullish(),
+  message: z.string().nullish(),
+  drivable: z.array(z.string()).default([]),
+})
+export type AgentStatus = z.infer<typeof agentStatus>
+
 // GET /api/capabilities. The UI shows only what the server says is available.
 export const capabilities = z.object({
   mode: z.enum(['local', 'broker']),
@@ -32,6 +46,7 @@ export const capabilities = z.object({
     memory_write: z.boolean(),
     semantic_search: z.boolean(),
   }),
+  agent: agentStatus,
 })
 export type Capabilities = z.infer<typeof capabilities>
 
@@ -460,7 +475,8 @@ export const catalogPage = z.object({ producer: z.string(), artifacts: z.array(c
 export const hubOutcome = z.object({ status: z.string(), operation: z.string() }).passthrough()
 
 // ── Live search (knowledge_live::wire; local mode: live_local.rs) ───────────
-export const liveAgent = z.object({ binding: z.string(), models: z.array(z.string()), default_model: z.string() })
+/** The default agent with the models it lists; an empty list means only the agent's own default. */
+export const liveAgent = agentStatus.extend({ models: z.array(z.object({ id: z.string(), name: z.string() })) })
 export type LiveAgent = z.infer<typeof liveAgent>
 export const liveAgents = z.object({ agents: z.array(liveAgent) })
 export const liveSelection = z.object({
@@ -512,6 +528,6 @@ export const liveCatalog = z.object({
     z.object({ id: z.string(), name: z.string(), description: z.string().nullish(), project_name: z.string().nullish(), type: z.string(), ref: liveSelection, unavailable: z.string().nullish() }),
   ),
   projects: z.array(z.object({ project_id: z.string(), project_version: z.string() })),
-  bindings: z.array(z.object({ binding: z.string(), available: z.boolean(), model_selection: z.string() })),
+  bindings: z.array(liveAgent),
 })
 export type LiveCatalog = z.infer<typeof liveCatalog>

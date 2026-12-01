@@ -136,7 +136,7 @@ pub(crate) async fn read(
     // Box the selected branch instead of carrying both states in this dispatcher.
     let output = if selection.source == "project" {
         Box::pin(project(context, selection, command)).await
-    } else if selection.source == "hub" {
+    } else if matches!(selection.source.as_str(), "hub" | "published") {
         Box::pin(imported(context, selection, command)).await
     } else {
         return Err(invalid("unsupported_live_context"));
@@ -200,6 +200,7 @@ async fn project(
                 selection,
                 source: SourceKey::ProjectKnowledge,
                 imported: None,
+                published: None,
                 project_index: Some(index),
             };
             let capture =
@@ -268,14 +269,23 @@ async fn imported(
         .imported
         .as_ref()
         .ok_or_else(|| invalid("selected_context_changed"))?;
-    let remote = crate::remote_native_mount::Selection::capture(
+    let remote = crate::remote_native_mount::Selection::select(
         read,
         graphit_hub::ArtifactType::Knowledge,
         context.original,
         registry,
         id,
         version,
+        selected.published.as_ref(),
+        r.auth.issuer(),
+        r.native_http,
+        r.native_allow_loopback_http,
+        crate::native_publication::metadata_limits(
+            r.policy.content,
+            registry.limits().projection(),
+        ),
     )
+    .await
     .map_err(io::Error::other)?;
     let output = if let Some(selection_remote) = remote {
         let lease = r
@@ -334,7 +344,7 @@ async fn imported_query(
     selected: &contexts::ContextSelection<'_>,
     command: Command,
 ) -> Result<Output, Error> {
-    let (operation, input) = match command {
+    let (operation, mut input) = match command {
         Command::Evidence(_) | Command::Viewer => return Err(invalid("invalid_live_read")),
         Command::Heads => (
             "imported_knowledge_heads",
@@ -349,6 +359,9 @@ async fn imported_query(
             json!({"source":selected.source,"search":search}),
         ),
     };
+    if let Some(published) = &selected.published {
+        input["published"] = json!(published);
+    }
     let args = reference_explorer::parse(
         &serde_json::to_vec(&json!({"input":input}))?,
         context.resources.policy.content,

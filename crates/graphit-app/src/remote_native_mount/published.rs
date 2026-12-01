@@ -26,6 +26,23 @@ impl Published {
     }
 }
 
+impl Published {
+    /// A Live selection of a published release: `instance_id` names the provider and
+    /// `project_id` the producing project.
+    pub(crate) fn from_selection(
+        selection: &crate::knowledge_live::ArtifactSelection,
+    ) -> Option<Self> {
+        if selection.source != "published" || selection.project_kind.is_some() {
+            return None;
+        }
+        let published = Self {
+            provider: selection.instance_id.clone()?,
+            producer: selection.project_id.as_deref()?.parse().ok()?,
+        };
+        published.is_valid(512).then_some(published)
+    }
+}
+
 impl<'a> Selection<'a> {
     /// A request-scoped selection of a release that is not installed. `installed` describes it
     /// in memory only; rechecks never consult the registry for it.
@@ -59,6 +76,45 @@ impl<'a> Selection<'a> {
             installed,
             published: true,
         })
+    }
+
+    /// The installed remote context, or with `published` the release resolved from its
+    /// provider with the caller's own HubRead. A published selection never falls back.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn select(
+        principal: &'a Principal,
+        kind: ArtifactType,
+        request: &'a RequestContext<'a>,
+        registry: &'a HubRegistry,
+        id: &ArtifactId,
+        version: &ConcreteVersion,
+        published: Option<&Published>,
+        issuer: &graphit_auth::RoleIssuer,
+        client: &reqwest::Client,
+        allow_loopback_http: bool,
+        limits: MetadataLimits,
+    ) -> Result<Option<Self>, ErrorKind> {
+        let Some(published) = published else {
+            return Self::capture(principal, kind, request, registry, id, version);
+        };
+        let service = issuer
+            .provider_service(principal, ServicePurpose::HubRead, &published.provider)
+            .map_err(ErrorKind::Service)?;
+        Self::resolve_published(
+            principal,
+            kind,
+            request,
+            registry,
+            published,
+            id,
+            version,
+            &service,
+            client,
+            allow_loopback_http,
+            limits,
+        )
+        .await
+        .map(Some)
     }
 
     /// Resolve `id@version` from the provider's catalog with the caller's HubRead `service`.
@@ -178,3 +234,6 @@ pub(crate) fn published_source(
     )
     .map_err(|_| ErrorKind::InvalidInstallation)
 }
+
+#[cfg(test)]
+mod catalogue_tests;

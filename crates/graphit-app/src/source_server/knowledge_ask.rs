@@ -1,14 +1,13 @@
-//! Authenticated Ask dispatch and the public native-event projection.
+//! Authenticated Ask: the default agent answers from the selected Knowledge pages, read-only.
 use super::*;
-use crate::knowledge_question::{
-    KnowledgeQuestionDisposition, KnowledgeQuestionModel, KnowledgeQuestionResult,
-    prepare_documentary_question,
+use crate::{
+    agent_service::{AgentService, Run},
+    knowledge_question::{
+        DocumentaryQuestionContent, KnowledgeQuestionResult, PreparedDocumentaryQuestion,
+        check_read, prepare_documentary_question,
+    },
 };
-use graphit_ai::{
-    cli_codex::{CodexSink, CodexStreamLimits, run_codex},
-    cli_codex_wire::*,
-    codex_completion::{AttemptPurpose, CompletionOutcome},
-};
+use graphit_ai::agent::{self, Event, Outcome, Sink};
 use graphit_auth::{Permission, Principal, authorize};
 use graphit_core::file_io::SnapshotContext;
 use graphit_process::SinkFailure;
@@ -16,16 +15,7 @@ use rmcp::{
     model::{ProgressNotificationParam, ProgressToken},
     service::Peer,
 };
-use serde::{
-    Serialize, Serializer,
-    ser::{SerializeMap, SerializeSeq},
-};
-use serde_json::value::RawValue;
-
-mod copilot;
-pub(in crate::source_server) mod kimi;
-mod opencode;
-pub(in crate::source_server) mod stream;
+use serde::Serialize;
 
 pub(super) const TOOL: &str = "graphit_knowledge_ask";
 #[derive(Deserialize)]
@@ -41,6 +31,7 @@ struct AskWire {
     query: String,
     #[serde(default, deserialize_with = "present")]
     selected_slugs: Option<Vec<String>>,
+    #[serde(default)]
     model: String,
     #[serde(default, deserialize_with = "present")]
     retrieval: Option<crate::foreground_knowledge::ask::Retrieval>,
@@ -322,7 +313,7 @@ pub(crate) struct QuestionRetrieval<'a, 'lease> {
 
 /// Execute one question with the caller's actual read grant; authentication stays at ingress.
 pub(crate) async fn execute_admitted(
-    service: &crate::knowledge_ask_service::AskService,
+    service: &crate::agent_service::AgentService,
     original: &RequestContext<'_>,
     admission: &Principal,
     cwd: &Path,
@@ -330,20 +321,20 @@ pub(crate) async fn execute_admitted(
     retrieval: QuestionRetrieval<'_, '_>,
     sink: &mut ProgressSink<'_>,
 ) -> CallToolResult {
-    service.reap().await;
     if let Err(error) = input.validate(retrieval.content) {
         return failure(error);
     }
-    if input.model.len() > service.policy.completion.max_model_id_bytes {
+    if input.model.len() > retrieval.content.max_scalar_bytes.min(4096) {
         return failure("Knowledge Ask model id limit");
     }
+    let question = crate::knowledge_question::question_limits();
     let prepared = if let Some(selection) = &input.retrieval {
-        if selection.top_k.get() > service.policy.question.max_selected_pages.get() {
+        if selection.top_k.get() > question.max_selected_pages.get() {
             return failure("Knowledge Ask selected pages limit");
         }
         let limits = graphit_data::knowledge_search::KnowledgeSearchLimits {
-            read: service.policy.question.read,
-            max_query_bytes: service.policy.question.max_query_bytes,
+            read: question.read,
+            max_query_bytes: question.max_query_bytes,
             max_output_bytes: match std::num::NonZeroUsize::new(retrieval.content.max_output_bytes)
             {
                 Some(limit) => limit,
@@ -384,7 +375,7 @@ pub(crate) async fn execute_admitted(
             admission,
             &input.query,
             documents,
-            service.policy.question,
+            question,
             retrieval.instruction,
         ) {
             Ok(prepared) => prepared,
@@ -403,9 +394,7 @@ pub(crate) async fn execute_admitted(
             admission,
             &input.query,
             &slugs,
-            &input.model,
-            service.policy.completion.max_model_id_bytes,
-            service.policy.question,
+            question,
             retrieval.instruction,
         )
         .await
@@ -418,160 +407,103 @@ pub(crate) async fn execute_admitted(
 }
 
 async fn execute_prepared(
-    service: &crate::knowledge_ask_service::AskService,
+    service: &AgentService,
     original: &RequestContext<'_>,
     admission: &Principal,
     cwd: &Path,
     input: &crate::foreground_knowledge::ask::Input,
-    prepared: crate::knowledge_question::PreparedDocumentaryQuestion<'_, '_>,
+    prepared: PreparedDocumentaryQuestion<'_, '_>,
     sink: &mut ProgressSink<'_>,
 ) -> CallToolResult {
-    if service.is_copilot() {
-        return copilot::execute(service, original, admission, cwd, input, prepared, sink).await;
+    let (documents, prompt) = match prepared.into_execution() {
+        Ok(DocumentaryQuestionContent::Ready { documents, prompt }) => (documents, prompt),
+        Ok(DocumentaryQuestionContent::Empty(empty)) => return terminal(empty),
+        Err(error) => return failure(&error.to_string()),
+    };
+    match ask(
+        service,
+        original,
+        admission,
+        cwd,
+        &input.model,
+        None,
+        &prompt,
+        sink,
+    )
+    .await
+    {
+        Ok(outcome) => answered(&outcome.answer, &documents),
+        Err(response) => *response,
     }
-    if service.is_kimi() {
-        return kimi::execute(service, original, admission, cwd, input, prepared, sink).await;
+}
+
+/// Run a prepared question on the default agent, read-only. Progress carries the agent's
+/// events; the caller's Knowledge read is checked again before the answer is returned.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Ask and conversation turns share this run with their own resume"
+)]
+pub(super) async fn ask(
+    service: &AgentService,
+    original: &RequestContext<'_>,
+    admission: &Principal,
+    cwd: &Path,
+    model: &str,
+    resume: Option<&str>,
+    prompt: &str,
+    sink: &mut ProgressSink<'_>,
+) -> Result<Outcome, Box<CallToolResult>> {
+    if let Err(error) = check_read(original.snapshot(), admission) {
+        return Err(Box::new(failure(&error.to_string())));
     }
-    if service.is_opencode() {
-        return opencode::execute(service, original, admission, cwd, input, prepared, sink).await;
-    }
-    if service.is_grok() {
-        return stream::execute::<graphit_ai::cli_grok::Grok>(
-            service, original, admission, cwd, input, prepared, sink,
-        )
+    let mut run = Run::read_only(cwd);
+    run.model = Some(model);
+    run.resume = resume;
+    let mut progress = AskProgress {
+        progress: sink,
+        original: original.snapshot(),
+        admission,
+        agent: service.binding(),
+    };
+    let result = service
+        .run(run, prompt, original.snapshot(), &mut progress)
         .await;
+    if check_read(original.snapshot(), admission).is_err() {
+        return Err(Box::new(denied()));
     }
-    if service.is_antigravity() {
-        return stream::execute::<graphit_ai::cli_antigravity::Antigravity>(
-            service, original, admission, cwd, input, prepared, sink,
-        )
-        .await;
+    match result {
+        Ok(outcome) => Ok(outcome),
+        Err(agent::Error::Cancelled | agent::Error::TimedOut) => Err(Box::new(cancelled(
+            "Knowledge Ask request cancelled or expired",
+        ))),
+        Err(error) => Err(Box::new(failure(&format!(
+            "{} failed: {error}",
+            service.binding().spec().name
+        )))),
     }
-    if service.is_cursor() {
-        return stream::execute::<graphit_ai::cli_cursor::Cursor>(
-            service, original, admission, cwd, input, prepared, sink,
-        )
-        .await;
-    }
-    if service.is_qwen() {
-        return stream::execute::<graphit_ai::cli_qwen::Qwen>(
-            service, original, admission, cwd, input, prepared, sink,
-        )
-        .await;
-    }
-    if service.is_claude() {
-        return stream::execute::<graphit_ai::cli_claude::Claude>(
-            service, original, admission, cwd, input, prepared, sink,
-        )
-        .await;
-    }
-    if service.kiro_engine().is_some() {
-        let content = match prepared.into_execution() {
-            Ok(v) => v,
-            Err(e) => return failure(&e.to_string()),
-        };
-        let crate::knowledge_question::DocumentaryQuestionContent::Ready { documents, prompt } =
-            content
-        else {
-            let crate::knowledge_question::DocumentaryQuestionContent::Empty(empty) = content
-            else {
-                unreachable!()
-            };
-            return terminal(empty);
-        };
-        let allowed =
-            || crate::knowledge_question::check_read(original.snapshot(), admission).is_ok();
-        let (transport, owner) = match service
-            .kiro_process(cwd, original.snapshot(), None, &allowed)
+}
+
+/// Forwards agent events as progress while the caller keeps its Knowledge read.
+struct AskProgress<'a, 's> {
+    progress: &'a mut ProgressSink<'s>,
+    original: &'a Arc<SnapshotContext>,
+    admission: &'a Principal,
+    agent: graphit_hub::NativeBinding,
+}
+impl Sink for AskProgress<'_, '_> {
+    async fn event(&mut self, event: Event) -> io::Result<()> {
+        check_read(self.original, self.admission).map_err(|_| io::ErrorKind::PermissionDenied)?;
+        // The agent's native session stays private to Graphit.
+        if matches!(event, Event::Session { .. }) {
+            return Ok(());
+        }
+        self.progress
+            .emit(&json!({"agent": self.agent, "event": event}), self.original)
             .await
-        {
-            Ok(v) => v,
-            Err(e) => return failure(&format!("Knowledge Ask Kiro launch: {:?}", e.kind())),
-        };
-        let mut guarded = KiroAuthoritySink {
-            progress: sink,
-            allowed: &allowed,
-        };
-        let execution = graphit_ai::cli_kiro::run_kiro(
-            original.snapshot(),
-            transport,
-            service.kiro_engine().expect("Kiro binding"),
-            service.kiro_new_session(cwd, &input.model),
-            service.kiro_prompt(prompt, &input.model),
-            service.kiro_limits(),
-            &mut guarded,
-        )
-        .await;
-        let joined = service.join_kiro(&owner).await.unwrap_or(false);
-        let clean = owner.clean_joined().await;
-        service.reap().await;
-        return if allowed() {
-            kiro_terminal(&documents, &execution, joined && clean)
-        } else {
-            denied()
-        };
-    }
-    let _slot = match service.cli_slot() {
-        Ok(slot) => slot,
-        Err(error) => return failure(&format!("Knowledge Ask busy: {:?}", error.kind())),
-    };
-    let prepared = prepared.into_codex(KnowledgeQuestionModel {
-        requested_model: &input.model,
-        wire_limits: &service.policy.wire,
-        completion_limits: service.policy.completion,
-    });
-    let result = match prepared {
-        Ok(prepared) => {
-            prepared
-                .execute(|mut run, prompt| async move {
-                    let mut request = service.request(cwd, &input.model);
-                    request.stdin = Some(prompt.into_bytes().into());
-                    run_codex(
-                        &mut run,
-                        request,
-                        AttemptPurpose::Request,
-                        None,
-                        CodexStreamLimits {
-                            stdout_bytes: service.policy.process.stdout_bytes,
-                            stderr_bytes: service.policy.process.stderr_bytes,
-                        },
-                        sink,
-                    )
-                    .await
-                })
-                .await
-        }
-        Err(error) => Err(error),
-    };
-    service.reap().await;
-    let response = match result {
-        Ok(result) => terminal(result),
-        Err(error) => {
-            // The native cause: the completion failure, else the process or wire reason.
-            let cause = match error.execution() {
-                Some(Ok(receipt)) => completion_failure(receipt),
-                Some(Err(native)) => completion_failure(native.receipt())
-                    .or_else(|| Some(format!("{:?}", native.reason()))),
-                None => None,
-            };
-            match cause {
-                Some(cause) => failure(&format!("{error}: {cause}")),
-                None => failure(&error.to_string()),
-            }
-        }
-    };
-    match original.snapshot().check() {
-        Ok(()) => response,
-        Err(_) => cancelled("Knowledge Ask request cancelled or expired"),
+            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))
     }
 }
-fn completion_failure(receipt: &graphit_ai::cli_codex::CodexReceipt<'_>) -> Option<String> {
-    match receipt.completion() {
-        Some(CompletionOutcome::Failed(error)) => Some(format!("{:?}", error.kind())),
-        _ => None,
-    }
-}
-/// Ask failures share one error shape.
+
 fn failure(message: &str) -> CallToolResult {
     crate::mcp_output::error("ask_failed", message)
 }
@@ -585,45 +517,23 @@ pub(crate) fn denied() -> CallToolResult {
         "Knowledge read access changed during Ask",
     )
 }
-/// The Ask result: `{answer, sources}` with the slugs given to the provider.
+/// The Ask result: `{answer, sources}` with the slugs given to the agent.
 pub(super) fn answered(
-    answer: Result<Option<&str>, String>,
+    answer: &str,
     sources: &[graphit_data::knowledge_index::KnowledgeHead],
 ) -> CallToolResult {
-    match answer {
-        Ok(Some(answer)) => crate::mcp_output::typed(json!({
-            "answer": answer,
-            "sources": sources.iter().map(|page| page.slug.as_str()).collect::<Vec<_>>(),
-        })),
-        Ok(None) => crate::mcp_output::error("no_answer", "the provider returned no answer"),
-        Err(reason) => failure(&format!("the provider failed: {reason}")),
-    }
+    crate::mcp_output::typed(json!({
+        "answer": answer,
+        "sources": sources.iter().map(|page| page.slug.as_str()).collect::<Vec<_>>(),
+    }))
 }
-pub(super) fn terminal(result: KnowledgeQuestionResult<'_>) -> CallToolResult {
+pub(super) fn terminal(result: KnowledgeQuestionResult) -> CallToolResult {
     match result {
         KnowledgeQuestionResult::NoCorpus | KnowledgeQuestionResult::PublishedEmpty { .. } => {
             crate::mcp_output::error("no_corpus", "no published Knowledge")
         }
         KnowledgeQuestionResult::EmptySelection { .. } => {
             crate::mcp_output::error("no_sources", "no Knowledge pages selected")
-        }
-        KnowledgeQuestionResult::Executed {
-            provided_pages,
-            receipt,
-            disposition,
-            ..
-        } => {
-            let answer = match (disposition, receipt.completion()) {
-                (
-                    KnowledgeQuestionDisposition::Answer
-                    | KnowledgeQuestionDisposition::EmptyAnswer,
-                    Some(CompletionOutcome::Answer(answer)),
-                ) => Ok(Some(answer.text())),
-                (_, Some(CompletionOutcome::Failed(error))) => Err(format!("{:?}", error.kind())),
-                (KnowledgeQuestionDisposition::EvidenceUnavailable, _) => Ok(None),
-                (disposition, _) => Err(format!("{disposition:?}")),
-            };
-            answered(answer, &provided_pages)
         }
     }
 }
@@ -714,289 +624,5 @@ impl ProgressSink<'_> {
         self.check(original)
     }
 }
-impl CodexSink for ProgressSink<'_> {
-    async fn push<'a>(
-        &'a mut self,
-        event: CodexEventView<'a>,
-        original: &'a SnapshotContext,
-    ) -> Result<(), SinkFailure> {
-        self.emit(&NativeEvent(&event), original).await
-    }
-}
-
-/// Serialize borrowed, decoder-validated raw JSON without numeric coercion.
-struct Raw<'v, 'n>(&'v JsonView<'n>);
-impl Serialize for Raw<'_, '_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let raw = serde_json::from_str::<&RawValue>(self.0.as_str())
-            .map_err(serde::ser::Error::custom)?;
-        raw.serialize(serializer)
-    }
-}
-struct RawList<'v, 'n>(&'v CodexRawJsonList<'n>);
-impl Serialize for RawList<'_, '_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut sequence = serializer.serialize_seq(Some(self.0.len()))?;
-        for value in self.0.iter() {
-            sequence.serialize_element(&Raw(&value))?;
-        }
-        sequence.end()
-    }
-}
-struct NativeEvent<'v, 'n>(&'v CodexEventView<'n>);
-impl Serialize for NativeEvent<'_, '_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(None)?;
-        match self.0 {
-            CodexEventView::ThreadStarted { thread_id } => {
-                map.serialize_entry("type", "thread.started")?;
-                map.serialize_entry("thread_id", thread_id)?;
-            }
-            CodexEventView::TurnStarted => map.serialize_entry("type", "turn.started")?,
-            CodexEventView::TurnCompleted { usage } => {
-                map.serialize_entry("type", "turn.completed")?;
-                map.serialize_entry("usage",&json!({"input_tokens":usage.input_tokens,"cached_input_tokens":usage.cached_input_tokens,"output_tokens":usage.output_tokens,"reasoning_output_tokens":usage.reasoning_output_tokens,"cache_write_input_tokens":usage.cache_write_input_tokens}))?;
-            }
-            CodexEventView::TurnFailed { message } => {
-                map.serialize_entry("type", "turn.failed")?;
-                map.serialize_entry("message", message)?;
-            }
-            CodexEventView::Error { message } => {
-                map.serialize_entry("type", "error")?;
-                map.serialize_entry("message", message)?;
-            }
-            CodexEventView::Item { phase, item } => {
-                map.serialize_entry(
-                    "type",
-                    match phase {
-                        CodexItemPhase::Started => "item.started",
-                        CodexItemPhase::Updated => "item.updated",
-                        CodexItemPhase::Completed => "item.completed",
-                    },
-                )?;
-                map.serialize_entry("item", &NativeItem(item))?;
-            }
-        }
-        map.end()
-    }
-}
-struct NativeItem<'v, 'n>(&'v CodexItemView<'n>);
-fn status(value: CodexStatus) -> &'static str {
-    match value {
-        CodexStatus::InProgress => "in_progress",
-        CodexStatus::Completed => "completed",
-        CodexStatus::Failed => "failed",
-        CodexStatus::Declined => "declined",
-    }
-}
-impl Serialize for NativeItem<'_, '_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("outer_id", self.0.outer_id)?;
-        match &self.0.body {
-            CodexItemBodyView::AgentMessage { text } | CodexItemBodyView::Reasoning { text } => {
-                map.serialize_entry(
-                    "type",
-                    if matches!(self.0.body, CodexItemBodyView::AgentMessage { .. }) {
-                        "agent_message"
-                    } else {
-                        "reasoning"
-                    },
-                )?;
-                map.serialize_entry("text", text)?;
-            }
-            CodexItemBodyView::CommandExecution {
-                command,
-                aggregated_output,
-                exit_code,
-                status: state,
-            } => {
-                map.serialize_entry("type", "command_execution")?;
-                map.serialize_entry("command", command)?;
-                map.serialize_entry("aggregated_output", aggregated_output)?;
-                map.serialize_entry("exit_code", exit_code)?;
-                map.serialize_entry("status", status(*state))?;
-            }
-            CodexItemBodyView::FileChange {
-                changes,
-                status: state,
-            } => {
-                map.serialize_entry("type", "file_change")?;
-                map.serialize_entry("changes",&changes.iter().map(|change|json!({"path":change.path,"kind":match change.kind { CodexChangeKind::Add=>"add",CodexChangeKind::Delete=>"delete",CodexChangeKind::Update=>"update" }})).collect::<Vec<_>>())?;
-                map.serialize_entry("status", status(*state))?;
-            }
-            CodexItemBodyView::McpToolCall {
-                server,
-                tool,
-                arguments,
-                result,
-                error,
-                status: state,
-            } => {
-                map.serialize_entry("type", "mcp_tool_call")?;
-                map.serialize_entry("server", server)?;
-                map.serialize_entry("tool", tool)?;
-                map.serialize_entry("arguments", &Raw(arguments))?;
-                if let Some(result) = result {
-                    map.serialize_entry("result", &NativeMcpResult(result))?;
-                }
-                if let Some(error) = error {
-                    map.serialize_entry("error", error)?;
-                }
-                map.serialize_entry("status", status(*state))?;
-            }
-            CodexItemBodyView::CollabToolCall {
-                tool,
-                sender_thread_id,
-                receiver_thread_ids,
-                prompt,
-                agents_states,
-                status: state,
-            } => {
-                map.serialize_entry("type", "collab_tool_call")?;
-                map.serialize_entry(
-                    "tool",
-                    match tool {
-                        CodexCollabTool::SpawnAgent => "spawn_agent",
-                        CodexCollabTool::SendInput => "send_input",
-                        CodexCollabTool::Wait => "wait",
-                        CodexCollabTool::CloseAgent => "close_agent",
-                    },
-                )?;
-                map.serialize_entry("sender_thread_id", sender_thread_id)?;
-                map.serialize_entry(
-                    "receiver_thread_ids",
-                    &receiver_thread_ids.iter().collect::<Vec<_>>(),
-                )?;
-                if let Some(prompt) = prompt {
-                    map.serialize_entry("prompt", prompt)?;
-                }
-                map.serialize_entry("agents_states",&agents_states.iter().map(|agent|json!({"id":agent.id,"status":match agent.status { CodexAgentStatus::PendingInit=>"pending_init",CodexAgentStatus::Running=>"running",CodexAgentStatus::Interrupted=>"interrupted",CodexAgentStatus::Completed=>"completed",CodexAgentStatus::Errored=>"errored",CodexAgentStatus::Shutdown=>"shutdown",CodexAgentStatus::NotFound=>"not_found" },"message":agent.message})).collect::<Vec<_>>())?;
-                map.serialize_entry("status", status(*state))?;
-            }
-            CodexItemBodyView::WebSearch {
-                inner_id,
-                query,
-                action,
-                results,
-            } => {
-                map.serialize_entry("type", "web_search")?;
-                map.serialize_entry("inner_id", inner_id)?;
-                map.serialize_entry("query", query)?;
-                map.serialize_entry("action", &NativeWebAction(action))?;
-                if let Some(results) = results {
-                    map.serialize_entry("results", &RawList(results))?;
-                }
-            }
-            CodexItemBodyView::TodoList { items } => {
-                map.serialize_entry("type", "todo_list")?;
-                map.serialize_entry(
-                    "items",
-                    &items
-                        .iter()
-                        .map(|item| json!({"text":item.text,"completed":item.completed}))
-                        .collect::<Vec<_>>(),
-                )?;
-            }
-            CodexItemBodyView::Error { message } => {
-                map.serialize_entry("type", "error")?;
-                map.serialize_entry("message", message)?;
-            }
-        }
-        map.end()
-    }
-}
-struct NativeMcpResult<'v, 'n>(&'v CodexMcpResultView<'n>);
-impl Serialize for NativeMcpResult<'_, '_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("content", &RawList(&self.0.content))?;
-        if let Some(meta) = &self.0.meta {
-            map.serialize_entry("_meta", &Raw(meta))?;
-        }
-        if let Some(content) = &self.0.structured_content {
-            map.serialize_entry("structured_content", &Raw(content))?;
-        }
-        map.end()
-    }
-}
-struct NativeWebAction<'v, 'n>(&'v CodexWebActionView<'n>);
-impl Serialize for NativeWebAction<'_, '_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(None)?;
-        match self.0 {
-            CodexWebActionView::Search { query, queries } => {
-                map.serialize_entry("type", "search")?;
-                if let Some(query) = query {
-                    map.serialize_entry("query", query)?;
-                }
-                if let Some(queries) = queries {
-                    map.serialize_entry("queries", &queries.iter().collect::<Vec<_>>())?;
-                }
-            }
-            CodexWebActionView::OpenPage { url } => {
-                map.serialize_entry("type", "open_page")?;
-                if let Some(url) = url {
-                    map.serialize_entry("url", url)?;
-                }
-            }
-            CodexWebActionView::FindInPage { url, pattern } => {
-                map.serialize_entry("type", "find_in_page")?;
-                if let Some(url) = url {
-                    map.serialize_entry("url", url)?;
-                }
-                if let Some(pattern) = pattern {
-                    map.serialize_entry("pattern", pattern)?;
-                }
-            }
-            CodexWebActionView::Other => map.serialize_entry("type", "other")?,
-        }
-        map.end()
-    }
-}
-
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests;
-
-pub(super) struct KiroAuthoritySink<'a, 'sink> {
-    pub(super) progress: &'a mut ProgressSink<'sink>,
-    pub(super) allowed: &'a (dyn Fn() -> bool + Sync),
-}
-impl graphit_ai::cli_kiro::KiroSink for KiroAuthoritySink<'_, '_> {
-    async fn push<'a>(
-        &'a mut self,
-        phase: graphit_ai::cli_kiro::KiroDeliveryPhase,
-        event: &'a agent_client_protocol::schema::v1::SessionNotification,
-        original: &'a SnapshotContext,
-    ) -> std::io::Result<()> {
-        original.check()?;
-        if !(self.allowed)() {
-            return Err(std::io::ErrorKind::PermissionDenied.into());
-        }
-        // The private session ID is excluded; only the native update is public.
-        self.progress
-            .emit(
-                &json!({"provider":"kiro","phase":format!("{phase:?}"),"update":event.update}),
-                original,
-            )
-            .await
-            .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
-        original.check()?;
-        if !(self.allowed)() {
-            return Err(std::io::ErrorKind::PermissionDenied.into());
-        }
-        Ok(())
-    }
-}
-pub(super) fn kiro_terminal(
-    documents: &[graphit_data::knowledge_index::KnowledgeHead],
-    execution: &Result<graphit_ai::cli_kiro::KiroReceipt, graphit_ai::cli_kiro::KiroFailure>,
-    clean: bool,
-) -> CallToolResult {
-    let answer = match execution {
-        Ok(receipt) if clean => Ok(receipt.answer()),
-        Ok(_) => Err("process cleanup incomplete".to_owned()),
-        Err(error) => Err(format!("{:?}", error.reason())),
-    };
-    answered(answer, documents)
-}

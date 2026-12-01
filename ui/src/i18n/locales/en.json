@@ -120,7 +120,8 @@
       "normal": "Normal",
       "empty": "Empty",
       "error": "Errors",
-      "no_model": "No model"
+      "no_model": "No model",
+      "no_agent": "No agent"
     }
   },
   "palette": {
@@ -624,7 +625,6 @@
       "open": "Ask the docs",
       "question": "Question",
       "model": "Model",
-      "modelHint": "The model your agent CLI should use.",
       "submit": "Ask",
       "thinking_one": "Reading the docs… ({{count}} step)",
       "thinking_other": "Reading the docs… ({{count}} steps)",
@@ -1000,24 +1000,27 @@
     "about": "An agent answers your question by reading the systems you pick: their code, docs, memories, tasks and sessions. It only reads, and every step it takes is shown.",
     "sources": {
       "label": "Systems to search",
-      "hint": "Pick one or more projects. The agent can compare them."
+      "hint": "Pick one or more projects. The agent can compare them.",
+      "published": "Published on {{provider}} · read without installing",
+      "context": "Hub context"
     },
     "agent": "Agent",
     "agents": {
       "claude": "Claude Code",
       "codex": "Codex",
-      "kiro-v3": "Kiro"
+      "kiro-v3": "Kiro",
+      "cursor": "Cursor",
+      "opencode": "OpenCode",
+      "copilot": "GitHub Copilot"
     },
     "model": "Model",
-    "modelHint": "The model id your Kiro account uses.",
-    "defaultModel": "{{model}} (default)",
     "question": "Question",
     "questionHint": "For example: where are payments retried, and what decision explains it? Ctrl+Enter starts.",
     "start": "Search",
     "noAgent": {
       "title": "No agent CLI found",
-      "body": "Live search runs an agent CLI installed on this machine. Install Claude Code and sign in, then reload this page.",
-      "broker": "Live search needs the Kiro CLI on this machine and an agent installed from the Hub."
+      "body": "Live search runs your default agent on this machine. Choose one with graphit init --agent <id>, then reload this page.",
+      "broker": "Live search needs your default agent and an agent installed from the Hub."
     },
     "list": {
       "label": "Searches",
@@ -1075,6 +1078,15 @@
       "references": "Followed references of",
       "projects": "Listed projects",
       "hub_search": "Searched the Hub"
+    }
+  },
+  "agent": {
+    "default": "Default agent",
+    "modelDefault": "Agent default",
+    "unavailableTitle": "{{agent}} can't run here",
+    "unavailable": {
+      "agent_has_no_driver": "{{agent}} has no headless mode Graphit can drive. Agents that can: {{agents}}. Choose one with graphit init --agent <id>.",
+      "agent_not_installed": "{{agent}} is your default agent, but it isn't installed where Graphit runs. Install it, or choose another agent with graphit init --agent <id>: {{agents}}."
     }
   },
   "signIn": {

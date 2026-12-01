@@ -5,7 +5,6 @@ mod expiry;
 use super::*;
 use crate::{
     browser_auth::live_mcp::{LiveMcpBroker, Registration, RunContext},
-    knowledge_kiro_process::{KiroProcess, KiroProcessOwner},
     knowledge_live::{
         Access, ArtifactSelection, CreateRequest, EventData, HistoryLimits, LiveSessionService,
         ProjectSelection, SendRequest, SessionState,
@@ -58,29 +57,11 @@ fn history() -> LiveSessionService {
         event_bytes: NonZeroUsize::new(65536).unwrap(),
     })
 }
-fn process(original: &RequestContext<'_>) -> KiroProcess {
-    KiroProcess {
-        program: "/bin/false".into(),
-        args: vec![],
-        cwd: "/".into(),
-        environment: vec![("BASE".into(), "preserved".into())],
-        original: Arc::clone(original.snapshot()),
-        service_stop: Cancellation::default(),
-        limits: graphit_process::Limits {
-            stdin_bytes: 65536,
-            stdout_bytes: 65536,
-            stderr_bytes: 65536,
-            termination_grace: Duration::from_secs(1),
-            cleanup: Duration::from_secs(2),
-        },
-        frame_bytes: 65536,
-        permit: None,
-        owner: KiroProcessOwner::new(None),
-    }
+fn base() -> Vec<(OsString, OsString)> {
+    vec![("BASE".into(), "preserved".into())]
 }
-fn env(process: &KiroProcess, key: &str) -> String {
-    process
-        .environment
+fn env(environment: &[(OsString, OsString)], key: &str) -> String {
+    environment
         .iter()
         .find(|(name, _)| name == key)
         .unwrap()
@@ -588,7 +569,6 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
             &installation.root().join("native-bin/graphit"),
         )
         .unwrap();
-    let mut transport = process(&original);
     let other_cancel = Cancellation::default();
     let other = RequestContext::new(
         resources.policy.content,
@@ -598,18 +578,20 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
     .unwrap();
     assert_eq!(
         launch
-            .apply_to(other.snapshot(), &mut transport)
+            .prepare(other.snapshot(), &base())
             .unwrap_err()
             .kind(),
         io::ErrorKind::InvalidInput
     );
-    assert_eq!(
-        transport.environment,
-        vec![(OsString::from("BASE"), OsString::from("preserved"))]
+    let (server, mut transport) = launch.prepare(original.snapshot(), &base()).unwrap();
+    assert_eq!(server.args, ["mcp", "--live-user"]);
+    assert!(
+        server
+            .env
+            .iter()
+            .any(|(key, _)| key == "GRAPHIT_LIVE_MCP_BEARER")
     );
-    launch
-        .apply_to(original.snapshot(), &mut transport)
-        .unwrap();
+    transport.extend(base());
     // A different owner for the same key cannot publish or remove the live route.
     let duplicate = broker
         .begin_run(Registration {
@@ -633,21 +615,16 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
             &installation.root().join("native-bin/graphit"),
         )
         .unwrap();
-    let mut duplicate_process = process(&original);
     assert_eq!(
         duplicate_launch
-            .apply_to(original.snapshot(), &mut duplicate_process)
+            .prepare(original.snapshot(), &base())
             .unwrap_err()
             .kind(),
         io::ErrorKind::WouldBlock
     );
-    assert_eq!(
-        duplicate_process.environment,
-        vec![(OsString::from("BASE"), OsString::from("preserved"))]
-    );
     drop(duplicate_launch);
     drop(duplicate);
-    assert_eq!(transport.environment.len(), 6);
+    assert_eq!(transport.len(), 6);
     assert_eq!(env(&transport, "BASE"), "preserved");
     assert_eq!(
         env(

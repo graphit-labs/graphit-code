@@ -150,10 +150,7 @@ async fn exercise(expires: Expires) {
             &installation.root().join("native-bin/graphit"),
         )
         .unwrap();
-    let mut transport = process(&original);
-    launch
-        .apply_to(original.snapshot(), &mut transport)
-        .unwrap();
+    let (_, transport) = launch.prepare(original.snapshot(), &base()).unwrap();
     let uri = env(&transport, "GRAPHIT_LIVE_MCP_URL");
     let actions = async {
         let connection = client(&uri, &bearer, &web).await;

@@ -14,6 +14,7 @@ use graphit_records::{
 use serde::{Deserialize, Serialize};
 use std::{num::NonZeroUsize, sync::Arc};
 
+pub(crate) mod dream;
 pub(crate) mod mutation;
 pub(crate) mod search;
 
@@ -82,6 +83,7 @@ pub(crate) enum Query {
     History(Record),
     Mutation(Box<mutation::Input>),
     Search(search::Input),
+    Dream(dream::Input),
 }
 
 pub(crate) fn parse(
@@ -105,6 +107,10 @@ pub(crate) fn parse(
         }
         "memory_create" | "memory_update" | "memory_delete" => {
             return mutation::parse_project(bytes, limits, operation);
+        }
+        "memory_dream_apply" => {
+            let body: Body<dream::Input> = codec::parse_body(bytes, limits)?;
+            (body.selection, Query::Dream(body.input))
         }
         "memory_search" => {
             let body: Body<search::Input> = codec::parse_body(bytes, limits)?;
@@ -169,7 +175,7 @@ pub(crate) async fn read(
             &NativeMemoryStore::history(original, admission, record.id, limits).await?,
             maximum,
         )?,
-        Query::Mutation(_) => return Err(MemoryStoreError::WrongAdmission),
+        Query::Mutation(_) | Query::Dream(_) => return Err(MemoryStoreError::WrongAdmission),
         Query::Search(_) => return Err(MemoryStoreError::WrongAdmission),
     };
     original.check()?;

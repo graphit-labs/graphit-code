@@ -11,14 +11,17 @@ pub(super) fn capabilities(ui: &LocalUi, mode: &Mode) -> Value {
         .as_ref()
         .and_then(|tasks| tasks.memory_model().ok().flatten())
         .is_some();
+    // Live, Ask and Dream run the default agent; when it cannot, `agent` says why in words
+    // and names the agents that can.
+    let agent = ui.live.agent();
     json!({
         "mode": if local { "local" } else { "broker" },
+        "agent": agent,
         "features": {
             // Hub and Ask are served only through a Broker account.
             "hub": !local,
-            // Live needs an agent CLI: one Live can drive locally, Kiro behind a Broker.
-            "live": if local { !ui.live.agents().is_empty() } else { which::which("kiro-cli").is_ok() },
-            "ask": !local,
+            "live": agent.available,
+            "ask": !local && agent.available,
             "dream": local,
             "status": local,
             "task_write": local && tasks.is_some(),

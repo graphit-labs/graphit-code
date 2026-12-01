@@ -229,7 +229,7 @@ pub(crate) async fn read(
             },
             maximum,
         )?,
-        Query::Mutation(_) => return Err(MemoryStoreError::WrongAdmission),
+        Query::Mutation(_) | Query::Dream(_) => return Err(MemoryStoreError::WrongAdmission),
         Query::Search(_) => return Err(MemoryStoreError::WrongAdmission),
     };
     original.check()?;

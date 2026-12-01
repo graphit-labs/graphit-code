@@ -167,6 +167,66 @@ In a **new** agent session, ask which Graphit tools it has, then a question that
 graph or the docs, then "what were we working on?". If hooks run but tools are missing (or the
 reverse), check the MCP configuration and the agent's tool permissions; they are separate.
 
+## Headless runs: Live search, Ask, Dream and role runs
+
+Live search, *Ask the docs*, Dream and helper role runs start your **default agent** (the one
+`graphit init --agent` chose; `ai.cli` may name another executable for it) in its headless mode,
+locally and with a Broker account alike. Nothing switches to another agent: when the default agent
+has no headless mode, or is not installed on the daemon's `PATH`, the UI and the CLI say so and
+name the agents that can.
+
+One driver speaks the **Agent Client Protocol (ACP)** to every agent that has it: sessions,
+streaming, tool calls, permission answers, and the model and mode options. Native JSON drivers
+remain only where there is no ACP or the native mode is better: Claude Code (`-p` stream-json, the
+same format Amp emits), Codex (`codex exec --json`) and Pi (`--mode json`).
+
+| Agent | Driver and command | Trust / permissions | Models |
+|---|---|---|---|
+| Claude Code | `claude -p --output-format stream-json --verbose` | read-only: `--permission-mode dontAsk`, built-ins `Read,Grep,Glob` and the Graphit read tools; role runs: `acceptEdits` | `sonnet`, `opus`, `haiku` (no listing command) |
+| Codex | `codex exec --json --skip-git-repo-check` | `--sandbox read-only` (role runs: `workspace-write`) | `codex debug models` |
+| Amp | `amp -x --stream-json` | runs tools without approval; read-only by instruction | its own default |
+| Pi | `pi --approve -p --mode json` | read-only: `--exclude-tools bash,edit,write` | `pi --list-models` |
+| Copilot | `copilot --acp` | ACP permission answers | ACP model option |
+| Cursor | `agent acp` (or `cursor-agent acp`) | ACP permission answers | ACP model option |
+| Antigravity | `agy acp` | ACP permission answers | ACP model option |
+| Kiro | `kiro-cli acp --agent-engine=v3` | ACP permission answers | ACP model option |
+| OpenCode, Kilo | `opencode acp`, `kilo acp` | ACP permission answers | `opencode models`, `kilo models` |
+| Qwen, Cline, Auggie, Qoder, CodeBuddy | `qwen --acp`, `cline --acp`, `auggie --acp`, `qodercli --acp`, `codebuddy --acp` | ACP permission answers | ACP model option |
+| Kimi | `kimi acp` | `KIMI_CODE_TRUST_WORKSPACE=1` | ACP model option |
+| Droid | `droid exec --output-format acp` | read-only unless `--auto` | ACP model option |
+| Devin | `devin --respect-workspace-trust false acp` | trust option first | ACP model option |
+| Grok, Vibe, Junie, goose, Hermes | `grok agent stdio`, `vibe-acp`, `junie --acp true`, `goose acp`, `hermes acp` | ACP permission answers | ACP model option |
+
+Zed, Warp, Crush and JetBrains AI Assistant have no headless mode Graphit can drive.
+
+What every headless run gets:
+- **Read-only** for Live search, Ask and Dream. ACP runs pick the agent's `ask` mode when it offers
+  one, and Graphit answers each permission request: reads, searches and the run's Graphit tools are
+  allowed, edits and commands are refused.
+- **Graphit's MCP server, passed explicitly**: in the ACP `session/new` (and `session/load`), with
+  `--mcp-config` for Claude Code and Amp, and `-c mcp_servers.graphit…` for Codex. Pi reads
+  `.pi/mcp.json` in an approved project.
+- **Models from the agent itself**: the ACP model option, the agent's listing command, or the short
+  list above. *Agent default* leaves the choice to the agent.
+- **Follow-ups** continue the agent's own session (`session/load`, `--resume`, `exec resume`,
+  `threads continue`, `--session`).
+
+Graphit does not pin agent versions; ACP agents must speak protocol version 1.
+
+## Feature prompts for connected agents
+
+An agent already connected over MCP can do the same jobs itself, with no CLI started. The server
+offers three MCP prompts, rendered from the same job texts the headless runs use
+(`templates/agent-instructions/features/`):
+
+| Prompt | Arguments | What the agent does |
+|---|---|---|
+| `live-search` | `question`, `projects` | combines code, docs, memories and tasks of one or more projects and cites each source as a `graphit:` link |
+| `ask-docs` | `question` (required), `project`, `slugs` | answers from the project's Knowledge pages and cites them as `[[slug]]` |
+| `dream` | `project` (required) | reads the project's memories and sends folds and deletions to `graphit_dream_apply`, which validates every revision and applies the proposal |
+
+Clients without prompt support get a summary of the three jobs in the server instructions.
+
 ## Any MCP client, local or web
 
 Graphit works through MCP alone. Every client gets the same mandates and module routing in the

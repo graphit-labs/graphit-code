@@ -7,18 +7,10 @@ use crate::live_local::{CreateRequest, LiveLocal, LiveLocalError, Source};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 
 pub(super) fn service(source: &SourceServer) -> LiveLocal {
-    let installation = &source.0.policy.installation;
-    let server_environment = installation
-        .brand()
-        .environment_variable("GLOBAL_DIR")
-        .ok()
-        .zip(installation.root().to_str())
-        .map(|(key, root)| vec![(key, root.to_owned())])
-        .unwrap_or_default();
     LiveLocal::new(crate::live_local::Launcher {
-        programs: Vec::new(),
-        graphit: std::env::current_exe().unwrap_or_else(|_| "graphit".into()),
-        server_environment,
+        binding: source.0.policy.binding,
+        agent: source.0.ask.clone(),
+        mcp: crate::agent_service::local_mcp(&source.0.policy.installation),
         turn_timeout: std::time::Duration::from_secs(15 * 60),
         semantic: {
             let source = source.clone();
@@ -88,7 +80,7 @@ pub(super) async fn route(ui: &LocalUi, request: Request) -> Response {
         Err(failure) => error(failure),
     };
     match (method, parts.as_slice()) {
-        (Method::GET, ["agents"]) => Json(json!({"agents": live.agents()})).into_response(),
+        (Method::GET, ["agents"]) => Json(json!({"agents": live.agents().await})).into_response(),
         (Method::GET, ["sessions"]) => Json(json!({"sessions": live.list()})).into_response(),
         (Method::POST, ["sessions"]) => match serde_json::from_slice::<CreateRequest>(&body) {
             Ok(input) => reply(live.create(input, |selection| resolve(ui, selection))),

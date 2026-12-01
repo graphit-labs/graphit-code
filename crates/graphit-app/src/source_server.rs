@@ -191,7 +191,7 @@ struct State {
     hook: Option<Arc<project_hook::HookPolicy>>,
     human_activity: Option<HumanActivitySlot>,
     user_activity: Option<tokio::sync::watch::Sender<Option<std::time::Instant>>>,
-    ask: Option<Arc<crate::knowledge_ask_service::AskAvailability>>,
+    ask: Option<Arc<crate::agent_service::AgentAvailability>>,
     conversations: Option<crate::knowledge_conversation::ConversationAccess>,
     mcp_oauth: Option<mcp_oauth::McpOAuth>,
     /// Problems reported in Status while the daemon keeps serving.
@@ -842,25 +842,19 @@ impl SourceServer {
     ) -> io::Result<()> {
         let state = Arc::get_mut(&mut self.0)
             .ok_or_else(|| io::Error::other("Source Ask must be captured before serving"))?;
+        original.check()?;
+        // `ai.cli` may name another executable for the default agent.
         let configured = config.get::<String>(&graphit_core::config::ConfigKey::new("ai.cli")?)?;
-        let (provider, program) = crate::knowledge_ask_service::captured_cli(
+        let available = crate::agent_service::AgentAvailability::capture(
             state.policy.binding,
             configured.as_deref(),
-        )?;
-        let available = crate::knowledge_ask_service::AskAvailability::capture(
-            provider,
-            &program,
             environment,
             // Resolution is installation-scoped. Each admitted operation supplies its own cwd.
             state.policy.installation.root(),
         )?;
-        // Install custody before readiness: failed/cancelled startup retains the host.
         state.ask = Some(Arc::new(available));
         if let Some(tasks) = &state.tasks {
             tasks.attach_ask(state.ask.clone())?;
-        }
-        if let Some(service) = state.ask.as_ref().and_then(|ask| ask.service()) {
-            service.ready(original).await?;
         }
         Ok(())
     }
@@ -1550,6 +1544,7 @@ impl SourceServer {
             | catalog::MEMORY_GET
             | catalog::MEMORY_SAVE
             | catalog::MEMORY_DELETE
+            | catalog::DREAM_APPLY
             | catalog::REFERENCES
             | catalog::KNOWLEDGE_LIST => self.0.tasks.is_some(),
             catalog::KNOWLEDGE_ASK => self.0.ask.is_some(),
@@ -1654,14 +1649,40 @@ fn admin_tool(name: String) -> Tool {
 
 impl ServerHandler for SourceServer {
     fn get_info(&self) -> ServerConfig {
-        let info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
         if self.1 != Mount::Agent {
-            return info;
+            return ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
         }
+        let info = ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_prompts()
+                .build(),
+        );
         match crate::host_install::mcp_instructions(self.0.policy.installation.brand()) {
             Ok(text) => info.with_instructions(text),
             Err(_) => info,
         }
+    }
+    /// The Live search, Ask and Dream jobs, for a connected agent to do itself.
+    async fn list_prompts(
+        &self,
+        _: Option<rmcp::model::PaginatedRequestParams>,
+        _: McpRequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListPromptsResult, ErrorData> {
+        Ok(rmcp::model::ListPromptsResult::with_all_items(
+            if self.1 == Mount::Agent {
+                crate::feature_prompts::list()
+            } else {
+                Vec::new()
+            },
+        ))
+    }
+    async fn get_prompt(
+        &self,
+        request: rmcp::model::GetPromptRequestParams,
+        _: McpRequestContext<RoleServer>,
+    ) -> Result<rmcp::model::GetPromptResponse, ErrorData> {
+        crate::feature_prompts::get(&request).map(Into::into)
     }
     fn get_tool(&self, name: &str) -> Option<Tool> {
         let brand = self.0.policy.installation.brand();
@@ -2051,40 +2072,6 @@ mod tests {
 
     fn arguments() -> Arguments {
         serde_json::from_value(json!({"path":"raw"})).unwrap()
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn ask_shutdown_failure_still_drains_the_real_retained_live_child() {
-        let mut fixture = super::test_fixture::fixture(
-            &[
-                Permission::Read(Module::Knowledge),
-                Permission::MutateModule(Module::Knowledge),
-            ],
-            Brand::default(),
-            NativeBinding::KiroV3,
-        );
-        let (owner, native, _native_directory) =
-            crate::knowledge_live::tests::native::retained_native_child_for_shutdown(
-                &fixture.server.0.live_sessions,
-                &fixture,
-            )
-            .await;
-        assert!(owner.spawned());
-        assert!(!owner.clean_joined().await);
-        let (ask, _ask_directory, held) =
-            crate::knowledge_ask_service::tests::with_held_cli_slots();
-        Arc::get_mut(&mut fixture.server.0).unwrap().ask = Some(Arc::new(
-            crate::knowledge_ask_service::AskAvailability::Available(Box::new(ask)),
-        ));
-
-        let error = fixture.server.shutdown().await.unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        // This only reads the actual join receipt; it does not observe/join the child.
-        assert!(owner.clean_joined().await);
-        drop(held);
-        fixture.server.shutdown().await.unwrap();
-        native.service().unwrap().shutdown().await.unwrap();
     }
 
     #[cfg(target_os = "linux")]

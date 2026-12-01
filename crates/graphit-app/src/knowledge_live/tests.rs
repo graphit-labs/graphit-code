@@ -289,11 +289,7 @@ async fn mutable_workspace_preserves_native_edits_until_explicit_cleanup() {
 
 #[tokio::test]
 async fn typed_acp_projection_redacts_split_private_ids_and_records_empty_tool_results_per_turn() {
-    use agent_client_protocol::schema::v1::{
-        ContentBlock, ContentChunk, SessionNotification, SessionUpdate, TextContent, ToolCall,
-        ToolCallStatus,
-    };
-    use graphit_ai::cli_kiro::{KiroDeliveryPhase, KiroSink};
+    use graphit_ai::agent::{Event, Sink};
     let fixture = new_fixture();
     let cancel = Cancellation::default();
     let original =
@@ -322,26 +318,26 @@ async fn typed_acp_projection_redacts_split_private_ids_and_records_empty_tool_r
         )
         .unwrap();
         let mut sink = sink::LiveSink::new(&live, &access, "history-request", turn, &allowed, &[]);
+        sink.event(Event::Session {
+            id: "private-session-fixture".into(),
+        })
+        .await
+        .unwrap();
         for text in ["visible private-ses", "sion-fixture end"] {
-            let event = SessionNotification::new(
-                "private-session-fixture",
-                SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
-                    TextContent::new(text),
-                ))),
-            );
-            sink.push(KiroDeliveryPhase::Prompting, &event, original.snapshot())
-                .await
-                .unwrap();
+            sink.event(Event::Text { text: text.into() }).await.unwrap();
         }
-        let mut tool = ToolCall::new("same-native-tool-id", "Reading selected file");
-        tool.name = Some("read_file".into());
-        tool.status = ToolCallStatus::Completed;
-        tool.raw_output = Some(serde_json::json!(""));
-        sink.push(
-            KiroDeliveryPhase::Prompting,
-            &SessionNotification::new("private-session-fixture", SessionUpdate::ToolCall(tool)),
-            original.snapshot(),
-        )
+        sink.event(Event::ToolCall {
+            id: "same-native-tool-id".into(),
+            title: "Reading selected file".into(),
+            input: serde_json::Value::Null,
+        })
+        .await
+        .unwrap();
+        sink.event(Event::ToolResult {
+            id: "same-native-tool-id".into(),
+            output: serde_json::json!(""),
+            is_error: false,
+        })
         .await
         .unwrap();
         sink.finish().unwrap();

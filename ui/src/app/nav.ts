@@ -16,7 +16,8 @@ export const NAV: NavArea[] = [
   { id: 'code', path: '/code', icon: Braces, primary: true },
   { id: 'memory', path: '/memory', icon: Brain, primary: true },
   { id: 'docs', path: '/docs', icon: BookOpen, primary: false },
-  { id: 'live', path: '/live', icon: MessagesSquare, primary: false, available: (caps) => caps.features.live },
+  // Shown when the default agent cannot run it too: the page then says why.
+  { id: 'live', path: '/live', icon: MessagesSquare, primary: false, available: (caps) => caps.features.live || !caps.agent.available },
   { id: 'hub', path: '/hub', icon: Boxes, primary: false, available: (caps) => caps.features.hub },
   { id: 'status', path: '/status', icon: Gauge, primary: false },
 ]

@@ -320,11 +320,32 @@ impl Drop for CancelOnDrop {
 
 impl ServerHandler for SourceProxy {
     fn get_info(&self) -> ServerConfig {
-        let info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
+        let info = ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_prompts()
+                .build(),
+        );
         match crate::host_install::mcp_instructions(self.0.installation.brand()) {
             Ok(text) => info.with_instructions(text),
             Err(_) => info,
         }
+    }
+    async fn list_prompts(
+        &self,
+        _: Option<rmcp::model::PaginatedRequestParams>,
+        _: Incoming<RoleServer>,
+    ) -> Result<rmcp::model::ListPromptsResult, ErrorData> {
+        Ok(rmcp::model::ListPromptsResult::with_all_items(
+            crate::feature_prompts::list(),
+        ))
+    }
+    async fn get_prompt(
+        &self,
+        request: rmcp::model::GetPromptRequestParams,
+        _: Incoming<RoleServer>,
+    ) -> Result<rmcp::model::GetPromptResponse, ErrorData> {
+        crate::feature_prompts::get(&request).map(Into::into)
     }
     fn get_tool(&self, name: &str) -> Option<Tool> {
         self.0

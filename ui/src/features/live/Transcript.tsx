@@ -58,7 +58,7 @@ export function Transcript({ id }: { id: string }) {
               </Badge>
             ))}
             <span>
-              {t(`live.agents.${session.binding}`, { defaultValue: session.binding })} · {session.model}
+              {t(`live.agents.${session.binding}`, { defaultValue: session.binding })} · {session.model || t('agent.modelDefault')}
             </span>
           </p>
         </div>

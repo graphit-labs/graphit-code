@@ -67,7 +67,7 @@ struct State {
         )>,
     >,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    ask: std::sync::RwLock<Option<Arc<crate::knowledge_ask_service::AskAvailability>>>,
+    ask: std::sync::RwLock<Option<Arc<crate::agent_service::AgentAvailability>>>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     memory_model: std::sync::RwLock<Option<Arc<crate::foreground_memory_jobs::MemoryJobResources>>>,
     rescans: std::sync::RwLock<Arc<[graphit_daemon::supervisor::ProjectRescanHandle]>>,
@@ -270,7 +270,7 @@ impl TaskServer {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(crate) fn attach_ask(
         &self,
-        available: Option<Arc<crate::knowledge_ask_service::AskAvailability>>,
+        available: Option<Arc<crate::agent_service::AgentAvailability>>,
     ) -> io::Result<()> {
         *self
             .0
@@ -280,9 +280,7 @@ impl TaskServer {
         Ok(())
     }
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    pub(crate) fn ask(
-        &self,
-    ) -> io::Result<Option<Arc<crate::knowledge_ask_service::AskAvailability>>> {
+    pub(crate) fn ask(&self) -> io::Result<Option<Arc<crate::agent_service::AgentAvailability>>> {
         Ok(self
             .0
             .ask

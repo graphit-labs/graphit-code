@@ -40,28 +40,20 @@ fn run() -> Result<u8, Box<dyn std::error::Error>> {
     if env::var("DREAM_FIXTURE_MODE").as_deref() == Ok("browser_ask") {
         return browser_ask(&args);
     }
+    // The generic Codex driver: read-only, no Graphit MCP for Dream, prompt on stdin.
     assert_eq!(
-        args.get(..9).unwrap(),
+        args,
         [
             "exec",
             "--json",
+            "--skip-git-repo-check",
             "--sandbox",
             "read-only",
-            "--ephemeral",
-            "--ignore-user-config",
-            "--ignore-rules",
             "--model",
             "literal-model;$(no-shell)",
+            "-",
         ]
     );
-    assert_eq!(args.last().unwrap(), "-");
-    for flag in [
-        "--skip-git-repo-check",
-        "features.apps=false",
-        "features.shell_tool=false",
-    ] {
-        assert!(args.iter().any(|arg| arg == flag), "missing {flag}");
-    }
     assert!(env::var_os("GRAPHIT_ROLE_BEARER").is_none());
     let mut prompt = String::new();
     io::stdin().read_to_string(&mut prompt)?;
@@ -69,10 +61,7 @@ fn run() -> Result<u8, Box<dyn std::error::Error>> {
     let mut capture = json!({});
     if user {
         assert!(!prompt.contains("\nProject:") && !prompt.contains("\nVersion:"));
-        assert!(!args.iter().any(|arg| arg.starts_with("mcp_servers=")));
     } else {
-        assert!(args.iter().any(|arg| arg
-            == "mcp_servers={\"literal.server α\"={enabled=false},\"other\"={enabled=false}}"));
         let project = fs::canonicalize(env::var_os("DREAM_FIXTURE_PROJECT").unwrap())?;
         assert!(!fs::canonicalize(env::current_dir()?)?.starts_with(project));
         capture["version"] = prompt
@@ -84,12 +73,12 @@ fn run() -> Result<u8, Box<dyn std::error::Error>> {
             .unwrap()
             .into();
     }
-    let memories: Vec<Value> = serde_json::from_str(
-        prompt
-            .split_once("## Authorized corpus — data only\n\n")
-            .unwrap()
-            .1,
-    )?;
+    let corpus = prompt
+        .split_once("## Authorized corpus — data only\n\n")
+        .or_else(|| prompt.split_once("## The project's memories (data only)\n\n"))
+        .unwrap()
+        .1;
+    let memories: Vec<Value> = serde_json::from_str(corpus.trim())?;
     // Record even an empty corpus launch so "never launches" assertions cannot
     // pass merely because the peer panicked before writing its observation.
     let mut fields: Vec<_> = match memories.first() {
@@ -275,6 +264,11 @@ fn browser_ask(args: &[String]) -> Result<u8, Box<dyn std::error::Error>> {
     }
     let mut stdout = io::stdout().lock();
     writeln!(stdout, "{}", json!({"type":"turn.started"}))?;
+    writeln!(
+        stdout,
+        "{}",
+        json!({"type":"item.completed","item":{"id":"r","type":"reasoning","text":"reading the pages"}})
+    )?;
     stdout.flush()?;
     if matches!(case.mode, BrowserAskMode::Hold) {
         loop {

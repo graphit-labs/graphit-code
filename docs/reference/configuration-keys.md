@@ -16,7 +16,7 @@ Credentials and model-service endpoints are not keys; they belong to providers a
 | Key | Default | Meaning |
 |---|---|---|
 | `agent` | `codex` on a fresh install | Default agent integration for `init`/`sync` |
-| `ai.cli` | the selected agent's CLI | Agent CLI used for Knowledge Ask and conversations (global only; restart the daemon) |
+| `ai.cli` | the default agent's executable | Another executable for the default agent, used by Live search, Ask and conversations (global only; restart the daemon) |
 | `mcp.host` | `127.0.0.1` | Daemon listener address (MCP and web UI) |
 | `mcp.port` | `0` (random free port) | Daemon listener port |
 | `search.rerank` | `false` | Rerank AST and Knowledge search results |
@@ -81,9 +81,9 @@ graphit config --global set task.browser '{"providers":["company"],"project_endp
 | Key | Default | Meaning |
 |---|---|---|
 | `dream.enabled` | `false` | Turn Dream on (also needs `modules.dream=true`) |
-| `dream.program` | — | Agent CLI to run (required when enabled) |
-| `dream.model` | — | Model passed to it (required when enabled) |
-| `dream.agent` | — | Hub agent artifact ID used for Dream (required when enabled; currently runs with Codex) |
+| `dream.program` | the default agent's executable | Another executable for the default agent |
+| `dream.model` | the agent's default | A model the default agent lists |
+| `dream.agent` | — | Hub agent artifact ID used for Dream, installed for the default agent (required when enabled) |
 | `dream.agent_version` | latest | Version of that agent artifact |
 | `dream.idle_timeout` | `7200` | Seconds of inactivity before Dream runs |
 | `dream.max_duration` | `600` | Maximum run time in seconds |

@@ -2,7 +2,7 @@ import { useDeferredValue, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { BookOpen, ChevronLeft, ChevronRight, FileText, MousePointerClick, Search, SearchX } from 'lucide-react'
-import { useDocHeads, useDocPage, useDocSearch, useFeature } from '@/api/queries'
+import { useCapabilities, useDocHeads, useDocPage, useDocSearch } from '@/api/queries'
 import type { KnowledgeHead } from '@/api/schemas'
 import { Markdown } from '@/components/markdown'
 import { BackLink } from '@/components/page'
@@ -61,7 +61,9 @@ export function DocsPage() {
 function DocIndex({ selected, className }: { selected?: string; className?: string }) {
   const { t } = useTranslation()
   const heads = useDocHeads()
-  const ask = useFeature('ask')
+  const caps = useCapabilities().data
+  // Ask is Broker only; when the default agent cannot run it, the popover says why.
+  const ask = !!caps && (caps.features.ask || (caps.mode === 'broker' && !caps.agent.available))
   const [text, setText] = useState('')
   const query = useDeferredValue(text.trim())
   const search = useDocSearch(query)

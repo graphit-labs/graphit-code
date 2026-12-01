@@ -9,7 +9,7 @@ import { projectSelection, projects } from './fixtures/projects'
 import { sessions as seedSessions, tasks as seedTasks } from './fixtures/tasks'
 import { docsHandlers } from './docs'
 import { hubHandlers, resetHub } from './hub'
-import { liveHandlers, resetLive } from './live'
+import { liveHandlers, mockAgent, resetLive } from './live'
 import { memoryHandlers, resetMemories } from './memory'
 import { presenceHandlers, resetPresence } from './presence'
 import { statusHandlers } from './status'
@@ -123,18 +123,20 @@ export const handlers = [
   http.get('/api/capabilities', async () => {
     await latency()
     const broker = mockMode() === 'broker'
+    const agent = mockAgent()
     return HttpResponse.json({
       mode: broker ? 'broker' : 'local',
       features: {
         hub: broker,
-        live: true,
-        ask: broker,
+        live: agent.available,
+        ask: broker && agent.available,
         dream: !broker,
         status: !broker,
         task_write: !broker,
         memory_write: true,
         semantic_search: mockScenario() !== 'no_model',
       },
+      agent,
     })
   }),
 
