@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { Bot, CheckCircle2, Circle, CircleDashed, CircleSlash, CircleUser, Flag, Lock, User } from 'lucide-react'
-import { useActor } from '@/api/actors'
+import { useActor, useAgentsOf } from '@/api/actors'
 import type { TaskStatus } from '@/api/schemas'
 import { Badge } from '@/components/ui/badge'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -59,10 +59,12 @@ export function BlockedBadge() {
 /** Who did something: a name and whether it is a person or an agent, from the server's actor map. */
 export function Actor({ id, className }: { id?: string | null; className?: string }) {
   const { t } = useTranslation()
-  const info = useActor(id)
+  const known = useActor(id)
+  const person = useAgentsOf(id)
   if (!id) return <span className={cn('text-fg-subtle', className)}>{t('actor.nobody')}</span>
+  const info = known ?? (person ? { kind: 'agent' as const, name: t('actor.agentsOf', { name: person }) } : undefined)
   const Icon = info?.kind === 'person' ? User : info?.kind === 'agent' ? Bot : CircleUser
-  const name = info?.kind === 'agent' && info.name === 'Local agents' ? t('actor.localAgents') : info?.name
+  const name = known?.kind === 'agent' && known.name === 'Local agents' ? t('actor.localAgents') : info?.name
   return (
     <Tooltip
       content={

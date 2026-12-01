@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { z } from 'zod'
+import { rememberAgentsOf } from './actors'
 import { ApiError, post } from './client'
 import { useSelection } from './queries'
 import { nowSession, nowTask, selection as selectionSchema, sessionRecord, type Selection } from './schemas'
@@ -102,6 +103,14 @@ export async function streamPresence(selection: Selection, signal: AbortSignal, 
   }
 }
 
+/** Each other person's installation agents, by the person the Broker names. */
+function teammatesAgents(update: PresenceUpdate): [actor: string, person: string][] {
+  return update.snapshot.instances.flatMap(({ instance_id, person }) => {
+    const actor = update.agents?.[instance_id]
+    return instance_id !== update.viewer?.instance_id && person && actor ? [[actor, person] as [string, string]] : []
+  })
+}
+
 const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
     const timer = setTimeout(resolve, ms)
@@ -131,6 +140,7 @@ export function usePresence(selection: Selection | undefined, enabled: boolean):
           await streamPresence(current, controller.signal, (update) => {
             received = true
             attempt = 0
+            rememberAgentsOf(teammatesAgents(update))
             setState({ status: 'live', update })
           })
           if (controller.signal.aborted) return

@@ -19,10 +19,30 @@ export function rememberActors(actors: unknown) {
       changed = true
     }
   }
-  if (changed) {
-    version += 1
-    listeners.forEach((listener) => listener())
+  if (changed) notify()
+}
+
+/*
+ * Other people's agents, named from live presence: the Broker names the person whose
+ * installation it is, and the Now stream names each installation's agents. The server's actor
+ * maps name only this installation's actors, so a teammate's records would otherwise show an id.
+ */
+const agentsOf = new Map<string, string>()
+
+export function rememberAgentsOf(people: [actor: string, person: string][]) {
+  let changed = false
+  for (const [actor, person] of people) {
+    if (agentsOf.get(actor) !== person) {
+      agentsOf.set(actor, person)
+      changed = true
+    }
   }
+  if (changed) notify()
+}
+
+function notify() {
+  version += 1
+  listeners.forEach((listener) => listener())
 }
 
 function subscribe(listener: () => void) {
@@ -33,6 +53,12 @@ function subscribe(listener: () => void) {
 export function useActor(id: string | null | undefined): ActorInfo | undefined {
   useSyncExternalStore(subscribe, () => version)
   return id ? known.get(id) : undefined
+}
+
+/** Whose agents an actor is, when presence named them and the server's actor maps do not. */
+export function useAgentsOf(id: string | null | undefined): string | undefined {
+  useSyncExternalStore(subscribe, () => version)
+  return id && !known.has(id) ? agentsOf.get(id) : undefined
 }
 
 export function actorName(id: string): string | undefined {
