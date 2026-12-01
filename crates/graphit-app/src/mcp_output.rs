@@ -27,17 +27,27 @@ pub(crate) fn error(code: &str, message: impl Into<String>) -> CallToolResult {
     typed_error(json!({"error":{"code":code,"message":message.into()}}))
 }
 
-/// Normalize any handler failure body to `{error:{code,message}}`.
+/// Normalize any handler failure body to `{error:{code,message}}`. A coded failure keeps its
+/// other fields there too (a sync's `outcome` names the step that failed and what it did).
 fn normalize_error(result: &mut CallToolResult) {
     if result.is_error != Some(true) {
         return;
     }
+    let mut details = serde_json::Map::new();
     let (code, message) = match &result.structured_content {
         Some(value) => {
             let inner = value
                 .get("error")
                 .filter(|e| e.is_object())
                 .unwrap_or(value);
+            if let Some(fields) = inner.as_object().filter(|f| f.contains_key("code")) {
+                details.extend(
+                    fields
+                        .iter()
+                        .filter(|(key, _)| !matches!(key.as_str(), "status" | "code" | "message"))
+                        .map(|(key, value)| (key.clone(), value.clone())),
+                );
+            }
             let code = inner
                 .get("code")
                 .and_then(Value::as_str)
@@ -67,8 +77,10 @@ fn normalize_error(result: &mut CallToolResult) {
             ("failed".to_owned(), message)
         }
     };
+    details.insert("code".into(), code.into());
+    details.insert("message".into(), message.into());
     result.content.clear();
-    result.structured_content = Some(json!({"error":{"code":code,"message":message}}));
+    result.structured_content = Some(json!({ "error": details }));
 }
 
 /// Agent delivery: errors normalized, structured values encoded as TOON text only.
@@ -193,6 +205,17 @@ mod tests {
             let text = &result.content[0].as_text().unwrap().text;
             assert!(text.contains("code: denied"), "{text}");
         }
+        let failed = typed_error(json!({"status":"error","code":"artifact_not_found",
+            "outcome":{"failed_step":"native"}}));
+        let failed = json_response(failed.into(), 65536).unwrap();
+        let CallToolResponse::Complete(failed) = failed else {
+            unreachable!()
+        };
+        assert_eq!(
+            failed.structured_content.unwrap(),
+            json!({"error":{"code":"artifact_not_found","message":"artifact not found",
+                "outcome":{"failed_step":"native"}}})
+        );
     }
 
     #[test]
