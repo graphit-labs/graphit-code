@@ -1,0 +1,186 @@
+---
+title: "Repository indexing workers"
+description: "Run Graphit Code workers that index the repositories registered in a Graphit Broker and publish every branch to the Hub."
+---
+
+# Repository indexing workers
+
+A [Graphit Broker](https://github.com/graphit-labs/graphit-broker) can keep Git repositories
+indexed. An admin registers a repository in the Broker console; a Graphit Code **worker**
+leases jobs from the Broker, fetches the repository with its own SSH key, indexes every branch
+whose tip has a `.graphit/project.json`, and publishes each branch to the Hub. People then install
+a branch like any Hub artifact, for example `branch/main@latest`.
+
+The Broker only coordinates: it never runs Git and holds no SSH key. The worker does all the Git
+work. The Broker guide *Repository indexing* covers registration, webhooks and the job API.
+
+## What a worker publishes
+
+| Hub artifact | Version | Contents |
+|---|---|---|
+| `knowledge` `branch/<branch>` | `<sha12>`, the commit's first 12 hex digits | The branch's Knowledge (docs and README), with vectors when the Broker serves embeddings |
+| `ast` `branch/<branch>` | `<sha12>` | The branch's code graph |
+
+Each publish moves the artifact's `latest` to the new snapshot. Knowledge is published first,
+then AST. Snapshots carry the tags `auto-indexed`, `branch:<name>` and `commit:<sha>`, and the
+author is the Broker's bot, `graphit-indexer`.
+
+## Which daemons run jobs
+
+A daemon runs indexing jobs only when **both**:
+
+- `indexing.run_jobs` is `true` (the default), and
+- `indexing.worker_credential_file` names a readable worker credential.
+
+So:
+
+- **Developer daemons** have no worker credential: they never lease a job and never read
+  `indexing.ssh`.
+- **A shared server** (the Compose `graphit` service) sets `indexing.run_jobs: false`. It never
+  fetches for indexing and needs no SSH key or `known_hosts`.
+- **A dedicated worker** runs `graphit daemon --worker`, or sets `daemon.mode: worker`. It has
+  no listener, web UI, MCP, Now or inventory: it only runs jobs. Its key and `known_hosts` are
+  checked at startup, and a missing or unreadable file stops it with a clear message.
+
+A daemon that has a credential and is not in worker mode runs jobs beside its own projects, in
+installations that never appear in its UI or inventory. Prefer a dedicated worker.
+
+## Set up a worker
+
+1. **In the Broker console**, under **People & services**, create a service identity for the
+   worker (for example `graphit-worker-1`) and issue it a token. Give it a grant with the
+   capability `indexing:work` on all projects (`*`). Save the token in a file readable only by
+   the worker.
+2. **The Broker provider.** The worker reads the Broker's address from a provider in its
+   `auth.json`; it needs no login:
+
+   ```bash
+   graphit provider add company --type local --broker-endpoint https://broker.example.com
+   ```
+
+3. **An SSH key** the worker fetches with, without a passphrase (the worker never prompts). Put
+   the Git hosts' keys in a `known_hosts` file you checked against the providers' published
+   fingerprints ([GitHub](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints),
+   [GitLab.com](https://docs.gitlab.com/user/gitlab_com/#ssh-host-keys-fingerprints),
+   [Bitbucket Cloud](https://support.atlassian.com/bitbucket-cloud/docs/configure-ssh-and-two-step-verification/)):
+
+   ```bash
+   ssh-keygen -t ed25519 -N '' -C graphit-worker -f worker/id_ed25519
+   ssh-keyscan github.com > worker/known_hosts   # then compare with the published fingerprints
+   ```
+
+4. **Configure and start it:**
+
+   ```bash
+   graphit config set --global indexing.broker_provider company
+   graphit config set --global indexing.worker_credential_file /etc/graphit/worker-credential
+   graphit config set --global indexing.ssh.key_file /etc/graphit/id_ed25519
+   graphit config set --global indexing.ssh.known_hosts_file /etc/graphit/known_hosts
+   graphit daemon --worker
+   ```
+
+5. **Authorize the key.** Once the worker connects, the Broker console lists it under
+   **Repositories → Workers** with its key fingerprint. Add the public key on the Git host: as a
+   read-only deploy key on one repository, or on a read-only machine user for many. A GitHub
+   deploy key belongs to exactly one repository; GitLab can enable one deploy key on several
+   projects.
+
+Every worker must be able to read every repository registered in the Broker.
+
+### With Docker Compose
+
+[`docker/server`](../../docker/server) has a `graphit-worker` service: the same image with
+`GRAPHIT_DAEMON__MODE=worker`, and the credential, key and `known_hosts` as secrets from
+`docker/server/worker/`. The main `graphit` service sets `GRAPHIT_INDEXING__RUN_JOBS=false` and
+gets no key.
+
+```bash
+cd docker/server
+mkdir -p worker
+ssh-keygen -t ed25519 -N '' -C graphit-worker -f worker/id_ed25519
+ssh-keyscan github.com > worker/known_hosts      # check against the published fingerprints
+printf %s "$WORKER_TOKEN" > worker/credential     # the gb_sc_ token from the Broker console
+sudo chown -R 10001:10001 worker && sudo chmod 0600 worker/*
+docker compose run --rm -T graphit-worker graphit --non-interactive provider add company \
+  --type local --broker-endpoint "https://$BROKER_HOST"
+docker compose up -d graphit-worker
+```
+
+OpenSSH refuses a key that group or others can read; the worker reports that as
+`ssh_key_permissions`. The service's health check tests that the worker reached the Broker in
+the last few minutes.
+
+## How a worker runs Git
+
+The worker runs the system `git`, which runs OpenSSH, as the daemon's user.
+
+- **Keys.** With no `indexing.ssh.key_file`, ssh uses its default identities from `~/.ssh` and
+  your `~/.ssh/config` (put per-host keys in `Host` blocks there, or in
+  `indexing.ssh.config_file`). With `key_file` set, the worker adds
+  `-i <key_file> -o IdentitiesOnly=yes`. An `ssh-agent` socket (`SSH_AUTH_SOCK`) is used when
+  present.
+- **Host keys** are checked strictly on every connection
+  (`StrictHostKeyChecking=yes`, `UserKnownHostsFile=<known_hosts_file>`): there is no trust on
+  first use. An unknown or changed host key fails the job at once with `host_key_unknown` or
+  `host_key_changed`.
+- **No prompts:** `BatchMode=yes`, so a key with a passphrase fails with `git_auth_failed`.
+  Options given on the command line win over any ssh config.
+- **Environment:** every call starts from an empty environment with `HOME`, `PATH`,
+  `GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`,
+  `GIT_LFS_SKIP_SMUDGE=1` and `GIT_SSH_COMMAND`.
+- **Only SSH:** `-c protocol.allow=never -c protocol.ssh.allow=always` blocks `file://`, `ext::`
+  and local paths; hooks (`core.hooksPath=/dev/null`), fsmonitor and submodules are off. The
+  repository URL from the Broker is checked again: SSH or scp form, no leading `-`, and the host
+  in `indexing.allowed_hosts` when that list is set.
+
+## Cache and jobs
+
+```text
+indexing.work_dir/            (default <installation>/indexing)
+  cache/<repo>.git/           bare, full clone per repository, shared by this worker's jobs
+  cache/<repo>.lock           one fetch or checkout at a time per repository
+  jobs/<job>/src/             the job's commit, on its branch (removed after the job)
+  jobs/<job>/state/           the job's own installation (removed after the job)
+  worker.json                 the worker ID, stable across restarts
+  health                      touched after each lease poll and heartbeat
+```
+
+- A **probe** reads the default branch (`git ls-remote --symref`) and its marker.
+- A **scan** fetches every branch (`+refs/heads/*:refs/heads/*`, with `--prune`) and reports
+  each head and marker (`git cat-file blob <sha>:.graphit/project.json`).
+- An **index** job fetches its branch; if the branch moved it reports `superseded`. It checks the
+  marker (the pinned project, not `ephemeral`), checks the commit out with its branch (a clone
+  that shares the cache's objects, so the branch is the project version) and indexes it with the
+  daemon's own pipeline: a `graphit daemon foreground` on that checkout, in a separate
+  installation under `jobs/<job>/state`. That installation is connected to the Broker like any
+  Broker-connected daemon, with the job's token as its Broker key and `broker.presence: false`
+  (it never appears in the Broker's inventory or Now), so Knowledge and AST embeddings go
+  through the Broker's `/v1/embeddings` when its discovery document advertises embeddings;
+  without them the job indexes without vectors and reports `"embeddings":"none"`. The job
+  daemon's `PATH` holds only `git` and `graphit`, so it runs no SCIP (Docker) or other tools, and
+  task, memory, agent, hooks and Dream modules are off. When indexing is done the worker checks
+  the branch head again, then publishes Knowledge and AST with the job token.
+- Fetches are limited by `indexing.cache.fetch_timeout` and `indexing.cache.max_fetch_bytes`
+  (the clone's growth). After a scan the least recently used clones that no job holds are
+  removed until the cache fits `indexing.cache.max_bytes` and `max_repositories`. A broken clone
+  is deleted and cloned again once.
+- The worker renews its lease every quarter of the Broker's lease time. If the Broker answers
+  that the lease is lost or the job was cancelled, the worker stops the job.
+- On shutdown the worker stops leasing and lets running jobs finish; a job that cannot finish
+  loses its lease, and the Broker requeues it.
+
+## Settings
+
+See the `indexing.*` keys in [Configuration keys](../reference/configuration-keys.md#indexing).
+
+## Troubleshooting
+
+| Job error | Meaning |
+|---|---|
+| `host_key_unknown`, `host_key_changed` | The Git host's key is missing from, or differs from, `known_hosts` |
+| `git_auth_failed` | The host refused the worker's key: authorize its fingerprint, or the key has a passphrase |
+| `ssh_key_permissions` | The key file is readable by group or others |
+| `repository_not_found` | Wrong URL, or the key cannot see the repository |
+| `fetch_too_large` | The fetch grew the clone by more than `indexing.cache.max_fetch_bytes` |
+| `index_failed`, `index_timeout`, `job_daemon_failed` | Indexing failed; the job's log tail in the console has the job daemon's last lines |
+| `publish_failed` | The Hub publication was refused, for example by the bot's grant |

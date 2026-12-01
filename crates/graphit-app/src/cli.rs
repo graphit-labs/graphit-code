@@ -179,6 +179,9 @@ struct DaemonArguments {
     /// Run a Linux detached daemon from the maintained inventory.
     #[arg(long, hide = true, conflicts_with = "managed")]
     detached: bool,
+    /// Run only Broker indexing jobs: no listener, UI or MCP (`daemon.mode: worker`).
+    #[arg(long, conflicts_with_all = ["managed", "detached"])]
+    worker: bool,
     #[command(subcommand)]
     command: Option<DaemonCommand>,
 }
@@ -530,7 +533,7 @@ pub(crate) fn run(
         };
     }
     if let Command::Daemon(arguments) = &command
-        && if arguments.managed || arguments.detached {
+        && if arguments.managed || arguments.detached || arguments.worker {
             arguments.command.is_some()
         } else {
             arguments.command.is_none()
@@ -852,7 +855,8 @@ fn dispatch(
         }
         command => command,
     };
-    if matches!(&command, Command::Daemon(arguments) if arguments.managed || arguments.detached) {
+    if matches!(&command, Command::Daemon(arguments) if arguments.managed || arguments.detached || arguments.worker)
+    {
         if selected_version.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -861,6 +865,10 @@ fn dispatch(
             .into());
         }
         let detached = matches!(&command, Command::Daemon(arguments) if arguments.detached);
+        let mut inline = inline;
+        if matches!(&command, Command::Daemon(arguments) if arguments.worker) {
+            inline.push((ConfigKey::new("daemon.mode")?, serde_json::json!("worker")));
+        }
         return managed_daemon_dispatch(&installation, variables, inline, detached);
     }
     let mut command = match command {
@@ -1864,6 +1872,11 @@ fn environment_keys() -> io::Result<Vec<ConfigKey>> {
                 graphit_app::git_hook_commands::CONFIG_KEY,
             ]
             .map(ConfigKey::new),
+        )
+        .chain(
+            graphit_app::indexing_worker::CONFIG_KEYS
+                .iter()
+                .map(|key| ConfigKey::new(key)),
         )
         .collect()
 }
@@ -3038,6 +3051,33 @@ fn run_foreground_daemon(
     direct: bool,
     runtime: &tokio::runtime::Runtime,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    use graphit_app::indexing_worker::{Worker, WorkerSettings, worker_mode};
+    let home = environment
+        .iter()
+        .find(|(name, _)| name == "HOME")
+        .map(|(_, value)| std::path::PathBuf::from(value))
+        .unwrap_or_else(|| installation.root().to_owned());
+    let jobs = WorkerSettings::read(config, installation, &home)?;
+    if worker_mode(config, false)? {
+        // A dedicated worker: indexing jobs only, no listener, UI, MCP, Now or inventory.
+        let settings = jobs.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "worker mode needs indexing.worker_credential_file and indexing.run_jobs: true",
+            )
+        })?;
+        let worker = Worker::start(installation, settings, environment, home)?;
+        eprintln!("indexing worker {} started", worker.id());
+        runtime.block_on(std::sync::Arc::new(worker).run(original.cancellation().clone()))?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    // A daemon with a worker credential also runs jobs, in installations isolated from its own.
+    let jobs = jobs
+        .map(|settings| Worker::start(installation, settings, environment.clone(), home))
+        .transpose()?
+        .map(|worker| {
+            runtime.spawn(std::sync::Arc::new(worker).run(original.cancellation().clone()))
+        });
     let binding = config
         .get::<&str>(&ConfigKey::new("agent")?)?
         .ok_or_else(|| {
@@ -3083,9 +3123,14 @@ fn run_foreground_daemon(
     drop(inputs);
     drop(selections);
     match owner {
-        Ok(owner) => runtime
-            .block_on(owner.run(original.cancellation()))
-            .map_err(|failure| Box::new(failure) as Box<dyn std::error::Error>)?,
+        Ok(owner) => {
+            let ran = runtime.block_on(owner.run(original.cancellation()));
+            if let Some(jobs) = jobs {
+                original.cancellation().cancel();
+                let _ = runtime.block_on(jobs);
+            }
+            ran.map_err(|failure| Box::new(failure) as Box<dyn std::error::Error>)?
+        }
         Err(failure) => {
             diagnostic("daemon startup", &failure);
             cleanup_startup(failure, runtime);

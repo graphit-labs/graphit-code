@@ -136,6 +136,7 @@ Types: `skill`, `agent`, `rule`, `command`, `workflow`, `power`, `mcp`, `languag
 | `daemon status\|start\|stop\|restart` | control the daemon |
 | `daemon install [--login]`, `daemon login enable\|disable`, `daemon uninstall` | OS user service |
 | `daemon foreground` | run in the terminal |
+| `daemon --worker` | run only Broker indexing jobs, with no listener, UI or MCP ([workers](../guides/indexing-workers.md)) |
 | `ui [--no-open]` | open or print the web UI URL |
 | `tray` | Linux tray icon |
 | `projects list [query]` | known projects, versions and checkouts |

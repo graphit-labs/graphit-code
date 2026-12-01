@@ -3,4 +3,5 @@
 broker/*
 !broker/config.yaml
 repos/
+worker/
 first-admin-password

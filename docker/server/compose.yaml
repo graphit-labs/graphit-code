@@ -39,6 +39,8 @@ services:
     image: ${CODE_IMAGE:-ghcr.io/graphit-labs/graphit-code:latest}
     restart: unless-stopped
     environment:
+      # Indexing jobs run in graphit-worker; this server holds no SSH key.
+      GRAPHIT_INDEXING__RUN_JOBS: "false"
       GRAPHIT_TASK__BROWSER: >-
         {"providers":["company"],
         "project_endpoint":"https://${BROKER_HOST}${PUBLIC_PORT_SUFFIX:-}/v1/project/access/authorize",
@@ -47,6 +49,29 @@ services:
       - graphit-data:/home/graphit/.graphit
       # Repositories to index; writable by UID/GID 10001.
       - ./repos:/workspace
+
+  # Indexes the repositories registered in the Broker console: fetches them with its own SSH
+  # key, indexes every marked branch and publishes it to the Hub. No listener, UI or MCP.
+  graphit-worker:
+    image: ${CODE_IMAGE:-ghcr.io/graphit-labs/graphit-code:latest}
+    restart: unless-stopped
+    environment:
+      GRAPHIT_DAEMON__MODE: worker
+      GRAPHIT_INDEXING__BROKER_PROVIDER: company
+      GRAPHIT_INDEXING__WORKER_CREDENTIAL_FILE: /run/secrets/graphit-worker-credential
+      GRAPHIT_INDEXING__SSH__KEY_FILE: /run/secrets/graphit-worker-ssh-key
+      GRAPHIT_INDEXING__SSH__KNOWN_HOSTS_FILE: /run/secrets/graphit-worker-known-hosts
+    secrets:
+      - graphit-worker-credential
+      - graphit-worker-ssh-key
+      - graphit-worker-known-hosts
+    volumes:
+      - graphit-worker-data:/home/graphit/.graphit
+    healthcheck:
+      # The worker touches this file after every lease poll and heartbeat.
+      test: ["CMD-SHELL", "find /home/graphit/.graphit/indexing/health -mmin -3 | grep -q ."]
+      interval: 60s
+      start_period: 60s
 
   minio:
     # MinIO publishes source only; this builds the release the Broker is tested with.
@@ -74,4 +99,14 @@ services:
 volumes:
   caddy-data:
   graphit-data:
+  graphit-worker-data:
   minio-data:
+
+# Files in worker/, owned by UID 10001 with mode 0600 (OpenSSH refuses a readable key).
+secrets:
+  graphit-worker-credential:
+    file: ./worker/credential
+  graphit-worker-ssh-key:
+    file: ./worker/id_ed25519
+  graphit-worker-known-hosts:
+    file: ./worker/known_hosts
