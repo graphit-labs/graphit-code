@@ -55,7 +55,7 @@
     "file_publication_failed": "The Broker didn't accept this publication. Check the files under .graphit/artifacts and retry.",
     "file_publication_conflict": "This version is already published with different files. Publish a new version.",
     "hub_unpublish_conflict": "The catalogue changed meanwhile. Reload and retry.",
-    "installation_conflict": "Installed files were changed by hand, so they weren't overwritten.",
+    "installation_conflict": "Files with this name are already in the agent's folder and Graphit doesn't manage them (changed by hand, forgotten, or from another publisher), so nothing was overwritten. Move them aside and try again.",
     "file_installation_failed": "The files couldn't be written for this agent.",
     "authored_source_not_found": "These files aren't in the project anymore.",
     "authored_file_not_found": "This file isn't in the project anymore.",
@@ -779,7 +779,9 @@
       "forgetImpact": "Its files stay where they are and {{agent}} keeps using them, but Graphit stops tracking them: Update, Update all and sync skip them, and you remove them by hand.",
       "forgotten": "No longer managed",
       "forgetFailed": "It is still managed",
-      "noCache": "Nothing in this machine's Hub cache"
+      "noCache": "Nothing in this machine's Hub cache",
+      "nothingToUpdate": "Nothing here was installed from the Hub, so there is nothing to update.",
+      "removeLocalImpact": "Its files are removed from this project and {{agent}} stops using it. You can install it again from Share."
     },
     "provider": "Broker: {{provider}}",
     "agent": "Agent",
@@ -971,7 +973,9 @@
         "toReview": "Review",
         "publish": "Upload and publish",
         "back": "Back",
-        "another": "Upload another"
+        "another": "Upload another",
+        "choose": "Choose file",
+        "noFile": "No file chosen"
       },
       "review": {
         "package": "Package",
@@ -982,7 +986,8 @@
         "publisher": "Publisher",
         "latest": "Latest version",
         "latestYes": "Becomes this version",
-        "latestNo": "Stays as it is"
+        "latestNo": "Stays as it is",
+        "publisherOn": "{{project}} on {{provider}}"
       },
       "notAdmin": "Publishing from the web needs this Graphit's owner to name your account a Hub administrator (web_hub_administrators in its auth settings). You can still publish with graphit hub publish."
     }

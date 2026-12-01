@@ -55,7 +55,7 @@
     "file_publication_failed": "O Broker não aceitou esta publicação. Confira os arquivos em .graphit/artifacts e tente de novo.",
     "file_publication_conflict": "Esta versão já foi publicada com outros arquivos. Publique uma nova versão.",
     "hub_unpublish_conflict": "O catálogo mudou nesse meio tempo. Recarregue e tente de novo.",
-    "installation_conflict": "Os arquivos instalados foram alterados à mão, por isso não foram sobrescritos.",
+    "installation_conflict": "Já existem arquivos com esse nome na pasta do agente que o Graphit não gerencia (alterados à mão, esquecidos ou de outro publicador), então nada foi sobrescrito. Mova-os e tente de novo.",
     "file_installation_failed": "Não foi possível gravar os arquivos para este agente.",
     "authored_source_not_found": "Estes arquivos não estão mais no projeto.",
     "authored_file_not_found": "Este arquivo não está mais no projeto.",
@@ -779,7 +779,9 @@
       "forgetImpact": "Os arquivos ficam onde estão e {{agent}} continua usando, mas o Graphit deixa de acompanhá-los: Atualizar, Atualizar todos e sync os ignoram, e você os remove à mão.",
       "forgotten": "Não é mais gerenciado",
       "forgetFailed": "Ainda é gerenciado",
-      "noCache": "Nada no cache do Hub desta máquina"
+      "noCache": "Nada no cache do Hub desta máquina",
+      "nothingToUpdate": "Nada aqui foi instalado pelo Hub, então não há o que atualizar.",
+      "removeLocalImpact": "Os arquivos são removidos deste projeto e {{agent}} deixa de usá-lo. Você pode instalar de novo em Compartilhar."
     },
     "provider": "Broker: {{provider}}",
     "agent": "Agente",
@@ -971,7 +973,9 @@
         "toReview": "Revisar",
         "publish": "Enviar e publicar",
         "back": "Voltar",
-        "another": "Enviar outro"
+        "another": "Enviar outro",
+        "choose": "Escolher arquivo",
+        "noFile": "Nenhum arquivo escolhido"
       },
       "review": {
         "package": "Pacote",
@@ -982,7 +986,8 @@
         "publisher": "Publicador",
         "latest": "Versão mais recente",
         "latestYes": "Passa a ser esta versão",
-        "latestNo": "Continua como está"
+        "latestNo": "Continua como está",
+        "publisherOn": "{{project}} em {{provider}}"
       },
       "notAdmin": "Publicar pela web exige que o dono deste Graphit nomeie sua conta como administradora do Hub (web_hub_administrators nas configurações de autenticação). Você ainda pode publicar com graphit hub publish."
     }

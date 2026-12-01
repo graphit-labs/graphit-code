@@ -1,4 +1,4 @@
-import { useDeferredValue, useMemo } from 'react'
+import { useDeferredValue, useEffect, useMemo } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { CheckCircle2, PackageSearch, Search, SearchX } from 'lucide-react'
@@ -16,7 +16,7 @@ import { useIsDesktop } from '@/lib/use-media'
 import { cn } from '@/lib/utils'
 import { ArtifactDetail } from './ArtifactDetail'
 import { AskLive, KindIcon } from './kinds'
-import { useInstalled } from './lib'
+import { scrollMainToTop, useInstalled } from './lib'
 
 const ALL = 'all'
 
@@ -59,6 +59,10 @@ export function Catalogue() {
     [catalogue.listings, kind, publisher, query],
   )
   const chosen = selected ? catalogue.listings.find((l) => listingKey(l) === selected) : undefined
+  // On narrow screens the detail and the list are separate views: each opens at its top.
+  useEffect(() => {
+    if (!desktop) scrollMainToTop()
+  }, [desktop, selected])
   const back = `/hub/catalog${(() => {
     const rest = new URLSearchParams(params)
     rest.delete('item')

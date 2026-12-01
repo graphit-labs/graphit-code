@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { Link, useLocation, useParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { useHubProvider } from '@/api/hub'
@@ -7,6 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Catalogue } from './Catalogue'
 import { Installed } from './Installed'
 import { Share } from './Share'
+import { scrollMainToTop } from './lib'
 
 const SECTIONS = ['catalog', 'installed', 'publish'] as const
 type Section = (typeof SECTIONS)[number]
@@ -21,6 +23,7 @@ export function HubPage() {
   const { search } = useLocation()
   const provider = useHubProvider()
   const tab: Section = SECTIONS.includes(section as Section) ? (section as Section) : 'catalog'
+  useEffect(scrollMainToTop, [tab])
   return (
     <Page wide>
       <PageHeader title={t('hub.title')} description={t('hub.description')} meta={provider && <Badge tone="outline">{t('hub.provider', { provider })}</Badge>} />

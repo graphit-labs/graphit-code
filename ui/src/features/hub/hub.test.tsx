@@ -227,10 +227,17 @@ describe('Hub: share', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Publish' }))
     expect(await within(dialog).findByText('Required.')).toBeInTheDocument()
     await user.type(within(dialog).getByRole('textbox', { name: 'Name' }), 'UI review')
+    await user.type(within(dialog).getByRole('textbox', { name: 'Description' }), 'Before merging UI work.')
     await user.click(within(dialog).getByRole('button', { name: 'Publish' }))
     expect(await screen.findByText('ui-review 1 is published')).toBeInTheDocument()
     const published = await screen.findByRole('list', { name: 'Artifacts this project publishes' })
     expect(await within(published).findByRole('link', { name: /UI review/ })).toBeInTheDocument()
+
+    // The next publication starts from what the catalogue already says, so it isn't lost.
+    await user.click(within(authored).getAllByRole('button', { name: 'Publish' })[0]!)
+    const again = await screen.findByRole('dialog', { name: 'Publish ui-review' })
+    expect(within(again).getByRole('textbox', { name: 'Name' })).toHaveValue('UI review')
+    expect(within(again).getByRole('textbox', { name: 'Description' })).toHaveValue('Before merging UI work.')
   })
 
   it('uploads a package in three steps', async () => {

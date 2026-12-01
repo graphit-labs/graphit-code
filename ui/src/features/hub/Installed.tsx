@@ -82,13 +82,17 @@ function Files({ scope }: { scope: Scope | undefined }) {
   if (files.isPending) return <SkeletonList rows={3} label={t('common.loading')} />
   if (files.isError) return <ErrorState message={errorMessage(files.error, t)} onRetry={() => void files.refetch()} retrying={files.isFetching} />
   const entries = files.data.entries
-  const bindings = [...new Set(entries.flatMap((f) => agentOf(f) ?? []))]
+  // Update all reaches files installed from the Hub; files installed from this project have no newer release.
+  const fromHub = entries.filter((f) => f.source_origin === 'HubCache')
+  const bindings = [...new Set(fromHub.flatMap((f) => agentOf(f) ?? []))]
 
   const reportAll = (result: UpdateAll) => {
     const done = result.items.filter((i) => i.status === 'ok').length
     const failed = result.items.filter((i) => i.status === 'error').map((i) => i.id)
     toast(
-      result.status === 'ok'
+      result.items.length === 0
+        ? { tone: 'info', title: t('hub.installed.nothingToUpdate') }
+        : result.status === 'ok'
         ? { tone: 'success', title: t('hub.installed.allUpdated', { count: done }) }
         : { tone: 'danger', title: t('hub.installed.allPartial', { done, total: result.items.length }), description: t('hub.installed.allFailed', { names: failed.join(', ') }) },
     )
@@ -121,7 +125,7 @@ function Files({ scope }: { scope: Scope | undefined }) {
           <div className="flex flex-wrap items-center gap-2">
             <span className="flex-1 text-sm text-fg-muted">{t('hub.installed.count', { count: entries.length })}</span>
             {scope.kind === 'global_cache' ? (
-              <Button size="sm" variant="secondary" disabled={actions.updateAll.isPending} onClick={() => updateAll()}>
+              <Button size="sm" variant="secondary" disabled={actions.updateAll.isPending || fromHub.length === 0} onClick={() => updateAll()}>
                 <RefreshCw />
                 {t('hub.installed.updateAll')}
               </Button>
@@ -220,7 +224,14 @@ function Files({ scope }: { scope: Scope | undefined }) {
           title={confirm.action === 'remove' ? t('hub.installed.removeTitle', { name: nameOf(confirm.file) }) : t('hub.installed.forgetTitle', { name: nameOf(confirm.file) })}
           impact={
             confirm.action === 'remove'
-              ? t(scope.kind === 'global_cache' ? 'hub.installed.removeCacheImpact' : 'hub.installed.removeImpact', { agent: agentLabel(confirm.file) })
+              ? t(
+                  scope.kind === 'global_cache'
+                    ? 'hub.installed.removeCacheImpact'
+                    : confirm.file.source_origin === 'HubCache'
+                      ? 'hub.installed.removeImpact'
+                      : 'hub.installed.removeLocalImpact',
+                  { agent: agentLabel(confirm.file) },
+                )
               : t('hub.installed.forgetImpact', { agent: agentLabel(confirm.file) })
           }
           confirmLabel={confirm.action === 'remove' ? t('hub.installed.remove') : t('hub.installed.forget')}

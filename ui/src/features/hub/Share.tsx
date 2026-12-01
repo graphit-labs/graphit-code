@@ -16,11 +16,12 @@ import {
   usePublish,
   type ArtifactKind,
   type AuthoredResource,
+  type Listing,
   type PublicationDraft,
 } from '@/api/hub'
 import { useProject } from '@/app/project'
 import { SectionTitle } from '@/components/page'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input, Textarea } from '@/components/ui/input'
@@ -93,7 +94,7 @@ function Published() {
                   className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 hover:bg-surface-2"
                 >
                   <KindIcon kind={listing.artifact_type} className="size-4 shrink-0 text-fg-subtle" />
-                  <span className="min-w-0 flex-1 truncate font-medium">{listing.name}</span>
+                  <span className="min-w-0 flex-1 basis-36 truncate font-medium">{listing.name}</span>
                   <KindBadge kind={listing.artifact_type} />
                   <span className="text-sm text-fg-muted">
                     {listing.latest ? t('hub.share.latest', { version: listing.latest }) : t('hub.share.noLatest')} ·{' '}
@@ -219,14 +220,15 @@ function AuthoredFiles({ resource }: { resource: AuthoredResource }) {
   )
 }
 
-const emptyDraft = (resource?: AuthoredResource): PublicationDraft => ({
+/** A new version starts from what the catalogue already says about the artifact, if anything. */
+const emptyDraft = (resource?: AuthoredResource, published?: Listing): PublicationDraft => ({
   artifact_type: (resource?.artifact_type as ArtifactKind | undefined) ?? 'skill',
   id: resource?.id ?? '',
   version: resource?.version ?? '',
-  name: '',
-  description: '',
-  author: '',
-  tags: [],
+  name: published?.name ?? '',
+  description: published?.description ?? '',
+  author: published?.author ?? '',
+  tags: published?.tags ?? [],
   set_latest: true,
 })
 
@@ -318,7 +320,10 @@ function PublishedNotice({ producer, kind, id, version, children }: { producer: 
 function PublishDialog({ resource, onClose }: { resource: AuthoredResource; onClose: () => void }) {
   const { t } = useTranslation()
   const provider = useHubProvider()
-  const [draft, setDraft] = useState(() => emptyDraft(resource))
+  const scope = useProjectScope()
+  const catalogue = useCatalogue()
+  const published = catalogue.listings.find((l) => l.producer === scope?.project_id && l.artifact_type === resource.artifact_type && l.id === resource.id)
+  const [draft, setDraft] = useState(() => emptyDraft(resource, published))
   const [errors, setErrors] = useState<Errors>({})
   const validate = useValidate()
   const { files } = usePublish()
@@ -369,6 +374,7 @@ type Step = (typeof STEPS)[number]
 function UploadPackage() {
   const { t } = useTranslation()
   const scope = useProjectScope()
+  const project = useProject()
   const provider = useHubProvider()
   const [step, setStep] = useState<Step>('package')
   const [draft, setDraft] = useState(() => emptyDraft())
@@ -454,18 +460,29 @@ function UploadPackage() {
                     </SelectContent>
                   </Select>
                 </div>
-                <Field id={fileId} label={t('hub.share.upload.file')} hint={file ? t('hub.share.upload.chosen', { name: file.name, size: Math.ceil(file.size / 1024) }) : t('hub.share.upload.fileHint', { extension })} error={errors.file}>
-                  <Input
-                    ref={input}
-                    id={fileId}
-                    type="file"
-                    accept={extension}
-                    onChange={(e) => {
-                      setFile(e.target.files?.[0] ?? null)
-                      setErrors({})
-                    }}
-                    aria-invalid={!!errors.file}
-                  />
+                <Field id={fileId} label={t('hub.share.upload.file')} hint={t('hub.share.upload.fileHint', { extension })} error={errors.file}>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <input
+                      ref={input}
+                      id={fileId}
+                      type="file"
+                      accept={extension}
+                      className="peer sr-only"
+                      onChange={(e) => {
+                        setFile(e.target.files?.[0] ?? null)
+                        setErrors({})
+                      }}
+                      aria-invalid={!!errors.file}
+                    />
+                    <label
+                      htmlFor={fileId}
+                      className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'shrink-0 cursor-pointer peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-ring')}
+                    >
+                      <FolderOpen />
+                      {t('hub.share.upload.choose')}
+                    </label>
+                    <span className="min-w-0 text-sm text-fg-muted [overflow-wrap:anywhere]">{file ? t('hub.share.upload.chosen', { name: file.name, size: Math.ceil(file.size / 1024) }) : t('hub.share.upload.noFile')}</span>
+                  </div>
                 </Field>
                 <p className="text-sm text-fg-muted sm:col-span-2">{isContext(draft.artifact_type) ? t('hub.share.upload.nativeHint') : t('hub.share.upload.zipHint')}</p>
               </div>
@@ -480,7 +497,7 @@ function UploadPackage() {
                     [t('hub.share.review.version'), draft.version],
                     [t('hub.share.review.name'), draft.name],
                     [t('hub.share.review.tags'), draft.tags.join(', ') || '—'],
-                    [t('hub.share.review.publisher'), `${scope?.project_id ?? ''} · ${provider ?? ''}`],
+                    [t('hub.share.review.publisher'), t('hub.share.review.publisherOn', { project: project?.name ?? scope?.project_id ?? '', provider: provider ?? '' })],
                     ...(isContext(draft.artifact_type) ? [] : [[t('hub.share.review.latest'), draft.set_latest ? t('hub.share.review.latestYes') : t('hub.share.review.latestNo')]]),
                   ] as Array<[string, string]>
                 ).map(([label, value]) => (
