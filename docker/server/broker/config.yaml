@@ -9,8 +9,9 @@ database:
   operation_timeout: 5s
   shutdown_timeout: 5s
 auth:
+  # No auth.resource: the Broker then requires that audience on every /v1 token, which
+  # refuses `graphit login` tokens; the /v1 sign-in resource is in oidc.accepted_resources.
   audience: graphit-broker
-  resource: ${BROKER_URL}/v1
   kid: broker-1
   pkcs8_file: signing.pk8
   pepper: ${BROKER_PEPPER}
