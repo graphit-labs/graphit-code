@@ -90,8 +90,9 @@ pub enum Tier {
 pub enum Instructions {
     /// The managed block in AGENTS.md.
     AgentsMd,
-    /// A managed `@AGENTS.md` import in CLAUDE.md: Claude Code reads AGENTS.md only
-    /// when no CLAUDE.md exists, so the import keeps one copy of the text.
+    /// AGENTS.md, plus a managed `@AGENTS.md` import in the user's existing CLAUDE.md (or
+    /// `.claude/CLAUDE.md`, CLAUDE.local.md): Claude Code reads AGENTS.md natively only
+    /// when none of those exists. No Claude file is ever created for the import.
     ClaudeImport,
 }
 

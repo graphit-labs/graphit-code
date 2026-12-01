@@ -409,7 +409,7 @@ fn project_hook_native_denies_authority_inputs_roles_aliases_and_preserves_parti
     fs::write(&file, &original).unwrap();
     // The second effect collides; the real SDK retains the first, never rolls it back.
     let (mut collision, original_body) = profile_document(&original);
-    collision["hooks"].as_array_mut().unwrap().push(json!({"name":format!("{}-prompt-context", fixture.policy.installation.brand().key()),"trigger":"UserPromptSubmit","action":{"type":"command","command":project_hook_install::client::native_command(&fixture.policy.installation, Some(&fixture.projects[0].0), input.project_version.as_deref(), graphit_hub::NativeBinding::KiroV3, graphit_hub::agents::HookEvent::UserPromptSubmit, graphit_app::session_hook_entry::Recipient::Coordinator).unwrap()},"foreign":true}));
+    collision["hooks"].as_array_mut().unwrap().push(json!({"name":format!("{}-prompt-context", fixture.policy.installation.brand().key()),"trigger":"UserPromptSubmit","action":{"type":"command","command":project_hook_install::client::native_command(&fixture.policy.installation, Some(&fixture.projects[0].0), graphit_hub::NativeBinding::KiroV3, graphit_hub::agents::HookEvent::UserPromptSubmit, graphit_app::session_hook_entry::Recipient::Coordinator).unwrap()},"foreign":true}));
     write_profile(&file, &collision, original_body).unwrap();
     let partial = fixture.install(&input, &fixture.raw, &ctx);
     assert_eq!(partial.cause.unwrap().kind(), io::ErrorKind::AlreadyExists);

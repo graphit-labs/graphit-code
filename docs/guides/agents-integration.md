@@ -12,14 +12,16 @@ description: "What graphit init installs for each coding agent, the one-time ste
 | Piece | Purpose |
 |---|---|
 | **AGENTS.md block** | the coordinator mandates and module routing, between `<!-- graphit:begin -->` and `<!-- graphit:end -->` |
-| **CLAUDE.md import** | Claude Code only: an `@AGENTS.md` line, because Claude reads AGENTS.md only when no CLAUDE.md exists |
+| **CLAUDE.md import** | Claude Code only, and only when you have a `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` (Claude then ignores AGENTS.md): a managed `@AGENTS.md` line in the first of them. Without one, Claude reads AGENTS.md directly and Graphit creates no Claude file |
 | **MCP server** | runs `graphit mcp --stdio` so the agent can call the [Graphit tools](mcp_tools_reference.md) |
 | **Module skills** | `graphit-ast`, `graphit-knowledge`, `graphit-memory`, `graphit-task`, `graphit-hub`, in `.agents/skills/` wherever the agent reads it |
 | **Helper agents** | `graphit-scout` (recall and locate, read-only), `graphit-tracker` (impact of a change, read-only), `graphit-scribe` (write decided content into Task and Memory), with Graphit's MCP tools wherever the format allows |
 | **Context** | mandatory memory and the open task session, injected through the best channel the agent has (below) |
 
 Generated files call `graphit` through `PATH` with project-relative paths, so they can be
-committed and work on other machines. Graphit owns only its marked block, its `graphit` keys and
+committed and work on other machines. Hook commands name no branch or version: the hook resolves
+the project version from the current checkout when it runs, so switching branches never changes
+the hook files. Graphit owns only its marked block, its `graphit` keys and
 hook entries, and the files it creates; the rest of each file is kept as is. If you edit a
 Graphit-owned piece, `sync` reports a conflict and leaves your edit alone. Unchanged files are not
 rewritten, so agents that re-approve changed hooks (Codex) ask again only when the hooks change.
@@ -126,8 +128,8 @@ Claude Code) resolves one server. What remains:
 - **Zed** reads only the first instruction file it finds: a `.rules`, `.cursorrules`,
   `.windsurfrules`, `.clinerules` or `.github/copilot-instructions.md` file hides AGENTS.md.
 - **Junie** reads `.junie/AGENTS.md` instead of the root file when it exists.
-- **Crush** reads CLAUDE.md and AGENTS.md together, so it sees the mandates once through the
-  import and once directly.
+- **Crush** reads CLAUDE.md and AGENTS.md together; when your CLAUDE.md carries the import, it
+  sees the mandates twice.
 
 ## Known limits
 

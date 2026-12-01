@@ -29,6 +29,15 @@ pub(crate) fn roles() -> Vec<Role> {
 
 /// Render the agent's files with a fixed context. Kimi's global config goes under `home`.
 pub(crate) fn rendered(binding: NativeBinding, home: &Path) -> Vec<HostFile> {
+    rendered_for(binding, home, None)
+}
+
+/// As [`rendered`], for a project whose Claude instruction files decide the import target.
+pub(crate) fn rendered_for(
+    binding: NativeBinding,
+    home: &Path,
+    project: Option<&Path>,
+) -> Vec<HostFile> {
     let hook_argv = move |event: HookEvent| {
         [
             "graphit",
@@ -56,6 +65,7 @@ pub(crate) fn rendered(binding: NativeBinding, home: &Path) -> Vec<HostFile> {
         roles: &roles,
         timeout_secs: 30,
         kimi_home: Some(home.join(".kimi-code")),
+        claude_import: project.and_then(|root| claude_import_target(root, "graphit")),
     };
     render(binding.spec(), &context)
 }

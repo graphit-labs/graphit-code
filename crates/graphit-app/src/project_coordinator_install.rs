@@ -134,7 +134,6 @@ pub fn execute(
             installation: &resources.policy.installation,
             project: paths,
             binding,
-            version: input.project_version.as_deref(),
             timeout: resources.policy.timeout,
             kimi_home: input.kimi_config_dir.clone(),
         };

@@ -576,11 +576,6 @@ pub(crate) fn compile_definition(
                     } else {
                         None
                     },
-                    if input.destination == InstallDestination::Project {
-                        input.project_version.as_deref()
-                    } else {
-                        None
-                    },
                     NativeBinding::KiroV3,
                     event,
                     crate::session_hook_entry::Recipient::Role,

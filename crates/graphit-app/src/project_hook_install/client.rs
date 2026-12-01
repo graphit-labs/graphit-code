@@ -68,16 +68,14 @@ pub fn mcp_environment_variables(
 pub fn native_invocation(
     installation: &InstallationPaths,
     project: Option<&ProjectPaths>,
-    version: Option<&str>,
     binding: NativeBinding,
     event: graphit_hub::agents::HookEvent,
     recipient: crate::session_hook_entry::Recipient,
 ) -> io::Result<std::process::Command> {
     event.native_name(binding).map_err(io::Error::other)?;
+    // No `--project-version`: the hook resolves the version from the checkout when it runs,
+    // so the hook files stay stable across branch changes (Codex re-approves changed hooks).
     let mut command = std::process::Command::new(installation.brand().binary_name());
-    if let Some(version) = version {
-        command.args(["--project-version", version]);
-    }
     command.args([
         "_session-hook",
         "--engine",
@@ -100,12 +98,11 @@ pub fn native_invocation(
 pub fn native_command(
     installation: &InstallationPaths,
     project: Option<&ProjectPaths>,
-    version: Option<&str>,
     binding: NativeBinding,
     event: graphit_hub::agents::HookEvent,
     recipient: crate::session_hook_entry::Recipient,
 ) -> io::Result<String> {
-    let command = native_invocation(installation, project, version, binding, event, recipient)?;
+    let command = native_invocation(installation, project, binding, event, recipient)?;
     let argv = std::iter::once(command.get_program())
         .chain(command.get_args())
         .map(|argument| argument.to_str().ok_or(io::ErrorKind::InvalidInput))
@@ -321,7 +318,6 @@ mod command_tests {
         let command = native_command(
             &installation,
             Some(&project),
-            Some("feature/windows"),
             NativeBinding::Codex,
             graphit_hub::agents::HookEvent::SessionStart,
             Recipient::Role,
@@ -329,7 +325,7 @@ mod command_tests {
         .unwrap();
         assert_eq!(
             command,
-            "graphit --project-version feature/windows _session-hook --engine codex --event SessionStart --project-dir . --recipient role",
+            "graphit _session-hook --engine codex --event SessionStart --project-dir . --recipient role",
         );
     }
 
@@ -384,8 +380,6 @@ mod command_tests {
         .unwrap();
         let project = ProjectPaths::at(temp.path(), &installation).unwrap();
         let arguments = [
-            "--project-version",
-            "feature/windows",
             "_session-hook",
             "--engine",
             "codex",
@@ -399,7 +393,6 @@ mod command_tests {
         let command = native_command(
             &installation,
             Some(&project),
-            Some("feature/windows"),
             NativeBinding::Codex,
             graphit_hub::agents::HookEvent::SessionStart,
             Recipient::Role,

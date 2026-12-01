@@ -1,0 +1,64 @@
+# Graphit Broker for docker/server/compose.yaml. Keys: graphit-broker docs/configuration.md.
+server:
+  address: 0.0.0.0:8080
+  public_url: ${BROKER_URL}
+database:
+  backend: sqlite
+  path: broker.db
+  startup_timeout: 10s
+  operation_timeout: 5s
+  shutdown_timeout: 5s
+auth:
+  audience: graphit-broker
+  resource: ${BROKER_URL}/v1
+  kid: broker-1
+  pkcs8_file: signing.pk8
+  pepper: ${BROKER_PEPPER}
+  local:
+    login:
+      enabled: true
+oidc:
+  cli_client_id: graphit-cli
+  cli_redirect_path: /oauth/callback
+  # The Broker API, for Graphit Code's web UI sign-in, and the MCP URL web MCP clients
+  # connect to. Both register their OAuth clients themselves (RFC 7591).
+  accepted_resources:
+    - ${BROKER_URL}/v1
+    - ${CODE_URL}/mcp
+  dynamic_registration: true
+  json_bytes: 8192
+  parameter_bytes: 8192
+  request_timeout: 10s
+administration:
+  request_timeout: 5s
+  response_json_bytes: 1048576
+  cookie:
+    enabled: true
+storage:
+  routes:
+    primary:
+      bucket: graphit
+      base_prefix: graphit
+      role_arn: arn:aws:iam::000000000000:role/graphit-broker
+      endpoint: ${S3_URL}
+      sts_endpoint: ${S3_URL}
+      access_key_id: ${S3_BROKER_ACCESS_KEY}
+      secret_access_key: ${S3_BROKER_SECRET_KEY}
+project_access:
+  required_scopes: []
+  body_bytes: 4096
+  request_timeout: 5s
+presence:
+  authentication:
+    type: broker_jwt
+  heartbeat_timeout: 30s
+  broadcast_capacity: 32
+  publish:
+    required_scopes: []
+    body_bytes: 1048576
+    request_timeout: 5s
+  realtime:
+    required_scopes: []
+    command_bytes: 1048576
+    outbound_bytes: 4194304
+    operation_timeout: 5s

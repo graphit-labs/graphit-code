@@ -82,16 +82,48 @@ dependencies.
 
 ## Container image
 
-The root `Dockerfile` copies the extracted `linux-amd64` archive into `/usr/local/bin` on
-`debian:unstable-slim`, runs as user `graphit` (uid 10001) with `VOLUME /home/graphit/.graphit`,
-and exposes port 8081:
+The root `Dockerfile` packages an extracted `linux-amd64` archive; it does not compile Graphit.
+The release workflow extracts the archive into `.build/release/` (the only build context
+`.dockerignore` lets through) and builds on `debian:trixie-slim`, pinned by digest. Debian 13
+has glibc 2.41, newer than the Ubuntu 22.04 release build (2.35) and the `docker/cuda` build
+container (2.39); the archive brings its other libraries in `graphit-runtime/lib`. Native Git
+hooks need Git 2.54 or newer and Debian 13 ships 2.47, so a build stage compiles the upstream
+Git release (version and SHA-256 pinned in the `Dockerfile`, without Rust, Perl, Python or Tcl);
+the runtime adds `ca-certificates`, `libcurl4t64`, `libexpat1` and `tzdata`.
 
-- Environment: `GRAPHIT_MCP__HOST=0.0.0.0`, `GRAPHIT_MCP__PORT=8081`,
-  `GRAPHIT_MODULES__AGENT=false`, `GRAPHIT_MODULES__DREAM=false`,
-  `GRAPHIT_MODULES__DAEMON_UI=true`, `GRAPHIT_AGENT=codex`.
-- Entrypoint `scripts/graphit-entrypoint.sh`: runs executables in `/docker-entrypoint.d`, then
-  `exec graphit --non-interactive daemon --managed "$@"` (a non-flag first argument runs that
-  command instead). Health check: `graphit --non-interactive daemon status`.
+- User `graphit` (UID/GID 10001), `HOME=/home/graphit`, `VOLUME /home/graphit/.graphit`,
+  working directory `/workspace` (mount repositories under it), port 8081.
+- Environment: `GRAPHIT_GLOBAL_DIR=/home/graphit/.graphit`, `GRAPHIT_AGENT=codex` (the daemon
+  needs a configured agent), `GRAPHIT_MCP__HOST=0.0.0.0`,
+  `GRAPHIT_MCP__PORT=8081`, `GRAPHIT_MODULES__AGENT=false`, `GRAPHIT_MODULES__DREAM=false`,
+  `GRAPHIT_MODULES__DAEMON_UI=true`, `GRAPHIT_ENTRYPOINT_HOOKS_DIR=/docker-entrypoint.d`.
+- Entrypoint `scripts/graphit-entrypoint.sh`: checks the state directory, runs the executables
+  in `/docker-entrypoint.d` in name order, then
+  `exec graphit --non-interactive daemon --managed "$@"`. A first argument that is not a flag
+  runs that command instead (`docker run … graphit provider list`). Health check:
+  `graphit --non-interactive daemon status`.
+
+To build the image on a host with glibc newer than 2.41, build and package the release in the
+`docker/cuda` container (Ubuntu 24.04, also used by `cargo xtask cuda`); packaging copies the
+build environment's `libstdc++` and OpenSSL, so it runs there too:
+
+```sh
+docker build -t graphit-cuda:12.9.1 docker/cuda
+box() { docker run --rm --user "$(id -u):$(id -g)" -v "$HOME:$HOME" -w "$PWD" -e HOME \
+  -e PATH="$HOME/.cargo/bin:/usr/bin:/bin" -e CARGO_TARGET_DIR="$PWD/target/cuda" \
+  graphit-cuda:12.9.1 "$@"; }
+box cargo xtask cargo build --locked --release -p graphit-app -p graphit-daemon \
+  --bin graphit --bin graphit-model-server --message-format=json-render-diagnostics \
+  > target/cuda/release-artifacts.jsonl
+box bash scripts/package-release.sh linux-amd64 target/cuda/release-artifacts.jsonl .build/dist
+mkdir -p .build/release && tar -xzf .build/dist/graphit-linux-amd64.tar.gz -C .build/release
+docker build -t graphit-code:dev .
+```
+
+On an Ubuntu 22.04 to 24.04 or Debian 13 host, `make release` builds and packages directly.
+
+Running the image, configuring it and the Compose example are in
+[Remote sharing](../guides/remote-sharing.md#run-a-shared-server-in-a-container).
 
 ## Release workflow
 
@@ -108,8 +140,8 @@ and exposes port 8081:
    installed model server.
 4. **publish** (tags): combined `checksums.sha256`, GitHub Release marked latest.
 5. **publish-image** (tags): build the container from the Linux archive, verify health, uid,
-   `daemon status` and that unauthenticated `/admin/daemon` is rejected, then push to
-   `ghcr.io/<repo>` with semver tags and `latest`.
+   `daemon status` and that unauthenticated `/admin/daemon` is rejected, across a restart, then
+   push to `ghcr.io/<repo>` with semver tags and `latest`.
 
 Manual dispatch builds and uploads packages without publishing a release or image; use
 `-f platform=<platform>` to rebuild one platform:

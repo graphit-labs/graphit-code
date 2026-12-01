@@ -24,6 +24,23 @@ pub struct Context<'a> {
     pub timeout_secs: u64,
     /// Kimi Code's global configuration directory (`$KIMI_CODE_HOME`), when known.
     pub kimi_home: Option<PathBuf>,
+    /// The user's Claude instruction file that gets the `@AGENTS.md` import, if any
+    /// (see [`claude_import_target`]).
+    pub claude_import: Option<PathBuf>,
+}
+
+/// Claude Code reads AGENTS.md natively, but only when no CLAUDE.md, `.claude/CLAUDE.md` or
+/// CLAUDE.local.md exists. The first of those with content of the user's own gets the
+/// managed `@AGENTS.md` import; a file holding only Graphit's block does not count, so a
+/// CLAUDE.md that Graphit created earlier is removed on the next sync.
+pub fn claude_import_target(root: &std::path::Path, brand: &str) -> Option<PathBuf> {
+    ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|path| {
+            std::fs::read_to_string(root.join(path))
+                .is_ok_and(|text| !super::apply::without_block(&text, brand).trim().is_empty())
+        })
 }
 
 /// A helper subagent rendered from Graphit's role templates.
@@ -89,9 +106,11 @@ pub fn render(spec: &AgentSpec, ctx: &Context<'_>) -> Vec<HostFile> {
         path: "AGENTS.md".into(),
         body: ctx.mandates.trim().to_owned(),
     }];
-    if spec.instructions == Instructions::ClaudeImport {
+    if spec.instructions == Instructions::ClaudeImport
+        && let Some(path) = &ctx.claude_import
+    {
         files.push(HostFile::Block {
-            path: "CLAUDE.md".into(),
+            path: path.clone(),
             body: "@AGENTS.md".into(),
         });
     }

@@ -1,0 +1,77 @@
+# One server with Graphit Code, the Graphit Broker and MinIO behind Caddy (TLS).
+# Setup and first sign-in: docs/guides/remote-sharing.md#run-a-shared-server-with-docker-compose
+name: graphit
+
+services:
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    ports: ["${HTTP_PORT:-80}:${HTTP_PORT:-80}", "${HTTPS_PORT:-443}:${HTTPS_PORT:-443}"]
+    environment:
+      BROKER_HOST: ${BROKER_HOST:?set BROKER_HOST in .env}
+      CODE_HOST: ${CODE_HOST:?set CODE_HOST in .env}
+      S3_HOST: ${S3_HOST:?set S3_HOST in .env}
+      HTTP_PORT: ${HTTP_PORT:-80}
+      HTTPS_PORT: ${HTTPS_PORT:-443}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    networks:
+      default:
+        # The services reach each other through the public names, like any client.
+        aliases: ["${BROKER_HOST}", "${CODE_HOST}", "${S3_HOST}"]
+
+  broker:
+    image: ${BROKER_IMAGE:-ghcr.io/graphit-labs/graphit-broker:latest}
+    restart: unless-stopped
+    environment:
+      BROKER_URL: https://${BROKER_HOST}${PUBLIC_PORT_SUFFIX:-}
+      CODE_URL: https://${CODE_HOST}${PUBLIC_PORT_SUFFIX:-}
+      S3_URL: https://${S3_HOST}${PUBLIC_PORT_SUFFIX:-}
+      BROKER_PEPPER: ${BROKER_PEPPER:?set BROKER_PEPPER in .env}
+      S3_BROKER_ACCESS_KEY: ${S3_BROKER_ACCESS_KEY:?set S3_BROKER_ACCESS_KEY in .env}
+      S3_BROKER_SECRET_KEY: ${S3_BROKER_SECRET_KEY:?set S3_BROKER_SECRET_KEY in .env}
+    volumes:
+      # config.yaml, signing.pk8 and the SQLite database; owned by UID/GID 10001.
+      - ./broker:/home/graphit/.graphit/broker
+
+  graphit:
+    image: ${CODE_IMAGE:-ghcr.io/graphit-labs/graphit-code:latest}
+    restart: unless-stopped
+    environment:
+      GRAPHIT_TASK__BROWSER: >-
+        {"providers":["company"],
+        "project_endpoint":"https://${BROKER_HOST}${PUBLIC_PORT_SUFFIX:-}/v1/project/access/authorize",
+        "public_origin":"https://${CODE_HOST}${PUBLIC_PORT_SUFFIX:-}"}
+    volumes:
+      - graphit-data:/home/graphit/.graphit
+      # Repositories to index; writable by UID/GID 10001.
+      - ./repos:/workspace
+
+  minio:
+    # MinIO publishes source only; this builds the release the Broker is tested with.
+    build:
+      dockerfile_inline: |
+        FROM golang:1.25-trixie@sha256:2c4c60ef415fbfa5e90300722293bef36c5e63fae17570ce18f580af933dbd73 AS build
+        RUN GOTOOLCHAIN=local go install github.com/minio/minio@v0.0.0-20251015172955-9e49d5e7a648 \
+         && GOTOOLCHAIN=local go install github.com/minio/mc@v0.0.0-20250313080218-cf909e1063a9
+        FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+        COPY --from=build /go/bin/minio /go/bin/mc /usr/local/bin/
+        RUN install -d -o 10001 -g 10001 /data
+        ENV HOME=/tmp
+        USER 10001:10001
+        ENTRYPOINT ["minio"]
+    image: graphit-minio:local
+    restart: unless-stopped
+    command: ["server", "/data", "--address", ":9000", "--console-address", "127.0.0.1:9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
+      MINIO_BROWSER: "off"
+    volumes:
+      - minio-data:/data
+
+volumes:
+  caddy-data:
+  graphit-data:
+  minio-data:
