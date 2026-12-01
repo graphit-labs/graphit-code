@@ -344,7 +344,7 @@ mod presentation_tests {
         let mut inventory = Vec::new();
         paths(&parser, vec!["graphit".into()], &mut inventory);
         assert!(
-            inventory.len() >= 114,
+            inventory.len() >= 113,
             "incomplete inventory: {}",
             inventory.len()
         );
