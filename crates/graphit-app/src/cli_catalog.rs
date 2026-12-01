@@ -326,7 +326,6 @@ pub async fn export(client: &Client<'_>, project: Option<&str>) -> io::Result<Va
 #[derive(Subcommand)]
 pub enum MemoryCommand {
     /// Search records; without TEXT, list them.
-    #[command(visible_alias = "list")]
     Search(MemorySearch),
     /// Read one record.
     Get(MemoryGet),
@@ -1164,7 +1163,7 @@ mod tests {
                 json!({"id":"T1","body":"done","kind":"decision","project":"p"}),
             ),
             (
-                &["memory", "list", "--mandatory"],
+                &["memory", "search", "--mandatory"],
                 "memory_search",
                 json!({"mandatory":true}),
             ),

@@ -17,7 +17,7 @@ async fn user_activity_is_one_accepted_instant_across_real_projects_without_user
     let (connection, serving) = client(&fixture).await;
     assert!(user.borrow().is_none());
     let session = connection
-        .call_tool(request(json!({"engine":"kiro","event":"SessionStart"})))
+        .call_tool(request(json!({"engine":"kiro-v3","event":"SessionStart"})))
         .await
         .unwrap();
     assert_eq!(session.is_error, Some(false));
@@ -25,7 +25,7 @@ async fn user_activity_is_one_accepted_instant_across_real_projects_without_user
     let second = fixture.projects[1].0.root();
     let accepted = connection
         .call_tool(request(json!({
-            "engine":"kiro","event":"UserPromptSubmit",
+            "engine":"kiro-v3","event":"UserPromptSubmit",
             "project_dir":graphit_core::native_path::NativePath::new(second.to_owned()).unwrap(),
         })))
         .await
@@ -38,7 +38,9 @@ async fn user_activity_is_one_accepted_instant_across_real_projects_without_user
     );
     let second_observation = user.borrow().unwrap();
     let accepted = connection
-        .call_tool(request(json!({"engine":"kiro","event":"UserPromptSubmit"})))
+        .call_tool(request(
+            json!({"engine":"kiro-v3","event":"UserPromptSubmit"}),
+        ))
         .await
         .unwrap();
     assert_eq!(accepted.is_error, Some(false), "{accepted:?}");
@@ -59,7 +61,9 @@ async fn disabled_hooks_never_emit_a_user_activity_observation() {
     fixture.server.attach_user_activity(sender).unwrap();
     let (connection, serving) = client(&fixture).await;
     let response = connection
-        .call_tool(request(json!({"engine":"kiro","event":"UserPromptSubmit"})))
+        .call_tool(request(
+            json!({"engine":"kiro-v3","event":"UserPromptSubmit"}),
+        ))
         .await
         .unwrap();
     assert_eq!(response.is_error, Some(false));

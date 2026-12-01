@@ -3564,7 +3564,7 @@ async fn role_hook_v3_actual_factory_catalogue_complete_memory_and_tracker_quiet
                 .peer()
                 .call_tool(tool(
                     "graphit_session_hook",
-                    json!({"input":{"engine":"kiro","event":event}}),
+                    json!({"input":{"engine":"kiro-v3","event":event}}),
                 ))
                 .await
                 .unwrap();
@@ -3607,7 +3607,7 @@ async fn role_hook_v3_authentication_scope_modules_absence_errors_and_bounds() {
         &[Permission::Read(Module::Memory)],
         Duration::from_secs(60),
     );
-    let input = || json!({"input":{"engine":"kiro","event":"SessionStart"}});
+    let input = || json!({"input":{"engine":"kiro-v3","event":"SessionStart"}});
     let original_credential = || role_credential(&reference, &bearer, server.0.task.content);
     let absent = server
         .dispatch(
@@ -3626,9 +3626,9 @@ async fn role_hook_v3_authentication_scope_modules_absence_errors_and_bounds() {
             .contains("\"memory_state\":\"no_corpus\"")
     );
     for args in [
-        json!({"input":{"engine":"kiro","event":"SessionStart","v3":true}}),
-        json!({"selection":{"project_version":"other"},"input":{"engine":"kiro","event":"SessionStart"}}),
-        json!({"input":{"engine":"kiro","event":"SessionStart","recipient":"tracker"}}),
+        json!({"input":{"engine":"kiro-v3","event":"SessionStart","v3":true}}),
+        json!({"selection":{"project_version":"other"},"input":{"engine":"kiro-v3","event":"SessionStart"}}),
+        json!({"input":{"engine":"kiro-v3","event":"SessionStart","recipient":"tracker"}}),
     ] {
         assert_eq!(
             server
@@ -3817,7 +3817,7 @@ async fn role_hook_v3_original_cancel_drop_and_transport_owner_join() {
         let mut call = Box::pin(proxy.call_tool_original(
             tool(
                 "graphit_session_hook",
-                json!({"input":{"engine":"kiro","event":"SessionStart"}}),
+                json!({"input":{"engine":"kiro-v3","event":"SessionStart"}}),
             ),
             &original,
         ));
@@ -3970,7 +3970,7 @@ async fn role_hook_v3_published_empty_store_failure_expiry_and_retirement() {
         &[Permission::Read(Module::Memory)],
         Duration::from_secs(60),
     );
-    let args = || json!({"input":{"engine":"kiro","event":"SessionStart"}});
+    let args = || json!({"input":{"engine":"kiro-v3","event":"SessionStart"}});
     let empty = server
         .dispatch(
             tool("graphit_session_hook", args()),

@@ -1126,7 +1126,7 @@ async fn foreground_dream_two_projects_memory_cli_cancel_and_join() -> Result {
                 exercise_phase = "verify B Memory snapshot";
             assert_unchanged(read_records(&auth, &policy, &projects[1], read_limits).await?, &before_b);
                 exercise_phase = "B CLI human prompt";
-                let output = cab0_cli(&f.installation, &b, &["_session-hook", "--engine", "kiro", "--event", "UserPromptSubmit"]).await?;
+                let output = cab0_cli(&f.installation, &b, &["_session-hook", "--engine", "kiro-v3", "--event", "UserPromptSubmit"]).await?;
                 assert!(!output.is_empty());
                 assert!(!activity.has_changed()?, "B human activity must not wake A Dream");
                 tokio::time::sleep(Duration::from_millis(1200)).await;
@@ -1135,7 +1135,7 @@ async fn foreground_dream_two_projects_memory_cli_cancel_and_join() -> Result {
                 tokio::pin!(next);
                 next.as_mut().enable();
                 exercise_phase = "A CLI human prompt";
-                cab0_cli(&f.installation, &f.project, &["_session-hook", "--engine", "kiro", "--event", "UserPromptSubmit"]).await?;
+                cab0_cli(&f.installation, &f.project, &["_session-hook", "--engine", "kiro-v3", "--event", "UserPromptSubmit"]).await?;
                 assert!(activity.has_changed()?, "A human activity must reach its captured Dream");
                 exercise_phase = "await A human-triggered fold";
                 tokio::time::timeout(Duration::from_secs(30), next.as_mut()).await?;

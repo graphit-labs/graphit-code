@@ -79,7 +79,7 @@ notices, encoded in the host's hook format (`graphit-runtime/src/output.rs`). St
 request a rescan.
 
 **Helper agents.** Scout, Tracker and Scribe (`graphit-runtime/src/roles.rs`,
-`graphit-app/src/managed_roles*`) are installed with `graphit roles sync` and run through
+`graphit-app/src/managed_roles*`) are installed with `graphit roles install` and run through
 `graphit roles run`. A run gets a short-lived role credential and talks to `/roles/mcp`.
 
 **Live search.** The UI's Live search runs an agent CLI over one or more systems and streams its

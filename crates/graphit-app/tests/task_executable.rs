@@ -345,7 +345,7 @@ async fn memory_cli_searches_gets_saves_and_deletes_in_both_scopes() -> Result {
     let read = f.json(&["memory", "get", &memory])?;
     assert!(read.to_string().contains("Durable CLI memory."), "{read}");
     assert!(
-        f.json(&["memory", "list", "--mandatory"])?
+        f.json(&["memory", "search", "--mandatory"])?
             .to_string()
             .contains(&memory)
     );
@@ -366,7 +366,7 @@ async fn memory_cli_searches_gets_saves_and_deletes_in_both_scopes() -> Result {
     ])?;
     assert!(changed["revision"].as_u64() > saved["revision"].as_u64());
     assert!(
-        f.json(&["memory", "list", "--important"])?
+        f.json(&["memory", "search", "--important"])?
             .to_string()
             .contains("Renamed")
     );
@@ -374,18 +374,25 @@ async fn memory_cli_searches_gets_saves_and_deletes_in_both_scopes() -> Result {
     assert!(history.to_string().contains("CLI memory"), "{history}");
 
     f.json(&["memory", "delete", &memory])?;
-    assert!(!f.json(&["memory", "list"])?.to_string().contains(&memory));
+    assert!(!f.json(&["memory", "search"])?.to_string().contains(&memory));
 
     let user = f.json(&[
         "memory", "save", "--scope", "user", "--title", "Personal", "--body", "Mine",
     ])?;
     let user = id(&user).to_owned();
     assert!(
-        f.json(&["memory", "list", "--scope", "user"])?
+        f.json(&["memory", "search", "--scope", "user"])?
             .to_string()
             .contains(&user)
     );
-    assert!(!f.json(&["memory", "list"])?.to_string().contains(&user));
-    f.error(&["memory", "list", "--scope", "user", "--project", "current"])?;
+    assert!(!f.json(&["memory", "search"])?.to_string().contains(&user));
+    f.error(&[
+        "memory",
+        "search",
+        "--scope",
+        "user",
+        "--project",
+        "current",
+    ])?;
     daemon.stop().await
 }

@@ -1421,10 +1421,8 @@ impl FromStr for NativeBinding {
     type Err = ParseError;
     fn from_str(value: &str) -> Result<Self, ParseError> {
         let value = value.to_ascii_lowercase();
+        // `agy` is Antigravity's executable name.
         let value = match value.as_str() {
-            "claude-code" => "claude",
-            "kiro" => "kiro-v3",
-            "cursor-agent" => "cursor",
             "agy" => "antigravity",
             other => other,
         };
@@ -1450,9 +1448,6 @@ impl fmt::Display for AdapterId {
 impl FromStr for AdapterId {
     type Err = ParseError;
     fn from_str(value: &str) -> Result<Self, ParseError> {
-        if value.eq_ignore_ascii_case("claude-code") {
-            return Ok(Self::Claude);
-        }
         Self::ALL
             .iter()
             .copied()

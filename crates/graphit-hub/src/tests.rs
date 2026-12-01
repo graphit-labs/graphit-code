@@ -34,7 +34,7 @@ fn explicit_flag_alias_and_known_outsider_override_all_layers() {
     ]);
     let members = AgentMembership::new([NativeBinding::Cursor]);
     assert_eq!(
-        select_agent(&config, Some("CLAUDE-CODE"), &members).unwrap(),
+        select_agent(&config, Some("CLAUDE"), &members).unwrap(),
         chosen(NativeBinding::Claude, SelectionOrigin::Flag)
     );
     for invalid in ["", " ", " codex", "codex ", "unknown", "Ｃodex"] {
@@ -126,7 +126,7 @@ fn ambient_precedence_and_default_are_provenanced() {
 #[test]
 fn ambient_membership_match_or_first_member_and_explicit_outsider() {
     let members =
-        AgentMembership::parse(["CLAUDE-code", "antigravity", "claude", "Antigravity"]).unwrap();
+        AgentMembership::parse(["CLAUDE", "antigravity", "claude", "Antigravity"]).unwrap();
     assert_eq!(
         members.as_slice(),
         &[NativeBinding::Claude, NativeBinding::Antigravity]
@@ -242,7 +242,7 @@ fn batch_uses_flag_or_ordered_membership_then_single_fallback() {
         (ConfigSource::Command, json!(false)),
         (ConfigSource::Environment, json!("unknown")),
     ]);
-    let members = AgentMembership::parse(["qwen", "claude-code", "qwen", "codex"]).unwrap();
+    let members = AgentMembership::parse(["qwen", "claude", "qwen", "codex"]).unwrap();
     assert_eq!(
         select_agents(&config, Some("kiro-v3"), &members).unwrap(),
         vec![NativeBinding::KiroV3]
@@ -313,9 +313,7 @@ fn canonical_ids_roundtrip_and_active_aliases_never_create_duplicate_records() {
             id
         );
     }
-    let id = "CLAUDE-CODE".parse::<NativeBinding>().unwrap();
-    assert_eq!(serde_json::to_value(id).unwrap(), json!("claude"));
-    for removed in ["gemini", "gemini-code", "GEMINI-CODE"] {
+    for removed in ["gemini", "gemini-code", "GEMINI-CODE", "CLAUDE-CODE"] {
         assert!(removed.parse::<NativeBinding>().is_err());
         assert!(removed.parse::<crate::AdapterId>().is_err());
         assert!(serde_json::from_value::<NativeBinding>(json!(removed)).is_err());
@@ -412,9 +410,7 @@ fn current_kiro_binding_has_no_legacy_aliases_or_preview_membership() {
             .binding,
         NativeBinding::KiroV3
     );
-    // `kiro` is an accepted short name for the current binding.
-    assert_eq!("kiro".parse(), Ok(NativeBinding::KiroV3));
-    for legacy in ["kiro-v2", "kiro-v3-preview"] {
+    for legacy in ["kiro", "kiro-v2", "kiro-v3-preview"] {
         assert!(AgentMembership::parse([legacy]).is_err());
         assert!(select_agent(&snapshot(&[]), Some(legacy), &members).is_err());
     }

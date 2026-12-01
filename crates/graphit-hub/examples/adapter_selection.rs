@@ -34,7 +34,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let members = AgentMembership::new(NativeBinding::ALL);
     let project = select_agent(&config, None, &members)?;
     let ambient = select_agent(&ambient, None, &members)?;
-    let flag = select_agent(&config, Some("claude-code"), &members)?;
+    let flag = select_agent(&config, Some("claude"), &members)?;
     let bindings = select_agents(&config, None, &members)?;
     if project.binding != NativeBinding::Codex
         || ambient.binding != NativeBinding::Antigravity

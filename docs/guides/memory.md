@@ -41,7 +41,6 @@ records reach them through the session hooks. You can simply say "remember thatâ
 ```bash
 graphit memory search "release process"
 graphit memory search --scope user --classification convention   # no text: list with filters
-graphit memory list --mandatory                                   # alias of search
 graphit memory get <id> --history
 
 graphit memory save --title "Release from main only" --classification decision \

@@ -264,7 +264,7 @@ async fn compiled_local_hub_install_reapplies_and_removes_without_touching_sourc
         let selected_source = skill.join("..").join(skill.file_name().ok_or("source directory name")?);
         let source = selected_source.to_str().ok_or("source UTF8")?;
         let project = f.projects[0].root().to_str().ok_or("project UTF8")?;
-        let args = ["hub","install-local","--source-dir",source,"--producer",&producer,"--kind","skill","--id",SKILL,"--version",VERSION,"--binding","codex"];
+        let args = ["hub","install-local","--source-dir",source,"--producer",&producer,"--kind","skill","--id",SKILL,"--version",VERSION,"--agent","codex"];
         let installed = success(&f, &[&args[..], &["--alias","local-alias"]].concat())?;
         assert_eq!(installed["source"], "local");
         let (entry, destination) = physical(&f, ArtifactType::Skill, SKILL)?;
@@ -278,7 +278,7 @@ async fn compiled_local_hub_install_reapplies_and_removes_without_touching_sourc
         assert_eq!(fs::read_to_string(destination.join("assets/companion.txt"))?, "companion one");
         fs::write(skill.join("SKILL.md"), "---\nname: local-skill\ndescription: Updated canonical instructions\n---\nsecond {{brand}} local instructions\n")?;
         fs::write(skill.join("assets/companion.txt"), "companion two")?;
-        let synced = success(&f, &["hub", "sync", "--binding", "codex"])?;
+        let synced = success(&f, &["hub", "sync", "--agent", "codex"])?;
         assert_eq!(synced["operation"], "sync");
         assert_eq!(synced["items"].as_array().ok_or("synced local artifacts")?.len(), 1);
         let (entry, reapplied) = physical(&f, ArtifactType::Skill, SKILL)?;
@@ -289,8 +289,8 @@ async fn compiled_local_hub_install_reapplies_and_removes_without_touching_sourc
         let rule = f._temp.path().join("canonical-rule");
         fs::create_dir_all(&rule)?;
         fs::write(rule.join("RULE.md"), "Local rule original, not a SkillDescriptor")?;
-        success(&f, &["hub","install-local","--source-dir",rule.to_str().ok_or("rule path")?,"--producer",&producer,"--kind","rule","--id","fixture/local-rule","--version",VERSION,"--project-dir",project,"--binding","codex"])?;
-        let synced = success(&f, &["hub","sync","--binding","codex"])?;
+        success(&f, &["hub","install-local","--source-dir",rule.to_str().ok_or("rule path")?,"--producer",&producer,"--kind","rule","--id","fixture/local-rule","--version",VERSION,"--project-dir",project,"--agent","codex"])?;
+        let synced = success(&f, &["hub","sync","--agent","codex"])?;
         assert_eq!(synced["items"].as_array().ok_or("original FILE sync items")?.len(), 2);
         assert!(synced["items"].as_array().unwrap().iter().all(|item| item["status"] == "ok"));
         success(&f, &["hub","remove","--type","skill","--id",SKILL,"--version",VERSION,"--project",project])?;

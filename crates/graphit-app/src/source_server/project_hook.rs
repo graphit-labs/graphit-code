@@ -754,14 +754,16 @@ mod tests {
         let before = *receiver.borrow();
         for event in ["SessionStart"] {
             let result = connection
-                .call_tool(request(json!({"engine":"kiro","event":event})))
+                .call_tool(request(json!({"engine":"kiro-v3","event":event})))
                 .await
                 .unwrap();
             assert_eq!(result.is_error, Some(false));
             assert_eq!(*receiver.borrow(), before);
         }
         let result = connection
-            .call_tool(request(json!({"engine":"kiro","event":"UserPromptSubmit"})))
+            .call_tool(request(
+                json!({"engine":"kiro-v3","event":"UserPromptSubmit"}),
+            ))
             .await
             .unwrap();
         assert_eq!(result.is_error, Some(false));
@@ -813,8 +815,8 @@ mod tests {
         let accepted = *receiver.borrow();
         assert!(accepted > from_mcp);
         for value in [
-            json!({"engine":"kiro","event":"UserPromptSubmit","project_version":"missing"}),
-            json!({"engine":"kiro","event":"UserPromptSubmit","recipient":"role"}),
+            json!({"engine":"kiro-v3","event":"UserPromptSubmit","project_version":"missing"}),
+            json!({"engine":"kiro-v3","event":"UserPromptSubmit","recipient":"role"}),
         ] {
             assert_eq!(
                 connection.call_tool(request(value)).await.unwrap().is_error,
@@ -840,7 +842,9 @@ mod tests {
         ));
         assert_eq!(
             connection
-                .call_tool(request(json!({"engine":"kiro","event":"UserPromptSubmit"})))
+                .call_tool(request(
+                    json!({"engine":"kiro-v3","event":"UserPromptSubmit"})
+                ))
                 .await
                 .unwrap()
                 .is_error,
@@ -855,7 +859,9 @@ mod tests {
             .unwrap();
         assert_eq!(
             connection
-                .call_tool(request(json!({"engine":"kiro","event":"UserPromptSubmit"})))
+                .call_tool(request(
+                    json!({"engine":"kiro-v3","event":"UserPromptSubmit"})
+                ))
                 .await
                 .unwrap()
                 .is_error,
@@ -866,7 +872,9 @@ mod tests {
         *activity.write().unwrap() = None;
         assert_eq!(
             connection
-                .call_tool(request(json!({"engine":"kiro","event":"UserPromptSubmit"})))
+                .call_tool(request(
+                    json!({"engine":"kiro-v3","event":"UserPromptSubmit"})
+                ))
                 .await
                 .unwrap()
                 .is_error,
@@ -886,7 +894,9 @@ mod tests {
         let (connection, serving) = client(&fixture).await;
         let before = *receiver.borrow();
         let result = connection
-            .call_tool(request(json!({"engine":"kiro","event":"UserPromptSubmit"})))
+            .call_tool(request(
+                json!({"engine":"kiro-v3","event":"UserPromptSubmit"}),
+            ))
             .await
             .unwrap();
         assert_eq!(result.is_error, Some(true));
@@ -912,7 +922,9 @@ mod tests {
             let (connection, serving) = client_origin(&fixture, origin).await;
             let before = *receiver.borrow();
             let result = connection
-                .call_tool(request(json!({"engine":"kiro","event":"UserPromptSubmit"})))
+                .call_tool(request(
+                    json!({"engine":"kiro-v3","event":"UserPromptSubmit"}),
+                ))
                 .await
                 .unwrap();
             assert_eq!(result.is_error, Some(origin == "role"));
@@ -943,7 +955,7 @@ mod tests {
             let pending = connection
                 .send_cancellable_request(
                     ClientRequest::CallToolRequest(CallToolRequest::new(request(
-                        json!({"engine":"kiro","event":"UserPromptSubmit"}),
+                        json!({"engine":"kiro-v3","event":"UserPromptSubmit"}),
                     ))),
                     Default::default(),
                 )
@@ -1011,7 +1023,7 @@ mod tests {
             let pending = connection
                 .send_cancellable_request(
                     ClientRequest::CallToolRequest(CallToolRequest::new(request(
-                        json!({"engine":"kiro","event":"UserPromptSubmit"}),
+                        json!({"engine":"kiro-v3","event":"UserPromptSubmit"}),
                     ))),
                     Default::default(),
                 )
@@ -1083,7 +1095,7 @@ mod tests {
         let mut outputs = Vec::new();
         for event in ["SessionStart", "UserPromptSubmit"] {
             let result = client
-                .call_tool(request(json!({"engine":"kiro","event":event})))
+                .call_tool(request(json!({"engine":"kiro-v3","event":event})))
                 .await
                 .unwrap();
             assert_eq!(
@@ -1102,11 +1114,11 @@ mod tests {
         assert_eq!(outputs[0], outputs[1]);
         assert_eq!(outputs[0], outputs[1]);
         for value in [
-            json!({"engine":"kiro","event":"SessionStart","v3":true}),
-            json!({"engine":"kiro","event":"SubagentStart"}),
-            json!({"engine":"kiro","event":"SessionStart","project_version":"missing"}),
-            json!({"engine":"kiro","event":"SessionStart","project_dir":null}),
-            json!({"engine":"kiro","event":"SessionStart","scope":"caller-grant"}),
+            json!({"engine":"kiro-v3","event":"SessionStart","v3":true}),
+            json!({"engine":"kiro-v3","event":"SubagentStart"}),
+            json!({"engine":"kiro-v3","event":"SessionStart","project_version":"missing"}),
+            json!({"engine":"kiro-v3","event":"SessionStart","project_dir":null}),
+            json!({"engine":"kiro-v3","event":"SessionStart","scope":"caller-grant"}),
         ] {
             assert_eq!(
                 client.call_tool(request(value)).await.unwrap().is_error,
@@ -1122,7 +1134,7 @@ mod tests {
         let fixture = configured(&[], json!({}));
         let (connection, serving) = client(&fixture).await;
         let response = connection
-            .call_tool(request(json!({"engine":"kiro","event":"SessionStart"})))
+            .call_tool(request(json!({"engine":"kiro-v3","event":"SessionStart"})))
             .await
             .unwrap();
         assert_eq!(response.is_error, Some(true));
@@ -1140,7 +1152,7 @@ mod tests {
             let fixture = configured(&[], modules.clone());
             let (connection, serving) = client(&fixture).await;
             let response = connection
-                .call_tool(request(json!({"engine":"kiro","event":"SessionStart"})))
+                .call_tool(request(json!({"engine":"kiro-v3","event":"SessionStart"})))
                 .await
                 .unwrap();
             assert_eq!(response.is_error, Some(false));
@@ -1192,7 +1204,7 @@ mod tests {
                 for (index, (paths, _, version)) in fixture.projects.iter().enumerate() {
                     let response = connection
                         .call_tool(request(json!({
-                            "engine":"kiro", "event":"SessionStart",
+                            "engine":"kiro-v3", "event":"SessionStart",
                             "project_dir":NativePath::new(paths.root().to_owned()).unwrap(),
                             "project_version":version.version()
                         })))
@@ -1237,7 +1249,7 @@ mod tests {
         let fixture = configured(&[graphit_auth::Permission::Read(Module::Memory)], json!({}));
         let (connection, serving) = client(&fixture).await;
         let expected = connection
-            .call_tool(request(json!({"engine":"kiro", "event":"SessionStart"})))
+            .call_tool(request(json!({"engine":"kiro-v3", "event":"SessionStart"})))
             .await
             .unwrap();
         let cancel = Cancellation::default();
@@ -1335,7 +1347,7 @@ mod tests {
             let (started, observed) = mpsc::channel();
             let (release, waiting) = mpsc::channel();
             *fixture.server.0.gate.lock().unwrap() = Some((started, waiting));
-            let params = || request(json!({"engine":"kiro", "event":"SessionStart"}));
+            let params = || request(json!({"engine":"kiro-v3", "event":"SessionStart"}));
             let pending = connection
                 .send_cancellable_request(
                     ClientRequest::CallToolRequest(CallToolRequest::new(params())),
