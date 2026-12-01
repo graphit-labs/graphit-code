@@ -140,8 +140,7 @@ async fn configured_installation_reads_global_override_and_rejects_a_different_o
         &fixture.server.0,
         None,
         input(),
-        &fixture.raw,
-        false,
+        Caller::Credential(&fixture.raw, false),
         &original,
     )
     .unwrap();
@@ -164,8 +163,7 @@ async fn configured_installation_reads_global_override_and_rejects_a_different_o
             &fixture.server.0,
             None,
             input(),
-            &fixture.raw,
-            false,
+            Caller::Credential(&fixture.raw, false),
             &original
         ),
         Err("Module skill installation mismatch")
@@ -779,8 +777,7 @@ async fn synced_broker_skill_is_below_local_rules_and_deactivation_restores_defa
             state,
             Some(project),
             serde_json::from_value(json!({"module":"ast"})).unwrap(),
-            &f.raw,
-            false,
+            Caller::Credential(&f.raw, false),
             &original,
         )
         .unwrap()["content"]

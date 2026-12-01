@@ -143,8 +143,7 @@ pub(super) async fn call(
                         &owner,
                         selected.map(|i| &snapshot.projects[i]),
                         input,
-                        &credential,
-                        local,
+                        Caller::Credential(&credential, local),
                         &original,
                     )
                 });
@@ -166,21 +165,84 @@ pub(super) async fn call(
     }
 }
 
+/// A native credential, or a Broker principal already admitted for the selected project.
+enum Caller<'a> {
+    Credential(&'a str, bool),
+    Admitted(Box<graphit_auth::Principal>),
+}
+
+/// A module skill for a Broker caller (web MCP): the Broker decides the project read first.
+pub(super) async fn call_broker(
+    server: &SourceServer,
+    arguments: serde_json::Map<String, Value>,
+    principal: &graphit_auth::Principal,
+    backend: &graphit_auth::broker::project_access::BrokerProjectAccess,
+    original: &RequestContext<'_>,
+) -> Result<Value, &'static str> {
+    let input: Arguments = serde_json::from_value(Value::Object(arguments))
+        .map_err(|_| "Module skill arguments invalid")?;
+    let module = input.module()?;
+    let snapshot = server
+        .0
+        .live_projects
+        .snapshot()
+        .map_err(|_| "Module skill PROJECT selection unavailable")?;
+    // The Broker decides per project, so without a selection the current project is read.
+    let selected = input
+        .select(&server.0, &snapshot.projects)?
+        .or(snapshot.current);
+    let admitted = match selected.map(|i| &snapshot.projects[i]) {
+        Some((paths, id, version)) => {
+            let scope = PublicationScope::project(paths, *id)
+                .map_err(|_| "Module skill PROJECT capture failed")?;
+            server
+                .0
+                .auth
+                .issuer()
+                .broker_project(
+                    principal,
+                    backend,
+                    ProjectSelection {
+                        scope: &scope,
+                        version,
+                    },
+                    Permission::Read(module),
+                    original,
+                )
+                .await
+                .map_err(|_| "Module skill PROJECT read admission denied")?
+        }
+        None => return Err("Module skill PROJECT selection unavailable"),
+    };
+    execute(
+        &server.0,
+        selected.map(|i| &snapshot.projects[i]),
+        input,
+        Caller::Admitted(Box::new(admitted)),
+        original,
+    )
+}
+
 fn execute(
     state: &State,
     selection: Option<&(ProjectPaths, ProjectId, VersionContext)>,
     input: Arguments,
-    credential: &str,
-    local: bool,
+    caller: Caller<'_>,
     original: &RequestContext<'_>,
 ) -> Result<Value, &'static str> {
     let module = input.module()?;
-    let caller = if local {
-        state.auth.issuer().authenticate_local(credential)
-    } else {
-        state.auth.issuer().authenticate_runtime(credential)
-    }
-    .map_err(|_| "Module skill authentication denied")?;
+    let (caller, admitted) = match caller {
+        Caller::Credential(credential, local) => (
+            if local {
+                state.auth.issuer().authenticate_local(credential)
+            } else {
+                state.auth.issuer().authenticate_runtime(credential)
+            }
+            .map_err(|_| "Module skill authentication denied")?,
+            false,
+        ),
+        Caller::Admitted(principal) => (*principal, true),
+    };
     authorize(&caller, Permission::Read(module)).map_err(|_| "Module skill permission denied")?;
     let installation = state.auth.installation();
     let installation_paths = &state.policy.installation;
@@ -207,12 +269,14 @@ fn execute(
         ) {
             return Err("Module skill module unsupported");
         }
-        caller
-            .with_project(ProjectSelection {
-                scope: live,
-                version,
-            })
-            .map_err(|_| "Module skill PROJECT read admission denied")?;
+        if !admitted {
+            caller
+                .with_project(ProjectSelection {
+                    scope: live,
+                    version,
+                })
+                .map_err(|_| "Module skill PROJECT read admission denied")?;
+        }
     }
     let policy = state
         .hook

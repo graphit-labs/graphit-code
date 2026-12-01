@@ -1652,6 +1652,15 @@ fn admin_tool(name: String) -> Tool {
     )
 }
 
+/// The verified Broker user of a web MCP request, if any.
+fn broker_caller(context: &McpRequestContext<RoleServer>) -> Option<mcp_oauth::BrokerCaller> {
+    context
+        .extensions
+        .get::<Parts>()
+        .and_then(|parts| parts.extensions.get::<mcp_oauth::BrokerCaller>())
+        .cloned()
+}
+
 impl ServerHandler for SourceServer {
     fn get_info(&self) -> ServerConfig {
         let info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
@@ -1679,12 +1688,15 @@ impl ServerHandler for SourceServer {
     async fn list_tools(
         &self,
         _: Option<PaginatedRequestParams>,
-        _: McpRequestContext<RoleServer>,
+        context: McpRequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let brand = self.0.policy.installation.brand();
+        let broker = broker_caller(&context).is_some();
         let tools = match self.1 {
             Mount::Agent => crate::agent_catalog::surface(crate::agent_catalog::Surface::Root)
                 .filter(|entry| self.entry_available(entry))
+                // Web MCP clients are not offered what only local agents can use.
+                .filter(|entry| !broker || broker_calls::unavailable(entry.name).is_none())
                 .map(|entry| entry.tool(brand))
                 .collect(),
             Mount::Admin => self.admin_names().into_iter().map(admin_tool).collect(),
@@ -1719,18 +1731,6 @@ impl ServerHandler for SourceServer {
         } else {
             crate::mcp_output::toon_response
         };
-        // Web MCP clients signed in through the Broker use the web UI's Broker-mode path.
-        if let Some(caller) = context
-            .extensions
-            .get::<Parts>()
-            .and_then(|parts| parts.extensions.get::<mcp_oauth::BrokerCaller>())
-            .cloned()
-        {
-            return Ok(self
-                .call_broker(call, &caller, context.ct.clone())
-                .await
-                .into());
-        }
         let brand = self.0.policy.installation.brand();
         let Some(entry) =
             crate::agent_catalog::find(brand, crate::agent_catalog::Surface::Root, &call.name)
@@ -1742,6 +1742,15 @@ impl ServerHandler for SourceServer {
                 None,
             ));
         };
+        // Web MCP clients signed in through the Broker use the web UI's Broker-mode path.
+        // Boxed: the module paths it can take make a large future.
+        if let Some(caller) = broker_caller(&context) {
+            let arguments = call.arguments.unwrap_or_default();
+            let result =
+                Box::pin(self.call_broker(entry.name, arguments, &caller, context.ct.clone()))
+                    .await;
+            return deliver(result.into(), max);
+        }
         let cancel = context.ct.clone();
         let deadline = Instant::now() + self.0.policy.timeout;
         let response = self
