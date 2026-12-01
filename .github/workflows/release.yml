@@ -177,7 +177,7 @@ jobs:
           key: ${{ steps.cargo-sources.outputs.cache-primary-key }}
       - name: Install CUDA build toolchain for the Cargo backend
         if: runner.os == 'Linux'
-        uses: Jimver/cuda-toolkit@21aaab8dcb4e9329ae86f60cf6586a9ef3effbea # v0.2.32
+        uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d # v0.2.36
         with:
           cuda: '12.9.1'
           method: network
