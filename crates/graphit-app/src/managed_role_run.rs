@@ -87,8 +87,7 @@ pub(crate) async fn execute_with_program(
                 "Role project configuration alignment invalid",
             ));
         }
-        if input.install.destination != managed_roles::InstallDestination::Project
-            || input.prompt.is_empty()
+        if input.prompt.is_empty()
             || input.prompt.len() > content.max_input_bytes
             || !input.install.skill_bundles.is_empty()
             || input
@@ -121,7 +120,7 @@ pub(crate) async fn execute_with_program(
             definition,
             ..
         } = managed_roles::compile_definition(
-            Some(paths),
+            paths,
             input.role,
             &captured_install,
             resources.policy,
@@ -132,14 +131,9 @@ pub(crate) async fn execute_with_program(
         let reference = definition.reference().clone();
         let hub = &resources.policy.native_install.hub;
         let store = ArtifactStore::new(scope.clone(), hub.artifacts());
-        role_publication::publish_role(
-            &store,
-            role_publication::RoleDestination::Project(paths.root()),
-            native,
-            &reference,
-            original,
-            || original.snapshot().check(),
-        )
+        role_publication::publish_role(&store, paths.root(), native, &reference, original, || {
+            original.snapshot().check()
+        })
         .map_err(io::Error::other)?;
         let encoded = Zeroizing::new(
             reference

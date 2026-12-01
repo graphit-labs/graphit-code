@@ -15,7 +15,6 @@ graphit-<platform>/
 ├── *.dll                            Windows: OpenSSL and VC++ runtime next to the executables
 └── graphit-runtime/
     ├── LICENSE, NATIVE-RUNTIME.md
-    ├── agents/coordinator/{AGENT.md,prompt.md}
     ├── build.json                   platform, Cargo.lock SHA-256, native source versions
     ├── licenses/                    Cargo, grammar, ANTLR, platform/NVIDIA notices
     ├── installed-files.json         SHA-256 of every file in the archive

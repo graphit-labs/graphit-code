@@ -30,9 +30,6 @@ pub(crate) struct InitArguments {
     /// Initial project name. Existing metadata is preserved.
     #[arg(long)]
     pub name: Option<String>,
-    /// Use explicit Coordinator sources when running from a development build.
-    #[arg(long)]
-    pub coordinator_source: Option<PathBuf>,
 }
 
 pub(crate) struct Configuration {

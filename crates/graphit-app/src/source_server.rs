@@ -660,16 +660,6 @@ impl SourceServer {
         Ok(())
     }
 
-    pub(crate) fn attach_global_paths(
-        &mut self,
-        paths: crate::managed_roles::global_paths::NativeGlobalPaths,
-    ) -> io::Result<()> {
-        let state = Arc::get_mut(&mut self.0).ok_or_else(|| {
-            io::Error::other("native global paths must be captured before serving")
-        })?;
-        state.roles.attach_global_paths(paths)
-    }
-
     /// Attach the run-owned Role tools using the daemon's actual configuration.
     pub(crate) fn attach_role_tools(
         &mut self,

@@ -7,7 +7,8 @@ description: "What graphit init installs for each coding agent, the one-time ste
 
 ## What gets installed
 
-`graphit init --agent <name>` (and later `graphit sync`) writes, in each agent's own format:
+`graphit init --agent <name>` (and later `graphit sync`) writes, in each agent's own format and
+inside the project only:
 
 | Piece | Purpose |
 |---|---|
@@ -25,6 +26,13 @@ the hook files. Graphit owns only its marked block, its `graphit` keys and
 hook entries, and the files it creates; the rest of each file is kept as is. If you edit a
 Graphit-owned piece, `sync` reports a conflict and leaves your edit alone. Unchanged files are not
 rewritten, so agents that re-approve changed hooks (Codex) ask again only when the hooks change.
+
+Nothing goes to an agent's home configuration (`~/.claude`, `~/.codex`, …): every piece above
+lives in the project, so each project carries its own integration. The one exception is Kimi
+Code, whose hooks exist only in its global configuration (see [Known limits](#known-limits)). Earlier versions also
+published the helper agents and module skills there; `sync` removes those copies when Graphit's
+catalogue shows they are its own and unchanged, and leaves an edited one alone.
+The coordinator text is built into `graphit`; no separate copy ships beside it.
 
 Several agents can share a project: run `init` or `sync` once per agent. Shared files (AGENTS.md,
 `.mcp.json`, `.agents/skills/`) hold one Graphit entry, kept until the last agent is removed.

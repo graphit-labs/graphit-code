@@ -17,15 +17,10 @@ pub(super) struct SavedSelection {
 }
 pub(super) fn resolve(
     input: &InstallRequest,
-    source: Option<&ProjectPaths>,
+    source: &ProjectPaths,
     policy: &SourcePolicy,
 ) -> io::Result<(InstallRequest, SavedSelection)> {
-    let store = match input.destination {
-        InstallDestination::Global => ConfigStore::global(&policy.installation)?,
-        InstallDestination::Project => {
-            ConfigStore::project(source.ok_or(io::ErrorKind::InvalidInput)?)?
-        }
-    };
+    let store = ConfigStore::project(source)?;
     let binding = input
         .binding
         .unwrap_or(policy.binding)

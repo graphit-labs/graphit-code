@@ -33,7 +33,6 @@ use std::{
 };
 
 pub mod client;
-pub mod global_paths;
 pub mod http;
 mod selection;
 
@@ -67,18 +66,9 @@ pub struct RuleSelection {
     pub id: String,
     pub version: String,
 }
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, clap::ValueEnum, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InstallDestination {
-    #[default]
-    Project,
-    Global,
-}
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstallRequest {
-    #[serde(default)]
-    pub destination: InstallDestination,
     pub project_dir: Option<PathBuf>,
     pub project_version: Option<String>,
     pub binding: Option<NativeBinding>,
@@ -116,7 +106,6 @@ pub struct InstallExecution {
 /// Retained tuples are the Runtime producer's current facts, never caller DTO authority.
 pub struct InstallResources<'a> {
     pub auth: &'a DaemonAuth,
-    pub global_paths: Option<&'a global_paths::NativeGlobalPaths>,
     pub projects: &'a [(ProjectPaths, ProjectId, VersionContext)],
     pub current: usize,
     pub policy: &'a SourcePolicy,
@@ -138,7 +127,6 @@ pub fn execute_install(
         policy,
         modules: _,
         memory_read: _,
-        global_paths,
     } = resources;
     let mut outcome = InstallOutcome::default();
     let result = (|| -> io::Result<()> {
@@ -154,51 +142,17 @@ pub fn execute_install(
         ] {
             authorize(&parent, permission).map_err(io::Error::other)?;
         }
-        let source = instruction_project(projects, current, input)?;
-        let docs_dir = if input.destination == InstallDestination::Project {
-            Some(docs_dir.ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "selected project settings unavailable",
-                )
-            })?)
-        } else {
-            None
-        };
-        let source_scope = source
-            .map(|(paths, id, _)| PublicationScope::project(paths, *id))
-            .transpose()?;
-        let global = if input.destination == InstallDestination::Global {
-            Some(global_paths.ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "configured native global directories unavailable",
-                )
-            })?)
-        } else {
-            None
-        };
-        let scope = if let Some(global) = global {
-            let graphit_core::artifact_store::StoreOwner::Installation { installation_id } =
-                auth.installation().owner()
-            else {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            };
-            let roots = global.allowed_roots()?;
-            PublicationScope::installation_instructions(
-                &policy.installation,
-                installation_id.clone(),
-                roots,
-            )?
-        } else {
-            source_scope.clone().ok_or(io::ErrorKind::InvalidInput)?
-        };
+        let (paths, id, version) = select_project(projects, current, input)?;
+        let docs_dir = docs_dir.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "selected project settings unavailable",
+            )
+        })?;
+        let scope = PublicationScope::project(paths, *id)?;
         let before = || original.check();
         before()?;
-        if source
-            .zip(source_scope.as_ref())
-            .is_some_and(|((_, _, version), scope)| version.scope() != scope.owner_root())
-        {
+        if version.scope() != scope.owner_root() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let hub = &policy.native_install.hub;
@@ -220,9 +174,8 @@ pub fn execute_install(
                 return Err(io::ErrorKind::InvalidInput.into());
             }
         }
-        let (mut captured_input, saved_selection) =
-            selection::resolve(input, source.map(|(paths, _, _)| paths), policy)?;
-        captured_input.project_version = source.map(|(_, _, version)| version.version().to_owned());
+        let (mut captured_input, saved_selection) = selection::resolve(input, paths, policy)?;
+        captured_input.project_version = Some(version.version().to_owned());
         // The requested choices are canonical configuration even if a later file conflicts.
         // A retry must not revert already-published custom instructions to defaults.
         before()?;
@@ -236,7 +189,7 @@ pub fn execute_install(
                 definition,
                 ..
             } = compile_definition(
-                source.map(|(paths, _, _)| paths),
+                paths,
                 selected,
                 &captured_input,
                 policy,
@@ -254,21 +207,13 @@ pub fn execute_install(
                 definition_configured: true,
                 publication: None,
             });
-            let recheck = before;
-            let directories = global
-                .map(|global| global.directories(native.provenance.binding))
-                .transpose()?;
-            let target = if let Some(directories) = &directories {
-                recheck()?;
-                fs::create_dir_all(&directories.agents)?;
-                role_publication::RoleDestination::GlobalAgents(&directories.agents)
-            } else {
-                role_publication::RoleDestination::Project(
-                    source.ok_or(io::ErrorKind::InvalidInput)?.0.root(),
-                )
-            };
             let published = role_publication::publish_role(
-                &store, target, native, &reference, original, recheck,
+                &store,
+                paths.root(),
+                native,
+                &reference,
+                original,
+                before,
             );
             match published {
                 Ok(change) => {
@@ -303,21 +248,6 @@ pub fn execute_install(
     }
     InstallExecution { outcome, cause }
 }
-pub(crate) fn instruction_project<'a>(
-    projects: &'a [(ProjectPaths, ProjectId, VersionContext)],
-    current: usize,
-    input: &InstallRequest,
-) -> io::Result<Option<&'a (ProjectPaths, ProjectId, VersionContext)>> {
-    if input.project_dir.is_none() && input.destination == InstallDestination::Global {
-        if input.project_version.is_some() {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        Ok(None)
-    } else {
-        select_project(projects, current, input).map(Some)
-    }
-}
-
 pub(crate) fn select_project<'a>(
     projects: &'a [(ProjectPaths, ProjectId, VersionContext)],
     current: usize,
@@ -358,7 +288,7 @@ pub(crate) struct CompiledDefinition {
 
 /// Shared captured source and native policy path for install and an actual role run.
 pub(crate) fn compile_definition(
-    paths: Option<&ProjectPaths>,
+    paths: &ProjectPaths,
     selected: ManagedRoleName,
     input: &InstallRequest,
     policy: &SourcePolicy,
@@ -381,7 +311,7 @@ pub(crate) fn compile_definition(
     let mut observed = crate::instruction_overrides::local_candidates(
         defaults.candidates(),
         policy.installation.root(),
-        paths,
+        Some(paths),
         original,
     )?;
     let matches: Vec<_> = input
@@ -579,11 +509,7 @@ pub(crate) fn compile_definition(
             ] {
                 let command = crate::project_hook_install::client::native_command(
                     &policy.installation,
-                    if input.destination == InstallDestination::Project {
-                        paths
-                    } else {
-                        None
-                    },
+                    Some(paths),
                     NativeBinding::KiroV3,
                     event,
                     crate::session_hook_entry::Recipient::Role,

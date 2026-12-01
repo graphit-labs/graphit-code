@@ -26,8 +26,8 @@ context `id@version` (default: the current checkout). Errors go to stderr, as
 
 | Command | Does |
 |---|---|
-| `init [--agent A] [--project-dir D] [--name N] [--project-id ID]` | prepare the project, start the daemon, install the agent integration |
-| `sync [--agent A] [--global]` | reconcile Hub artifacts, skills, helper agents, Git and agent hooks, MCP config |
+| `init [--agent A] [--project-dir D] [--name N] [--project-id ID]` | prepare the project, start the daemon, install the agent integration in the project |
+| `sync [--agent A] [--project-dir D]` | reconcile Hub artifacts, skills, helper agents, Git and agent hooks, MCP config in the project |
 | `remove [--agent A] [--project-dir D]` | remove the project integration, or one agent's |
 | `uninstall` | stop and remove the user installation and its local data |
 | `self-update` | install the latest release and resume the daemon |
@@ -35,6 +35,12 @@ context `id@version` (default: the current checkout). Errors go to stderr, as
 | `models install embeddinggemma2\|bge-reranker-v2-m3 [--file F]`, `models select <manifest>` | local models |
 
 Agents: `codex`, `claude`, `cursor`, `kiro-v3`, `opencode`, `antigravity`, `qwen`, `kimi`.
+
+Agent integration is always per project: `init` and `sync` write only inside the project (and
+Graphit's own installation directory), never an agent's home configuration such as
+`~/.claude` or `~/.codex` (Kimi Code's hooks are the one exception; see
+[Agent integration](../guides/agents-integration.md#known-limits)). `sync` also removes agent files that earlier versions published there,
+when Graphit's catalogue shows they are its own and unchanged; an edited file is left in place.
 
 ## Agent integration
 

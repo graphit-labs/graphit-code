@@ -12,7 +12,6 @@ enum Mode {
     BadHash,
     BadJson,
     Partial,
-    MissingCoordinator,
     MissingGgufNotice,
     MissingRuntimeLibrary,
     InvalidRuntimePath,
@@ -71,8 +70,6 @@ fn files(target: Target) -> Vec<(String, Vec<u8>)> {
     for name in [
         "graphit-runtime/LICENSE",
         "graphit-runtime/NATIVE-RUNTIME.md",
-        "graphit-runtime/agents/coordinator/AGENT.md",
-        "graphit-runtime/agents/coordinator/prompt.md",
         "graphit-runtime/licenses/cargo/llama-cpp-sys-2/llama.cpp/LICENSE",
         "graphit-runtime/licenses/cargo/llama-cpp-sys-2/llama.cpp/licenses/LICENSE-jsonhpp",
         "graphit-runtime/licenses/cargo/llama-cpp-sys-2/LICENSE-MIT",
@@ -200,9 +197,6 @@ fn archive(target: Target, mode: Mode, executable: Option<&Path>) -> Vec<u8> {
                 _ => {}
             }
             bytes = serde_json::to_vec(&manifest).unwrap();
-        }
-        if mode == Mode::MissingCoordinator && name.ends_with("/coordinator/prompt.md") {
-            continue;
         }
         if mode == Mode::MissingGgufNotice && name.ends_with("/llama.cpp/LICENSE")
             || mode == Mode::MissingRuntimeLibrary && name == "graphit-runtime/lib/libstdc++.so.6"
@@ -507,12 +501,6 @@ async fn actual_tcp_http_sha_tar_and_private_stage_support_all_package_targets()
             assert_eq!(fs::read_link(&link).unwrap(), Path::new("LICENSE"));
             assert_eq!(fs::read(&link).unwrap(), b"controlled notice");
         }
-        assert!(
-            ready
-                .directory()
-                .join("graphit-runtime/agents/coordinator/prompt.md")
-                .is_file()
-        );
         assert_eq!(
             *ready.digest(),
             <[u8; 32]>::from(Sha256::digest(archive(target, Mode::Good, None)))
@@ -577,7 +565,6 @@ async fn invalid_http_json_hash_truncation_and_archive_never_return_a_prepared_o
         Mode::BadHash,
         Mode::Truncated,
         Mode::InvalidGzip,
-        Mode::MissingCoordinator,
         Mode::MissingGgufNotice,
         Mode::MissingRuntimeLibrary,
         Mode::InvalidRuntimePath,

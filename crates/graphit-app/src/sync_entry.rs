@@ -21,17 +21,10 @@ pub struct Arguments {
     /// Native agent; defaults to the effective Graphit agent configuration.
     #[arg(long)]
     pub agent: Option<NativeBinding>,
-    /// Reconcile global skills/roles and Hub installations without a PROJECT.
-    #[arg(long, conflicts_with_all = ["project_dir", "coordinator_source"])]
-    #[serde(default)]
-    pub global: bool,
     #[arg(long)]
     pub project_dir: Option<PathBuf>,
     #[arg(skip)]
     pub project_version: Option<String>,
-    /// Explicit product Coordinator source for development/package verification.
-    #[arg(long)]
-    pub coordinator_source: Option<PathBuf>,
 }
 #[derive(clap::Args)]
 pub struct SkillsArguments {
@@ -46,16 +39,11 @@ pub enum SkillsCommand {
 pub fn prepare(
     mut input: Arguments,
     config: &ConfigSnapshot,
-    _installation: &InstallationPaths,
-    project: Option<&ProjectPaths>,
+    project: &ProjectPaths,
     version: Option<String>,
-    _policy: &HubResourcePolicy,
     original: &RequestContext<'_>,
 ) -> io::Result<rmcp::model::CallToolRequestParams> {
     original.check()?;
-    if input.global != project.is_none() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
     if input.agent.is_none() {
         input.agent = config
             .get::<String>(&ConfigKey::new("agent")?)?
@@ -66,11 +54,7 @@ pub fn prepare(
             })
             .transpose()?;
     }
-    input.coordinator_source = input
-        .coordinator_source
-        .map(std::fs::canonicalize)
-        .transpose()?;
-    input.project_dir = project.map(|project| project.root().to_owned());
+    input.project_dir = Some(project.root().to_owned());
     input.project_version = version;
     Ok(
         rmcp::model::CallToolRequestParams::new(TOOL).with_arguments(

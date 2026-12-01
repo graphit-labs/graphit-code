@@ -49,10 +49,6 @@ for (const [source, destination] of selected) fs.copyFileSync(source, destinatio
 NODE
 cp "$repo_dir/LICENSE" "$stage/graphit-runtime/LICENSE"
 cp "$repo_dir/docs/development/native-runtime-packaging.md" "$stage/graphit-runtime/NATIVE-RUNTIME.md"
-mkdir -p "$stage/graphit-runtime/agents/coordinator"
-for source in AGENT.md prompt.md; do
-  cp "$repo_dir/templates/agent-instructions/coordinator/$source" "$stage/graphit-runtime/agents/coordinator/$source"
-done
 
 # Resolve the exact source packages already used by Cargo, without fetching or building.
 cargo metadata --locked --offline --format-version 1 --filter-platform "$cargo_target" \

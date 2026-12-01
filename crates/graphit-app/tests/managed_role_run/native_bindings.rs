@@ -205,8 +205,6 @@ impl Fixture {
         Ok(result)
     }
     async fn install_opencode_coordinator(&self) -> Result<(), Box<dyn std::error::Error>> {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../templates/agent-instructions/coordinator");
         let mut command = command(&self.project, &self.installation, &self.path);
         command
             .arg("--global-dir")
@@ -218,9 +216,7 @@ impl Fixture {
                 "install",
                 "--binding",
                 "opencode",
-                "--source-dir",
-            ])
-            .arg(source);
+            ]);
         let output = tokio::task::spawn_blocking(move || command.output()).await??;
         let decoded = serde_json::from_slice::<
             graphit_app::project_coordinator_install::CoordinatorOutcome,

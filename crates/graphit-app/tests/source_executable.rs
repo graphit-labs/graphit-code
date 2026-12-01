@@ -1029,15 +1029,11 @@ async fn compiled_init_preserves_unified_identity_metadata_settings_and_git_hook
         .update(identity.id(), &metadata)?;
     let daemon = f.daemon(&["--project-version", "main"]).await?;
     f.assert_source(&["selected"], b"main indexed");
-    let coordinator_source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../templates/agent-instructions/coordinator");
     for (name, json) in [("replacement-one", true), ("replacement-two", false)] {
         let output = f
             .command_output(json)
             .args(["init", "--agent", "codex", "--name", name, "--project-dir"])
             .arg(project.root())
-            .arg("--coordinator-source")
-            .arg(&coordinator_source)
             .output()?;
         assert!(
             output.status.success(),
@@ -1134,8 +1130,7 @@ async fn compiled_init_preserves_unified_identity_metadata_settings_and_git_hook
             .command_output(json)
             .current_dir(&checkout)
             .arg("init")
-            .args(["--agent", "codex", "--coordinator-source"])
-            .arg(&coordinator_source)
+            .args(["--agent", "codex"])
             .output()?;
         assert!(
             output.status.success(),
@@ -1174,8 +1169,7 @@ async fn compiled_init_preserves_unified_identity_metadata_settings_and_git_hook
         .command()
         .current_dir(&checkout)
         .arg("init")
-        .args(["--agent", "codex", "--coordinator-source"])
-        .arg(&coordinator_source)
+        .args(["--agent", "codex"])
         .output()?;
     assert!(!conflict.status.success());
     let receipt: serde_json::Value = serde_json::from_slice(&conflict.stdout)?;

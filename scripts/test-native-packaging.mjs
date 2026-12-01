@@ -204,9 +204,7 @@ else console.log((process.env.FIXTURE_LINUX_ISSUE === "missing-license" ? "no-su
       assert.equal(installed.files[name], hash(path.join(root, name)));
     }
     assert.ok(Object.keys(installed.files).every(name => !path.isAbsolute(name) && !name.split("/").includes("..")));
-    for (const source of ["AGENT.md", "prompt.md"]) {
-      assert.deepEqual(fs.readFileSync(path.join(root, "graphit-runtime/agents/coordinator", source)), fs.readFileSync(path.join(repo, "templates/agent-instructions/coordinator", source)));
-    }
+    assert.ok(!fs.existsSync(path.join(root, "graphit-runtime/agents")));
     assert.equal(fs.readFileSync(path.join(root, "graphit-runtime/licenses/cargo/lance/LICENSE"), "utf8"), "fixture official Lance notice\n");
     assert.ok(fs.existsSync(path.join(root, "graphit-runtime/licenses/crates/graphit-ast/src/antlr_engine/cpp/generated/GRAMMAR_NOTICES.md")));
     assert.ok(!fs.existsSync(path.join(root, "graphit-runtime/onnxruntime")));
@@ -436,7 +434,7 @@ else console.log((process.env.FIXTURE_LINUX_ISSUE === "missing-license" ? "no-su
       FIXTURE_RELEASE_SHA: release + ".sha256",
     });
     okay(result);
-    for (const name of ["graphit", "graphit-model-server", "graphit-runtime/LICENSE", "graphit-runtime/agents/coordinator/AGENT.md", "graphit-runtime/agents/coordinator/prompt.md", "graphit-runtime/licenses/cargo/lance/LICENSE", "graphit-runtime/linux-libraries.json", "graphit-runtime/lib/libssl.so.3", "graphit-runtime/licenses/linux/zlib1g/copyright"]) {
+    for (const name of ["graphit", "graphit-model-server", "graphit-runtime/LICENSE", "graphit-runtime/licenses/cargo/lance/LICENSE", "graphit-runtime/linux-libraries.json", "graphit-runtime/lib/libssl.so.3", "graphit-runtime/licenses/linux/zlib1g/copyright"]) {
       assert.ok(fs.existsSync(path.join(destination, name)), name);
     }
     for (const notice of ggufNotices) {

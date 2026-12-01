@@ -337,7 +337,7 @@ fn installations(
                             },
                         )
                     };
-                    // The bundled Coordinator is rendered by its native publisher, with hooks/MCP.
+                    // Earlier versions recorded the bundled Coordinator here; its own publisher owns it.
                     let coordinator = kind == ArtifactType::Agent
                         && id == crate::project_coordinator_install::ARTIFACT_ID
                         && installed.original_source.producer().to_string()

@@ -1233,7 +1233,6 @@ fn acp_role_child(
 fn launch_input(server: &RoleToolServer) -> crate::managed_role_run::RunRequest {
     crate::managed_role_run::RunRequest {
         install: crate::managed_roles::InstallRequest {
-            destination: crate::managed_roles::InstallDestination::Project,
             project_dir: Some(project_snapshot(server).projects[0].0.root().to_owned()),
             project_version: Some(project_snapshot(server).projects[0].2.version().to_owned()),
             binding: Some(server.0.task.binding),
@@ -1270,7 +1269,6 @@ async fn run_owned_acp_v3_calls_actual_role_http_and_closes_without_secret_outpu
         let execution = crate::managed_role_run::execute_with_program(
             crate::managed_roles::InstallResources {
                 auth: &server.0.auth,
-                global_paths: None,
                 projects: &project_snapshot(&server).projects,
                 current: project_snapshot(&server).current.unwrap(),
                 policy: &server.0.policy.source,
@@ -1343,7 +1341,6 @@ async fn run_owned_acp_cancel_closes_current_run_and_preserves_sibling() {
     let run = crate::managed_role_run::execute_with_program(
         crate::managed_roles::InstallResources {
             auth: &server.0.auth,
-            global_paths: None,
             projects: &selected_snapshot.projects,
             current: selected_snapshot.current.unwrap(),
             policy: &server.0.policy.source,
@@ -1406,7 +1403,6 @@ async fn run_launch_requires_current_effect_and_retained_project() {
     let execution = crate::managed_role_run::execute_with_program(
         crate::managed_roles::InstallResources {
             auth: &denied.0.auth,
-            global_paths: None,
             projects: &project_snapshot(&denied).projects,
             current: project_snapshot(&denied).current.unwrap(),
             policy: &denied.0.policy.source,
@@ -1443,7 +1439,6 @@ async fn run_launch_requires_current_effect_and_retained_project() {
     let selected_snapshot = project_snapshot(&server);
     let resources = || crate::managed_roles::InstallResources {
         auth: &server.0.auth,
-        global_paths: None,
         projects: &selected_snapshot.projects,
         current: selected_snapshot.current.unwrap(),
         policy: &server.0.policy.source,
@@ -1910,7 +1905,6 @@ async fn run_bootstrap_project_memory_uses_captured_per_project_gates_and_recipi
         let execution = crate::managed_role_run::execute_with_program(
             crate::managed_roles::InstallResources {
                 auth: &server.0.auth,
-                global_paths: None,
                 projects: &project_snapshot(&server).projects,
                 current: project_snapshot(&server).current.unwrap(),
                 policy: &server.0.policy.source,
@@ -1986,7 +1980,6 @@ async fn run_bootstrap_failure_preserves_causes_and_closes_before_native_child()
         let execution = crate::managed_role_run::execute_with_program(
             crate::managed_roles::InstallResources {
                 auth: &server.0.auth,
-                global_paths: None,
                 projects: &project_snapshot(&server).projects,
                 current: project_snapshot(&server).current.unwrap(),
                 policy,
@@ -2016,7 +2009,6 @@ async fn run_bootstrap_failure_preserves_causes_and_closes_before_native_child()
     let invalid = crate::managed_role_run::execute_with_program(
         crate::managed_roles::InstallResources {
             auth: &server.0.auth,
-            global_paths: None,
             projects: &project_snapshot(&server).projects,
             current: project_snapshot(&server).current.unwrap(),
             policy: &server.0.policy.source,
@@ -2061,7 +2053,6 @@ async fn run_bootstrap_failure_preserves_causes_and_closes_before_native_child()
         let execution = crate::managed_role_run::execute_with_program(
             crate::managed_roles::InstallResources {
                 auth: &server.0.auth,
-                global_paths: None,
                 projects: &project_snapshot(&server).projects,
                 current: project_snapshot(&server).current.unwrap(),
                 policy: &server.0.policy.source,
@@ -3297,7 +3288,6 @@ async fn run_bootstrap_http_live_context_add_switch_versions_and_current_modules
         let execution = crate::managed_role_run::execute_with_program(
             crate::managed_roles::InstallResources {
                 auth: &server.0.auth,
-                global_paths: None,
                 projects: &snapshot.projects,
                 current: snapshot.current.unwrap(),
                 policy: &server.0.policy.source,
@@ -3332,7 +3322,6 @@ async fn run_bootstrap_http_live_context_add_switch_versions_and_current_modules
     let retained = crate::managed_role_run::execute_with_program(
         crate::managed_roles::InstallResources {
             auth: &server.0.auth,
-            global_paths: None,
             projects: &captured.0.projects,
             current: captured.0.current.unwrap(),
             policy: &server.0.policy.source,
@@ -3447,7 +3436,6 @@ fn role_hook_v3_factory_credential(
     let snapshot = project_snapshot(server);
     let (paths, id, version) = &snapshot.projects[0];
     let input = crate::managed_roles::InstallRequest {
-        destination: crate::managed_roles::InstallDestination::Project,
         project_dir: Some(paths.root().to_owned()),
         project_version: Some(version.version().to_owned()),
         binding: Some(NativeBinding::KiroV3),
@@ -3467,7 +3455,6 @@ fn role_hook_v3_factory_credential(
     let installed = crate::managed_roles::execute_install(
         crate::managed_roles::InstallResources {
             auth: &server.0.auth,
-            global_paths: None,
             projects: &snapshot.projects,
             current: 0,
             policy: &server.0.policy.source,
@@ -3492,7 +3479,7 @@ fn role_hook_v3_factory_credential(
     let parent = issuer.authenticate_runtime(raw).unwrap();
     // Recompute the same factory data without configuring another definition.
     let compiled = crate::managed_roles::compile_definition(
-        Some(paths),
+        paths,
         selected,
         &input,
         &server.0.policy.source,
@@ -3899,7 +3886,6 @@ async fn role_hook_v3_run_pins_selected_version_when_input_omits_it() {
     let result = crate::managed_role_run::execute_with_program(
         crate::managed_roles::InstallResources {
             auth: &server.0.auth,
-            global_paths: None,
             projects: &active,
             current: 1,
             policy: &server.0.policy.source,
