@@ -50,7 +50,7 @@ export function BackLink({ to, children, className }: { to: string; children: Re
 
 export function SectionTitle({ children, count, action, id }: { children: ReactNode; count?: number | null; action?: ReactNode; id?: string }) {
   return (
-    <div className="mb-2 flex items-center gap-2">
+    <div className="mb-2 flex flex-wrap items-center gap-2">
       <h2 id={id} className="text-sm font-semibold uppercase tracking-wide text-fg-muted">
         {children}
       </h2>

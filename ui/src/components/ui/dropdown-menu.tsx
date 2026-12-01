@@ -15,10 +15,10 @@ const item =
   'relative flex cursor-default select-none items-center gap-2 rounded-md px-2 py-1.5 outline-none pointer-coarse:min-h-11 ' +
   'data-[highlighted]:bg-surface-2 data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-fg-muted'
 
-export function DropdownMenuContent({ className, sideOffset = 6, align = 'end', ...props }: ComponentProps<typeof Menu.Content>) {
+export function DropdownMenuContent({ className, sideOffset = 6, align = 'end', collisionPadding = 8, ...props }: ComponentProps<typeof Menu.Content>) {
   return (
     <Menu.Portal>
-      <Menu.Content sideOffset={sideOffset} align={align} className={cn(panel, className)} {...props} />
+      <Menu.Content sideOffset={sideOffset} align={align} collisionPadding={collisionPadding} className={cn(panel, className)} {...props} />
     </Menu.Portal>
   )
 }

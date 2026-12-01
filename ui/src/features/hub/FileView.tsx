@@ -41,8 +41,8 @@ export function FileView({
       {paths && paths.length > 0 ? (
         <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('hub.preview.files')}>
           {paths.map((p) => (
-            <Button key={p} size="sm" variant={p === path ? 'soft' : 'ghost'} aria-pressed={p === path} onClick={() => onPath(p)} className="font-mono">
-              {p}
+            <Button key={p} size="sm" variant={p === path ? 'soft' : 'ghost'} aria-pressed={p === path} onClick={() => onPath(p)} title={p} className="max-w-full font-mono">
+              <span className="truncate">{p}</span>
             </Button>
           ))}
         </div>

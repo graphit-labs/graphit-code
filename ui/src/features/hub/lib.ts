@@ -72,3 +72,8 @@ export function useInstalled() {
 export function publishError(error: unknown, t: TFunction): string {
   return error instanceof ApiError && error.status === 403 ? t('hub.share.notAdmin') : errorMessage(error, t)
 }
+
+/** The app's scrolling area keeps its offset across Hub views; a new view starts at its top. */
+export function scrollMainToTop() {
+  document.getElementById('main')?.scrollTo?.({ top: 0 })
+}
