@@ -240,34 +240,29 @@ pub async fn read_native_knowledge_sync_history(
             return Err(KnowledgeSyncHistoryError::InvalidCursor);
         }
     }
-    if !graphit_core::local_files::directory_exists(&corpus.path)
-        .map_err(KnowledgeIndexError::from)?
-    {
-        original.check().map_err(KnowledgeIndexError::from)?;
-        return if previous.is_some() {
-            Err(KnowledgeSyncHistoryError::HistoryChanged)
-        } else {
-            Ok(KnowledgeSyncHistoryRead::NoCorpus)
-        };
-    };
     let before = || {
         original.check().map_err(KnowledgeIndexError::from)?;
 
         Ok(())
     };
     let uri = corpus.uri.clone();
-    let pin = guarded(
-        crate::lance_branch_store::BranchSnapshot::capture_observed(
-            &uri,
+    let Some(pin) = guarded(
+        index::open_local_index(
+            &corpus,
             (!branch.is_empty()).then_some(branch.as_str()),
-            None,
+            &before,
         ),
         original,
         &before,
     )
-    .await?
-    .map_err(KnowledgeIndexError::from)?;
-    index::semantic::dimensions(pin.schema())?;
+    .await??
+    else {
+        return if previous.is_some() {
+            Err(KnowledgeSyncHistoryError::HistoryChanged)
+        } else {
+            Ok(KnowledgeSyncHistoryRead::NoCorpus)
+        };
+    };
     let mut generation = index::generation(&uri, &pin);
     if let Some(cursor) = &previous
         && (cursor.physical_branch != generation.physical_branch

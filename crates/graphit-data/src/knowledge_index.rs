@@ -596,14 +596,21 @@ pub async fn read_native_knowledge_dates(
     })
 }
 
-// Only an unpinned Main open can observe no published corpus. Preparation may
-// leave SDK fragments without publishing Main; their presence grants no read or
-// recovery authority. Recheck the capture and admission even on an SDK error.
+// Only an unpinned Main open can observe no published corpus. A Create writes
+// SDK fragments, and so the corpus directory, before it publishes Main, and an
+// interrupted one leaves them behind. Neither the directory nor its fragments
+// grant read or recovery authority, so every reader without a generation asks
+// here instead of testing the directory. Recheck the capture and admission even
+// on an SDK error.
 pub(crate) async fn open_local_index(
     corpus: &LocalKnowledgeCorpus,
     branch: Option<&str>,
     before: &impl Fn() -> Result<(), KnowledgeIndexError>,
 ) -> Result<Option<lance_branch::BranchSnapshot>, KnowledgeIndexError> {
+    if !graphit_core::local_files::directory_exists(&corpus.path)? {
+        before()?;
+        return Ok(None);
+    }
     open_native_index(&corpus.uri, branch, before).await
 }
 pub(crate) async fn open_native_index(
@@ -652,10 +659,6 @@ async fn scan_native_knowledge_index<T>(
     let branch = project.version.lance_branch();
     let encoded_branch = (!branch.is_empty()).then_some(branch.as_str());
     let corpus = local_corpus(scope)?;
-    if !graphit_core::local_files::directory_exists(&corpus.path)? {
-        original.check()?;
-        return Ok(None);
-    };
     let before = || {
         original.check()?;
 
@@ -740,10 +743,6 @@ pub async fn read_native_knowledge_page(
     let branch = project.version.lance_branch();
     let encoded_branch = (!branch.is_empty()).then_some(branch.as_str());
     let corpus = local_corpus(scope)?;
-    if !graphit_core::local_files::directory_exists(&corpus.path)? {
-        original.check()?;
-        return Ok(KnowledgeIndexPageRead::NoCorpus);
-    };
     let before = || {
         original.check()?;
 
@@ -926,10 +925,6 @@ async fn read_native_heads_projected<T>(
     let branch = project.version.lance_branch();
     let encoded_branch = (!branch.is_empty()).then_some(branch.as_str());
     let corpus = local_corpus(scope)?;
-    if !graphit_core::local_files::directory_exists(&corpus.path)? {
-        original.check()?;
-        return Ok(None);
-    };
     let before = || {
         original.check()?;
 

@@ -105,9 +105,6 @@ pub async fn capture_native_knowledge_context(
     let scope = project.scope;
     let corpus = index::local_corpus(scope)?;
     let selected = branch(project.version.lance_branch());
-    if !graphit_core::local_files::directory_exists(&corpus.path)? {
-        return Ok(None);
-    };
     let before = || -> Result<(), KnowledgeEmbeddingError> {
         original.check()?;
 
@@ -115,10 +112,12 @@ pub async fn capture_native_knowledge_context(
     };
     before()?;
     let uri = corpus.uri.clone();
-    let pin = BranchSnapshot::capture_observed(&uri, selected.as_deref(), None).await?;
+    let Some(source) =
+        index::open_local_index(&corpus, selected.as_deref(), &|| Ok(original.check()?)).await?
+    else {
+        return Ok(None);
+    };
     before()?;
-    crate::knowledge_index::semantic::dimensions(pin.schema())?;
-    let source = pin;
     let generation = index::generation(&uri, &source);
     let captured = KnowledgeContextCapture {
         scope: project.scope.clone(),
