@@ -130,14 +130,9 @@ async fn version(f: &Fixture) -> u64 {
         .unwrap();
     dataset.version().version
 }
-/// Rewrite selected columns of one physical row, as an older binary would have written it.
-async fn replace_row(
-    f: &Fixture,
-    key: &str,
-    text: &[(&str, Option<&str>)],
-    numbers: &[(&str, Option<u64>)],
-) {
-    use arrow_array::{RecordBatch, StringArray, UInt64Array};
+/// Rewrite selected columns of one physical row.
+async fn replace_row(f: &Fixture, key: &str, text: &[(&str, Option<&str>)]) {
+    use arrow_array::{RecordBatch, StringArray};
     use arrow_schema::Schema;
     use futures::TryStreamExt;
     use graphit_data::lance_branch_store::LanceBranchStore;
@@ -158,9 +153,6 @@ async fn replace_row(
     for (name, value) in text {
         columns[schema.index_of(name).unwrap()] = Arc::new(StringArray::from(vec![*value]));
     }
-    for (name, value) in numbers {
-        columns[schema.index_of(name).unwrap()] = Arc::new(UInt64Array::from(vec![*value]));
-    }
     let patch = RecordBatch::try_new(schema, columns).unwrap();
     pin.prepare_merge(vec![patch], vec!["row_key".into()])
         .await
@@ -171,33 +163,7 @@ async fn replace_row(
 }
 async fn replace_current_text(f: &Fixture, key: &str, changes: &[(&str, &str)]) {
     let text: Vec<_> = changes.iter().map(|(n, v)| (*n, Some(*v))).collect();
-    replace_row(f, key, &text, &[]).await;
-}
-async fn payload(f: &Fixture, key: &str) -> serde_json::Value {
-    use futures::TryStreamExt;
-    let dataset = lance::dataset::builder::DatasetBuilder::from_uri(uri(f))
-        .load()
-        .await
-        .unwrap();
-    let mut scan = dataset.scan();
-    scan.filter(&format!("row_key = '{key}'")).unwrap();
-    scan.project(&["payload"]).unwrap();
-    let batch = scan
-        .try_into_stream()
-        .await
-        .unwrap()
-        .try_next()
-        .await
-        .unwrap()
-        .unwrap();
-    let text = batch
-        .column(0)
-        .as_any()
-        .downcast_ref::<arrow_array::StringArray>()
-        .unwrap()
-        .value(0)
-        .to_owned();
-    serde_json::from_str(&text).unwrap()
+    replace_row(f, key, &text).await;
 }
 /// The private fields behind an opaque cursor string.
 pub(crate) fn fields(cursor: &impl serde::Serialize) -> serde_json::Value {
@@ -206,13 +172,6 @@ pub(crate) fn fields(cursor: &impl serde::Serialize) -> serde_json::Value {
 }
 pub(crate) fn opaque(fields: &serde_json::Value) -> serde_json::Value {
     serde_json::Value::String(graphit_core::opaque_cursor::encode(fields))
-}
-fn ulid(id: impl serde::Serialize) -> String {
-    serde_json::to_value(id)
-        .unwrap()
-        .as_str()
-        .unwrap()
-        .to_owned()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -752,188 +711,6 @@ async fn links_reject_missing_cycles_duplicates_and_cross_session_parents() {
     assert_eq!(parented.parent_id, Some(a.specification.id));
     assert!(parented.depends_on.is_empty());
     let _ = read;
-}
-
-/// Rows written before the simplification carry fences, leases, idempotency keys,
-/// required reasons and evidence-gated test checks. They must keep decoding.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn legacy_rows_with_fences_leases_keys_and_test_checks_still_decode() {
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx, "main");
-    admissions!(f, issuer, read, write);
-    let session = NativeTaskStore::create_session(
-        ctx.snapshot(),
-        &write,
-        session_input("legacy"),
-        AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let task = NativeTaskStore::create_task(
-        ctx.snapshot(),
-        &write,
-        task_input(session.id, "legacy"),
-        AuthoredReferencesField::Omitted,
-        write_limits(),
-    )
-    .await
-    .unwrap();
-    let started = set_status(&ctx, &write, task.specification.id, TaskStatus::InProgress).await;
-    note(
-        &ctx,
-        &write,
-        task.specification.id,
-        NoteKind::Note,
-        "Legacy comment",
-    )
-    .await;
-    let task_id = ulid(task.specification.id);
-    let session_id = ulid(session.id);
-    let owner = started.ownership.owner.clone().unwrap();
-    let claimed_at = started.ownership.claimed_at.unwrap();
-
-    // Task head: fence, lease, idempotency key and a passed test check with evidence.
-    let key = format!("task/{task_id}");
-    let mut legacy = payload(&f, &key).await;
-    let record = &mut legacy["record"];
-    record["fence"] = serde_json::json!(vec![7u8; 32]);
-    let task_record = &mut record["record"];
-    task_record["idempotency_key"] = "legacy-task-key".into();
-    task_record["ownership"] = serde_json::json!({
-        "owner": owner, "claim_epoch": 3, "claimed_at": claimed_at,
-        "heartbeat_at": claimed_at, "lease_expires_at": claimed_at + 60_000
-    });
-    let checks = &mut task_record["specification"]["checks"];
-    checks[0]["verification"] = serde_json::Value::Null;
-    checks[0]["supersession"] = serde_json::Value::Null;
-    checks.as_array_mut().unwrap().push(serde_json::json!({
-        "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "kind": "test", "text": "Run the suite",
-        "status": "passed", "supersession": null,
-        "verification": {"evidence": "cargo test: ok", "verified_by": owner, "occurred_at": claimed_at}
-    }));
-    let legacy_search = serde_json::json!({
-        "title": "Task legacy",
-        "description": "Actual work",
-        "check_text": ["System produces the requested result", "Run the suite"],
-        "evidence": ["cargo test: ok"],
-    });
-    let checks_column = r#"[{"kind":"acceptance","status":"pending","evidence":null},{"kind":"test","status":"passed","evidence":"cargo test: ok"}]"#;
-    replace_row(
-        &f,
-        &key,
-        &[
-            ("payload", Some(&legacy.to_string())),
-            ("idempotency_key", Some("legacy-task-key")),
-            ("checks", Some(checks_column)),
-            ("public_search", Some(&legacy_search.to_string())),
-        ],
-        &[
-            ("claim_epoch", Some(3)),
-            ("heartbeat_at", Some(claimed_at)),
-            ("lease_expires_at", Some(claimed_at + 60_000)),
-        ],
-    )
-    .await;
-
-    // Session head and its creation: idempotency key inside the input.
-    for key in [
-        format!("session/{session_id}"),
-        format!("session_creation/{session_id}"),
-    ] {
-        let mut legacy = payload(&f, &key).await;
-        let pointer = "/record/record/input";
-        legacy
-            .pointer_mut(pointer)
-            .unwrap()
-            .as_object_mut()
-            .unwrap()
-            .insert("idempotency_key".into(), "legacy-session-key".into());
-        replace_row(
-            &f,
-            &key,
-            &[
-                ("payload", Some(&legacy.to_string())),
-                ("idempotency_key", Some("legacy-session-key")),
-            ],
-            &[],
-        )
-        .await;
-    }
-
-    // A legacy lifecycle event with a required reason, and a keyed comment.
-    let event_key = format!("task_event/{task_id}/2");
-    let mut legacy = payload(&f, &event_key).await;
-    legacy["record"]["kind"] = serde_json::json!({"revised": {"reason": "Legacy reason"}});
-    replace_row(
-        &f,
-        &event_key,
-        &[("payload", Some(&legacy.to_string()))],
-        &[],
-    )
-    .await;
-    let comment_key = format!("task_comment/{task_id}/1");
-    let mut legacy = payload(&f, &comment_key).await;
-    legacy["record"]["record"]["idempotency_key"] = "legacy-comment-key".into();
-    replace_row(
-        &f,
-        &comment_key,
-        &[
-            ("payload", Some(&legacy.to_string())),
-            ("idempotency_key", Some("legacy-comment-key")),
-        ],
-        &[],
-    )
-    .await;
-
-    let read_task = task_read(get(&ctx, &read, task.specification.id).await);
-    assert_eq!(read_task.task.status, TaskStatus::InProgress);
-    assert_eq!(
-        read_task.task.ownership.owner.as_deref(),
-        Some(owner.as_str())
-    );
-    assert_eq!(
-        read_task
-            .task
-            .specification
-            .acceptance()
-            .collect::<Vec<_>>(),
-        ["System produces the requested result", "Run the suite"]
-    );
-    assert_eq!(read_task.comments.unwrap()[0].body, "Legacy comment");
-    assert_eq!(read_task.history.unwrap()[1].kind, "revised");
-    let RecordRead::Session(read_session) = get(&ctx, &read, session.id).await else {
-        panic!("session")
-    };
-    assert_eq!(read_session.session.input.title, "Session legacy");
-    let page = NativeTaskStore::catalogue(
-        ctx.snapshot(),
-        &read,
-        read_limits(),
-        CatalogueFilter::default(),
-        NonZeroUsize::new(10).unwrap(),
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(page.results[0].owner.as_deref(), Some(owner.as_str()));
-
-    // A new write over the legacy row drops the obsolete fields.
-    let done = set_status(&ctx, &write, task.specification.id, TaskStatus::Completed).await;
-    assert_eq!(done.ownership, Ownership::default());
-    let rewritten = payload(&f, &format!("task/{task_id}")).await;
-    assert!(rewritten["record"].get("fence").is_none());
-    assert!(
-        rewritten["record"]["record"]
-            .get("idempotency_key")
-            .is_none()
-    );
-    assert!(
-        rewritten["record"]["record"]["specification"]["checks"][1]
-            .get("verification")
-            .is_none()
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

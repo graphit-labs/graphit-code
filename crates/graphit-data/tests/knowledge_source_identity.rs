@@ -13,10 +13,9 @@ fn identity(path: &str, id: Option<&str>) -> Identity {
 
 #[test]
 fn portable_components_have_independent_golden_origins_and_roundtrip() {
-    for (path, origin, ulid_bytes, parts) in [
+    for (path, ulid_bytes, parts) in [
         (
             "docs/Guide.md",
-            "knowledge-source/t/646f6373/47756964652e6d64",
             [
                 217, 37, 71, 6, 118, 0, 73, 240, 127, 181, 47, 235, 132, 232, 220, 169,
             ],
@@ -24,7 +23,6 @@ fn portable_components_have_independent_golden_origins_and_roundtrip() {
         ),
         (
             "docs/ação.md",
-            "knowledge-source/t/646f6373/61c3a7c3a36f2e6d64",
             [
                 106, 128, 211, 39, 227, 191, 24, 133, 97, 133, 51, 5, 92, 62, 89, 175,
             ],
@@ -38,19 +36,15 @@ fn portable_components_have_independent_golden_origins_and_roundtrip() {
         );
         assert_eq!(
             decode(actual.source_path(), cap(4096)).unwrap(),
-            decode(origin, cap(4096)).unwrap()
+            Some(Components::Portable(
+                parts.into_iter().map(String::from).collect()
+            ))
         );
         assert_eq!(actual.slug().len(), ulid::ULID_LEN);
         let parsed = ulid::Ulid::from_string(actual.slug()).unwrap();
         assert_eq!(parsed.to_bytes(), ulid_bytes);
         assert_eq!(parsed.to_string(), actual.slug());
         assert_eq!(identity(path, None), actual);
-        assert_eq!(
-            decode(origin, cap(4096)).unwrap(),
-            Some(Components::Portable(
-                parts.into_iter().map(String::from).collect()
-            ))
-        );
     }
     assert_ne!(
         identity("ação.md", None).source_path(),

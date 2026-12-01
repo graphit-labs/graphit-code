@@ -242,17 +242,6 @@ impl ManagedRolesHttp {
         } else {
             serde_json::json!({"state":"non_git"})
         };
-        let graphit_core::artifact_store::StoreOwner::Installation { installation_id } =
-            self.0.auth.installation().owner()
-        else {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        };
-        let legacy_global = crate::legacy_global_native::remove(
-            &self.0.policy.installation,
-            installation_id,
-            self.0.policy.native_install.hub.artifacts(),
-            original.snapshot(),
-        )?;
         let current = snapshot.current.unwrap_or(0);
         let resources = || -> io::Result<InstallResources<'_>> {
             Ok(InstallResources {
@@ -302,7 +291,6 @@ impl ManagedRolesHttp {
         let mut outcome = serde_json::json!({
             "roles_skills": roles.outcome,
             "git_hooks": git_hooks,
-            "legacy_global": legacy_global,
         });
         if let Some(cause) = roles.cause {
             return Err(

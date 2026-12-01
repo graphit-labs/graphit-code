@@ -337,13 +337,7 @@ fn installations(
                             },
                         )
                     };
-                    // Earlier versions recorded the bundled Coordinator here; its own publisher owns it.
-                    let coordinator = kind == ArtifactType::Agent
-                        && id == crate::project_coordinator_install::ARTIFACT_ID
-                        && installed.original_source.producer().to_string()
-                            == crate::project_coordinator_install::PRODUCER;
                     target
-                        && !coordinator
                         && (installed.original_source.remote_file_origin().is_some()
                             || matches!(installed.backend, InstalledBackend::RemoteNative(_))
                             || reapply && matches!(installed.backend, InstalledBackend::Native)

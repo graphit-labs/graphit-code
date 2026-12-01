@@ -190,9 +190,9 @@ fn agents_sharing_a_file_resolve_one_entry_until_the_last_is_removed() {
 }
 
 #[test]
-fn earlier_graphit_entries_are_adopted_and_old_hooks_replaced() {
+fn unrecorded_graphit_entries_are_adopted_and_hooks_replaced() {
     let project = Project::new();
-    // What an earlier version wrote: same key, different shape, an old hook command.
+    // Graphit's pieces with no ownership record (a fresh clone): same key, other shape and hooks.
     project.write(
         ".mcp.json",
         r#"{"mcpServers": {"graphit": {"command": "graphit", "args": ["mcp"]}}}"#,
@@ -317,29 +317,10 @@ fn an_existing_claude_file_gets_the_import_in_preference_order() {
 }
 
 #[test]
-fn sync_follows_claude_files_added_or_left_only_with_the_block() {
+fn sync_follows_a_claude_file_added_later() {
     let project = Project::new();
-    // An earlier Graphit version created CLAUDE.md holding only its block.
-    let files = vec![HostFile::Block {
-        path: "CLAUDE.md".into(),
-        body: "@AGENTS.md".into(),
-    }];
-    let (mut local, mut global) = project.states();
-    install(
-        project.root.path(),
-        "graphit",
-        ["claude", "global"],
-        &files,
-        &mut [&mut local, &mut global],
-    )
-    .unwrap();
-    local.save().unwrap();
-    assert!(project.path("CLAUDE.md").exists());
     project.install(NativeBinding::Claude);
-    assert!(
-        !project.path("CLAUDE.md").exists(),
-        "a block-only CLAUDE.md is removed"
-    );
+    assert!(!project.path("CLAUDE.md").exists());
     // The user adds a CLAUDE.md later: the next sync imports AGENTS.md there.
     project.write("CLAUDE.md", "# Team notes\n");
     project.install(NativeBinding::Claude);

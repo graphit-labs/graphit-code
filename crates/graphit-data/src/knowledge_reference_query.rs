@@ -527,9 +527,7 @@ fn rows(
     limits: KnowledgeIndexReadLimits,
     mut visit: impl FnMut(Row<'_>) -> std::result::Result<(), KnowledgeIndexError>,
 ) -> std::result::Result<(), KnowledgeIndexError> {
-    if index::without_legacy_reference_field(batch.schema().as_ref()).as_ref()
-        != index::head_schema().as_ref()
-    {
+    if batch.schema().as_ref() != index::head_schema().as_ref() {
         return Err(KnowledgeIndexError::InvalidField("head_schema"));
     }
     if batch.num_rows() > limits.batch_rows.get() as usize {

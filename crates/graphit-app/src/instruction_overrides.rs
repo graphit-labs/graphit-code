@@ -79,7 +79,7 @@ impl BrokerInstructions {
         let Some((bytes, _)) = read_regular(&path, MAX_BYTES * 2)? else {
             return Ok(Self::default());
         };
-        // A cache of another shape (an older release's) is no cache; the next sync replaces it.
+        // A cache that does not parse is no cache; the next sync replaces it.
         let Ok(cache) = serde_json::from_slice::<Cached>(&bytes) else {
             return Ok(Self::default());
         };

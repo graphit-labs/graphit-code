@@ -25,7 +25,6 @@ use graphit_core::{artifact_store::PublicationScope, file_io::SnapshotContext};
 use graphit_core::{artifact_store::StoreOwner, project_identity::ProjectId};
 use serde::Serialize;
 use std::{
-    borrow::Cow,
     collections::BTreeSet,
     error::Error,
     fmt, io,
@@ -1299,64 +1298,9 @@ pub fn physical_schema() -> Arc<Schema> {
     ]))
 }
 
-/// Admit the current Knowledge schema and the historical projection with a witness.
+/// Admit the current Knowledge schema.
 pub fn validate_physical_schema(schema: &Schema) -> Result<(), KnowledgeIndexError> {
     semantic::dimensions(schema).map(|_| ())
-}
-
-pub(crate) fn legacy_reference_schema(schema: &Schema) -> bool {
-    schema
-        .field_with_name("reference_projection")
-        .is_ok_and(|field| field.data_type() == &DataType::Struct(refs::legacy_projection_fields()))
-}
-
-pub(crate) fn without_legacy_reference_field(schema: &Schema) -> Cow<'_, Schema> {
-    if !legacy_reference_schema(schema) {
-        return Cow::Borrowed(schema);
-    }
-    let fields = schema
-        .fields()
-        .iter()
-        .map(|field| {
-            if field.name() == "reference_projection" {
-                Arc::new(
-                    field
-                        .as_ref()
-                        .clone()
-                        .with_data_type(DataType::Struct(refs::projection_fields())),
-                )
-            } else {
-                Arc::clone(field)
-            }
-        })
-        .collect::<Vec<_>>();
-    Cow::Owned(Schema::new_with_metadata(fields, schema.metadata().clone()))
-}
-
-pub(crate) fn canonical_reference_batch(
-    batch: RecordBatch,
-) -> Result<RecordBatch, KnowledgeIndexError> {
-    let schema = batch.schema();
-    let Cow::Owned(canonical) = without_legacy_reference_field(&schema) else {
-        return Ok(batch);
-    };
-    let index = schema.index_of("reference_projection")?;
-    let mut columns = batch.columns().to_vec();
-    columns[index] = Arc::new(refs::without_legacy_witness(array(&batch, index)?)?);
-    Ok(RecordBatch::try_new(Arc::new(canonical), columns)?)
-}
-
-pub(crate) async fn migrate_reference_schema(
-    pin: lance_branch::BranchSnapshot,
-    original: &Arc<SnapshotContext>,
-) -> Result<lance_branch::BranchSnapshot, KnowledgeIndexError> {
-    if legacy_reference_schema(pin.schema()) && pin.inherited_target().is_none() {
-        Ok(pin
-            .drop_columns(&["reference_projection.witness"], original)
-            .await?)
-    } else {
-        Ok(pin)
-    }
 }
 
 #[derive(Default)]
@@ -1645,9 +1589,7 @@ fn decode_heads<T>(
     mut before: impl FnMut() -> Result<(), KnowledgeIndexError>,
 ) -> Result<(), KnowledgeIndexError> {
     before()?;
-    if without_legacy_reference_field(batch.schema().as_ref()).as_ref()
-        != projected_schema(columns).as_ref()
-    {
+    if batch.schema().as_ref() != projected_schema(columns).as_ref() {
         return Err(KnowledgeIndexError::InvalidField("head_schema"));
     }
     for (field, col) in batch.schema().fields().iter().zip(batch.columns()) {
@@ -2695,107 +2637,6 @@ mod reference_storage_tests {
         assert_eq!(projection.null_count(), 0);
         assert_eq!(decode(&batch).unwrap().len(), 1);
     }
-    #[tokio::test]
-    async fn legacy_publication_is_readable_before_and_after_dropping_the_column()
-    -> Result<(), Box<dyn Error>> {
-        use crate::knowledge_reference_query::{
-            KnowledgeReferenceQuery, read_knowledge_reference_snapshot_guarded,
-        };
-        use futures::TryStreamExt;
-
-        let original = Arc::new(original());
-        let pages = [page("page", &["linked"])];
-        let headers = h::prepare(&original, &pages, &[], hl())?;
-        let authored = [
-            authored(KnowledgeReferenceScope::User("first")),
-            authored(KnowledgeReferenceScope::User("second")),
-        ];
-        let fields = [fields("page", KnowledgeDocumentState::Active, &authored)];
-        let refs = prepare_knowledge_references(&original, &headers, &fields, limits())?;
-        let canonical =
-            encode_with_references(&headers, Some(&refs), &original, limits(), || Ok(()))?;
-        let vector_schema = semantic::schema(NonZeroU32::new(2).unwrap())?;
-        let mut columns = canonical.columns().to_vec();
-        for byte in [1_u8, 2] {
-            columns.push(Arc::new(FixedSizeBinaryArray::try_from_iter(
-                [[byte; 32].as_slice()].into_iter(),
-            )?));
-        }
-        columns.push(Arc::new(StringArray::from(vec!["fixture-recipe"])));
-        columns.push(Arc::new(StringArray::from(vec!["Document"])));
-        columns.push(Arc::new(
-            arrow_array::FixedSizeListArray::from_iter_primitive::<
-                arrow_array::types::Float32Type,
-                _,
-                _,
-            >([Some([Some(0.25), Some(0.75)])], 2),
-        ));
-        let canonical = RecordBatch::try_new(vector_schema, columns)?;
-        let projection: &StructArray = array(&canonical, 17)?;
-        let mut children = projection.columns().to_vec();
-        children.push(Arc::new(FixedSizeBinaryArray::try_from_iter(
-            [[7_u8; 32].as_slice()].into_iter(),
-        )?));
-        let mut columns = canonical.columns().to_vec();
-        columns[17] = Arc::new(StructArray::try_new(
-            crate::knowledge_references::legacy_projection_fields(),
-            children,
-            projection.nulls().cloned(),
-        )?);
-        let mut fields = canonical.schema().fields().to_vec();
-        fields[17] = Arc::new(
-            fields[17]
-                .as_ref()
-                .clone()
-                .with_data_type(columns[17].data_type().clone()),
-        );
-        let legacy = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)?;
-        let tmp = tempfile::tempdir()?;
-        let path = tmp.path().join("knowledge.lance");
-        let uri = path.to_str().unwrap();
-        let old =
-            lance_foundation::LanceModuleStore::create(uri, legacy.schema(), vec![legacy]).await?;
-        let pin = lance_branch::BranchSnapshot::capture_observed(uri, None, None).await?;
-        let version = generation(uri, &pin);
-        let read = |store: lance_foundation::ModuleSnapshot, generation: KnowledgeGeneration| {
-            let original = Arc::clone(&original);
-            async move {
-                read_knowledge_reference_snapshot_guarded(
-                    &original,
-                    &store,
-                    &generation,
-                    KnowledgeReferenceQuery {
-                        outgoing: Some("page"),
-                        incoming: None,
-                        page_size: n(5),
-                        outgoing_cursor: None,
-                        incoming_cursor: None,
-                    },
-                    KnowledgeIndexReadLimits {
-                        content: limits(),
-                        batch_rows: NonZeroU32::new(16).unwrap(),
-                    },
-                    || Ok(()),
-                )
-                .await
-            }
-        };
-        let before = read(old.snapshot(), version.clone()).await?;
-        assert_eq!(before.outgoing.as_ref().unwrap().results.len(), 3);
-
-        let migrated = migrate_reference_schema(pin, &original).await?;
-        assert_eq!(migrated.schema(), canonical.schema().as_ref());
-        let reopened = lance_foundation::LanceModuleStore::open(uri, canonical.schema()).await?;
-        assert_eq!(
-            read(reopened.snapshot(), generation(uri, &migrated)).await?,
-            before
-        );
-        assert_eq!(read(old.snapshot(), version).await?, before);
-        let mut rows = migrated.scan().try_into_stream().await?;
-        assert_eq!(rows.try_next().await?, Some(canonical));
-        Ok(())
-    }
-
     #[test]
     fn reference_fields_follow_the_document_slug_across_content_changes() {
         let ctx = original();

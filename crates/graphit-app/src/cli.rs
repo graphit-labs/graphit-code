@@ -158,7 +158,7 @@ struct TaskArguments {
 }
 #[derive(clap::Args)]
 struct McpArguments {
-    /// Legacy explicit spelling; MCP uses stdio by default.
+    /// Explicit spelling of the default stdio transport.
     #[arg(long, hide = true)]
     stdio: bool,
     /// Forward only the transient credential of an owned managed-role run.
@@ -390,7 +390,7 @@ mod presentation_tests {
     }
 
     #[test]
-    fn agent_and_search_options_accept_preferred_names_and_legacy_aliases() {
+    fn agent_and_search_options_accept_preferred_names_and_aliases() {
         let parser = style_help(Arguments::command().name("graphit"));
         for flag in ["--agent", "--binding"] {
             assert!(

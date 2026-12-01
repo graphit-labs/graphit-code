@@ -325,7 +325,7 @@ impl Context<'_> {
             None => installed_package::Removal::Unmanaged,
         };
         outcome["projects"] = json!([]);
-        if let Some(unit) = settings.unit_id() {
+        if settings.unit_id().is_some() {
             outcome["failed_step"] = "project_integrations".into();
             let inventory = self.inventory()?;
             for entry in inventory.projects() {
@@ -354,14 +354,6 @@ impl Context<'_> {
                     result?;
                 }
             }
-            outcome["failed_step"] = "global_integrations".into();
-            let cleanup = graphit_app::legacy_global_native::remove(
-                self.installation,
-                unit,
-                self.policy.artifacts(),
-                self.original.snapshot(),
-            )?;
-            outcome["global_files_kept"] = json!(cleanup.kept);
         }
         let guard = if self.installation.root().try_exists()? {
             Some(

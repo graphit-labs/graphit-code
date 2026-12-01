@@ -213,32 +213,6 @@ pub(crate) fn projection_fields() -> Fields {
     ]
     .into()
 }
-pub(crate) fn legacy_projection_fields() -> Fields {
-    let mut fields: Vec<_> = projection_fields().iter().cloned().collect();
-    fields.push(Arc::new(Field::new(
-        "witness",
-        DataType::FixedSizeBinary(32),
-        false,
-    )));
-    fields.into()
-}
-
-pub(crate) fn without_legacy_witness(
-    projection: &StructArray,
-) -> Result<StructArray, KnowledgeIndexError> {
-    if projection.fields() == &projection_fields() {
-        return Ok(projection.clone());
-    }
-    if projection.fields() != &legacy_projection_fields() {
-        return Err(KnowledgeIndexError::InvalidField("reference_projection"));
-    }
-    Ok(StructArray::try_new(
-        projection_fields(),
-        projection.columns()[..4].to_vec(),
-        projection.nulls().cloned(),
-    )?)
-}
-
 fn authored_builder() -> StructBuilder {
     StructBuilder::new(
         authored_fields(),
@@ -437,7 +411,7 @@ pub(crate) fn update_projection(
     before: impl Fn() -> Result<(), KnowledgeIndexError>,
 ) -> Result<ArrayRef, KnowledgeIndexError> {
     let Some(authored) = authored else {
-        return Ok(Arc::new(without_legacy_witness(&previous.slice(row, 1))?));
+        return Ok(Arc::new(previous.slice(row, 1)));
     };
     let fields = KnowledgeReferenceFields {
         slug: header.slug,

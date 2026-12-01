@@ -15,7 +15,7 @@ use std::{error::Error, path::Path};
 
 fn managed() -> h::AuthoredPageFields<'static> {
     let mut p = page("a", &[]);
-    p.source_path = "knowledge-source/t/646f6373/7265616c2e6d64";
+    p.source_path = "knowledge-source/path/docs/real.md";
     p
 }
 fn decisions() -> [KnowledgeDocumentReferenceUpdate<'static>; 1] {
@@ -153,7 +153,7 @@ async fn knowledge_sync_history_real_stream_delta_noop_cursor_cutoff_and_corrupt
     let source = capture(&f, ctx.snapshot());
     let mut b = managed();
     b.slug = Some("b");
-    b.source_path = "knowledge-source/t/646f6373/622e6d64";
+    b.source_path = "knowledge-source/path/docs/b.md";
     let rows = h::prepare(ctx.snapshot(), &[managed(), b], &[], hlimits())?;
     let refs = ["a", "b"].map(|slug| KnowledgeDocumentReferenceUpdate {
         slug,

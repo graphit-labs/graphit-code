@@ -29,21 +29,15 @@ impl CheckId {
     }
 }
 
-/// New rows write `Acceptance`; `Test` is decoded from rows written before the simplification.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckKind {
     Acceptance,
-    Test,
 }
-/// New rows write `Pending`; the other states are decoded from older rows.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckStatus {
     Pending,
-    Passed,
-    Failed,
-    Superseded,
 }
 
 impl Serialize for TaskId {
@@ -97,7 +91,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for FieldUpdate<T> {
     }
 }
 
-/// One acceptance item. Verification and supersession data in older rows is ignored.
+/// One acceptance item.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CheckRecord {
     pub id: CheckId,
@@ -141,10 +135,7 @@ impl TaskSpecification {
     }
     /// Current acceptance items, in order.
     pub fn acceptance(&self) -> impl Iterator<Item = &str> {
-        self.checks
-            .iter()
-            .filter(|check| check.status != CheckStatus::Superseded)
-            .map(|check| check.text.as_str())
+        self.checks.iter().map(|check| check.text.as_str())
     }
 }
 fn text(value: &str, field: &'static str) -> Result<(), TaskSpecError> {

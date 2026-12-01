@@ -143,9 +143,7 @@ impl Desired {
                     // Retain certified semantics only through its unique active origin;
                     // the old slug still follows ordinary retirement, never an alias.
                     let next = if let Some(previous) = selected_origins.get(origin.as_str()) {
-                        let old = index::canonical_reference_batch(
-                            lookup(pin, previous, original, before).await?,
-                        )?;
+                        let old = lookup(pin, previous, original, before).await?;
                         index::semantic::replace_document(
                             &desired,
                             &old,
@@ -153,10 +151,7 @@ impl Desired {
                             self.body_equivalent,
                         )?
                     } else {
-                        index::semantic::align(
-                            &desired,
-                            index::without_legacy_reference_field(pin.schema()).as_ref(),
-                        )?
+                        index::semantic::align(&desired, pin.schema())?
                     };
                     return Ok(Some(next));
                 };
@@ -165,14 +160,12 @@ impl Desired {
                         desired: ordinal,
                     });
                 }
-                let old =
-                    index::canonical_reference_batch(lookup(pin, slug, original, before).await?)?;
+                let old = lookup(pin, slug, original, before).await?;
                 let mut desired = desired;
                 if active && index::array::<StructArray>(&desired, 17)?.is_null(0) {
                     let previous = index::array::<StructArray>(&old, 17)?;
-                    let projection = refs::without_legacy_witness(previous)?;
                     let mut columns = desired.columns().to_vec();
-                    columns[17] = Arc::new(projection);
+                    columns[17] = Arc::new(previous.clone());
                     desired = RecordBatch::try_new(index::physical_schema(), columns)
                         .map_err(KnowledgeIndexError::from)?;
                 }
@@ -218,8 +211,7 @@ impl Desired {
                 if self.seen.contains(&slug) {
                     continue;
                 }
-                let old =
-                    index::canonical_reference_batch(lookup(pin, &slug, original, before).await?)?;
+                let old = lookup(pin, &slug, original, before).await?;
                 let projection = refs::encode_removed_projection(
                     &slug,
                     project,
@@ -314,28 +306,6 @@ pub(super) async fn reconcile_stream(
             observed: generation,
         });
     }
-    let pin = if index::legacy_reference_schema(pin.schema()) && pin.inherited_target().is_none() {
-        let _writer = acquire_writer(original, scope, &before).await?;
-        before()?;
-        let current = guarded(
-            crate::lance_branch_store::BranchSnapshot::capture_observed(
-                &uri,
-                (!branch.is_empty()).then_some(branch.as_str()),
-                None,
-            ),
-            original,
-            &before,
-        )
-        .await?
-        .map_err(KnowledgeIndexError::from)?;
-        let observed = index::generation(&uri, &current);
-        if observed != generation {
-            return Err(KnowledgeDocumentLifecycleError::GenerationChanged { observed });
-        }
-        index::migrate_reference_schema(current, original).await?
-    } else {
-        pin
-    };
     let generation = index::generation(&uri, &pin);
     let check_head = || async {
         let current = guarded(

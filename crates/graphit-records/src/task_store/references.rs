@@ -1809,7 +1809,7 @@ mod tests {
         );
     }
     #[test]
-    fn session_reads_the_legacy_revision_field_and_still_requires_references() {
+    fn session_requires_references() {
         let session = Session {
             id: SessionId::new(NonZeroU128::new(1).unwrap()),
             input: SessionInput {
@@ -1828,23 +1828,6 @@ mod tests {
         let mut value = serde_json::to_value(&session).unwrap();
         value.as_object_mut().unwrap().remove("references");
         assert!(serde_json::from_value::<Session>(value).is_err());
-        let original = Cancellation::default();
-        let ctx = request(&original);
-        let row = rows::Row::Session(rows::Stored {
-            record: session.clone(),
-        });
-        let mut legacy = serde_json::to_value(&row).unwrap();
-        legacy["record"]["record"]["reference_generation"] = serde_json::json!(session.revision);
-        let batch = rows::batch(&[row]).unwrap();
-        let mut columns = batch.columns().to_vec();
-        let payload = batch.schema().index_of("payload").unwrap();
-        columns[payload] = Arc::new(arrow_array::StringArray::from(vec![legacy.to_string()]));
-        let legacy_batch = arrow_array::RecordBatch::try_new(batch.schema(), columns).unwrap();
-        let rows::Row::Session(saved) = rows::decode(&legacy_batch, 0, ctx.snapshot()).unwrap()
-        else {
-            panic!("the legacy row is still a session")
-        };
-        assert_eq!(saved.record, session);
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn references_cancellation_rechecked_mid_scan() {

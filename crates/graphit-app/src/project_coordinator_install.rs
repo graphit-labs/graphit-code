@@ -1,13 +1,9 @@
 //! Publish the product's authorial Coordinator through the real PROJECT SDKs.
 use crate::{managed_roles::InstallResources, project_hook_install};
 use graphit_auth::{ExternalEffect, Permission, ProjectSelection, authorize};
-use graphit_core::{
-    artifact_store::{
-        ArtifactChange, ArtifactKey, ArtifactMode, ArtifactStore, CopyPolicy, GeneratedNode,
-        PayloadMode, PayloadPolicy, PublicationScope, ValidatedPayloadPlan,
-    },
-    native_path::NativePath,
-    project_identity::{ProjectId, ProjectIdentityStore},
+use graphit_core::artifact_store::{
+    ArtifactChange, ArtifactKey, ArtifactMode, ArtifactStore, CopyPolicy, GeneratedNode,
+    PayloadMode, PayloadPolicy, PublicationScope, ValidatedPayloadPlan,
 };
 use graphit_hub::{
     ArtifactType, NativeBinding,
@@ -18,8 +14,6 @@ use graphit_hub::{
         shared_document::SharedDocumentStore,
     },
     policy::RequestContext,
-    publication::{PublicationFailure, ScopedCoordinator},
-    registry::{HubLimits, HubRegistry, consumer_for_artifact},
 };
 use graphit_runtime::instructions::{
     CapturedInstruction, InstructionLimits, InstructionOrigin, InstructionValue,
@@ -35,8 +29,6 @@ use std::{
 pub mod client;
 pub const ROUTE: &str = "/admin/coordinator";
 pub const ARTIFACT_ID: &str = "graphit/coordinator";
-/// Producer of the Hub records earlier versions wrote for the Coordinator.
-pub(crate) const PRODUCER: &str = "01KSH1CRFFG8Z74B5ZS78WW808";
 const DESCRIPTOR: &str = include_str!("../../../templates/agent-instructions/coordinator/AGENT.md");
 const PROMPT: &str = include_str!("../../../templates/agent-instructions/coordinator/prompt.md");
 const PERSISTENCE: &str =
@@ -148,50 +140,26 @@ pub fn execute(
         }
         .plan(binding)
         .map_err(io::Error::other)?;
-        // Earlier versions published a coordinator profile for these agents; AGENTS.md
-        // now carries the mandates, so only Kiro keeps one.
-        let legacy_profile = matches!(
-            binding,
-            NativeBinding::Claude
-                | NativeBinding::Codex
-                | NativeBinding::Cursor
-                | NativeBinding::KiroV3
-                | NativeBinding::OpenCode
-                | NativeBinding::Qwen
-                | NativeBinding::Kimi
-        );
-        let remove_profile = |outcome: &mut CoordinatorOutcome| -> io::Result<()> {
-            if !legacy_profile {
-                return Ok(());
-            }
-            let core = ArtifactStore::new(scope.clone(), hub.artifacts());
-            let identity = ProjectIdentityStore::at(paths)
-                .load()?
-                .ok_or(io::ErrorKind::NotFound)?;
-            if identity.id() != *id {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            let registry = HubRegistry::project(paths, &identity, hub.hub())?;
-            let coordinator =
-                ScopedCoordinator::new(registry, core, NativePath::new(paths.root().into())?)?;
-            let key = profile_key(binding)?;
-            before()?;
-            let mut writer = coordinator.writer(original).map_err(publication_error)?;
-            match writer.remove(&key) {
-                Ok(result) => outcome.publication = Some(format!("{:?}", result.change)),
-                Err(error) => {
-                    outcome.publication = Some(format!("{:?}", error.effect));
-                    return Err(publication_error(error));
-                }
-            }
-            Ok(())
-        };
         if input.operation == project_hook_install::HookOperation::Remove {
             let core = ArtifactStore::new(scope.clone(), hub.artifacts());
-            remove_profile(&mut outcome)?;
             if binding == NativeBinding::KiroV3 {
-                // The complete Hub profile was removed above. Other owned hook
-                // tuples belong to independently installed profile integrations.
+                before()?;
+                let mut writer = core
+                    .writer_with_context(original.snapshot())
+                    .map_err(io::Error::other)?;
+                let change = match writer.remove(&profile_key(binding)?) {
+                    Ok(change) => change,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        ArtifactChange::Unchanged
+                    }
+                    Err(error) => {
+                        outcome.publication = Some(format!("{:?}", error.effect()));
+                        return Err(io::Error::new(error.kind(), error));
+                    }
+                };
+                outcome.publication = Some(format!("{change:?}"));
+                // The coordinator profile is gone. Other owned hook tuples belong to
+                // independently installed profile integrations.
                 let target = paths.root().join(".kiro/agents");
                 let state = paths.root().join(".kiro/.graphit-shared-documents");
                 if state.try_exists()? {
@@ -236,7 +204,6 @@ pub fn execute(
         }
         if binding != NativeBinding::KiroV3 {
             // Other agents read the mandates from AGENTS.md; no coordinator profile.
-            remove_profile(&mut outcome)?;
             let report = crate::host_install::sync(&host, original.snapshot())?;
             outcome.hooks = host_effects(&report);
             return before();
@@ -343,7 +310,6 @@ pub fn execute(
         .map_err(io::Error::other)?;
         let core = ArtifactStore::new(scope.clone(), hub.artifacts());
         let key = profile_key(binding)?;
-        forget_hub_record(paths, *id, &core, &key, hub.hub(), original)?;
         let destination = paths.root().join(&rendered.relative_entry);
         fs::create_dir_all(destination.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
         let mode = PayloadMode::private_file();
@@ -438,42 +404,6 @@ fn profile_key(binding: NativeBinding) -> io::Result<ArtifactKey> {
         .key(ArtifactType::Agent, ARTIFACT_ID)
 }
 
-/// Earlier versions also listed Kiro's profile in the Hub, sourced from a copy of the
-/// compiled-in text beside the executable. Drop that record; the owned file stays and
-/// is updated in place.
-fn forget_hub_record(
-    paths: &graphit_core::project_paths::ProjectPaths,
-    id: ProjectId,
-    core: &ArtifactStore,
-    key: &ArtifactKey,
-    limits: HubLimits,
-    original: &RequestContext<'_>,
-) -> io::Result<()> {
-    let identity = ProjectIdentityStore::at(paths)
-        .load()?
-        .ok_or(io::ErrorKind::NotFound)?;
-    if identity.id() != id {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let registry = HubRegistry::project(paths, &identity, limits)?;
-    let consumer = consumer_for_artifact(core.publication_slot(), ArtifactType::Agent);
-    if registry
-        .load()?
-        .get_for_consumer(&consumer, ArtifactType::Agent, ARTIFACT_ID)
-        .is_none()
-    {
-        return Ok(());
-    }
-    let remaining = original
-        .snapshot()
-        .required_deadline()?
-        .saturating_duration_since(std::time::Instant::now());
-    registry
-        .writer(remaining, original.cancellation())?
-        .remove_target(&consumer, key)?;
-    Ok(())
-}
-
 fn host_effects(
     report: &graphit_hub::agents::apply::Report,
 ) -> Vec<project_hook_install::HookEffect> {
@@ -497,13 +427,4 @@ fn denied(error: impl std::error::Error + Send + Sync + 'static) -> io::Error {
         "Coordinator authority denied",
         error,
     )
-}
-
-fn publication_error(error: Box<graphit_hub::publication::PublicationError>) -> io::Error {
-    let kind = match &error.failure {
-        PublicationFailure::Local(error) => error.kind(),
-        PublicationFailure::Projection(error) => error.kind(),
-        PublicationFailure::Physical(error) => error.kind(),
-    };
-    project_hook_install::private_error(kind, "Coordinator publication failed", error)
 }

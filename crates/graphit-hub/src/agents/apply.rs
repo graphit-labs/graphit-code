@@ -307,8 +307,8 @@ fn edit(
     };
     let text = original.clone().unwrap_or_default();
     // A piece is ours to change when it is absent, still what Graphit wrote, or already
-    // what Graphit wants. Marked blocks, and keys whose value mentions the brand, with no record yet
-    // (an earlier Graphit version wrote them) are adopted; foreign values and files are not.
+    // what Graphit wants. Marked blocks, and keys whose value mentions the brand, with no record
+    // (a checkout whose files came with the repository) are adopted; foreign values and files are not.
     let owned = |current: Option<String>| match current {
         None => true,
         Some(current) => {
@@ -441,18 +441,6 @@ fn block<'t>(text: &'t str, begin: &str, end: &str) -> Option<(std::ops::Range<u
         stop += 1;
     }
     Some((start..stop, text[body_start..close].trim_matches('\n')))
-}
-/// `text` without Graphit's managed block: what the user wrote.
-pub fn without_block(text: &str, brand: &str) -> String {
-    let (begin, end) = markers(brand);
-    match block(text, &begin, &end) {
-        Some((range, _)) => {
-            let mut rest = text.to_owned();
-            rest.replace_range(range, "");
-            rest
-        }
-        None => text.to_owned(),
-    }
 }
 fn with_block(rest: &str, block: &str) -> String {
     let rest = rest.trim_end();

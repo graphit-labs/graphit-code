@@ -98,8 +98,8 @@ In the web UI, the **Working now** section of Now shows the same feed while you 
 through a Broker account with presence read access to the project. Each installation whose daemon
 is signed in to the Broker publishes its active sessions and tasks; the section lists yours (this
 installation, *You*) apart from other people's (*Others*, named by the person whose installation it
-is: their display name on the Broker, or else their username; an older Broker names only the
-installation). When the
+is: their display name on the Broker, or else their username; a person with neither is shown by
+installation only). When the
 installations share the project's task store on the Broker, each one reports the same records, so a
 session is listed once, with the installation whose agents own it, and a session left in progress by
 an installation that is no longer online is not listed (it stays under *Active sessions*). Each entry

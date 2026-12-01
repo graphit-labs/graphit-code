@@ -2,7 +2,7 @@
 //! The expected generation and recovery key are observations, never authority.
 
 use super::{
-    KnowledgeSourceIdentityError, KnowledgeSourcePathComponents, legacy_origin, normalized_origin,
+    KnowledgeSourceIdentityError, KnowledgeSourcePathComponents, normalized_origin,
     parse_managed_knowledge_source_path,
 };
 use crate::{
@@ -15,8 +15,6 @@ use crate::{
     lance_branch_store::{DeltaCommitFailure, DeltaRecoveryKey},
     lance_module_store::StoreError,
 };
-#[cfg(test)]
-use arrow_array::ListArray;
 use arrow_array::builder::{ListBuilder, StringBuilder};
 use arrow_array::{FixedSizeBinaryArray, RecordBatch, StringArray, StructArray, UInt8Array};
 use arrow_schema::{DataType, Field};
@@ -43,7 +41,7 @@ fn origin_filter(
     use crate::lance_branch_store::{col, lit};
     let mut values = Vec::new();
     for origin in origins {
-        let Some(KnowledgeSourcePathComponents::Portable(parts)) =
+        let Some(KnowledgeSourcePathComponents::Portable(_)) =
             parse_managed_knowledge_source_path(origin)
                 .map_err(KnowledgeDocumentLifecycleError::Identity)?
         else {
@@ -52,7 +50,6 @@ fn origin_filter(
             ));
         };
         values.push(lit(origin.as_str()));
-        values.push(lit(legacy_origin(parts.iter().map(String::as_str))));
     }
     Ok(col("source_path").in_list(values, false))
 }

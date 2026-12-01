@@ -33,7 +33,7 @@ pub enum TaskCommentKind {
     Knowledge,
 }
 
-/// Persisted comment. Legacy idempotency keys in older rows are ignored.
+/// Persisted comment.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TaskComment {
     pub id: TaskCommentId,
@@ -91,13 +91,6 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<TaskCommentId>(serde_json::json!(bad)).is_err());
         }
-        // Rows written before the simplification carried an idempotency key.
-        let mut legacy = value.clone();
-        legacy["idempotency_key"] = serde_json::json!("key");
-        assert_eq!(
-            serde_json::from_value::<TaskComment>(legacy).unwrap(),
-            comment
-        );
         let mut unknown = value;
         unknown["kind"] = serde_json::json!("unknown");
         assert!(serde_json::from_value::<TaskComment>(unknown).is_err());

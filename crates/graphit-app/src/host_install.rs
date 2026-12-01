@@ -24,12 +24,6 @@ use std::{
     time::Duration,
 };
 
-/// Files earlier Graphit versions wrote that the baseline replaces.
-const LEGACY: &[&str] = &[
-    ".opencode/plugins/graphit-runtime-context.js",
-    ".cursor/rules/graphit-workflow.mdc",
-];
-
 pub(crate) struct Target<'a> {
     pub installation: &'a InstallationPaths,
     pub project: &'a ProjectPaths,
@@ -68,9 +62,6 @@ pub(crate) fn sync(target: &Target<'_>, original: &SnapshotContext) -> io::Resul
     )?;
     project.save()?;
     global.save()?;
-    if target.binding != NativeBinding::KiroV3 {
-        remove_legacy(target);
-    }
     Ok(report)
 }
 
@@ -87,71 +78,6 @@ pub(crate) fn remove(target: &Target<'_>) -> io::Result<Report> {
     project.save()?;
     global.save()?;
     Ok(report)
-}
-
-fn remove_legacy(target: &Target<'_>) {
-    let root = target.project.root();
-    let spec = target.binding.spec();
-    let mut paths: Vec<PathBuf> = LEGACY.iter().map(|path| root.join(path)).collect();
-    // The shared-document journal now only serves Kiro's profile.
-    for file in [spec.mcp.file, spec.root] {
-        if let Some(parent) = root.join(file).parent() {
-            paths.push(parent.join(".graphit-shared-documents"));
-        }
-    }
-    paths.push(root.join(spec.root).join(".graphit-shared-documents"));
-    for path in paths {
-        let _ = std::fs::remove_file(path);
-    }
-    if let Some(home) = target
-        .kimi_home
-        .as_deref()
-        .filter(|_| target.binding == NativeBinding::Kimi)
-    {
-        remove_kimi_global_mcp(home, target.project.brand().key());
-    }
-}
-
-/// Earlier versions wrote Kimi's `graphit` server to the global `mcp.json`; the project
-/// `.kimi-code/mcp.json` replaces it. Only an entry that runs Graphit's own `mcp` command is
-/// removed, and the file only when nothing else is left in it.
-fn remove_kimi_global_mcp(home: &std::path::Path, brand: &str) {
-    let path = home.join("mcp.json");
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return;
-    };
-    let Ok(mut config) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return;
-    };
-    let Some(servers) = config
-        .get_mut("mcpServers")
-        .and_then(serde_json::Value::as_object_mut)
-    else {
-        return;
-    };
-    let ours = servers.get(brand).is_some_and(|entry| {
-        let command = entry["command"].as_str().unwrap_or_default();
-        let program = std::path::Path::new(command)
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or_default();
-        program == brand
-            && entry["args"]
-                .as_array()
-                .is_some_and(|args| args.first().and_then(|a| a.as_str()) == Some("mcp"))
-    });
-    if !ours {
-        return;
-    }
-    servers.remove(brand);
-    let empty = servers.is_empty() && config.as_object().is_some_and(|object| object.len() == 1);
-    let _ = if empty {
-        std::fs::remove_file(&path)
-    } else {
-        serde_json::to_string_pretty(&config)
-            .map_err(std::io::Error::other)
-            .and_then(|text| std::fs::write(&path, text + "\n"))
-    };
 }
 
 fn render(target: &Target<'_>, original: &SnapshotContext) -> io::Result<Vec<HostFile>> {
@@ -194,7 +120,7 @@ fn render(target: &Target<'_>, original: &SnapshotContext) -> io::Result<Vec<Hos
         roles: &roles,
         timeout_secs: target.timeout.as_secs().max(1),
         kimi_home: target.kimi_home.clone(),
-        claude_import: files::claude_import_target(target.project.root(), brand.key()),
+        claude_import: files::claude_import_target(target.project.root()),
     };
     Ok(files::render(spec, &context))
 }
@@ -283,40 +209,6 @@ pub(crate) fn roles(brand: &Brand, original: &SnapshotContext) -> io::Result<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_legacy_global_kimi_entry_is_removed_and_others_are_kept() {
-        let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("mcp.json");
-        let graphit =
-            serde_json::json!({"command": "/usr/local/bin/graphit", "args": ["mcp", "--stdio"]});
-        let other = serde_json::json!({"command": "other", "args": []});
-        std::fs::write(
-            &path,
-            serde_json::json!({"mcpServers": {"graphit": graphit, "other": other}}).to_string(),
-        )
-        .unwrap();
-        remove_kimi_global_mcp(home.path(), "graphit");
-        let kept: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(kept, serde_json::json!({"mcpServers": {"other": other}}));
-        // A user's own `graphit` entry that does not run Graphit's MCP command stays.
-        std::fs::write(
-            &path,
-            serde_json::json!({"mcpServers": {"graphit": other}}).to_string(),
-        )
-        .unwrap();
-        remove_kimi_global_mcp(home.path(), "graphit");
-        assert!(std::fs::read_to_string(&path).unwrap().contains("other"));
-        std::fs::write(
-            &path,
-            serde_json::json!({"mcpServers": {"graphit": graphit}}).to_string(),
-        )
-        .unwrap();
-        remove_kimi_global_mcp(home.path(), "graphit");
-        assert!(!path.exists());
-        remove_kimi_global_mcp(home.path(), "graphit");
-    }
 
     #[test]
     fn mcp_instructions_lead_with_the_first_step_and_carry_the_mandates() {

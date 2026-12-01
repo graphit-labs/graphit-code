@@ -65,7 +65,7 @@ pub(crate) fn rendered_for(
         roles: &roles,
         timeout_secs: 30,
         kimi_home: Some(home.join(".kimi-code")),
-        claude_import: project.and_then(|root| claude_import_target(root, "graphit")),
+        claude_import: project.and_then(claude_import_target),
     };
     render(binding.spec(), &context)
 }

@@ -64,8 +64,7 @@ pub(crate) fn id(value: NonZeroU128) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Persisted records. Unknown (legacy) fields are ignored so rows written before
-// the simplification still decode: fences, leases, idempotency keys, reasons.
+// Persisted records.
 // ---------------------------------------------------------------------------
 
 /// Session text, persisted under the `input` key.
