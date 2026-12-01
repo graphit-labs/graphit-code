@@ -286,7 +286,7 @@ async fn compiled_install_sync_materializes_skills_companions_overrides_and_shar
     let shared = outcome(
         &f.executable(&[
             "roles",
-            "sync",
+            "install",
             "--agent",
             "antigravity",
             "--role",
@@ -307,7 +307,7 @@ async fn compiled_install_sync_materializes_skills_companions_overrides_and_shar
     let retargeted = outcome(
         &f.executable(&[
             "roles",
-            "sync",
+            "install",
             "--agent",
             "codex",
             "--role",
@@ -354,7 +354,7 @@ async fn compiled_install_sync_materializes_skills_companions_overrides_and_shar
     let refused = f
         .executable(&[
             "roles",
-            "sync",
+            "install",
             "--agent",
             "codex",
             "--role",

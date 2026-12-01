@@ -264,7 +264,7 @@ impl Fixture {
             .arg(self.paths.root())
             .args([
                 "now",
-                "--project",
+                "--project-id",
                 &self.project.to_string(),
                 "--provider",
                 "now",
@@ -520,12 +520,12 @@ async fn compiled_missing_flags_project_denial_and_provider_failure_are_finite()
         vec!["now"],
         vec![
             "now",
-            "--project",
+            "--project-id",
             "01ARZ3NDEKTSV4RRFFQ69G5FAV",
             "--provider",
             "now",
         ],
-        vec!["now", "--project", &project, "--provider", "missing"],
+        vec!["now", "--project-id", &project, "--provider", "missing"],
     ] {
         let result = Command::new(env!("CARGO_BIN_EXE_graphit"))
             .arg("--json")

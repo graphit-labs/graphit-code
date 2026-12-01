@@ -19,7 +19,6 @@ pub struct Arguments {
 }
 #[derive(clap::Subcommand)]
 pub enum Command {
-    #[command(visible_alias = "sync")]
     Install(Selection),
     /// Remove owned hooks and MCP, preserving Kimi references from other projects.
     Remove(Selection),
@@ -27,7 +26,7 @@ pub enum Command {
 #[derive(clap::Args)]
 pub struct Selection {
     /// The agent to install for.
-    #[arg(long = "agent", visible_alias = "binding", value_parser = parse_binding)]
+    #[arg(long = "agent", value_parser = parse_binding)]
     pub binding: NativeBinding,
     /// Existing Coordinator Markdown filename; required only for Kiro.
     #[arg(long)]

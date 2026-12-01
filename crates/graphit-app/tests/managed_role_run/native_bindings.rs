@@ -214,7 +214,7 @@ impl Fixture {
                 "main",
                 "coordinator",
                 "install",
-                "--binding",
+                "--agent",
                 "opencode",
             ]);
         let output = tokio::task::spawn_blocking(move || command.output()).await??;

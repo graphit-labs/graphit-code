@@ -432,7 +432,7 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let mut install = command(&root, &installation, &path, &home);
-        install.args(["coordinator", "install", "--binding", "kiro-v3"]);
+        install.args(["coordinator", "install", "--agent", "kiro-v3"]);
         let result = tokio::task::spawn_blocking(move || install.output()).await??;
         let outcome: CoordinatorOutcome = serde_json::from_slice(&result.stdout)?;
         assert!(
@@ -582,7 +582,7 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
         use graphit_hub::agents::HookEvent;
 
         let mut peer_install = command(&peer_root, &installation, &path, &home);
-        peer_install.args(["coordinator", "install", "--binding", "kiro-v3"]);
+        peer_install.args(["coordinator", "install", "--agent", "kiro-v3"]);
         let result = tokio::task::spawn_blocking(move || peer_install.output()).await??;
         let peer_outcome: CoordinatorOutcome = serde_json::from_slice(&result.stdout)?;
         assert!(
@@ -751,7 +751,7 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
             }
         }
         let mut install = command(&root, &installation, &path, &home);
-        install.args(["coordinator", "install", "--binding", "opencode"]);
+        install.args(["coordinator", "install", "--agent", "opencode"]);
         let result = tokio::task::spawn_blocking(move || install.output()).await??;
         assert!(
             result.status.success(),
@@ -957,7 +957,7 @@ async fn native_hook_cli_deadline_joins_when_host_keeps_stdin_open()
             "hub.limits.request.deadline_ms=50",
             "_session-hook",
             "--engine",
-            "kiro",
+            "kiro-v3",
             "--event",
             "SessionStart",
             "--project-dir",

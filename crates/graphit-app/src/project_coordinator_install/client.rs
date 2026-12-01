@@ -15,18 +15,17 @@ pub struct Arguments {
 }
 #[derive(clap::Subcommand)]
 pub enum Command {
-    #[command(visible_alias = "sync")]
     Install(Selection),
     /// Withdraw the owned Coordinator, its hooks and MCP selection.
     Remove {
-        #[arg(long = "agent", visible_alias = "binding", value_parser = crate::project_hook_install::client::parse_binding)]
+        #[arg(long = "agent", value_parser = crate::project_hook_install::client::parse_binding)]
         binding: graphit_hub::NativeBinding,
     },
 }
 #[derive(clap::Args)]
 pub struct Selection {
     /// Native host schema for this publication.
-    #[arg(long = "agent", visible_alias = "binding", value_parser = crate::project_hook_install::client::parse_binding)]
+    #[arg(long = "agent", value_parser = crate::project_hook_install::client::parse_binding)]
     pub binding: graphit_hub::NativeBinding,
 }
 fn root_transport() -> io::Result<()> {

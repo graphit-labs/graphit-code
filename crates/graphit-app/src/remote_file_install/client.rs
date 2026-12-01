@@ -119,7 +119,7 @@ pub struct InstallArguments {
     pub project_dir: Option<PathBuf>,
     #[arg(skip)]
     pub project_version: Option<String>,
-    #[arg(long)]
+    #[arg(long = "agent")]
     pub binding: Option<NativeBinding>,
     #[arg(long)]
     pub alias: Option<String>,
@@ -145,7 +145,7 @@ pub struct UpdateAllArguments {
     pub project_dir: Option<PathBuf>,
     #[arg(skip)]
     pub project_version: Option<String>,
-    #[arg(long)]
+    #[arg(long = "agent")]
     pub binding: Option<NativeBinding>,
     #[arg(long)]
     pub identity_provider: Option<String>,
@@ -193,7 +193,7 @@ pub struct InstalledContentArguments {
     pub project_dir: Option<PathBuf>,
     #[arg(skip)]
     pub project_version: Option<String>,
-    #[arg(long)]
+    #[arg(long = "agent")]
     pub binding: Option<NativeBinding>,
     /// Relative file in a directory artifact; omit for a projected single file.
     #[arg(long)]
@@ -227,7 +227,7 @@ pub struct ListArguments {
     pub id: Option<String>,
     #[arg(long)]
     pub version: Option<String>,
-    #[arg(long)]
+    #[arg(long = "agent")]
     pub binding: Option<NativeBinding>,
     #[arg(long, default_value_t = 0)]
     #[serde(default)]

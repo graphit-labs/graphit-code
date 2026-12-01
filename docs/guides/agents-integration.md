@@ -156,7 +156,7 @@ Claude Code) resolves one server. What remains:
 graphit sync                              # everything for the configured agent
 graphit sync --agent claude
 graphit hooks install --agent codex       # AGENTS.md block, MCP entry, hooks and helper agents
-graphit roles sync --agent codex          # Hub helper agents
+graphit roles install --agent codex       # Hub helper agents
 graphit skills sync --agent codex         # module skills
 graphit remove --agent cursor             # withdraw one agent
 ```

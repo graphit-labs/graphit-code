@@ -47,7 +47,7 @@ Graphit's own installation directory), never an agent's home configuration such 
 |---|---|
 | `coordinator install\|remove --agent A` | main-agent instructions, MCP entry and hooks |
 | `hooks install\|remove --agent A` | context hooks only |
-| `roles install\|sync [--agent A] [--role scout\|tracker\|scribe]` | helper agents |
+| `roles install [--agent A] [--role scout\|tracker\|scribe]` | helper agents |
 | `roles run --prompt P [--role R] [--model M]` | run a helper agent |
 | `skills sync [--agent A]` | module skills |
 | `mcp [--project-dir D]` | serve MCP over stdio (used by agents) |

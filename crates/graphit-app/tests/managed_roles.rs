@@ -1,4 +1,4 @@
-//! Actual compiled install/sync commands, daemon issuer, retained tuples and native writer.
+//! Actual compiled install commands, daemon issuer, retained tuples and native writer.
 use graphit_app::{
     foreground_source::ForegroundSource,
     managed_roles::{InstallOutcome, InstallRequest, ManagedRoleName},
@@ -197,7 +197,7 @@ async fn compiled_install_sync_three_roles_and_captured_raw_precedence() {
         }
         assert!(bytes.contains(&format!("{}-{role}", f.project.brand().key())));
     }
-    let synced = outcome(&f.executable(&["roles", "sync"]).await);
+    let synced = outcome(&f.executable(&["roles", "install"]).await);
     assert!(synced.failure.is_none());
     assert!(
         synced
@@ -214,7 +214,7 @@ async fn compiled_install_sync_three_roles_and_captured_raw_precedence() {
         "GLOBAL {{ agent_name }}\n{% include 'defaults/roles/scout.md' %}\n",
     )
     .unwrap();
-    let global_out = outcome(&f.executable(&["roles", "sync", "--role", "scout"]).await);
+    let global_out = outcome(&f.executable(&["roles", "install", "--role", "scout"]).await);
     assert_eq!(global_out.roles[0].origin, "Global");
     assert!(
         fs::read_to_string(f.agent("scout"))
@@ -231,7 +231,7 @@ async fn compiled_install_sync_three_roles_and_captured_raw_precedence() {
     let project_out = outcome(
         &f.executable(&[
             "roles",
-            "sync",
+            "install",
             "--role",
             "scout",
             "--skill-alias",
@@ -248,7 +248,7 @@ async fn compiled_install_sync_three_roles_and_captured_raw_precedence() {
             && bytes.contains("actual_module_skill")
             && bytes.contains("PROJECT")
     );
-    let preserved = outcome(&f.executable(&["roles", "sync", "--role", "scout"]).await);
+    let preserved = outcome(&f.executable(&["roles", "install", "--role", "scout"]).await);
     assert!(preserved.failure.is_none());
     assert_eq!(fs::read_to_string(f.agent("scout")).unwrap(), bytes);
     let skills = outcome(&f.executable(&["skills", "sync"]).await);
@@ -257,7 +257,7 @@ async fn compiled_install_sync_three_roles_and_captured_raw_precedence() {
     assert_eq!(skills.skills.len(), 5);
     assert_eq!(fs::read_to_string(f.agent("scout")).unwrap(), bytes);
     fs::write(&project, "{{ missing_effective_name }}").unwrap();
-    let rejected = f.executable(&["roles", "sync", "--role", "scout"]).await;
+    let rejected = f.executable(&["roles", "install", "--role", "scout"]).await;
     assert!(!rejected.status.success());
     let result: InstallOutcome = serde_json::from_slice(&rejected.stdout).unwrap();
     assert!(result.failure.is_some());
@@ -439,7 +439,7 @@ async fn saved_publication_choices_survive_a_later_skill_conflict() {
             .unwrap()
             .contains("custom-task")
     );
-    let repeated = f.executable(&["roles", "sync"]).await;
+    let repeated = f.executable(&["roles", "install"]).await;
     assert!(!repeated.status.success());
     assert!(
         fs::read_to_string(f.agent("scout"))
@@ -513,7 +513,7 @@ async fn actual_runtime_denial_foreign_files_partial_publication_and_readonly_cl
     assert!(invalid_run.stdout.is_empty());
     assert!(
         String::from_utf8_lossy(&invalid_run.stderr)
-            .contains("skill bundles require roles install or sync")
+            .contains("skill bundles require roles install")
     );
     assert!(!f.installation.root().join("daemon/mcp.key").exists());
     assert!(!f.project.root().join(".kiro/agents").exists());
@@ -622,7 +622,7 @@ async fn actual_runtime_denial_foreign_files_partial_publication_and_readonly_cl
     let original = f.policy.request_context(Instant::now(), &cancel).unwrap();
     let prepared = graphit_app::managed_roles::client::prepare(
         graphit_app::managed_roles::client::Arguments {
-            command: graphit_app::managed_roles::client::Command::Sync(
+            command: graphit_app::managed_roles::client::Command::Install(
                 graphit_app::managed_roles::client::Selection {
                     source_project: None,
                     agent: None,

@@ -609,7 +609,7 @@ async fn project_hook_compiled_cli_real_writer_mandatory_and_role_factory_v3()
         installation_command.args([
             "hooks",
             "install",
-            "--binding",
+            "--agent",
             "kiro-v3",
             "--profile",
             "coordinator.md",
@@ -763,7 +763,7 @@ async fn project_hook_compiled_cli_real_writer_mandatory_and_role_factory_v3()
             "hub.limits.content.output_bytes=128",
             "hooks",
             "install",
-            "--binding",
+            "--agent",
             "kiro-v3",
             "--profile",
             "coordinator.md",
@@ -817,7 +817,7 @@ async fn project_hook_compiled_cli_real_writer_mandatory_and_role_factory_v3()
             .args([
                 "_session-hook",
                 "--engine",
-                "kiro",
+                "kiro-v3",
                 "--event",
                 "SessionStart",
                 "--project-dir",

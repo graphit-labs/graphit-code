@@ -162,7 +162,7 @@ fn projection(text: &str) -> Value {
     .unwrap()
 }
 fn selected(seed: &Seed, event: &str) -> Value {
-    json!({"engine":"kiro","event":event,
+    json!({"engine":"kiro-v3","event":event,
         "task_context":{"session_id":seed.session,"task_ids":[seed.task.specification.id]}})
 }
 
@@ -372,7 +372,7 @@ async fn task_selection_is_closed_and_cli_role_denies_before_transport_discovery
     let parsed = HookCli::try_parse_from([
         "hook",
         "--engine",
-        "kiro",
+        "kiro-v3",
         "--event",
         "SessionStart",
         "--task-session",
@@ -394,7 +394,7 @@ async fn task_selection_is_closed_and_cli_role_denies_before_transport_discovery
         HookCli::try_parse_from([
             "hook",
             "--engine",
-            "kiro",
+            "kiro-v3",
             "--event",
             "SessionStart",
             "--task-id",
@@ -484,9 +484,9 @@ async fn task_context_rejects_missing_or_foreign_records_without_useful_prefix()
         missing_session,
         other_project,
         other_version,
-        json!({"engine":"kiro","event":"UserPromptSubmit","task_context":null}),
-        json!({"engine":"kiro","event":"UserPromptSubmit","task_context":{"session_id":first.session,"unknown":true}}),
-        json!({"engine":"kiro","event":"UserPromptSubmit","session_id":first.session}),
+        json!({"engine":"kiro-v3","event":"UserPromptSubmit","task_context":null}),
+        json!({"engine":"kiro-v3","event":"UserPromptSubmit","task_context":{"session_id":first.session,"unknown":true}}),
+        json!({"engine":"kiro-v3","event":"UserPromptSubmit","session_id":first.session}),
     ] {
         let result = connection.call_tool(request(value)).await.unwrap();
         assert_eq!(result.is_error, Some(true));
@@ -515,7 +515,7 @@ async fn disabled_task_and_hooks_do_not_admit_or_read_task() {
         let result = text(
             connection
                 .call_tool(request(json!({
-                    "engine":"kiro","event":"UserPromptSubmit","task_context":missing
+                    "engine":"kiro-v3","event":"UserPromptSubmit","task_context":missing
                 })))
                 .await
                 .unwrap(),
@@ -541,7 +541,7 @@ async fn task_read_denial_preserves_accepted_human_activity_and_no_context() {
     let (connection, serving) = client(&fixture).await;
     let result = connection
         .call_tool(request(json!({
-            "engine":"kiro","event":"UserPromptSubmit",
+            "engine":"kiro-v3","event":"UserPromptSubmit",
             "task_context":{"session_id":"00000000000000000000000001"}
         })))
         .await

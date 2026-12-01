@@ -310,7 +310,7 @@ async fn native_user_mandatory_context_is_current_complete_and_readonly_over_mcp
         .attach_native_verifiers(Arc::clone(&cache))
         .unwrap();
     let (connection, serving) = client(&source).await;
-    let hook = json!({"engine":"kiro","event":"SessionStart"});
+    let hook = json!({"engine":"kiro-v3","event":"SessionStart"});
     let absent = text(connection.call_tool(request(hook.clone())).await.unwrap());
     assert!(absent.contains("USER Memory state: no_corpus."));
     assert!(!absent.contains("Mandatory USER Memory JSON"));
@@ -423,7 +423,9 @@ async fn native_user_mandatory_context_is_current_complete_and_readonly_over_mcp
     let after = user_list(&source, &cache, &original).await;
     let again = text(
         connection
-            .call_tool(request(json!({"engine":"kiro","event":"UserPromptSubmit"})))
+            .call_tool(request(
+                json!({"engine":"kiro-v3","event":"UserPromptSubmit"}),
+            ))
             .await
             .unwrap(),
     );
@@ -495,7 +497,7 @@ async fn native_user_permissions_and_signed_tokens_fail_whole_context() {
         }
         let (connection, serving) = client(&source).await;
         let result = connection
-            .call_tool(request(json!({"engine":"kiro","event":"SessionStart"})))
+            .call_tool(request(json!({"engine":"kiro-v3","event":"SessionStart"})))
             .await
             .unwrap();
         assert_no_context(&result);
@@ -544,7 +546,7 @@ async fn native_user_gates_skip_invalid_native_and_absence_is_explicit() {
         let (connection, serving) = client(&source).await;
         let result = text(
             connection
-                .call_tool(request(json!({"engine":"kiro","event":"SessionStart"})))
+                .call_tool(request(json!({"engine":"kiro-v3","event":"SessionStart"})))
                 .await
                 .unwrap(),
         );
@@ -611,7 +613,7 @@ async fn native_user_identity_and_installation_changes_never_forward_previous_co
     let (connection, serving) = client(&source).await;
     let a = text(
         connection
-            .call_tool(request(json!({"engine":"kiro","event":"SessionStart"})))
+            .call_tool(request(json!({"engine":"kiro-v3","event":"SessionStart"})))
             .await
             .unwrap(),
     );
@@ -626,7 +628,7 @@ async fn native_user_identity_and_installation_changes_never_forward_previous_co
     );
     let b = text(
         connection
-            .call_tool(request(json!({"engine":"kiro","event":"SessionStart"})))
+            .call_tool(request(json!({"engine":"kiro-v3","event":"SessionStart"})))
             .await
             .unwrap(),
     );
@@ -641,7 +643,7 @@ async fn native_user_identity_and_installation_changes_never_forward_previous_co
     .await;
     let b = text(
         connection
-            .call_tool(request(json!({"engine":"kiro","event":"SessionStart"})))
+            .call_tool(request(json!({"engine":"kiro-v3","event":"SessionStart"})))
             .await
             .unwrap(),
     );
@@ -666,7 +668,7 @@ async fn native_user_identity_and_installation_changes_never_forward_previous_co
     let (connection, serving) = client(&other).await;
     let isolated = text(
         connection
-            .call_tool(request(json!({"engine":"kiro","event":"SessionStart"})))
+            .call_tool(request(json!({"engine":"kiro-v3","event":"SessionStart"})))
             .await
             .unwrap(),
     );
@@ -777,7 +779,7 @@ async fn native_user_local_origin_and_local_mode_never_load_previous_native_user
         let (connection, serving) = client_origin(&source, origin).await;
         let result = text(
             connection
-                .call_tool(request(json!({"engine":"kiro","event":"SessionStart"})))
+                .call_tool(request(json!({"engine":"kiro-v3","event":"SessionStart"})))
                 .await
                 .unwrap(),
         );
@@ -984,7 +986,7 @@ async fn native_inflight_recipient_eof_preserves_pulse_and_join() {
     let pending = connection
         .send_cancellable_request(
             ClientRequest::CallToolRequest(CallToolRequest::new(request(
-                json!({"engine":"kiro","event":"UserPromptSubmit"}),
+                json!({"engine":"kiro-v3","event":"UserPromptSubmit"}),
             ))),
             Default::default(),
         )

@@ -20,7 +20,6 @@ pub struct Arguments {
 #[derive(clap::Subcommand)]
 pub enum Command {
     Install(Selection),
-    Sync(Selection),
     Run(RunArguments),
 }
 #[derive(clap::Args)]
@@ -35,7 +34,7 @@ pub struct RunArguments {
 impl Command {
     pub fn source_project(&self) -> Option<&std::path::Path> {
         match self {
-            Self::Install(s) | Self::Sync(s) => s.source_project.as_deref(),
+            Self::Install(s) => s.source_project.as_deref(),
             Self::Run(r) => r.selection.source_project.as_deref(),
         }
     }
@@ -75,7 +74,7 @@ pub fn prepare(
     original.check()?;
     let _deadline = original.snapshot().required_deadline()?;
     let (selection, run) = match arguments.command {
-        Command::Install(selection) | Command::Sync(selection) => (selection, None),
+        Command::Install(selection) => (selection, None),
         Command::Run(input) => (input.selection, Some((input.model, input.prompt))),
     };
     let mut aliases = BTreeMap::new();
@@ -174,7 +173,7 @@ pub fn prepare(
             if !input.skill_bundles.is_empty() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "skill bundles require roles install or sync",
+                    "skill bundles require roles install",
                 ));
             }
             if input.roles.len() != 1 {
@@ -214,7 +213,7 @@ pub fn prepare_skills(
 ) -> io::Result<(&'static str, Vec<u8>)> {
     let (route, body) = prepare(
         Arguments {
-            command: Command::Sync(selection),
+            command: Command::Install(selection),
         },
         project,
         version,

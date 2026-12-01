@@ -15,7 +15,7 @@ use std::{
 #[derive(clap::Args)]
 pub struct Arguments {
     /// Canonical project ID; authorization remains with the daemon and Broker.
-    #[arg(long, required = true)]
+    #[arg(long = "project-id", required = true)]
     pub project: ProjectId,
     /// Explicit configured Broker provider.
     #[arg(long, required = true, value_parser = literal)]

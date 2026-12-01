@@ -24,18 +24,26 @@ fn every_agent_is_declared_once_with_consistent_names() {
 }
 
 #[test]
-fn old_and_alias_names_keep_parsing() {
-    for (alias, binding) in [
-        ("kiro", NativeBinding::KiroV3),
-        ("claude-code", NativeBinding::Claude),
-        ("cursor-agent", NativeBinding::Cursor),
+fn current_and_executable_names_parse() {
+    for (name, binding) in [
+        ("kiro-v3", NativeBinding::KiroV3),
         ("agy", NativeBinding::Antigravity),
         ("CODEX", NativeBinding::Codex),
     ] {
-        assert_eq!(alias.parse(), Ok(binding));
+        assert_eq!(name.parse(), Ok(binding));
     }
     assert_eq!(NativeBinding::KiroV3.adapter().as_str(), "kiro");
-    for removed in ["gemini", "windsurf", "roo", "continue", "aider", ""] {
+    for removed in [
+        "kiro",
+        "claude-code",
+        "cursor-agent",
+        "gemini",
+        "windsurf",
+        "roo",
+        "continue",
+        "aider",
+        "",
+    ] {
         assert!(removed.parse::<NativeBinding>().is_err());
     }
 }

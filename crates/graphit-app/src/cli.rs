@@ -243,27 +243,6 @@ fn style_command_help(mut command: clap::Command, family: &str) -> clap::Command
     command = command
         .term_width(88)
         .help_template("{about-with-newline}\nUsage: {usage}\n\n{all-args}{after-help}");
-    let has_agent = command
-        .get_arguments()
-        .any(|a| a.get_long() == Some("agent"));
-    let binding_id = command
-        .get_arguments()
-        .find(|a| a.get_long() == Some("binding"))
-        .map(|a| a.get_id().clone());
-    if !has_agent && let Some(id) = binding_id {
-        command = command.mut_arg(id, |arg| {
-            arg.long("agent")
-                .value_name("AGENT")
-                .visible_alias("binding")
-        });
-    }
-    if family == "now" {
-        command = command.mut_arg("project", |arg| {
-            arg.long("project-id")
-                .value_name("ID")
-                .visible_alias("project")
-        });
-    }
     let names = command
         .get_arguments()
         .filter_map(|a| {
@@ -390,14 +369,15 @@ mod presentation_tests {
     }
 
     #[test]
-    fn agent_and_search_options_accept_preferred_names_and_aliases() {
+    fn agent_and_search_options_accept_only_current_names() {
         let parser = style_help(Arguments::command().name("graphit"));
-        for flag in ["--agent", "--binding"] {
-            assert!(
+        for (flag, accepted) in [("--agent", true), ("--binding", false)] {
+            assert_eq!(
                 parser
                     .clone()
                     .try_get_matches_from(["graphit", "coordinator", "install", flag, "codex"])
-                    .is_ok()
+                    .is_ok(),
+                accepted
             );
         }
         assert!(
@@ -406,8 +386,8 @@ mod presentation_tests {
                 .try_get_matches_from(["graphit", "ast", "search", "test", "--limit", "5"])
                 .is_ok()
         );
-        for flag in ["--project-id", "--project"] {
-            assert!(
+        for (flag, accepted) in [("--project-id", true), ("--project", false)] {
+            assert_eq!(
                 parser
                     .clone()
                     .try_get_matches_from([
@@ -418,7 +398,8 @@ mod presentation_tests {
                         "--provider",
                         "native"
                     ])
-                    .is_ok()
+                    .is_ok(),
+                accepted
             );
         }
     }
@@ -3444,7 +3425,7 @@ mod tests {
             "feature",
             "_session-hook",
             "--engine",
-            "kiro",
+            "kiro-v3",
             "--event",
             "SessionStart",
         ])
@@ -3456,7 +3437,7 @@ mod tests {
             "graphit",
             "_session-hook",
             "--engine",
-            "kiro",
+            "kiro-v3",
             "--event",
             "UserPromptSubmit",
         ])
@@ -3471,7 +3452,7 @@ mod tests {
                     "graphit",
                     "_session-hook",
                     "--engine",
-                    "kiro",
+                    "kiro-v3",
                     "--event",
                     legacy,
                 ])
@@ -3483,7 +3464,7 @@ mod tests {
                 "graphit",
                 "_session-hook",
                 "--engine",
-                "kiro",
+                "kiro-v3",
                 "--event",
                 "SessionStart",
                 "--v3",

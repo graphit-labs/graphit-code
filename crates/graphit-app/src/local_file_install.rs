@@ -69,7 +69,7 @@ pub struct Arguments {
     pub project_dir: Option<PathBuf>,
     #[arg(skip)]
     pub project_version: Option<String>,
-    #[arg(long)]
+    #[arg(long = "agent")]
     pub binding: Option<NativeBinding>,
     #[arg(long)]
     pub alias: Option<String>,
