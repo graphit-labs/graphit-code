@@ -281,6 +281,33 @@ async fn compiled_install_sync_three_roles_and_captured_raw_precedence() {
     );
     f.stop(stop, job).await;
 }
+/// Claude has no read-only field, so a read-only role rests on its tool allowlist: the tracker
+/// gets no Bash, and the install writes every role instead of failing on the tracker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_install_writes_every_role_and_a_tracker_without_shell() {
+    let f = Fixture::new();
+    let (stop, job) = f.start();
+    let installed = outcome(
+        &f.executable(&["roles", "install", "--agent", "claude"])
+            .await,
+    );
+    assert!(installed.failure.is_none(), "{:?}", installed.failure);
+    assert_eq!(installed.roles.len(), 3);
+    let agent = |role: &str| {
+        fs::read_to_string(
+            f.project
+                .root()
+                .join(".claude/agents")
+                .join(format!("{}-{role}.md", f.project.brand().key())),
+        )
+        .unwrap()
+    };
+    let tracker = agent("tracker");
+    assert!(tracker.contains("Read") && tracker.contains("Grep"));
+    assert!(!tracker.contains("Bash"));
+    assert!(agent("scribe").contains("Managed role"));
+    f.stop(stop, job).await;
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn general_sync_cli_mcp_restores_hooks_and_preserves_user_changes() {
     let f = Fixture::new();

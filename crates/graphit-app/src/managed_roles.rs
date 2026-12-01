@@ -514,23 +514,31 @@ pub(crate) fn compile_definition(
         original.snapshot(),
     )
     .map_err(io::Error::other)?;
-    let descriptor = AgentDescriptor::new(
-        rendered.name(),
-        rendered.summary(),
-        rendered.body(),
-        role.read_only(),
-        role.allows_shell(),
-        &mut renderer,
-    )
-    .map_err(io::Error::other)?;
-    let grants = native_grants(binding, role);
-    let native = if matches!(
+    let with_mcp = matches!(
         binding,
         NativeBinding::KiroV3
             | NativeBinding::OpenCode
             | NativeBinding::Claude
             | NativeBinding::Kimi
-    ) {
+    );
+    // A read-only role keeps its inspection shell only where the host can hold both.
+    let allows_shell = role.allows_shell()
+        && (!role.read_only()
+            || graphit_hub::native::readonly_shell(
+                binding,
+                with_mcp && role == ManagedRole::Tracker,
+            ));
+    let descriptor = AgentDescriptor::new(
+        rendered.name(),
+        rendered.summary(),
+        rendered.body(),
+        role.read_only(),
+        allows_shell,
+        &mut renderer,
+    )
+    .map_err(io::Error::other)?;
+    let grants = native_grants(binding, role, allows_shell);
+    let native = if with_mcp {
         use graphit_hub::native::kiro_hooks::{
             KiroHookAction, KiroHookInput, KiroHookTrigger, plan_kiro_hook,
         };
@@ -729,7 +737,7 @@ pub(crate) fn permissions(role: ManagedRole) -> Vec<Permission> {
         ],
     }
 }
-fn native_grants(binding: NativeBinding, role: ManagedRole) -> ToolGrants {
+fn native_grants(binding: NativeBinding, role: ManagedRole, allows_shell: bool) -> ToolGrants {
     let names: &[&str] = match binding {
         NativeBinding::Codex | NativeBinding::Cursor => &[],
         NativeBinding::KiroV3 => &["read"],
@@ -742,7 +750,7 @@ fn native_grants(binding: NativeBinding, role: ManagedRole) -> ToolGrants {
     ToolGrants {
         binding,
         read_only: role.read_only(),
-        allows_shell: role.allows_shell(),
+        allows_shell,
         tools: names
             .iter()
             .map(|name| NativeToolGrant {

@@ -668,20 +668,10 @@ fn validate_grants(
     if binding != grants.binding {
         return Err(ContentError::InvalidPolicy);
     }
-    if tracker_mcp
-        && !(grants.read_only
-            && grants.allows_shell
-            && descriptor.read_only()
-            && descriptor.allows_shell())
-    {
+    if tracker_mcp && !(grants.read_only && descriptor.read_only()) {
         return Err(ContentError::UnsupportedCapability);
     }
-    // These schemas carry inspection shell alongside readonly intent; neither field grants Graphit authority.
-    if grants.read_only
-        && grants.allows_shell
-        && !matches!(binding, NativeBinding::Codex | NativeBinding::Cursor)
-        && !(tracker_mcp && matches!(binding, NativeBinding::KiroV3))
-    {
+    if grants.read_only && grants.allows_shell && !readonly_shell(binding, tracker_mcp) {
         return Err(ContentError::UnsupportedCapability);
     }
     if (descriptor.read_only() && !grants.read_only)
@@ -767,6 +757,15 @@ fn exact_mcp_read(selector: &str, server: Option<&str>) -> bool {
 
 // Only identities qualified in the native contract are admitted. Additional
 // catalogs (including MCP) require the MC/PF qualification before composition.
+/// Whether `binding`'s agent schema keeps a role read-only while it may still inspect with a
+/// shell: Codex and Cursor have native fields for it, and Kiro's MCP tracker profile does.
+/// Elsewhere read-only rests on a tool allowlist, and a shell tool would write too, so a
+/// read-only role there gets no shell. Neither field grants Graphit authority.
+pub fn readonly_shell(binding: NativeBinding, tracker_mcp: bool) -> bool {
+    matches!(binding, NativeBinding::Codex | NativeBinding::Cursor)
+        || (tracker_mcp && binding == NativeBinding::KiroV3)
+}
+
 fn native_access(binding: NativeBinding, name: &str) -> Option<ToolAccess> {
     if read_tool(binding, name) {
         return Some(ToolAccess::Read);
