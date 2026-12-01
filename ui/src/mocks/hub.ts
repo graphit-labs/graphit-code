@@ -25,8 +25,40 @@ const seedCatalog = (): Record<string, Artifact[]> => ({
     { artifact_type: 'knowledge', id: 'payments-handbook', name: 'Payments handbook', description: 'How payments are retried and refunded', tags: ['payments'], author: 'payments', latest: '3', versions: ['3', '2'] },
     { artifact_type: 'ast', id: 'payments-code', name: 'Payments code', description: 'Code graph of the payments service', tags: ['go'], author: 'payments', latest: '2026.11.1', versions: ['2026.11.1'] },
   ],
-  [SELF]: [{ artifact_type: 'rule', id: 'commit-style', name: 'Commit style', description: 'How commit messages read', tags: [], author: 'ana.souza', latest: '2', versions: ['2', '1'] }],
+  [SELF]: [
+    { artifact_type: 'rule', id: 'commit-style', name: 'Commit style', description: 'How commit messages read', tags: [], author: 'ana.souza', latest: '2', versions: ['2', '1'] },
+    ...indexedBranches(),
+  ],
 })
+
+/**
+ * Branches the Broker indexes from this project's repository: one artifact per branch and kind,
+ * snapshots named after the commit (oldest first, as published), `latest` the newest. A branch
+ * name the Hub refuses as an id is encoded; its real name is in the `branch:` tag. On
+ * feature/login the docs are already at the new snapshot and the code index is still updating.
+ */
+function indexedBranches(): Artifact[] {
+  const MAIN = 'a41d27e9c3b8f05e6d7c1b2a39480716e5d4c3b2'
+  const LOGIN_DOCS = 'e07b5d3a9f1146c2b8d0a5e7f3c19b2d4a6e8f01'
+  const LOGIN_CODE = '5c9e1f0d2a73b4c5d6e7f8091a2b3c4d5e6f7a8b'
+  const branch = (kind: 'ast' | 'knowledge', id: string, name: string, commit: string, versions: string[]): Artifact => ({
+    artifact_type: kind,
+    id,
+    name: `graphit-code ${name}`,
+    description: `${kind === 'ast' ? 'Code index' : 'Docs'} of graphit-code at ${name}@${commit.slice(0, 12)}`,
+    tags: ['auto-indexed', `branch:${name}`, `commit:${commit}`],
+    author: 'graphit-indexer',
+    latest: versions.at(-1) ?? null,
+    versions,
+  })
+  const main = ['3f2a9c1b7d40', '8c1e0a6b5f92', '8c1e0a6b5f92-2', MAIN.slice(0, 12)]
+  return [
+    branch('ast', 'branch/main', 'main', MAIN, main),
+    branch('knowledge', 'branch/main', 'main', MAIN, main),
+    branch('ast', 'branch/x-mzxw6ytboi4dcmrq', 'feature/login', LOGIN_CODE, [LOGIN_CODE.slice(0, 12)]),
+    branch('knowledge', 'branch/x-mzxw6ytboi4dcmrq', 'feature/login', LOGIN_DOCS, [LOGIN_CODE.slice(0, 12), LOGIN_DOCS.slice(0, 12)]),
+  ]
+}
 
 const publishers = [
   { id: PLATFORM, name: 'platform-team' },
@@ -263,9 +295,18 @@ export const hubHandlers = [
     '/api/hub/unpublish',
     data((body) => {
       const producer = String(body.producer)
-      const target = body.target as { kind: 'version'; version: string } | { kind: 'artifact' }
+      const target = body.target as { kind: 'version'; version: string } | { kind: 'artifact' } | { kind: 'latest'; version: string }
       const entry = catalog[producer]?.find((a) => a.id === body.id && a.artifact_type === body.artifact_type)
       if (!entry) return fail(404, 'installation_or_release_not_found')
+      // Set latest: only moves the pointer to an existing version.
+      if (target.kind === 'latest') {
+        if (!entry.versions.includes(target.version)) return fail(404, 'installation_or_release_not_found')
+        entry.latest = target.version
+        return HttpResponse.json({
+          status: 'latest_set',
+          retraction: { producer, artifact_type: body.artifact_type, id: body.id, targeted_versions: [], desired_latest: target.version, catalog: 'updated' },
+        })
+      }
       const targeted = target.kind === 'artifact' ? entry.versions : [target.version]
       entry.versions = entry.versions.filter((v) => !targeted.includes(v))
       if (entry.latest && targeted.includes(entry.latest)) entry.latest = null
