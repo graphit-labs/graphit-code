@@ -259,7 +259,7 @@ async fn update_documents_inner(
             }
         }
         reserve(&mut batches, 1)?;
-        batches.push(index::canonical_reference_batch(batch)?);
+        batches.push(batch);
     }
     drop(stream);
     drop(scanner);
@@ -314,7 +314,6 @@ async fn update_documents_inner(
     (observation.phase)(UpdatePhase::ImageValidated);
     before()?;
     if sync_changes.updated.is_empty() {
-        let pin = index::migrate_reference_schema(pin, original).await?;
         return Ok(KnowledgeDocumentUpdateResult::Unchanged {
             generation: index::generation(&uri, &pin),
         });
@@ -322,8 +321,6 @@ async fn update_documents_inner(
     if pin.inherited_target().is_some() {
         return Err(KnowledgeDocumentUpdateError::InheritedTarget);
     }
-    // The merge patch must match the physical schema, so drop a legacy witness first.
-    let pin = index::migrate_reference_schema(pin, original).await?;
     before()?;
     let mut prepared = pin
         .prepare_merge(replacements, vec!["slug".into()])

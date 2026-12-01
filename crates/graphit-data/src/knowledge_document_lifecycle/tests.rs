@@ -27,7 +27,7 @@ fn changes() -> [KnowledgeDocumentReferenceUpdate<'static>; 1] {
 
 fn managed_page() -> h::AuthoredPageFields<'static> {
     let mut p = page("a", &[]);
-    p.source_path = "knowledge-source/t/646f6373/612e6d64";
+    p.source_path = "knowledge-source/path/docs/a.md";
     p
 }
 fn capture(f: &Fixture, original: &Arc<SnapshotContext>) -> CapturedSourceReader {
@@ -85,7 +85,7 @@ async fn scoped_generation_rebase_preserves_identity_selected_conflicts_and_real
     let f = Fixture::new(&ctx);
     let write = f.principal();
     let mut other = page("b", &[]);
-    other.source_path = "knowledge-source/t/646f6373/622e6d64";
+    other.source_path = "knowledge-source/path/docs/b.md";
     let initial = h::prepare(ctx.snapshot(), &[managed_page(), other], &[], hlimits())?;
     let first = index::publish_native_authored(ctx.snapshot(), &write, &initial, write_limits())
         .await?
@@ -288,7 +288,7 @@ async fn progressive_file_publication_preserves_intact_origins_and_explicit_remo
     let read = f.principal();
     let write = f.principal();
     let mut b = page("b", &[]);
-    b.source_path = "knowledge-source/t/646f6373/622e6d64";
+    b.source_path = "knowledge-source/path/docs/b.md";
     let authored = page("authored", &[]);
     let initial = h::prepare(
         ctx.snapshot(),
@@ -446,7 +446,7 @@ async fn scoped_rename_requires_authoritative_old_origin_coverage() -> Result<()
     let mut a = managed_page();
     a.body = Some("A intact");
     let mut b = page("b", &[]);
-    b.source_path = "knowledge-source/t/646f6373/622e6d64";
+    b.source_path = "knowledge-source/path/docs/b.md";
     b.body = Some("B intact");
     let initial = h::prepare(ctx.snapshot(), &[a, b], &[], hlimits())?;
     let first = index::publish_native_authored(ctx.snapshot(), &write, &initial, write_limits())
@@ -484,7 +484,7 @@ async fn scoped_rename_requires_authoritative_old_origin_coverage() -> Result<()
         )
     };
     let mut moved = a;
-    moved.source_path = "knowledge-source/t/646f6373/6d6f7665642e6d64";
+    moved.source_path = "knowledge-source/path/docs/moved.md";
     moved.body = Some("A replacement");
     let pin = BranchSnapshot::capture_observed(&first.corpus_uri, None, None).await?;
     let original_a = stream::lookup(&pin, "a", ctx.snapshot(), &|| Ok(())).await?;
@@ -625,232 +625,6 @@ async fn first_file_checks_its_captured_bytes_without_rehashing_changed_siblings
     Ok(())
 }
 
-#[tokio::test]
-async fn republishing_a_legacy_origin_preserves_id_references_and_unrelated_rows()
--> Result<(), Box<dyn Error>> {
-    use crate::knowledge_references::{
-        KnowledgeAuthoredReference, KnowledgeReferenceScope, KnowledgeReferenceTargetKind,
-    };
-    use arrow_array::Array;
-    let cancel = Cancellation::default();
-    let ctx = request(&cancel);
-    let f = Fixture::new(&ctx);
-    let write = f.principal();
-    let reference = KnowledgeAuthoredReference {
-        target_kind: KnowledgeReferenceTargetKind::Knowledge,
-        scope: KnowledgeReferenceScope::User("owner β"),
-        id: "literal ID",
-        context: Some("ctx β"),
-        relation: "rel β",
-        field: Some(""),
-    };
-    let literal = [reference, reference];
-    let mut b = page("b", &[]);
-    b.source_path = "knowledge-source/t/646f6373/622e6d64";
-    let rows = h::prepare(
-        ctx.snapshot(),
-        &[managed_page(), b, page("foreign", &[])],
-        &[],
-        hlimits(),
-    )?;
-    let refs = ["a", "b", "foreign"].map(|slug| KnowledgeDocumentReferenceUpdate {
-        slug,
-        authored: KnowledgeDocumentAuthoredUpdate::Replace(&literal),
-    });
-    let first = crate::knowledge_first_publication::publish_native_authored_with_reference_updates(
-        ctx.snapshot(),
-        &write,
-        &rows,
-        &refs,
-        write_limits(),
-    )
-    .await?
-    .default;
-    let old_pin = BranchSnapshot::capture_observed(&first.corpus_uri, None, None).await?;
-    let old_a = stream::lookup(&old_pin, "a", ctx.snapshot(), &|| Ok(())).await?;
-    let old_b = stream::lookup(&old_pin, "b", ctx.snapshot(), &|| Ok(())).await?;
-    let foreign = stream::lookup(&old_pin, "foreign", ctx.snapshot(), &|| Ok(())).await?;
-    std::fs::create_dir_all(f.project.owner_root().join("docs"))?;
-    std::fs::write(f.project.owner_root().join("docs/a.md"), "new A body")?;
-    let source = capture(&f, ctx.snapshot());
-    let mut a = managed_page();
-    a.source_path = "knowledge-source/path/docs/a.md";
-    a.body = Some("new A body");
-    a.title = Some("New Ω");
-    a.compilation_digest = h::CompilationDigest32::from_bytes([7; 32]);
-    let KnowledgeDocumentUpdateResult::Updated {
-        generation: updated,
-        ..
-    } = reconcile_native_knowledge_source_file(
-        ctx.snapshot(),
-        &write,
-        &first,
-        &source,
-        document_batch(&ctx, &write, a),
-        limits(),
-        |_, old, new| Ok(old == new),
-    )
-    .await?
-    else {
-        panic!("changed A")
-    };
-    let pin = BranchSnapshot::capture_observed(&first.corpus_uri, None, None).await?;
-    let now_a = stream::lookup(&pin, "a", ctx.snapshot(), &|| Ok(())).await?;
-    let old_projection = index::array::<StructArray>(&old_a, 17)?;
-    let projection = index::array::<StructArray>(&now_a, 17)?;
-    assert!(!projection.is_null(0));
-    assert_eq!(
-        projection.column(3).to_data(),
-        old_projection.column(3).to_data()
-    );
-    assert_eq!(index::array::<StringArray>(&now_a, 0)?.value(0), "a");
-    assert_eq!(
-        index::array::<StringArray>(&now_a, 2)?.value(0),
-        "new A body"
-    );
-    assert_eq!(
-        index::array::<StringArray>(&now_a, 7)?.value(0),
-        a.source_path
-    );
-    assert_eq!(
-        stream::lookup(&pin, "b", ctx.snapshot(), &|| Ok(())).await?,
-        old_b
-    );
-    assert_eq!(
-        stream::lookup(&pin, "foreign", ctx.snapshot(), &|| Ok(())).await?,
-        foreign
-    );
-    std::fs::remove_file(f.project.owner_root().join("docs/a.md"))?;
-    let deleted_source = capture(&f, ctx.snapshot());
-    let KnowledgeDocumentUpdateResult::Updated {
-        generation: removed,
-        ..
-    } = remove_native_knowledge_source_origins(
-        ctx.snapshot(),
-        &write,
-        &updated,
-        &deleted_source,
-        &HashSet::from([a.source_path.to_owned()]),
-        limits(),
-    )
-    .await?
-    else {
-        panic!("removed A")
-    };
-    let pin = BranchSnapshot::capture_observed(&first.corpus_uri, None, None).await?;
-    let tombstone = stream::lookup(&pin, "a", ctx.snapshot(), &|| Ok(())).await?;
-    assert_eq!(
-        index::array::<UInt8Array>(&tombstone, 16)?.value(0),
-        KnowledgeDocumentState::Removed as u8
-    );
-    assert!(!index::array::<StructArray>(&tombstone, 17)?.is_null(0));
-    assert_eq!(
-        index::array::<StructArray>(&tombstone, 17)?
-            .column(3)
-            .as_any()
-            .downcast_ref::<ListArray>()
-            .unwrap()
-            .value_length(0),
-        0
-    );
-    for column in 0..15 {
-        assert_eq!(
-            tombstone.column(column).to_data(),
-            now_a.column(column).to_data()
-        );
-    }
-    std::fs::write(f.project.owner_root().join("docs/a.md"), "new A body")?;
-    let returned_source = capture(&f, ctx.snapshot());
-    let KnowledgeDocumentUpdateResult::Updated {
-        generation: returned,
-        ..
-    } = reconcile_native_knowledge_source_file(
-        ctx.snapshot(),
-        &write,
-        &removed,
-        &returned_source,
-        document_batch(&ctx, &write, a),
-        limits(),
-        |_, old, new| Ok(old == new),
-    )
-    .await?
-    else {
-        panic!("returned A")
-    };
-    let pin = BranchSnapshot::capture_observed(&first.corpus_uri, None, None).await?;
-    let returned_a = stream::lookup(&pin, "a", ctx.snapshot(), &|| Ok(())).await?;
-    assert!(
-        index::array::<StructArray>(&returned_a, 17)?.is_null(0),
-        "historical authored references must not return"
-    );
-    let rows = h::prepare(ctx.snapshot(), &[a], &[], hlimits())?;
-    let empty_refs = [KnowledgeDocumentReferenceUpdate {
-        slug: "a",
-        authored: KnowledgeDocumentAuthoredUpdate::Replace(&[]),
-    }];
-    let empty = crate::knowledge_first_publication::encode_native_knowledge_source_batch(
-        ctx.snapshot(),
-        &write,
-        &rows,
-        &empty_refs,
-        write_limits(),
-    )?;
-    let KnowledgeDocumentUpdateResult::Updated {
-        generation: completed,
-        ..
-    } = reconcile_native_knowledge_source_file(
-        ctx.snapshot(),
-        &write,
-        &returned,
-        &returned_source,
-        empty.clone(),
-        limits(),
-        |_, old, new| Ok(old == new),
-    )
-    .await?
-    else {
-        panic!("Some(empty) must differ from None")
-    };
-    let pin = BranchSnapshot::capture_observed(&first.corpus_uri, None, None).await?;
-    let completed_a = stream::lookup(&pin, "a", ctx.snapshot(), &|| Ok(())).await?;
-    assert!(!index::array::<StructArray>(&completed_a, 17)?.is_null(0));
-    assert!(
-        matches!(reconcile_native_knowledge_source_file(ctx.snapshot(), &write, &completed, &returned_source, empty, limits(), |_, old, new| Ok(old == new)).await?, KnowledgeDocumentUpdateResult::Unchanged { generation } if generation == completed)
-    );
-    let mut colliding = a;
-    colliding.slug = Some("foreign");
-    let rows = h::prepare(ctx.snapshot(), &[colliding], &[], hlimits())?;
-    let refs = [KnowledgeDocumentReferenceUpdate {
-        slug: "foreign",
-        authored: KnowledgeDocumentAuthoredUpdate::Preserve,
-    }];
-    let batch = crate::knowledge_first_publication::encode_native_knowledge_source_batch(
-        ctx.snapshot(),
-        &write,
-        &rows,
-        &refs,
-        write_limits(),
-    )?;
-    assert!(matches!(
-        reconcile_native_knowledge_source_file(
-            ctx.snapshot(),
-            &write,
-            &completed,
-            &returned_source,
-            batch,
-            limits(),
-            |_, old, new| Ok(old == new)
-        )
-        .await,
-        Err(KnowledgeDocumentLifecycleError::ForeignSlugConflict { .. })
-    ));
-    Ok(())
-}
-
-/// A Create writes its fragments, and so the corpus directory, before it
-/// publishes Main. Every reader without a generation must answer no corpus for
-/// that state rather than fail to open a dataset without a manifest; this is
-/// what a version's watcher sees while another version's first publication runs.
 #[tokio::test]
 async fn readers_see_no_corpus_while_a_first_create_is_unpublished() -> Result<(), Box<dyn Error>> {
     use crate::{knowledge_embeddings as e, knowledge_reference_query as r};

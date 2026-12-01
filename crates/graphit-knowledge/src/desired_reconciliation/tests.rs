@@ -1754,18 +1754,18 @@ async fn same_origin_slug_change_keeps_compatible_embedding_without_inference()
     let corpus = uri(&f);
     let pin = BranchSnapshot::capture_observed(&corpus, None, None).await?;
     let rows = image(&pin).await?;
-    // Seed this isolated SDK fixture as an already published pre-ULID default.
+    // Seed this isolated SDK fixture as the same source published under another slug.
     // No active installation/store is edited; source bytes and origin stay fixed.
-    let legacy = "source-t-646f6373-612e6d64";
+    let previous = "previous-slug";
     let row = &rows[automatic.slug()];
     let mut columns = row.columns().to_vec();
-    columns[0] = Arc::new(StringArray::from(vec![legacy]));
+    columns[0] = Arc::new(StringArray::from(vec![previous]));
     columns[17] = arrow_array::new_null_array(row.schema().field(17).data_type(), 1);
     pin.prepare_overwrite(vec![RecordBatch::try_new(row.schema(), columns)?])
         .await?
         .commit()
         .await?;
-    let selected = BTreeSet::from([legacy.to_owned()]);
+    let selected = BTreeSet::from([previous.to_owned()]);
     let KnowledgeEmbeddingRead::Published(capture) = capture_knowledge_embedding_selection(
         ctx.snapshot(),
         &principal,
@@ -1801,7 +1801,7 @@ async fn same_origin_slug_change_keeps_compatible_embedding_without_inference()
         &identity,
         &[KnowledgeEmbeddingRow {
             input: KnowledgeEmbeddingInput {
-                slug: legacy,
+                slug: previous,
                 input_fingerprint: fingerprint,
             },
             vector: &[-0.0, 0.125],
@@ -1814,8 +1814,8 @@ async fn same_origin_slug_change_keeps_compatible_embedding_without_inference()
     run().await?;
     let after = image(&BranchSnapshot::capture_observed(&corpus, None, None).await?).await?;
     let next = &after[automatic.slug()];
-    assert_eq!(text(next, 7), text(&before[legacy], 7));
-    assert_eq!(next.column(8), before[legacy].column(8));
+    assert_eq!(text(next, 7), text(&before[previous], 7));
+    assert_eq!(next.column(8), before[previous].column(8));
     assert_eq!(
         std::fs::read(f.project.owner_root().join("docs/a.md"))?,
         body.as_bytes()
@@ -1823,7 +1823,7 @@ async fn same_origin_slug_change_keeps_compatible_embedding_without_inference()
     for column in 18..23 {
         assert_eq!(
             next.column(column),
-            before[legacy].column(column),
+            before[previous].column(column),
             "semantic column {column}"
         );
     }
@@ -1843,7 +1843,7 @@ async fn same_origin_slug_change_keeps_compatible_embedding_without_inference()
         [(-0.0f32).to_bits(), 0.125f32.to_bits()]
     );
     assert!(
-        after[legacy].columns()[18..]
+        after[previous].columns()[18..]
             .iter()
             .all(|column| column.is_null(0))
     );

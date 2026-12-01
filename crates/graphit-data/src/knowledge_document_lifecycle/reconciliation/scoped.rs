@@ -520,7 +520,6 @@ async fn documentary_selection(
             &mut counts,
             || Ok(original.check()?),
         )?;
-        let batch = index::canonical_reference_batch(batch)?;
         let names = index::array::<StringArray>(&batch, 0)?;
         for row in 0..batch.num_rows() {
             before()?;

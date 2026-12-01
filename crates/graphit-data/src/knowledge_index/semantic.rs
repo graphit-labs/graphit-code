@@ -61,8 +61,6 @@ pub(crate) fn schema(dimensions: NonZeroU32) -> Result<Arc<Schema>, KnowledgeInd
 }
 
 pub(crate) fn dimensions(observed: &Schema) -> Result<Option<NonZeroU32>, KnowledgeIndexError> {
-    let observed = without_legacy_reference_field(observed);
-    let observed = observed.as_ref();
     if observed == physical_schema().as_ref() {
         return Ok(None);
     }

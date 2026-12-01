@@ -62,14 +62,15 @@ fn valid_bytes(bytes: &[u8]) -> bool {
 fn default_slug(parts: &[&str]) -> String {
     let mut hash = Sha256::new();
     hash.update(b"graphit.knowledge.default-slug.v1\0");
-    hash.update(legacy_origin(parts.iter().copied()).as_bytes());
+    hash.update(slug_seed(parts.iter().copied()).as_bytes());
     let digest = hash.finalize();
     let mut bytes = [0; 16];
     bytes.copy_from_slice(&digest[..16]);
     ulid::Ulid::from_bytes(bytes).to_string()
 }
 
-fn legacy_origin<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+/// The text a default slug hashes: each path part hex-encoded.
+fn slug_seed<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
     let mut origin = String::from("knowledge-source/t");
     for part in parts {
         origin.push('/');
@@ -95,7 +96,7 @@ pub(crate) fn is_readable_managed_origin(value: &str) -> bool {
 }
 
 impl KnowledgeSourceIdentity {
-    /// Store a readable relative origin and keep the historical default ULID.
+    /// Store a readable relative origin and derive the default ULID from the path.
     /// An authored id remains supplied literal data; the default encodes no creation time.
     /// This does not inspect a filesystem or authorize reading this path.
     pub fn from_relative_path(
@@ -143,17 +144,6 @@ impl KnowledgeSourceIdentity {
         &self.source_path
     }
 }
-fn unhex(value: &str) -> Result<Vec<u8>> {
-    if value.is_empty()
-        || !value.len().is_multiple_of(2)
-        || !value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Err(KnowledgeSourceIdentityError::InvalidManagedSourcePath);
-    }
-    hex::decode(value).map_err(|_| KnowledgeSourceIdentityError::InvalidManagedSourcePath)
-}
 /// Decode the exact reserved data class, without restoring a native capture.
 /// Unrelated origins return None; malformed reserved values are errors.
 pub fn decode_managed_knowledge_source_path(
@@ -175,21 +165,15 @@ fn parse_managed_knowledge_source_path(
     let (mode, body) = rest
         .split_once('/')
         .ok_or(KnowledgeSourceIdentityError::InvalidManagedSourcePath)?;
-    if mode != "t" && mode != "path" {
+    if mode != "path" {
         return Err(KnowledgeSourceIdentityError::InvalidManagedSourcePath);
     }
     let mut output = Vec::new();
     for part in body.split('/') {
-        let part = if mode == "t" {
-            String::from_utf8(unhex(part)?)
-                .map_err(|_| KnowledgeSourceIdentityError::InvalidManagedSourcePath)?
-        } else {
-            part.to_owned()
-        };
         if !valid_bytes(part.as_bytes()) {
             return Err(KnowledgeSourceIdentityError::InvalidManagedSourcePath);
         }
-        output.push(part);
+        output.push(part.to_owned());
     }
     Ok(Some(KnowledgeSourcePathComponents::Portable(output)))
 }
