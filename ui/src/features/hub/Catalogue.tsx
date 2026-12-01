@@ -2,7 +2,7 @@ import { useDeferredValue, useMemo } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { CheckCircle2, PackageSearch, Search, SearchX } from 'lucide-react'
-import { isContext, listingKey, matches, useCatalogue, type Listing } from '@/api/hub'
+import { isContext, listingKey, matches, useCatalogue, useHubProvider, type Listing } from '@/api/hub'
 import { BackLink } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -15,7 +15,7 @@ import { errorMessage } from '@/lib/errors'
 import { useIsDesktop } from '@/lib/use-media'
 import { cn } from '@/lib/utils'
 import { ArtifactDetail } from './ArtifactDetail'
-import { KindIcon } from './kinds'
+import { AskLive, KindIcon } from './kinds'
 import { useInstalled } from './lib'
 
 const ALL = 'all'
@@ -201,36 +201,44 @@ export function Catalogue() {
 
 function ResultRow({ listing, selected, installed, params }: { listing: Listing; selected: boolean; installed: boolean; params: URLSearchParams }) {
   const { t } = useTranslation()
+  const provider = useHubProvider()
   const next = new URLSearchParams(params)
   next.set('item', listingKey(listing))
+  // Code indexes and docs can go straight to Live search, read where they are published.
+  const askable = isContext(listing.artifact_type) ? listing.latest : undefined
   return (
-    <Link
-      to={`/hub/catalog?${next.toString()}`}
-      aria-current={selected ? 'page' : undefined}
+    <div
       className={cn(
-        'flex min-w-0 items-start gap-3 rounded-lg border bg-surface px-3 py-2.5 hover:border-border-strong',
-        'aria-[current=page]:border-accent aria-[current=page]:bg-accent-soft/50',
+        'flex min-w-0 items-start rounded-lg border bg-surface hover:border-border-strong',
+        selected && 'border-accent bg-accent-soft/50 hover:border-accent',
       )}
     >
-      <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md bg-surface-2 text-fg-muted">
-        <KindIcon kind={listing.artifact_type} className="size-4" />
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-          <span className="truncate font-medium">{listing.name}</span>
-          {installed && (
-            <Badge tone="success">
-              <CheckCircle2 />
-              {isContext(listing.artifact_type) ? t('hub.find.onMachine') : t('hub.find.installed')}
-            </Badge>
-          )}
+      <Link to={`/hub/catalog?${next.toString()}`} aria-current={selected ? 'page' : undefined} className="flex min-w-0 flex-1 items-start gap-3 rounded-lg px-3 py-2.5">
+        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md bg-surface-2 text-fg-muted">
+          <KindIcon kind={listing.artifact_type} className="size-4" />
         </span>
-        <span className="block truncate text-sm text-fg-muted">
-          {t(`hub.kind.${listing.artifact_type}`, { defaultValue: listing.artifact_type })} · {listing.publisher}
-          {listing.latest ? ` · ${listing.latest}` : ''}
+        <span className="min-w-0 flex-1">
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="truncate font-medium">{listing.name}</span>
+            {installed && (
+              <Badge tone="success">
+                <CheckCircle2 />
+                {isContext(listing.artifact_type) ? t('hub.find.onMachine') : t('hub.find.installed')}
+              </Badge>
+            )}
+          </span>
+          <span className="block truncate text-sm text-fg-muted">
+            {t(`hub.kind.${listing.artifact_type}`, { defaultValue: listing.artifact_type })} · {listing.publisher}
+            {listing.latest ? ` · ${listing.latest}` : ''}
+          </span>
+          {listing.description && <span className="mt-0.5 line-clamp-2 text-sm text-fg-subtle">{listing.description.replace(/[*_`#]/g, '')}</span>}
         </span>
-        {listing.description && <span className="mt-0.5 line-clamp-2 text-sm text-fg-subtle">{listing.description.replace(/[*_`#]/g, '')}</span>}
-      </span>
-    </Link>
+      </Link>
+      {askable && provider && (
+        <span className="p-1.5">
+          <AskLive name={listing.name} release={{ kind: listing.artifact_type, id: listing.id, version: askable, provider, producer: listing.producer }} />
+        </span>
+      )}
+    </div>
   )
 }

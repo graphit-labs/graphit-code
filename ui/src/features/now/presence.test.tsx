@@ -34,6 +34,11 @@ describe('Now in Broker mode: live presence', () => {
     expect(within(others).getByText('1 of 3 tasks done')).toBeInTheDocument()
     // An installation online with nothing in progress is listed as such.
     expect(within(others).getByText('Installation …5Y7Z9A').parentElement).toHaveTextContent('is online, with no active session.')
+    // Every installation reports the shared records; each piece of work is listed once, with
+    // the installation whose agents own it, and work of an installation that is gone is not live.
+    expect(within(live).getAllByRole('link', { name: 'Courier ETA estimates' })).toHaveLength(1)
+    expect(within(yours).queryByText('Courier ETA estimates')).not.toBeInTheDocument()
+    expect(within(live).queryByText('Stale warehouse import')).not.toBeInTheDocument()
   })
 
   it('removes a teammate’s work when their installation stops, without a reload', async () => {
@@ -44,7 +49,8 @@ describe('Now in Broker mode: live presence', () => {
 
     presence.teammateStops()
 
-    await waitFor(() => expect(within(others).queryByText('Courier ETA estimates')).not.toBeInTheDocument())
+    // Its session is still in progress in the shared store, but nobody is working on it now.
+    await waitFor(() => expect(within(live).queryByText('Courier ETA estimates')).not.toBeInTheDocument())
     expect(within(others).getByText('Installation …5Y7Z9A')).toBeInTheDocument()
     expect(within(live).getByRole('group', { name: 'You' })).toHaveTextContent('New web UI for graphit-code')
 

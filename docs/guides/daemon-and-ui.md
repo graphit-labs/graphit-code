@@ -74,7 +74,8 @@ installed, the Live page says so and names the agents that can. It never edits a
 gets Graphit's read-only tools and refused edits (see
 [Agent integration](agents-integration.md#headless-runs-live-search-ask-dream-and-role-runs)).
 Searches last until the daemon restarts. Besides projects, a search can read a Hub code index or docs
-set: *Ask with Live search* on a Hub release starts one with it picked, and a release published on
+set: *Ask with Live search* starts one with that release picked, from a Hub search result (its latest
+version), from the version you read in place, or from an installed context. A release published on
 your Broker but not installed here is read in place, without installing it. An agent connected over
 MCP can run the same job itself with the `live-search` prompt.
 
@@ -96,8 +97,11 @@ and versions in use) through a Graphit Broker.
 In the web UI, the **Working now** section of Now shows the same feed while you are signed in
 through a Broker account with presence read access to the project. Each installation whose daemon
 is signed in to the Broker publishes its active sessions and tasks; the section lists yours (this
-installation, *You*) apart from other people's (*Others*, named by their installation), with the
-tasks done, the task in progress and, when the session's record is readable here, the latest
+installation, *You*) apart from other people's (*Others*, named by their installation). When the
+installations share the project's task store on the Broker, each one reports the same records, so a
+session is listed once, with the installation whose agents own it, and a session left in progress by
+an installation that is no longer online is not listed (it stays under *Active sessions*). Each entry
+shows the tasks done, the task in progress and, when the session's record is readable here, the latest
 progress note and next step. It updates without a reload (*Live*, or *Reconnecting…* after a
 dropped connection) and an entry goes away when its session ends or its daemon stops. Other
 people's names are not shown: the Broker relays installations, not who signed them in.

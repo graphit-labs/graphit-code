@@ -862,7 +862,9 @@
       "openCode": "Read code",
       "openDocs": "Read docs",
       "askLive": "Ask with Live search",
-      "askLiveHint": "An agent answers from the installed version {{version}}, together with other systems you pick."
+      "askLiveHint": "An agent answers from the installed version {{version}}, together with other systems you pick.",
+      "askLiveAbout": "Ask Live search about {{name}}",
+      "askLivePublishedHint": "An agent answers from version {{version}}, read where it is published, together with other systems you pick. Nothing is installed."
     },
     "install": {
       "title": "Install for an agent",
