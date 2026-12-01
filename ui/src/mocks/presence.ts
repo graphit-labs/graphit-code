@@ -7,7 +7,8 @@ import { fail, projectOf, type Body } from './util'
  * per snapshot. The installations share the project's Broker task store, so each one that can
  * read it reports every record in progress: this installation's agents' session, a teammate's
  * (whose installation may stop while the record stays in progress), and a stale one of an
- * installation that is gone. Tests drive the open streams through `presence`.
+ * installation that is gone. The Broker names the person each installation belongs to; an older
+ * Broker names nobody. Tests drive the open streams through `presence`.
  */
 export const INSTANCE = { mine: '01JF2K7M9P3Q5R7S9T1V3W5X7Y', teammate: '01JF2K8N0Q4R6S8T0V2W4X6Y8Z', idle: '01JF2K9P1R5S7T9V1W3X5Y7Z9A' }
 export const TEAMMATE_AGENTS = '01JB4QR5T8Y1U4I7O0P3A6S9DF'
@@ -18,10 +19,11 @@ const GONE_AGENTS = '01JB4QS6V9Z2X5C8B1N4M7Q0WE'
 const section = <T,>(items: T[]) => ({ availability: 'available', items, total: items.length, has_more: false, error: null })
 const failed = { availability: 'failed', items: [], total: null, has_more: null, error: 'unavailable' }
 
-function instance(id: string, sessions: unknown[], tasks: unknown[], unreadable = false) {
+function instance(id: string, person: string, sessions: unknown[], tasks: unknown[], unreadable = false) {
   return {
     instance_id: id,
     version: 'main',
+    ...(state.olderBroker ? {} : { person }),
     now: {
       project_id: '',
       generated_at: ns(0),
@@ -32,7 +34,7 @@ function instance(id: string, sessions: unknown[], tasks: unknown[], unreadable 
   }
 }
 
-const initial = () => ({ teammate: true, idleUnreadable: false, failNext: 0 })
+const initial = () => ({ teammate: true, idleUnreadable: false, olderBroker: false, failNext: 0 })
 let state = initial()
 const streams = new Set<ReadableStreamDefaultController<Uint8Array>>()
 
@@ -46,10 +48,10 @@ function snapshot(body: Body) {
   ]
   const tasks = [{ id: TEAMMATE_SESSION.task, session_id: TEAMMATE_SESSION.id, title: 'Cap surge pricing per zone', owner: TEAMMATE_AGENTS, updated_at: ns(1) }]
   const instances = [
-    instance(INSTANCE.mine, sessions, tasks),
-    ...(state.teammate ? [instance(INSTANCE.teammate, sessions, tasks)] : []),
+    instance(INSTANCE.mine, 'Ana', sessions, tasks),
+    ...(state.teammate ? [instance(INSTANCE.teammate, 'Carla', sessions, tasks)] : []),
     // A third installation is online with nothing of its own in progress.
-    instance(INSTANCE.idle, sessions, tasks, state.idleUnreadable),
+    instance(INSTANCE.idle, 'Dana', sessions, tasks, state.idleUnreadable),
   ].map((i) => ({ ...i, now: { ...i.now, project_id: project } }))
   return {
     selection: body.selection,
@@ -72,6 +74,11 @@ export const presence = {
   /** The idle installation can no longer read its sessions (its store fails). */
   idleUnreadable() {
     state.idleUnreadable = true
+    this.publish()
+  },
+  /** The Broker predates naming people: instances carry no person. */
+  olderBroker() {
+    state.olderBroker = true
     this.publish()
   },
   publish() {

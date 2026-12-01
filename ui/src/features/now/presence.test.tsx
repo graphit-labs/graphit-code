@@ -29,11 +29,11 @@ describe('Now in Broker mode: live presence', () => {
 
     const others = within(live).getByRole('group', { name: 'Others' })
     expect(within(others).getByRole('link', { name: 'Courier ETA estimates' })).toBeInTheDocument()
-    expect(within(others).getByText('Agents on installation …4X6Y8Z')).toBeInTheDocument()
+    expect(within(others).getByText("Carla's agents")).toBeInTheDocument()
     expect(within(others).getByRole('link', { name: 'Cap surge pricing per zone' })).toBeInTheDocument()
     expect(within(others).getByText('1 of 3 tasks done')).toBeInTheDocument()
     // An installation online with nothing in progress is listed as such.
-    expect(within(others).getByText('Installation …5Y7Z9A').parentElement).toHaveTextContent('is online, with no active session.')
+    expect(within(others).getByText("Dana's installation").parentElement).toHaveTextContent('is online, with no active session.')
     // Every installation reports the shared records; each piece of work is listed once, with
     // the installation whose agents own it, and work of an installation that is gone is not live.
     expect(within(live).getAllByRole('link', { name: 'Courier ETA estimates' })).toHaveLength(1)
@@ -51,12 +51,25 @@ describe('Now in Broker mode: live presence', () => {
 
     // Its session is still in progress in the shared store, but nobody is working on it now.
     await waitFor(() => expect(within(live).queryByText('Courier ETA estimates')).not.toBeInTheDocument())
-    expect(within(others).getByText('Installation …5Y7Z9A')).toBeInTheDocument()
+    expect(within(others).getByText("Dana's installation")).toBeInTheDocument()
     expect(within(live).getByRole('group', { name: 'You' })).toHaveTextContent('New web UI for graphit-code')
 
     // An installation whose store fails is still shown as online, with why nothing is listed.
     presence.idleUnreadable()
     expect(await within(others).findByText(/its sessions can't be read right now/)).toBeInTheDocument()
+  })
+
+  it('names installations by id when the Broker does not name their people', async () => {
+    renderApp('/now')
+    const live = await screen.findByRole('region', { name: /Working now/ })
+    const others = await within(live).findByRole('group', { name: 'Others' })
+    expect(await within(others).findByText("Carla's agents")).toBeInTheDocument()
+
+    presence.olderBroker()
+
+    expect(await within(others).findByText('Agents on installation …4X6Y8Z')).toBeInTheDocument()
+    expect(within(others).getByText('Installation …5Y7Z9A').parentElement).toHaveTextContent('is online, with no active session.')
+    expect(within(live).getByRole('group', { name: 'You' })).toHaveTextContent('Your agents')
   })
 
   it('says it is reconnecting when the stream fails, then goes live again', async () => {
