@@ -22,7 +22,7 @@ fn out(value: Value) {
     stdout.flush().expect("flush");
 }
 
-fn main() {
+pub fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     log(json!({
         "args": args,
@@ -131,10 +131,18 @@ fn pi() {
 fn acp() {
     let input = io::stdin();
     let mut lines = input.lock().lines();
+    // `$FAKE_AGENT_MODEL` adds one more model to the offer.
+    let mut offered = vec![
+        json!({"value": "fast", "name": "Fast"}),
+        json!({"value": "deep", "name": "Deep"}),
+    ];
+    if let Ok(extra) = std::env::var("FAKE_AGENT_MODEL") {
+        offered.push(json!({"value": extra, "name": extra}));
+    }
     let options = json!([{
         "id": "model", "name": "Model", "category": "model", "type": "select",
         "currentValue": "fast",
-        "options": [{"value": "fast", "name": "Fast"}, {"value": "deep", "name": "Deep"}],
+        "options": offered,
     }]);
     let modes = json!({"currentModeId": "agent", "availableModes": [
         {"id": "agent", "name": "Agent"}, {"id": "ask", "name": "Ask"}]});

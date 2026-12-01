@@ -84,7 +84,6 @@ pub(super) async fn run(
     let mut stderr = child.stderr.take();
     let (events, mut received) = mpsc::unbounded_channel();
     let prompting = AtomicBool::new(false);
-    let prompt = prefaced(launch, prompt);
     let client = Client
         .builder()
         .on_receive_notification(
@@ -229,7 +228,8 @@ async fn session(
             let loaded = connection
                 .send_request(
                     LoadSessionRequest::new(id.clone(), &launch.cwd)
-                        .mcp_servers(mcp_servers(launch)),
+                        .mcp_servers(mcp_servers(launch))
+                        .meta(vendor_meta(launch)),
                 )
                 .block_task()
                 .await?;
@@ -237,7 +237,11 @@ async fn session(
         }
         None => {
             let created = connection
-                .send_request(NewSessionRequest::new(&launch.cwd).mcp_servers(mcp_servers(launch)))
+                .send_request(
+                    NewSessionRequest::new(&launch.cwd)
+                        .mcp_servers(mcp_servers(launch))
+                        .meta(vendor_meta(launch)),
+                )
                 .block_task()
                 .await?;
             (created.session_id, created.modes, created.config_options)
@@ -270,9 +274,17 @@ async fn session(
     if launch.access == Access::ReadOnly {
         wanted.extend(READ_ONLY_MODES);
     }
+    let mut profiled = launch.binding == NativeBinding::KiroV3 && launch.agent.is_some();
     if !wanted.is_empty() {
-        select_mode(&connection, &id, modes.as_ref(), &options, &wanted).await?;
+        let selected = select_mode(&connection, &id, modes.as_ref(), &options, &wanted).await?;
+        profiled |= selected && launch.agent.is_some();
     }
+    // A selected profile or mode carries the role's instructions; otherwise they lead the prompt.
+    let prompt = if profiled {
+        prompt.to_owned()
+    } else {
+        prefaced(launch, prompt)
+    };
     prompting.store(true, Ordering::Release);
     let response = connection
         .send_request(PromptRequest::new(
@@ -282,6 +294,26 @@ async fn session(
         .block_task()
         .await?;
     Ok(response.stop_reason)
+}
+
+/// Kiro V3 selects the agent profile and model in `_meta.kiro` of `session/new` and
+/// `session/load`, Kiro's documented ACP extension; other agents get no vendor metadata.
+fn vendor_meta(launch: &Launch) -> Option<agent_client_protocol::schema::v1::Meta> {
+    if launch.binding != NativeBinding::KiroV3 {
+        return None;
+    }
+    let mut kiro = serde_json::Map::new();
+    if let Some(agent) = &launch.agent {
+        kiro.insert("modeId".into(), agent.as_str().into());
+    }
+    if let Some(model) = &launch.model {
+        kiro.insert("modelId".into(), model.as_str().into());
+    }
+    (!kiro.is_empty()).then(|| {
+        let mut meta = serde_json::Map::new();
+        meta.insert("kiro".into(), serde_json::Value::Object(kiro));
+        meta
+    })
 }
 
 /// Pick the first wanted mode the agent offers, as a session mode or a mode config option.

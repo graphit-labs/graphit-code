@@ -487,6 +487,7 @@ async fn run_turn(
     match result {
         Ok(_) => (TurnOutcome::Completed, None, native),
         Err(error) => {
+            tracing::warn!(agent = session.binding.as_str(), %error, "Live turn failed");
             let code = match error {
                 agent::Error::TimedOut => FailureCode::Deadline,
                 agent::Error::Cancelled => FailureCode::Cancelled,

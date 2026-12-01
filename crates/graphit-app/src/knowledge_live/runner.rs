@@ -207,6 +207,9 @@ impl LiveSessionService {
             .session()
             .map(str::to_owned)
             .or(native_session.map(|id| id.to_string()));
+        if let Err(error) = &result {
+            tracing::warn!(agent = service.binding().as_str(), %error, "Live turn failed");
+        }
         let error = match &result {
             Ok(_) => sink.finish().err().map(|error| io_failure(error.kind())),
             Err(agent::Error::Limit) => Some(FailureCode::Limit),

@@ -324,7 +324,7 @@ pub(crate) async fn execute_admitted(
     if let Err(error) = input.validate(retrieval.content) {
         return failure(error);
     }
-    if input.model.len() > retrieval.content.max_scalar_bytes {
+    if input.model.len() > retrieval.content.max_scalar_bytes.min(4096) {
         return failure("Knowledge Ask model id limit");
     }
     let question = crate::knowledge_question::question_limits();
@@ -493,6 +493,10 @@ struct AskProgress<'a, 's> {
 impl Sink for AskProgress<'_, '_> {
     async fn event(&mut self, event: Event) -> io::Result<()> {
         check_read(self.original, self.admission).map_err(|_| io::ErrorKind::PermissionDenied)?;
+        // The agent's native session stays private to Graphit.
+        if matches!(event, Event::Session { .. }) {
+            return Ok(());
+        }
         self.progress
             .emit(&json!({"agent": self.agent, "event": event}), self.original)
             .await

@@ -1017,6 +1017,7 @@ mod tests {
                 "memory_get",
                 "memory_save",
                 "memory_delete",
+                "dream_apply",
                 "task_find",
                 "task_get",
                 "task_save",

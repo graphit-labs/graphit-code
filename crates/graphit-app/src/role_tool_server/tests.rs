@@ -1377,7 +1377,7 @@ async fn run_owned_acp_cancel_closes_current_run_and_preserves_sibling() {
         serving.await.unwrap().unwrap();
         panic!("ACP child prompt phase failed: {error:?}");
     }
-    assert!(execution.native.is_some());
+    assert!(execution.cause.is_some(), "a cancelled run reports why");
     assert!(execution.outcome.run_closed);
     assert!(execution.residual.is_none());
     assert!(execution.outcome.answer.is_none());

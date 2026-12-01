@@ -264,6 +264,11 @@ fn browser_ask(args: &[String]) -> Result<u8, Box<dyn std::error::Error>> {
     }
     let mut stdout = io::stdout().lock();
     writeln!(stdout, "{}", json!({"type":"turn.started"}))?;
+    writeln!(
+        stdout,
+        "{}",
+        json!({"type":"item.completed","item":{"id":"r","type":"reasoning","text":"reading the pages"}})
+    )?;
     stdout.flush()?;
     if matches!(case.mode, BrowserAskMode::Hold) {
         loop {

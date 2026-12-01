@@ -225,8 +225,16 @@ impl Peer {
         self.check(tampered.is_some() || status.success())
     }
     async fn acp(&mut self, args: &[String]) -> io::Result<()> {
-        self.stage = "opencode-argv";
-        self.check(args == ["acp"])?;
+        self.stage = "acp-argv";
+        let binding = self.binding()?.to_owned();
+        let expected: &[&str] = match binding.as_str() {
+            "qwen" => &["--acp"],
+            _ => &["acp"],
+        };
+        self.check(args == expected)?;
+        if binding != "opencode" {
+            return self.acp_session(None).await;
+        }
         self.stage = "opencode-profile-path";
         let directory = Path::new(".opencode/agents");
         let mut profiles = fs::read_dir(directory)?
@@ -270,6 +278,13 @@ impl Peer {
                 && frontmatter.contains("execute")
                 && frontmatter.contains(&format!("{namespace}_*")),
         )?;
+        let name = name.to_owned();
+        self.acp_session(Some(&name)).await
+    }
+    /// One ACP role session. With a profile `name` (OpenCode) the role must be selected as the
+    /// mode; every agent must select the case's model when there is one.
+    async fn acp_session(&mut self, profile: Option<&str>) -> io::Result<()> {
+        let name = profile.unwrap_or("default");
         let mut mode = "build".to_owned();
         let mut model = "provider/default".to_owned();
         let mut selected_mode = false;
@@ -311,7 +326,10 @@ impl Peer {
                 }
                 Some("session/prompt") => {
                     self.stage = "session/prompt";
-                    self.check(selected_mode && selected_model)?;
+                    self.check(
+                        (selected_mode || profile.is_none())
+                            && (selected_model || self.case["model"].is_null()),
+                    )?;
                     let prompt: String = params["prompt"]
                         .as_array()
                         .ok_or(io::ErrorKind::InvalidData)?
@@ -319,6 +337,11 @@ impl Peer {
                         .filter(|item| item["type"] == "text")
                         .filter_map(|item| item["text"].as_str())
                         .collect();
+                    // Without a selected profile the role's instructions lead the prompt.
+                    let prompt = match prompt.rsplit_once("\n\n---\n\n") {
+                        Some((_, text)) if !selected_mode => text.to_owned(),
+                        _ => prompt,
+                    };
                     self.prompt(&prompt)?;
                     self.authority().await?;
                     write_json(&mut output,&json!({"jsonrpc":"2.0","method":"session/update",
@@ -345,144 +368,70 @@ impl Peer {
         let mut input = String::new();
         let text = match self.binding()? {
             "codex" => {
+                // exec --json --skip-git-repo-check --sandbox workspace-write [--model M]
+                // -c developer_instructions=… -c mcp_servers.graphit.{command,args,env}=… -
                 self.check(
                     args.starts_with(&[
                         "exec".into(),
                         "--json".into(),
                         "--skip-git-repo-check".into(),
+                        "--sandbox".into(),
+                        "workspace-write".into(),
                     ]) && args.last().map(String::as_str) == Some("-"),
                 )?;
-                let mut rest = &args[3..args.len() - 1];
+                let mut rest = &args[5..args.len() - 1];
+                self.check(
+                    rest.starts_with(
+                        &expected_model
+                            .iter()
+                            .map(|v| v.to_string())
+                            .collect::<Vec<_>>(),
+                    ),
+                )?;
+                rest = &rest[expected_model.len()..];
                 let mut settings = std::collections::HashMap::new();
                 while rest.first().map(String::as_str) == Some("-c") {
                     let (key, value) = rest
                         .get(1)
                         .and_then(|value| value.split_once('='))
                         .ok_or(io::ErrorKind::InvalidData)?;
-                    settings.insert(key, serde_json::from_str::<Value>(value)?);
+                    settings.insert(key, value.to_owned());
                     rest = &rest[2..];
                 }
-                self.check(
-                    rest == expected_model
-                        && settings
-                            .get("developer_instructions")
-                            .and_then(Value::as_str)
-                            .is_some_and(|body| {
-                                body.contains(self.case["role"].as_str().unwrap_or(""))
-                            }),
-                )?;
-                self.check(
-                    settings.get("features.shell_tool") == Some(&json!(false))
-                        && !settings.contains_key("sandbox_mode"),
-                )?;
-                tokio::io::AsyncReadExt::read_to_string(&mut tokio::io::stdin(), &mut input)
-                    .await?;
-                input
-            }
-            "claude" | "antigravity" => {
-                let prefix: &[&str] = if self.binding()? == "claude" {
-                    &[
-                        "--print",
-                        "--output-format",
-                        "stream-json",
-                        "--verbose",
-                        "--include-partial-messages",
-                        "--agent",
-                    ]
-                } else {
-                    &[
-                        "--print",
-                        "--input-format",
-                        "stream-json",
-                        "--output-format",
-                        "stream-json",
-                        "--agent",
-                    ]
-                };
-                self.check(
-                    args.starts_with(
-                        &prefix
-                            .iter()
-                            .map(|value| value.to_string())
-                            .collect::<Vec<_>>(),
-                    ),
-                )?;
-                self.profile(args.get(prefix.len()).ok_or(io::ErrorKind::InvalidData)?)?;
-                self.check(args[prefix.len() + 1..] == expected_model)?;
-                tokio::io::AsyncReadExt::read_to_string(&mut tokio::io::stdin(), &mut input)
-                    .await?;
-                if self.binding()? == "antigravity" {
-                    let record: Value = serde_json::from_str(&input)?;
-                    self.check(record["event"] == "user")?;
-                    self.string(&record["message"]["content"])?.into()
-                } else {
-                    input
-                }
-            }
-            "cursor" => {
-                let mut expected = vec!["--print", "--output-format", "stream-json"];
-                expected.extend(expected_model);
-                self.check(args[..args.len() - 1] == expected)?;
-                let text = args.last().ok_or(io::ErrorKind::InvalidData)?;
-                let body = text
-                    .strip_suffix(PROMPT)
-                    .ok_or(io::ErrorKind::InvalidData)?;
-                self.check(body.contains(self.role()?))?;
-                PROMPT.into()
-            }
-            "qwen" => {
-                let prefix = [
-                    "--input-format",
-                    "text",
-                    "--output-format",
-                    "stream-json",
-                    "--include-partial-messages",
-                    "--system-prompt",
-                ];
-                self.check(args.starts_with(&prefix.map(str::to_owned)))?;
-                self.check(
-                    args.get(prefix.len()).is_some_and(|body| {
-                        body.contains(self.case["role"].as_str().unwrap_or(""))
-                    }) && args[prefix.len() + 1..] == expected_model,
-                )?;
-                tokio::io::AsyncReadExt::read_to_string(&mut tokio::io::stdin(), &mut input)
-                    .await?;
-                input
-            }
-            "kimi" => {
-                self.check(args.first().map(String::as_str) == Some("--agent-file"))?;
-                let path = Path::new(args.get(1).ok_or(io::ErrorKind::InvalidData)?);
-                self.check(
-                    path.is_absolute()
-                        && path.parent()
-                            == Some(std::env::current_dir()?.join(".kimi-code/agents").as_path())
-                        && path.extension().is_some_and(|ext| ext == "md"),
-                )?;
-                let body = self.profile(
-                    path.file_stem()
-                        .and_then(|name| name.to_str())
+                self.check(rest.is_empty())?;
+                let instructions: Value = serde_json::from_str(
+                    settings
+                        .get("developer_instructions")
                         .ok_or(io::ErrorKind::InvalidData)?,
                 )?;
                 self.check(
-                    body.starts_with("---\n")
-                        && ["Read", "Grep", "Glob", "mcp__"]
-                            .iter()
-                            .all(|token| body.contains(token)),
+                    instructions.as_str().is_some_and(|body| {
+                        body.contains(self.case["role"].as_str().unwrap_or(""))
+                    }) && settings
+                        .get("mcp_servers.graphit.args")
+                        .is_some_and(|value| value.contains("--role")),
                 )?;
-                let mut expected = vec!["--output-format", "stream-json"];
-                if let Some(value) = model {
-                    expected.extend(["-m", value]);
-                }
-                expected.push("-p");
-                self.check(args[2..args.len() - 1] == expected)?;
                 tokio::io::AsyncReadExt::read_to_string(&mut tokio::io::stdin(), &mut input)
                     .await?;
-                self.check(input.is_empty())?;
-                fs::write(
-                    self.directory.join("native.pid"),
-                    std::process::id().to_string(),
+                input
+            }
+            "claude" => {
+                let prefix = ["-p", "--output-format", "stream-json", "--verbose"];
+                self.check(args.starts_with(&prefix.map(str::to_owned)))?;
+                let after = |flag: &str| {
+                    args.iter()
+                        .position(|arg| arg == flag)
+                        .and_then(|index| args.get(index + 1))
+                };
+                self.profile(after("--agent").ok_or(io::ErrorKind::InvalidData)?)?;
+                self.check(
+                    after("--model").map(String::as_str) == model
+                        && after("--permission-mode").map(String::as_str) == Some("acceptEdits")
+                        && after("--mcp-config").is_some_and(|config| config.contains("--role")),
                 )?;
-                args.last().ok_or(io::ErrorKind::InvalidData)?.clone()
+                tokio::io::AsyncReadExt::read_to_string(&mut tokio::io::stdin(), &mut input)
+                    .await?;
+                input
             }
             _ => return Err(io::ErrorKind::InvalidData.into()),
         };
@@ -507,19 +456,6 @@ impl Peer {
                     json!({"type":"turn.started"}),
                     json!({"type":"item.completed","item":{"id":"native-role","type":"agent_message","text":ANSWER}}),
                     json!({"type":"turn.completed","usage":{"input_tokens":8,"cached_input_tokens":2,"output_tokens":3,"reasoning_output_tokens":1}}),
-                ] {
-                    write_json(&mut output, &value).await?;
-                }
-            }
-            "antigravity" => {
-                write_json(&mut output,&json!({"event":"init","conversation_id":"native-role","init":{"model":observed}})).await?;
-                write_json(&mut output,&json!({"event":"result","result":{"conversation_id":"native-role","status":"SUCCESS","response":ANSWER}})).await?;
-            }
-            "kimi" => {
-                for value in [
-                    json!({"role":"tool","tool_call_id":"native-source","content":"excluded tool answer"}),
-                    json!({"role":"assistant","content":"actual executable "}),
-                    json!({"role":"assistant","content":"Role payload"}),
                 ] {
                     write_json(&mut output, &value).await?;
                 }
@@ -661,7 +597,10 @@ async fn main() {
     }
     let result = if peer.case["fixture"].is_string() {
         peer.kiro(&args).await
-    } else if peer.binding().ok() == Some("opencode") {
+    } else if matches!(
+        peer.binding().ok(),
+        Some("opencode" | "cursor" | "qwen" | "antigravity" | "kimi")
+    ) {
         peer.acp(&args).await
     } else {
         peer.cli(&args).await

@@ -105,7 +105,8 @@ async fn live_catalog_uses_exact_installed_metadata_and_fresh_independent_projec
     );
     assert!(body["bindings"][0].get("preview").is_none());
     assert_eq!(body["bindings"][0]["available"], false);
-    assert_eq!(body["bindings"][0]["model_selection"], "explicit");
+    assert_eq!(body["bindings"][0]["models"], json!([]));
+    assert_eq!(body["bindings"][0]["unavailable"], "agent_not_installed");
     let installed = body["entries"]
         .as_array()
         .unwrap()

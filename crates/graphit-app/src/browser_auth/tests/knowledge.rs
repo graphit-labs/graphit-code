@@ -771,7 +771,7 @@ async fn browser_ask_streams_native_events_and_selected_pages_without_userinfo()
         .expect("streamed native progress");
     let terminal = text.find("event: final").expect("native terminal");
     assert!(progress < terminal);
-    assert!(text.contains("turn.started"));
+    assert!(text.contains(r#""type":"thinking""#), "{text}");
     assert_eq!(
         final_ask(&text),
         json!({"answer":"observed browser answer","sources":["Paris"]})
@@ -888,7 +888,7 @@ async fn browser_ask_disconnect_cancels_same_request_and_task_shutdown_joins_chi
     assert!(
         std::str::from_utf8(&chunk)
             .unwrap()
-            .contains("turn.started")
+            .contains(r#""type":"thinking""#)
     );
     let child: u32 = std::fs::read_to_string(&pid).unwrap().parse().unwrap();
     assert!(std::path::Path::new(&format!("/proc/{child}")).exists());

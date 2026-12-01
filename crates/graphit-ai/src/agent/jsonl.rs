@@ -209,6 +209,13 @@ pub(super) async fn run(
     if let Some(message) = decoder.error {
         return Err(Error::Agent(message));
     }
+    // A Codex turn ends with `turn.completed`; without it the turn was cut short.
+    if protocol == Protocol::CodexJson && !decoder.completed {
+        return Err(Error::Agent(stderr_tail(
+            &lines.stderr,
+            "the turn ended without completing",
+        )));
+    }
     if !status.success() {
         return Err(Error::Agent(stderr_tail(
             &lines.stderr,
@@ -296,6 +303,8 @@ pub(super) struct Decoder {
     /// The final answer when the protocol reports one (Claude `result`).
     pub result: Option<String>,
     pub error: Option<String>,
+    /// Codex reported `turn.completed`.
+    pub completed: bool,
 }
 impl Decoder {
     pub(super) fn new(protocol: Protocol) -> Self {
@@ -305,6 +314,7 @@ impl Decoder {
             text: String::new(),
             result: None,
             error: None,
+            completed: false,
         }
     }
     fn session(&mut self, id: Option<&str>) -> Option<Event> {
@@ -430,6 +440,10 @@ impl Decoder {
                 is_error: item["exit_code"].as_i64().is_some_and(|code| code != 0),
                 output: item["aggregated_output"].clone(),
             }],
+            (Some("turn.completed"), _) => {
+                self.completed = true;
+                Vec::new()
+            }
             (Some("turn.failed"), _) => {
                 self.error = Some(text(&value["error"]["message"]));
                 Vec::new()

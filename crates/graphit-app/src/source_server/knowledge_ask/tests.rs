@@ -274,7 +274,7 @@ assert os.path.basename(os.getcwd()) == 'project'
 print('{{"type":"thread.started","thread_id":"t"}}',flush=True)
 print('{{"type":"turn.started"}}',flush=True)
 print('{{"type":"item.completed","item":{{"id":"i","type":"agent_message","text":"actual β [[Paris]]"}}}}',flush=True)
-print('{{"type":"item.completed","item":{{"id":"outer","type":"mcp_tool_call","server":"fixture","tool":"fixture","arguments":{{}},"result":{{"content":[1234567890123456789012345678901234567890]}},"status":"completed"}}}}',flush=True)
+print('{{"type":"item.completed","item":{{"id":"outer","type":"mcp_tool_call","server":"fixture","tool":"fixture","arguments":{{}},"result":{{"content":["fixture tool output"]}},"status":"completed"}}}}',flush=True)
 s=socket.create_connection(('127.0.0.1',{port}));s.recv(1);s.close()
 print('{{"type":"turn.completed","usage":{{"input_tokens":8,"cached_input_tokens":1,"output_tokens":3,"reasoning_output_tokens":2,"cache_write_input_tokens":0}}}}',flush=True)
 "#
@@ -295,9 +295,9 @@ print('{{"type":"turn.completed","usage":{{"input_tokens":8,"cached_input_tokens
         let observed = std::panic::AssertUnwindSafe(async {
             let request = client.call_tool(params);
             tokio::pin!(request);
-            // The agent's events: its session, the text, then the tool result.
-            let mut notifications = Vec::with_capacity(3);
-            for _ in 0..3 {
+            // The agent's events: the text, then the tool result (its session stays private).
+            let mut notifications = Vec::with_capacity(2);
+            for _ in 0..2 {
                 notifications.push(tokio::select! {
                     event = rx.recv() => event.expect("native progress before child EOF"),
                     result = &mut request => panic!(
@@ -312,10 +312,9 @@ print('{{"type":"turn.completed","usage":{{"input_tokens":8,"cached_input_tokens
                 .into_iter()
                 .map(|n| n.message.unwrap())
                 .collect();
-            assert!(messages[0].contains(r#""type":"session""#), "{messages:?}");
-            assert!(messages[1].contains("actual β [[Paris]]"), "{messages:?}");
-            assert!(messages[1].contains(r#""agent":"codex""#), "{messages:?}");
-            assert!(messages[2].contains("1234567890123456789012345678901234567890"));
+            assert!(messages[0].contains("actual β [[Paris]]"), "{messages:?}");
+            assert!(messages[0].contains(r#""agent":"codex""#), "{messages:?}");
+            assert!(messages[1].contains("fixture tool output"), "{messages:?}");
             let mut stream = tokio::task::spawn_blocking(move || gate.accept().unwrap().0)
                 .await
                 .unwrap();
@@ -512,7 +511,7 @@ else:
         let (client, served) = client(&server, &raw, ()).await;
         // The agent's own words, or what went wrong with its output.
         for (query, expected) in [
-            ("malformed", "no answer"),
+            ("malformed", "without completing"),
             ("provider", "actual provider failure"),
             ("negative", "no answer"),
             ("nonzero", "not signed in"),

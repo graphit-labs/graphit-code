@@ -38,6 +38,7 @@ impl NativeHarness {
                 directory.path().as_os_str().to_owned(),
             ),
             ("FAKE_AGENT".into(), mode.into()),
+            ("FAKE_AGENT_MODEL".into(), "fixture-model".into()),
             ("FAKE_AGENT_LOG".into(), journal.as_os_str().to_owned()),
         ];
         let availability =
