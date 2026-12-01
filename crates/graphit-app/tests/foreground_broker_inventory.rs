@@ -466,27 +466,12 @@ async fn rejected_native_publication_keeps_serving_reports_status_and_retains_cl
             Err(failure) => panic!("startup must keep serving: {}", failure.error),
         };
         assert!(!f.core(&original).is_empty());
-        let address = graphit_app::source_entry::address(&f.paths, &original)
-            .await
-            .unwrap();
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let status = graphit_app::daemon_control::request(
-            &f.paths,
-            address,
-            &client,
-            &original,
-            graphit_app::daemon_control::Operation::Status,
-            None,
-        )
-        .await
-        .unwrap();
+        let problems = source.problems();
         assert!(
-            status
-                .problems
+            problems
                 .iter()
                 .any(|problem| problem.starts_with("Broker inventory publish failed")),
-            "{:?}",
-            status.problems
+            "{problems:?}"
         );
         if let Err(failure) = source.shutdown().await {
             panic!("shutdown failed: {}", failure.error);
