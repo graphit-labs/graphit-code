@@ -626,3 +626,45 @@ fn resolve_finds_the_first_installed_executable() {
         None
     );
 }
+
+/// Startup and model listing against the agent CLIs installed on this machine, with a scratch
+/// HOME (no model calls). Run with `GRAPHIT_AGENT_PROBE_HOME=<dir> … -- --ignored real_clis`.
+#[tokio::test]
+#[ignore = "needs installed agent CLIs"]
+async fn real_clis_start_and_list_models() {
+    let home = std::env::var_os("GRAPHIT_AGENT_PROBE_HOME").expect("scratch HOME");
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let environment: Vec<(OsString, OsString)> =
+        vec![("HOME".into(), home.clone()), ("PATH".into(), path)];
+    let cwd = PathBuf::from(&home);
+    for binding in [
+        NativeBinding::Claude,
+        NativeBinding::Codex,
+        NativeBinding::Cursor,
+        NativeBinding::Antigravity,
+        NativeBinding::KiroV3,
+        NativeBinding::OpenCode,
+    ] {
+        let Some(program) = agent::resolve(binding, &environment, &cwd) else {
+            println!("{binding:?}: not installed");
+            continue;
+        };
+        let original = SnapshotContext::new(
+            Instant::now() + Duration::from_secs(40),
+            Cancellation::default(),
+        );
+        match agent::models(binding, &program, &cwd, &environment, limits(), &original).await {
+            Ok(models) => println!(
+                "{binding:?} ({}): {} models, first {:?}",
+                program.display(),
+                models.len(),
+                models
+                    .iter()
+                    .take(3)
+                    .map(|m| m.id.as_str())
+                    .collect::<Vec<_>>()
+            ),
+            Err(error) => println!("{binding:?} ({}): {error}", program.display()),
+        }
+    }
+}
