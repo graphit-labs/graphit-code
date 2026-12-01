@@ -31,6 +31,22 @@ export function useBinding() {
   ] as const
 }
 
+/** One Hub release to search with Live. With `provider` and `producer` it is read where it is published. */
+export type LiveRelease = { kind: string; id: string; version: string; provider?: string | null; producer?: string | null }
+
+/**
+ * Live search's handoff for a release: `/live?hub=<kind>:<id>@<version>`, plus the provider and
+ * producer that publish it, so Live can read it whether or not it is installed here.
+ */
+export function liveHref({ kind, id, version, provider, producer }: LiveRelease): string {
+  const params = new URLSearchParams({ hub: `${kind}:${id}@${version}` })
+  if (provider && producer) {
+    params.set('provider', provider)
+    params.set('producer', producer)
+  }
+  return `/live?${params.toString()}`
+}
+
 /** What this project and this machine already have, to mark results and offer Update. */
 export type Installed = ReturnType<typeof useInstalled>
 

@@ -1,7 +1,6 @@
 import { useState } from 'react'
-import { Link } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { BookOpenText, ChevronDown, Download, EyeOff, MessagesSquare, RefreshCw, Terminal } from 'lucide-react'
+import { BookOpenText, ChevronDown, Download, EyeOff, RefreshCw, Terminal } from 'lucide-react'
 import { agentOf, isContext, useHubActions, useHubProvider, useProjectScope, usePublish, useRemoteFile, type Listing } from '@/api/hub'
 import { useFeature } from '@/api/queries'
 import type { InstalledFile, InstalledLibrary } from '@/api/schemas'
@@ -18,7 +17,7 @@ import { useToast } from '@/components/ui/toast'
 import { errorMessage } from '@/lib/errors'
 import { ContextReader } from './ContextReader'
 import { FileView } from './FileView'
-import { BindingSelect, KindBadge } from './kinds'
+import { AskLive, BindingSelect, KindBadge } from './kinds'
 import { mainFile, publishError, useBinding, type Installed } from './lib'
 
 /**
@@ -89,12 +88,15 @@ export function ArtifactDetail({ listing, installed }: { listing: Listing; insta
       {context ? (
         <>
           <section aria-labelledby="hub-read-title" className="grid gap-3">
-            <div>
-              <h3 id="hub-read-title" className="flex items-center gap-2 font-semibold">
-                <BookOpenText aria-hidden className="size-4 text-fg-subtle" />
-                {listing.artifact_type === 'ast' ? t('hub.read.codeTitle') : t('hub.read.docsTitle')}
-              </h3>
-              <p className="text-sm text-fg-muted">{t('hub.read.inPlace')}</p>
+            <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
+              <div className="min-w-0 flex-1 basis-56">
+                <h3 id="hub-read-title" className="flex items-center gap-2 font-semibold">
+                  <BookOpenText aria-hidden className="size-4 text-fg-subtle" />
+                  {listing.artifact_type === 'ast' ? t('hub.read.codeTitle') : t('hub.read.docsTitle')}
+                </h3>
+                <p className="text-sm text-fg-muted">{t('hub.read.inPlace')}</p>
+              </div>
+              <AskPublished listing={listing} version={version} installed={installed.library(listing)} />
             </div>
             <ReadPublished listing={listing} version={version} />
           </section>
@@ -115,6 +117,22 @@ export function ArtifactDetail({ listing, installed }: { listing: Listing; insta
   )
 }
 
+/** Live search over the chosen version: the installed copy when it is this one, else read where it is published. */
+function AskPublished({ listing, version, installed }: { listing: Listing; version: string; installed: InstalledLibrary | undefined }) {
+  const { t } = useTranslation()
+  const provider = useHubProvider()
+  const live = useFeature('live')
+  if (!live || !provider || !version) return null
+  return (
+    <div className="grid max-w-sm gap-1">
+      <div>
+        <AskLive release={{ kind: listing.artifact_type, id: listing.id, version, provider, producer: listing.producer }} />
+      </div>
+      <p className="text-xs text-fg-muted">{installed?.version === version ? t('hub.read.askLiveHint', { version }) : t('hub.read.askLivePublishedHint', { version })}</p>
+    </div>
+  )
+}
+
 function ReadPublished({ listing, version }: { listing: Listing; version: string }) {
   const provider = useHubProvider()
   if (!provider || !version || !isContext(listing.artifact_type)) return null
@@ -130,7 +148,6 @@ function ReadPublished({ listing, version }: { listing: Listing; version: string
 function InstallContext({ listing, version, installed }: { listing: Listing; version: string; installed: InstalledLibrary | undefined }) {
   const { t } = useTranslation()
   const provider = useHubProvider()
-  const live = useFeature('live')
   const command = `graphit hub install-native --provider ${provider ?? '<provider>'} --producer ${listing.producer} --kind ${listing.artifact_type} --id ${listing.id} --version ${version}`
   return (
     <Card className="grid gap-2 p-4">
@@ -143,17 +160,6 @@ function InstallContext({ listing, version, installed }: { listing: Listing; ver
         <code className="min-w-0 flex-1 break-all font-mono text-xs">{command}</code>
         <CopyButton value={command} label={t('hub.detail.copyCommand')} />
       </div>
-      {installed && live && (
-        <div>
-          <Button asChild size="sm" variant="secondary">
-            <Link to={`/live?hub=${encodeURIComponent(`${installed.artifact_type}:${installed.id}@${installed.version}`)}`}>
-              <MessagesSquare />
-              {t('hub.read.askLive')}
-            </Link>
-          </Button>
-          <p className="mt-1 text-sm text-fg-muted">{t('hub.read.askLiveHint', { version: installed.version })}</p>
-        </div>
-      )}
     </Card>
   )
 }

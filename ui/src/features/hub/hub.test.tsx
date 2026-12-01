@@ -18,7 +18,8 @@ function spy(path: string) {
 
 async function openResult(name: RegExp) {
   const results = await screen.findByRole('list', { name: 'Shared artifacts' })
-  await userEvent.setup().click(await within(results).findByRole('link', { name }))
+  // The row itself; code indexes and docs also have an "Ask Live search about …" link.
+  await userEvent.setup().click((await within(results).findAllByRole('link', { name }))[0]!)
   return screen.findByRole('article', { name: name })
 }
 
@@ -36,7 +37,7 @@ describe('Hub: find', () => {
 
     await user.type(screen.getByRole('searchbox', { name: /Search skills/ }), 'refund')
     await waitFor(() => expect(within(results).queryByRole('link', { name: /Review/ })).not.toBeInTheDocument())
-    expect(within(results).getByRole('link', { name: /Payments handbook/ })).toBeInTheDocument()
+    expect(within(results).getByRole('link', { name: /^Payments handbook/ })).toBeInTheDocument()
 
     await user.clear(screen.getByRole('searchbox', { name: /Search skills/ }))
     await user.type(screen.getByRole('searchbox', { name: /Search skills/ }), 'zzz')
@@ -59,6 +60,27 @@ describe('Hub: find', () => {
     })
     // Installing it for every project is one copyable command.
     expect(within(detail).getByText(/graphit hub install-native --provider organization-broker/)).toBeInTheDocument()
+  })
+
+  it('hands a published code index or docs set to Live search without installing it', async () => {
+    const user = userEvent.setup()
+    const published = '&provider=organization-broker&producer=01JH0P1A2B3C4D5E6F7G8H9JKN'
+    renderApp('/hub/catalog')
+    const results = await screen.findByRole('list', { name: 'Shared artifacts' })
+    // Straight from a result, at its latest version; files such as skills have no Live link.
+    expect(await within(results).findByRole('link', { name: 'Ask Live search about Payments code' })).toHaveAttribute('href', `/live?hub=ast%3Apayments-code%402026.11.1${published}`)
+    expect(within(results).getByRole('link', { name: 'Ask Live search about Payments handbook' })).toHaveAttribute('href', `/live?hub=knowledge%3Apayments-handbook%403${published}`)
+    expect(within(results).queryByRole('link', { name: /Ask Live search about Release checklist/ })).not.toBeInTheDocument()
+
+    // And from the version read in place.
+    const detail = await openResult(/Payments handbook/)
+    await user.click(within(detail).getByRole('combobox', { name: 'Version' }))
+    await user.click(await screen.findByRole('option', { name: '2' }))
+    expect(within(detail).getByRole('link', { name: 'Ask with Live search' })).toHaveAttribute('href', `/live?hub=knowledge%3Apayments-handbook%402${published}`)
+    expect(within(detail).getByText(/read where it is published/)).toBeInTheDocument()
+    await user.click(within(detail).getByRole('link', { name: 'Ask with Live search' }))
+    const sources = await screen.findByRole('group', { name: 'Systems to search' })
+    expect(within(sources).getByRole('checkbox', { name: /payments-handbook/ })).toBeChecked()
   })
 
   it('reads published docs and follows links between their pages', async () => {
@@ -172,7 +194,10 @@ describe('Hub: installed', () => {
     expect(await screen.findByText(/Hub cache, shared by every project/)).toBeInTheDocument()
     const libraries = await screen.findByRole('list', { name: 'Code indexes, docs and languages' })
     // An installed context can also be searched by an agent with Live search.
-    expect(within(libraries).getAllByRole('link', { name: 'Ask with Live search' })[0]).toHaveAttribute('href', '/live?hub=ast%3Atokio%401.48.0')
+    expect(within(libraries).getAllByRole('link', { name: 'Ask with Live search' })[0]).toHaveAttribute(
+      'href',
+      '/live?hub=ast%3Atokio%401.48.0&provider=organization-broker&producer=01JH0P1A2B3C4D5E6F7G8H9JKM',
+    )
     await user.click(within(libraries).getAllByRole('button', { name: 'Read code' })[0]!)
     const sheet = await screen.findByRole('dialog', { name: 'tokio' })
     await user.type(within(sheet).getByRole('searchbox', { name: 'Search symbols and files' }), 'retry')

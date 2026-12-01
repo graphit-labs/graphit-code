@@ -1,9 +1,8 @@
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { BookOpenText, Boxes, Eye, Library, MessagesSquare, MoreHorizontal, RefreshCw, Trash2, Unlink } from 'lucide-react'
+import { BookOpenText, Boxes, Eye, Library, MoreHorizontal, RefreshCw, Trash2, Unlink } from 'lucide-react'
 import { agentOf, isContext, useHubActions, useInstalledFile, useInstalledFiles, useInstalledLibraries, useProjectScope, type ContextRef, type Scope, type UpdateAll } from '@/api/hub'
-import { useFeature } from '@/api/queries'
 import type { InstalledFile, InstalledLibrary } from '@/api/schemas'
 import { SectionTitle } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
@@ -20,7 +19,7 @@ import { errorMessage } from '@/lib/errors'
 import { useIsMobile } from '@/lib/use-media'
 import { ContextReader } from './ContextReader'
 import { FileView } from './FileView'
-import { KindBadge, KindIcon } from './kinds'
+import { AskLive, KindBadge, KindIcon } from './kinds'
 import { mainFile } from './lib'
 
 type Where = 'project' | 'machine'
@@ -252,7 +251,6 @@ function Libraries() {
   const { t } = useTranslation()
   const mobile = useIsMobile()
   const libraries = useInstalledLibraries()
-  const live = useFeature('live')
   const [reading, setReading] = useState<InstalledLibrary | null>(null)
   const context: ContextRef | undefined =
     reading && isContext(reading.artifact_type) ? { kind: reading.artifact_type, id: reading.id, version: reading.version } : undefined
@@ -289,14 +287,7 @@ function Libraries() {
                 </span>
                 {isContext(library.artifact_type) && (
                   <span className="flex flex-wrap gap-1">
-                    {live && (
-                      <Button asChild size="sm" variant="ghost">
-                        <Link to={`/live?hub=${encodeURIComponent(`${library.artifact_type}:${library.id}@${library.version}`)}`}>
-                          <MessagesSquare />
-                          {t('hub.read.askLive')}
-                        </Link>
-                      </Button>
-                    )}
+                    <AskLive variant="ghost" release={{ kind: library.artifact_type, id: library.id, version: library.version, provider: library.provider, producer: library.producer }} />
                     <Button size="sm" variant="secondary" onClick={() => setReading(library)}>
                       <BookOpenText />
                       {library.artifact_type === 'ast' ? t('hub.read.openCode') : t('hub.read.openDocs')}
@@ -317,7 +308,10 @@ function Libraries() {
           mobile={mobile}
           className="sm:max-w-2xl"
         >
-          <div className="min-h-0 flex-1 overflow-y-auto p-4 scrollbar-thin">
+          <div className="grid min-h-0 flex-1 content-start gap-3 overflow-y-auto p-4 scrollbar-thin">
+            <div>
+              <AskLive release={{ kind: reading.artifact_type, id: reading.id, version: reading.version, provider: reading.provider, producer: reading.producer }} />
+            </div>
             <ContextReader context={context} />
           </div>
         </Sheet>

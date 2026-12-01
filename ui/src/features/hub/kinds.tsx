@@ -1,11 +1,16 @@
+import { Link } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { BookOpen, Bot, Braces, FileCode2, Languages, ListChecks, Plug, Scale, SquareTerminal, Workflow, Zap, type LucideIcon } from 'lucide-react'
+import { BookOpen, Bot, Braces, FileCode2, Languages, ListChecks, MessagesSquare, Plug, Scale, SquareTerminal, Workflow, Zap, type LucideIcon } from 'lucide-react'
+import { useFeature } from '@/api/queries'
 import { NATIVE_BINDINGS, type NativeBinding } from '@/api/schemas'
 import { Badge } from '@/components/ui/badge'
+import { Button, type ButtonProps } from '@/components/ui/button'
+import { Tooltip } from '@/components/ui/tooltip'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
+import { liveHref, type LiveRelease } from './lib'
 
-/* Shared pieces of the Hub area: kind badges, the agent choice, file paths to preview. */
+/* Shared pieces of the Hub area: kind badges, the agent choice, the Live search link. */
 
 const ICONS: Record<string, LucideIcon> = {
   skill: ListChecks,
@@ -50,5 +55,35 @@ export function BindingSelect({ value, onChange, id, className }: { value: Nativ
         ))}
       </SelectContent>
     </Select>
+  )
+}
+
+/**
+ * Opens Live search with this release picked. `name` makes it an icon button labelled for that
+ * artifact (in lists); without it the button says what it does. Hidden when Live is off.
+ */
+export function AskLive({ release, name, variant = 'secondary' }: { release: LiveRelease; name?: string; variant?: ButtonProps['variant'] }) {
+  const { t } = useTranslation()
+  const live = useFeature('live')
+  if (!live) return null
+  if (name) {
+    const label = t('hub.read.askLiveAbout', { name })
+    return (
+      <Tooltip content={label}>
+        <Button asChild size="icon" variant="ghost" className="shrink-0">
+          <Link to={liveHref(release)} aria-label={label}>
+            <MessagesSquare />
+          </Link>
+        </Button>
+      </Tooltip>
+    )
+  }
+  return (
+    <Button asChild size="sm" variant={variant}>
+      <Link to={liveHref(release)}>
+        <MessagesSquare />
+        {t('hub.read.askLive')}
+      </Link>
+    </Button>
   )
 }

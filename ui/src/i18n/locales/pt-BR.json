@@ -862,7 +862,9 @@
       "openCode": "Ler código",
       "openDocs": "Ler docs",
       "askLive": "Perguntar com Live search",
-      "askLiveHint": "Um agente responde a partir da versão instalada {{version}}, junto com outros sistemas que você escolher."
+      "askLiveHint": "Um agente responde a partir da versão instalada {{version}}, junto com outros sistemas que você escolher.",
+      "askLiveAbout": "Perguntar ao Live search sobre {{name}}",
+      "askLivePublishedHint": "Um agente responde a partir da versão {{version}}, lida onde está publicada, junto com outros sistemas que você escolher. Nada é instalado."
     },
     "install": {
       "title": "Instalar para um agente",
