@@ -12,7 +12,9 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use graphit_auth::broker::{BrokerRequestContext, BrokerVerifier};
+use graphit_auth::broker::{
+    BrokerRequestContext, BrokerVerifier, project_access::BrokerProjectAccess,
+};
 use graphit_core::file_lock::Cancellation;
 use graphit_hub::{native::ContentLimits, policy::RequestContext};
 use serde_json::{Value, json};
@@ -35,9 +37,17 @@ struct Inner {
     challenge: HeaderValue,
     invalid: HeaderValue,
     verifier: Arc<BrokerVerifier>,
+    /// The Broker provider name and its project-access backend: tool calls admit each
+    /// project through the same Broker decision the web UI uses.
+    provider: String,
+    backend: Arc<BrokerProjectAccess>,
     content: ContentLimits,
     timeout: Duration,
 }
+
+/// The verified Broker user of one web MCP request, set by [`guard`].
+#[derive(Clone)]
+pub(crate) struct BrokerCaller(pub graphit_auth::BrokerIdentity);
 
 impl McpOAuth {
     /// `resource` is the public MCP URL (`https://graphit.example.com/mcp`); `issuer` is the
@@ -46,6 +56,8 @@ impl McpOAuth {
         resource: &str,
         issuer: &str,
         verifier: Arc<BrokerVerifier>,
+        provider: &str,
+        backend: Arc<BrokerProjectAccess>,
         content: ContentLimits,
         timeout: Duration,
     ) -> io::Result<Self> {
@@ -79,9 +91,24 @@ impl McpOAuth {
             challenge: challenge("")?,
             invalid: challenge("error=\"invalid_token\", ")?,
             verifier,
+            provider: provider.to_owned(),
+            backend,
             content,
             timeout,
         })))
+    }
+
+    /// The incoming Broker principal for a verified caller, with this provider's web rights.
+    pub(crate) fn principal(
+        &self,
+        issuer: &graphit_auth::RoleIssuer,
+        caller: &BrokerCaller,
+    ) -> Result<graphit_auth::Principal, graphit_auth::AuthError> {
+        issuer.incoming_principal(caller.0.clone(), &self.0.verifier, &self.0.provider)
+    }
+
+    pub(crate) fn backend(&self) -> &BrokerProjectAccess {
+        &self.0.backend
     }
 
     pub(crate) fn resource(&self) -> &str {
@@ -120,21 +147,18 @@ impl McpOAuth {
         response
     }
 
-    async fn verified(&self, raw: &str) -> bool {
+    async fn verified(&self, raw: &str) -> Option<graphit_auth::BrokerIdentity> {
         if raw.len() > self.0.content.max_scalar_bytes {
-            return false;
+            return None;
         }
         let cancel = Cancellation::default();
-        let Ok(original) =
-            RequestContext::new(self.0.content, &cancel, Instant::now() + self.0.timeout)
-        else {
-            return false;
-        };
+        let original =
+            RequestContext::new(self.0.content, &cancel, Instant::now() + self.0.timeout).ok()?;
         self.0
             .verifier
             .verify(raw, BrokerRequestContext::new(original.snapshot()))
             .await
-            .is_ok()
+            .ok()
     }
 }
 
@@ -156,7 +180,11 @@ fn invalid(what: &str) -> io::Error {
 }
 
 /// Admits native callers unchanged and web callers with a valid Broker token for the resource.
-pub(super) async fn guard(State(oauth): State<McpOAuth>, request: Request, next: Next) -> Response {
+pub(super) async fn guard(
+    State(oauth): State<McpOAuth>,
+    mut request: Request,
+    next: Next,
+) -> Response {
     let path = request.uri().path();
     if !(path == "/mcp" || path.starts_with("/mcp/"))
         || request.headers().contains_key("x-graphit-auth-origin")
@@ -173,10 +201,12 @@ pub(super) async fn guard(State(oauth): State<McpOAuth>, request: Request, next:
     else {
         return oauth.reject(false);
     };
-    if oauth.verified(&raw).await {
-        next.run(request).await
-    } else {
-        oauth.reject(true)
+    match oauth.verified(&raw).await {
+        Some(identity) => {
+            request.extensions_mut().insert(BrokerCaller(identity));
+            next.run(request).await
+        }
+        None => oauth.reject(true),
     }
 }
 
@@ -271,10 +301,14 @@ mod tests {
                 },
                 1,
             );
+            let access = format!("{}/v1/project/access/authorize", self.origin);
+            let backend = crate::browser_auth::tests::task::backend(&access);
             McpOAuth::new(
                 resource,
                 &self.origin,
                 Arc::new(verifier?),
+                "broker",
+                Arc::new(backend),
                 content,
                 Duration::from_secs(5),
             )

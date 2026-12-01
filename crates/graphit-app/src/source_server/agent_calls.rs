@@ -301,7 +301,7 @@ impl SourceServer {
             | catalog::MEMORY_SAVE
             | catalog::MEMORY_DELETE => {
                 let user = take_str(&mut args, "scope").as_deref() == Some("user");
-                let (operation, input) = memory_input(entry.name, args);
+                let (operation, input) = catalog::memory_input(entry.name, args);
                 let mut body = json!({"input":input});
                 if user {
                     if !matches!(selected, Selected::Default) {
@@ -496,52 +496,6 @@ fn knowledge_source(selected: &Selected, out: &mut Args) -> Result<(), &'static 
         return Ok(());
     }
     selected.flat(out, false)
-}
-
-fn memory_input(name: &str, mut args: Args) -> (&'static str, Value) {
-    let mut out = Args::new();
-    match name {
-        catalog::MEMORY_SEARCH => {
-            let mut filter = Args::new();
-            for key in ["classification", "tag", "mandatory", "important"] {
-                move_key(&mut args, &mut filter, key, key);
-            }
-            let Some(text) = args.remove("text") else {
-                return ("memory_list", Value::Object(filter));
-            };
-            out.insert("text".into(), text);
-            out.insert(
-                "top_k".into(),
-                args.remove("limit").unwrap_or_else(|| json!(20)),
-            );
-            move_key(&mut args, &mut out, "mode", "mode");
-            move_key(&mut args, &mut out, "deleted", "include_deleted_history");
-            out.insert("filter".into(), Value::Object(filter));
-            ("memory_search", Value::Object(out))
-        }
-        catalog::MEMORY_GET => {
-            let history = args.remove("history") == Some(Value::Bool(true));
-            move_key(&mut args, &mut out, "id", "id");
-            let operation = if history {
-                "memory_history"
-            } else {
-                "memory_get"
-            };
-            (operation, Value::Object(out))
-        }
-        catalog::MEMORY_DELETE => {
-            move_key(&mut args, &mut out, "id", "id");
-            ("memory_delete", Value::Object(out))
-        }
-        _ => {
-            let operation = if args.contains_key("id") {
-                "memory_update"
-            } else {
-                "memory_create"
-            };
-            (operation, Value::Object(args))
-        }
-    }
 }
 
 fn move_key(from: &mut Args, to: &mut Args, key: &str, renamed: &str) {

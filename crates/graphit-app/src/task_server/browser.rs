@@ -974,6 +974,7 @@ pub(crate) mod knowledge_fixture;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod records_fixture;
 
+pub(crate) mod broker_tools;
 pub(crate) mod codec;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) mod live;

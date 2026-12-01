@@ -603,7 +603,7 @@ fn inventory_deadline_classification_preserves_other_terminal_causes() {
     );
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn inventory_deadline_at_bootstrap_keeps_failure_and_cleanup_owner() -> Result {
+async fn inventory_deadline_at_bootstrap_keeps_serving_and_reports_in_status() -> Result {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let endpoint = format!("http://{}", listener.local_addr()?);
     let (_directory, owner, _raw) = fixture(&endpoint)?;
@@ -636,7 +636,9 @@ async fn inventory_deadline_at_bootstrap_keeps_failure_and_cleanup_owner() -> Re
             pin: None,
             detached_base: "",
         }];
-        let mut failure = match ForegroundSource::start_and_publish(
+        // A rejected inventory publish no longer stops startup: the daemon serves and
+        // reports the problem in Status.
+        let owner = ForegroundSource::start_and_publish(
             &installation,
             &inputs,
             0,
@@ -646,23 +648,20 @@ async fn inventory_deadline_at_bootstrap_keeps_failure_and_cleanup_owner() -> Re
             &original,
         )
         .await
-        {
-            Ok(owner) => {
-                owner.shutdown().await?;
-                return Err(io::Error::other("inventory bootstrap deadline became success").into());
-            }
-            Err(failure) => failure,
-        };
-        assert_eq!(
-            inventory_deadline_effect(&failure.error),
-            Some(graphit_http::client::NetworkEffect::MayHaveApplied)
+        .map_err(|failure| failure.error)?;
+        let problems = owner
+            .server
+            .as_ref()
+            .expect("serving daemon")
+            .daemon_status()
+            .problems;
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.starts_with("Broker inventory publish failed")),
+            "{problems:?}"
         );
-        failure
-            .owner
-            .take()
-            .expect("failed startup must retain its cleanup owner")
-            .shutdown()
-            .await?;
+        owner.shutdown().await?;
         Ok(())
     }
     .await;

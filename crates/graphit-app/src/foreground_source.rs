@@ -132,6 +132,8 @@ pub struct ForegroundSource {
     auth: Arc<DaemonAuth>,
     broker_verifiers: Option<Arc<BrokerVerifierCache>>,
     server: Option<SourceServer>,
+    /// Problems found before the server existed; reported in Status once it does.
+    startup_problems: Vec<String>,
     tasks: Option<ForegroundTasks>,
     projects: Option<Arc<Vec<(ProjectPaths, ProjectId, VersionContext)>>>,
     now: Option<ForegroundNow>,
@@ -474,12 +476,17 @@ impl ForegroundSource {
                     published => break published,
                 }
             };
+            // A Broker that rejects the inventory (for example, the account lacks a
+            // `presence:publish` grant over every project) must not stop the daemon.
             if let Err(error) = published {
-                return Err(ForegroundFailure {
-                    error,
-                    owner: Some(Box::new(owner)),
-                    service: None,
-                });
+                let problem = format!("Broker inventory publish failed: {error}");
+                match owner.server.as_ref() {
+                    Some(server) => server.report_problem(problem),
+                    None => {
+                        eprintln!("Graphit: {problem}");
+                        owner.startup_problems.push(problem);
+                    }
+                }
             }
         }
         if let Some(control) = owner.project_control.as_mut() {
@@ -1825,6 +1832,7 @@ impl ForegroundSource {
             auth,
             broker_verifiers,
             server: None,
+            startup_problems: Vec::new(),
             tasks: None,
             projects: None,
             now: None,
@@ -2010,6 +2018,9 @@ impl ForegroundSource {
             let mut native_tasks = crate::foreground_tasks::task_policy(&owner.policy, binding)?;
             native_tasks.imported_knowledge = Some(imported_registry.clone());
             server.attach_tasks(native_tasks)?;
+            for problem in owner.startup_problems.drain(..) {
+                server.report_problem(problem);
+            }
             owner.server = Some(server);
             let listener = tcp_listener::reserve(
                 Options {
@@ -2040,7 +2051,10 @@ impl ForegroundSource {
                     stop,
                     original,
                 )?);
-                if let Some(oauth) = owner.tasks.as_ref().and_then(ForegroundTasks::mcp_oauth) {
+                if let Some(tasks) = owner.tasks.as_ref()
+                    && let Some(oauth) = tasks.mcp_oauth()
+                {
+                    let backend = tasks.backend();
                     owner
                         .server
                         .as_mut()
@@ -2049,6 +2063,8 @@ impl ForegroundSource {
                             &oauth.resource,
                             &oauth.issuer,
                             Arc::clone(&oauth.verifier),
+                            &oauth.provider,
+                            backend,
                         )?;
                 }
                 if let Some(access) = owner
@@ -2292,9 +2308,11 @@ impl ForegroundSource {
                 .publish_live_inventory(caller, original, installation, config)
                 .await?;
             broker_effect = effect;
-            if let Some(cause) = cause {
-                phase = "broker_publication";
-                return Err(cause);
+            // A rejected inventory publish is reported in Status; the project still serves.
+            if let Some(cause) = cause
+                && let Some(server) = self.server.as_ref()
+            {
+                server.report_problem(format!("Broker inventory publish failed: {cause}"));
             }
             phase = "now_publication";
             if let Some(now) = self.now.as_mut() {

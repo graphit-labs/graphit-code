@@ -1051,7 +1051,7 @@ async fn missing_signed_profile_is_null_and_access_expiry_denies_without_refresh
 }
 
 mod references;
-mod task;
+pub(crate) mod task;
 
 #[cfg(target_os = "linux")]
 mod memory;
@@ -1061,6 +1061,9 @@ mod knowledge;
 
 #[cfg(target_os = "linux")]
 mod user_memory;
+
+#[cfg(target_os = "linux")]
+mod broker_mcp;
 
 #[cfg(target_os = "linux")]
 #[path = "../knowledge_live/browser_tests.rs"]
