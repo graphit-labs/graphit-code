@@ -112,7 +112,7 @@ pub(super) fn batch_for(rows: &[Row], actual: &Schema) -> Result<RecordBatch, Ta
     Ok(RecordBatch::try_new(Arc::new(actual.clone()), columns)?)
 }
 
-/// A current head. A legacy `fence` field in older rows is ignored.
+/// A current head.
 #[derive(Serialize, Deserialize)]
 pub(super) struct Stored<T> {
     pub record: T,
@@ -447,62 +447,12 @@ pub(super) fn boolean(batch: &RecordBatch, name: &str, row: usize) -> Result<boo
         Ok(a.value(row))
     }
 }
-// Older payloads copied the revision into reference_generation.
-fn decode_payload(raw: &str) -> Result<Row, TaskStoreError> {
-    if !raw.contains("\"reference_generation\":") {
-        return Ok(serde_json::from_str(raw)?);
-    }
-    let mut value: serde_json::Value = serde_json::from_str(raw)?;
-    let (record_pointer, revision_pointer) = match value["kind"].as_str() {
-        Some("reference_projection") => ("/record", "/revision"),
-        Some("task" | "task_event" | "task_creation") => {
-            ("/record/record", "/specification/revision")
-        }
-        Some("session" | "session_event" | "session_creation") => ("/record/record", "/revision"),
-        _ => return Ok(serde_json::from_str(raw)?),
-    };
-    if let Some(record) = value.pointer_mut(record_pointer)
-        && let Some(generation) = record
-            .as_object_mut()
-            .and_then(|object| object.remove("reference_generation"))
-        && (generation.as_u64().is_none() || record.pointer(revision_pointer) != Some(&generation))
-    {
-        return Err(TaskStoreError::Invalid("legacy reference revision"));
-    }
-    Ok(serde_json::from_value(value)?)
-}
-
-/// Columns whose projection changed when fences, leases, idempotency keys and
-/// evidence-gated checks were removed. Rows written earlier keep their old values,
-/// and their payload keeps fields that the current types ignore.
-const LEGACY_TOLERANT: &[&str] = &[
-    "payload",
-    "idempotency_key",
-    "claim_epoch",
-    "heartbeat_at",
-    "lease_expires_at",
-    "checks",
-];
-/// Older rows also indexed check evidence; everything else must still match.
-fn legacy_public_search(actual: &str, expected: &str) -> bool {
-    let (Ok(mut actual), Ok(expected)) = (
-        serde_json::from_str::<serde_json::Value>(actual),
-        serde_json::from_str::<serde_json::Value>(expected),
-    ) else {
-        return false;
-    };
-    if let Some(evidence) = actual.get_mut("evidence") {
-        *evidence = serde_json::json!([]);
-    }
-    actual == expected
-}
-
 pub(super) fn decode(
     batch: &RecordBatch,
     row: usize,
     original: &graphit_core::file_io::SnapshotContext,
 ) -> Result<Row, TaskStoreError> {
-    let value = decode_payload(required(batch, "payload", row)?)?;
+    let value: Row = serde_json::from_str(required(batch, "payload", row)?)?;
     let validate_task = |task: &Task| -> Result<(), TaskStoreError> {
         task.specification.validate(original)?;
         if let Some(commit) = &task.commit {
@@ -622,23 +572,13 @@ pub(super) fn decode(
         }
     }
     let encoded = self::batch_for(std::slice::from_ref(&value), batch.schema().as_ref())?;
-    for (index, (actual, expected)) in batch
+    for (actual, expected) in batch
         .columns()
         .iter()
         .zip(encoded.columns())
         .take(schema().fields().len())
-        .enumerate()
     {
-        if LEGACY_TOLERANT.contains(&batch.schema().field(index).name().as_str()) {
-            continue;
-        }
-        if actual.slice(row, 1).as_ref() != expected.as_ref()
-            && !(batch.schema().field(index).name() == "public_search"
-                && legacy_public_search(
-                    required(batch, "public_search", row)?,
-                    required(&encoded, "public_search", 0)?,
-                ))
-        {
+        if actual.slice(row, 1).as_ref() != expected.as_ref() {
             return Err(TaskStoreError::Invalid("projection disagrees with payload"));
         }
     }
