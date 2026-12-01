@@ -34,14 +34,19 @@ pub enum Command {
     Update(crate::cli_catalog::HubTarget),
     /// Remove an installed artifact from the project.
     Remove(crate::cli_catalog::HubTarget),
+    /// Install a file artifact from a local directory into the project.
     InstallLocal(crate::local_file_install::Arguments),
     /// Reapply all installed artifacts from their recorded sources and versions.
     Sync(crate::remote_file_install::client::UpdateAllArguments),
+    /// Drop an installed artifact's record and leave its files where they are.
     Forget(crate::remote_file_install::lifecycle::Arguments),
+    /// Publish a file artifact (skill, agent, command, …) to a provider's catalogue.
     Publish(crate::file_publication::client::Arguments),
+    /// Publish this project's code index or documentation to a provider.
     PublishNative(PublishArguments),
     /// Retract remote catalog references while preserving payloads and local installations.
     Unpublish(UnpublishArguments),
+    /// Install a published code index or documentation set as an installed context.
     InstallNative(crate::native_hub_install::InstallArguments),
 }
 impl Command {
