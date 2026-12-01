@@ -80,7 +80,7 @@ Graphit's own installation directory), never an agent's home configuration such 
 
 | Command | Does |
 |---|---|
-| `memory search [text] [--mode M] [--classification C] [--tag T] [--mandatory[=BOOL]] [--important[=BOOL]] [--deleted] [--limit N] [--scope project\|user]` | search; without text, list (`memory list` is an alias) |
+| `memory search [text] [--mode M] [--classification C] [--tag T] [--mandatory[=BOOL]] [--important[=BOOL]] [--deleted] [--limit N] [--scope project\|user]` | search; without text, list |
 | `memory get <id> [--history] [--scope S]` | read a record, optionally with its revisions |
 | `memory save [--id ID] [--title T] [--body B \| --body-file F] [--classification C] [--tag T]… [--mandatory[=BOOL]] [--important[=BOOL]] [--scope S]` | create (no `--id`) or change; prints `{id, revision}` |
 | `memory delete <id> [--scope S]` | delete (history is kept) |

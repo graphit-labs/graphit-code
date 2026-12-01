@@ -386,6 +386,12 @@ mod presentation_tests {
                 .try_get_matches_from(["graphit", "ast", "search", "test", "--limit", "5"])
                 .is_ok()
         );
+        assert!(
+            parser
+                .clone()
+                .try_get_matches_from(["graphit", "memory", "list"])
+                .is_err()
+        );
         for (flag, accepted) in [("--project-id", true), ("--project", false)] {
             assert_eq!(
                 parser
@@ -3301,7 +3307,7 @@ mod tests {
                 "task_find",
             ),
             (vec!["task", "export"], Mount::Catalog, "task_find"),
-            (vec!["memory", "list"], Mount::Catalog, "memory_search"),
+            (vec!["memory", "search"], Mount::Catalog, "memory_search"),
             (
                 vec!["references", "T1", "--kind", "task"],
                 Mount::Catalog,

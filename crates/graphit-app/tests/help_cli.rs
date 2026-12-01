@@ -176,7 +176,6 @@ fn record_commands_have_lean_help_and_reject_usage_without_startup() {
             vec!["memory", "search"],
             vec!["[TEXT]", "--mandatory[=<MANDATORY>]", "--scope <SCOPE>"],
         ),
-        (vec!["memory", "list"], vec!["[TEXT]"]),
         (vec!["memory", "get"], vec!["<ID>", "--history"]),
         (
             vec!["memory", "save"],
