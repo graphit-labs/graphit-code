@@ -69,7 +69,9 @@ and Dream launch an installed agent CLI and decode its streaming output (`graphi
 the daemon. The daemon spawns it, hands it a secret on stdin, reads its loopback address from
 stdout and calls it over tarpc. Weights are verified before loading; models unload after
 `models.idle_timeout_seconds`. Embedding and rerank can instead be `direct` (a remote API) or
-`broker`, chosen per provider (`graphit-app/src/embedding_service.rs`).
+`broker`, chosen per provider in one place (`graphit-auth/src/services.rs`) and executed by
+`graphit-app/src/embedding_service.rs` and `search_rerank.rs`. The daemon starts the model server
+only for a local provider whose service is `local`; under a Broker it never starts or calls it.
 
 ## Background services
 

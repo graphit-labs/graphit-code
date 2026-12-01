@@ -903,7 +903,7 @@ async fn browser_ask_disconnect_cancels_same_request_and_task_shutdown_joins_chi
 }
 
 #[tokio::test]
-async fn imported_knowledge_cpu_web_preserves_corpus_cursor_and_independent_authority() {
+async fn imported_knowledge_of_a_broker_session_never_uses_the_cpu_model() {
     let (issuer, issuer_service) = Fixture::start_issuer().await;
     let (mut storage, mut foreground, tasks, sources, raw, _pair) =
         crate::foreground_source::foreground_memory_jobs_tests::imported_knowledge_cpu_search_fixture(Some(&issuer.origin)).await;
@@ -924,70 +924,23 @@ async fn imported_knowledge_cpu_web_preserves_corpus_cursor_and_independent_auth
         .project_grant
         .store(false, std::sync::atomic::Ordering::Release);
     let source = json!({"kind":"imported_knowledge","artifact":{"id":"vendor/mount-a","version":"exact-release"}});
-    let mut saved_cursor = None;
-    for mode in ["semantic", "hybrid"] {
-        let mut search = json!({"query":"Knowledge CPU search", "mode":mode,"top_k":2,"page_size":1,"preview":true});
-        let mut slugs = std::collections::BTreeSet::new();
-        for page in 0..2 {
-            let response = read(
-                &f,
-                &cookie,
-                "imported/search",
-                json!({"input":{"source":source,"search":search}}),
-            )
-            .await;
-            if response.status() != StatusCode::OK {
-                let status = response.status();
-                panic!(
-                    "imported CPU {mode} page {page}: HTTP {status}: {}",
-                    response.text().await.unwrap()
-                );
-            }
-            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-            let value: Value = response.json().await.unwrap();
-            assert_eq!(value["source"], source);
-            assert!(value.get("selection").is_none_or(Value::is_null));
-            let native = &value["native"];
-            assert_eq!(native["state"], "hits");
-            assert_eq!(native["total"], 2);
-            let hits = native["hits"].as_array().unwrap();
-            assert_eq!(hits.len(), 1);
-            let hit = &hits[0];
-            let slug = hit["slug"].as_str().unwrap();
-            let title = match slug {
-                "B" => "Knowledge CPU search B first",
-                "B-second" => "Knowledge CPU search B second",
-                _ => panic!("unexpected imported slug {slug}"),
-            };
-            assert!(slugs.insert(slug.to_owned()));
-            assert_eq!(hit["title"], title);
-            assert_eq!(hit["preview"]["text"], title);
-            assert!(hit.get("body").is_none());
-            if page == 0 {
-                assert!(native["next_cursor"].is_object());
-                search["cursor"] = native["next_cursor"].clone();
-                if mode == "semantic" {
-                    saved_cursor = Some(search["cursor"].clone());
-                }
-            } else {
-                assert!(native["next_cursor"].is_null());
-            }
-        }
-        assert_eq!(
-            slugs,
-            std::collections::BTreeSet::from(["B".to_owned(), "B-second".to_owned()])
-        );
+    // The Web user signed in through the Broker, whose embeddings are disabled. The
+    // installation's CPU model is still attached, yet the installed context is searched without
+    // it: the same shape as with no model at all.
+    let no_model = |mode: &str, state: &str, value: &Value| {
+        assert_eq!(value["source"], source);
+        let native = &value["native"];
+        assert_eq!(native["state"], state, "{mode}: {value}");
+        assert_eq!(native["reason"], "model_unavailable");
+        let hits = native["hits"].as_array().unwrap();
+        assert_eq!(hits.len(), usize::from(mode != "semantic"));
+    };
+    for (mode, state) in [("semantic", "unavailable"), ("hybrid", "partial")] {
+        let response = read(&f, &cookie, "imported/search", json!({"input":{"source":source,"search":{"query":"Knowledge CPU search","mode":mode,"top_k":2,"page_size":1}}})).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        no_model(mode, state, &response.json().await.unwrap());
     }
-    let response = read(&f, &cookie, "imported/search", json!({"input":{"source":source,"search":{"query":"changed query","mode":"semantic","top_k":2,"page_size":1,"cursor":saved_cursor.unwrap()}}})).await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert!(
-        response
-            .json::<Value>()
-            .await
-            .unwrap()
-            .get("native")
-            .is_none()
-    );
     let response = read(&f, "invalid-cookie", "imported/search", json!({"input":{"source":source,"search":{"query":"Knowledge CPU search","mode":"semantic","top_k":2,"page_size":1}}})).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     crate::foreground_source::foreground_memory_jobs_tests::stop_browser_model(
@@ -999,17 +952,7 @@ async fn imported_knowledge_cpu_web_preserves_corpus_cursor_and_independent_auth
     for (mode, state) in [("semantic", "unavailable"), ("hybrid", "partial")] {
         let response = read(&f, &cookie, "imported/search", json!({"input":{"source":source,"search":{"query":"Knowledge CPU search","mode":mode,"top_k":2,"page_size":1}}})).await;
         assert_eq!(response.status(), StatusCode::OK);
-        let value: Value = response.json().await.unwrap();
-        assert_eq!(value["source"], source);
-        let native = &value["native"];
-        assert_eq!(native["state"], state);
-        assert_eq!(native["reason"], "model_unavailable");
-        let hits = native["hits"].as_array().unwrap();
-        if mode == "semantic" {
-            assert!(hits.is_empty());
-        } else {
-            assert_eq!(hits.len(), 1);
-        }
+        no_model(mode, state, &response.json().await.unwrap());
     }
     let missing = json!({"kind":"imported_knowledge","artifact":{"id":"vendor/mount-a","version":"missing-release"}});
     let response = read(&f, &cookie, "imported/search", json!({"input":{"source":missing,"search":{"query":"Knowledge CPU search","mode":"semantic","top_k":2,"page_size":1}}})).await;
@@ -1045,8 +988,8 @@ async fn imported_knowledge_cpu_web_preserves_corpus_cursor_and_independent_auth
 }
 
 #[tokio::test]
-async fn knowledge_vector_search_uses_shared_cpu_and_preserves_same_pin_lexical_without_model() {
-    let (mut storage, mut foreground, tasks, sources, raw, selected) =
+async fn knowledge_vector_search_of_a_broker_session_never_uses_the_shared_cpu_model() {
+    let (mut storage, mut foreground, tasks, sources, raw, _selected) =
         crate::foreground_source::foreground_memory_jobs_tests::browser_knowledge_search_fixture()
             .await;
     let selection = memory_fixture::selection(&tasks, 0);
@@ -1060,64 +1003,25 @@ async fn knowledge_vector_search_uses_shared_cpu_and_preserves_same_pin_lexical_
     f.issuer.denied_modules.lock().unwrap().push("task".into());
     let query =
         |mode| json!({"query":"Knowledge CPU search","mode":mode,"preview":true,"page_size":1});
+    // The Web user signed in through the Broker, whose embeddings are disabled. The
+    // installation's CPU model is attached and the corpus is indexed, yet the search never uses
+    // it: semantic has no model and hybrid keeps the same-pin lexical page.
     let semantic = value(&f, &cookie, "search", &selection, query("semantic")).await;
-    assert_eq!(semantic["native"]["state"], "hits");
-    let sh = &semantic["native"]["hits"][0];
-    assert_eq!(sh["slug"], "knowledge-cpu");
+    assert_eq!(semantic["native"]["state"], "unavailable", "{semantic}");
+    assert!(semantic["native"]["hits"].as_array().unwrap().is_empty());
     let hybrid = value(&f, &cookie, "search", &selection, query("hybrid")).await;
-    assert_eq!(hybrid["native"]["state"], "hits");
-    let hh = &hybrid["native"]["hits"][0];
-    assert_eq!(hh["slug"], sh["slug"]);
-    assert!(hh.get("document").is_none());
+    assert_eq!(hybrid["native"]["state"], "partial", "{hybrid}");
+    assert_eq!(hybrid["native"]["reason"], "model_unavailable");
+    assert_eq!(hybrid["native"]["hits"][0]["slug"], "knowledge-cpu");
+    assert!(hybrid["native"]["hits"][0].get("document").is_none());
+    let partial = value(&f, &cookie, "search", &unindexed, query("hybrid")).await;
+    assert_eq!(partial["native"]["state"], "partial");
+    assert_eq!(partial["native"]["hits"][0]["slug"], "other-project");
     crate::foreground_source::foreground_memory_jobs_tests::stop_browser_model(
         &mut storage,
         &mut foreground,
     )
     .await;
-    // Missing NN readiness succeeds with an actually closed model endpoint: no Query RPC.
-    let missing = value(&f, &cookie, "search", &unindexed, query("semantic")).await;
-    assert_eq!(missing["native"]["state"], "unavailable");
-    assert_eq!(missing["native"]["reason"], "missing_semantic");
-    assert!(missing["native"]["hits"].as_array().unwrap().is_empty());
-    let partial = value(&f, &cookie, "search", &unindexed, query("hybrid")).await;
-    assert_eq!(partial["native"]["state"], "partial");
-    assert_eq!(partial["native"]["hits"][0]["slug"], "other-project");
-    // Ready corpus must report a failed real Query transport, not degrade to lexical.
-    assert_eq!(
-        read(&f, &cookie, "search", body(&selection, query("semantic")))
-            .await
-            .status(),
-        StatusCode::BAD_GATEWAY
-    );
-    graphit_core::config::ConfigStore::project(&selected.0)
-        .unwrap()
-        .set(
-            graphit_core::config::ConfigKey::new("modules.embedding").unwrap(),
-            json!(false),
-            Duration::from_secs(5),
-            &Cancellation::default(),
-        )
-        .unwrap();
-    let disabled = value(&f, &cookie, "search", &selection, query("hybrid")).await;
-    assert_eq!(disabled["native"]["state"], "partial");
-    assert_eq!(disabled["native"]["hits"][0]["slug"], "knowledge-cpu");
-    graphit_core::config::ConfigStore::project(&selected.0)
-        .unwrap()
-        .set(
-            graphit_core::config::ConfigKey::new("modules.embedding").unwrap(),
-            json!(true),
-            Duration::from_secs(5),
-            &Cancellation::default(),
-        )
-        .unwrap();
-    tasks.attach_memory_model(None).unwrap();
-    let no_model = value(&f, &cookie, "search", &selection, query("hybrid")).await;
-    assert_eq!(no_model["native"]["state"], "partial");
-    assert_eq!(no_model["native"]["reason"], "model_unavailable");
-    assert_eq!(no_model["native"]["hits"][0]["slug"], "knowledge-cpu");
-    let no_semantic = value(&f, &cookie, "search", &selection, query("semantic")).await;
-    assert_eq!(no_semantic["native"]["state"], "unavailable");
-    assert!(no_semantic["native"]["hits"].as_array().unwrap().is_empty());
     f.issuer
         .denied_modules
         .lock()
@@ -1212,7 +1116,7 @@ async fn browser_ask_retrieves_only_same_pin_pages_and_skips_provider_without_hi
 }
 
 #[tokio::test]
-async fn browser_ask_retrieval_uses_existing_cpu_web_lease_and_real_selected_documents() {
+async fn browser_ask_retrieval_of_a_broker_session_skips_the_cpu_model_and_keeps_lexical_pages() {
     let (_storage, foreground, tasks, sources, raw, _selected) =
         crate::foreground_source::foreground_memory_jobs_tests::browser_knowledge_search_fixture()
             .await;
@@ -1229,24 +1133,40 @@ async fn browser_ask_retrieval_uses_existing_cpu_web_lease_and_real_selected_doc
     let cookie = f.login().await;
     *f.issuer.user_status.lock().unwrap() = StatusCode::SERVICE_UNAVAILABLE;
     f.issuer.denied_modules.lock().unwrap().push("task".into());
-    for mode in ["semantic", "hybrid"] {
-        let response = read(&f, &cookie, "ask", body(&selection, json!({"query":"Knowledge CPU search","model":"m","retrieval":{"mode":mode,"top_k":1}}))).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let result = final_ask(&response.text().await.unwrap());
-        assert_eq!(
-            result,
-            json!({"answer":"CPU retrieved answer","sources":["knowledge-cpu"]})
-        );
-        let prompt: Value = serde_json::from_slice(&std::fs::read(&prompt_file).unwrap()).unwrap();
-        assert_eq!(prompt["pages"].as_array().unwrap().len(), 1);
-        assert_eq!(prompt["pages"][0]["slug"], "knowledge-cpu");
-        assert!(
-            prompt["pages"][0]["body"]
-                .as_str()
-                .unwrap()
-                .contains("Knowledge CPU")
-        );
-    }
+    // The Web user signed in through the Broker, whose embeddings are disabled. The CPU model
+    // is attached, yet Ask retrieval never uses it: semantic retrieval finds no pages, hybrid
+    // retrieval keeps its lexical pages.
+    let ask = |mode: &str| {
+        read(
+            &f,
+            &cookie,
+            "ask",
+            body(
+                &selection,
+                json!({"query":"Knowledge CPU search","model":"m","retrieval":{"mode":mode,"top_k":1}}),
+            ),
+        )
+    };
+    let response = ask("semantic").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let error = error_ask(&response.text().await.unwrap());
+    assert_eq!(error["error"]["code"], "no_sources");
+    let response = ask("hybrid").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let result = final_ask(&response.text().await.unwrap());
+    assert_eq!(
+        result,
+        json!({"answer":"CPU retrieved answer","sources":["knowledge-cpu"]})
+    );
+    let prompt: Value = serde_json::from_slice(&std::fs::read(&prompt_file).unwrap()).unwrap();
+    assert_eq!(prompt["pages"].as_array().unwrap().len(), 1);
+    assert_eq!(prompt["pages"][0]["slug"], "knowledge-cpu");
+    assert!(
+        prompt["pages"][0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("Knowledge CPU")
+    );
     assert_eq!(f.issuer.userinfo.load(Ordering::SeqCst), 0);
     f.service.shutdown().await.unwrap();
     tasks.shutdown().await.unwrap();

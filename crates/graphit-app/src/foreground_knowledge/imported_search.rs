@@ -28,7 +28,13 @@ pub(crate) async fn query(
 ) -> Result<SearchOutcome, KnowledgeSemanticError> {
     original.check()?;
     let capture = reader.capture_semantic(options.limits.read).await?;
-    let Some(resources) = resources else {
+    let service = match resources {
+        Some(resources) => {
+            crate::embedding_service::search_service(resources.auth.issuer(), admission)?
+        }
+        None => None,
+    };
+    let (Some(resources), Some(service)) = (resources, service) else {
         if options.mode == KnowledgeVectorSearchMode::Semantic && options.page.cursor.is_some() {
             return Err(KnowledgeSemanticError::Search(Box::new(
                 KnowledgeSearchError::InvalidCursor,
@@ -54,10 +60,6 @@ pub(crate) async fn query(
             empty,
         })));
     };
-    let service = resources
-        .auth
-        .issuer()
-        .service(admission, ServicePurpose::Embedding)?;
     let metadata = crate::embedding_service::metadata(&service, &resources.execution()).await;
     let metadata = metadata?;
     let dimensions =

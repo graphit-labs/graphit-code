@@ -1,8 +1,8 @@
-//! MCP forwarding uses the installed CPU model and existing native Knowledge pair.
+//! MCP forwarding of a Broker-session Live run never uses the installed CPU model.
 use super::*;
 
 #[tokio::test]
-async fn live_mcp_cpu_search_preserves_project_and_imported_semantic_generations() {
+async fn live_mcp_search_of_a_broker_session_never_uses_the_installed_cpu_model() {
     let (issuer, issuer_service) = Fixture::start_issuer().await;
     let (_storage, foreground, tasks, sources, raw, _pair) = Box::pin(
         crate::foreground_source::foreground_memory_jobs_tests::live_imported_knowledge_cpu_search_fixture(&issuer.origin),
@@ -171,7 +171,8 @@ async fn live_mcp_cpu_search_preserves_project_and_imported_semantic_generations
         let connection = client(&uri, &bearer, &web).await;
         for context in [None, Some(&selected), Some(&selected_project)] {
             let imported = context == Some(&selected);
-            let mut generations = None;
+            // The Live user signed in through the Broker, whose embeddings are disabled: the
+            // installed CPU model is attached, yet its searches never use it.
             for mode in ["semantic", "hybrid"] {
                 let mut input = json!({"query":"Knowledge CPU search", "mode":mode, "limit":1});
                 if let Some(context) = context {
@@ -185,19 +186,25 @@ async fn live_mcp_cpu_search_preserves_project_and_imported_semantic_generations
                         .unwrap(),
                 );
                 let native = &response["native"];
-                assert_eq!(native["state"], "hits");
-                assert_eq!(native["hits"].as_array().unwrap().len(), 1);
-                let hit = &native["hits"][0];
-                // Hits are compact page identities; ranking internals stay private.
-                assert!(hit["slug"].is_string());
-                assert!(hit["title"].is_string());
-                for internal in [
-                    "semantic_distance",
-                    "rrf_score",
-                    "lexical_score",
-                    "rerank_score",
-                ] {
-                    assert!(hit.get(internal).is_none(), "{internal}");
+                let hits = native["hits"].as_array().unwrap();
+                if mode == "semantic" {
+                    assert_eq!(native["state"], "unavailable", "{response}");
+                    assert!(hits.is_empty());
+                } else {
+                    assert_eq!(native["state"], "partial", "{response}");
+                    assert_eq!(native["reason"], "model_unavailable");
+                    assert_eq!(hits.len(), 1);
+                    // Hits are compact page identities; ranking internals stay private.
+                    assert!(hits[0]["slug"].is_string());
+                    assert!(hits[0]["title"].is_string());
+                    for internal in [
+                        "semantic_distance",
+                        "rrf_score",
+                        "lexical_score",
+                        "rerank_score",
+                    ] {
+                        assert!(hits[0].get(internal).is_none(), "{internal}");
+                    }
                 }
                 if imported {
                     assert_eq!(response["source"], serde_json::to_value(&source).unwrap());
@@ -211,18 +218,6 @@ async fn live_mcp_cpu_search_preserves_project_and_imported_semantic_generations
                         response["selection"]["project_version"],
                         session.project.project_version
                     );
-                }
-                // Both modes page the same publication of the selected corpus.
-                let cursor: Value = graphit_core::opaque_cursor::decode(
-                    native["next_cursor"].as_str().expect("opaque next cursor"),
-                )
-                .unwrap();
-                let current = cursor["publication"].clone();
-                assert!(current.is_array());
-                if let Some(expected) = &generations {
-                    assert_eq!(&current, expected);
-                } else {
-                    generations = Some(current);
                 }
             }
         }

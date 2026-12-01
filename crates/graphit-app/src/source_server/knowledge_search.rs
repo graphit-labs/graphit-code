@@ -428,10 +428,14 @@ async fn execute(
                 resources = None;
             }
         }
-        let (page, retained) = if let Some(resources) = &resources {
-            let service = issuer
-                .service(&admission, graphit_auth::ServicePurpose::Embedding)
-                .map_err(crate::knowledge_semantic::KnowledgeSemanticError::from)?;
+        let service = match &resources {
+            Some(_) => crate::embedding_service::search_service(issuer, &admission)
+                .map_err(crate::knowledge_semantic::KnowledgeSemanticError::from)?,
+            None => None,
+        };
+        let (page, retained) = if let Some(resources) = &resources
+            && let Some(service) = service
+        {
             let execution = search::query_vector_capture(
                 resources,
                 request,

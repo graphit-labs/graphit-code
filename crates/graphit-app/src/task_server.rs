@@ -690,11 +690,8 @@ async fn execute(
             authorize(&principal, Permission::Read(Module::Task)).map_err(Failure::auth)?;
             check_live_request(state, paths, *id, version, original)?;
             let service = if input.semantic() {
-                Some(
-                    issuer
-                        .service(&principal, graphit_auth::ServicePurpose::Embedding)
-                        .map_err(|_| Failure::new("authentication_or_permission_denied"))?,
-                )
+                crate::embedding_service::search_service(issuer, &principal)
+                    .map_err(|_| Failure::new("authentication_or_permission_denied"))?
             } else {
                 None
             };

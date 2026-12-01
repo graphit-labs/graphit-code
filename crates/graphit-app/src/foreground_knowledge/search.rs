@@ -365,12 +365,16 @@ pub(crate) async fn read<'a>(
     let limits = query_limits(super::limits(policy)?, policy.content)?;
     let binding = serde_json::to_string(&(selection, input.mode, input.metric))?;
     if input.mode != Mode::Fts {
-        let (page, retained) = if let Some(resources) = resources {
-            let service = resources
-                .auth
-                .issuer()
-                .service(admission, graphit_auth::ServicePurpose::Embedding)
-                .map_err(crate::knowledge_semantic::KnowledgeSemanticError::from)?;
+        let service = resources
+            .map(|resources| {
+                crate::embedding_service::search_service(resources.auth.issuer(), admission)
+            })
+            .transpose()
+            .map_err(crate::knowledge_semantic::KnowledgeSemanticError::from)?
+            .flatten();
+        let (page, retained) = if let Some(resources) = resources
+            && let Some(service) = service
+        {
             let result = query_vector_capture(
                 resources,
                 request,

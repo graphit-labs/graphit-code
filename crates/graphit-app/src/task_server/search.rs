@@ -96,6 +96,8 @@ fn model_failure(error: crate::embedding_service::EmbeddingServiceError) -> Fail
         ModelErrorKind::Output | ModelErrorKind::ConfigChanged => {
             Failure::new("invalid_embedding_response")
         }
+        // The selected provider (for example a Broker without embeddings) offers no service.
+        ModelErrorKind::Selection => Failure::new("embedding_service_unavailable"),
         _ => Failure::new("embedding_service_failure"),
     }
 }

@@ -181,7 +181,7 @@ async fn web_write_denial_preserves_read_and_revoked_grant_denies_new_write() {
 }
 
 #[tokio::test]
-async fn native_web_search_fts_semantic_hybrid_share_sdk_generation_with_model_peer() {
+async fn native_web_search_never_uses_the_local_model_peer_for_a_broker_session() {
     use crate::foreground_source::foreground_memory_jobs_tests::{
         browser_search_fixture_configured, stop_browser_model,
     };
@@ -199,7 +199,9 @@ async fn native_web_search_fts_semantic_hybrid_share_sdk_generation_with_model_p
     let cookie = f.login().await;
     let userinfo = f.issuer.userinfo.load(Ordering::SeqCst);
     *f.issuer.user_status.lock().unwrap() = StatusCode::SERVICE_UNAVAILABLE;
-    let mut generation = None;
+    // The Web user signed in through the Broker, whose embeddings are disabled: lexical search
+    // reads the publication, while semantic and hybrid search never use the installation's
+    // local model (the model peer stays attached) and report the model as unavailable.
     for mode in ["fts", "semantic", "hybrid"] {
         let response = read(
             &f,
@@ -217,6 +219,12 @@ async fn native_web_search_fts_semantic_hybrid_share_sdk_generation_with_model_p
         assert_eq!(status, StatusCode::OK, "{mode}: {value}");
         assert_eq!(value["selection"], selection);
         assert_eq!(value["native"]["mode"], mode);
+        if mode != "fts" {
+            assert_eq!(value["native"]["state"], "unavailable", "{mode}: {value}");
+            assert_eq!(value["native"]["reason"], "model_unavailable");
+            assert!(value["native"].get("hits").is_none());
+            continue;
+        }
         assert_eq!(value["native"]["state"], "published");
         assert_eq!(value["native"]["total_hits"], 1);
         assert_eq!(
@@ -229,33 +237,8 @@ async fn native_web_search_fts_semantic_hybrid_share_sdk_generation_with_model_p
                 .unwrap()
                 > 0
         );
-        let observed = &value["native"]["generation"];
-        if let Some(expected) = &generation {
-            assert_eq!(observed, expected, "{mode} must read the same publication");
-        } else {
-            generation = Some(observed.clone());
-        }
-        if mode == "fts" {
-            assert!(value["native"]["model"].is_null());
-            assert!(value["native"]["hits"][0]["score"].is_number());
-        } else {
-            assert!(value["native"]["model"]["dimensions"].as_u64().unwrap() > 0);
-            assert_eq!(
-                value["native"]["model"]["vector_id"]
-                    .as_array()
-                    .unwrap()
-                    .len(),
-                32
-            );
-        }
-        if mode == "semantic" {
-            assert!(value["native"]["hits"][0]["distance"].is_number());
-        }
-        if mode == "hybrid" {
-            assert!(value["native"]["hits"][0]["score"].is_number());
-            assert!(value["native"]["hits"][0]["lexical"]["score"].is_number());
-            assert!(value["native"]["hits"][0]["semantic"]["distance"].is_number());
-        }
+        assert!(value["native"]["model"].is_null());
+        assert!(value["native"]["hits"][0]["score"].is_number());
     }
     f.tasks
         .as_ref()

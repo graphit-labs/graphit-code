@@ -293,11 +293,12 @@ async fn copied_inner<'a>(
         ));
     };
     original.check().map_err(|_| ReadFailure::Context)?;
-    let service = context
-        .auth
-        .issuer()
-        .service(authority.principal(), ServicePurpose::Embedding)
-        .map_err(|error| ReadFailure::Query(io::Error::other(error)))?;
+    let Some(service) =
+        crate::embedding_service::search_service(context.auth.issuer(), authority.principal())
+            .map_err(|error| ReadFailure::Query(io::Error::other(error)))?
+    else {
+        return Ok(component_unavailable(input.mode, lexical, "model_disabled"));
+    };
     let metadata = crate::embedding_service::metadata(&service, &resources.execution())
         .await
         .map_err(|error| ReadFailure::Query(error.into_io()))?;
