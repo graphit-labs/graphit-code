@@ -26,6 +26,14 @@ use std::{
 };
 
 const PROVIDER: &str = "broker";
+/// The job daemon's output goes to its log; it gets 10 s to stop before it is killed.
+const DAEMON_LIMITS: graphit_process::Limits = graphit_process::Limits {
+    stdin_bytes: 0,
+    stdout_bytes: 1 << 30,
+    stderr_bytes: 1 << 30,
+    termination_grace: Duration::from_secs(10),
+    cleanup: Duration::from_secs(20),
+};
 const PROFILE: &str = "indexer";
 
 /// A failed step, with the Broker error code to report.
@@ -290,25 +298,26 @@ impl Worker {
             cwd: src.to_owned(),
             environment: self.job_environment(state, &bin),
             stdin: None,
-            limits: graphit_process::Limits {
-                stdin_bytes: 0,
-                stdout_bytes: 1 << 30,
-                stderr_bytes: 1 << 30,
-                termination_grace: Duration::from_secs(10),
-                cleanup: Duration::from_secs(10),
-            },
+            limits: DAEMON_LIMITS,
         };
         let stop = Cancellation::default();
         let original = SnapshotContext::service(stop.clone());
         let task = tokio::spawn(async move {
             let mut sink = LogSink(log);
-            let _ = graphit_process::run(
+            let ran = graphit_process::run(
                 request,
                 graphit_process::Retention::None,
                 &mut sink,
                 &original,
             )
             .await;
+            // The log says why a daemon that was not stopped ended.
+            let ended = match ran {
+                Ok(outcome) => format!("\njob daemon exited: {}\n", outcome.status),
+                Err(failure) => format!("\njob daemon failed: {:?}\n", failure.reason),
+            };
+            use std::io::Write;
+            let _ = sink.0.write_all(ended.as_bytes());
         });
         Ok(JobDaemon {
             stop,
@@ -520,6 +529,11 @@ mod tests {
     fn status(phases: Value, running: bool) -> Value {
         json!({"content":{"observation":{"running":running,"request_sequence":1,
             "completed_request_sequence":1,"phases":phases}}})
+    }
+
+    #[test]
+    fn the_job_daemon_stops_politely_before_cleanup_ends() {
+        assert!(DAEMON_LIMITS.termination_grace < DAEMON_LIMITS.cleanup);
     }
 
     #[test]

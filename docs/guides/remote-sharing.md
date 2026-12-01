@@ -216,5 +216,10 @@ docker compose exec -T -w /workspace/payments graphit graphit --non-interactive 
 ```
 
 The web UI is at `https://$CODE_HOST/`, the Broker console at `https://$BROKER_HOST/admin/` and
-the MCP URL for web clients is `https://$CODE_HOST/mcp`. The Broker's SQLite database, key and
+the MCP URL for web clients is `https://$CODE_HOST/mcp`.
+
+The stack also has a `graphit-worker` service that indexes the repositories registered in the
+Broker console and publishes every branch to the Hub; the `graphit` service never runs those
+jobs (`GRAPHIT_INDEXING__RUN_JOBS=false`). Set it up with
+[Repository indexing workers](indexing-workers.md#with-docker-compose). The Broker's SQLite database, key and
 config stay in `broker/`; Graphit Code and MinIO state in named volumes.

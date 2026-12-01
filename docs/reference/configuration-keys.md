@@ -25,6 +25,13 @@ Credentials and model-service endpoints are not keys; they belong to providers a
 | `githooks` | — | Git event → list of commands ([Git hooks](../guides/configuration.md#git-hooks)); top-level field, not under `settings` |
 | `unit.id`, `client.secret` | generated | Installation identity and event salt (global only) |
 
+## Broker
+
+| Key | Default | Meaning |
+|---|---|---|
+| `broker.allow_loopback_http` | `false` | Allow `http://` to a loopback Broker (development) |
+| `broker.presence` | `true` | Publish this installation's inventory and Now presence to the active Broker; indexing job daemons set `false` |
+
 ## Modules
 
 All booleans. `modules.ast`, `modules.knowledge`, `modules.memory`, `modules.task`,
@@ -95,6 +102,34 @@ graphit config --global set task.browser '{"providers":["company"],"project_endp
 `agents.<agent>.instructions` (hyphens become underscores, e.g. `agents.kiro_v3.instructions`) stores
 the choices made with `roles`/`skills` options so later syncs reuse them. Edit it through those
 commands, not by hand.
+
+## Indexing
+
+A daemon runs Broker indexing jobs only when `indexing.run_jobs` is `true` and
+`indexing.worker_credential_file` is set; otherwise none of these keys is read. See
+[Repository indexing workers](../guides/indexing-workers.md). Paths that are not absolute are
+relative to the installation directory.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `daemon.mode` | `daemon` | `worker`: run only indexing jobs, with no listener, UI or MCP (same as `graphit daemon --worker`) |
+| `indexing.run_jobs` | `true` | `false` on a shared server that must never run jobs |
+| `indexing.broker_provider` | — (required to run jobs) | The provider in `auth.json` whose Broker endpoint the worker uses |
+| `indexing.worker_credential_file` | — | File holding the worker's `gb_sc_` token (needs `indexing:work` on the Broker) |
+| `indexing.work_dir` | `<installation>/indexing` | Clone cache and job directories |
+| `indexing.concurrency` | `1` | Jobs run at once (1–16) |
+| `indexing.job_timeout` | `1h` | Local limit per job; the Broker's deadline also applies |
+| `indexing.allowed_hosts` | `[]` | Extra allowlist of Git hosts; empty trusts the Broker's validation |
+| `indexing.ssh.key_file` | — | The SSH key; empty uses OpenSSH's defaults and `~/.ssh/config` |
+| `indexing.ssh.known_hosts_file` | `~/.ssh/known_hosts` | Host keys, checked strictly |
+| `indexing.ssh.config_file` | `~/.ssh/config` if present | An ssh config for per-host keys |
+| `indexing.ssh.connect_timeout` | `15s` | |
+| `indexing.cache.max_bytes` | `20GiB` | Clone cache size before least-recently-used clones are removed |
+| `indexing.cache.max_repositories` | `200` | Clones kept |
+| `indexing.cache.fetch_timeout` | `10m` | Per fetch |
+| `indexing.cache.max_fetch_bytes` | `8GiB` | Most a single fetch may grow a clone |
+
+Durations take `s`, `m` or `h`; sizes take `KiB`, `MiB`, `GiB` or plain bytes.
 
 ## Advanced limits
 

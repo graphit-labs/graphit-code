@@ -23,6 +23,7 @@ New here? Start with [Getting started](guides/getting-started.md).
 | [Daemon and web UI](guides/daemon-and-ui.md) | run the daemon, open the web UI, list projects |
 | [Languages and parsers](guides/languages-and-parsers.md) | languages, grammars, custom indexers and profiles |
 | [Remote sharing](guides/remote-sharing.md) | S3, Graphit Broker sign-in, HTTP MCP, container server |
+| [Repository indexing workers](guides/indexing-workers.md) | index the repositories a Graphit Broker registers and publish every branch to the Hub |
 | [Troubleshooting](guides/troubleshooting.md) | fix common problems |
 
 ## Reference
