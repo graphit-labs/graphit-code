@@ -97,14 +97,15 @@ and versions in use) through a Graphit Broker.
 In the web UI, the **Working now** section of Now shows the same feed while you are signed in
 through a Broker account with presence read access to the project. Each installation whose daemon
 is signed in to the Broker publishes its active sessions and tasks; the section lists yours (this
-installation, *You*) apart from other people's (*Others*, named by their installation). When the
+installation, *You*) apart from other people's (*Others*, named by the person whose installation it
+is: their display name on the Broker, or else their username; an older Broker names only the
+installation). When the
 installations share the project's task store on the Broker, each one reports the same records, so a
 session is listed once, with the installation whose agents own it, and a session left in progress by
 an installation that is no longer online is not listed (it stays under *Active sessions*). Each entry
 shows the tasks done, the task in progress and, when the session's record is readable here, the latest
 progress note and next step. It updates without a reload (*Live*, or *Reconnecting…* after a
-dropped connection) and an entry goes away when its session ends or its daemon stops. Other
-people's names are not shown: the Broker relays installations, not who signed them in.
+dropped connection) and an entry goes away when its session ends or its daemon stops.
 
 The stream behind it is `POST /api/now/web/subscribe` (JSON lines). Besides the snapshot, each
 line carries `viewer` (this installation's instance id and the signed-in user's actor) and

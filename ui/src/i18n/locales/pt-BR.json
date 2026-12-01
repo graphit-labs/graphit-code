@@ -154,6 +154,7 @@
   "actor": {
     "nobody": "Sem responsável",
     "localAgents": "Agentes locais",
+    "agentsOf": "Agentes de {{name}}",
     "kind": {
       "person": "Pessoa",
       "agent": "Agente",

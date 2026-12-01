@@ -219,7 +219,13 @@ function LiveCard({ entry, update }: { entry: Entry; update: PresenceUpdate }) {
         {entry.owner !== update.agents?.[entry.instance] && (
           <span className="inline-flex min-w-0 items-center gap-1 text-fg-subtle">
             <Monitor aria-hidden className="size-3.5 shrink-0" />
-            <span className="truncate">{entry.own ? t('now.presence.thisInstallation') : t('now.presence.installation', { id: shortId(entry.instance, 6) })}</span>
+            <span className="truncate">
+              {entry.own
+                ? t('now.presence.thisInstallation')
+                : entry.person
+                  ? t('now.presence.installationOf', { name: entry.person })
+                  : t('now.presence.installation', { id: shortId(entry.instance, 6) })}
+            </span>
           </span>
         )}
       </div>

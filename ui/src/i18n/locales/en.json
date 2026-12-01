@@ -154,6 +154,7 @@
   "actor": {
     "nobody": "Unassigned",
     "localAgents": "Local agents",
+    "agentsOf": "{{name}}'s agents",
     "kind": {
       "person": "Person",
       "agent": "Agent",

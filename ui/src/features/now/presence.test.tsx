@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import { presenceRetry } from '@/api/presence'
-import { presence } from '@/mocks/presence'
-import { renderApp } from '@/test/render'
+import { Actor } from '@/components/domain'
+import { presence, TEAMMATE_AGENTS } from '@/mocks/presence'
+import { renderApp, renderWithProviders } from '@/test/render'
 
 const retry = { ...presenceRetry }
 
@@ -57,6 +58,15 @@ describe('Now in Broker mode: live presence', () => {
     // An installation whose store fails is still shown as online, with why nothing is listed.
     presence.idleUnreadable()
     expect(await within(others).findByText(/its sessions can't be read right now/)).toBeInTheDocument()
+  })
+
+  it('names a teammate’s agents wherever their records show, not only under Working now', async () => {
+    renderApp('/now')
+    const live = await screen.findByRole('region', { name: /Working now/ })
+    expect(await within(live).findByText("Carla's agents")).toBeInTheDocument()
+    // The daemon's actor maps name only this installation's actors; presence names Carla's.
+    const { container } = renderWithProviders(<Actor id={TEAMMATE_AGENTS} />)
+    expect(container).toHaveTextContent("Carla's agents")
   })
 
   it('names installations by id when the Broker does not name their people', async () => {
