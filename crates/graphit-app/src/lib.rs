@@ -46,6 +46,7 @@ pub mod graph_server;
 pub(crate) mod host_install;
 mod index_control;
 pub mod index_entry;
+pub mod indexing_worker;
 mod instruction_overrides;
 mod knowledge_catalogue;
 pub mod knowledge_export;

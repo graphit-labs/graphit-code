@@ -1,0 +1,333 @@
+//! Worker jobs against a fake Broker and a local repository reached through the SSH path:
+//! a stand-in `ssh` on `PATH` records its arguments and runs the remote command locally.
+use super::{
+    BrokerClient, Cache, CacheLimits, Worker, WorkerSettings,
+    git::GitSettings,
+    wire::{
+        BranchFilters, CompleteRequest, JobLease, LeasedJob, LeasedProject, LeasedRepository,
+        Publication,
+    },
+};
+use axum::{
+    Json, Router,
+    extract::State,
+    http::StatusCode,
+    routing::{post, put},
+};
+use graphit_core::file_lock::Cancellation;
+use secrecy::SecretString;
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+const PROJECT: &str = "01J9ZQ6M3V8Y5G2K7T4R1N0P9A";
+
+#[derive(Default)]
+struct Fake {
+    completed: Mutex<Vec<(String, CompleteRequest)>>,
+    beats: Mutex<u32>,
+}
+async fn broker(fake: Arc<Fake>) -> String {
+    async fn complete(
+        State(fake): State<Arc<Fake>>,
+        axum::extract::Path(id): axum::extract::Path<String>,
+        Json(request): Json<CompleteRequest>,
+    ) -> Json<Value> {
+        fake.completed.lock().unwrap().push((id, request));
+        Json(json!({"state":"succeeded"}))
+    }
+    async fn heartbeat(State(fake): State<Arc<Fake>>) -> Json<Value> {
+        *fake.beats.lock().unwrap() += 1;
+        Json(json!({"lease_expires_at":"2030-01-01T00:00:00Z"}))
+    }
+    let app = Router::new()
+        .route(
+            "/v1/indexing/workers/{id}",
+            put(|| async { StatusCode::NO_CONTENT }),
+        )
+        .route(
+            "/v1/indexing/jobs/lease",
+            post(|| async { StatusCode::NO_CONTENT }),
+        )
+        .route("/v1/indexing/jobs/{id}/heartbeat", post(heartbeat))
+        .route("/v1/indexing/jobs/{id}/complete", post(complete))
+        .with_state(fake);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{address}")
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// An origin with `main` (marked) and `plain` (no marker); returns (origin, main, plain).
+fn origin(root: &Path) -> (PathBuf, String, String) {
+    let work = root.join("work");
+    std::fs::create_dir_all(work.join(".graphit")).unwrap();
+    git(&work, &["init", "-q", "-b", "main"]);
+    std::fs::write(
+        work.join(".graphit/project.json"),
+        format!(r#"{{"id":"{PROJECT}","name":"demo","ephemeral":false}}"#),
+    )
+    .unwrap();
+    std::fs::write(work.join("README.md"), "# demo\n").unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-q", "-m", "one"]);
+    let main = git(&work, &["rev-parse", "HEAD"]);
+    git(&work, &["checkout", "-q", "-b", "plain"]);
+    git(&work, &["rm", "-q", "-r", ".graphit"]);
+    git(&work, &["commit", "-q", "-m", "unmarked"]);
+    let plain = git(&work, &["rev-parse", "HEAD"]);
+    git(&work, &["checkout", "-q", "main"]);
+    let origin = root.join("origin.git");
+    git(
+        root,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            work.to_str().unwrap(),
+            origin.to_str().unwrap(),
+        ],
+    );
+    (origin, main, plain)
+}
+
+/// A stand-in `ssh`: records its arguments, then runs the remote command locally.
+fn fake_ssh(bin: &Path) {
+    std::fs::create_dir_all(bin).unwrap();
+    let script = bin.join("ssh");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/argv\"\nwhile [ $# -gt 1 ]; do shift; done\nexec sh -c \"$1\"\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+fn worker(root: &Path, endpoint: &str) -> Arc<Worker> {
+    let bin = root.join("bin");
+    fake_ssh(&bin);
+    let key = root.join("id_ed25519");
+    std::fs::write(&key, "not a real key").unwrap();
+    let known_hosts = root.join("known_hosts");
+    std::fs::write(&known_hosts, "").unwrap();
+    let path = std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .unwrap();
+    let git = GitSettings {
+        git: which::which("git").unwrap(),
+        home: root.into(),
+        path: path.clone(),
+        ssh_auth_sock: None,
+        key_file: Some(key.clone()),
+        known_hosts_file: known_hosts.clone(),
+        config_file: None,
+        connect_timeout: Duration::from_secs(5),
+    };
+    let limits = CacheLimits {
+        max_bytes: 1 << 30,
+        max_repositories: 10,
+        fetch_timeout: Duration::from_secs(60),
+        max_fetch_bytes: 1 << 30,
+    };
+    let work_dir = root.join("work_dir");
+    let settings = WorkerSettings {
+        broker_provider: "company".into(),
+        credential_file: root.join("credential"),
+        work_dir: work_dir.clone(),
+        concurrency: 1,
+        job_timeout: Duration::from_secs(120),
+        allowed_hosts: Vec::new(),
+        key_file: Some(key),
+        known_hosts_file: known_hosts,
+        config_file: None,
+        connect_timeout: Duration::from_secs(5),
+        cache: limits.clone(),
+    };
+    Arc::new(Worker {
+        cache: Cache::new(&work_dir, limits, git).unwrap(),
+        broker: BrokerClient::new(endpoint, SecretString::from("gb_sc_worker")).unwrap(),
+        settings,
+        id: "worker-test".into(),
+        graphit: PathBuf::from("/nonexistent/graphit"),
+        environment: vec![("PATH".into(), path)],
+        home: root.into(),
+    })
+}
+
+fn job(kind: &str, origin: &Path, branch: Option<&str>, commit: Option<&str>) -> LeasedJob {
+    LeasedJob {
+        job: JobLease {
+            id: format!(
+                "01J9ZQ6M3V8Y5G2K7T4R1N0{}",
+                match kind {
+                    "probe" => "AAA",
+                    "scan" => "BBB",
+                    _ => "CCC",
+                }
+            ),
+            kind: kind.into(),
+            attempt: 1,
+            lease_expires_at: "2030-01-01T00:00:00Z".into(),
+            deadline: "2030-01-01T00:00:00Z".into(),
+            lease_ttl_ms: 8_000,
+        },
+        repository: LeasedRepository {
+            id: "01J9ZQ6M3V8Y5G2K7T4R1N0REP".into(),
+            url: format!("ssh://git@localhost{}", origin.display()),
+            provider: "generic".into(),
+            default_branch: Some("main".into()),
+            branches: BranchFilters::default(),
+        },
+        branch: branch.map(str::to_owned),
+        commit: commit.map(str::to_owned),
+        project: (kind == "index").then(|| LeasedProject {
+            id: PROJECT.into(),
+            name: "demo".into(),
+            is_default_branch: true,
+        }),
+        publication: (kind == "index").then(|| Publication {
+            provider_endpoint: "http://127.0.0.1:1".into(),
+            artifact_id: "branch/main".into(),
+            version: "000000000000".into(),
+            name: "demo".into(),
+            description: "Branch".into(),
+            tags: Vec::new(),
+            author: "graphit-indexer".into(),
+            retain: 3,
+            publish: true,
+            scip: false,
+        }),
+        token: (kind == "index").then(|| "gb_ij_token".into()),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_scan_and_index_checks_run_through_the_ssh_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let (origin, main, plain) = origin(dir.path());
+    let fake = Arc::new(Fake::default());
+    let endpoint = broker(fake.clone()).await;
+    let worker = worker(dir.path(), &endpoint);
+    let cancel = Cancellation::default();
+
+    assert_eq!(
+        worker
+            .run_job(job("probe", &origin, None, None), cancel.clone())
+            .await,
+        None
+    );
+    let (_, probe) = fake.completed.lock().unwrap().pop().unwrap();
+    assert_eq!(probe.outcome, "succeeded", "{:?}", probe.log_tail);
+    let result = probe.result.unwrap();
+    assert_eq!(result["default_branch"], "main");
+    assert_eq!(result["marker"]["id"], PROJECT);
+    assert_eq!(result["marker"]["ephemeral"], false);
+
+    // Git ran ssh strictly, in batch mode, with only the configured key.
+    let argv = std::fs::read_to_string(dir.path().join("bin/argv")).unwrap();
+    for expected in [
+        "BatchMode=yes",
+        "StrictHostKeyChecking=yes",
+        &format!(
+            "UserKnownHostsFile={}",
+            dir.path().join("known_hosts").display()
+        ),
+        "IdentitiesOnly=yes",
+        "git@localhost",
+    ] {
+        assert!(
+            argv.lines().any(|line| line == expected),
+            "{expected}: {argv}"
+        );
+    }
+
+    assert_eq!(
+        worker
+            .run_job(job("scan", &origin, None, None), cancel.clone())
+            .await,
+        None
+    );
+    let (_, scan) = fake.completed.lock().unwrap().pop().unwrap();
+    assert_eq!(scan.outcome, "succeeded", "{:?}", scan.log_tail);
+    let result = scan.result.unwrap();
+    let branches = result["branches"].as_array().unwrap();
+    let by_name = |name: &str| branches.iter().find(|b| b["name"] == name).unwrap().clone();
+    assert_eq!(by_name("main")["sha"], main.as_str());
+    assert_eq!(by_name("main")["marker"]["id"], PROJECT);
+    assert_eq!(by_name("plain")["sha"], plain.as_str());
+    assert!(by_name("plain")["marker"].is_null());
+
+    // A stale commit is superseded before anything is indexed.
+    let stale = "0".repeat(40);
+    assert_eq!(
+        worker
+            .run_job(
+                job("index", &origin, Some("main"), Some(&stale)),
+                cancel.clone()
+            )
+            .await,
+        None
+    );
+    let (_, superseded) = fake.completed.lock().unwrap().pop().unwrap();
+    assert_eq!(superseded.outcome, "superseded");
+
+    // A branch without a marker reports its status instead of indexing.
+    assert_eq!(
+        worker
+            .run_job(
+                job("index", &origin, Some("plain"), Some(&plain)),
+                cancel.clone()
+            )
+            .await,
+        None
+    );
+    let (_, unmarked) = fake.completed.lock().unwrap().pop().unwrap();
+    assert_eq!(unmarked.outcome, "succeeded");
+    assert_eq!(unmarked.result.unwrap()["branch_status"], "no_marker");
+
+    // Job directories are removed and the clone stays cached.
+    let jobs = dir.path().join("work_dir/jobs");
+    assert!(std::fs::read_dir(&jobs).map_or(true, |mut d| d.next().is_none()));
+    assert!(
+        dir.path()
+            .join("work_dir/cache/01J9ZQ6M3V8Y5G2K7T4R1N0REP.git/HEAD")
+            .is_file()
+    );
+
+    // A URL outside the allowed form fails permanently without running git.
+    let mut bad = job("probe", &origin, None, None);
+    bad.repository.url = format!("file://{}", origin.display());
+    assert_eq!(
+        worker.run_job(bad, cancel.clone()).await.as_deref(),
+        Some("invalid_url")
+    );
+}
