@@ -18,6 +18,8 @@ const section = <T extends z.ZodType>(item: T) =>
 export const presenceInstance = z.object({
   instance_id: z.string(),
   version: z.string(),
+  /** The display name of the person whose installation this is; older Brokers send none. */
+  person: z.string().optional(),
   now: z.object({
     generated_at: z.string(),
     sections: z.object({ sessions: section(nowSession), tasks: section(nowTask) }),

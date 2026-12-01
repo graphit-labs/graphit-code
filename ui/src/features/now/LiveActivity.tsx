@@ -23,6 +23,8 @@ type Task = z.infer<typeof nowTask>
 type Entry = {
   key: string
   instance: string
+  /** The person whose installation this is, when the Broker names them. */
+  person?: string
   own: boolean
   owner: string
   session?: Session
@@ -31,7 +33,7 @@ type Entry = {
 }
 
 /** An installation online in the project with nothing to list: idle, or its work unreadable. */
-type Quiet = { instance: string; own: boolean; unreadable: boolean }
+type Quiet = { instance: string; person?: string; own: boolean; unreadable: boolean }
 
 /**
  * Live entries from every installation in the project, this installation's first. Installations
@@ -45,6 +47,7 @@ function liveEntries(update: PresenceUpdate): { entries: Entry[]; quiet: Quiet[]
   const mine = update.viewer?.instance_id
   const instances = [...update.snapshot.instances].sort((a, b) => Number(b.instance_id === mine) - Number(a.instance_id === mine))
   const online = new Set(instances.map((i) => i.instance_id))
+  const people = new Map(instances.map((i) => [i.instance_id, i.person]))
   const owners = new Map<string, string>()
   for (const [instance, actor] of Object.entries(update.agents ?? {})) if (online.has(instance)) owners.set(actor, instance)
   if (update.viewer && mine && online.has(mine)) owners.set(update.viewer.actor_id, mine)
@@ -64,6 +67,7 @@ function liveEntries(update: PresenceUpdate): { entries: Entry[]; quiet: Quiet[]
       entries.push({
         key: session.id,
         instance: at,
+        person: people.get(at),
         own: at === mine,
         owner: session.owner,
         session,
@@ -75,14 +79,15 @@ function liveEntries(update: PresenceUpdate): { entries: Entry[]; quiet: Quiet[]
       if (seen.has(task.id) || sessions.items.some((session) => session.id === task.session_id)) continue
       seen.add(task.id)
       const at = home(task.id, task.owner, instance.instance_id)
-      if (at) entries.push({ key: task.id, instance: at, own: at === mine, owner: task.owner, tasks: [task], updated_at: task.updated_at })
+      if (at) entries.push({ key: task.id, instance: at, person: people.get(at), own: at === mine, owner: task.owner, tasks: [task], updated_at: task.updated_at })
     }
   }
   entries.sort((a, b) => Number(b.own) - Number(a.own))
   const quiet = instances
     .filter((instance) => !entries.some((entry) => entry.instance === instance.instance_id))
-    .map(({ instance_id, now: { sections } }) => ({
+    .map(({ instance_id, person, now: { sections } }) => ({
       instance: instance_id,
+      person,
       own: instance_id === mine,
       unreadable: sections.sessions.availability === 'failed' || sections.tasks.availability === 'failed',
     }))
@@ -162,7 +167,13 @@ function Group({ label, icon, entries, quiet, update, empty }: { label: string; 
               <StatusDot tone={item.unreadable ? 'warning' : 'success'} />
               <Monitor aria-hidden className="size-3.5 shrink-0" />
               <span className="min-w-0">
-                <span className="font-medium text-fg">{item.own ? t('now.presence.thisInstallation') : t('now.presence.installation', { id: shortId(item.instance, 6) })}</span>{' '}
+                <span className="font-medium text-fg">
+                  {item.own
+                    ? t('now.presence.thisInstallation')
+                    : item.person
+                      ? t('now.presence.installationOf', { name: item.person })
+                      : t('now.presence.installation', { id: shortId(item.instance, 6) })}
+                </span>{' '}
                 {t(item.unreadable ? 'now.presence.quiet.unreadable' : 'now.presence.quiet.idle')}
               </span>
             </li>
@@ -185,7 +196,8 @@ function Who({ entry, update }: { entry: Entry; update: PresenceUpdate }) {
   )
   if (entry.owner === update.viewer?.actor_id) return named(User, t('now.presence.you'))
   if (entry.owner === update.agents?.[entry.instance]) {
-    return named(Bot, entry.own ? t('now.presence.yourAgents') : t('now.presence.agentsOn', { id: short }))
+    if (entry.own) return named(Bot, t('now.presence.yourAgents'))
+    return named(Bot, entry.person ? t('now.presence.agentsOf', { name: entry.person }) : t('now.presence.agentsOn', { id: short }))
   }
   return <Actor id={entry.owner} />
 }

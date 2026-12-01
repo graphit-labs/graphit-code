@@ -44,6 +44,32 @@ pub(super) async fn exact_rows(
     Ok(output)
 }
 
+/// Copy each in-progress session's latest progress note into its head. Only those
+/// session rows are decoded, so the other heads stay payload-free.
+async fn add_progress(
+    sessions: &mut [SessionHead],
+    pin: &BranchSnapshot,
+    original: &Arc<SnapshotContext>,
+    limits: TaskStoreReadLimits,
+    before: impl Fn() -> Result<(), TaskStoreError>,
+) -> Result<(), TaskStoreError> {
+    let filter = "kind = 'session' AND status = 'in_progress'";
+    for row in exact_rows(pin, filter, original, limits, before).await? {
+        let rows::Row::Session(stored) = row else {
+            return Err(TaskStoreError::Invalid("session projection"));
+        };
+        let session = stored.record;
+        if let (Some(progress), Some(head)) = (
+            session.progress,
+            sessions.iter_mut().find(|head| head.id == session.id),
+        ) {
+            head.progress_summary = Some(progress.summary);
+            head.next_step = Some(progress.next_step).filter(|step| !step.is_empty());
+        }
+    }
+    Ok(())
+}
+
 /// A projected head; the wrapper keeps call sites uniform.
 pub(super) struct Projected {
     pub(super) summary: TaskSummary,
@@ -295,6 +321,8 @@ impl NativeTaskStore {
                         completed_tasks: 0,
                         total_tasks: 0,
                         updated_at: rows::number(&batch, "updated_at", row)?,
+                        progress_summary: None,
+                        next_step: None,
                     });
                 }
             }
@@ -327,6 +355,7 @@ impl NativeTaskStore {
             session.total_tasks = total;
             session.completed_tasks = completed;
         }
+        add_progress(&mut sessions, &capture.pin, original, limits, before).await?;
         tasks.sort_unstable_by(|a, b| {
             b.summary
                 .created_at

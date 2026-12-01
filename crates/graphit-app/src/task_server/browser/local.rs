@@ -3,7 +3,8 @@ use super::*;
 
 impl TaskServer {
     /// Each active session's progress summary and next step, so a Now card needs no
-    /// further request. Sessions without progress, or without Task read, get none.
+    /// further request. They come from the session heads, the same read Broker mode's
+    /// Now uses. Without Task read, or when that read fails, the cards carry none.
     async fn add_next_steps(
         &self,
         value: &mut Value,
@@ -11,6 +12,7 @@ impl TaskServer {
         principal: &Principal,
         original: &RequestContext<'_>,
     ) {
+        use graphit_records::task_protocol::{ReadRequest, ReadResponse};
         if authorize(principal, Permission::Read(Module::Task)).is_err() {
             return;
         }
@@ -20,27 +22,24 @@ impl TaskServer {
         else {
             return;
         };
+        let Ok(ReadResponse::SessionHeads(heads)) = execute_task_read(
+            &self.0,
+            paths,
+            ReadRequest::SessionHeads,
+            original,
+            principal,
+            None,
+        )
+        .await
+        else {
+            return;
+        };
         for item in items {
-            let Some(id) = item.get("id").cloned() else {
+            let Some(head) = heads.items.iter().find(|head| item["id"] == json!(head.id)) else {
                 continue;
             };
-            let Ok(Operation::Read(query)) =
-                Operation::parse("get", false, Some(json!({"id": id})))
-            else {
-                continue;
-            };
-            let Ok(record) =
-                execute_task_read(&self.0, paths, query, original, principal, None).await
-            else {
-                continue;
-            };
-            let Ok(record) = serde_json::to_value(record) else {
-                continue;
-            };
-            if let Some(progress) = record.get("progress") {
-                item["progress_summary"] = progress["summary"].clone();
-                item["next_step"] = progress.get("next_step").cloned().unwrap_or(Value::Null);
-            }
+            item["progress_summary"] = json!(head.progress_summary);
+            item["next_step"] = json!(head.next_step);
         }
     }
     pub(crate) async fn read_local(

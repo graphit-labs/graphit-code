@@ -118,6 +118,53 @@ async fn cookie_task_search_uses_full_text_comments_with_verified_project_actor(
     fixture.finish_tasks().await;
 }
 
+/// Broker-mode Now builds its session cards from the session heads: a progress note
+/// shows on the next read, and a newer note replaces it.
+#[tokio::test]
+async fn cookie_session_heads_carry_the_latest_progress_note() {
+    let (_temp, tasks, raw) = browser_fixture();
+    let session = seed_browser(
+        &tasks,
+        &raw,
+        "save",
+        json!({"kind":"session","title":"Noted session"}),
+    )
+    .await["id"]
+        .clone();
+    seed_browser(
+        &tasks,
+        &raw,
+        "save",
+        json!({"id":session,"status":"in_progress"}),
+    )
+    .await;
+    let fixture = Fixture::with_tasks(policy(), Some((tasks, raw))).await;
+    let cookie = fixture.login().await;
+    let head = async || {
+        let response = fixture.task_read(&cookie, "session-heads", json!({})).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        response.json::<Value>().await.unwrap()["items"][0].clone()
+    };
+    let before = head().await;
+    assert_eq!(before["id"], session);
+    assert_eq!(before["status"], "in_progress");
+    assert!(before.get("progress_summary").is_none(), "{before}");
+    let (tasks, raw) = fixture.tasks.as_ref().unwrap();
+    for (body, next) in [("Halfway", "Review the diff"), ("Reviewed", "Ship it")] {
+        seed_browser(
+            tasks,
+            raw,
+            "note",
+            json!({"id":session,"kind":"progress","body":body,"next_step":next}),
+        )
+        .await;
+        let noted = head().await;
+        assert_eq!(noted["progress_summary"], body, "{noted}");
+        assert_eq!(noted["next_step"], next, "{noted}");
+    }
+    fixture.finish_tasks().await;
+}
+
 #[tokio::test]
 async fn cookie_reads_reopened_native_task_session_dates_dependencies_and_cursors() {
     let (_temp, tasks, raw) = browser_fixture();

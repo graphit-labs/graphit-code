@@ -209,6 +209,9 @@ impl Serialize for RemoteNowSnapshot {
 pub struct RemoteNowInstance {
     instance_id: String,
     version: String,
+    /// The display name of the person who publishes the instance; older Brokers send none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    person: Option<String>,
     now: NowSnapshotData,
 }
 impl RemoteNowInstance {
@@ -217,6 +220,9 @@ impl RemoteNowInstance {
     }
     pub fn version(&self) -> &str {
         &self.version
+    }
+    pub fn person(&self) -> Option<&str> {
+        self.person.as_deref()
     }
     pub fn now(&self) -> &NowSnapshotData {
         &self.now
@@ -229,6 +235,8 @@ impl<'de> Deserialize<'de> for RemoteNowInstance {
         struct Fields {
             instance_id: String,
             version: String,
+            #[serde(default)]
+            person: Option<String>,
             now: NowSnapshotData,
         }
         struct Object;
@@ -245,6 +253,7 @@ impl<'de> Deserialize<'de> for RemoteNowInstance {
                 Ok(RemoteNowInstance {
                     instance_id: fields.instance_id,
                     version: fields.version,
+                    person: fields.person,
                     now: fields.now,
                 })
             }
@@ -821,6 +830,19 @@ mod tests {
             })
             .collect();
         serde_json::json!({"type":"snapshot", "project_id":PROJECT, "instances":instances})
+    }
+
+    #[test]
+    fn instance_person_is_optional_and_passed_through() {
+        let project = PROJECT.parse().unwrap();
+        let mut value = snapshot_data(&[("carla", "main"), ("older", "main")]);
+        value["instances"][0]["person"] = serde_json::json!("Carla");
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let actual = decode_now_snapshot(&bytes, project, None, None, n(bytes.len())).unwrap();
+        assert_eq!(actual.instances()[0].person(), Some("Carla"));
+        // An older Broker names nobody.
+        assert_eq!(actual.instances()[1].person(), None);
+        assert_eq!(serde_json::to_value(&actual).unwrap(), value);
     }
 
     #[test]

@@ -44,6 +44,8 @@ function sessionHead(s: (typeof db.sessions)[number]) {
     completed_tasks: linked.filter((t) => t.status === 'completed').length,
     total_tasks: linked.length,
     updated_at: s.updated_at,
+    // The latest progress note of a session in progress, as the server reads it with the heads.
+    ...(s.status === 'in_progress' && s.progress ? { progress_summary: s.progress.summary, ...(s.progress.next_step ? { next_step: s.progress.next_step } : {}) } : {}),
   }
 }
 
