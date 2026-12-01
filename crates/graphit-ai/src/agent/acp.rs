@@ -107,10 +107,11 @@ pub(super) async fn run(
         .connect_with(
             ByteStreams::new(stdin.compat_write(), stdout.compat()),
             async |connection: ConnectionTo<Agent>| {
-                session(launch, &prompt, &events, &prompting, connection).await
+                session(launch, prompt, &events, &prompting, connection).await
             },
         );
-    let mut client = std::pin::pin!(client);
+    // Boxed so it is dropped (closing the pipes) before the process is stopped.
+    let mut client = Box::pin(client);
     let mut tail = Vec::new();
     let mut scratch = [0u8; 4096];
     let deadline = async {
