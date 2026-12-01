@@ -571,10 +571,7 @@ impl RoleIssuer {
         }
     }
     fn runtime_actor(&self) -> Actor {
-        Actor::derive(
-            "graphit-runtime-actor-v1",
-            &[self.shared.installation.as_str().as_bytes()],
-        )
+        Actor::runtime(self.shared.installation.as_str())
     }
     fn local_user(&self) -> Option<PublicationScope> {
         let identity = UserIdentity::new("graphit:local-user".into(), "anonymous".into()).ok()?;

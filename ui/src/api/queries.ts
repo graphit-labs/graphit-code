@@ -1,5 +1,5 @@
 import { keepPreviousData, queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { get, post } from './client'
+import { ApiError, get, post } from './client'
 import * as s from './schemas'
 import { useProject } from '@/app/project'
 
@@ -18,6 +18,8 @@ export const sessionQuery = queryOptions({
   queryKey: ['auth', 'session'],
   queryFn: ({ signal }) => get('/auth/session', s.authSession, signal),
   staleTime: 5 * 60_000,
+  // Signed out is an answer, not a failure: the sign-in page shows at once.
+  retry: (count, error) => !(error instanceof ApiError && error.status === 401) && count < 3,
 })
 
 /** Local mode lists the daemon's projects; Broker mode, the projects the account may read. */
@@ -245,7 +247,8 @@ export type SearchSettings = { mode: s.SearchMode; k: number; metric: 'cosine' |
 export const DEFAULT_SEARCH: SearchSettings = { mode: 'hybrid', k: 20, metric: 'cosine', rerank: 'config' }
 
 export function useAstSearch(query: string, settings: SearchSettings) {
-  const selection = useSelection()
+  // Broker graph routes take only the directory and version; local ones accept them too.
+  const selection = useGraphSelection()
   const trimmed = query.trim()
   return useQuery({
     queryKey: ['ast', 'search', selection, trimmed, settings],
@@ -282,7 +285,7 @@ export function useSymbol(entityKey: string | undefined) {
 }
 
 export function useAstSource(entity: { path: string } | undefined) {
-  const selection = useSelection()
+  const selection = useGraphSelection()
   return useQuery({
     queryKey: ['ast', 'source', selection, entity?.path],
     queryFn: ({ signal }) => post('/api/ast/source', { selection, source: { path: entity!.path } }, s.astSource, signal),
@@ -444,96 +447,6 @@ export function useDocSearch(text: string) {
     placeholderData: keepPreviousData,
     select: (data) => data.native.hits ?? [],
   })
-}
-
-// ── Hub (Broker mode) ───────────────────────────────────────────────────────
-
-/** The Hub provider is the Broker account's provider. */
-function useHubProvider() {
-  return useQuery(sessionQuery).data?.provider
-}
-
-export function useInstalledLibraries() {
-  const enabled = useFeature('hub')
-  return useQuery({
-    queryKey: ['hub', 'libraries'],
-    queryFn: ({ signal }) => post('/api/hub/installed/native', { scope: 'global_installation', offset: 0, limit: 200 }, s.installedLibraries, signal),
-    enabled,
-  })
-}
-
-function useProjectScope() {
-  const selection = useSelection()
-  return selection?.project_id && selection.project_version
-    ? { kind: 'project' as const, project_id: selection.project_id, project_version: selection.project_version }
-    : undefined
-}
-
-export function useInstalledFiles() {
-  const enabled = useFeature('hub')
-  const scope = useProjectScope()
-  return useQuery({
-    queryKey: ['hub', 'files', scope],
-    queryFn: ({ signal }) => post('/api/hub/installed/files', { scope, offset: 0, limit: 200 }, s.installedFiles, signal),
-    enabled: enabled && !!scope,
-  })
-}
-
-export function usePublishers(prefix: string) {
-  const provider = useHubProvider()
-  const trimmed = prefix.trim()
-  return useQuery({
-    queryKey: ['hub', 'publishers', provider, trimmed],
-    queryFn: ({ signal }) =>
-      post('/api/hub/remote/projects', { transport: 'broker', provider, limit: 50, ...(trimmed ? { name_prefix: trimmed } : {}) }, s.publishers, signal),
-    enabled: !!provider,
-    placeholderData: keepPreviousData,
-  })
-}
-
-export function useCatalog(producer: string | undefined) {
-  const provider = useHubProvider()
-  return useQuery({
-    queryKey: ['hub', 'catalog', provider, producer],
-    queryFn: ({ signal }) => post('/api/hub/remote/search', { transport: 'broker', provider, producer, limit: 100 }, s.catalogPage, signal),
-    enabled: !!provider && !!producer,
-  })
-}
-
-export function useHubActions() {
-  const provider = useHubProvider()
-  const scope = useProjectScope()
-  const client = useQueryClient()
-  const invalidate = () => client.invalidateQueries({ queryKey: ['hub'] })
-  return {
-    install: useMutation({
-      mutationFn: ({ producer, artifact, binding }: { producer: string; artifact: s.CatalogArtifact; binding: s.NativeBinding }) =>
-        post(
-          '/api/hub/files/install',
-          {
-            selection: { transport: 'broker', provider, producer, artifact_type: artifact.artifact_type, id: artifact.id, version: 'latest', exact: false },
-            scope,
-            binding,
-          },
-          s.hubOutcome,
-        ),
-      onSettled: invalidate,
-    }),
-    update: useMutation({
-      mutationFn: (file: s.InstalledFile) =>
-        post('/api/hub/files/update', { scope, artifact_type: file.artifact_type, id: file.id, ...bindingOf(file) }, s.hubOutcome),
-      onSettled: invalidate,
-    }),
-    remove: useMutation({
-      mutationFn: (file: s.InstalledFile) =>
-        post('/api/hub/files/remove', { scope, artifact_type: file.artifact_type, id: file.id, version: file.version, ...bindingOf(file) }, s.hubOutcome),
-      onSettled: invalidate,
-    }),
-  }
-}
-
-function bindingOf(file: s.InstalledFile) {
-  return file.target.kind === 'native_binding' ? { binding: file.target.binding } : {}
 }
 
 /** Docs health (missing metadata, broken links, orphans, stale pages); local daemons only. */

@@ -40,6 +40,11 @@ impl Actor {
         bytes.copy_from_slice(&digest[..16]);
         Self(ulid::Ulid::from_bytes(bytes))
     }
+    /// The owner of what an installation's daemon and the agents using its key write.
+    /// Any installation derives it from the instance id the Broker relays in Now.
+    pub fn runtime(installation_id: &str) -> Self {
+        Self::derive("graphit-runtime-actor-v1", &[installation_id.as_bytes()])
+    }
     /// Public 128-bit attribution; not a creation timestamp.
     pub fn identifier(&self) -> ulid::Ulid {
         self.0

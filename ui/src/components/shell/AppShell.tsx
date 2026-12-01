@@ -9,6 +9,7 @@ import { BottomTabs } from './BottomTabs'
 import { CommandPalette } from './CommandPalette'
 import { MoreSheet } from './MoreSheet'
 import { NavRail } from './NavRail'
+import { SignInGate } from './SignIn'
 import { TopBar } from './TopBar'
 
 export function AppShell() {
@@ -27,26 +28,28 @@ export function AppShell() {
   }
 
   return (
-    <PaletteProvider>
-      <a
-        href="#main"
-        className="sr-only z-[70] rounded-md bg-accent px-3 py-2 text-accent-fg focus:not-sr-only focus:fixed focus:left-2 focus:top-2"
-      >
-        {t('nav.skip')}
-      </a>
-      <div className="flex h-dvh overflow-hidden bg-bg">
-        <NavRail collapsed={collapsed} canToggle={desktop} onToggle={toggleRail} />
-        <div className="flex min-w-0 flex-1 flex-col">
-          <TopBar />
-          <main id="main" tabIndex={-1} key={pathname.split('/')[1]} className="relative min-h-0 flex-1 overflow-y-auto outline-none scrollbar-thin">
-            <Outlet />
-          </main>
-          <BottomTabs onMore={() => setMoreOpen(true)} moreOpen={moreOpen} />
+    <SignInGate>
+      <PaletteProvider>
+        <a
+          href="#main"
+          className="sr-only z-[70] rounded-md bg-accent px-3 py-2 text-accent-fg focus:not-sr-only focus:fixed focus:left-2 focus:top-2"
+        >
+          {t('nav.skip')}
+        </a>
+        <div className="flex h-dvh overflow-hidden bg-bg">
+          <NavRail collapsed={collapsed} canToggle={desktop} onToggle={toggleRail} />
+          <div className="flex min-w-0 flex-1 flex-col">
+            <TopBar />
+            <main id="main" tabIndex={-1} key={pathname.split('/')[1]} className="relative min-h-0 flex-1 overflow-y-auto outline-none scrollbar-thin">
+              <Outlet />
+            </main>
+            <BottomTabs onMore={() => setMoreOpen(true)} moreOpen={moreOpen} />
+          </div>
         </div>
-      </div>
-      <MoreSheet open={moreOpen} onOpenChange={setMoreOpen} />
-      <CommandPalette />
-    </PaletteProvider>
+        <MoreSheet open={moreOpen} onOpenChange={setMoreOpen} />
+        <CommandPalette />
+      </PaletteProvider>
+    </SignInGate>
   )
 }
 

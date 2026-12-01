@@ -39,7 +39,29 @@
     "live_session_busy": "The agent is still answering. Wait for it, or stop it.",
     "live_session_closed": "This search is closed.",
     "live_session_not_found": "This search has ended.",
-    "live_agent_unavailable": "No agent CLI is available on this machine."
+    "live_agent_unavailable": "No agent CLI is available on this machine.",
+    "branch_failure": "The Broker storage for this project can't be read right now. Retry later, or ask the Broker admin to check its storage access.",
+    "hub_operation_incomplete": "The Hub stopped part way. Check what is installed, then retry.",
+    "installation_or_release_not_found": "That version isn't in the catalogue anymore.",
+    "artifact_not_found": "That artifact isn't in the catalogue.",
+    "remote_catalog_not_found": "That artifact isn't in the catalogue.",
+    "artifact_path_not_found": "There is no such file in this package.",
+    "remote_native_read_failed": "The Broker storage couldn't be read. Retry in a moment.",
+    "remote_native_binding_changed": "This version changed while it was being read. Retry.",
+    "remote_native_digest_mismatch": "The stored data doesn't match what was published, so it wasn't read.",
+    "remote_native_component_unavailable": "This publication doesn't include that part (code or docs).",
+    "storage_credentials_expired": "The Broker storage access expired. Retry.",
+    "request_cancelled_or_expired": "It took too long and was stopped. Retry.",
+    "file_publication_failed": "The Broker didn't accept this publication. Check the files under .graphit/artifacts and retry.",
+    "file_publication_conflict": "This version is already published with different files. Publish a new version.",
+    "hub_unpublish_conflict": "The catalogue changed meanwhile. Reload and retry.",
+    "installation_conflict": "Installed files were changed by hand, so they weren't overwritten.",
+    "file_installation_failed": "The files couldn't be written for this agent.",
+    "authored_source_not_found": "These files aren't in the project anymore.",
+    "authored_file_not_found": "This file isn't in the project anymore.",
+    "authored_content_not_text": "This file isn't text, so it can't be shown.",
+    "remote_file_too_large": "This file is too large to show here.",
+    "publication_source_not_found": "These files aren't under .graphit/artifacts in this project version."
   },
   "nav": {
     "label": "Main",
@@ -182,6 +204,38 @@
       "docs": {
         "title": "No docs yet",
         "body": "This project has no docs wiki. Pages appear here when agents or people write them."
+      }
+    },
+    "presence": {
+      "title": "Working now",
+      "status": {
+        "connecting": "Connecting…",
+        "live": "Live",
+        "reconnecting": "Reconnecting…",
+        "denied": "Not permitted",
+        "unavailable": "Unavailable"
+      },
+      "you": "You",
+      "others": "Others",
+      "other": "Other",
+      "yourAgents": "Your agents",
+      "agentsOn": "Agents on installation …{{id}}",
+      "thisInstallation": "This installation",
+      "installation": "Installation …{{id}}",
+      "workingOn": "Working on",
+      "emptyYou": "None of your agents is working on this project right now.",
+      "emptyOthers": "Nobody else is working on this project right now. Other people's sessions show up here, live, while their agents work.",
+      "denied": {
+        "title": "You can't see who is working here",
+        "body": "Your Broker account has no presence access to this project. Ask an administrator for presence read access."
+      },
+      "unavailable": {
+        "title": "Live activity is unavailable",
+        "body": "This project isn't open on this installation, so its live activity can't be followed."
+      },
+      "quiet": {
+        "idle": "is online, with no active session.",
+        "unreadable": "is online; its sessions can't be read right now."
       }
     }
   },
@@ -667,7 +721,7 @@
   },
   "hub": {
     "title": "Hub",
-    "description": "Shared context from your organisation: what is installed here, and the catalogue to add more.",
+    "description": "Find what other projects share and read it in place, install it for your agents, and share your own.",
     "sections": "Hub sections",
     "kind": {
       "skill": "Skill",
@@ -682,15 +736,14 @@
       "knowledge": "Docs"
     },
     "installed": {
-      "tab": "Installed",
-      "files": "For this project",
-      "filesHint": "Skills, commands, agents and rules your agents use in this project.",
-      "libraries": "On this machine",
-      "librariesHint": "Code indexes, docs and languages installed for every project. Agents can search them.",
+      "files": "Skills, commands and agents",
+      "filesHint": "Installed for this project, in each agent's own folders.",
+      "libraries": "Code indexes, docs and languages",
+      "librariesHint": "Installed on this machine for every project. Agents search them; you can read them here.",
       "noFiles": "Nothing installed for this project",
       "noFilesBody": "Install skills and commands your team shares from the catalogue.",
       "noLibraries": "No shared libraries on this machine",
-      "noLibrariesBody": "Install code indexes and docs with graphit hub install-native.",
+      "noLibrariesBody": "Find a project's code or docs under Find and read it in place, or install it with graphit hub install-native.",
       "forAgent": "For {{agent}}",
       "allAgents": "every agent",
       "update": "Update",
@@ -698,27 +751,238 @@
       "updateFailed": "The update didn't finish",
       "remove": "Remove",
       "removeTitle": "Remove {{name}}?",
-      "removeImpact": "Its files are removed from this project and {{agent}} stops using it. You can install it again from the catalogue.",
+      "removeImpact": "Its files are removed from this project and {{agent}} stops using it. You can install it again from Find.",
       "removed": "Removed",
-      "removeFailed": "It wasn't removed"
+      "removeFailed": "It wasn't removed",
+      "where": "Where",
+      "thisProject": "This project",
+      "thisMachine": "This machine",
+      "machineHint": "Kept in this machine's Hub cache, shared by every project.",
+      "noProject": "Choose a project in the header to see what it has installed.",
+      "count_one": "{{count}} installed",
+      "count_other": "{{count}} installed",
+      "fromProject": "From this project",
+      "showFiles": "Files",
+      "hideFiles": "Hide files",
+      "more": "More actions for {{name}}",
+      "updateAll": "Update all",
+      "updating": "Updating…",
+      "updateAllFor": "Update everything installed for",
+      "allUpdated_one": "{{count}} artifact is up to date",
+      "allUpdated_other": "{{count}} artifacts are up to date",
+      "allPartial": "{{done}} of {{total}} updated",
+      "allFailed": "Not updated: {{names}}. Update them one by one to see why.",
+      "updatedTo": "{{name}} is at {{version}}.",
+      "removeCacheImpact": "Its copy is removed from this machine's cache. Projects that installed it keep their own files.",
+      "forget": "Forget",
+      "forgetTitle": "Stop managing {{name}}?",
+      "forgetImpact": "Its files stay where they are and {{agent}} keeps using them, but Graphit stops tracking them: Update, Update all and sync skip them, and you remove them by hand.",
+      "forgotten": "No longer managed",
+      "forgetFailed": "It is still managed",
+      "noCache": "Nothing in this machine's Hub cache"
     },
-    "catalog": {
-      "tab": "Catalogue",
-      "browse": "Browse the catalogue",
-      "publishers": "Publishers",
-      "findPublisher": "Find a publisher",
-      "noPublishers": "No publisher matches.",
-      "artifacts": "Artifacts",
-      "installFor": "Install for",
-      "pick": {
-        "title": "Pick a publisher",
-        "body": "Each team or project that shares context is a publisher. Their artifacts appear here."
-      },
-      "empty": "This publisher hasn't shared anything yet",
-      "install": "Install",
+    "provider": "Broker: {{provider}}",
+    "agent": "Agent",
+    "tabs": {
+      "catalog": "Find",
       "installed": "Installed",
-      "installFailed": "It wasn't installed",
-      "cliOnly": "Installed for every project with {{command}}."
+      "publish": "Share"
+    },
+    "bindings": {
+      "claude": "Claude Code",
+      "codex": "Codex",
+      "cursor": "Cursor",
+      "kiro-v3": "Kiro",
+      "opencode": "OpenCode",
+      "antigravity": "Antigravity",
+      "qwen": "Qwen Code",
+      "kimi": "Kimi"
+    },
+    "find": {
+      "title": "Shared on the Broker",
+      "search": "Search skills, code, docs, agents…",
+      "kind": "Kind",
+      "allKinds": "All kinds",
+      "publisher": "Publisher",
+      "allPublishers": "All publishers",
+      "results": "Shared artifacts",
+      "count_one": "{{count}} artifact",
+      "count_other": "{{count}} artifacts",
+      "partial_one": "{{names}} couldn't be read",
+      "partial_other": "{{count}} publishers couldn't be read: {{names}}",
+      "noResults": "Nothing shared matches",
+      "clear": "Clear search and filters",
+      "empty": {
+        "title": "Nothing is shared yet",
+        "body": "When a project publishes skills, code indexes or docs to this Broker, they appear here. Share your own under Share."
+      },
+      "installed": "Installed",
+      "onMachine": "On this machine",
+      "detail": "Artifact",
+      "pick": {
+        "title": "Pick an artifact",
+        "body": "Read a project's code and docs right here, or look at a skill's files before installing it."
+      },
+      "gone": {
+        "title": "This artifact isn't shared anymore",
+        "body": "Its publisher may have unpublished it. Search the catalogue for another version."
+      },
+      "back": "All shared artifacts",
+      "browse": "Find something to install"
+    },
+    "detail": {
+      "yours": "Published by this project",
+      "by": "Shared by {{publisher}}",
+      "copyId": "Copy identifier",
+      "version": "Version",
+      "latestVersion": "{{version}} (latest)",
+      "versions_one": "{{count}} version",
+      "versions_other": "{{count}} versions",
+      "contextInstall": "Give your agents this context in every project",
+      "contextInstalled": "Installed on this machine",
+      "contextInstallBody": "Reading it here needs nothing installed. To let agents search it from any project, install it on this machine with the CLI:",
+      "copyCommand": "Copy command"
+    },
+    "read": {
+      "codeTitle": "Read the code",
+      "docsTitle": "Read the docs",
+      "inPlace": "Straight from the Broker: nothing is installed or downloaded.",
+      "searchCode": "Search symbols and files",
+      "codeHint": "Type a function, type or file name to see its source.",
+      "codeResults": "Symbols found",
+      "noIndex": "This code index has no search index",
+      "noResults": "Nothing matches “{{query}}”",
+      "backToResults": "Back to results",
+      "searchDocs": "Search these docs",
+      "docResults": "Pages found",
+      "pages": "Pages",
+      "noPages": "These docs have no pages",
+      "backToPages": "Back to pages",
+      "pageGone": "This page isn't in these docs",
+      "openCode": "Read code",
+      "openDocs": "Read docs",
+      "askLive": "Ask with Live search",
+      "askLiveHint": "An agent answers from the installed version {{version}}, together with other systems you pick."
+    },
+    "install": {
+      "title": "Install for an agent",
+      "body": "Its files are written into this project in the agent's own format.",
+      "where": "Where it is installed",
+      "installedVersion": "{{version}} installed",
+      "forAgent": "for {{agent}}",
+      "machineCache": "in this machine's cache",
+      "for": "Agent",
+      "upToDate": "Up to date",
+      "updateTo": "Update to {{version}}",
+      "action": "Install {{version}}",
+      "installing": "Installing…",
+      "done": "Installed",
+      "doneBody": "{{name}} is ready for {{agent}}.",
+      "failed": "It wasn't installed",
+      "noProject": "Choose a project in the header to install into it."
+    },
+    "preview": {
+      "title": "Look at its files",
+      "files": "Files",
+      "path": "File in the package",
+      "open": "Open",
+      "missing": "There is no {{path}} in this package",
+      "missingBody": "Type the path of another file of the package."
+    },
+    "unpublish": {
+      "action": "Unpublish",
+      "version": "Version {{version}}",
+      "all_one": "The whole artifact",
+      "all_other": "The whole artifact ({{count}} versions)",
+      "versionTitle": "Unpublish {{name}} {{version}}?",
+      "allTitle": "Unpublish every version of {{name}}?",
+      "versionImpact": "Version {{version}} leaves the catalogue: nobody can find, install or update to it anymore.",
+      "allImpact": "The artifact leaves the catalogue: nobody can find, install or update it anymore.",
+      "keepsFiles": "Projects that already installed it keep working with their files, and its packages stay in storage.",
+      "keepsContexts": "Machines that already installed it keep reading it, and its data stays in storage.",
+      "noLatest": "It is the latest version, so the artifact will have no latest version until you publish again: installs must then name a version.",
+      "confirm": "Unpublish",
+      "done": "Unpublished",
+      "removed": "{{name}} is no longer in the catalogue.",
+      "updated": "Removed from the catalogue: {{versions}}.",
+      "failed": "It wasn't unpublished"
+    },
+    "share": {
+      "noProject": {
+        "title": "Choose a project to share from",
+        "body": "Publications belong to the project chosen in the header."
+      },
+      "published": "Published by {{project}}",
+      "publishedHint": "Open one to read it as others see it, or to unpublish a version.",
+      "publishedList": "Artifacts this project publishes",
+      "nothingPublished": "This project hasn't published anything yet",
+      "latest": "latest {{version}}",
+      "noLatest": "no latest version",
+      "authored": "Maintained in this project",
+      "authoredHint": "Skills, commands and agents kept under .graphit/artifacts. Publish a version, or install it for one of your agents without publishing.",
+      "noAuthored": "Nothing maintained here yet",
+      "noAuthoredBody": "Put an artifact's files under .graphit/artifacts/<kind>/ in this project, or upload a ready package below.",
+      "noFiles": "This resource has no files.",
+      "installLocal": "Install for",
+      "installLocalAction": "Install without publishing",
+      "publish": "Publish",
+      "publishing": "Publishing…",
+      "publishTitle": "Publish {{id}}",
+      "publishBody": "Everyone who can read this project on {{provider}} will find and install this version.",
+      "done": "{{id}} {{version}} is published",
+      "doneBody": "It is in the catalogue for everyone who can read this project.",
+      "findIt": "See it in the catalogue",
+      "failed": "It wasn't published",
+      "form": {
+        "id": "Identifier",
+        "idHint": "Stable across versions, for example release-checklist.",
+        "version": "Version",
+        "versionHint": "A concrete version such as 1.2.0.",
+        "name": "Name",
+        "description": "Description",
+        "descriptionHint": "When should an agent use it? Markdown is fine.",
+        "tags": "Tags",
+        "tagsHint": "Separated by commas.",
+        "author": "Author",
+        "setLatest": "Make this the latest version",
+        "required": "Required.",
+        "notLatest": "Use a concrete version: latest is set by the switch below.",
+        "versionLocked": "The version folder under .graphit/artifacts that is published."
+      },
+      "upload": {
+        "title": "Upload a package",
+        "hint": "Publish a ready package: a .zip for skills, commands and agents, or an exported .ast or .knowledge file for code and docs.",
+        "steps": "Upload steps",
+        "step": {
+          "package": "Package",
+          "describe": "Describe",
+          "review": "Review and publish"
+        },
+        "kind": "What it is",
+        "file": "Package file",
+        "fileHint": "One {{extension}} file.",
+        "chosen": "{{name}} · {{size}} KB",
+        "fileError": "Choose one {{extension}} file for this kind.",
+        "zipHint": "The Broker checks the package's contents before it reaches the catalogue.",
+        "nativeHint": "Export it with graphit ast export or graphit knowledge export.",
+        "toDescribe": "Describe it",
+        "toReview": "Review",
+        "publish": "Upload and publish",
+        "back": "Back",
+        "another": "Upload another"
+      },
+      "review": {
+        "package": "Package",
+        "artifact": "Artifact",
+        "version": "Version",
+        "name": "Name",
+        "tags": "Tags",
+        "publisher": "Publisher",
+        "latest": "Latest version",
+        "latestYes": "Becomes this version",
+        "latestNo": "Stays as it is"
+      },
+      "notAdmin": "Publishing from the web needs this Graphit's owner to name your account a Hub administrator (web_hub_administrators in its auth settings). You can still publish with graphit hub publish."
     }
   },
   "references": {
@@ -822,5 +1086,13 @@
       "agent_has_no_driver": "{{agent}} has no headless mode Graphit can drive. Agents that can: {{agents}}. Choose one with graphit init --agent <id>.",
       "agent_not_installed": "{{agent}} is your default agent, but it isn't installed where Graphit runs. Install it, or choose another agent with graphit init --agent <id>: {{agents}}."
     }
+  },
+  "signIn": {
+    "title": "Sign in",
+    "body": "This Graphit is shared through a Broker. Sign in with your organisation account to see your projects.",
+    "with": "Sign in with {{provider}}",
+    "opening": "Opening the sign-in page…",
+    "none": "No Broker is configured for this Graphit.",
+    "failed": "The sign-in didn't start"
   }
 }

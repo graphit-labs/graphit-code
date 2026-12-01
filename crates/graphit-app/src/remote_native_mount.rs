@@ -192,6 +192,8 @@ pub(crate) struct Selection<'a> {
     request: &'a RequestContext<'a>,
     registry: &'a HubRegistry,
     installed: Installation,
+    /// Read straight from the provider for this request; no registry record backs it.
+    published: bool,
 }
 impl<'a> Selection<'a> {
     /// `None` leaves the separately supported local Native backend to its own reader.
@@ -240,6 +242,7 @@ impl<'a> Selection<'a> {
             request,
             registry,
             installed: installed.clone(),
+            published: false,
         }))
     }
     pub(crate) fn record(&self) -> &RemoteNativeRecord {
@@ -258,6 +261,9 @@ impl<'a> Selection<'a> {
     pub(crate) fn recheck(&self) -> Result<(), ErrorKind> {
         self.request.snapshot().check()?;
         validate_registry(self.installation, self.registry)?;
+        if self.published {
+            return Ok(());
+        }
         let document = self.registry.load()?;
         let source = self.source();
         let current = document
@@ -727,5 +733,6 @@ impl ObjectStoreProvider for AdmittedStore {
     }
 }
 
+pub(crate) mod published;
 #[cfg(test)]
 mod tests;

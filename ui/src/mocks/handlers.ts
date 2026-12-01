@@ -11,6 +11,7 @@ import { docsHandlers } from './docs'
 import { hubHandlers, resetHub } from './hub'
 import { liveHandlers, mockAgent, resetLive } from './live'
 import { memoryHandlers, resetMemories } from './memory'
+import { presenceHandlers, resetPresence } from './presence'
 import { statusHandlers } from './status'
 
 /*
@@ -30,6 +31,7 @@ export function resetMockDb() {
   resetMemories()
   resetHub()
   resetLive()
+  resetPresence()
 }
 
 function sessionHead(s: (typeof db.sessions)[number]) {
@@ -437,4 +439,5 @@ export const handlers = [
   ...statusHandlers,
   ...hubHandlers,
   ...liveHandlers,
+  ...presenceHandlers,
 ]

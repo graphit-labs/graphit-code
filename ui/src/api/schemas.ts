@@ -50,12 +50,13 @@ export const capabilities = z.object({
 })
 export type Capabilities = z.infer<typeof capabilities>
 
+/** Local daemons answer with `mode` and `anonymous`; Broker sessions only name the account. */
 export const authSession = z.object({
   mode: z.string().optional(),
   provider: z.string(),
   username: z.string().nullable(),
   subject: z.string().nullable(),
-  anonymous: z.boolean(),
+  anonymous: z.boolean().default(false),
   expires_at: z.union([z.string(), z.number()]).nullable(),
 })
 export type AuthSession = z.infer<typeof authSession>
@@ -429,7 +430,8 @@ export const fileKind = z.enum(['skill', 'command', 'workflow', 'agent', 'rule',
 export type FileKind = z.infer<typeof fileKind>
 export const NATIVE_BINDINGS = ['claude', 'codex', 'cursor', 'kiro-v3', 'opencode', 'antigravity', 'qwen', 'kimi'] as const
 export type NativeBinding = (typeof NATIVE_BINDINGS)[number]
-const hubDisplay = z.object({ name: z.string(), description: z.string().nullable(), tags: z.array(z.string()) }).nullable()
+// The daemon omits a missing description rather than sending null.
+const hubDisplay = z.object({ name: z.string(), description: z.string().nullish(), tags: z.array(z.string()) }).nullable()
 export const installedLibrary = z.object({
   artifact_type: z.enum(['ast', 'knowledge', 'language']),
   id: z.string(),
@@ -462,10 +464,10 @@ export const catalogArtifact = z.object({
   artifact_type: z.string(),
   id: z.string(),
   name: z.string(),
-  description: z.string().nullable(),
+  description: z.string().nullish(),
   tags: z.array(z.string()),
-  author: z.string().nullable(),
-  latest: z.string().nullable(),
+  author: z.string().nullish(),
+  latest: z.string().nullish(),
   versions: z.array(z.string()),
 })
 export type CatalogArtifact = z.infer<typeof catalogArtifact>
