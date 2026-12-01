@@ -61,7 +61,9 @@ Writes print `{id, status}`. Fields you do not pass are kept.
 ## In the web UI
 
 **Now** (the home page) shows the active sessions with their progress and next step, the tasks in
-progress, and the tasks that are flagged or waiting on others. **Work** lists sessions and tasks;
+progress, and the tasks that are flagged or waiting on others. With a Broker account, *Working now*
+adds, live, the sessions other people's agents are working on in the same project, next to yours
+(see [Live activity](daemon-and-ui.md#live-activity)). **Work** lists sessions and tasks;
 open one to read its plan, acceptance criteria, notes and history. From there you can change a
 task's status (cancelling asks first), flag it for attention, add a note, decision, problem or
 lesson, or post a progress update with the next step for the agent. These are the same operations

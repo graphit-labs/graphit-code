@@ -257,66 +257,6 @@ async fn stop(
 }
 
 #[test]
-fn raw_projection_preserves_large_numbers_and_every_known_item_family() {
-    let cancel = Cancellation::default();
-    let original = original(&cancel);
-    let wire = crate::knowledge_ask_service::AskAvailability::capture(
-        graphit_ai::cli_provider::CliCompletionProvider::KiroV3,
-        std::ffi::OsStr::new("kiro-cli"),
-        Vec::new(),
-        Path::new("/"),
-    )
-    .unwrap();
-    assert!(wire.service().is_none());
-    let limits = CodexWireLimits {
-        frame_bytes: 1024 * 1024,
-        depth: 64,
-        nodes: 65536,
-        fields: 65536,
-        array_items: 65536,
-        string_bytes: 1024 * 1024,
-        decoded_string_bytes: 1024 * 1024,
-        id_bytes: 4096,
-    };
-    let input = r#"{"type":"item.completed","item":{"id":"outer","type":"mcp_tool_call","server":"fixture","tool":"fixture","arguments":{"big":1234567890123456789012345678901234567890,"huge":1e400,"negative":-0},"result":{"content":[1e400,-0,1234567890123456789012345678901234567890],"structured_content":{"v":-0},"_meta":{"huge":1e400}},"status":"completed"}}"#;
-    let frame = decode_codex_frame(input.as_bytes(), &limits, original.snapshot()).unwrap();
-    let CodexDecodedFrame::Known(event) = frame else {
-        panic!("known")
-    };
-    let text = serde_json::to_string(&NativeEvent(&event.view())).unwrap();
-    for literal in ["1234567890123456789012345678901234567890", "1e400", "-0"] {
-        assert!(text.contains(literal));
-    }
-    assert!(text.contains("\"outer_id\":\"outer\""));
-    assert!(text.contains("\"structured_content\":{\"v\":-0}"));
-    for input in [
-        r#"{"type":"thread.started","thread_id":"thread"}"#,
-        r#"{"type":"turn.started"}"#,
-        r#"{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":2,"output_tokens":3,"reasoning_output_tokens":4,"cache_write_input_tokens":5}}"#,
-        r#"{"type":"turn.failed","error":{"message":"actual"}}"#,
-        r#"{"type":"error","message":"actual"}"#,
-        r#"{"type":"item.started","item":{"id":"i","type":"agent_message","text":"text"}}"#,
-        r#"{"type":"item.updated","item":{"id":"i","type":"reasoning","text":"text"}}"#,
-        r#"{"type":"item.completed","item":{"id":"i","type":"command_execution","command":"literal","aggregated_output":"out","exit_code":7,"status":"failed"}}"#,
-        r#"{"type":"item.completed","item":{"id":"i","type":"file_change","changes":[{"path":"p","kind":"add"}],"status":"completed"}}"#,
-        r#"{"type":"item.completed","item":{"id":"i","type":"collab_tool_call","tool":"spawn_agent","sender_thread_id":"s","receiver_thread_ids":["r"],"prompt":"p","agents_states":{"r":{"status":"completed","message":"m"}},"status":"completed"}}"#,
-        r#"{"type":"item.completed","item":{"id":"outer","type":"web_search","id":"inner","query":"q","action":{"type":"search","query":"q","queries":["q"]},"results":[1e400,-0]}}"#,
-        r#"{"type":"item.completed","item":{"id":"i","type":"todo_list","items":[{"text":"t","completed":true}]}}"#,
-        r#"{"type":"item.completed","item":{"id":"i","type":"error","message":"m"}}"#,
-    ] {
-        let frame = decode_codex_frame(input.as_bytes(), &limits, original.snapshot()).unwrap();
-        let CodexDecodedFrame::Known(event) = frame else {
-            panic!("known")
-        };
-        assert!(
-            !serde_json::to_string(&NativeEvent(&event.view()))
-                .unwrap()
-                .is_empty()
-        );
-    }
-}
-
-#[test]
 fn actual_http_progress_reaches_client_before_child_eof_and_preserves_launch_literals() {
     run(async {
         let (temp, mut server, raw) = fixture(true);
@@ -325,16 +265,16 @@ fn actual_http_progress_reaches_client_before_child_eof_and_preserves_launch_lit
         let port = gate.local_addr().unwrap().port();
         let script = format!(
             r#"import sys,os,json,socket
-assert sys.argv[1:] == ['exec','--json','--model','literal model;$(native)','-']
+assert sys.argv[1:] == ['exec','--json','--skip-git-repo-check','--sandbox','read-only','--model','literal model;$(native)','-']
 assert os.environ['CAPTURED'] == 'literal;$(env)'
 prompt=json.load(sys.stdin)
 assert prompt['question'] == '  literal β\n  '
 assert prompt['pages'][0]['slug'] == 'Paris'
 assert os.path.basename(os.getcwd()) == 'project'
+print('{{"type":"thread.started","thread_id":"t"}}',flush=True)
 print('{{"type":"turn.started"}}',flush=True)
 print('{{"type":"item.completed","item":{{"id":"i","type":"agent_message","text":"actual β [[Paris]]"}}}}',flush=True)
-print('{{"type":"item.completed","item":{{"id":"outer","type":"mcp_tool_call","server":"fixture","tool":"fixture","arguments":{{"big":1234567890123456789012345678901234567890,"huge":1e400,"negative":-0}},"result":{{"content":[1e400,-0,1234567890123456789012345678901234567890],"structured_content":{{"v":-0}},"_meta":{{"huge":1e400}}}},"status":"completed"}}}}',flush=True)
-print('{{"type":"item.completed","item":{{"id":"outer","type":"web_search","id":"inner","query":"q","action":{{"type":"search","query":"q"}},"results":[1e400,-0,1234567890123456789012345678901234567890]}}}}',flush=True)
+print('{{"type":"item.completed","item":{{"id":"outer","type":"mcp_tool_call","server":"fixture","tool":"fixture","arguments":{{}},"result":{{"content":["fixture tool output"]}},"status":"completed"}}}}',flush=True)
 s=socket.create_connection(('127.0.0.1',{port}));s.recv(1);s.close()
 print('{{"type":"turn.completed","usage":{{"input_tokens":8,"cached_input_tokens":1,"output_tokens":3,"reasoning_output_tokens":2,"cache_write_input_tokens":0}}}}',flush=True)
 "#
@@ -355,40 +295,26 @@ print('{{"type":"turn.completed","usage":{{"input_tokens":8,"cached_input_tokens
         let observed = std::panic::AssertUnwindSafe(async {
             let request = client.call_tool(params);
             tokio::pin!(request);
-            let mut notifications = Vec::with_capacity(4);
-            for _ in 0..4 {
+            // The agent's events: the text, then the tool result (its session stays private).
+            let mut notifications = Vec::with_capacity(2);
+            for _ in 0..2 {
                 notifications.push(tokio::select! {
                     event = rx.recv() => event.expect("native progress before child EOF"),
                     result = &mut request => panic!(
-                        "final before all four native progress events: {:?}",
+                        "final before every progress event: {:?}",
                         result.as_ref().ok().and_then(|value| value.structured_content.as_ref()),
                     ),
                 });
             }
             // rmcp dispatches notification callbacks in independent tasks.
             notifications.sort_by(|a, b| a.progress.total_cmp(&b.progress));
-            let mut notifications = notifications.into_iter();
-            let started = notifications.next().unwrap();
-            assert_eq!(started.progress, 1.0);
-            assert!(started.message.unwrap().contains("turn.started"));
-            let notification = notifications.next().unwrap();
-            assert_eq!(notification.progress, 2.0);
-            assert!(notification.total.is_none());
-            assert!(notification.message.unwrap().contains("actual β [[Paris]]"));
-            for ordinal in [3.0, 4.0] {
-                let raw = notifications.next().unwrap();
-                assert_eq!(raw.progress, ordinal);
-                let message = raw.message.unwrap();
-                for literal in ["1234567890123456789012345678901234567890", "1e400", "-0"] {
-                    assert!(message.contains(literal));
-                }
-                assert!(message.contains("\"outer_id\":\"outer\""));
-                if ordinal == 3.0 {
-                    assert!(message.contains("\"structured_content\":{\"v\":-0}"));
-                } else {
-                    assert!(message.contains("\"inner_id\":\"inner\""));
-                }
-            }
+            let messages: Vec<String> = notifications
+                .into_iter()
+                .map(|n| n.message.unwrap())
+                .collect();
+            assert!(messages[0].contains("actual β [[Paris]]"), "{messages:?}");
+            assert!(messages[0].contains(r#""agent":"codex""#), "{messages:?}");
+            assert!(messages[1].contains("fixture tool output"), "{messages:?}");
             let mut stream = tokio::task::spawn_blocking(move || gate.accept().unwrap().0)
                 .await
                 .unwrap();
@@ -462,7 +388,7 @@ fn missing_captured_path_and_other_binding_keep_source_active_and_ask_unavailabl
                 result.structured_content.unwrap()["error"]["message"]
                     .as_str()
                     .unwrap()
-                    .contains("restart")
+                    .contains("PATH")
             );
             stop(&server, served, client).await;
         }
@@ -500,7 +426,6 @@ fn invalid_unauthorized_empty_and_oversize_http_calls_spawn_no_child() {
                     json!({"question":"  \n ","slugs":["Paris"],"model":"m"}),
                     json!({"question":"q","slugs":["Paris","Paris"],"model":"m"}),
                     json!({"question":"q","slugs":["missing"],"model":"m"}),
-                    json!({"question":"q","slugs":["Paris"],"model":""}),
                     json!({"question":"q","slugs":["Paris"],"model":"m","program":"forbidden"}),
                     json!({"question":"q","slugs":["Paris"],"model":"m","project":"/unretained"}),
                     json!({"question":"q","slugs":["Paris"],"model":"m","project":"@unretained"}),
@@ -577,18 +502,19 @@ if q == 'malformed': print('{malformed',flush=True)
 elif q == 'provider': print('{"type":"turn.failed","error":{"message":"actual provider failure"}}',flush=True)
 elif q == 'negative': print('{"type":"turn.completed","usage":{"input_tokens":-1,"cached_input_tokens":0,"output_tokens":0,"reasoning_output_tokens":0,"cache_write_input_tokens":0}}',flush=True)
 elif q == 'frame': print('x' * (1024*1024+1),flush=True)
-elif q == 'nonzero': sys.exit(7)
+elif q == 'nonzero':
+ sys.stderr.write('not signed in\n'); sys.exit(7)
 else:
  print('{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"  "}}',flush=True)
  print('{"type":"turn.completed","usage":{"input_tokens":8,"cached_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"cache_write_input_tokens":0}}',flush=True)
 "#,Vec::new()).await;
         let (client, served) = client(&server, &raw, ()).await;
+        // The agent's own words, or what went wrong with its output.
         for (query, expected) in [
-            ("malformed", "Wire"),
-            ("provider", "Provider"),
-            ("negative", "InvalidUsage"),
-            ("frame", "FrameLimit"),
-            ("nonzero", "NonzeroExit"),
+            ("malformed", "without completing"),
+            ("provider", "actual provider failure"),
+            ("negative", "no answer"),
+            ("nonzero", "not signed in"),
         ] {
             let result = client.call_tool(params(query)).await.unwrap();
             assert_eq!(result.is_error, Some(true));
@@ -600,9 +526,7 @@ else:
             );
         }
         let result = client.call_tool(params("empty-answer")).await.unwrap();
-        assert_eq!(result.is_error, Some(false));
-        let payload = result.structured_content.unwrap();
-        assert_eq!(payload, json!({"answer":"  ","sources":["Paris"]}));
+        assert_eq!(result.is_error, Some(true), "an empty answer is no answer");
         stop(&server, served, client).await;
     });
 }

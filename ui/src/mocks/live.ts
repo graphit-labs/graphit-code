@@ -1,11 +1,47 @@
 import { http, HttpResponse } from 'msw'
+import { mockMode, mockScenario } from './control'
 import { PROJECT } from './fixtures/ids'
 import { data, fail } from './util'
 
 /*
- * Live search in local mode (source_server/local_ui/live.rs): agents, sessions and transcripts.
- * A new session answers at once with a scripted transcript that uses two modules.
+ * Live search (source_server/local_ui/live.rs; Broker: knowledge_live): the default agent,
+ * sessions and transcripts. A new session answers at once with a scripted transcript that uses
+ * two modules.
  */
+const DRIVABLE = ['claude', 'codex', 'cursor', 'kiro-v3', 'opencode', 'copilot']
+
+/** The default agent as GET /api/capabilities reports it; the "no_agent" scenario picks Zed. */
+export function mockAgent() {
+  if (mockScenario() === 'no_agent') {
+    return {
+      binding: 'zed',
+      name: 'Zed',
+      available: false,
+      unavailable: 'agent_has_no_driver',
+      message:
+        'Zed has no headless mode Graphit can drive. Agents that can: Claude Code (claude), OpenAI Codex (codex), Cursor (cursor), Kiro (kiro-v3), OpenCode (opencode), GitHub Copilot (copilot). Choose one with `graphit init --agent <id>`.',
+      drivable: DRIVABLE,
+    }
+  }
+  return mockMode() === 'broker'
+    ? { binding: 'kiro-v3', name: 'Kiro', available: true, drivable: DRIVABLE }
+    : { binding: 'claude', name: 'Claude Code', available: true, drivable: DRIVABLE }
+}
+
+function mockModels() {
+  return mockMode() === 'broker'
+    ? [
+        { id: 'claude-sonnet-4.5', name: 'Claude Sonnet 4.5' },
+        { id: 'claude-haiku-4.5', name: 'Claude Haiku 4.5' },
+      ]
+    : [
+        { id: 'sonnet', name: 'Sonnet' },
+        { id: 'opus', name: 'Opus' },
+        { id: 'haiku', name: 'Haiku' },
+      ]
+}
+
+const hubRef = (type: string, id: string) => ({ source: 'hub', type, id, version: '1.0.0' })
 type Event = { sequence: string; turn_id: string | null; data: Record<string, unknown> }
 const sessions = new Map<string, { session: Record<string, unknown>; events: Event[] }>()
 
@@ -39,12 +75,38 @@ function update(id: string, events: Event[]) {
 }
 
 export const liveHandlers = [
-  http.get('/api/live/agents', data(() => HttpResponse.json({ agents: [{ binding: 'claude', models: ['sonnet', 'opus', 'haiku'], default_model: 'sonnet' }] }))),
+  http.get('/api/live/agents', data(() => HttpResponse.json({ agents: [{ ...mockAgent(), models: mockModels() }] }))),
+  http.get(
+    '/api/live/artifacts',
+    data(() =>
+      HttpResponse.json({
+        entries: [
+          { id: 'payments', name: 'payments', project_name: 'Aster Payments', type: 'context', ref: hubRef('context', 'payments') },
+          { id: 'delivery', name: 'delivery', project_name: 'Aster Delivery', type: 'context', ref: hubRef('context', 'delivery') },
+          { id: 'graphit-live', name: 'Live search agent', type: 'agent', ref: hubRef('agent', 'graphit-live') },
+        ],
+        projects: [{ project_id: PROJECT.code, project_version: 'main' }],
+        bindings: [{ ...mockAgent(), models: mockModels() }],
+      }),
+    ),
+  ),
   http.get('/api/live/sessions', data(() => HttpResponse.json({ sessions: [...sessions.values()].map((s) => s.session).reverse() }))),
   http.post(
     '/api/live/sessions',
     data((body) => {
-      const input = body as unknown as { request_id: string; sources: Array<{ project_id: string; project_version: string }>; model: string; title?: string; prompt: string; binding: string }
+      const input = body as unknown as {
+        request_id: string
+        sources?: Array<{ project_id: string; project_version: string }>
+        project?: { project_id: string; project_version: string }
+        artifacts?: Array<Record<string, unknown>>
+        contexts?: Array<Record<string, unknown>>
+        model: string
+        title?: string
+        prompt: string
+        binding: string
+      }
+      // Broker sessions name one project and the Hub contexts to read.
+      if (input.project && input.artifacts?.length) input.sources = [input.project]
       if (!input.prompt || !input.sources?.length) return fail(400, 'invalid_arguments')
       const now = new Date().toISOString()
       sessions.set(input.request_id, {
@@ -53,7 +115,10 @@ export const liveHandlers = [
           project: input.sources[0],
           binding: input.binding,
           agent: { source: 'local', type: 'agent', id: 'graphit-live', version: '1' },
-          artifacts: input.sources.map((s) => ({ source: 'local', project_id: s.project_id, type: 'project', id: s.project_id === PROJECT.code ? 'graphit-code' : s.project_id, version: s.project_version })),
+          artifacts: input.artifacts ?? [
+            ...input.sources.map((s) => ({ source: 'local', project_id: s.project_id, type: 'project', id: s.project_id === PROJECT.code ? 'graphit-code' : s.project_id, version: s.project_version })),
+            ...(input.contexts ?? []),
+          ],
           title: input.title ?? null,
           model: input.model,
           state: 'ready',

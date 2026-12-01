@@ -34,6 +34,8 @@ secrecy.workspace = true
 cxx = "=1.0.205"
 llama-cpp-sys-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "424d1ffe6c1c4212d5da8e6075f473e33e35fb7f", default-features = false }
 tokio.workspace = true
+tokio-util = { workspace = true, features = ["compat"] }
+which = "=8.0.6"
 
 [build-dependencies]
 cxx-build = "=1.0.205"
@@ -46,14 +48,8 @@ name = "integration"
 path = "tests/integration.rs"
 
 [[bin]]
-name = "ai-cli-plain-fixture"
-path = "tests/support/cli_plain_fixture.rs"
-test = false
-bench = false
-
-[[bin]]
-name = "ai-copilot-fixture"
-path = "tests/support/copilot_fixture.rs"
+name = "ai-agent-fixture"
+path = "tests/support/agent_fixture.rs"
 test = false
 bench = false
 

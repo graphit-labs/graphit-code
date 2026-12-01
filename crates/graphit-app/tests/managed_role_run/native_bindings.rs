@@ -475,21 +475,12 @@ async fn compiled_opencode_role_acknowledges_published_mode_before_prompt()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn compiled_kimi_print_role_selects_published_agent_and_joins_after_eof()
+async fn compiled_kimi_role_runs_over_acp_with_and_without_a_model()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut fixture = Fixture::start().await?;
     for model in [None, Some(MODEL)] {
         let result = fixture.run(NativeBinding::Kimi, "scout", model).await?;
         assert_eq!(result.answer.as_deref(), Some(ANSWER));
-        let pid = fs::read_to_string(fixture.temp.path().join("bin/native.pid"))?;
-        assert!(
-            !Command::new("kill")
-                .args(["-0", &pid])
-                .stderr(Stdio::null())
-                .status()?
-                .success(),
-            "Kimi Run returned before the print process was joined"
-        );
     }
     fixture.stop().await?;
     Ok(())

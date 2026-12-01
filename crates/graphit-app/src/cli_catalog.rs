@@ -568,8 +568,8 @@ pub struct KnowledgeList {
 #[derive(Args, Serialize)]
 pub struct KnowledgeAsk {
     pub question: String,
-    /// Model passed to the configured completion provider.
-    #[arg(long)]
+    /// A model the default agent lists (`graphit agents models`); omitted: its own default.
+    #[arg(long, default_value = "")]
     pub model: String,
     /// Answer from this page only; repeat for each.
     #[arg(long = "slug", value_name = "SLUG")]

@@ -234,6 +234,35 @@ mod tests {
         assert_eq!(denied.is_error, Some(true));
         assert!(text(&denied).contains("error:"), "{}", text(&denied));
         assert!(text(&denied).contains("code:"), "{}", text(&denied));
+        // A published release is named `id@version` and read from its provider, never installed.
+        let producer = source.projects[0].1.to_string();
+        let published = json!({"provider":"absent","producer":producer});
+        let unnamed = call(
+            &client,
+            "graphit_knowledge_list",
+            json!({"project":"payments/docs","published":published}),
+        )
+        .await;
+        assert_eq!(unnamed.is_error, Some(true));
+        assert!(
+            text(&unnamed).contains("published_needs_id_at_version"),
+            "{}",
+            text(&unnamed)
+        );
+        for name in ["graphit_ast_search", "graphit_knowledge_search"] {
+            let unreachable = call(
+                &client,
+                name,
+                json!({"query":"refund","project":"payments/docs@1.0.0","published":published}),
+            )
+            .await;
+            assert_eq!(unreachable.is_error, Some(true), "{name}");
+            assert!(
+                text(&unreachable).contains("published_read_failed"),
+                "{name}: {}",
+                text(&unreachable)
+            );
+        }
 
         let admin = crate::ast_source::connect_admin(
             &source.paths,

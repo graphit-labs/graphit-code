@@ -443,11 +443,15 @@ struct Empty {}
 struct PageInput {
     source: SourceKey,
     slug: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    published: Option<crate::remote_native_mount::published::Published>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct HeadsInput {
     source: SourceKey,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    published: Option<crate::remote_native_mount::published::Published>,
 }
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 #[derive(Deserialize, Serialize)]
@@ -455,6 +459,8 @@ struct HeadsInput {
 struct SearchInput {
     source: SourceKey,
     search: foreground_knowledge::search::Input,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    published: Option<crate::remote_native_mount::published::Published>,
 }
 #[derive(Deserialize, Serialize)]
 enum Query {
@@ -470,6 +476,15 @@ fn arguments<T: Serialize>(input: T) -> Result<Arguments, &'static str> {
         input: Some(serde_json::to_value(input).map_err(|_| "invalid_arguments")?),
     })
 }
+fn published(
+    value: Option<&crate::remote_native_mount::published::Published>,
+    limits: ContentLimits,
+) -> Result<(), &'static str> {
+    match value {
+        Some(value) if !value.is_valid(limits.max_scalar_bytes) => Err("invalid_arguments"),
+        _ => Ok(()),
+    }
+}
 pub(crate) fn parse(
     bytes: &[u8],
     limits: ContentLimits,
@@ -482,6 +497,7 @@ pub(crate) fn parse(
                 return Err("invalid_arguments");
             };
             artifact.validate(limits)?;
+            published(body.input.published.as_ref(), limits)?;
             arguments(Query::Heads(body.input))
         }
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -491,6 +507,7 @@ pub(crate) fn parse(
                 return Err("invalid_arguments");
             };
             artifact.validate(limits)?;
+            published(body.input.published.as_ref(), limits)?;
             body.input.search.validate(limits)?;
             arguments(Query::Search(body.input))
         }
@@ -506,6 +523,7 @@ pub(crate) fn parse(
             artifact.validate(limits)?;
             text(&body.input.slug, limits)?;
             validate_slug(&body.input.slug).map_err(|_| "invalid_arguments")?;
+            published(body.input.published.as_ref(), limits)?;
             arguments(Query::Page(body.input))
         }
         "memory_contexts" | "knowledge_contexts" => {
@@ -652,6 +670,47 @@ pub(crate) async fn read<'a>(
         })
     {
         return Err(ImportedKnowledgeReadError::InvalidRegistryScope.into());
+    }
+    let published = match &input {
+        Query::Heads(input) => input.published.as_ref(),
+        Query::Search(input) => input.published.as_ref(),
+        Query::Page(input) => input.published.as_ref(),
+        Query::Contexts => None,
+    };
+    if let (Some((id, version)), Some(published)) = (&selected, published) {
+        // A published release is read straight from its provider and never falls back.
+        let service = resources
+            .auth
+            .issuer()
+            .provider_service(
+                admission,
+                graphit_auth::ServicePurpose::HubRead,
+                &published.provider,
+            )
+            .map_err(|error| Failure::Remote(Box::new(error.into())))?;
+        let selection = crate::remote_native_mount::Selection::resolve_published(
+            admission,
+            ArtifactType::Knowledge,
+            original,
+            policy,
+            published,
+            id,
+            version,
+            &service,
+            resources.native_http,
+            resources.native_allow_loopback_http,
+            crate::native_publication::metadata_limits(
+                resources.policy.content,
+                policy.limits().projection(),
+            ),
+        )
+        .await?;
+        let bytes = remote::read(
+            &resources, admission, selection, &input, original, model, &rerank,
+        )
+        .await?;
+        resources.check(original)?;
+        return Ok(bytes);
     }
     if let Some((id, version)) = &selected
         && let Some(selection) = crate::remote_native_mount::Selection::capture(
@@ -1027,6 +1086,53 @@ mod tests {
             assert!(parsed.selection.project_version.is_none());
             assert!(parse(br#"{"selection":null,"input":{}}"#, limits(), operation).is_err());
             assert!(parse(br#"{"input":{"module":"task"}}"#, limits(), operation).is_err());
+        }
+    }
+    #[test]
+    fn published_location_reads_without_installing_and_is_validated() {
+        let producer = "01M8PTMSYF584ED3CWA6HPRMBD";
+        let mut body = page();
+        body["input"]["published"] = json!({"provider":"company","producer":producer});
+        let Query::Page(query) = query(
+            parse(
+                &serde_json::to_vec(&body).unwrap(),
+                limits(),
+                "imported_knowledge_page",
+            )
+            .unwrap(),
+        )
+        .unwrap() else {
+            panic!("page query");
+        };
+        let published = query.published.expect("published location");
+        assert_eq!(published.provider, "company");
+        assert_eq!(published.producer.to_string(), producer);
+        for operation in ["imported_knowledge_heads", "imported_knowledge_search"] {
+            let mut body = json!({"input":{"source":page()["input"]["source"].clone(),"published":{"provider":"company","producer":producer}}});
+            if operation == "imported_knowledge_search" {
+                body["input"]["search"] = json!({"query":"refund","mode":"fts"});
+            }
+            assert!(
+                parse(&serde_json::to_vec(&body).unwrap(), limits(), operation).is_ok(),
+                "{operation}"
+            );
+        }
+        for published in [
+            json!({"provider":"","producer":producer}),
+            json!({"provider":" company","producer":producer}),
+            json!({"provider":"company","producer":"not-a-project"}),
+            json!({"provider":"company","producer":producer,"bucket":"x"}),
+        ] {
+            let mut body = page();
+            body["input"]["published"] = published;
+            assert!(
+                parse(
+                    &serde_json::to_vec(&body).unwrap(),
+                    limits(),
+                    "imported_knowledge_page"
+                )
+                .is_err()
+            );
         }
     }
     #[test]

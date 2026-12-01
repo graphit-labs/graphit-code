@@ -80,20 +80,23 @@ to local or direct models.
 
 ## Completion: Knowledge Ask
 
-Graphit does not call LLM APIs itself; it runs the agent CLI of your selected agent, or the one in
-`ai.cli`, with that CLI's own account:
+Graphit does not call LLM APIs itself; it runs your default agent headless, with that agent's own
+account. `ai.cli` may name another executable for the same agent:
 
 ```bash
-graphit config --global set ai.cli claude
+graphit config --global set ai.cli /opt/claude/bin/claude
 graphit daemon restart
-graphit knowledge ask "How are refunds retried?" --model <model>
+graphit knowledge ask "How are refunds retried?"
 ```
 
-Supported CLIs: `claude`, `codex`, `cursor-agent`, `opencode`, `kiro-cli`, `agy` (Antigravity),
-`qwen`, `kimi`, `copilot`, `grok`. `--model` is passed to the CLI as is.
+Every agent with ACP or a JSON headless mode works; the drivers, their flags and where models come
+from are in [Agent integration](agents-integration.md#headless-runs-live-search-ask-dream-and-role-runs).
+`--model` takes a model the agent lists; without it the agent uses its own default.
 
 ## Dream
 
 Dream is an opt-in background job that consolidates Memory while you are away. It needs
-`modules.dream=true`, `dream.enabled=true`, `dream.program`, `dream.model` and `dream.agent` (a Hub
-agent artifact). Timing settings are in the [key reference](../reference/configuration-keys.md#dream).
+`modules.dream=true`, `dream.enabled=true` and `dream.agent` (a Hub agent artifact installed for
+your default agent). It runs the default agent read-only on the project's memories; `dream.model`
+picks one of its models and `dream.program` another executable. An agent connected over MCP can
+dream itself with the `dream` prompt and `graphit_dream_apply`. Timing settings are in the [key reference](../reference/configuration-keys.md#dream).

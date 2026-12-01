@@ -159,6 +159,7 @@ pub(crate) fn query(operation: &str, input: Value) -> Option<Value> {
         "memory_create" => json!({"Mutation": {"Create": input}}),
         "memory_update" => json!({"Mutation": {"Update": input}}),
         "memory_delete" => json!({"Mutation": {"Delete": input}}),
+        "memory_dream_apply" => json!({"Dream": input}),
         _ => return None,
     })
 }

@@ -102,28 +102,19 @@ describe('Broker mode', () => {
   })
 })
 
-describe('Hub', () => {
-  it('lists what is installed and installs from a publisher', async () => {
-    localStorage.setItem('graphit.mock.mode', 'broker')
-    const user = userEvent.setup()
-    renderApp('/hub/catalog')
-    await user.click(await screen.findByRole('button', { name: 'payments' }))
-    const card = (await screen.findByText('Release checklist')).closest('li')!
-    await user.click(within(card).getByRole('button', { name: 'Install' }))
-    expect(await screen.findByText('Installed', { selector: 'li *' })).toBeInTheDocument()
-  })
-})
-
 describe('Live search', () => {
   it('searches two systems and shows the steps and a cited answer', async () => {
     const user = userEvent.setup()
     const { router } = renderApp('/live')
     const sources = await screen.findByRole('group', { name: 'Systems to search' })
+    expect(screen.getByRole('textbox', { name: 'Default agent' })).toHaveValue('Claude Code')
+    expect(screen.getByRole('combobox', { name: 'Model' })).toHaveTextContent('Agent default')
     await user.click(within(sources).getByRole('checkbox', { name: /graphit-broker/ }))
     await user.type(screen.getByRole('textbox', { name: 'Question' }), 'Why is search hybrid?')
     await user.click(screen.getByRole('button', { name: 'Search' }))
     await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/live\/./))
     expect(await screen.findByText('Why is search hybrid?')).toBeInTheDocument()
+    expect(await screen.findByText(/Claude Code · Agent default/)).toBeInTheDocument()
     expect(await screen.findByText(/Searched code for/)).toBeInTheDocument()
     expect(screen.getByText(/Searched memories for/)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'search_entities' })).toHaveAttribute('href', expect.stringMatching(/^\/code\/symbol\/.+\?project=/))
@@ -132,6 +123,53 @@ describe('Live search', () => {
     await user.click(screen.getByRole('button', { name: 'Close search' }))
     await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Close search' }))
     expect(await screen.findByText(/This search is closed/)).toBeInTheDocument()
+  })
+
+  it('says why the default agent cannot run and which agents can', async () => {
+    localStorage.setItem('graphit.mock.scenario', 'no_agent')
+    renderApp('/live')
+    expect(await screen.findByText("Zed can't run here")).toBeInTheDocument()
+    expect(screen.getByText(/no headless mode Graphit can drive\. Agents that can: Claude Code \(claude\), Codex \(codex\)/)).toBeInTheDocument()
+    expect(within(screen.getAllByRole('navigation', { name: 'Main' })[0]!).getByRole('link', { name: 'Live search' })).toBeInTheDocument()
+  })
+
+  it('searches Hub contexts in Broker mode with the agent default model', async () => {
+    localStorage.setItem('graphit.mock.mode', 'broker')
+    const user = userEvent.setup()
+    const { router } = renderApp('/live')
+    const sources = await screen.findByRole('group', { name: 'Systems to search' })
+    expect(screen.getByRole('combobox', { name: 'Model' })).toHaveTextContent('Agent default')
+    await user.click(within(sources).getByRole('checkbox', { name: /payments/ }))
+    await user.type(screen.getByRole('textbox', { name: 'Question' }), 'Where are refunds retried?')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/live\/./))
+    expect(await screen.findByText('Where are refunds retried?')).toBeInTheDocument()
+  })
+
+  it('starts from a Hub release published on a Broker, without installing it', async () => {
+    const user = userEvent.setup()
+    const { router } = renderApp('/live?hub=knowledge:payments%2Fdocs@2026.11.1&provider=company&producer=01KSH1CRFFG8Z74B5ZS78WW808')
+    const sources = await screen.findByRole('group', { name: 'Systems to search' })
+    const context = within(sources).getByRole('checkbox', { name: /payments\/docs/ })
+    expect(context).toBeChecked()
+    expect(within(sources).getByText('Published on company · read without installing')).toBeInTheDocument()
+    await user.click(within(sources).getByRole('checkbox', { name: /graphit-broker/ }))
+    await user.type(screen.getByRole('textbox', { name: 'Question' }), 'How are refunds documented?')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/live\/./))
+    expect(await screen.findByText('How are refunds documented?')).toBeInTheDocument()
+  })
+
+  it('offers a published Hub release in Broker mode', async () => {
+    localStorage.setItem('graphit.mock.mode', 'broker')
+    const user = userEvent.setup()
+    const { router } = renderApp('/live?hub=knowledge:billing@2.0.0&provider=company&producer=01KSH1CRFFG8Z74B5ZS78WW808')
+    const sources = await screen.findByRole('group', { name: 'Systems to search' })
+    expect(within(sources).getByRole('checkbox', { name: /billing/ })).toBeChecked()
+    expect(within(sources).getByRole('checkbox', { name: /payments/ })).not.toBeChecked()
+    await user.type(screen.getByRole('textbox', { name: 'Question' }), 'Who owns invoices?')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/live\/./))
   })
 
   it('says when a search ended with a restart', async () => {

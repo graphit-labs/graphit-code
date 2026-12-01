@@ -2,7 +2,7 @@
 mod no_corpus;
 use super::*;
 use crate::{
-    knowledge_ask_service::AskAvailability,
+    agent_service::AgentAvailability,
     knowledge_live::{HistoryLimits, LiveSessionService},
     source_server::{SourcePolicy, project_hook::HookPolicy},
     task_server::{
@@ -338,7 +338,7 @@ pub(super) fn configure(tasks: &TaskServer) {
         .unwrap();
 }
 
-pub(super) fn attach_peer(temp: &Path, tasks: &TaskServer) -> (Arc<AskAvailability>, PathBuf) {
+pub(super) fn attach_peer(temp: &Path, tasks: &TaskServer) -> (Arc<AgentAvailability>, PathBuf) {
     attach_peer_with_mode(temp, tasks, "live_http", None)
 }
 
@@ -347,7 +347,7 @@ pub(super) fn attach_peer_with_mode(
     tasks: &TaskServer,
     mode: &str,
     ast_context: Option<&Value>,
-) -> (Arc<AskAvailability>, PathBuf) {
+) -> (Arc<AgentAvailability>, PathBuf) {
     let binary = std::env::var_os("GRAPHIT_TEST_KIRO_KNOWLEDGE_FIXTURE")
         .map(PathBuf::from)
         .expect("run cargo xtask cargo test to prepare the Kiro protocol peer");
@@ -376,13 +376,7 @@ pub(super) fn attach_peer_with_mode(
         ));
     }
     let available = Arc::new(
-        AskAvailability::capture(
-            graphit_ai::cli_provider::CliCompletionProvider::KiroV3,
-            std::ffi::OsStr::new("kiro-cli"),
-            environment,
-            temp,
-        )
-        .unwrap(),
+        AgentAvailability::capture(NativeBinding::KiroV3, None, environment, temp).unwrap(),
     );
     tasks.attach_ask(Some(Arc::clone(&available))).unwrap();
     (available, journal)

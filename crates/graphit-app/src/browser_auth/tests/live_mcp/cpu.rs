@@ -159,10 +159,7 @@ async fn live_mcp_cpu_search_preserves_project_and_imported_semantic_generations
             &installation.root().join("native-bin/graphit"),
         )
         .unwrap();
-    let mut transport = process(&original);
-    launch
-        .apply_to(original.snapshot(), &mut transport)
-        .unwrap();
+    let (_, transport) = launch.prepare(original.snapshot(), &base()).unwrap();
     let uri = env(&transport, "GRAPHIT_LIVE_MCP_URL");
     let model: Arc<crate::foreground_memory_jobs::MemoryJobResources> = tasks
         .memory_model()

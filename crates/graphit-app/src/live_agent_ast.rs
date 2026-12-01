@@ -36,6 +36,8 @@ pub(crate) struct AstSelection<'a> {
     pub(crate) selection: &'a ArtifactSelection,
     pub(crate) project_index: Option<usize>,
     pub(crate) imported: Option<(ArtifactId, ConcreteVersion)>,
+    /// Where `imported` is published when it is read without being installed.
+    pub(crate) published: Option<crate::remote_native_mount::published::Published>,
 }
 
 fn denied() -> io::Error {
@@ -60,6 +62,7 @@ pub(crate) fn select_contexts<'a>(
         if selection.artifact_type != "ast" {
             return Err(invalid());
         }
+        let mut published = None;
         let (project_index, imported) = match selection.source.as_str() {
             "project" => {
                 if selection.project_id.as_deref() != Some(selection.id.as_str())
@@ -96,6 +99,19 @@ pub(crate) fn select_contexts<'a>(
                     io::Error::new(kind, code)
                 })?;
                 (Some(index), None)
+            }
+            "published" => {
+                // Resolved from the provider's catalogue when read; never installed here.
+                published = Some(
+                    crate::remote_native_mount::published::Published::from_selection(selection)
+                        .ok_or_else(invalid)?,
+                );
+                let id = ArtifactId::new(&selection.id, resources.policy.role_reference)
+                    .map_err(|_| invalid())?;
+                let version =
+                    ConcreteVersion::new(&selection.version, resources.policy.role_reference)
+                        .map_err(|_| invalid())?;
+                (None, Some((id, version)))
             }
             "hub" => {
                 let id = ArtifactId::new(&selection.id, resources.policy.role_reference)
@@ -138,6 +154,7 @@ pub(crate) fn select_contexts<'a>(
             selection,
             project_index,
             imported,
+            published,
         });
     }
     Ok(result)
@@ -285,7 +302,7 @@ pub(crate) async fn capture_remote_imported<'a>(
 ) -> io::Result<CapturedAstContext<'a>> {
     if selected.imported.is_none()
         || opened.selection.source().artifact_type() != ArtifactType::Ast
-        || crate::live_agent_catalog::selection(opened.selection.source()) != *selected.selection
+        || !crate::live_agent_catalog::names(selected.selection, opened.selection.source())
     {
         return Err(denied());
     }

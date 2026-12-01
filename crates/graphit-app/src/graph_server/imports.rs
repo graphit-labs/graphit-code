@@ -4,17 +4,36 @@ use graphit_ast::imported_graph::{installed_ast_contexts, open_imported_graph};
 use graphit_ast::imported_source::{ImportedSourceInput, inspect_imported_source};
 use graphit_auth::Principal;
 
+/// An installed context, or with `published` a release read straight from its provider.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Source {
+    id: String,
+    version: String,
+    #[serde(default)]
+    published: Option<crate::remote_native_mount::published::Published>,
+}
+impl Source {
+    fn check(&self, state: &Shared) -> Result<(), ReadFailure> {
+        match &self.published {
+            Some(published) if !published.is_valid(state.policy.content.max_scalar_bytes) => {
+                Err(ReadFailure::BadInput)
+            }
+            _ => Ok(()),
+        }
+    }
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
-    source: Selection,
+    source: Source,
     query: Option<QueryData>,
     neighborhood: Option<NeighborhoodData>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceRequest {
-    source: Selection,
+    source: Source,
     input: crate::ast_source::SourceParameters,
 }
 enum JobOutput {
@@ -71,12 +90,13 @@ impl GraphServer {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct SearchRequest {
-                source: Selection,
+                source: Source,
                 search: super::search::Input,
             }
             let input: SearchRequest =
                 serde_json::from_slice(&body).map_err(|_| ReadFailure::BadInput)?;
             input.search.validate(&state.policy)?;
+            input.source.check(state)?;
             let projection = state.policy.registry.limits().projection();
             let id =
                 ArtifactId::new(&input.source.id, projection).map_err(|_| ReadFailure::BadInput)?;
@@ -89,6 +109,7 @@ impl GraphServer {
                 original,
                 &id,
                 &version,
+                input.source.published.as_ref(),
                 &input.search,
             )
             .await?
@@ -138,6 +159,7 @@ impl GraphServer {
             }
             _ => return Err(ReadFailure::BadInput),
         };
+        selection.check(state)?;
         let projection = state.policy.registry.limits().projection();
         let id = ArtifactId::new(&selection.id, projection).map_err(|_| ReadFailure::BadInput)?;
         let version = ConcreteVersion::new(&selection.version, projection)
@@ -148,6 +170,7 @@ impl GraphServer {
             original,
             &id,
             &version,
+            selection.published.as_ref(),
             operation,
             query.clone(),
             neighborhood.clone(),
@@ -275,5 +298,77 @@ impl GraphServer {
             return Err(ReadFailure::Context);
         }
         Ok(bytes)
+    }
+}
+
+impl GraphServer {
+    /// The MCP caller (local or runtime credential) behind `headers`.
+    pub(crate) fn mcp_caller(&self, headers: &HeaderMap) -> Result<Principal, ReadFailure> {
+        let (raw, local) = credential(headers).map_err(|_| ReadFailure::Context)?;
+        let issuer = self.0.auth.issuer();
+        if local {
+            issuer.authenticate_local(&raw)
+        } else {
+            issuer.authenticate_runtime(&raw)
+        }
+        .map_err(|error| ReadFailure::Imported(ImportedGraphError::Authentication(error)))
+    }
+    /// A catalogue AST read of a published release that is not installed: the same imported
+    /// read the web UI makes (`/api/ast/imported/*` with `published`), for an MCP caller.
+    pub(crate) async fn read_published(
+        &self,
+        headers: &HeaderMap,
+        operation: BrowserOperation,
+        body: serde_json::Value,
+        sources: &crate::source_server::SourceServer,
+        cancel: &Cancellation,
+    ) -> Result<Vec<u8>, ReadFailure> {
+        let caller = self.mcp_caller(headers)?;
+        let deadline = Instant::now()
+            .checked_add(self.0.policy.timeout)
+            .ok_or(ReadFailure::Context)?;
+        let original = RequestContext::new(self.0.policy.content, cancel, deadline)
+            .map_err(|_| ReadFailure::Context)?;
+        let body = serde_json::to_vec(&body).map_err(|_| ReadFailure::BadInput)?;
+        self.read_imported_broker(body.into(), operation, &caller, sources, &original)
+            .await
+    }
+}
+
+#[cfg(test)]
+mod published_tests {
+    use super::*;
+
+    #[test]
+    fn imported_reads_accept_an_optional_published_location_only() {
+        let producer = "01M8PTMSYF584ED3CWA6HPRMBD";
+        let installed: SourceRequest = serde_json::from_value(serde_json::json!({
+            "source": {"id": "payments-code", "version": "2026.11.1"},
+            "input": {"path": "api/checkout.go"}
+        }))
+        .unwrap();
+        assert!(installed.source.published.is_none());
+        let published: Request = serde_json::from_value(serde_json::json!({
+            "source": {"id": "payments-code", "version": "2026.11.1",
+                "published": {"provider": "company", "producer": producer}},
+            "query": null, "neighborhood": null
+        }))
+        .unwrap();
+        let location = published.source.published.unwrap();
+        assert_eq!(location.provider, "company");
+        assert_eq!(location.producer.to_string(), producer);
+        for source in [
+            serde_json::json!({"id": "x", "version": "1", "provider": "company"}),
+            serde_json::json!({"id": "x", "version": "1", "published": {"provider": "company"}}),
+            serde_json::json!({"id": "x", "version": "1",
+                "published": {"provider": "company", "producer": producer, "prefix": "other"}}),
+        ] {
+            assert!(
+                serde_json::from_value::<SourceRequest>(
+                    serde_json::json!({"source": source, "input": {"path": "a.go"}})
+                )
+                .is_err()
+            );
+        }
     }
 }

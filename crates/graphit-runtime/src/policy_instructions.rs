@@ -41,7 +41,6 @@ impl std::error::Error for UnsupportedPolicyModule {}
 pub enum PolicyPrompt {
     DocumentationConsistencyReminder,
     WorkerDelegatedContract,
-    DreamConsolidation,
     UserDreamConsolidation,
     ProjectHookContext,
 }
@@ -146,9 +145,6 @@ pub fn policy_prompt(prompt: PolicyPrompt) -> PolicyTemplateSet {
             "protocol.md",
             "shared/agent-workflow.md"
         ),
-        PolicyPrompt::DreamConsolidation => {
-            policy_set!("policy/prompts/dream-consolidation.md", None)
-        }
         PolicyPrompt::UserDreamConsolidation => {
             policy_set!("policy/prompts/user-dream-consolidation.md", None)
         }
@@ -163,6 +159,52 @@ pub fn policy_prompt(prompt: PolicyPrompt) -> PolicyTemplateSet {
             "shared/agent-workflow.md",
             "policy/hooks/cursor-compensation.md",
             "policy/hooks/antigravity-compensation.md"
+        ),
+    }
+}
+
+/// A job an agent does for a Graphit feature. One job text serves both transports.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FeatureJob {
+    LiveSearch,
+    AskDocs,
+    Dream,
+}
+impl FeatureJob {
+    pub const ALL: [Self; 3] = [Self::LiveSearch, Self::AskDocs, Self::Dream];
+    /// The job's template name and MCP prompt name.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::LiveSearch => "live-search",
+            Self::AskDocs => "ask-docs",
+            Self::Dream => "dream",
+        }
+    }
+}
+/// How the agent receives a feature job.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FeatureTransport {
+    /// An agent CLI Graphit starts (Live, Ask, Dream in the daemon).
+    Cli,
+    /// An MCP prompt for an agent already connected, which does the job with Graphit's tools.
+    Mcp,
+}
+/// The templates of a feature job; render with the variable `job` set to [`FeatureJob::name`].
+pub fn feature_prompt(transport: FeatureTransport) -> PolicyTemplateSet {
+    match transport {
+        FeatureTransport::Cli => policy_set!(
+            "features/cli.md",
+            None,
+            "features/live-search.md",
+            "features/ask-docs.md",
+            "features/dream.md"
+        ),
+        FeatureTransport::Mcp => policy_set!(
+            "features/mcp.md",
+            None,
+            "features/live-search.md",
+            "features/ask-docs.md",
+            "features/dream.md"
         ),
     }
 }

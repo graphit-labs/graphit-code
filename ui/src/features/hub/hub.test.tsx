@@ -1,0 +1,247 @@
+import { beforeEach, describe, expect, it } from 'vitest'
+import { screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
+import { server } from '@/mocks/node'
+import { renderApp } from '@/test/render'
+
+const broker = () => localStorage.setItem('graphit.mock.mode', 'broker')
+
+/** Records the bodies the UI sends to one route. */
+function spy(path: string) {
+  const bodies: unknown[] = []
+  server.events.on('request:start', async ({ request }) => {
+    if (new URL(request.url).pathname === path) bodies.push(await request.clone().json())
+  })
+  return bodies
+}
+
+async function openResult(name: RegExp) {
+  const results = await screen.findByRole('list', { name: 'Shared artifacts' })
+  await userEvent.setup().click(await within(results).findByRole('link', { name }))
+  return screen.findByRole('article', { name: name })
+}
+
+describe('Hub: find', () => {
+  beforeEach(broker)
+
+  it('searches across every publisher without asking for ids', async () => {
+    const user = userEvent.setup()
+    renderApp('/hub')
+    const results = await screen.findByRole('list', { name: 'Shared artifacts' })
+    // Artifacts of three publishers are listed together.
+    expect(await within(results).findByRole('link', { name: /Review/ })).toHaveTextContent('platform-team')
+    expect(within(results).getByRole('link', { name: /Release checklist/ })).toHaveTextContent('payments')
+    expect(within(results).getByRole('link', { name: /Commit style/ })).toBeInTheDocument()
+
+    await user.type(screen.getByRole('searchbox', { name: /Search skills/ }), 'refund')
+    await waitFor(() => expect(within(results).queryByRole('link', { name: /Review/ })).not.toBeInTheDocument())
+    expect(within(results).getByRole('link', { name: /Payments handbook/ })).toBeInTheDocument()
+
+    await user.clear(screen.getByRole('searchbox', { name: /Search skills/ }))
+    await user.type(screen.getByRole('searchbox', { name: /Search skills/ }), 'zzz')
+    await user.click(await screen.findByRole('button', { name: 'Clear search and filters' }))
+    const all = await screen.findByRole('list', { name: 'Shared artifacts' })
+    expect(await within(all).findByRole('link', { name: /Review/ })).toBeInTheDocument()
+  }, 15_000)
+
+  it('reads a published code index straight from the Broker before installing it', async () => {
+    const user = userEvent.setup()
+    const searches = spy('/api/ast/imported/search')
+    renderApp('/hub/catalog')
+    const detail = await openResult(/Payments code/)
+    expect(within(detail).getByText(/nothing is installed or downloaded/)).toBeInTheDocument()
+    await user.type(within(detail).getByRole('searchbox', { name: 'Search symbols and files' }), 'refund')
+    await user.click(await within(detail).findByRole('button', { name: /Refund/ }))
+    await waitFor(() => expect(within(detail).getByRole('region', { name: 'Refund' })).toHaveTextContent('refunds.Create(id)'))
+    expect(searches.at(-1)).toMatchObject({
+      source: { id: 'payments-code', version: '2026.11.1', published: { provider: 'organization-broker', producer: '01JH0P1A2B3C4D5E6F7G8H9JKN' } },
+    })
+    // Installing it for every project is one copyable command.
+    expect(within(detail).getByText(/graphit hub install-native --provider organization-broker/)).toBeInTheDocument()
+  })
+
+  it('reads published docs and follows links between their pages', async () => {
+    const user = userEvent.setup()
+    renderApp('/hub/catalog')
+    const detail = await openResult(/Payments handbook/)
+    const pages = await within(detail).findByRole('list', { name: 'Pages' })
+    await user.click(within(pages).getByRole('button', { name: /Retries/ }))
+    expect(await within(detail).findByRole('heading', { level: 3, name: 'Retries' })).toBeInTheDocument()
+    await user.click(within(detail).getByRole('link', { name: 'refunds' }))
+    expect(await within(detail).findByRole('heading', { level: 3, name: 'Refunds' })).toBeInTheDocument()
+  })
+
+  it('previews a skill file, then installs it for the chosen agent', async () => {
+    const user = userEvent.setup()
+    const installs = spy('/api/hub/files/install')
+    renderApp('/hub/catalog')
+    const detail = await openResult(/Review/)
+    await user.click(within(detail).getByRole('button', { name: /Install 1\.0\.0/ }))
+    expect(await screen.findByText('Review is ready for Claude Code.')).toBeInTheDocument()
+    expect(installs.at(-1)).toMatchObject({
+      selection: { transport: 'broker', provider: 'organization-broker', producer: '01JH0P1A2B3C4D5E6F7G8H9JKM', artifact_type: 'command', id: 'review', version: '1.0.0', exact: true },
+      scope: { kind: 'project' },
+      binding: 'claude',
+    })
+    expect(await within(detail).findByText('Up to date')).toBeInTheDocument()
+    expect(within(detail).getByText('Review the current diff for correctness, then style.')).toBeInTheDocument()
+  })
+
+  it('says when a file is not in the package', async () => {
+    const user = userEvent.setup()
+    renderApp('/hub/catalog')
+    const detail = await openResult(/Release checklist/)
+    expect(await within(detail).findByText('Update the changelog.')).toBeInTheDocument()
+    const path = within(detail).getByRole('textbox', { name: 'File in the package' })
+    await user.clear(path)
+    await user.type(path, 'missing.md{Enter}')
+    expect(await within(detail).findByText('There is no missing.md in this package')).toBeInTheDocument()
+  })
+
+  it('unpublishes a version of this project with its impact stated', async () => {
+    const user = userEvent.setup()
+    const calls = spy('/api/hub/unpublish')
+    renderApp('/hub/catalog')
+    const detail = await openResult(/Commit style/)
+    await user.click(within(detail).getByRole('button', { name: /Unpublish/ }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Version 2' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Unpublish Commit style 2?' })
+    expect(dialog).toHaveTextContent('nobody can find, install or update to it anymore')
+    expect(dialog).toHaveTextContent('Projects that already installed it keep working')
+    expect(dialog).toHaveTextContent('no latest version until you publish again')
+    await user.click(within(dialog).getByRole('button', { name: 'Unpublish' }))
+    expect(await screen.findByText('Removed from the catalogue: 2.')).toBeInTheDocument()
+    expect(calls.at(-1)).toMatchObject({ producer: '01JC0Z8K3V9Q6T2M4N5P7R8S9A', artifact_type: 'rule', id: 'commit-style', target: { kind: 'version', version: '2' } })
+  })
+})
+
+describe('Hub: installed', () => {
+  beforeEach(broker)
+
+  it('updates everything for one agent and removes with confirmation', async () => {
+    const user = userEvent.setup()
+    renderApp('/hub/installed')
+    const list = await screen.findByRole('list', { name: 'Skills, commands and agents' })
+    expect(within(list).getByText('Release checklist')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Update all' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Claude Code' }))
+    expect(await screen.findByText('1 artifact is up to date')).toBeInTheDocument()
+    expect(await within(list).findByText('1.2.0')).toBeInTheDocument()
+
+    await user.click(within(list).getByRole('button', { name: 'More actions for Review' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Remove Review?' })
+    expect(dialog).toHaveTextContent('Codex stops using it')
+    await user.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    await waitFor(() => expect(within(list).queryByText('Review')).not.toBeInTheDocument())
+  })
+
+  it('updates one artifact to the latest release for its agent', async () => {
+    const user = userEvent.setup()
+    const updates = spy('/api/hub/files/update')
+    renderApp('/hub/installed')
+    const list = await screen.findByRole('list', { name: 'Skills, commands and agents' })
+    const row = within(list).getByText('Review').closest('li')!
+    await user.click(within(row).getByRole('button', { name: 'Update' }))
+    expect(await screen.findByText('Review is at 1.0.0.')).toBeInTheDocument()
+    expect(updates.at(-1)).toMatchObject({
+      selection: { transport: 'broker', provider: 'organization-broker', producer: '01JH0P1A2B3C4D5E6F7G8H9JKM', artifact_type: 'command', id: 'review', version: 'latest', exact: false },
+      scope: { kind: 'project' },
+      binding: 'codex',
+    })
+  })
+
+  it('forgets an artifact after saying its files stay', async () => {
+    const user = userEvent.setup()
+    renderApp('/hub/installed')
+    const list = await screen.findByRole('list', { name: 'Skills, commands and agents' })
+    await user.click(within(list).getByRole('button', { name: 'More actions for Release checklist' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Forget' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Stop managing Release checklist?' })
+    expect(dialog).toHaveTextContent('Its files stay where they are')
+    await user.click(within(dialog).getByRole('button', { name: 'Forget' }))
+    expect(await screen.findByText('No longer managed')).toBeInTheDocument()
+  })
+
+  it('shows the machine cache and reads an installed code index', async () => {
+    const user = userEvent.setup()
+    renderApp('/hub/installed')
+    await user.click(await screen.findByRole('radio', { name: 'This machine' }))
+    expect(await screen.findByText(/Hub cache, shared by every project/)).toBeInTheDocument()
+    const libraries = await screen.findByRole('list', { name: 'Code indexes, docs and languages' })
+    // An installed context can also be searched by an agent with Live search.
+    expect(within(libraries).getAllByRole('link', { name: 'Ask with Live search' })[0]).toHaveAttribute('href', '/live?hub=ast%3Atokio%401.48.0')
+    await user.click(within(libraries).getAllByRole('button', { name: 'Read code' })[0]!)
+    const sheet = await screen.findByRole('dialog', { name: 'tokio' })
+    await user.type(within(sheet).getByRole('searchbox', { name: 'Search symbols and files' }), 'retry')
+    expect(await within(sheet).findByRole('button', { name: /RetryCharge/ })).toBeInTheDocument()
+  })
+
+  it('reports a failed read in words, next to the content', async () => {
+    server.use(http.post('/api/hub/installed/native', () => HttpResponse.json({ error: { code: 'authentication_or_permission_denied' } }, { status: 403 })))
+    renderApp('/hub/installed')
+    expect(await screen.findByText("You don't have permission to do this.")).toBeInTheDocument()
+    // The other section still loads.
+    expect(await screen.findByRole('list', { name: 'Skills, commands and agents' })).toBeInTheDocument()
+  })
+})
+
+describe('Hub: share', () => {
+  beforeEach(broker)
+
+  it('publishes a resource maintained in the project', async () => {
+    const user = userEvent.setup()
+    renderApp('/hub/publish')
+    const authored = await screen.findByRole('list', { name: 'Maintained in this project' })
+    await user.click(await within(authored).findAllByRole('button', { name: 'Files' }).then((b) => b[0]!))
+    expect(await within(authored).findByText('Check both themes, both languages and 360 px.')).toBeInTheDocument()
+    await user.click(within(authored).getAllByRole('button', { name: 'Publish' })[0]!)
+    const dialog = await screen.findByRole('dialog', { name: 'Publish ui-review' })
+    await user.click(within(dialog).getByRole('button', { name: 'Publish' }))
+    expect(await within(dialog).findByText('Required.')).toBeInTheDocument()
+    await user.type(within(dialog).getByRole('textbox', { name: 'Name' }), 'UI review')
+    await user.click(within(dialog).getByRole('button', { name: 'Publish' }))
+    expect(await screen.findByText('ui-review 1 is published')).toBeInTheDocument()
+    const published = await screen.findByRole('list', { name: 'Artifacts this project publishes' })
+    expect(await within(published).findByRole('link', { name: /UI review/ })).toBeInTheDocument()
+  })
+
+  it('uploads a package in three steps', async () => {
+    const user = userEvent.setup()
+    const uploads: FormData[] = []
+    server.events.on('request:start', async ({ request }) => {
+      if (new URL(request.url).pathname === '/api/hub/upload') uploads.push(await request.clone().formData())
+    })
+    renderApp('/hub/publish')
+    const section = await screen.findByRole('region', { name: 'Upload a package' })
+    await user.click(within(section).getByRole('button', { name: 'Describe it' }))
+    expect(await within(section).findByText('Choose one .zip file for this kind.')).toBeInTheDocument()
+    await user.upload(within(section).getByLabelText('Package file'), new File(['zip'], 'deploy.zip', { type: 'application/zip' }))
+    await user.click(within(section).getByRole('button', { name: 'Describe it' }))
+    await user.type(within(section).getByRole('textbox', { name: 'Identifier' }), 'deploy')
+    await user.type(within(section).getByRole('textbox', { name: 'Version' }), 'latest')
+    await user.type(within(section).getByRole('textbox', { name: 'Name' }), 'Deploy')
+    await user.click(within(section).getByRole('button', { name: 'Review' }))
+    expect(await within(section).findByText(/Use a concrete version/)).toBeInTheDocument()
+    await user.clear(within(section).getByRole('textbox', { name: 'Version' }))
+    await user.type(within(section).getByRole('textbox', { name: 'Version' }), '1.0.0')
+    await user.click(within(section).getByRole('button', { name: 'Review' }))
+    expect(await within(section).findByText('deploy.zip')).toBeInTheDocument()
+    await user.click(within(section).getByRole('button', { name: 'Upload and publish' }))
+    expect(await within(section).findByText('deploy 1.0.0 is published')).toBeInTheDocument()
+    const metadata = JSON.parse(String(uploads.at(-1)!.get('metadata')))
+    expect(metadata).toMatchObject({
+      project_id: '01JC0Z8K3V9Q6T2M4N5P7R8S9A',
+      publication: { format: 'file', provider: 'organization-broker', artifact_type: 'skill', id: 'deploy', version: '1.0.0', name: 'Deploy', set_latest: true },
+    })
+  })
+})
+
+describe('Hub: availability', () => {
+  it('does not exist without a Broker', async () => {
+    renderApp('/hub/catalog')
+    expect(await screen.findByText("This page doesn't exist")).toBeInTheDocument()
+  })
+})

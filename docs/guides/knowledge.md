@@ -50,16 +50,19 @@ graphit references <slug> --kind knowledge --direction incoming   # who links he
 
 ## Ask
 
-`knowledge ask` sends relevant pages to your agent CLI and returns `{answer, sources}`:
+`knowledge ask` sends relevant pages to your default agent, read-only, and returns
+`{answer, sources}`:
 
 ```bash
-graphit knowledge ask "How are failed charges retried?" --model <model>
+graphit knowledge ask "How are failed charges retried?"
 graphit knowledge ask "Summarize this page" --slug <slug> --model <model>
 ```
 
-Without `--slug`, the five best lexical matches are used. The CLI is your selected agent's, or the
-one set in `ai.cli`; it runs with its own account (see
-[AI models](ai-models.md#completion-knowledge-ask)).
+Without `--slug`, the five best lexical matches are used. `--model` takes a model the agent lists;
+without it the agent uses its own default. The agent runs headless with its own account (see
+[Agent integration](agents-integration.md#headless-runs-live-search-ask-dream-and-role-runs)); if
+it cannot run headless, the answer says so and names the agents that can. An agent connected over
+MCP can do the same job itself with the `ask-docs` prompt.
 
 ## Export
 

@@ -4,9 +4,11 @@ use graphit_auth::ExternalEffect;
 use graphit_core::{file_io::SnapshotContext, module_settings::ModuleSettings};
 use graphit_daemon::{broker_verifiers::BrokerVerifierCache, dream::UserApplication};
 use graphit_records::user_memory_store::{NativeUserMemoryStore, UserMemoryListRead};
+use graphit_runtime::policy_instructions::{PolicyPrompt, policy_prompt};
 use serde::ser::SerializeSeq;
 
 struct UserPlan {
+    binding: NativeBinding,
     auth: Arc<DaemonAuth>,
     verifiers: Arc<BrokerVerifierCache>,
     policy: RoleToolPolicy,
@@ -41,10 +43,11 @@ impl ForegroundUserDream {
         if !enabled(&config)? || !ModuleSettings::resolve(&config)?.enabled(Module::Memory) {
             return Ok(None);
         }
-        if source.binding != NativeBinding::Codex {
+        let binding = source.binding;
+        if !binding.has_driver() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "USER Dream requires Codex binding",
+                crate::agent_service::Unavailable::NoDriver(binding).message(),
             ));
         }
         let settings = Settings::capture(&config)?;
@@ -53,6 +56,7 @@ impl ForegroundUserDream {
         let (activity, receiver) = watch::channel(None);
         Ok(Some(Self {
             plan: Arc::new(UserPlan {
+                binding,
                 auth,
                 verifiers,
                 policy,
@@ -315,11 +319,17 @@ async fn perform_user(
     };
     authorize(&caller, Permission::WriteFencedMemory).map_err(io::Error::other)?;
     if let Some(memories) = memories {
-        let program = resolve_program(
-            &plan.settings.program,
-            environment,
-            plan.policy.source.installation.root(),
-        )?;
+        let root = plan.policy.source.installation.root();
+        let program = if plan.settings.program.is_empty() {
+            agent::resolve(plan.binding, environment, root).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    crate::agent_service::Unavailable::NotInstalled(plan.binding).message(),
+                )
+            })?
+        } else {
+            resolve_program(&plan.settings.program, environment, root)?
+        };
         let mut corpus = CorpusOutput {
             bytes: Zeroizing::new(Vec::new()),
             original: original.snapshot(),
@@ -360,49 +370,33 @@ async fn perform_user(
         let cwd = tempfile::Builder::new()
             .prefix("graphit-user-dream-")
             .tempdir()?;
-        let content = plan.policy.source.content;
-        let request = Request {
-            program: program.to_owned(),
-            args: native_args(&plan.settings.model, None),
+        let launch = agent::Launch {
+            binding: plan.binding,
+            program,
             cwd: cwd.path().to_owned(),
             environment: environment.to_vec(),
-            stdin: Some(Zeroizing::new(prompt.into_body().into_bytes())),
+            access: agent::Access::ReadOnly,
+            model: Some(plan.settings.model.clone()).filter(|model| !model.is_empty()),
+            resume: None,
+            instructions: None,
+            mcp: None,
+            tools: Some(Vec::new()),
+            agent: None,
             limits: graphit_process::Limits {
-                stdin_bytes: content.max_output_bytes,
-                stdout_bytes: content.max_output_bytes,
-                stderr_bytes: content.max_output_bytes,
-                termination_grace: Duration::from_millis(100),
-                cleanup: plan.policy.source.timeout,
+                stdout_bytes: plan.policy.source.content.max_output_bytes,
+                ..crate::agent_service::AgentService::limits()
             },
         };
-        let mut proposal = dream::propose(
+        let outcome = agent::run(
+            &launch,
+            &prompt.into_body(),
             original.snapshot(),
-            request,
-            &plan.settings.model,
-            &CodexWireLimits {
-                frame_bytes: content.max_output_bytes.min(8 * 1024 * 1024),
-                depth: content.max_depth.min(128),
-                nodes: content.max_nodes,
-                fields: content.max_collection_entries,
-                array_items: content.max_collection_entries,
-                string_bytes: content.max_output_bytes,
-                decoded_string_bytes: content.max_output_bytes,
-                id_bytes: content.max_scalar_bytes,
-            },
-            CompletionLimits {
-                max_graphit_attempts: 1,
-                max_response_bytes: content.max_output_bytes,
-                max_model_id_bytes: content.max_scalar_bytes,
-            },
+            &mut |_| Ok(()),
         )
         .await
-        .map_err(io::Error::other)?;
-        let succeeded = matches!(&proposal.process, Some(Ok(process)) if process.status.success());
-        if !succeeded || proposal.answer.is_none() {
-            proposal.answer = None;
-            return Err(io::Error::other(DreamCause::Native(Box::new(proposal))));
-        }
-        let answer = Zeroizing::new(proposal.answer.take().ok_or(io::ErrorKind::InvalidData)?);
+        .map_err(|error| io::Error::other(DreamCause::Native(error)))?;
+        drop(cwd);
+        let answer = Zeroizing::new(json_document(&outcome.answer).to_owned());
         original.check()?;
         let recipe = dream::recipe::prepare(
             &answer,

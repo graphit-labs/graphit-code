@@ -55,7 +55,7 @@ export function AccountMenu() {
         {broker && name && (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => void fetch('/auth/logout', { method: 'POST' })}>
+            <DropdownMenuItem onSelect={() => void signOut()}>
               <LogOut />
               {t('account.signOut')}
             </DropdownMenuItem>
@@ -70,6 +70,12 @@ export function AccountMenu() {
       </DropdownMenuContent>
     </DropdownMenu>
   )
+}
+
+/** Ends the Broker session, then reloads so the sign-in page replaces the app. */
+async function signOut() {
+  await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin', headers: { 'X-Graphit-Request': 'ui' } }).catch(() => undefined)
+  window.location.assign('/')
 }
 
 export function AccountSummary() {

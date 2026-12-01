@@ -699,15 +699,15 @@ async fn attach_ask_fixture(
     temp: &std::path::Path,
     tasks: &crate::task_server::TaskServer,
     case: Value,
-) -> Arc<crate::knowledge_ask_service::AskAvailability> {
+) -> Arc<crate::agent_service::AgentAvailability> {
     let program = temp.join("codex");
     dream_peer::install(&program).unwrap();
     let config = temp.join("browser-ask.json");
     std::fs::write(&config, serde_json::to_vec(&case).unwrap()).unwrap();
     let available = Arc::new(
-        crate::knowledge_ask_service::AskAvailability::capture(
-            graphit_ai::cli_provider::CliCompletionProvider::Codex,
-            std::ffi::OsStr::new("codex"),
+        crate::agent_service::AgentAvailability::capture(
+            graphit_hub::NativeBinding::Codex,
+            None,
             vec![
                 ("PATH".into(), temp.as_os_str().to_owned()),
                 ("DREAM_FIXTURE_MODE".into(), "browser_ask".into()),
@@ -717,14 +717,7 @@ async fn attach_ask_fixture(
         )
         .unwrap(),
     );
-    let cancellation = graphit_core::file_lock::Cancellation::default();
-    let original = graphit_hub::policy::RequestContext::new(
-        tasks.browser_policy().0,
-        &cancellation,
-        Instant::now() + Duration::from_secs(30),
-    )
-    .unwrap();
-    available.service().unwrap().ready(&original).await.unwrap();
+    assert!(available.service().is_some());
     tasks.attach_ask(Some(Arc::clone(&available))).unwrap();
     assert!(Arc::ptr_eq(&tasks.ask().unwrap().unwrap(), &available));
     available
@@ -778,7 +771,7 @@ async fn browser_ask_streams_native_events_and_selected_pages_without_userinfo()
         .expect("streamed native progress");
     let terminal = text.find("event: final").expect("native terminal");
     assert!(progress < terminal);
-    assert!(text.contains("turn.started"));
+    assert!(text.contains(r#""type":"thinking""#), "{text}");
     assert_eq!(
         final_ask(&text),
         json!({"answer":"observed browser answer","sources":["Paris"]})
@@ -895,7 +888,7 @@ async fn browser_ask_disconnect_cancels_same_request_and_task_shutdown_joins_chi
     assert!(
         std::str::from_utf8(&chunk)
             .unwrap()
-            .contains("turn.started")
+            .contains(r#""type":"thinking""#)
     );
     let child: u32 = std::fs::read_to_string(&pid).unwrap().parse().unwrap();
     assert!(std::path::Path::new(&format!("/proc/{child}")).exists());

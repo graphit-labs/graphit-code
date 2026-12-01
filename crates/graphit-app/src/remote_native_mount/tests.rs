@@ -280,3 +280,132 @@ async fn captured_registry_selection_rejects_foreign_root_and_preserves_cancel_c
     assert_eq!(fs::read(registry.path()).unwrap(), before);
     fixture.server.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn published_selection_reads_without_a_registry_record() {
+    let fixture = fixture();
+    let policy = fixture.server.policy();
+    let registry = &policy.registry;
+    let projection = registry.limits().projection();
+    let before = fs::read(registry.path()).ok();
+    let cancel = Cancellation::default();
+    let original = RequestContext::new(
+        policy.content,
+        &cancel,
+        Instant::now() + Duration::from_secs(30),
+    )
+    .unwrap();
+    let caller = fixture
+        .auth
+        .issuer()
+        .authenticate_runtime(&fixture.raw)
+        .unwrap();
+    let producer = fixture.projects[0].1;
+    let id = ArtifactId::new("published/docs", projection).unwrap();
+    let version = ConcreteVersion::new("2026.11.1", projection).unwrap();
+    let source =
+        published::published_source(registry, producer, ArtifactType::Knowledge, &id, &version)
+            .unwrap();
+    assert_eq!(source.root().as_path(), registry.path().parent().unwrap());
+    assert_eq!(source.origin(), SourceOrigin::HubCache);
+    let installed = |source: SourceRef, backend| Installation {
+        target: InstallationTarget::GlobalNative,
+        original_source: source,
+        display: None,
+        alias: None,
+        entry_name: None,
+        backend,
+        payload: InstalledPayload::Original,
+    };
+    let record = RemoteNativeRecord::new(
+        "selected",
+        "captured-native",
+        "us-east-1",
+        None,
+        "fixture",
+        Sha256::digest(b"published root").into(),
+        projection,
+    )
+    .unwrap();
+    let selection = Selection::published(
+        &caller,
+        &original,
+        registry,
+        installed(
+            source.clone(),
+            InstalledBackend::RemoteNative(record.clone()),
+        ),
+    )
+    .unwrap();
+    assert_eq!(selection.source(), &source);
+    assert_eq!(selection.record(), &record);
+    // Not installed: capture finds nothing, yet the published selection stays valid.
+    assert!(
+        Selection::capture(
+            &caller,
+            ArtifactType::Knowledge,
+            &original,
+            registry,
+            &id,
+            &version
+        )
+        .unwrap()
+        .is_none()
+    );
+    selection.recheck().unwrap();
+    assert_eq!(fs::read(registry.path()).ok(), before);
+    // Only remote AST or Knowledge releases can be read this way.
+    let skill = published::published_source(registry, producer, ArtifactType::Skill, &id, &version)
+        .unwrap();
+    assert!(matches!(
+        Selection::published(
+            &caller,
+            &original,
+            registry,
+            installed(skill, InstalledBackend::RemoteNative(record.clone())),
+        ),
+        Err(ErrorKind::InvalidInstallation)
+    ));
+    assert!(matches!(
+        Selection::published(
+            &caller,
+            &original,
+            registry,
+            installed(source, InstalledBackend::GlobalCache),
+        ),
+        Err(ErrorKind::InvalidInstallation)
+    ));
+    cancel.cancel();
+    assert!(
+        matches!(selection.recheck(), Err(ErrorKind::Operation(error)) if error.kind() == io::ErrorKind::Interrupted)
+    );
+    fixture.server.shutdown().await.unwrap();
+}
+
+#[test]
+fn published_location_is_strict_data() {
+    let producer = "01M8PTMSYF584ED3CWA6HPRMBD";
+    let value: published::Published =
+        serde_json::from_value(serde_json::json!({"provider": "company", "producer": producer}))
+            .unwrap();
+    assert!(value.is_valid(64));
+    assert!(
+        serde_json::from_value::<published::Published>(
+            serde_json::json!({"provider": "company", "producer": producer, "bucket": "x"})
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<published::Published>(
+            serde_json::json!({"provider": "company", "producer": "not-a-project"})
+        )
+        .is_err()
+    );
+    for provider in ["", " company", "com\npany", &"p".repeat(65)] {
+        let value = published::Published {
+            provider: provider.to_owned(),
+            producer: producer.parse().unwrap(),
+        };
+        assert!(!value.is_valid(64), "{provider:?}");
+    }
+}

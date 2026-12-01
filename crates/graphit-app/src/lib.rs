@@ -5,8 +5,8 @@
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-mod acp_process;
 pub(crate) mod agent_catalog;
+mod agent_service;
 pub mod ast_export_entry;
 mod ast_parser_resources;
 mod ast_profile_loader;
@@ -18,13 +18,13 @@ pub mod auth_entry;
 pub mod browser_auth;
 pub mod cli_catalog;
 pub mod cli_cursor;
-mod cli_launch_policy;
 pub mod compiled_skills;
 pub mod config_entry;
 pub mod daemon_control;
 pub mod daemon_launcher;
 mod embedding_metadata;
 pub mod embedding_service;
+mod feature_prompts;
 mod foreground_ast_sources;
 mod foreground_dream;
 mod foreground_knowledge;
@@ -47,13 +47,10 @@ pub(crate) mod host_install;
 mod index_control;
 pub mod index_entry;
 mod instruction_overrides;
-pub mod knowledge_ask;
-mod knowledge_ask_service;
 mod knowledge_catalogue;
 pub mod knowledge_export;
 pub mod knowledge_export_entry;
 mod knowledge_id;
-mod knowledge_kiro_process;
 pub mod knowledge_live;
 mod knowledge_log;
 pub mod knowledge_package_export;
@@ -134,9 +131,6 @@ pub mod role_tool_server;
 
 pub mod knowledge_conversation;
 
-#[cfg(test)]
-#[path = "../tests/support/agent_fixture.rs"]
-pub(crate) mod test_agent_fixture;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "../tests/support/dream_peer.rs"]
 pub(crate) mod test_dream_peer;

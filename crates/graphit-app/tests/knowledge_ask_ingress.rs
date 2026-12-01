@@ -102,7 +102,7 @@ async fn publish(f: &fixture_support::Fixture, ctx: &RequestContext<'_>) {
 fn codex_case(query: &str, model: &str, answer: &str) -> serde_json::Value {
     serde_json::json!({
         "kind":"wire", "protocol":"codex", "checks":{
-            "args":["exec","--json","--model",model,"-"],
+            "args":["exec","--json","--skip-git-repo-check","--sandbox","read-only","--model",model,"-"],
             "captured":"startup only;$(literal)","cwd_basename":"project",
             "question":query,"slug":"Paris"
         },
@@ -281,13 +281,10 @@ fn missing_optional_codex_keeps_source_and_compiled_ask_has_actionable_error() {
         assert!(output.stdout.is_empty());
         let text = String::from_utf8(output.stderr).unwrap();
         assert!(
-            text.contains("Knowledge Ask native CLI unavailable:"),
+            text.contains("is the default agent, but `codex` is not on the daemon's PATH"),
             "{text}"
         );
-        assert!(
-            text.contains("install the configured CLI in the startup PATH and restart the service"),
-            "{text}"
-        );
+        assert!(text.contains("Claude Code (claude)"), "{text}");
         let mut source = command();
         source
             .args(["ast", "source", "--path", "raw"])

@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { ArrowRight, BookOpen, Brain, CheckCheck, CornerDownRight, ListChecks, RefreshCw, Sparkles } from 'lucide-react'
-import { useCatalogue, useNowSnapshot } from '@/api/queries'
+import { useCapabilities, useCatalogue, useNowSnapshot } from '@/api/queries'
 import type { NowSnapshot } from '@/api/schemas'
 import { useProject } from '@/app/project'
 import { Actor, BlockedBadge, FlagBadge } from '@/components/domain'
@@ -17,14 +17,19 @@ import { EmptyState, ErrorState } from '@/components/ui/states'
 import { Tooltip } from '@/components/ui/tooltip'
 import { errorMessage } from '@/lib/errors'
 import { cn } from '@/lib/utils'
+import { LiveActivity } from './LiveActivity'
 
 type Sections = NowSnapshot['snapshot']['sections']
 
-/** Home: what agents are doing in the current project, and what needs a human. */
+/**
+ * Home: what agents are doing in the current project, and what needs a human. With a Broker it
+ * also follows, live, what every signed-in installation's agents are working on.
+ */
 export function NowPage() {
   const { t } = useTranslation()
   const project = useProject()
   const now = useNowSnapshot()
+  const broker = useCapabilities().data?.mode === 'broker'
   const sections = now.data?.snapshot.sections
 
   return (
@@ -61,13 +66,14 @@ export function NowPage() {
         // Phones show "Needs attention" first; desktops put it at the top of the side column.
         <div className="flex flex-col gap-8 lg:grid lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:items-start lg:gap-6">
           <div className="contents lg:flex lg:flex-col lg:gap-8">
-            <ActiveSessions sections={sections} className="order-2" />
-            <ActiveTasks sections={sections} className="order-3" />
+            {broker && <LiveActivity className="order-2" />}
+            <ActiveSessions sections={sections} className="order-3" />
+            <ActiveTasks sections={sections} className="order-4" />
           </div>
           <div className="contents lg:flex lg:flex-col lg:gap-8">
             <NeedsAttention className="order-1" />
-            <RecentMemories sections={sections} className="order-4" />
-            <RecentDocs sections={sections} className="order-5" />
+            <RecentMemories sections={sections} className="order-5" />
+            <RecentDocs sections={sections} className="order-6" />
           </div>
         </div>
       )}

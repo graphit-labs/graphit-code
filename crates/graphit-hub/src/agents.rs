@@ -348,24 +348,54 @@ pub struct Hooks {
     pub events: &'static [HookBinding],
 }
 
+/// How Graphit drives the agent headless.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Protocol {
+    /// Agent Client Protocol over stdio: one generic driver for every agent that has it.
     Acp,
-    StreamJson,
+    /// Claude Code `-p --output-format stream-json`; Amp's `--stream-json` is the same format.
+    ClaudeStream,
+    /// `codex exec --json`.
     CodexJson,
-    CopilotJson,
-    KimiWeb,
+    /// Pi `-p --mode json` (Pi has no ACP mode).
+    PiJson,
 }
 
-/// Headless driver facts. `current` holds what Graphit's drivers use today; `acp` holds the
-/// documented ACP entry point for the driver work that replaces them.
+/// Where the model choices for an agent come from. Models are never typed by the user.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ModelList {
+    /// The `model` config option of the ACP `session/new` response.
+    Acp,
+    /// A listing command and its output format.
+    Command(&'static [&'static str], ModelFormat),
+    /// No listing exists: a short documented list. The agent's own default is always offered.
+    Defaults(&'static [&'static str]),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ModelFormat {
+    /// `{"models":[{"slug","display_name","visibility"}]}` (or a bare array).
+    CodexJson,
+    /// One model id per line.
+    Lines,
+    /// A padded table with a header row; columns are provider and model.
+    PiTable,
+}
+
+/// Headless driver facts. The per-protocol driver turns them into a command line; native
+/// drivers (Claude, Codex, Amp, Pi) add their own permission and MCP flags.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Driver {
     pub protocol: Option<Protocol>,
+    /// The executable when it differs from the agent's own (`vibe-acp`).
+    pub program: Option<&'static str>,
+    /// Arguments that start the ACP server or the headless JSON mode.
     pub argv: &'static [&'static str],
-    pub trust_flags: &'static [&'static str],
-    pub models: Option<&'static [&'static str]>,
-    pub acp: Option<&'static [&'static str]>,
+    /// Global trust options every headless run passes, before `argv`.
+    pub trust: &'static [&'static str],
+    /// Environment every headless run sets.
+    pub env: &'static [(&'static str, &'static str)],
+    pub models: ModelList,
 }
 
 /// Everything Graphit knows about one agent.
@@ -410,11 +440,20 @@ const NO_SUBAGENTS: Subagents = Subagents {
 };
 const NO_DRIVER: Driver = Driver {
     protocol: None,
+    program: None,
     argv: &[],
-    trust_flags: &[],
-    models: None,
-    acp: None,
+    trust: &[],
+    env: &[],
+    models: ModelList::Acp,
 };
+/// An ACP driver: `argv` starts the agent's stdio server.
+const fn acp(argv: &'static [&'static str]) -> Driver {
+    Driver {
+        protocol: Some(Protocol::Acp),
+        argv,
+        ..NO_DRIVER
+    }
+}
 const fn servers(file: &'static str, stdio_type: Option<&'static str>) -> Mcp {
     Mcp {
         file,
@@ -485,18 +524,11 @@ pub static CLAUDE: AgentSpec = AgentSpec {
     ],
     limits: &["Hook context is capped at 10,000 characters per hook."],
     driver: Driver {
-        protocol: Some(Protocol::StreamJson),
-        argv: &[
-            "-p",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--include-partial-messages",
-        ],
-        trust_flags: &[],
-        models: None,
-        // Claude Code has no native ACP mode; the adapter is a separate package.
-        acp: None,
+        protocol: Some(Protocol::ClaudeStream),
+        argv: &["-p", "--output-format", "stream-json", "--verbose"],
+        // No listing command: Claude Code accepts these aliases for its current models.
+        models: ModelList::Defaults(&["sonnet", "opus", "haiku"]),
+        ..NO_DRIVER
     },
 };
 
@@ -527,10 +559,9 @@ pub static CODEX: AgentSpec = AgentSpec {
     limits: &["AGENTS.md files over 32 KiB in total are dropped; nothing reloads mid-session."],
     driver: Driver {
         protocol: Some(Protocol::CodexJson),
-        argv: &["exec", "--json"],
-        trust_flags: &["--sandbox", "read-only"],
-        models: Some(&["debug", "models"]),
-        acp: None,
+        argv: &["exec", "--json", "--skip-git-repo-check"],
+        models: ModelList::Command(&["debug", "models"], ModelFormat::CodexJson),
+        ..NO_DRIVER
     },
 };
 
@@ -565,13 +596,7 @@ pub static COPILOT: AgentSpec = AgentSpec {
     limits: &[
         "Context is injected at session and subagent start only; Copilot drops per-prompt hook output.",
     ],
-    driver: Driver {
-        protocol: Some(Protocol::CopilotJson),
-        argv: &["--output-format=json", "--no-ask-user"],
-        trust_flags: &["--available-tools="],
-        models: None,
-        acp: Some(&["--acp"]),
-    },
+    driver: acp(&["--acp"]),
 };
 
 pub static CURSOR: AgentSpec = AgentSpec {
@@ -608,13 +633,9 @@ pub static CURSOR: AgentSpec = AgentSpec {
         "Trust the workspace: project hooks and `.cursor/mcp.json` load only in trusted workspaces. Headless runs need `--trust --approve-mcps`.",
     ],
     limits: &["Cloud agents do not run sessionStart hooks."],
-    driver: Driver {
-        protocol: Some(Protocol::StreamJson),
-        argv: &["--print", "--output-format", "stream-json"],
-        trust_flags: &["--mode", "ask"],
-        models: Some(&["models"]),
-        acp: Some(&["acp"]),
-    },
+    // `--trust` and `--approve-mcps` apply to `-p` only: ACP permissions go through the client,
+    // and MCP servers passed in `session/new` need no approval file.
+    driver: acp(&["acp"]),
 };
 
 pub static ANTIGRAVITY: AgentSpec = AgentSpec {
@@ -658,19 +679,7 @@ pub static ANTIGRAVITY: AgentSpec = AgentSpec {
     },
     trust: &["Sign in once interactively (`agy`); headless runs need cached credentials."],
     limits: &["There is no per-prompt event; PreInvocation stands in for it."],
-    driver: Driver {
-        protocol: Some(Protocol::StreamJson),
-        argv: &[
-            "--print",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-        ],
-        trust_flags: &[],
-        models: Some(&["models"]),
-        acp: Some(&["acp"]),
-    },
+    driver: acp(&["acp"]),
 };
 
 pub static KIRO: AgentSpec = AgentSpec {
@@ -705,13 +714,9 @@ pub static KIRO: AgentSpec = AgentSpec {
     limits: &[
         "Hooks run in the Graphit coordinator profile; the default agent gets AGENTS.md only.",
     ],
-    driver: Driver {
-        protocol: Some(Protocol::Acp),
-        argv: &["acp", "--agent-engine=v3"],
-        trust_flags: &[],
-        models: None,
-        acp: Some(&["acp", "--agent-engine=v3"]),
-    },
+    // `--v3` is for interactive sessions; ACP takes the engine option. V3 rejects `--agent`,
+    // `--model` and the trust options on `acp`: model and consent go through ACP itself.
+    driver: acp(&["acp", "--agent-engine=v3"]),
 };
 
 pub static OPENCODE: AgentSpec = AgentSpec {
@@ -741,11 +746,8 @@ pub static OPENCODE: AgentSpec = AgentSpec {
     trust: &[],
     limits: &["Requires OpenCode 2: OpenCode 1 reads the same files in another shape."],
     driver: Driver {
-        protocol: Some(Protocol::Acp),
-        argv: &["acp"],
-        trust_flags: &[],
-        models: Some(&["models"]),
-        acp: Some(&["acp"]),
+        models: ModelList::Command(&["models"], ModelFormat::Lines),
+        ..acp(&["acp"])
     },
 };
 
@@ -768,19 +770,7 @@ pub static QWEN: AgentSpec = AgentSpec {
         "Trust the folder (`security.folderTrust`) or approve the project hooks when Qwen asks.",
     ],
     limits: &[],
-    driver: Driver {
-        protocol: Some(Protocol::StreamJson),
-        argv: &[
-            "--input-format",
-            "text",
-            "--output-format",
-            "stream-json",
-            "--include-partial-messages",
-        ],
-        trust_flags: &[],
-        models: None,
-        acp: Some(&["--acp"]),
-    },
+    driver: acp(&["--acp"]),
 };
 
 pub static KIMI: AgentSpec = AgentSpec {
@@ -812,11 +802,9 @@ pub static KIMI: AgentSpec = AgentSpec {
         "Hooks are global (`$KIMI_CODE_HOME/config.toml`) and stay installed while any project uses them.",
     ],
     driver: Driver {
-        protocol: Some(Protocol::KimiWeb),
-        argv: &["web", "--no-open"],
-        trust_flags: &[],
-        models: Some(&["provider", "list", "--json"]),
-        acp: Some(&["acp"]),
+        // Project MCP and trust need this in every non-interactive mode.
+        env: &[("KIMI_CODE_TRUST_WORKSPACE", "1")],
+        ..acp(&["acp"])
     },
 };
 
@@ -839,10 +827,7 @@ pub static DROID: AgentSpec = AgentSpec {
         "Trust the folder when the Droid TUI asks; `droid exec` runs project hooks without asking.",
     ],
     limits: &[],
-    driver: Driver {
-        acp: Some(&["exec", "-o", "acp"]),
-        ..NO_DRIVER
-    },
+    driver: acp(&["exec", "--output-format", "acp"]),
 };
 
 pub static DEVIN: AgentSpec = AgentSpec {
@@ -870,9 +855,9 @@ pub static DEVIN: AgentSpec = AgentSpec {
     ],
     limits: &[],
     driver: Driver {
-        models: Some(&["models", "list", "--format", "json"]),
-        acp: Some(&["acp"]),
-        ..NO_DRIVER
+        // A global option: `-p` and ACP fail in an untrusted directory without it.
+        trust: &["--respect-workspace-trust", "false"],
+        ..acp(&["acp"])
     },
 };
 
@@ -907,13 +892,8 @@ pub static GROK: AgentSpec = AgentSpec {
         "Trust the folder with `/hooks-trust` or `--trust`: untrusted folders skip project instructions, skills, MCP and hooks.",
     ],
     limits: &["Context arrives after the first tool call of a session, not at session start."],
-    driver: Driver {
-        protocol: Some(Protocol::StreamJson),
-        argv: &["--output-format", "streaming-json", "--verbatim"],
-        trust_flags: &["--deny", "*"],
-        models: None,
-        acp: Some(&["agent", "stdio"]),
-    },
+    // `--always-approve` is documented for headless runs only; ACP asks the client instead.
+    driver: acp(&["agent", "stdio", "--no-auto-update"]),
 };
 
 pub static CLINE: AgentSpec = AgentSpec {
@@ -947,10 +927,7 @@ pub static CLINE: AgentSpec = AgentSpec {
         "The CLI runs start and prompt hooks asynchronously, so their context may arrive late; AGENTS.md covers the gap.",
         "Hook scripts are POSIX shell scripts.",
     ],
-    driver: Driver {
-        acp: Some(&["--acp"]),
-        ..NO_DRIVER
-    },
+    driver: acp(&["--acp"]),
 };
 
 pub static KILO: AgentSpec = AgentSpec {
@@ -988,9 +965,8 @@ pub static KILO: AgentSpec = AgentSpec {
     trust: &[],
     limits: &["The plugin uses Kilo's experimental system-prompt hook."],
     driver: Driver {
-        models: Some(&["models"]),
-        acp: Some(&["acp"]),
-        ..NO_DRIVER
+        models: ModelList::Command(&["models"], ModelFormat::Lines),
+        ..acp(&["acp"])
     },
 };
 
@@ -1029,8 +1005,8 @@ pub static VIBE: AgentSpec = AgentSpec {
     ],
     limits: &[],
     driver: Driver {
-        acp: Some(&[]),
-        ..NO_DRIVER
+        program: Some("vibe-acp"),
+        ..acp(&[])
     },
 };
 
@@ -1069,11 +1045,7 @@ pub static AUGGIE: AgentSpec = AgentSpec {
     limits: &[
         "Context arrives after the first tool call of a session. Project settings apply to the CLI only, not the IDE extension.",
     ],
-    driver: Driver {
-        models: Some(&["model", "list", "--json"]),
-        acp: Some(&["--acp"]),
-        ..NO_DRIVER
-    },
+    driver: acp(&["--acp"]),
 };
 
 pub static JUNIE: AgentSpec = AgentSpec {
@@ -1095,10 +1067,7 @@ pub static JUNIE: AgentSpec = AgentSpec {
     limits: &[
         "No context hooks: AGENTS.md tells Junie to load Graphit context. A `.junie/AGENTS.md` file hides the root AGENTS.md.",
     ],
-    driver: Driver {
-        acp: Some(&["--acp", "true"]),
-        ..NO_DRIVER
-    },
+    driver: acp(&["--acp", "true"]),
 };
 
 pub static AMP: AgentSpec = AgentSpec {
@@ -1126,8 +1095,10 @@ pub static AMP: AgentSpec = AgentSpec {
     trust: &["Approve the workspace MCP server once: `amp mcp approve graphit`."],
     limits: &["No custom subagent files."],
     driver: Driver {
-        protocol: Some(Protocol::StreamJson),
+        protocol: Some(Protocol::ClaudeStream),
         argv: &["-x", "--stream-json"],
+        // No listing command is documented; the agent's own default is always offered.
+        models: ModelList::Defaults(&[]),
         ..NO_DRIVER
     },
 };
@@ -1155,10 +1126,7 @@ pub static GOOSE: AgentSpec = AgentSpec {
     limits: &[
         "No context hooks: AGENTS.md tells goose to load Graphit context. Subagents are disabled in approval modes.",
     ],
-    driver: Driver {
-        acp: Some(&["acp"]),
-        ..NO_DRIVER
-    },
+    driver: acp(&["acp"]),
 };
 
 pub static PI: AgentSpec = AgentSpec {
@@ -1182,7 +1150,9 @@ pub static PI: AgentSpec = AgentSpec {
     trust: &["Trust the project: Pi reads `.pi/mcp.json` only after project trust."],
     limits: &["No subagents."],
     driver: Driver {
-        models: Some(&["--list-models"]),
+        protocol: Some(Protocol::PiJson),
+        argv: &["-p", "--mode", "json"],
+        models: ModelList::Command(&["--list-models"], ModelFormat::PiTable),
         ..NO_DRIVER
     },
 };
@@ -1202,7 +1172,7 @@ pub static HERMES: AgentSpec = AgentSpec {
     hooks: NO_HOOKS,
     trust: &["Add the MCP server in Hermes' config: command `graphit`, args `mcp --stdio`."],
     limits: &["AGENTS.md only; skills are agent-created in Hermes."],
-    driver: NO_DRIVER,
+    driver: acp(&["acp"]),
 };
 
 pub static QODER: AgentSpec = AgentSpec {
@@ -1223,7 +1193,7 @@ pub static QODER: AgentSpec = AgentSpec {
     },
     trust: &[],
     limits: &["File locations follow Claude Code's layout; Qoder does not document every path."],
-    driver: NO_DRIVER,
+    driver: acp(&["--acp"]),
 };
 
 pub static CODEBUDDY: AgentSpec = AgentSpec {
@@ -1246,7 +1216,7 @@ pub static CODEBUDDY: AgentSpec = AgentSpec {
     limits: &[
         "File locations follow Claude Code's layout; CodeBuddy does not document every path.",
     ],
-    driver: NO_DRIVER,
+    driver: acp(&["--acp"]),
 };
 
 pub static ZED: AgentSpec = AgentSpec {
@@ -1350,12 +1320,10 @@ impl NativeBinding {
 }
 
 impl NativeBinding {
-    /// Whether Graphit can drive this agent headless, with today's driver or its documented
-    /// ACP entry point. Features that drive the user's default agent check this and, when it
-    /// is false, name the agents for which it is true.
+    /// Whether Graphit can drive this agent headless. Features that drive the user's default
+    /// agent check this and, when it is false, name the agents for which it is true.
     pub fn has_driver(self) -> bool {
-        let driver = &self.spec().driver;
-        driver.protocol.is_some() || driver.acp.is_some()
+        self.spec().driver.protocol.is_some()
     }
     /// The agents Graphit can drive headless.
     pub fn with_driver() -> impl Iterator<Item = Self> {

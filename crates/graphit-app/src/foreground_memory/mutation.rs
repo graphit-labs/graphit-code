@@ -148,7 +148,9 @@ pub(crate) fn parse_user(
         ),
     })
 }
-fn write_limits(policy: &TaskPolicy) -> Result<MemoryStoreWriteLimits, MemoryStoreError> {
+pub(super) fn write_limits(
+    policy: &TaskPolicy,
+) -> Result<MemoryStoreWriteLimits, MemoryStoreError> {
     let positive = |n| NonZeroUsize::new(n).ok_or(MemoryStoreError::Invalid("Memory write policy"));
     Ok(MemoryStoreWriteLimits {
         read: limits(policy)?,

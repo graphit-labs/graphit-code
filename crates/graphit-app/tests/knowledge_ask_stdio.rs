@@ -233,7 +233,7 @@ fn compiled_stdio_forwards_ask_answer_after_native_terminal() {
             &f,
             json!({
                 "kind":"wire","protocol":"codex", "checks":{
-                    "args":["exec","--json","--model","synthetic-secret-model;$(literal)","-"],
+                    "args":["exec","--json","--skip-git-repo-check","--sandbox","read-only","--model","synthetic-secret-model;$(literal)","-"],
                     "cwd_basename":"project", "question":"  synthetic-secret-query β\n  ", "slug":"Paris"
                 },
                 "frames":[

@@ -84,14 +84,24 @@ request a rescan.
 
 **Live search.** The UI's Live search runs an agent CLI over one or more systems and streams its
 steps to the browser. On a local daemon (`live_local.rs`, routes in `source_server/local_ui/live.rs`)
-the systems are the daemon's projects: each question runs `claude --print` with `graphit mcp` as
-its only MCP server, the built-in tools off and only the read-only catalogue tools allowed, so the
-agent reads code, docs, memories, tasks and sessions of the chosen projects and changes nothing.
-Its instructions say how to combine the modules and to cite records as `graphit:` links, which the
-UI opens in the right area and project. Sessions live in daemon memory and end on restart. With a
-Broker account (`browser_auth/live*.rs`, `knowledge_live/`) the sources are installed Hub
-contexts, read by a Hub agent through Kiro over ACP with the Live catalogue
-(`graphit mcp --live-user`), and sessions are kept in the user's store.
+the systems are the daemon's projects, plus any Hub contexts the request names: each question runs
+the default agent read-only (`graphit-ai` `agent::run`) with `graphit mcp` as its only MCP server
+and only the read-only catalogue tools allowed, so the agent reads code, docs, memories, tasks and
+sessions of the chosen systems and changes nothing. Its instructions (the `live-search` feature
+template) say how to combine the modules and to cite records as `graphit:` links, which the UI
+opens in the right area and project. Sessions live in daemon memory and end on restart. With a
+Broker account (`browser_auth/live*.rs`, `knowledge_live/`) the sources are Hub contexts, read by a
+Hub agent on the default agent with the Live catalogue (`graphit mcp --live-user`), and sessions
+are kept in the user's store.
+
+A Live source can also be a release **published but not installed**: a selection with
+`source: "published"`, `instance_id` the Broker provider and `project_id` the producing project.
+It is resolved from that provider's catalogue with the user's own HubRead
+(`remote_native_mount::Selection::select`) and read from Broker storage for the request; nothing is
+installed and it never falls back to an installed copy. The AST and Knowledge MCP tools take the
+same location as `project: "id@version"` plus `published: {provider, producer}`, so connected
+agents read it too. The UI hands a release over with
+`/live?hub=<type>:<id>@<version>[&provider=<provider>&producer=<project id>]`.
 
 ## Web UI
 
@@ -122,6 +132,9 @@ knowledge,ast,hub,live}/…`), the UI uses:
 | `GET`/`POST /api/live/sessions`, `GET /api/live/sessions/{id}` | list, start (sources, agent, model, first question) and read Live searches |
 | `POST /api/live/sessions/{id}/messages`, `/cancel`, `/close` | follow-up question, stop the running turn, end the search |
 | `GET /api/live/sessions/{id}/events` | server-sent events: `opened`, then each transcript `event`, then `closed` |
+| `POST /api/ast/imported/{search,source,query,…}`, `/api/knowledge/imported/{heads,search,page}` | Broker: read an installed code index or docs set (`source: {id, version}`); with `published: {provider, producer}` (beside `source` in AST reads, beside `source` in the Knowledge `input`) the release is resolved from the provider's catalog with the user's HubRead service and read straight from storage, without installing it (`remote_native_mount/published.rs`) |
+| `POST /api/hub/remote/{projects,search}`, `/api/hub/files/{install,update,remove,forget,content,publish}`, `/api/hub/authored/*`, `/api/hub/upload`, `/api/hub/unpublish` | Broker: the Hub area (publishers and their catalogue, FILE lifecycle and file reads, project resources, package upload, catalog retraction) |
+| `GET /auth/providers`, `POST /auth/login`, `GET /auth/callback`, `GET /auth/session`, `POST /auth/logout` | Broker: the sign-in page lists the providers, `login` answers the Broker `authorization_url`, the callback sets the session cookie and returns to `/` |
 
 Replies that mention actor ids (task owners and history, comments, memory authors, Now items)
 carry an `actors` map: `{id: {name, kind: person|agent|unknown}}`. The runtime key's actor is

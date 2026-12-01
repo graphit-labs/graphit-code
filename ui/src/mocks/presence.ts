@@ -1,0 +1,125 @@
+import { http, HttpResponse } from 'msw'
+import { ACTOR, SESSION, ns } from './fixtures/ids'
+import { fail, projectOf, type Body } from './util'
+
+/*
+ * Broker presence (browser_auth/now.rs): `POST /api/now/web/subscribe` streams one JSON line
+ * per snapshot. This installation publishes its own agents' session; a second installation, a
+ * teammate's, works on another. Tests drive the open streams through `presence`.
+ */
+export const INSTANCE = { mine: '01JF2K7M9P3Q5R7S9T1V3W5X7Y', teammate: '01JF2K8N0Q4R6S8T0V2W4X6Y8Z', idle: '01JF2K9P1R5S7T9V1W3X5Y7Z9A' }
+export const TEAMMATE_AGENTS = '01JB4QR5T8Y1U4I7O0P3A6S9DF'
+export const TEAMMATE_SESSION = { id: '01JDA1B2C3D4E5F6G7H8J9K0MN', task: '01JDA1C3D4E5F6G7H8J9K0M1NP' }
+
+const section = <T,>(items: T[]) => ({ availability: 'available', items, total: items.length, has_more: false, error: null })
+const failed = { availability: 'failed', items: [], total: null, has_more: null, error: 'unavailable' }
+
+function instance(id: string, sessions: unknown[], tasks: unknown[], unreadable = false) {
+  return {
+    instance_id: id,
+    version: 'main',
+    now: {
+      project_id: '',
+      generated_at: ns(0),
+      sections: unreadable
+        ? { sessions: failed, tasks: failed, memories: failed, knowledge: section([]) }
+        : { sessions: section(sessions), tasks: section(tasks), memories: section([]), knowledge: section([]) },
+    },
+  }
+}
+
+const initial = () => ({ teammate: true, idleUnreadable: false, failNext: 0 })
+let state = initial()
+const streams = new Set<ReadableStreamDefaultController<Uint8Array>>()
+
+function snapshot(body: Body) {
+  const project = projectOf(body)
+  const instances = [
+    instance(
+      INSTANCE.mine,
+      [{ id: SESSION.ui, title: 'New web UI for graphit-code', owner: ACTOR.claude, updated_at: ns(4), completed_tasks: 3, total_tasks: 6 }],
+      [],
+    ),
+    ...(state.teammate
+      ? [
+          instance(
+            INSTANCE.teammate,
+            [{ id: TEAMMATE_SESSION.id, title: 'Courier ETA estimates', owner: TEAMMATE_AGENTS, updated_at: ns(1), completed_tasks: 1, total_tasks: 3 }],
+            [{ id: TEAMMATE_SESSION.task, session_id: TEAMMATE_SESSION.id, title: 'Cap surge pricing per zone', owner: TEAMMATE_AGENTS, updated_at: ns(1) }],
+          ),
+        ]
+      : []),
+    // A third installation is online with nothing in progress.
+    instance(INSTANCE.idle, [], [], state.idleUnreadable),
+  ].map((i) => ({ ...i, now: { ...i.now, project_id: project } }))
+  return {
+    selection: body.selection,
+    snapshot: { type: 'snapshot', project_id: project, instances },
+    viewer: { instance_id: INSTANCE.mine, actor_id: ACTOR.human },
+    agents: { [INSTANCE.mine]: ACTOR.claude, [INSTANCE.teammate]: TEAMMATE_AGENTS },
+  }
+}
+
+const encoder = new TextEncoder()
+let lastBody: Body = {}
+
+/** Test controls for the open presence streams. */
+export const presence = {
+  /** The teammate's installation stops (its daemon is gone) and every stream is told. */
+  teammateStops() {
+    state.teammate = false
+    this.publish()
+  },
+  /** The idle installation can no longer read its sessions (its store fails). */
+  idleUnreadable() {
+    state.idleUnreadable = true
+    this.publish()
+  },
+  publish() {
+    const line = encoder.encode(JSON.stringify(snapshot(lastBody)) + '\n')
+    streams.forEach((controller) => controller.enqueue(line))
+  },
+  /** The server ends every open stream, as it does when the access token renews. */
+  endStreams() {
+    streams.forEach((controller) => controller.close())
+    streams.clear()
+  },
+  /** The next `count` connections fail with a 502. */
+  failNext(count: number) {
+    state.failNext = count
+  },
+}
+
+export function resetPresence() {
+  state = initial()
+  streams.clear()
+}
+
+export const presenceHandlers = [
+  http.post('/api/now/web/subscribe', async ({ request }) => {
+    if (request.headers.get('x-graphit-request') !== 'ui') return fail(403, 'local_origin_required')
+    if (state.failNext > 0) {
+      state.failNext -= 1
+      return HttpResponse.json({ error: 'now_subscription_failed' }, { status: 502 })
+    }
+    const body = (await request.json()) as Body
+    if (!body.selection?.project_id) return HttpResponse.json({ error: 'now_selection_unavailable' }, { status: 400 })
+    lastBody = body
+    let owned: ReadableStreamDefaultController<Uint8Array> | undefined
+    let timer: ReturnType<typeof setInterval> | undefined
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        owned = controller
+        streams.add(controller)
+        controller.enqueue(encoder.encode(JSON.stringify(snapshot(body)) + '\n'))
+        // The dev server re-sends like a publisher's 15 s cadence; tests drive changes themselves.
+        if (import.meta.env.MODE !== 'test') timer = setInterval(() => controller.enqueue(encoder.encode(JSON.stringify(snapshot(body)) + '\n')), 15_000)
+      },
+      cancel() {
+        clearInterval(timer)
+        if (owned) streams.delete(owned)
+      },
+    })
+    return new HttpResponse(stream, { headers: { 'Content-Type': 'application/x-ndjson' } })
+  }),
+]

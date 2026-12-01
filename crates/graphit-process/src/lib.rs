@@ -7,7 +7,8 @@
 //! and ends on exit, cancellation or deadline. The whole tree is terminated when
 //! the leader exits, when the run stops early, and when the future is dropped.
 //! A [`SnapshotContext`] without a deadline runs a long-lived service until its
-//! cancellation. [`run_inherited`] does the same with caller-chosen stdio.
+//! cancellation. [`run_inherited`] does the same with caller-chosen stdio, and
+//! [`spawn_piped`] hands the caller the pipes of a child it talks to.
 
 use graphit_core::file_io::SnapshotContext;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
@@ -297,6 +298,36 @@ pub async fn run_inherited(
             ..Failure::new(reason)
         }),
     }
+}
+
+/// A child whose stdin and stdout the caller speaks a protocol over (ACP). stderr is piped
+/// for diagnostics. The tree runs in its own process group (Job Object on Windows) and is
+/// killed when the handle drops; [`Piped::terminate`] stops it gracefully.
+pub struct Piped {
+    pub stdin: Option<ChildStdin>,
+    pub stdout: Option<tokio::process::ChildStdout>,
+    pub stderr: Option<tokio::process::ChildStderr>,
+    tree: Tree,
+    limits: Limits,
+}
+impl Piped {
+    /// Stop the tree (SIGTERM, then kill after the grace) and reap the leader.
+    pub async fn terminate(mut self) -> Option<ExitStatus> {
+        self.tree.terminate(self.limits).await
+    }
+}
+
+/// Spawn one child with piped stdio; `request.stdin` must be empty (the caller writes).
+pub fn spawn_piped(request: &Request) -> Result<Piped, Failure> {
+    validate(request)?;
+    let mut tree = Tree::spawn(request, Stdio::piped(), Stdio::piped(), Stdio::piped())?;
+    Ok(Piped {
+        stdin: tree.child.stdin().take(),
+        stdout: tree.child.stdout().take(),
+        stderr: tree.child.stderr().take(),
+        tree,
+        limits: request.limits,
+    })
 }
 
 fn check(original: &SnapshotContext) -> Result<(), Failure> {

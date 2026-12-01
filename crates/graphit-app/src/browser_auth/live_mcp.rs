@@ -1,7 +1,6 @@
 //! A per-run queue, not an authority cache. Auth/IO borrow the original run job.
 use super::{BrowserAuth, Session};
 use crate::{
-    knowledge_kiro_process::KiroProcess,
     knowledge_live::{
         Access, LiveSessionService, ReadContexts, SendRequest, Session as LiveSession,
     },
@@ -352,6 +351,7 @@ impl OwnedRunRoute {
                 .parent()
                 .ok_or(io::ErrorKind::InvalidInput)?
                 .to_owned(),
+            executable: executable.to_owned(),
         })
     }
     /// Poll this future independently alongside run_turn, then retain the native join.
@@ -513,24 +513,28 @@ pub(crate) struct LiveMcpLaunch<'a> {
     global_variable: String,
     global_directory: std::ffi::OsString,
     executable_directory: std::path::PathBuf,
+    executable: std::path::PathBuf,
 }
 impl LiveMcpLaunch<'_> {
-    pub(crate) fn apply_to(
+    /// Publish this turn's route and return the Live MCP server the agent starts
+    /// (`graphit mcp --live-user`) with the environment the agent process runs with: the
+    /// bridge variables, `PATH` led by Graphit's directory, and the installation directory.
+    pub(crate) fn prepare(
         &self,
         original: &Arc<SnapshotContext>,
-        transport: &mut KiroProcess,
-    ) -> io::Result<()> {
-        if !Arc::ptr_eq(original, self.original.snapshot())
-            || !Arc::ptr_eq(original, &transport.original)
-        {
+        inherited: &[(std::ffi::OsString, std::ffi::OsString)],
+    ) -> io::Result<(
+        graphit_ai::agent::McpServer,
+        Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    )> {
+        if !Arc::ptr_eq(original, self.original.snapshot()) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         if self.route.stop.is_cancelled() {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
         entry_check(&self.route.entry, original)?;
-        let inherited_path = transport
-            .environment
+        let inherited_path = inherited
             .iter()
             .find(|(key, _)| key == std::ffi::OsStr::new("PATH"))
             .map(|(_, value)| value);
@@ -540,27 +544,26 @@ impl LiveMcpLaunch<'_> {
         )
         .map_err(|cause| io::Error::new(io::ErrorKind::InvalidInput, cause))?;
         self.route.publish()?;
-        transport.environment.retain(|(key, _)| {
-            ![URL_ENV, BEARER_ENV, SESSION_ENV]
-                .iter()
-                .any(|reserved| key.as_os_str() == std::ffi::OsStr::new(reserved))
-                && key != std::ffi::OsStr::new("PATH")
-                && key != std::ffi::OsStr::new(&self.global_variable)
-        });
-        transport.environment.extend(
-            [URL_ENV, BEARER_ENV, SESSION_ENV]
-                .into_iter()
-                .zip(self.private.iter())
-                .map(|(key, value)| (key.into(), value.into())),
-        );
-        transport.environment.extend([
-            ("PATH".into(), path),
-            (
-                self.global_variable.clone().into(),
-                self.global_directory.clone(),
-            ),
-        ]);
-        Ok(())
+        let bridge: Vec<(String, String)> = [URL_ENV, BEARER_ENV, SESSION_ENV]
+            .into_iter()
+            .zip(self.private.iter())
+            .map(|(key, value)| (key.to_owned(), value.clone()))
+            .chain(std::iter::once((
+                self.global_variable.clone(),
+                self.global_directory.to_string_lossy().into_owned(),
+            )))
+            .collect();
+        let mut environment: Vec<(std::ffi::OsString, std::ffi::OsString)> = bridge
+            .iter()
+            .map(|(key, value)| (key.into(), value.into()))
+            .collect();
+        environment.push(("PATH".into(), path));
+        let server = graphit_ai::agent::McpServer {
+            command: self.executable.clone(),
+            args: vec!["mcp".into(), "--live-user".into()],
+            env: bridge,
+        };
+        Ok((server, environment))
     }
     pub(crate) fn private_output(&self) -> &[String] {
         &self.private

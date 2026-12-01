@@ -20,9 +20,6 @@ mod broker_oauth;
 #[path = "support/finite_cli.rs"]
 mod finite_cli;
 #[cfg(target_os = "linux")]
-#[path = "../../graphit-ai/tests/support/kimi_peer.rs"]
-mod kimi_peer;
-#[cfg(target_os = "linux")]
 #[path = "support/knowledge_ask_server.rs"]
 mod knowledge_ask_server;
 #[cfg(target_os = "linux")]
@@ -70,19 +67,9 @@ mod foreground_source;
 mod foreground_tasks;
 mod git_hooks_executable;
 mod help_cli;
-mod knowledge_antigravity_ask;
 mod knowledge_ask_ingress;
 mod knowledge_ask_stdio;
-mod knowledge_claude_ask;
-mod knowledge_conversation;
-mod knowledge_copilot_ask;
-mod knowledge_cursor_ask;
 mod knowledge_export;
-mod knowledge_grok_ask;
-mod knowledge_kimi_ask;
-mod knowledge_opencode_ask;
-mod knowledge_question;
-mod knowledge_qwen_ask;
 mod knowledge_retirement;
 mod knowledge_semantic;
 mod knowledge_source;

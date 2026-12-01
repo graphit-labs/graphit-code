@@ -1,7 +1,7 @@
 //! Cookie-owned Web Now stream. The Broker decides PROJECT access and masks.
 use super::*;
 use axum::body::{Body, Bytes};
-use graphit_core::native_path::NativePath;
+use graphit_core::{artifact_store::StoreOwner, native_path::NativePath};
 use graphit_daemon::now_subscription::RemoteNowSnapshot;
 use graphit_daemon::now_subscription::{
     NowRemoteCode, NowSubscriptionConfig, NowSubscriptionError, start_now_subscription,
@@ -9,6 +9,7 @@ use graphit_daemon::now_subscription::{
 use graphit_hub::policy::RequestContext;
 use serde_json::json;
 use std::{
+    collections::BTreeMap,
     pin::Pin,
     task::{Context, Poll},
     time::SystemTime,
@@ -38,12 +39,12 @@ pub(super) fn router(
             source,
         })
 }
-/// The signed-in Web user's PresenceRead service and that user's Broker verifier.
+/// The signed-in Web user's PresenceRead service and who that user is on this installation.
 fn presence(
     routes: &Routes,
     entry: &Session,
     identity: graphit_auth::BrokerIdentity,
-) -> Result<graphit_auth::Service, (StatusCode, &'static str)> {
+) -> Result<(graphit_auth::Service, Viewer), (StatusCode, &'static str)> {
     let denied = (StatusCode::UNAUTHORIZED, "now_authentication_denied");
     let issuer = routes.source.issuer();
     let principal = routes
@@ -51,9 +52,35 @@ fn presence(
         .0
         .web_principal(entry, issuer, identity)
         .map_err(|_| denied)?;
-    issuer
+    let StoreOwner::Installation { installation_id } = issuer.installation().owner() else {
+        return Err(denied);
+    };
+    let viewer = Viewer {
+        instance_id: installation_id.as_str().to_owned(),
+        actor_id: principal.actor().identifier().to_string(),
+    };
+    let service = issuer
         .service(&principal, graphit_auth::ServicePurpose::PresenceRead)
-        .map_err(|_| denied)
+        .map_err(|_| denied)?;
+    Ok((service, viewer))
+}
+/// Lets the UI tell the signed-in user's own work from other people's: this
+/// installation's Now instance id and the actor the user's Web writes carry here.
+#[derive(Serialize)]
+struct Viewer {
+    instance_id: String,
+    actor_id: String,
+}
+/// Each instance's runtime actor: the owner of what its daemon and agents write.
+fn runtime_agents<'a>(instances: impl Iterator<Item = &'a str>) -> BTreeMap<&'a str, String> {
+    instances
+        .map(|id| {
+            (
+                id,
+                graphit_auth::Actor::runtime(id).identifier().to_string(),
+            )
+        })
+        .collect()
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,6 +97,8 @@ struct Selection<'a> {
 struct Update<'a, 'b> {
     selection: &'a Selection<'b>,
     snapshot: &'a RemoteNowSnapshot,
+    viewer: &'a Viewer,
+    agents: BTreeMap<&'a str, String>,
 }
 #[derive(Serialize)]
 struct Contexts<'a, 'b> {
@@ -172,7 +201,7 @@ async fn execute(
                 )
                 .await
                 .map_err(|_| (StatusCode::UNAUTHORIZED, "now_authentication_denied"))?;
-            let service = presence(&routes, &entry, identity)?;
+            let (service, viewer) = presence(&routes, &entry, identity)?;
             let selected = routes
                 .now
                 .browser_selection(&input.selection, original.snapshot())
@@ -223,7 +252,8 @@ async fn execute(
                                     return Err((StatusCode::UNAUTHORIZED,"now_authentication_denied"));
                                 }
                                 let snapshot = pending.take().expect("pending delivery");
-                                let mut bytes = routes.now.browser_encode(&Update { selection: &selection, snapshot: &snapshot }).map_err(|_| (StatusCode::SERVICE_UNAVAILABLE,"now_output_limit"))?;
+                                let agents = runtime_agents(snapshot.instances().iter().map(|i| i.instance_id()));
+                                let mut bytes = routes.now.browser_encode(&Update { selection: &selection, snapshot: &snapshot, viewer: &viewer, agents }).map_err(|_| (StatusCode::SERVICE_UNAVAILABLE,"now_output_limit"))?;
                                 bytes.push(b'\n');
                                 permit.send(Bytes::from(bytes));
                             }
@@ -426,7 +456,7 @@ async fn context_read(
         )
         .await
         .map_err(|_| (StatusCode::UNAUTHORIZED, "now_authentication_denied"))?;
-    let service = presence(routes, entry, identity)?;
+    let (service, _) = presence(routes, entry, identity)?;
     let client = routes
         .now
         .browser_client(verifier)
@@ -522,6 +552,34 @@ mod tests {
     use graphit_auth::Permission;
     use graphit_core::{brand::Brand, config::ConfigSnapshot, module_settings::Module};
     use tokio_stream::StreamExt;
+
+    #[tokio::test]
+    async fn instance_agents_are_the_runtime_owner_each_installation_attributes() {
+        let sources = source::fixture(
+            &[Permission::Read(Module::Task)],
+            Brand::default(),
+            graphit_hub::NativeBinding::Codex,
+        );
+        let issuer = sources.server.issuer();
+        let StoreOwner::Installation { installation_id } = issuer.installation().owner() else {
+            panic!("installation scope");
+        };
+        let runtime = issuer
+            .known_actors()
+            .into_iter()
+            .find(|(_, known)| matches!(known, graphit_auth::KnownActor::Runtime))
+            .expect("runtime actor")
+            .0;
+        let agents = runtime_agents([installation_id.as_str(), "other-station"].into_iter());
+        assert_eq!(
+            agents[installation_id.as_str()],
+            runtime.identifier().to_string(),
+            "an instance's agents are named by the actor its own daemon writes"
+        );
+        assert_ne!(agents["other-station"], agents[installation_id.as_str()]);
+        assert_eq!(agents.len(), 2);
+        sources.server.shutdown().await.unwrap();
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn expired_delivery_discards_queued_frame_and_joins_cancelled_worker() {

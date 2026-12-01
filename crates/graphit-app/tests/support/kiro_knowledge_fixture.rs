@@ -41,18 +41,29 @@ fn text(session: impl Into<SessionId>, text: impl Into<String>) -> SessionNotifi
         )))),
     )
 }
+fn explicit_live_mcp(servers: &[McpServer]) -> bool {
+    match servers {
+        [] => true,
+        [McpServer::Stdio(server)] => {
+            server.name == "graphit" && server.args.iter().any(|arg| arg == "--live-user")
+        }
+        _ => false,
+    }
+}
 fn check_session(cwd: &Path, meta: &Option<Meta>, model: &str) -> Result<(), Error> {
     if cwd != std::env::current_dir().map_err(Error::into_internal_error)?
         || std::env::var("KIRO_CAPTURED").as_deref() != Ok("literal-captured")
     {
         return Err(Error::internal_error());
     }
+    // Graphit's generic ACP driver selects the model through `session/set_config_option`;
+    // a `_meta.kiro.modelId`, when present, must still name it.
     if meta
         .as_ref()
         .and_then(|m| m.get("kiro"))
         .and_then(|m| m.get("modelId"))
         .and_then(|m| m.as_str())
-        != Some(model)
+        .is_some_and(|id| id != model)
     {
         return Err(Error::internal_error());
     }
@@ -422,7 +433,10 @@ async fn fixture() -> Result<(), Error> {
         .on_receive_request(
             async move |request: NewSessionRequest, responder, _| {
                 check_session(&request.cwd, &request.meta, &new_model)?;
-                if !request.mcp_servers.is_empty() || !request.additional_directories.is_empty() {
+                // Graphit passes its Live MCP server explicitly; nothing else.
+                if !request.additional_directories.is_empty()
+                    || !explicit_live_mcp(&request.mcp_servers)
+                {
                     return Err(Error::internal_error());
                 }
                 if new_mode == "live_http" || new_mode == "live_browser" {
@@ -449,7 +463,7 @@ async fn fixture() -> Result<(), Error> {
             async move |request: LoadSessionRequest, responder, cx| {
                 check_session(&request.cwd, &request.meta, &load_model)?;
                 if request.session_id.0.as_ref() != SESSION
-                    || !request.mcp_servers.is_empty()
+                    || !explicit_live_mcp(&request.mcp_servers)
                     || !request.additional_directories.is_empty()
                 {
                     return Err(Error::internal_error());

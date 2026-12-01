@@ -113,6 +113,7 @@ pub(crate) const MEMORY_SEARCH: &str = "memory_search";
 pub(crate) const MEMORY_GET: &str = "memory_get";
 pub(crate) const MEMORY_SAVE: &str = "memory_save";
 pub(crate) const MEMORY_DELETE: &str = "memory_delete";
+pub(crate) const DREAM_APPLY: &str = "dream_apply";
 pub(crate) const TASK_FIND: &str = "task_find";
 pub(crate) const TASK_GET: &str = "task_get";
 pub(crate) const TASK_SAVE: &str = "task_save";
@@ -251,6 +252,15 @@ pub(crate) static ENTRIES: &[Entry] = &[
         surfaces: AGENTS,
     },
     Entry {
+        name: DREAM_APPLY,
+        need: Need::WriteMemory,
+        read_only: false,
+        schema: schema::<input::DreamApply>,
+        parse: parse::<input::DreamApply>,
+        description: "Apply a Dream consolidation of the project's memories (the `dream` prompt): folds and deletions checked against current revisions; any invalid action rejects the whole proposal.",
+        surfaces: ROOT,
+    },
+    Entry {
         name: TASK_FIND,
         need: Need::Read(Module::Task),
         read_only: true,
@@ -376,6 +386,15 @@ pub(crate) mod input {
     type Project = Option<String>;
     /// Opaque cursor from the previous page.
     type Cursor = Option<String>;
+    /// With `project` = `id@version`: read that release where it is published (a Broker
+    /// provider and the producing project id) instead of an installed copy. Nothing is installed.
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct Published {
+        pub provider: String,
+        pub producer: String,
+    }
 
     #[derive(Deserialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]
@@ -555,6 +574,7 @@ pub(crate) mod input {
         pub mode: Option<AstMode>,
         pub limit: Option<u32>,
         pub project: Project,
+        pub published: Option<Published>,
     }
     #[derive(Deserialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]
@@ -563,6 +583,7 @@ pub(crate) mod input {
         pub cypher: String,
         pub params: Option<serde_json::Map<String, Value>>,
         pub project: Project,
+        pub published: Option<Published>,
     }
     #[derive(Deserialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]
@@ -571,6 +592,7 @@ pub(crate) mod input {
         /// Also return example rows.
         pub sample: Option<bool>,
         pub project: Project,
+        pub published: Option<Published>,
     }
     #[derive(Deserialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]
@@ -581,6 +603,7 @@ pub(crate) mod input {
         pub lines: Option<Lines>,
         pub pattern: Option<String>,
         pub project: Project,
+        pub published: Option<Published>,
     }
     #[derive(Deserialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]
@@ -593,6 +616,7 @@ pub(crate) mod input {
         pub limit: Option<u32>,
         pub cursor: Cursor,
         pub project: Project,
+        pub published: Option<Published>,
     }
     #[derive(Deserialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]
@@ -603,6 +627,7 @@ pub(crate) mod input {
         pub limit: Option<u32>,
         pub cursor: Cursor,
         pub project: Project,
+        pub published: Option<Published>,
     }
     #[derive(Deserialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]
@@ -613,6 +638,7 @@ pub(crate) mod input {
         pub path: Option<String>,
         pub lines: Option<Lines>,
         pub project: Project,
+        pub published: Option<Published>,
     }
     #[derive(Deserialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]
@@ -622,12 +648,23 @@ pub(crate) mod input {
         pub limit: Option<u32>,
         pub cursor: Cursor,
         pub project: Project,
+        pub published: Option<Published>,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct DreamApply {
+        /// Each `{"action":"fold",…}` or `{"action":"delete",…}` of the `dream` prompt's schema.
+        pub actions: Vec<serde_json::Value>,
+        pub project: Project,
     }
     #[derive(Deserialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]
     #[serde(deny_unknown_fields)]
     pub(crate) struct KnowledgeAsk {
         pub question: String,
+        /// A model the default agent lists; omitted: the agent's own default.
+        #[serde(default)]
         pub model: String,
         pub slugs: Option<Vec<String>>,
         pub project: Project,
@@ -1119,6 +1156,7 @@ mod tests {
                 "memory_get",
                 "memory_save",
                 "memory_delete",
+                "dream_apply",
                 "task_find",
                 "task_get",
                 "task_save",

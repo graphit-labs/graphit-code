@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     error::Error,
-    ffi::OsString,
     fmt, io,
     io::Read,
     num::NonZeroUsize,
@@ -44,21 +43,8 @@ pub struct ConversationSource {
     pub kind_on_absent: String,
     pub max_summary_bytes: NonZeroUsize,
 }
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConversationEngine {
-    Antigravity,
-    Kimi,
-    #[serde(rename = "opencode")]
-    OpenCode,
-    Copilot,
-    Codex,
-    Claude,
-    Qwen,
-    Cursor,
-    Grok,
-    KiroV3,
-}
+/// The agent a conversation runs on, from the one agent registry.
+pub type ConversationEngine = graphit_hub::NativeBinding;
 /// Observed selection data. No corpus-wide generation or authority is encoded.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,15 +56,6 @@ pub struct ConversationBinding {
     pub project_id: String,
     pub project_version: String,
     pub sources: Vec<ConversationSource>,
-}
-/// Actual selected native session target; source revisions are irrelevant to deletion.
-/// These fields are selection data, never USER or PROJECT authority.
-pub struct KiroConversationTarget<'a> {
-    pub engine: ConversationEngine,
-    pub model: &'a str,
-    pub program: &'a Path,
-    pub project_id: &'a str,
-    pub project_version: &'a str,
 }
 #[derive(Serialize, PartialEq, Eq)]
 pub struct PublicConversation {
@@ -199,14 +176,11 @@ fn text(value: &str, limits: ConversationLimits, required: bool) -> Result<()> {
     Ok(())
 }
 fn binding(value: &ConversationBinding, limits: ConversationLimits) -> Result<()> {
-    for field in [
-        &value.provider,
-        &value.model,
-        &value.project_id,
-        &value.project_version,
-    ] {
+    for field in [&value.provider, &value.project_id, &value.project_version] {
         text(field, limits, true)?;
     }
+    // An empty model keeps the agent's own default.
+    text(&value.model, limits, false)?;
     if !value.program.is_absolute() {
         return Err(ConversationError::new(ConversationErrorKind::InvalidInput));
     }
@@ -463,54 +437,6 @@ impl KnowledgeConversationStore {
             session_failed: false,
         })
     }
-    /// Resolve the private Kiro ID under the real USER writer without reading a corpus.
-    /// The App must supply current USER/PROJECT admissions and retain custody until child join.
-    pub fn begin_kiro_delete(
-        &self,
-        id: &str,
-        target: KiroConversationTarget<'_>,
-        current: &Arc<SnapshotContext>,
-    ) -> Result<ConversationTurn> {
-        current.required_deadline().map_err(request)?;
-        live(current)?;
-        let key = self.key(id)?;
-        for field in [target.model, target.project_id, target.project_version] {
-            text(field, self.limits, true)?;
-        }
-        if !matches!(target.engine, ConversationEngine::KiroV3) || !target.program.is_absolute() {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        if target.program.as_os_str().as_encoded_bytes().len() > self.limits.field_bytes.get() {
-            return Err(ConversationError::new(ConversationErrorKind::Limit));
-        }
-        let (writer, turn_guard) = self.turn_writer(id, current)?;
-        let snapshot = writer.load().map_err(artifact)?;
-        let record = self.read_entry(find(snapshot.as_ref(), &key)?, current)?;
-        if record.binding.provider != "kiro"
-            || record.binding.engine != target.engine
-            || record.binding.model != target.model
-            || record.binding.program != target.program
-            || record.binding.project_id != target.project_id
-            || record.binding.project_version != target.project_version
-        {
-            return Err(ConversationError::new(
-                ConversationErrorKind::BindingChanged,
-            ));
-        }
-        Ok(ConversationTurn {
-            writer,
-            _turn_guard: turn_guard,
-            store: self.store.clone(),
-            limits: self.limits,
-            key,
-            binding: record.binding,
-            expected: Some(record.native_id),
-            observed: None,
-            session_failed: false,
-        })
-    }
     pub fn delete(&self, id: &str, current: &Arc<SnapshotContext>) -> Result<()> {
         let key = self.key(id)?;
         live(current)?;
@@ -536,398 +462,42 @@ pub struct ConversationTurn {
     observed: Option<String>,
     session_failed: bool,
 }
-impl ConversationEngine {
-    /// The provider name a binding of this engine must carry. Codex bindings
-    /// name their configured provider; Kiro checks its provider only on delete.
-    fn fixed_provider(self) -> Option<&'static str> {
-        Some(match self {
-            Self::Antigravity => "antigravity",
-            Self::Kimi => "kimi",
-            Self::OpenCode => "opencode",
-            Self::Copilot => "copilot",
-            Self::Claude => "claude",
-            Self::Qwen => "qwen",
-            Self::Cursor => "cursor",
-            Self::Grok => "grok",
-            Self::Codex | Self::KiroV3 => return None,
-        })
-    }
-}
-/// How a one-shot CLI request carries its prompt.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Prompt {
-    Stdin,
-    LastArg,
-    File,
-}
 fn binding_changed() -> ConversationError {
     ConversationError::new(ConversationErrorKind::BindingChanged)
 }
-fn is_uuid(id: &str) -> bool {
-    id.len() == 36 && uuid::Uuid::try_parse(id).is_ok()
-}
 impl ConversationTurn {
-    /// The held binding must be `engine` under its fixed provider name.
-    fn bound(&self, engine: ConversationEngine) -> Result<()> {
-        if self.binding.engine != engine
-            || engine
-                .fixed_provider()
-                .is_some_and(|provider| self.binding.provider != provider)
-        {
-            return Err(binding_changed());
-        }
-        Ok(())
-    }
-    /// The App supplies an absolute cwd within the field limit.
-    fn checked_cwd(&self, cwd: &Path) -> Result<()> {
-        if !cwd.is_absolute() {
-            return Err(ConversationError::new(ConversationErrorKind::InvalidInput));
-        }
-        if cwd.as_os_str().as_encoded_bytes().len() > self.limits.field_bytes.get() {
-            return Err(ConversationError::new(ConversationErrorKind::Limit));
-        }
-        Ok(())
-    }
-    /// Admit a long-lived native session for the held binding; yields the held
-    /// private ID only to build the engine's own Create/Load selection.
-    fn session_start(
+    /// The native session to resume, when this is a follow-up, for a run of the held binding.
+    /// The agent, executable and model must be the ones the conversation started with.
+    pub fn resume(
         &self,
         engine: ConversationEngine,
         program: &Path,
         model: &str,
-        cwd: &Path,
         current: &Arc<SnapshotContext>,
     ) -> Result<Option<&str>> {
         live(current)?;
         current.required_deadline().map_err(request)?;
-        self.bound(engine)?;
-        if program != self.binding.program || model != self.binding.model || self.session_failed {
+        if self.binding.engine != engine
+            || program != self.binding.program
+            || model != self.binding.model
+            || self.session_failed
+        {
             return Err(binding_changed());
         }
-        self.checked_cwd(cwd)?;
         Ok(self.expected.as_deref())
     }
-    /// Select Create or Load of the held private OpenCode identity without a stored-ID getter.
-    pub fn configure_opencode_session(
-        &self,
-        program: &Path,
-        model: &str,
-        cwd: &Path,
-        current: &Arc<SnapshotContext>,
-    ) -> Result<crate::cli_opencode::OpencodeSessionStart> {
-        use crate::cli_opencode::OpencodeSessionStart;
-        let held =
-            self.session_start(ConversationEngine::OpenCode, program, model, cwd, current)?;
-        Ok(match held {
-            Some(id) => {
-                OpencodeSessionStart::Load(agent_client_protocol::schema::v1::SessionId::new(id))
-            }
-            None => OpencodeSessionStart::Create,
-        })
-    }
-    /// Select the exact private native session, without exposing a stored-ID getter.
-    pub fn configure_kimi_session(
-        &self,
-        program: &Path,
-        model: &str,
-        cwd: &Path,
-        current: &Arc<SnapshotContext>,
-    ) -> Result<crate::cli_kimi::KimiSessionStart> {
-        use crate::cli_kimi::KimiSessionStart;
-        let held = self.session_start(ConversationEngine::Kimi, program, model, cwd, current)?;
-        Ok(held.map_or(KimiSessionStart::Create, |id| {
-            KimiSessionStart::Resume(id.to_owned())
-        }))
-    }
-    /// Select Create or resume of the held private Copilot identity without a stored-ID getter.
-    pub fn configure_copilot_session(
-        &self,
-        program: &Path,
-        model: &str,
-        cwd: &Path,
-        current: &Arc<SnapshotContext>,
-    ) -> Result<crate::cli_copilot::CopilotSessionStart> {
-        use crate::cli_copilot::CopilotSessionStart;
-        let held = self.session_start(ConversationEngine::Copilot, program, model, cwd, current)?;
-        Ok(held.map_or(CopilotSessionStart::Create, |id| {
-            CopilotSessionStart::Resume(id.to_owned())
-        }))
-    }
-    /// Build supported literal Codex exec/resume arguments without a native ID getter.
-    pub fn configure_codex_request(
-        &self,
-        command: &mut graphit_process::Request,
-        current: &Arc<SnapshotContext>,
-    ) -> Result<()> {
-        live(current)?;
-        self.bound(ConversationEngine::Codex)?;
-        if command.program != self.binding.program || command.stdin.is_some() {
-            return Err(binding_changed());
-        }
-        let models: Vec<_> = command
-            .args
-            .windows(2)
-            .filter(|pair| pair[0] == "--model")
-            .collect();
-        if command.args.first().is_none_or(|arg| arg != "exec")
-            || command.args.last().is_none_or(|arg| arg != "-")
-            || models.len() != 1
-            || models[0][1] != self.binding.model.as_str()
-        {
-            return Err(binding_changed());
-        }
-        if let Some(id) = &self.expected {
-            let position = command.args.len() - 1;
-            command.args.insert(position, OsString::from("resume"));
-            command.args.insert(position + 1, OsString::from(id));
-        }
-        Ok(())
-    }
-    /// Bind a captured one-shot CLI request: exactly `args` (then the prompt
-    /// argument for [`Prompt::LastArg`]), then the held private session as
-    /// `resume <id>` right after `args`.
-    fn configure_request(
-        &self,
-        engine: ConversationEngine,
-        command: &mut graphit_process::Request,
-        prompt: Prompt,
-        args: &[&std::ffi::OsStr],
-        resume: &str,
-        current: &Arc<SnapshotContext>,
-    ) -> Result<()> {
-        live(current)?;
-        self.bound(engine)?;
-        if command.program != self.binding.program
-            || command.stdin.is_some() != (prompt == Prompt::Stdin)
-        {
-            return Err(binding_changed());
-        }
-        self.checked_cwd(&command.cwd)?;
-        if command.args.len() != args.len() + usize::from(prompt == Prompt::LastArg)
-            || command
-                .args
-                .iter()
-                .zip(args)
-                .any(|(arg, expected)| arg != expected)
-        {
-            return Err(binding_changed());
-        }
-        if let Some(id) = &self.expected {
-            command
-                .args
-                .try_reserve(2)
-                .map_err(|error| ConversationError::caused(ConversationErrorKind::Limit, error))?;
-            command.args.insert(args.len(), OsString::from(resume));
-            command.args.insert(args.len() + 1, OsString::from(id));
-        }
-        Ok(())
-    }
-    /// Configure the captured print request with the expected private Claude session.
-    pub fn configure_claude_request(
-        &self,
-        command: &mut graphit_process::Request,
-        current: &Arc<SnapshotContext>,
-    ) -> Result<()> {
-        let model = self.binding.model.as_str();
-        let args = [
-            "-p",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--include-partial-messages",
-            "--model",
-            model,
-        ];
-        let args = args.map(std::ffi::OsStr::new);
-        let engine = ConversationEngine::Claude;
-        self.configure_request(engine, command, Prompt::Stdin, &args, "--resume", current)
-    }
-    /// Configure the captured native stdin request with the exact private Antigravity conversation.
-    pub fn configure_antigravity_request(
-        &self,
-        command: &mut graphit_process::Request,
-        current: &Arc<SnapshotContext>,
-    ) -> Result<()> {
-        let model = self.binding.model.as_str();
-        let args = [
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--model",
-            model,
-        ];
-        let args = args.map(std::ffi::OsStr::new);
-        let engine = ConversationEngine::Antigravity;
-        self.configure_request(
-            engine,
-            command,
-            Prompt::Stdin,
-            &args,
-            "--conversation",
-            current,
-        )
-    }
-    /// Configure the captured print request with the expected private Qwen session.
-    pub fn configure_qwen_request(
-        &self,
-        command: &mut graphit_process::Request,
-        current: &Arc<SnapshotContext>,
-    ) -> Result<()> {
-        let model = self.binding.model.as_str();
-        let args = [
-            "--input-format",
-            "text",
-            "--output-format",
-            "stream-json",
-            "--include-partial-messages",
-            "--model",
-            model,
-        ];
-        let args = args.map(std::ffi::OsStr::new);
-        let engine = ConversationEngine::Qwen;
-        self.configure_request(engine, command, Prompt::Stdin, &args, "--resume", current)
-    }
-    /// Configure the captured print request with the expected private Cursor session.
-    pub fn configure_cursor_request(
-        &self,
-        command: &mut graphit_process::Request,
-        current: &Arc<SnapshotContext>,
-    ) -> Result<()> {
-        let model = self.binding.model.as_str();
-        let args = [
-            "--print",
-            "--output-format",
-            "stream-json",
-            "--model",
-            model,
-            "--mode",
-            "ask",
-        ];
-        let args = args.map(std::ffi::OsStr::new);
-        let engine = ConversationEngine::Cursor;
-        self.configure_request(engine, command, Prompt::LastArg, &args, "--resume", current)
-    }
-    /// Configure the captured print request with the expected private Grok session.
-    pub fn configure_grok_request(
-        &self,
-        command: &mut graphit_process::Request,
-        prompt_file: &Path,
-        current: &Arc<SnapshotContext>,
-    ) -> Result<()> {
-        if !prompt_file.is_absolute() {
-            return Err(ConversationError::new(ConversationErrorKind::InvalidInput));
-        }
-        if self.expected.as_deref().is_some_and(|id| !is_uuid(id)) {
-            return Err(ConversationError::new(ConversationErrorKind::NativeSession));
-        }
-        let model = self.binding.model.as_str();
-        let mut args = [
-            "--prompt-file",
-            "",
-            "--output-format",
-            "streaming-json",
-            "--model",
-            model,
-            "--verbatim",
-            "--deny",
-            "*",
-        ]
-        .map(std::ffi::OsStr::new);
-        args[1] = prompt_file.as_os_str();
-        let engine = ConversationEngine::Grok;
-        self.configure_request(engine, command, Prompt::File, &args, "--resume", current)
-    }
-    /// Build New or the expected private Load request. The App supplies the
-    /// admitted PROJECT cwd and must still own and join the native child.
-    pub fn configure_kiro_session(
-        &self,
-        program: &Path,
-        cwd: &Path,
-        current: &Arc<SnapshotContext>,
-    ) -> Result<crate::cli_kiro::KiroSessionStart> {
-        use crate::cli_kiro::KiroSessionStart;
-        use agent_client_protocol::schema::v1::{LoadSessionRequest, NewSessionRequest};
-        live(current)?;
-        current.required_deadline().map_err(request)?;
-        self.bound(ConversationEngine::KiroV3)?;
-        if program != self.binding.program {
-            return Err(binding_changed());
-        }
-        self.checked_cwd(cwd)?;
-        // Kiro receives its initial model on both New and Load.
-        let meta = Some({
-            let mut model = serde_json::Map::new();
-            model.insert("modelId".into(), self.binding.model.clone().into());
-            let mut meta = serde_json::Map::new();
-            meta.insert("kiro".into(), model.into());
-            meta
-        });
-        Ok(match &self.expected {
-            Some(id) => KiroSessionStart::Load(LoadSessionRequest::new(id.clone(), cwd).meta(meta)),
-            None => KiroSessionStart::New(NewSessionRequest::new(cwd).meta(meta)),
-        })
-    }
-    /// Build the SDK deletion request from the expected private persisted identity.
-    pub fn configure_kiro_delete(
-        &self,
-        program: &Path,
-        current: &Arc<SnapshotContext>,
-    ) -> Result<agent_client_protocol::schema::v1::DeleteSessionRequest> {
-        live(current)?;
-        current.required_deadline().map_err(request)?;
-        self.bound(ConversationEngine::KiroV3)?;
-        if self.binding.provider != "kiro" || self.binding.program != program || self.session_failed
-        {
-            return Err(binding_changed());
-        }
-        let id = self
-            .expected
-            .as_ref()
-            .ok_or_else(|| ConversationError::new(ConversationErrorKind::NativeSession))?;
-        Ok(agent_client_protocol::schema::v1::DeleteSessionRequest::new(id.clone()))
-    }
-    /// Consume the native session identity `engine` announced, without exposing
-    /// the persisted one. A mismatch remains failure even when the vendor
-    /// executed a newly created session. Grok identities must be UUIDs.
+    /// Consume the native session the agent announced. A follow-up must continue the held
+    /// session; a different one fails the turn.
     pub fn observe_engine_session(
         &mut self,
         engine: ConversationEngine,
         id: &str,
         current: &Arc<SnapshotContext>,
     ) -> Result<()> {
-        self.bound(engine)?;
-        if engine == ConversationEngine::Grok {
-            live(current)?;
-            if !is_uuid(id) {
-                self.session_failed = true;
-                return Err(ConversationError::new(ConversationErrorKind::InvalidInput));
-            }
-        }
-        self.observe_session(id, current)
-    }
-    /// Resume/Load must confirm the previously held ID; flags alone are not
-    /// confirmation (OpenCode Load ACK, Copilot resume).
-    pub fn observe_resumed_session(
-        &mut self,
-        engine: ConversationEngine,
-        id: &str,
-        resumed: bool,
-        current: &Arc<SnapshotContext>,
-    ) -> Result<()> {
-        self.bound(engine)?;
-        if resumed != self.expected.is_some() {
+        if self.binding.engine != engine {
             return Err(binding_changed());
         }
         self.observe_session(id, current)
-    }
-    /// Consume the actual ACP session identity without exposing a stored ID.
-    pub fn observe_kiro_session(
-        &mut self,
-        id: &agent_client_protocol::schema::v1::SessionId,
-        current: &Arc<SnapshotContext>,
-    ) -> Result<()> {
-        self.observe_engine_session(ConversationEngine::KiroV3, &id.0, current)
     }
     fn observe_session(&mut self, id: &str, current: &Arc<SnapshotContext>) -> Result<()> {
         live(current)?;
@@ -948,21 +518,6 @@ impl ConversationTurn {
             self.observed = Some(id.into());
         }
         Ok(())
-    }
-    /// Remove the registered Graphit copy while retaining this writer.
-    /// The caller first proves SDK deletion, authorization and actual native child cleanup.
-    pub fn delete_kiro_record(&mut self, current: &Arc<SnapshotContext>) -> Result<()> {
-        live(current)?;
-        current.required_deadline().map_err(request)?;
-        if self.expected.is_none()
-            || !matches!(self.binding.engine, ConversationEngine::KiroV3)
-            || self.binding.provider != "kiro"
-            || self.session_failed
-        {
-            return Err(ConversationError::new(ConversationErrorKind::NativeSession));
-        }
-        self.writer.remove(&self.key).map_err(artifact)?;
-        live(current)
     }
     /// Commit observed binding; an error leaves the owned guard with the caller.
     /// This operation cannot establish that Process cleanup is terminal.

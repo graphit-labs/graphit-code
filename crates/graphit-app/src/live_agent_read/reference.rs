@@ -61,7 +61,10 @@ pub(super) async fn resolve(
     }
     context.check()?;
     let principal = context.principal;
-    let hub = if selections.iter().any(|selection| selection.source == "hub") {
+    let hub = if selections
+        .iter()
+        .any(|selection| matches!(selection.source.as_str(), "hub" | "published"))
+    {
         match principal.authorize_imported(Module::Hub) {
             Ok(()) => Some(principal),
             Err(error) => {
@@ -114,6 +117,7 @@ pub(super) async fn resolve(
                 selection,
                 source: SourceKey::ProjectKnowledge,
                 imported: None,
+                published: None,
                 project_index: Some(index),
             });
         } else if let Some(hub) = &hub {
@@ -193,14 +197,24 @@ pub(super) async fn resolve(
             let Some((id, version)) = &selected.imported else {
                 continue;
             };
-            match crate::remote_native_mount::Selection::capture(
+            match crate::remote_native_mount::Selection::select(
                 read,
                 graphit_hub::ArtifactType::Knowledge,
                 context.original,
                 registry,
                 id,
                 version,
-            ) {
+                selected.published.as_ref(),
+                r.auth.issuer(),
+                r.native_http,
+                r.native_allow_loopback_http,
+                crate::native_publication::metadata_limits(
+                    r.policy.content,
+                    registry.limits().projection(),
+                ),
+            )
+            .await
+            {
                 Ok(Some(remote)) => {
                     remote_indices.insert(index);
                     remotes.push((index, remote))
