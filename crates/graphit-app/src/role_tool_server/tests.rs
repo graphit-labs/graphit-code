@@ -3946,12 +3946,19 @@ async fn role_hook_v3_run_pins_selected_version_when_input_omits_it() {
             .iter()
             .find(|hook| hook["trigger"] == event)
             .unwrap();
+        // The profile is a project file, so it names no version; the hook takes the one the
+        // run pinned in its transport selection.
         let argv = shlex::split(hook["action"]["command"].as_str().unwrap()).unwrap();
         assert!(
-            argv.windows(2)
-                .any(|pair| pair == ["--project-version", feature.version()])
+            !argv.iter().any(|arg| arg == "--project-version"),
+            "{argv:?}"
         );
     }
+    let selection = json!({"project_dir": selected.0.root(), "project_version": feature.version()});
+    assert_eq!(
+        crate::session_hook_entry::role_version(Some(selection.to_string().as_ref())).as_deref(),
+        Some(feature.version())
+    );
     server.shutdown().await.unwrap();
 }
 

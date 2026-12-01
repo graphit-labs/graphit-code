@@ -2725,9 +2725,17 @@ async fn run_session_hook(
         installation,
     )?;
     arguments.project_dir = Some(project.root().to_owned());
-    // Hook files carry no version: resolve it from the current checkout, as other commands do.
-    let version = match version {
-        Some(version) => version.to_owned(),
+    // Hook files carry no version: a role hook takes the one its run pinned, other hooks
+    // resolve it from the current checkout, as other commands do.
+    let pinned = (arguments.recipient == graphit_app::session_hook_entry::Recipient::Role)
+        .then(|| {
+            graphit_app::session_hook_entry::role_version(
+                std::env::var_os("GRAPHIT_ROLE_SELECTION").as_deref(),
+            )
+        })
+        .flatten();
+    let version = match version.map(str::to_owned).or(pinned) {
+        Some(version) => version,
         None => {
             graphit_app::cli_catalog::checkout_version(installation, project.root(), original)
                 .await?
