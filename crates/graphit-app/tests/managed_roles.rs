@@ -85,14 +85,6 @@ impl Fixture {
             NativeBinding::Codex,
             &original,
         )
-        .unwrap()
-        .with_global_native_paths(
-            graphit_app::managed_roles::global_paths::NativeGlobalPaths::capture(
-                self.temp.path(),
-                self.project.root(),
-                &[],
-            ),
-        )
         .unwrap();
         let stop = Cancellation::default();
         let retained = stop.clone();
@@ -147,7 +139,6 @@ impl Fixture {
     }
     fn input(&self, binding: NativeBinding, roles: Vec<ManagedRoleName>) -> InstallRequest {
         InstallRequest {
-            destination: graphit_app::managed_roles::InstallDestination::Project,
             project_dir: Some(self.project.root().to_owned()),
             project_version: None,
             binding: Some(binding),
@@ -341,16 +332,7 @@ async fn general_sync_cli_mcp_restores_hooks_and_preserves_user_changes() {
             .unwrap()
     };
     let (stop, job) = f.start();
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../templates/agent-instructions/coordinator");
-    let source = source.canonicalize().unwrap();
-    let args = [
-        "sync",
-        "--agent",
-        "codex",
-        "--coordinator-source",
-        source.to_str().unwrap(),
-    ];
+    let args = ["sync", "--agent", "codex"];
     let first = f.executable(&args).await;
     assert!(
         first.status.success(),
@@ -405,7 +387,7 @@ async fn general_sync_cli_mcp_restores_hooks_and_preserves_user_changes() {
     let mut output = Vec::new();
     let prepared = rmcp::model::CallToolRequestParams::new("graphit_sync").with_arguments(
         serde_json::json!({
-            "agent":"codex", "project_dir":f.project.root(), "coordinator_source":source
+            "agent":"codex", "project_dir":f.project.root()
         })
         .as_object()
         .unwrap()
@@ -483,7 +465,6 @@ async fn actual_runtime_denial_foreign_files_partial_publication_and_readonly_cl
         graphit_app::managed_roles::client::Arguments {
             command: graphit_app::managed_roles::client::Command::Install(
                 graphit_app::managed_roles::client::Selection {
-                    destination: graphit_app::managed_roles::InstallDestination::Project,
                     source_project: None,
                     agent: None,
                     role: vec![],
@@ -495,7 +476,7 @@ async fn actual_runtime_denial_foreign_files_partial_publication_and_readonly_cl
                 },
             ),
         },
-        Some(&f.project),
+        &f.project,
         None,
         &f.policy,
         &probe,
@@ -643,7 +624,6 @@ async fn actual_runtime_denial_foreign_files_partial_publication_and_readonly_cl
         graphit_app::managed_roles::client::Arguments {
             command: graphit_app::managed_roles::client::Command::Sync(
                 graphit_app::managed_roles::client::Selection {
-                    destination: graphit_app::managed_roles::InstallDestination::Project,
                     source_project: None,
                     agent: None,
                     role: vec![],
@@ -655,7 +635,7 @@ async fn actual_runtime_denial_foreign_files_partial_publication_and_readonly_cl
                 },
             ),
         },
-        Some(&f.project),
+        &f.project,
         None,
         &f.policy,
         &original,
@@ -774,6 +754,3 @@ async fn installed_hub_rule_is_captured_and_project_override_wins() {
 
 #[path = "managed_roles/compiled_skills.rs"]
 mod compiled_skills;
-
-#[path = "managed_roles/global_publication.rs"]
-mod global_publication;

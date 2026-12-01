@@ -348,25 +348,6 @@ fn embedding_client(
 }
 
 impl ForegroundSource {
-    /// Capture native destination inputs before publication, without granting HOME access.
-    pub fn with_global_native_paths(
-        mut self,
-        paths: crate::managed_roles::global_paths::NativeGlobalPaths,
-    ) -> Result<Self, ForegroundFailure> {
-        let result = self
-            .server
-            .as_mut()
-            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))
-            .and_then(|server| server.attach_global_paths(paths));
-        match result {
-            Ok(()) => Ok(self),
-            Err(error) => Err(ForegroundFailure {
-                error,
-                owner: Some(Box::new(self)),
-                service: None,
-            }),
-        }
-    }
     /// Publish configured Broker inventory after startup, before serving requests.
     pub async fn start_and_publish(
         installation: &InstallationPaths,
@@ -390,15 +371,6 @@ impl ForegroundSource {
             original,
             provider.as_ref(),
         )?;
-        if let Some(home) = installation.home_directory() {
-            owner = owner.with_global_native_paths(
-                crate::managed_roles::global_paths::NativeGlobalPaths::capture(
-                    home,
-                    installation.start_directory(),
-                    &environment,
-                ),
-            )?;
-        }
         let resources = owner
             .server
             .as_ref()

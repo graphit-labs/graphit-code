@@ -801,7 +801,7 @@ async fn synced_broker_skill_is_below_local_rules_and_deactivation_restores_defa
         .header("x-graphit-auth-origin", "runtime")
         .bearer_auth(&f.raw)
         .json(&json!({
-            "destination":"project","project_dir":f.projects[0].0.root(),"binding":"codex",
+            "project_dir":f.projects[0].0.root(),"binding":"codex",
             "roles":[],"skills_only":true,"rules":[],
         }))
         .timeout(Duration::from_secs(10))

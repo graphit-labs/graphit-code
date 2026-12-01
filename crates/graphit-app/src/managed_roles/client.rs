@@ -1,5 +1,5 @@
 //! Compiled CLI client; absent discovery never starts or rotates another daemon.
-use super::{InstallDestination, InstallOutcome, InstallRequest, ManagedRoleName, RuleSelection};
+use super::{InstallOutcome, InstallRequest, ManagedRoleName, RuleSelection};
 use crate::ast_source::runtime_headers;
 use graphit_core::project_paths::{InstallationPaths, ProjectPaths};
 use graphit_daemon::source_discovery::read_discovery;
@@ -33,13 +33,6 @@ pub struct RunArguments {
     pub prompt: String,
 }
 impl Command {
-    pub fn global(&self) -> bool {
-        let selection = match self {
-            Self::Install(s) | Self::Sync(s) => s,
-            Self::Run(r) => &r.selection,
-        };
-        selection.destination == InstallDestination::Global && selection.source_project.is_none()
-    }
     pub fn source_project(&self) -> Option<&std::path::Path> {
         match self {
             Self::Install(s) | Self::Sync(s) => s.source_project.as_deref(),
@@ -49,9 +42,6 @@ impl Command {
 }
 #[derive(clap::Args)]
 pub struct Selection {
-    /// Physical destination. Global never captures the current directory as a PROJECT.
-    #[arg(long, value_enum, default_value = "project")]
-    pub destination: InstallDestination,
     /// Explicit PROJECT origin for raw overrides/installed bundles; independently admitted.
     #[arg(long)]
     pub source_project: Option<std::path::PathBuf>,
@@ -77,7 +67,7 @@ pub struct Selection {
 /// Validate and serialize one request before daemon startup or transport.
 pub fn prepare(
     arguments: Arguments,
-    project: Option<&ProjectPaths>,
+    project: &ProjectPaths,
     version: Option<String>,
     policy: &HubResourcePolicy,
     original: &RequestContext<'_>,
@@ -88,15 +78,6 @@ pub fn prepare(
         Command::Install(selection) | Command::Sync(selection) => (selection, None),
         Command::Run(input) => (input.selection, Some((input.model, input.prompt))),
     };
-    if (run.is_some() && selection.destination != InstallDestination::Project)
-        || (selection.destination == InstallDestination::Project && project.is_none())
-        || (project.is_none() && (version.is_some() || selection.source_project.is_some()))
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Role run/PROJECT publication requires an admitted PROJECT; Global run is unavailable",
-        ));
-    }
     let mut aliases = BTreeMap::new();
     for alias in selection.skill_alias {
         let (module, name) = alias
@@ -173,8 +154,7 @@ pub fn prepare(
         });
     }
     let input = InstallRequest {
-        destination: selection.destination,
-        project_dir: project.map(|project| project.root().to_owned()),
+        project_dir: Some(project.root().to_owned()),
         project_version: version,
         binding: selection.agent,
         roles: selection.role,
@@ -227,7 +207,7 @@ pub fn prepare(
 /// Publish only maintained module skills, without configuring Role grants/files.
 pub fn prepare_skills(
     selection: Selection,
-    project: Option<&ProjectPaths>,
+    project: &ProjectPaths,
     version: Option<String>,
     policy: &HubResourcePolicy,
     original: &RequestContext<'_>,

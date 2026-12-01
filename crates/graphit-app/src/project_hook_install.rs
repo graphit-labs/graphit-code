@@ -173,7 +173,6 @@ pub fn execute(
         .map_err(denied)?;
         // Retained Runtime tuples select the scope; a request path supplies no authority.
         let selection = crate::managed_roles::InstallRequest {
-            destination: crate::managed_roles::InstallDestination::Project,
             project_dir: Some(input.project_dir.clone()),
             project_version: input.project_version.clone(),
             binding: None,

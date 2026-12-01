@@ -595,8 +595,6 @@ fn validate_layout(
         "graphit-runtime/LICENSE",
         "graphit-runtime/NATIVE-RUNTIME.md",
         "graphit-runtime/build.json",
-        "graphit-runtime/agents/coordinator/AGENT.md",
-        "graphit-runtime/agents/coordinator/prompt.md",
         "graphit-runtime/licenses/cargo/llama-cpp-sys-2/llama.cpp/LICENSE",
         "graphit-runtime/licenses/cargo/llama-cpp-sys-2/llama.cpp/licenses/LICENSE-jsonhpp",
         "graphit-runtime/licenses/cargo/llama-cpp-sys-2/LICENSE-MIT",

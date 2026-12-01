@@ -45,7 +45,6 @@ struct Shared {
     live_projects: Arc<crate::live_project_selections::LiveProjectSelections>,
     policy: SourcePolicy,
     hub_transport: Option<HubTransport>,
-    global_paths: Option<super::global_paths::NativeGlobalPaths>,
     context: Option<(
         ConfigSnapshot,
         graphit_records::memory_store::MemoryStoreReadLimits,
@@ -108,26 +107,12 @@ impl ManagedRolesHttp {
             )),
             policy,
             hub_transport: None,
-            global_paths: None,
             context: None,
             stop,
             jobs: Mutex::new(JoinSet::new()),
             first_failure: std::sync::Mutex::new(None),
             retained_runs: Mutex::new(Vec::new()),
         }))
-    }
-    pub(crate) fn attach_global_paths(
-        &mut self,
-        paths: super::global_paths::NativeGlobalPaths,
-    ) -> io::Result<()> {
-        let state = Arc::get_mut(&mut self.0).ok_or_else(|| {
-            io::Error::other("native global paths must be captured before serving")
-        })?;
-        if state.global_paths.is_some() {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        state.global_paths = Some(paths);
-        Ok(())
     }
     pub(crate) fn attach_hub_transport(
         &mut self,
@@ -228,40 +213,50 @@ impl ManagedRolesHttp {
         original.check()?;
         let (snapshot, modules, docs_dir) =
             self.capture_context(original, input.project_dir.as_deref())?;
-        let git_hooks = if let Some(root) = input.project_dir.as_deref() {
-            let config = self.configured_snapshot(Some(root), original)?;
-            crate::git_hook_commands::configured(&config)?;
-            let paths = snapshot
-                .projects
-                .iter()
-                .find(|(paths, _, _)| paths.root() == root)
-                .ok_or(io::ErrorKind::NotFound)?;
-            let repository = crate::git_records::repository_present(root)?;
-            original.check()?;
-            if repository {
-                let timeout = original
-                    .snapshot()
-                    .required_deadline()?
-                    .saturating_duration_since(std::time::Instant::now());
-                crate::git_records::reconcile_hooks(
-                    &paths.0,
-                    &config,
-                    false,
-                    original.cancellation(),
-                    timeout,
-                )?;
-                Some(serde_json::json!({"state":"reconciled"}))
-            } else {
-                Some(serde_json::json!({"state":"non_git"}))
-            }
+        let root = input
+            .project_dir
+            .as_deref()
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let config = self.configured_snapshot(Some(root), original)?;
+        crate::git_hook_commands::configured(&config)?;
+        let paths = snapshot
+            .projects
+            .iter()
+            .find(|(paths, _, _)| paths.root() == root)
+            .ok_or(io::ErrorKind::NotFound)?;
+        let repository = crate::git_records::repository_present(root)?;
+        original.check()?;
+        let git_hooks = if repository {
+            let timeout = original
+                .snapshot()
+                .required_deadline()?
+                .saturating_duration_since(std::time::Instant::now());
+            crate::git_records::reconcile_hooks(
+                &paths.0,
+                &config,
+                false,
+                original.cancellation(),
+                timeout,
+            )?;
+            serde_json::json!({"state":"reconciled"})
         } else {
-            None
+            serde_json::json!({"state":"non_git"})
         };
+        let graphit_core::artifact_store::StoreOwner::Installation { installation_id } =
+            self.0.auth.installation().owner()
+        else {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        };
+        let legacy_global = crate::legacy_global_native::remove(
+            &self.0.policy.installation,
+            installation_id,
+            self.0.policy.native_install.hub.artifacts(),
+            original.snapshot(),
+        )?;
         let current = snapshot.current.unwrap_or(0);
         let resources = || -> io::Result<InstallResources<'_>> {
             Ok(InstallResources {
                 auth: &self.0.auth,
-                global_paths: self.0.global_paths.as_ref(),
                 projects: &snapshot.projects,
                 current,
                 policy: &self.0.policy,
@@ -283,11 +278,6 @@ impl ManagedRolesHttp {
             }
         });
         let request = InstallRequest {
-            destination: if input.global {
-                super::InstallDestination::Global
-            } else {
-                super::InstallDestination::Project
-            },
             project_dir: input.project_dir.clone(),
             project_version: input.project_version.clone(),
             binding: input.agent,
@@ -309,10 +299,11 @@ impl ManagedRolesHttp {
             original,
             native.as_ref(),
         );
-        let mut outcome = serde_json::json!({"roles_skills":roles.outcome});
-        if let Some(git_hooks) = git_hooks {
-            outcome["git_hooks"] = git_hooks;
-        }
+        let mut outcome = serde_json::json!({
+            "roles_skills": roles.outcome,
+            "git_hooks": git_hooks,
+            "legacy_global": legacy_global,
+        });
         if let Some(cause) = roles.cause {
             return Err(
                 crate::source_server::file_installation::FileEffectFailure::observed(
@@ -320,44 +311,28 @@ impl ManagedRolesHttp {
                 ),
             );
         }
-        if !input.global {
-            let source_dir = input
-                .coordinator_source
-                .clone()
-                .map(Ok)
-                .unwrap_or_else(|| {
-                    std::env::current_exe()?
-                        .parent()
-                        .map(|path| path.join("graphit-runtime/agents/coordinator"))
-                        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-                })?;
-            let request = crate::project_coordinator_install::CoordinatorRequest {
-                operation: crate::project_hook_install::HookOperation::Install,
-                binding: input.agent.unwrap_or(self.0.policy.binding),
-                kimi_config_dir: crate::project_hook_install::client::kimi_config_dir(
-                    input.agent.unwrap_or(self.0.policy.binding),
-                )?,
-                source_dir: Some(source_dir),
-                project_dir: input
-                    .project_dir
-                    .clone()
-                    .ok_or(io::ErrorKind::InvalidInput)?,
-                project_version: input.project_version.clone(),
-            };
-            let coordinator = crate::project_coordinator_install::execute(
-                resources()?,
-                credential,
-                &request,
-                original,
+        let request = crate::project_coordinator_install::CoordinatorRequest {
+            operation: crate::project_hook_install::HookOperation::Install,
+            binding: input.agent.unwrap_or(self.0.policy.binding),
+            kimi_config_dir: crate::project_hook_install::client::kimi_config_dir(
+                input.agent.unwrap_or(self.0.policy.binding),
+            )?,
+            project_dir: root.to_owned(),
+            project_version: input.project_version.clone(),
+        };
+        let coordinator = crate::project_coordinator_install::execute(
+            resources()?,
+            credential,
+            &request,
+            original,
+        );
+        outcome["coordinator_hooks_mcp"] = serde_json::to_value(coordinator.outcome)?;
+        if let Some(cause) = coordinator.cause {
+            return Err(
+                crate::source_server::file_installation::FileEffectFailure::observed(
+                    outcome, cause,
+                ),
             );
-            outcome["coordinator_hooks_mcp"] = serde_json::to_value(coordinator.outcome)?;
-            if let Some(cause) = coordinator.cause {
-                return Err(
-                    crate::source_server::file_installation::FileEffectFailure::observed(
-                        outcome, cause,
-                    ),
-                );
-            }
         }
         Ok(outcome)
     }
@@ -597,35 +572,57 @@ async fn publish(
             })?;
             let refresh = match &request {
                 PublicationRequest::Roles(_) => true,
-                PublicationRequest::Hooks(request) => request.operation == crate::project_hook_install::HookOperation::Install,
-                PublicationRequest::Coordinator(request) => request.operation == crate::project_hook_install::HookOperation::Install,
+                PublicationRequest::Hooks(request) => {
+                    request.operation == crate::project_hook_install::HookOperation::Install
+                }
+                PublicationRequest::Coordinator(request) => {
+                    request.operation == crate::project_hook_install::HookOperation::Install
+                }
             };
             if refresh {
                 let refreshed = runtime.block_on(async {
                     let issuer = worker.auth.issuer();
-                    let caller = issuer.authenticate_runtime(&credential).map_err(io::Error::other)?;
-                    graphit_auth::authorize(&caller, graphit_auth::Permission::Configure).map_err(io::Error::other)?;
+                    let caller = issuer
+                        .authenticate_runtime(&credential)
+                        .map_err(io::Error::other)?;
+                    graphit_auth::authorize(&caller, graphit_auth::Permission::Configure)
+                        .map_err(io::Error::other)?;
                     crate::instruction_overrides::sync(
                         issuer,
                         &caller,
                         &worker.policy.installation,
-                        worker.hub_transport.as_ref().is_some_and(|transport| transport.allow_loopback_http),
+                        worker
+                            .hub_transport
+                            .as_ref()
+                            .is_some_and(|transport| transport.allow_loopback_http),
                         &original,
-                    ).await
+                    )
+                    .await
                 });
                 if let Err(error) = refreshed {
                     let failure = Some(format!("Broker instruction sync failed: {error}"));
                     let bytes = match request {
-                        PublicationRequest::Roles(_) => serde_json::to_vec(&super::InstallOutcome {
-                            failure, ..Default::default()
-                        }),
-                        PublicationRequest::Hooks(_) => serde_json::to_vec(&crate::project_hook_install::HookOutcome {
-                            failure, publication: None, ..Default::default()
-                        }),
-                        PublicationRequest::Coordinator(_) => serde_json::to_vec(&crate::project_coordinator_install::CoordinatorOutcome {
-                            failure, ..Default::default()
-                        }),
-                    }.map_err(io::Error::other)?;
+                        PublicationRequest::Roles(_) => {
+                            serde_json::to_vec(&super::InstallOutcome {
+                                failure,
+                                ..Default::default()
+                            })
+                        }
+                        PublicationRequest::Hooks(_) => {
+                            serde_json::to_vec(&crate::project_hook_install::HookOutcome {
+                                failure,
+                                publication: None,
+                                ..Default::default()
+                            })
+                        }
+                        PublicationRequest::Coordinator(_) => serde_json::to_vec(
+                            &crate::project_coordinator_install::CoordinatorOutcome {
+                                failure,
+                                ..Default::default()
+                            },
+                        ),
+                    }
+                    .map_err(io::Error::other)?;
                     return Ok((bytes, false));
                 }
             }
@@ -635,14 +632,9 @@ async fn publish(
             };
             let (snapshot, modules, docs_dir) =
                 ManagedRolesHttp(Arc::clone(&worker)).capture_context(&original, docs_project)?;
-            let current = match snapshot.current {
-                Some(current) => current,
-                None if matches!(&request, PublicationRequest::Roles(request) if request.destination == super::InstallDestination::Global && request.project_dir.is_none()) => 0,
-                None => return Err(io::ErrorKind::NotFound.into()),
-            };
+            let current = snapshot.current.ok_or(io::ErrorKind::NotFound)?;
             let resources = InstallResources {
                 auth: &worker.auth,
-                global_paths: worker.global_paths.as_ref(),
                 projects: &snapshot.projects,
                 current,
                 policy: &worker.policy,
@@ -727,7 +719,8 @@ async fn publish(
             Err(error)
                 if error.raw_os_error().is_none()
                     && ((error.kind() == io::ErrorKind::Interrupted && cancel.is_cancelled())
-                        || (error.kind() == io::ErrorKind::TimedOut && Instant::now() >= deadline)) =>
+                        || (error.kind() == io::ErrorKind::TimedOut
+                            && Instant::now() >= deadline)) =>
             {
                 return Ok(());
             }
@@ -825,7 +818,6 @@ async fn run(State(server): State<ManagedRolesHttp>, headers: HeaderMap, body: B
                     let execution = runtime.block_on(crate::managed_role_run::execute_run(
                         InstallResources {
                             auth: &worker.auth,
-                            global_paths: worker.global_paths.as_ref(),
                             projects: &projects,
                             current: 0,
                             policy: &worker.policy,

@@ -104,17 +104,22 @@ async fn compiled_broker_instructions_sync_specific_general_precedence_errors_an
         let global_body = format!("Global selected {}.", f.paths.brand().key());
         let project_body = format!("Project selected {}.", f.paths.brand().key());
         assert!(!default.contains("Broker first"));
-        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../templates/agent-instructions/coordinator").canonicalize()?;
         let initial_requests = broker.instruction_requests();
-        let synced = cli(&f, &["sync", "--agent", "codex", "--coordinator-source", source.to_str().ok_or("non-Unicode source")?]).await?;
-        assert_eq!(synced["steps"]["broker_instructions"]["status"], "reconciled");
+        let synced = cli(&f, &["sync", "--agent", "codex"]).await?;
+        assert_eq!(
+            synced["steps"]["broker_instructions"]["status"],
+            "reconciled"
+        );
         assert_eq!(broker.instruction_requests(), initial_requests + 1);
         assert_eq!(skill(&f).await?, first);
         assert!(installed(&f)?.contains(&first));
 
         let global = f.paths.root().join("rules").join(ENTRY);
-        let project = f.projects[0].root().join(f.paths.brand().directory()).join("rules").join(ENTRY);
+        let project = f.projects[0]
+            .root()
+            .join(f.paths.brand().directory())
+            .join("rules")
+            .join(ENTRY);
         fs::create_dir_all(global.parent().ok_or("global parent")?)?;
         fs::write(&global, "Global selected {{ brand }}.")?;
         cli(&f, &["skills", "sync", "--agent", "codex"]).await?;
@@ -131,7 +136,10 @@ async fn compiled_broker_instructions_sync_specific_general_precedence_errors_an
         fs::remove_file(global)?;
         assert_eq!(skill(&f).await?, first);
 
-        broker.instruction_reply(200, json!({"templates":{ENTRY:"Broker updated {{ brand }}."}}));
+        broker.instruction_reply(
+            200,
+            json!({"templates":{ENTRY:"Broker updated {{ brand }}."}}),
+        );
         cli(&f, &["skills", "sync", "--agent", "codex"]).await?;
         assert_eq!(skill(&f).await?, updated);
         assert!(installed(&f)?.contains(&updated));
@@ -143,7 +151,11 @@ async fn compiled_broker_instructions_sync_specific_general_precedence_errors_an
         let denied = cli_output(&f, &["skills", "sync", "--agent", "codex"]).await?;
         assert!(!denied.status.success());
         assert_eq!(broker.instruction_requests(), requests_before_denial + 1);
-        assert!(String::from_utf8_lossy(&denied.stdout).contains("401") || String::from_utf8_lossy(&denied.stderr).contains("401"), "{denied:?}");
+        assert!(
+            String::from_utf8_lossy(&denied.stdout).contains("401")
+                || String::from_utf8_lossy(&denied.stderr).contains("401"),
+            "{denied:?}"
+        );
         assert_eq!(fs::read(&cache)?, valid_cache);
         assert_eq!(installed(&f)?, valid_installed);
         assert_eq!(skill(&f).await?, updated);
@@ -153,13 +165,22 @@ async fn compiled_broker_instructions_sync_specific_general_precedence_errors_an
         let failed = admin_call(
             &f.paths,
             &f.paths.brand().mcp_tool_name(&["sync"])?,
-            json!({"project_dir":f.projects[0].root(),"project_version":"main","agent":"codex","coordinator_source":source}),
+            json!({"project_dir":f.projects[0].root(),"project_version":"main","agent":"codex"}),
         )
         .await?;
         assert_eq!(failed.is_error, Some(true), "{failed:?}");
-        assert_eq!(broker.instruction_requests(), requests_before_unavailable + 1);
-        let failure = failed.structured_content.as_ref().ok_or("sync error result missing")?;
-        assert_eq!(failure["error"]["code"], "file_installation_failed", "{failure}");
+        assert_eq!(
+            broker.instruction_requests(),
+            requests_before_unavailable + 1
+        );
+        let failure = failed
+            .structured_content
+            .as_ref()
+            .ok_or("sync error result missing")?;
+        assert_eq!(
+            failure["error"]["code"], "file_installation_failed",
+            "{failure}"
+        );
         assert_eq!(fs::read(&cache)?, valid_cache);
         assert_eq!(installed(&f)?, valid_installed);
         assert_eq!(skill(&f).await?, updated);
@@ -168,12 +189,29 @@ async fn compiled_broker_instructions_sync_specific_general_precedence_errors_an
         cli(&f, &["skills", "sync", "--agent", "codex"]).await?;
         assert_eq!(skill(&f).await?, default);
         assert!(!installed(&f)?.contains("Broker updated"));
-        broker.instruction_reply(200, json!({"templates":{ENTRY:"Broker updated {{ brand }}."}}));
+        broker.instruction_reply(
+            200,
+            json!({"templates":{ENTRY:"Broker updated {{ brand }}."}}),
+        );
         cli(&f, &["skills", "sync", "--agent", "codex"]).await?;
         assert_eq!(skill(&f).await?, updated);
         let restored_cache = fs::read(&cache)?;
         cli_success(&f, &["provider", "add", "fixture-local", "--type", "local"]).await?;
-        cli_success(&f, &["login", "--provider", "fixture-local", "--profile", "local-test", "--username", "fixture", "--mcp-key", "local-fixture-only"]).await?;
+        cli_success(
+            &f,
+            &[
+                "login",
+                "--provider",
+                "fixture-local",
+                "--profile",
+                "local-test",
+                "--username",
+                "fixture",
+                "--mcp-key",
+                "local-fixture-only",
+            ],
+        )
+        .await?;
         let requests_before_local = broker.instruction_requests();
         assert_eq!(skill(&f).await?, default);
         cli(&f, &["skills", "sync", "--agent", "codex"]).await?;
@@ -185,7 +223,8 @@ async fn compiled_broker_instructions_sync_specific_general_precedence_errors_an
         fs::write(&cache, b"not-a-json-broker-cache")?;
         assert_eq!(skill(&f).await?, default);
         Ok(())
-    }.await;
+    }
+    .await;
     let stopped = daemon.stop("-TERM").await;
     broker.shutdown().await;
     match (result, stopped) {

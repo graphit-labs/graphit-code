@@ -3,16 +3,14 @@ use crate::{managed_roles::InstallResources, project_hook_install};
 use graphit_auth::{ExternalEffect, Permission, ProjectSelection, authorize};
 use graphit_core::{
     artifact_store::{
-        ArtifactEffect, ArtifactMode, ArtifactStore, CopyPolicy, PayloadOverlay, PayloadPolicy,
-        PayloadSelection, PublicationScope, RetainedBytesLimits, RetainedFileSet, SnapshotPolicy,
-        SourceSnapshot, ValidatedPayloadPlan,
+        ArtifactChange, ArtifactKey, ArtifactMode, ArtifactStore, CopyPolicy, GeneratedNode,
+        PayloadMode, PayloadPolicy, PublicationScope, ValidatedPayloadPlan,
     },
     native_path::NativePath,
     project_identity::{ProjectId, ProjectIdentityStore},
 };
 use graphit_hub::{
-    ArtifactId, ArtifactType, ConcreteVersion, NativeBinding, ProjectionRequest, SourceRef,
-    materialization::DerivedArtifact,
+    ArtifactType, NativeBinding,
     native::{
         AgentDescriptor, NativeAgentRuntime, RenderContext, ToolGrants,
         mcp_config::{NativeServerSpec, NativeServerTransport},
@@ -20,8 +18,8 @@ use graphit_hub::{
         shared_document::SharedDocumentStore,
     },
     policy::RequestContext,
-    publication::{PublicationChange, PublicationFailure, ScopedCoordinator},
-    registry::{ArtifactDisplayMetadata, HubRegistry},
+    publication::{PublicationFailure, ScopedCoordinator},
+    registry::{HubLimits, HubRegistry, consumer_for_artifact},
 };
 use graphit_runtime::instructions::{
     CapturedInstruction, InstructionLimits, InstructionOrigin, InstructionValue,
@@ -31,13 +29,13 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
     num::{NonZeroU64, NonZeroUsize},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 pub mod client;
 pub const ROUTE: &str = "/admin/coordinator";
 pub const ARTIFACT_ID: &str = "graphit/coordinator";
-pub const ARTIFACT_VERSION: &str = "1.0.0";
+/// Producer of the Hub records earlier versions wrote for the Coordinator.
 pub(crate) const PRODUCER: &str = "01KSH1CRFFG8Z74B5ZS78WW808";
 const DESCRIPTOR: &str = include_str!("../../../templates/agent-instructions/coordinator/AGENT.md");
 const PROMPT: &str = include_str!("../../../templates/agent-instructions/coordinator/prompt.md");
@@ -50,7 +48,6 @@ pub struct CoordinatorRequest {
     pub operation: project_hook_install::HookOperation,
     pub binding: NativeBinding,
     pub kimi_config_dir: Option<PathBuf>,
-    pub source_dir: Option<PathBuf>,
     pub project_dir: PathBuf,
     pub project_version: Option<String>,
 }
@@ -89,7 +86,6 @@ pub fn execute(
         )
         .map_err(denied)?;
         let selection = crate::managed_roles::InstallRequest {
-            destination: crate::managed_roles::InstallDestination::Project,
             project_dir: Some(input.project_dir.clone()),
             project_version: input.project_version.clone(),
             binding: None,
@@ -178,8 +174,7 @@ pub fn execute(
             let registry = HubRegistry::project(paths, &identity, hub.hub())?;
             let coordinator =
                 ScopedCoordinator::new(registry, core, NativePath::new(paths.root().into())?)?;
-            let key = graphit_hub::InstallationTarget::for_artifact(binding, ArtifactType::Agent)
-                .key(ArtifactType::Agent, ARTIFACT_ID)?;
+            let key = profile_key(binding)?;
             before()?;
             let mut writer = coordinator.writer(original).map_err(publication_error)?;
             match writer.remove(&key) {
@@ -192,9 +187,6 @@ pub fn execute(
             Ok(())
         };
         if input.operation == project_hook_install::HookOperation::Remove {
-            if input.source_dir.is_some() {
-                return Err(io::ErrorKind::InvalidInput.into());
-            }
             let core = ArtifactStore::new(scope.clone(), hub.artifacts());
             remove_profile(&mut outcome)?;
             if binding == NativeBinding::KiroV3 {
@@ -242,39 +234,6 @@ pub fn execute(
             outcome.hooks.extend(host_effects(&report));
             return before();
         }
-        let source_root = fs::canonicalize(
-            input
-                .source_dir
-                .as_ref()
-                .ok_or(io::ErrorKind::InvalidInput)?,
-        )?;
-        let retention = RetainedBytesLimits::new(hub.content().max_input_bytes, 2)?;
-        let snapshot = SourceSnapshot::capture(
-            &source_root,
-            graphit_fs::NodeKind::Directory,
-            &SnapshotPolicy::new(
-                CopyPolicy::FollowLinks,
-                hub.materialization().snapshots,
-                RetainedFileSet::new(["AGENT.md".into(), "prompt.md".into()], retention)?,
-                retention,
-            )?,
-            original.snapshot(),
-        )?;
-        if snapshot.retained(Path::new("AGENT.md")) != Some(DESCRIPTOR.as_bytes())
-            || snapshot.retained(Path::new("prompt.md")) != Some(PROMPT.as_bytes())
-            || snapshot.nodes().any(|node| {
-                !matches!(
-                    node.relative().to_str(),
-                    Some("" | "AGENT.md" | "prompt.md")
-                )
-            })
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Coordinator source differs from the product artifact",
-            ));
-        }
-        before()?;
         if binding != NativeBinding::KiroV3 {
             // Other agents read the mandates from AGENTS.md; no coordinator profile.
             remove_profile(&mut outcome)?;
@@ -282,6 +241,7 @@ pub fn execute(
             outcome.hooks = host_effects(&report);
             return before();
         }
+        before()?;
         let variables = [
             InstructionVariable {
                 name: "brand",
@@ -367,18 +327,8 @@ pub fn execute(
         .map_err(io::Error::other)?;
         let descriptor = AgentDescriptor::parse(instruction.as_bytes(), &mut renderer)
             .map_err(io::Error::other)?;
-        let display = ArtifactDisplayMetadata::new(
-            descriptor.name(),
-            Some(descriptor.description()),
-            &[],
-            hub.hub(),
-        )?;
         let grants = ToolGrants::native(binding, descriptor.read_only(), descriptor.allows_shell());
-        let hooks = if binding == NativeBinding::KiroV3 {
-            project_hook_install::kiro_plans(&resources, &hook_request, paths, original)?
-        } else {
-            Vec::new()
-        };
+        let hooks = project_hook_install::kiro_plans(&resources, &hook_request, paths, original)?;
         let rendered = render_agent_with_native_mcp(
             binding,
             &descriptor,
@@ -391,104 +341,55 @@ pub fn execute(
             &mut renderer,
         )
         .map_err(io::Error::other)?;
-        let profile_bytes = rendered.bytes;
-        let identity = ProjectIdentityStore::at(paths)
-            .load()?
-            .ok_or(io::ErrorKind::NotFound)?;
-        if identity.id() != *id {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let registry = HubRegistry::project(paths, &identity, hub.hub())?;
         let core = ArtifactStore::new(scope.clone(), hub.artifacts());
-        let source = SourceRef::local_link(
-            NativePath::new(source_root)?,
-            PRODUCER.parse::<ProjectId>().map_err(io::Error::other)?,
-            ArtifactType::Agent,
-            ArtifactId::new(ARTIFACT_ID, hub.projection()).map_err(io::Error::other)?,
-            ConcreteVersion::new(ARTIFACT_VERSION, hub.projection()).map_err(io::Error::other)?,
-            hub.projection(),
-        )
-        .map_err(io::Error::other)?;
-        let root_mode = snapshot
-            .nodes()
-            .next()
-            .ok_or(io::ErrorKind::InvalidData)?
-            .mode();
-        let file_mode = snapshot
-            .nodes()
-            .find(|node| node.relative() == Path::new("AGENT.md"))
-            .ok_or(io::ErrorKind::NotFound)?
-            .mode();
-        let plan = ValidatedPayloadPlan::new(
-            snapshot,
-            [PayloadOverlay::new(
-                "AGENT.md".into(),
-                "rendered.md".into(),
-                profile_bytes,
-                file_mode,
-            )?],
+        let key = profile_key(binding)?;
+        forget_hub_record(paths, *id, &core, &key, hub.hub(), original)?;
+        let destination = paths.root().join(&rendered.relative_entry);
+        fs::create_dir_all(destination.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+        let mode = PayloadMode::private_file();
+        let plan = ValidatedPayloadPlan::generated(
+            [GeneratedNode::file(PathBuf::new(), rendered.bytes, mode)?],
             &PayloadPolicy::new(
-                graphit_fs::NodeKind::Directory,
-                root_mode,
-                hub.materialization().snapshots,
+                graphit_fs::NodeKind::File,
+                mode,
+                core.limits().copy_limits(),
             ),
             original.snapshot(),
         )?;
-        let derived = DerivedArtifact::new(
-            source.clone(),
-            plan,
-            binding.schema(),
-            &name,
-            (
-                PayloadSelection::new("AGENT.md".into(), graphit_fs::NodeKind::File)?,
-                PayloadSelection::new("rendered.md".into(), graphit_fs::NodeKind::File)?,
-            ),
-            hub.materialization().lineage,
-        )?;
         before()?;
-        let coordinator = ScopedCoordinator::new(
-            registry,
-            core.clone(),
-            NativePath::new(paths.root().into())?,
-        )?;
-        let profile_hooks = hooks
+        let mut writer = core
+            .writer_with_context(original.snapshot())
+            .map_err(io::Error::other)?;
+        let change = match writer.publish_generated(
+            &key,
+            &plan,
+            &destination,
+            graphit_fs::NodeKind::File,
+            ArtifactMode::Copy(CopyPolicy::RejectEntryLinks),
+        ) {
+            // An identical profile someone else placed is used in place, not adopted.
+            Err(error)
+                if error.kind() == io::ErrorKind::AlreadyExists
+                    && writer
+                        .matches_unowned_generated(&key, &plan, &destination)
+                        .map_err(io::Error::other)? =>
+            {
+                ArtifactChange::Unchanged
+            }
+            result => result.map_err(|error| {
+                outcome.publication = Some(format!("{:?}", error.effect()));
+                io::Error::new(error.kind(), error)
+            })?,
+        };
+        outcome.profile = Some(rendered.relative_entry);
+        outcome.hooks = hooks
             .iter()
             .map(|hook| project_hook_install::HookEffect {
                 event: hook.native_trigger().into(),
                 change: "PublishedInProfile".into(),
             })
             .collect();
-        {
-            let mut writer = coordinator.writer(original).map_err(publication_error)?;
-            match writer.publish_portable_derived(
-                ProjectionRequest {
-                    binding,
-                    source: &source,
-                    alias: Some(&name),
-                    entry_name: None,
-                },
-                ArtifactMode::Copy(CopyPolicy::FollowLinks),
-                derived,
-                Some(&display),
-            ) {
-                Ok(result) => {
-                    if result.change == PublicationChange::Unsupported {
-                        return Err(io::ErrorKind::Unsupported.into());
-                    }
-                    outcome.profile = Some(rendered.relative_entry);
-                    outcome.hooks = profile_hooks;
-                    outcome.publication = Some(format!("{:?}", result.change));
-                }
-                Err(error) => {
-                    if error.effect == ArtifactEffect::Applied {
-                        outcome.profile = Some(rendered.relative_entry);
-                        outcome.hooks = profile_hooks;
-                    }
-                    outcome.publication = Some(format!("{:?}", error.effect));
-                    return Err(publication_error(error));
-                }
-            }
-        }
+        outcome.publication = Some(format!("{change:?}"));
         before()?;
         outcome.mcp = project_hook_install::native_publication::publish_mcp(
             &resources,
@@ -531,6 +432,48 @@ pub fn execute(
     }
     CoordinatorExecution { outcome, cause }
 }
+/// The owned key of a binding's coordinator profile.
+fn profile_key(binding: NativeBinding) -> io::Result<ArtifactKey> {
+    graphit_hub::InstallationTarget::for_artifact(binding, ArtifactType::Agent)
+        .key(ArtifactType::Agent, ARTIFACT_ID)
+}
+
+/// Earlier versions also listed Kiro's profile in the Hub, sourced from a copy of the
+/// compiled-in text beside the executable. Drop that record; the owned file stays and
+/// is updated in place.
+fn forget_hub_record(
+    paths: &graphit_core::project_paths::ProjectPaths,
+    id: ProjectId,
+    core: &ArtifactStore,
+    key: &ArtifactKey,
+    limits: HubLimits,
+    original: &RequestContext<'_>,
+) -> io::Result<()> {
+    let identity = ProjectIdentityStore::at(paths)
+        .load()?
+        .ok_or(io::ErrorKind::NotFound)?;
+    if identity.id() != id {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let registry = HubRegistry::project(paths, &identity, limits)?;
+    let consumer = consumer_for_artifact(core.publication_slot(), ArtifactType::Agent);
+    if registry
+        .load()?
+        .get_for_consumer(&consumer, ArtifactType::Agent, ARTIFACT_ID)
+        .is_none()
+    {
+        return Ok(());
+    }
+    let remaining = original
+        .snapshot()
+        .required_deadline()?
+        .saturating_duration_since(std::time::Instant::now());
+    registry
+        .writer(remaining, original.cancellation())?
+        .remove_target(&consumer, key)?;
+    Ok(())
+}
+
 fn host_effects(
     report: &graphit_hub::agents::apply::Report,
 ) -> Vec<project_hook_install::HookEffect> {

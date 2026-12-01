@@ -243,10 +243,6 @@ impl Fixture {
             operation: project_hook_install::HookOperation::Install,
             binding: NativeBinding::KiroV3,
             kimi_config_dir: None,
-            source_dir: Some(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../templates/agent-instructions/coordinator"),
-            ),
             project_dir: self.projects[selected].0.root().into(),
             project_version: Some("main".into()),
         }
@@ -260,7 +256,6 @@ impl Fixture {
         project_coordinator_install::execute(
             InstallResources {
                 auth: &self.auth,
-                global_paths: None,
                 projects: &self.projects,
                 current: 0,
                 policy: &self.policy,
@@ -436,18 +431,8 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../templates/agent-instructions/coordinator");
         let mut install = command(&root, &installation, &path, &home);
-        install
-            .args([
-                "coordinator",
-                "install",
-                "--binding",
-                "kiro-v3",
-                "--source-dir",
-            ])
-            .arg(source);
+        install.args(["coordinator", "install", "--binding", "kiro-v3"]);
         let result = tokio::task::spawn_blocking(move || install.output()).await??;
         let outcome: CoordinatorOutcome = serde_json::from_slice(&result.stdout)?;
         assert!(
@@ -597,18 +582,7 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
         use graphit_hub::agents::HookEvent;
 
         let mut peer_install = command(&peer_root, &installation, &path, &home);
-        peer_install
-            .args([
-                "coordinator",
-                "install",
-                "--binding",
-                "kiro-v3",
-                "--source-dir",
-            ])
-            .arg(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../templates/agent-instructions/coordinator"),
-            );
+        peer_install.args(["coordinator", "install", "--binding", "kiro-v3"]);
         let result = tokio::task::spawn_blocking(move || peer_install.output()).await??;
         let peer_outcome: CoordinatorOutcome = serde_json::from_slice(&result.stdout)?;
         assert!(
@@ -629,18 +603,7 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
             (NativeBinding::Antigravity, HookEvent::PreInvocation, &root),
         ] {
             let mut install = command(selected_root, &installation, &path, &home);
-            install
-                .args([
-                    "coordinator",
-                    "install",
-                    "--agent",
-                    engine.as_str(),
-                    "--source-dir",
-                ])
-                .arg(
-                    Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .join("../../templates/agent-instructions/coordinator"),
-                );
+            install.args(["coordinator", "install", "--agent", engine.as_str()]);
             let result = tokio::task::spawn_blocking(move || install.output()).await??;
             assert!(
                 result.status.success(),
@@ -788,18 +751,7 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
             }
         }
         let mut install = command(&root, &installation, &path, &home);
-        install
-            .args([
-                "coordinator",
-                "install",
-                "--binding",
-                "opencode",
-                "--source-dir",
-            ])
-            .arg(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../templates/agent-instructions/coordinator"),
-            );
+        install.args(["coordinator", "install", "--binding", "opencode"]);
         let result = tokio::task::spawn_blocking(move || install.output()).await??;
         assert!(
             result.status.success(),
@@ -962,51 +914,9 @@ fn coordinator_real_sdk_preserves_foreign_document_and_retains_collision_effect(
 }
 
 #[test]
-fn coordinator_real_source_rejects_changed_extra_and_accepts_configured_links() {
-    let fixture = Fixture::new();
+fn coordinator_publication_requires_authority() {
     let cancel = Cancellation::default();
     let ctx = request(&cancel);
-    let stock = fixture.input(0).source_dir.unwrap();
-    for variant in ["changed", "extra", "link"] {
-        let source = tempfile::tempdir().unwrap();
-        for name in ["AGENT.md", "prompt.md"] {
-            fs::copy(stock.join(name), source.path().join(name)).unwrap();
-        }
-        match variant {
-            "changed" => fs::write(source.path().join("prompt.md"), "foreign prompt").unwrap(),
-            "extra" => fs::write(source.path().join("foreign"), "extra file").unwrap(),
-            "link" => {
-                fs::remove_file(source.path().join("prompt.md")).unwrap();
-                std::os::unix::fs::symlink(
-                    stock.join("prompt.md"),
-                    source.path().join("prompt.md"),
-                )
-                .unwrap();
-            }
-            _ => unreachable!(),
-        }
-        let mut input = fixture.input(0);
-        input.source_dir = Some(source.path().into());
-        let installed = fixture.install(&input, &fixture.raw, &ctx);
-        if variant == "link" {
-            assert!(installed.cause.is_none(), "{:?}", installed.cause);
-            assert!(installed.outcome.profile.is_some());
-            assert_eq!(
-                installed
-                    .outcome
-                    .hooks
-                    .iter()
-                    .filter(|hook| hook.change == "PublishedInProfile")
-                    .count(),
-                4
-            );
-        } else {
-            assert!(installed.cause.is_some());
-            assert!(installed.outcome.profile.is_none());
-            assert!(installed.outcome.mcp.is_none());
-            assert!(!fixture.projects[0].0.root().join(".kiro").exists());
-        }
-    }
     let restricted = Fixture::at(None, Brand::new("helios").unwrap(), false);
     let denied = restricted.install(&restricted.input(0), &restricted.raw, &ctx);
     assert_eq!(
@@ -1175,7 +1085,6 @@ fn coordinator_removal_keeps_global_kimi_hooks_until_the_last_project() {
     let mut input = fixture.input(0);
     input.operation = project_hook_install::HookOperation::Remove;
     input.binding = NativeBinding::Kimi;
-    input.source_dir = None;
     input.kimi_config_dir = Some(global.clone());
     let removed = fixture.install(&input, &fixture.raw, &original);
     assert!(removed.cause.is_none(), "{:?}", removed.cause);
@@ -1216,7 +1125,6 @@ fn coordinator_removal_uses_hub_ownership_for_inline_kiro_hooks() {
     let denied = project_hook_install::execute(
         InstallResources {
             auth: &fixture.auth,
-            global_paths: None,
             projects: &fixture.projects,
             current: 0,
             policy: &fixture.policy,
@@ -1233,7 +1141,6 @@ fn coordinator_removal_uses_hub_ownership_for_inline_kiro_hooks() {
     );
     assert_eq!(fs::read(&profile).unwrap(), before);
     input.operation = project_hook_install::HookOperation::Remove;
-    input.source_dir = None;
     let removed = fixture.install(&input, &fixture.raw, &original);
     assert!(removed.cause.is_none(), "{:?}", removed.cause);
     assert!(removed.outcome.publication.is_some());

@@ -6,7 +6,7 @@ use graphit_core::{
     project_paths::{InstallationPaths, ProjectPaths},
 };
 use graphit_hub::{
-    native::role_publication::{RoleDestination, RolePublicationError, publish_role},
+    native::role_publication::{RolePublicationError, publish_role},
     native::{ContentLimits, NativeBinding, Role, RoleCredentialReference, RoleSource, ToolGrants},
     policy::RequestContext,
 };
@@ -80,14 +80,9 @@ fn owned_role_updates_and_reopens_without_touching_foreign_agents() {
     let (_temp, paths, store) = fixture(&req);
     let first = rendered("first", &mut req);
     assert_eq!(
-        publish_role(
-            &store,
-            RoleDestination::Project(paths.root()),
-            first,
-            &reference(),
-            &req,
-            || req.remaining().map(|_| ())
-        )
+        publish_role(&store, paths.root(), first, &reference(), &req, || req
+            .remaining()
+            .map(|_| ()))
         .unwrap(),
         ArtifactChange::Created
     );
@@ -96,28 +91,12 @@ fn owned_role_updates_and_reopens_without_touching_foreign_agents() {
     fs::write(&foreign, "foreign").unwrap();
     let same = rendered("first", &mut req);
     assert_eq!(
-        publish_role(
-            &store,
-            RoleDestination::Project(paths.root()),
-            same,
-            &reference(),
-            &req,
-            || Ok(())
-        )
-        .unwrap(),
+        publish_role(&store, paths.root(), same, &reference(), &req, || Ok(())).unwrap(),
         ArtifactChange::Unchanged
     );
     let second = rendered("second", &mut req);
     assert_eq!(
-        publish_role(
-            &store,
-            RoleDestination::Project(paths.root()),
-            second,
-            &reference(),
-            &req,
-            || Ok(())
-        )
-        .unwrap(),
+        publish_role(&store, paths.root(), second, &reference(), &req, || Ok(())).unwrap(),
         ArtifactChange::Updated
     );
     assert!(fs::read_to_string(agent).unwrap().contains("second"));
@@ -132,7 +111,7 @@ fn denied_original_and_foreign_file_are_preserved() {
     let (_temp, paths, store) = fixture(&req);
     let output = rendered("first", &mut req);
     assert!(
-        matches!(publish_role(&store, RoleDestination::Project(paths.root()), output, &reference(), &req, ||Err(io::ErrorKind::PermissionDenied.into())),Err(RolePublicationError::Input(e)) if e.kind()==io::ErrorKind::PermissionDenied)
+        matches!(publish_role(&store, paths.root(), output, &reference(), &req, ||Err(io::ErrorKind::PermissionDenied.into())),Err(RolePublicationError::Input(e)) if e.kind()==io::ErrorKind::PermissionDenied)
     );
     assert!(!paths.root().join(".codex").exists());
     fs::create_dir_all(paths.root().join(".codex/agents")).unwrap();
@@ -140,14 +119,7 @@ fn denied_original_and_foreign_file_are_preserved() {
     fs::write(&file, "foreign").unwrap();
     let output = rendered("first", &mut req);
     assert!(matches!(
-        publish_role(
-            &store,
-            RoleDestination::Project(paths.root()),
-            output,
-            &reference(),
-            &req,
-            || Ok(())
-        ),
+        publish_role(&store, paths.root(), output, &reference(), &req, || Ok(())),
         Err(RolePublicationError::Physical(_))
     ));
     assert_eq!(fs::read_to_string(&file).unwrap(), "foreign");
@@ -163,16 +135,6 @@ fn denied_original_and_foreign_file_are_preserved() {
             output_fingerprint: [0; 32],
         },
     };
-    assert!(
-        publish_role(
-            &store,
-            RoleDestination::Project(paths.root()),
-            output,
-            &reference(),
-            &req,
-            || Ok(())
-        )
-        .is_err()
-    );
+    assert!(publish_role(&store, paths.root(), output, &reference(), &req, || Ok(())).is_err());
     assert_eq!(fs::read_to_string(file).unwrap(), "foreign");
 }

@@ -1115,14 +1115,6 @@ fn dispatch(
     let root_mcp =
         matches!(&command, Command::Mcp(arguments) if !arguments.role && !arguments.live_user);
     let installation_selection = match &mut command {
-        Command::Roles(arguments) => arguments.command.global(),
-        Command::Sync(arguments) => arguments.global,
-        Command::Skills(graphit_app::sync_entry::SkillsArguments {
-            command: graphit_app::sync_entry::SkillsCommand::Sync(selection),
-        }) => {
-            selection.destination == graphit_app::managed_roles::InstallDestination::Global
-                && selection.source_project.is_none()
-        }
         Command::Hub(arguments) => arguments.command.global(),
         Command::Mcp(arguments) if arguments.live_user => true,
         Command::Ast(ast) => match &mut ast.command {
@@ -1203,77 +1195,6 @@ fn dispatch(
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
         match command {
-            Command::Sync(arguments) => {
-                let prepared = graphit_app::sync_entry::prepare(
-                    arguments,
-                    &config,
-                    &installation,
-                    None,
-                    None,
-                    &policy,
-                    &original,
-                )?;
-                runtime.block_on(ensure_source(
-                    &installation,
-                    &variables,
-                    policy.content(),
-                    &original,
-                    None,
-                ))?;
-                return runtime
-                    .block_on(graphit_app::sync_entry::run(
-                        prepared,
-                        &installation,
-                        &policy,
-                        &original,
-                        &mut presentation::stdout(),
-                    ))
-                    .map_err(|error| Box::new(error) as Box<dyn std::error::Error>);
-            }
-            Command::Skills(graphit_app::sync_entry::SkillsArguments {
-                command: graphit_app::sync_entry::SkillsCommand::Sync(selection),
-            }) => {
-                let prepared = graphit_app::managed_roles::client::prepare_skills(
-                    selection, None, None, &policy, &original,
-                )?;
-                runtime.block_on(ensure_source(
-                    &installation,
-                    &variables,
-                    policy.content(),
-                    &original,
-                    None,
-                ))?;
-                return runtime
-                    .block_on(graphit_app::managed_roles::client::run(
-                        prepared,
-                        &installation,
-                        &policy,
-                        &original,
-                        &mut presentation::stdout(),
-                    ))
-                    .map_err(|error| Box::new(error) as Box<dyn std::error::Error>);
-            }
-            Command::Roles(arguments) => {
-                let prepared = graphit_app::managed_roles::client::prepare(
-                    arguments, None, None, &policy, &original,
-                )?;
-                runtime.block_on(ensure_source(
-                    &installation,
-                    &variables,
-                    policy.content(),
-                    &original,
-                    None,
-                ))?;
-                return runtime
-                    .block_on(graphit_app::managed_roles::client::run(
-                        prepared,
-                        &installation,
-                        &policy,
-                        &original,
-                        &mut presentation::stdout(),
-                    ))
-                    .map_err(|error| Box::new(error) as Box<dyn std::error::Error>);
-            }
             Command::SessionHook(arguments) => {
                 return runtime.block_on(run_session_hook(
                     &installation,
@@ -1472,10 +1393,8 @@ fn dispatch(
             let prepared = graphit_app::sync_entry::prepare(
                 arguments,
                 &config,
-                &installation,
-                Some(&project),
+                &project,
                 current_version.clone(),
-                &policy,
                 &original,
             )?;
             runtime.block_on(ensure_source(
@@ -1500,7 +1419,7 @@ fn dispatch(
         }) => {
             let prepared = graphit_app::managed_roles::client::prepare_skills(
                 selection,
-                Some(&project),
+                &project,
                 current_version.clone(),
                 &policy,
                 &original,
@@ -1604,7 +1523,7 @@ fn dispatch(
         Command::Roles(arguments) => {
             let prepared = graphit_app::managed_roles::client::prepare(
                 arguments,
-                Some(&project),
+                &project,
                 current_version.clone(),
                 &policy,
                 &original,
@@ -2221,20 +2140,6 @@ fn init_dispatch(
         project_id: input.project_id,
         name: input.name,
     };
-    let coordinator_source = input
-        .coordinator_source
-        .as_deref()
-        .map(|source| {
-            let path = std::fs::canonicalize(source)?;
-            if !path.is_dir() {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotADirectory,
-                    "Coordinator source must be a directory",
-                ));
-            }
-            Ok(path)
-        })
-        .transpose()?;
     let configured = crate::setup::initialize(arguments, installation, original.snapshot())?;
     let (project, identity) = &configured.project;
     let mut outcome = serde_json::json!({
@@ -2304,16 +2209,12 @@ fn init_dispatch(
         let prepared = graphit_app::sync_entry::prepare(
             graphit_app::sync_entry::Arguments {
                 agent: Some(configured.agent),
-                global: false,
                 project_dir: Some(project.root().to_owned()),
                 project_version: None,
-                coordinator_source,
             },
             &config,
-            installation,
-            Some(project),
+            project,
             version,
-            &policy,
             &original,
         )?;
         let mut sync = Vec::new();

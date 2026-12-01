@@ -1,6 +1,6 @@
 //! Materialize the maintained skill bodies and companions through the Core owner.
 use crate::{
-    managed_roles::{InstallDestination, InstallRequest, InstallResources, capture_template},
+    managed_roles::{InstallRequest, InstallResources, capture_template},
     source_server::SourcePolicy,
 };
 use graphit_auth::{Permission, Principal, authorize};
@@ -105,7 +105,7 @@ pub(crate) fn publish(
     store: &ArtifactStore,
     parent: &Principal,
     original: &RequestContext<'_>,
-    docs_dir: Option<&str>,
+    docs_dir: &str,
     native: Option<(&remote::NativeSkillTransport, &str)>,
 ) -> SkillExecution {
     let policy = resources.policy;
@@ -121,40 +121,11 @@ pub(crate) fn publish(
     let mut effects = Vec::new();
     let result = (|| -> io::Result<()> {
         before()?;
-        let source = crate::managed_roles::instruction_project(
-            resources.projects,
-            resources.current,
-            input,
-        )?;
-        let paths = source.map(|(paths, _, _)| paths);
+        let (paths, _, _) =
+            crate::managed_roles::select_project(resources.projects, resources.current, input)?;
         let brand = policy.installation.brand();
-        let binding = input.binding.unwrap_or(policy.binding);
-        let global = if input.destination == InstallDestination::Global {
-            Some(
-                resources
-                    .global_paths
-                    .ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::NotFound,
-                            "configured native global directories unavailable",
-                        )
-                    })?
-                    .directories(binding)?,
-            )
-        } else {
-            None
-        };
-        let target_root = if let Some(global) = &global {
-            global.skills.as_path()
-        } else {
-            paths.ok_or(io::ErrorKind::InvalidInput)?.root()
-        };
-        let expected_owner = if global.is_some() {
-            policy.installation.root()
-        } else {
-            paths.ok_or(io::ErrorKind::InvalidInput)?.root()
-        };
-        if store.scope().owner_root() != expected_owner
+        let target_root = paths.root();
+        if store.scope().owner_root() != target_root
             || store.scope().brand() != brand
             || input
                 .skill_aliases
@@ -204,34 +175,20 @@ pub(crate) fn publish(
                         resources, input, module, &name, original, docs_dir, selected,
                     )?;
                     let nodes = std::mem::take(&mut compiled.nodes);
-                    let (namespace, relative) = if global.is_some() {
-                        let index = store
-                            .scope()
-                            .allowed_roots()
-                            .position(|root| root == target_root)
-                            .ok_or(io::ErrorKind::PermissionDenied)?;
-                        (format!("global-native-{index}"), PathBuf::from(&name))
-                    } else {
-                        let root = compiled
-                            .relative
-                            .components()
-                            .next()
-                            .ok_or(io::ErrorKind::InvalidData)?;
-                        let adapter = AdapterId::ALL
-                            .iter()
-                            .copied()
-                            .find(|adapter| {
-                                Path::new(adapter.layout().root) == Path::new(root.as_os_str())
-                            })
-                            .ok_or(io::ErrorKind::InvalidData)?;
-                        (
-                            InstallationTarget::SharedAdapter { adapter }
-                                .namespace()
-                                .to_owned(),
-                            compiled.relative.clone(),
-                        )
-                    };
-                    let key = ArtifactKey::new(&namespace, DOMAIN, module.name())?;
+                    let relative = compiled.relative.clone();
+                    let root = relative
+                        .components()
+                        .next()
+                        .ok_or(io::ErrorKind::InvalidData)?;
+                    let adapter = AdapterId::ALL
+                        .iter()
+                        .copied()
+                        .find(|adapter| {
+                            Path::new(adapter.layout().root) == Path::new(root.as_os_str())
+                        })
+                        .ok_or(io::ErrorKind::InvalidData)?;
+                    let namespace = InstallationTarget::SharedAdapter { adapter }.namespace();
+                    let key = ArtifactKey::new(namespace, DOMAIN, module.name())?;
                     let parent_path =
                         target_root.join(relative.parent().ok_or(io::ErrorKind::InvalidInput)?);
                     admitted()?;
@@ -259,11 +216,7 @@ pub(crate) fn publish(
                     effects.push(SkillEffect {
                         module: module.name().into(),
                         name,
-                        path: if global.is_some() {
-                            target_root.join(&relative).to_string_lossy().into_owned()
-                        } else {
-                            relative.to_string_lossy().into_owned()
-                        },
+                        path: relative.to_string_lossy().into_owned(),
                         origins: compiled.origins.clone(),
                         publication: None,
                         effect: None,
@@ -281,8 +234,7 @@ pub(crate) fn publish(
                         let change = match result {
                             Ok(change) => change,
                             Err(error)
-                                if global.is_none()
-                                    && !input.skill_aliases.contains_key(module.name())
+                                if !input.skill_aliases.contains_key(module.name())
                                     && !input.skill_bundles.contains_key(module.name())
                                     && error.kind() == io::ErrorKind::AlreadyExists
                                     && writer
@@ -339,7 +291,7 @@ pub(crate) fn publish(
 
 fn select_bundle(
     policy: &SourcePolicy,
-    paths: Option<&ProjectPaths>,
+    paths: &ProjectPaths,
     input: &InstallRequest,
     module: Module,
 ) -> io::Result<Option<(HubRegistry, HubSelection, Installation, PublicationSlot)>> {
@@ -348,18 +300,11 @@ fn select_bundle(
     };
     let version = ConcreteVersion::new(&selection.version, policy.native_install.hub.projection())
         .map_err(io::Error::other)?;
-    let (registry, consumer) = if let Some(paths) = paths {
-        let identity = ProjectIdentityStore::at(paths)
-            .load()?
-            .ok_or(io::ErrorKind::NotFound)?;
-        let scope = PublicationScope::project(paths, identity.id())?;
-        (
-            HubRegistry::project(paths, &identity, policy.native_install.hub.hub())?,
-            scope.publication_slot(),
-        )
-    } else {
-        (policy.registry.clone(), PublicationSlot::Scope)
-    };
+    let identity = ProjectIdentityStore::at(paths)
+        .load()?
+        .ok_or(io::ErrorKind::NotFound)?;
+    let consumer = PublicationScope::project(paths, identity.id())?.publication_slot();
+    let registry = HubRegistry::project(paths, &identity, policy.native_install.hub.hub())?;
     let document = registry.load()?;
     let artifact = document
         .get_version_for_consumer(&consumer, ArtifactType::Skill, &selection.id, &version)
@@ -394,29 +339,26 @@ fn compile(
     module: Module,
     name: &str,
     original: &RequestContext<'_>,
-    docs_dir: Option<&str>,
+    docs_dir: &str,
     selected: Option<(HubRegistry, HubSelection, Installation, PublicationSlot)>,
 ) -> io::Result<Compiled> {
     let policy = resources.policy;
-    let paths =
-        crate::managed_roles::instruction_project(resources.projects, resources.current, input)?
-            .map(|(paths, _, _)| paths);
+    let (paths, _, _) =
+        crate::managed_roles::select_project(resources.projects, resources.current, input)?;
     let brand = policy.installation.brand();
     original.check()?;
     let set = skill_templates(module).map_err(io::Error::other)?;
     let binding = input.binding.unwrap_or(policy.binding);
     let mut observed = Vec::new();
     for candidate in set.candidates() {
-        if let Some(paths) = paths {
-            observed.push(capture_template(
-                paths.root(),
-                &Path::new(brand.directory())
-                    .join("rules")
-                    .join(candidate.name),
-                InstructionOrigin::Project,
-                original,
-            )?);
-        }
+        observed.push(capture_template(
+            paths.root(),
+            &Path::new(brand.directory())
+                .join("rules")
+                .join(candidate.name),
+            InstructionOrigin::Project,
+            original,
+        )?);
         observed.push(capture_template(
             policy.installation.root(),
             &Path::new("rules").join(candidate.name),
@@ -511,12 +453,7 @@ fn compile(
             brand.environment_prefix().to_owned(),
         ),
     ]);
-    if let Some(docs_dir) = docs_dir {
-        values.insert("docs_dir".into(), docs_dir.to_owned());
-    }
-    if input.destination == InstallDestination::Global {
-        values.insert("publication_scope".into(), "global".into());
-    }
+    values.insert("docs_dir".into(), docs_dir.to_owned());
     for candidate in &candidates {
         for prefix in ["mcp_tool_", "skill_name_"] {
             for (offset, _) in candidate.markdown.match_indices(prefix) {
@@ -610,8 +547,7 @@ fn compile(
         .parent()
         .ok_or(io::ErrorKind::InvalidInput)?
         .to_owned();
-    let (directory_mode, file_mode) =
-        payload_modes(paths.map_or(policy.installation.root(), ProjectPaths::root))?;
+    let (directory_mode, file_mode) = payload_modes(paths.root())?;
     let mut nodes = vec![
         GeneratedNode::directory(PathBuf::new(), directory_mode)?,
         GeneratedNode::file("SKILL.md".into(), native.bytes, file_mode)?,

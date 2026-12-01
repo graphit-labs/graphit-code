@@ -355,30 +355,13 @@ impl Context<'_> {
                 }
             }
             outcome["failed_step"] = "global_integrations".into();
-            let home = self
-                .installation
-                .home_directory()
-                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-            let native = graphit_app::managed_roles::global_paths::NativeGlobalPaths::capture(
-                home,
-                self.installation.start_directory(),
-                self.variables,
-            );
-            let store = ArtifactStore::new(
-                PublicationScope::installation_instructions(
-                    self.installation,
-                    unit.clone(),
-                    native.allowed_roots()?,
-                )?,
+            let cleanup = graphit_app::legacy_global_native::remove(
+                self.installation,
+                unit,
                 self.policy.artifacts(),
-            );
-            if let Some(owned) = store.load()? {
-                let mut writer = store.writer_with_context(self.original.snapshot())?;
-                for entry in owned.entries() {
-                    self.original.check()?;
-                    writer.remove(entry.key())?;
-                }
-            }
+                self.original.snapshot(),
+            )?;
+            outcome["global_files_kept"] = json!(cleanup.kept);
         }
         let guard = if self.installation.root().try_exists()? {
             Some(

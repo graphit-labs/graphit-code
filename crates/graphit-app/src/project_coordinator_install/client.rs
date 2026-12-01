@@ -6,7 +6,6 @@ use graphit_daemon::source_discovery::read_discovery;
 use graphit_hub::policy::{HubResourcePolicy, RequestContext};
 use std::{
     io::{self, Write},
-    path::PathBuf,
     process::ExitCode,
 };
 #[derive(clap::Args)]
@@ -29,9 +28,6 @@ pub struct Selection {
     /// Native host schema for this publication.
     #[arg(long = "agent", visible_alias = "binding", value_parser = crate::project_hook_install::client::parse_binding)]
     pub binding: graphit_hub::NativeBinding,
-    /// Override the bundled versioned Graphit/Coordinator artifact directory.
-    #[arg(long)]
-    pub source_dir: Option<PathBuf>,
 }
 fn root_transport() -> io::Result<()> {
     // Transient Role transport inputs can only deny the Root administrative path.
@@ -63,32 +59,19 @@ pub fn prepare(
     original.check()?;
     let _deadline = original.snapshot().required_deadline()?;
     root_transport()?;
-    let (operation, binding, source_dir) = match arguments.command {
-        Command::Install(selection) => {
-            let directory = match selection.source_dir {
-                Some(directory) => directory,
-                None => std::env::current_exe()?
-                    .parent()
-                    .ok_or(io::ErrorKind::NotFound)?
-                    .join("graphit-runtime/agents/coordinator"),
-            };
-            (
-                crate::project_hook_install::HookOperation::Install,
-                selection.binding,
-                Some(std::fs::canonicalize(directory)?),
-            )
-        }
-        Command::Remove { binding } => (
-            crate::project_hook_install::HookOperation::Remove,
-            binding,
-            None,
+    let (operation, binding) = match arguments.command {
+        Command::Install(selection) => (
+            crate::project_hook_install::HookOperation::Install,
+            selection.binding,
         ),
+        Command::Remove { binding } => {
+            (crate::project_hook_install::HookOperation::Remove, binding)
+        }
     };
     let input = CoordinatorRequest {
         operation,
         binding,
         kimi_config_dir: crate::project_hook_install::client::kimi_config_dir(binding)?,
-        source_dir,
         project_dir: project.root().into(),
         project_version: version,
     };

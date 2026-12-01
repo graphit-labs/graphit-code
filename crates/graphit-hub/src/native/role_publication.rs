@@ -46,19 +46,12 @@ impl From<ArtifactError> for RolePublicationError {
     }
 }
 
-/// Physical destination selected by the process owner, not by profile content.
-#[derive(Clone, Copy)]
-pub enum RoleDestination<'a> {
-    Project(&'a Path),
-    GlobalAgents(&'a Path),
-}
-
 /// Publish one of the three managed names. References are provenance data; the
 /// callback must authorize Configure/PublishedFilesystem with the original caller.
 /// Existing unowned files are never adopted and unrelated native files are untouched.
 pub fn publish_role(
     store: &ArtifactStore,
-    destination: RoleDestination<'_>,
+    target_root: &Path,
     rendered: RenderedContent,
     reference: &RoleCredentialReference,
     request: &RequestContext<'_>,
@@ -66,20 +59,6 @@ pub fn publish_role(
 ) -> Result<ArtifactChange, RolePublicationError> {
     request.remaining()?;
     before()?;
-    let (target_root, global) = match destination {
-        RoleDestination::Project(root) => (root, false),
-        RoleDestination::GlobalAgents(root) => (root, true),
-    };
-    if global
-        && !matches!(
-            store.owner(),
-            graphit_core::artifact_store::StoreOwner::Installation { .. }
-        )
-    {
-        return Err(RolePublicationError::Input(
-            io::ErrorKind::InvalidInput.into(),
-        ));
-    }
     let RoleSource::ToolOwned(brand) = reference.source() else {
         return Err(RolePublicationError::Input(
             io::ErrorKind::InvalidInput.into(),
@@ -103,16 +82,7 @@ pub fn publish_role(
             io::ErrorKind::InvalidInput.into(),
         ));
     }
-    let entry = Path::new(&rendered.relative_entry);
-    let relative = if global {
-        Path::new(
-            entry
-                .file_name()
-                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?,
-        )
-    } else {
-        entry
-    };
+    let relative = Path::new(&rendered.relative_entry);
     let parent = relative
         .parent()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
@@ -120,26 +90,10 @@ pub fn publish_role(
     request.remaining()?;
     before()?;
     fs::create_dir_all(&current)?;
-    let namespace = if global {
-        let index = store
-            .scope()
-            .allowed_roots()
-            .position(|root| root == target_root)
-            .ok_or_else(|| io::Error::from(io::ErrorKind::PermissionDenied))?;
-        std::borrow::Cow::Owned(format!("global-native-{index}"))
-    } else {
-        std::borrow::Cow::Borrowed(rendered.provenance.binding.as_str())
-    };
     let key = ArtifactKey::new(
-        &namespace,
+        rendered.provenance.binding.as_str(),
         "managed-role",
-        if global {
-            relative
-                .to_str()
-                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
-        } else {
-            &rendered.provenance.effective_name
-        },
+        &rendered.provenance.effective_name,
     )?;
     let mode = file_mode(&fs::metadata(&current)?.permissions())?;
     let copy = store.limits().copy_limits();
@@ -159,8 +113,7 @@ pub fn publish_role(
         ArtifactMode::Copy(CopyPolicy::RejectEntryLinks),
     ) {
         Err(error)
-            if !global
-                && error.kind() == io::ErrorKind::AlreadyExists
+            if error.kind() == io::ErrorKind::AlreadyExists
                 && writer.matches_unowned_generated(&key, &plan, &destination)? =>
         {
             ArtifactChange::Unchanged

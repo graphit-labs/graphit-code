@@ -97,8 +97,6 @@ async fn compiled_fresh_init_opens_anonymous_local_ui_without_browser_configurat
         project,
         runtime,
     };
-    let coordinator_source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../templates/agent-instructions/coordinator");
     let unrelated = f.temp.path().join("unrelated");
     fs::create_dir(&unrelated).unwrap();
     let lock = ConfigStore::global(&f.paths).unwrap().lock_path();
@@ -122,18 +120,17 @@ async fn compiled_fresh_init_opens_anonymous_local_ui_without_browser_configurat
     assert!(unrelated.join(".graphit/project.json").is_file());
 
     assert!(!f.project.join(".graphit").exists());
-    let default = f
-        .output(&[
-            "init",
-            "--coordinator-source",
-            coordinator_source.to_str().unwrap(),
-        ])
-        .await;
+    let default = f.output(&["init"]).await;
     let default: Value = serde_json::from_slice(&default.stdout).unwrap();
     assert_eq!(default["project"]["directory"], json!(f.project));
     assert_eq!(default["sync"]["status"], "ok");
     assert_eq!(default["agent"], "codex");
-    assert!(default["sync"]["steps"]["native_global"]["roles_skills"]["roles"].is_array());
+    assert!(default["sync"]["steps"]["native"]["roles_skills"]["roles"].is_array());
+    // Agent integration is per project: nothing lands in an agent's home configuration.
+    assert!(default["sync"]["steps"]["native_global"].is_null());
+    for home in [".codex", ".agents", ".claude"] {
+        assert!(!f.temp.path().join(home).exists(), "{home}");
+    }
     f.output(&[
         "memory",
         "save",
@@ -293,9 +290,7 @@ async fn compiled_fresh_init_opens_anonymous_local_ui_without_browser_configurat
     let foreign_agent = f.project.join(".codex/agents/foreign.toml");
     fs::write(&foreign_agent, "name = \"foreign\"\n").unwrap();
     let identity = f.project.join(".graphit/project.json");
-    let source = coordinator_source.to_str().unwrap();
-    f.output(&["init", "--agent", "kiro-v3", "--coordinator-source", source])
-        .await;
+    f.output(&["init", "--agent", "kiro-v3"]).await;
     let kiro = f.project.join(".kiro/agents");
     assert!(fs::read_dir(&kiro).unwrap().next().is_some());
     let saved_identity = fs::read(&identity).unwrap();
@@ -312,7 +307,7 @@ async fn compiled_fresh_init_opens_anonymous_local_ui_without_browser_configurat
         "absent"
     );
 
-    f.output(&["init", "--coordinator-source", source]).await;
+    f.output(&["init"]).await;
     let package = f.temp.path().join("package");
     fs::create_dir_all(package.join("graphit-runtime/broker")).unwrap();
     let executable = package.join("graphit");
@@ -370,10 +365,7 @@ async fn compiled_fresh_init_opens_anonymous_local_ui_without_browser_configurat
             .arg("--json");
         command
     };
-    let registration = packaged()
-        .args(["init", "--coordinator-source", source])
-        .output()
-        .unwrap();
+    let registration = packaged().arg("init").output().unwrap();
     assert!(
         registration.status.success(),
         "{}",

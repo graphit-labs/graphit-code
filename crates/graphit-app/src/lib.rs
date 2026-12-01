@@ -58,6 +58,7 @@ pub mod knowledge_question;
 pub mod knowledge_retirement;
 pub mod knowledge_semantic;
 pub mod knowledge_source;
+pub mod legacy_global_native;
 mod live_agent_ast;
 mod live_agent_catalog;
 mod live_agent_contexts;

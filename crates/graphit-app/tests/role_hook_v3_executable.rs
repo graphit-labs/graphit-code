@@ -298,7 +298,6 @@ async fn role_hook_v3_run_worker_eof_stop_and_deadline_while_core_writer_is_held
             .bearer_auth(std::str::from_utf8(&key)?)
             .json(&graphit_app::managed_role_run::RunRequest {
                 install: graphit_app::managed_roles::InstallRequest {
-                    destination: graphit_app::managed_roles::InstallDestination::Project,
                     project_dir: Some(root.clone()),
                     project_version: Some("main".into()),
                     binding: None,

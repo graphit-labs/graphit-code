@@ -266,7 +266,6 @@ impl Fixture {
         project_hook_install::execute(
             InstallResources {
                 auth: &self.auth,
-                global_paths: None,
                 projects: &self.projects,
                 current: 0,
                 policy: &self.policy,
