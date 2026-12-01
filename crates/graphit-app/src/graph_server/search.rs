@@ -276,6 +276,10 @@ async fn copied_inner<'a>(
     if !embedding {
         return Ok(component_unavailable(input.mode, lexical, "model_disabled"));
     }
+    if !pin.nn_present() {
+        // No vector at all yet: neither discovery nor a model call is needed to say so.
+        return pending_vectors(pin, &input, k, lexical, "index_absent", None).await;
+    }
     let resources = context
         .models
         .read()
@@ -314,10 +318,10 @@ async fn copied_inner<'a>(
         } else {
             "index_empty"
         };
-        return pending_vectors(pin, &input, k, lexical, status, coverage).await;
+        return pending_vectors(pin, &input, k, lexical, status, Some(coverage)).await;
     }
     if pin.nn(&model).await.map_err(ReadFailure::Query)?.is_none() {
-        return pending_vectors(pin, &input, k, lexical, "index_absent", coverage).await;
+        return pending_vectors(pin, &input, k, lexical, "index_absent", Some(coverage)).await;
     }
     let fused = matches!(input.mode, Mode::Hybrid)
         || (matches!(input.mode, Mode::Semantic) && coverage.incomplete());
@@ -424,7 +428,7 @@ async fn pending_vectors(
     k: usize,
     lexical: Vec<Hit>,
     status: &str,
-    coverage: graphit_core::embedding_coverage::EmbeddingCoverage,
+    coverage: Option<graphit_core::embedding_coverage::EmbeddingCoverage>,
 ) -> Result<Value, ReadFailure> {
     if matches!(input.mode, Mode::Vector) {
         return Ok(component_unavailable(input.mode, lexical, status));
@@ -437,7 +441,9 @@ async fn pending_vectors(
             .map_err(ReadFailure::Query)?
     };
     let mut value = component_unavailable(Mode::Hybrid, lexical, status);
-    value["semantic"] = json!(coverage);
+    if let Some(coverage) = coverage {
+        value["semantic"] = json!(coverage);
+    }
     Ok(value)
 }
 /// Reorder one retrieved page while preserving every original score and pin.

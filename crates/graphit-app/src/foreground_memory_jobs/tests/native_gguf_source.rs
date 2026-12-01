@@ -282,11 +282,12 @@ async fn published_call(
     let end = Instant::now() + Duration::from_secs(60);
     loop {
         match source_call(fixture, name, arguments.clone(), cancellation).await {
+            // Until vectors exist, search answers lexically and names the vector status.
             Ok(value)
                 if !matches!(
                     value["status"].as_str(),
                     Some("index_absent" | "index_empty")
-                ) =>
+                ) && value.get("vector_status").is_none() =>
             {
                 return value;
             }

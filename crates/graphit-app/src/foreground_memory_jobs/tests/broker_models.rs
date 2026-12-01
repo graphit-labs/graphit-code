@@ -428,6 +428,8 @@ async fn sign_in_to_a_broker_reembeds_local_vectors_through_the_broker() {
         EmbeddingCoverage::new(memories.len() as u64, memories.len() as u64)
     );
     peer.shutdown().await.unwrap();
+    // The local resources share the first daemon's auth owner; release it before restarting.
+    drop(local);
     foreground.shutdown().await.unwrap();
 
     // 2. Sign in to the Broker: its space differs from the local one.
