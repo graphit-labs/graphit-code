@@ -403,7 +403,7 @@ async fn execute(
     .await
     {
         Ok(outcome) => outcome,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let Some(session) = outcome.session.as_deref() else {
         return failure("the agent did not report its session; the conversation cannot continue");

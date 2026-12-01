@@ -433,7 +433,7 @@ async fn execute_prepared(
     .await
     {
         Ok(outcome) => answered(&outcome.answer, &documents),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -452,9 +452,9 @@ pub(super) async fn ask(
     resume: Option<&str>,
     prompt: &str,
     sink: &mut ProgressSink<'_>,
-) -> Result<Outcome, CallToolResult> {
+) -> Result<Outcome, Box<CallToolResult>> {
     if let Err(error) = check_read(original.snapshot(), admission) {
-        return Err(failure(&error.to_string()));
+        return Err(Box::new(failure(&error.to_string())));
     }
     let mut run = Run::read_only(cwd);
     run.model = Some(model);
@@ -469,17 +469,17 @@ pub(super) async fn ask(
         .run(run, prompt, original.snapshot(), &mut progress)
         .await;
     if check_read(original.snapshot(), admission).is_err() {
-        return Err(denied());
+        return Err(Box::new(denied()));
     }
     match result {
         Ok(outcome) => Ok(outcome),
-        Err(agent::Error::Cancelled | agent::Error::TimedOut) => {
-            Err(cancelled("Knowledge Ask request cancelled or expired"))
-        }
-        Err(error) => Err(failure(&format!(
+        Err(agent::Error::Cancelled | agent::Error::TimedOut) => Err(Box::new(cancelled(
+            "Knowledge Ask request cancelled or expired",
+        ))),
+        Err(error) => Err(Box::new(failure(&format!(
             "{} failed: {error}",
             service.binding().spec().name
-        ))),
+        )))),
     }
 }
 

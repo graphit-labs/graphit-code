@@ -257,12 +257,10 @@ async fn failures_cancel_and_close_are_recorded_and_bad_requests_are_refused() {
         slow.observe("missing", 0),
         Err(LiveLocalError::NotFound)
     ));
-    for bad in [create("b2", &[], "sonnet")] {
-        assert!(matches!(
-            slow.create(bad, resolve),
-            Err(LiveLocalError::Invalid)
-        ));
-    }
+    assert!(matches!(
+        slow.create(create("b2", &[], "sonnet"), resolve),
+        Err(LiveLocalError::Invalid)
+    ));
     assert!(matches!(
         slow.create(create("b3", &["P9"], "sonnet"), |_| None),
         Err(LiveLocalError::Invalid)

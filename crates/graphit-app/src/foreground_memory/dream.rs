@@ -32,8 +32,7 @@ pub(crate) async fn apply(
     policy: &TaskPolicy,
     input: Input,
 ) -> Result<Output, MemoryStoreError> {
-    authorize(admission, Permission::WriteFencedMemory)
-        .map_err(|error| MemoryStoreError::Auth(error.into()))?;
+    authorize(admission, Permission::WriteFencedMemory).map_err(MemoryStoreError::Auth)?;
     let limits = write_limits(policy)?;
     let memories = match NativeMemoryStore::list(
         original,
