@@ -321,13 +321,8 @@ impl TaskServer {
             };
             let semantic = query.semantic();
             let service = if semantic {
-                Some(
-                    self.0
-                        .auth
-                        .issuer()
-                        .service(&admission, graphit_auth::ServicePurpose::Embedding)
-                        .map_err(|_| fail("authentication_or_permission_denied"))?,
-                )
+                crate::embedding_service::search_service(self.0.auth.issuer(), &admission)
+                    .map_err(|_| fail("authentication_or_permission_denied"))?
             } else {
                 None
             };

@@ -265,14 +265,12 @@ async fn execute(
         }
     }
     let embedding_service = match resources.as_ref() {
-        Some(_) => match state
-            .auth
-            .issuer()
-            .service(&admission, graphit_auth::ServicePurpose::Embedding)
-        {
-            Ok(service) => Some(service),
-            Err(error) => return failure(&error.to_string()),
-        },
+        Some(_) => {
+            match crate::embedding_service::search_service(state.auth.issuer(), &admission) {
+                Ok(service) => service,
+                Err(error) => return failure(&error.to_string()),
+            }
+        }
         None => None,
     };
     let instruction = match crate::knowledge_question::capture_question_instruction(

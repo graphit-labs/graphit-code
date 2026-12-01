@@ -465,3 +465,217 @@ fn direct_services_use_the_profile_key() {
         Err(ServiceUseError::WrongMode)
     ));
 }
+
+fn local_ai() -> AiService {
+    AiService::Local(LocalExecution {
+        device: LocalDevice::Cpu,
+        device_id: 0,
+    })
+}
+fn broker_provider(embedding: AiService, rerank: AiService) -> ProviderConfig {
+    ProviderConfig {
+        kind: ProviderKind::Broker(crate::profile::BrokerService {
+            endpoint: "https://broker.example".into(),
+            mcp_resource: Some("https://broker.example/mcp".into()),
+            allow_anonymous: false,
+        }),
+        embedding,
+        rerank,
+        s3: S3Location {
+            bucket: None,
+            region: None,
+            endpoint: None,
+            prefix: None,
+            source: crate::profile::S3Source::BrokerScope,
+        },
+    }
+}
+fn broker_session(f: &Fixture, web: bool) -> Principal {
+    let identity = BrokerIdentity {
+        issuer: "https://broker.example".into(),
+        subject: "subject-1".into(),
+        username: Some("alice".into()),
+        organization: None,
+        teams: Vec::new(),
+        expires_at: SystemTime::now() + Duration::from_secs(3600),
+        provider_revision: 1,
+        bearer: "session-bearer".to_owned().into(),
+    };
+    let kind = if web {
+        PrincipalKind::Web {
+            provider: "company".into(),
+            identity,
+        }
+    } else {
+        PrincipalKind::Incoming {
+            provider: "company".into(),
+            identity,
+        }
+    };
+    f.issuer.broker_principal(kind, Vec::new())
+}
+
+/// The rule: a Broker session's embedding and rerank are served by its Broker, never by this
+/// machine's local models, even when the active provider runs local models.
+#[test]
+fn broker_sessions_use_their_broker_for_models_beside_a_local_provider() {
+    let f = fixture(&[]);
+    f.issuer
+        .store()
+        .mutate(|doc| {
+            doc.add_provider(
+                "local".into(),
+                ProviderConfig {
+                    kind: ProviderKind::Local {
+                        allow_aws_credential_chain: false,
+                        broker: None,
+                    },
+                    embedding: local_ai(),
+                    rerank: local_ai(),
+                    s3: S3Location {
+                        bucket: None,
+                        region: None,
+                        endpoint: None,
+                        prefix: None,
+                        source: crate::profile::S3Source::LocalCredentials,
+                    },
+                },
+                1,
+            )?;
+            doc.add_provider(
+                "company".into(),
+                broker_provider(AiService::Broker, AiService::Broker),
+                1,
+            )?;
+            doc.replace_profile_data(
+                ProfileData {
+                    name: "me".into(),
+                    provider: "local".into(),
+                    username: "me".into(),
+                    organization: None,
+                    teams: vec![],
+                    credentials: ProfileCredentials::Local(LocalCredentials {
+                        anonymous: false,
+                        mcp_key: Some(Secret::new("key".to_owned().into())),
+                        broker_key: None,
+                        embedding_api_key: None,
+                        rerank_api_key: None,
+                        s3: None,
+                    }),
+                },
+                1,
+            )?;
+            doc.activate("me")
+        })
+        .unwrap();
+    // The installation's own local provider still runs its models locally.
+    let installation = f.issuer.installation_principal();
+    for purpose in [ServicePurpose::Embedding, ServicePurpose::Rerank] {
+        let service = f.issuer.service(&installation, purpose).unwrap();
+        assert!(matches!(service.binding(), ServiceBinding::Local { .. }));
+        assert_eq!(service.mode(), ServiceMode::LocalAuthorized);
+    }
+    for web in [true, false] {
+        let session = broker_session(&f, web);
+        for purpose in [ServicePurpose::Embedding, ServicePurpose::Rerank] {
+            let service = f.issuer.service(&session, purpose).unwrap();
+            assert!(
+                matches!(
+                    service.binding(),
+                    ServiceBinding::Broker { provider, endpoint, purpose: bound, .. }
+                        if provider == "company" && endpoint == "https://broker.example" && *bound == purpose
+                ),
+                "{purpose:?} of a Broker session must bind to its Broker"
+            );
+            assert_eq!(service.mode(), ServiceMode::BrokerIncoming);
+            assert_eq!(service.credential(), Some("session-bearer"));
+            assert_eq!(service.execution(), None);
+        }
+    }
+    // A Broker without the service means no service, never the local one.
+    f.issuer
+        .store()
+        .mutate(|doc| {
+            doc.update_provider(
+                "company",
+                broker_provider(AiService::Broker, AiService::Disabled),
+                2,
+            )
+        })
+        .unwrap();
+    assert!(matches!(
+        f.issuer
+            .service(&broker_session(&f, true), ServicePurpose::Rerank),
+        Err(ServiceUseError::Disabled)
+    ));
+}
+
+/// Under an active Broker provider every model call of the installation goes to the Broker.
+#[test]
+fn broker_provider_serves_installation_models_without_local_fallback() {
+    let f = fixture(&[]);
+    let expires_at = (SystemTime::now() + Duration::from_secs(3600))
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_micros() as i64;
+    f.issuer
+        .store()
+        .mutate(|doc| {
+            doc.add_provider(
+                "company".into(),
+                broker_provider(AiService::Broker, AiService::Disabled),
+                1,
+            )?;
+            doc.replace_profile_data(
+                ProfileData {
+                    name: "alice".into(),
+                    provider: "company".into(),
+                    username: "alice".into(),
+                    organization: None,
+                    teams: vec![],
+                    credentials: ProfileCredentials::Broker {
+                        issuer: "https://broker.example".into(),
+                        subject: "subject-1".into(),
+                        tokens: crate::profile::OidcTokens {
+                            access_token: Secret::new("broker-access".to_owned().into()),
+                            refresh_token: Some(Secret::new("broker-refresh".to_owned().into())),
+                            id_token: Secret::new("broker-id".to_owned().into()),
+                            expires_at,
+                        },
+                        s3_disabled: false,
+                    },
+                },
+                1,
+            )?;
+            doc.activate("alice")
+        })
+        .unwrap();
+    let installation = f.issuer.installation_principal();
+    let embedding = f
+        .issuer
+        .service(&installation, ServicePurpose::Embedding)
+        .unwrap();
+    assert!(matches!(
+        embedding.binding(),
+        ServiceBinding::Broker {
+            purpose: ServicePurpose::Embedding,
+            ..
+        }
+    ));
+    assert_eq!(embedding.mode(), ServiceMode::BrokerNative);
+    assert_eq!(embedding.credential(), Some("broker-access"));
+    assert_eq!(embedding.execution(), None);
+    assert!(matches!(
+        f.issuer.service(&installation, ServicePurpose::Rerank),
+        Err(ServiceUseError::Disabled)
+    ));
+    // A Broker provider can never hold a local or direct model service.
+    for service in [local_ai(), AiService::Disabled] {
+        let mut config = broker_provider(AiService::Broker, AiService::Broker);
+        config.rerank = service.clone();
+        assert_eq!(
+            config.validate_ai_services().is_ok(),
+            matches!(service, AiService::Disabled)
+        );
+    }
+}

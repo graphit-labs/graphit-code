@@ -3,7 +3,7 @@ use super::{Filter, limits};
 use crate::embedding_service::EmbeddingServiceError;
 use crate::foreground_memory_jobs::MemoryJobResources;
 use crate::task_server::{TaskPolicy, browser::codec};
-use graphit_auth::{Principal, Service, ServicePurpose};
+use graphit_auth::{Principal, Service};
 use graphit_core::artifact_store::StoreOwner;
 use graphit_daemon::model_service::EmbedInput;
 use graphit_hub::native::ContentLimits;
@@ -122,13 +122,16 @@ impl Model {
         }
     }
 }
-/// The installation's own embedding service; the corpus principal authorizes only the read.
-fn installation_service(resources: &MemoryJobResources) -> Result<Service, Error> {
-    let owner = resources.auth.issuer().installation_principal();
-    Ok(resources
-        .auth
-        .issuer()
-        .service(&owner, ServicePurpose::Embedding)?)
+/// The caller's embedding service, chosen like every other search: a Broker session embeds
+/// its query at its Broker, never with this machine's local model.
+fn caller_service(
+    resources: &MemoryJobResources,
+    admission: &Principal,
+) -> Result<Option<Service>, Error> {
+    Ok(crate::embedding_service::search_service(
+        resources.auth.issuer(),
+        admission,
+    )?)
 }
 async fn infer(
     resources: &MemoryJobResources,
@@ -202,9 +205,9 @@ pub(crate) async fn project<'a>(
             },
             maximum,
         )?
-    } else if let Some(resources) = resources {
-        // Service identity authorizes inference; only the Web admission authorizes corpus access.
-        let service = installation_service(resources)?;
+    } else if let Some(resources) = resources
+        && let Some(service) = caller_service(resources, admission)?
+    {
         let query = if matches!(mode, Mode::Hybrid) {
             PreparedQuery::Hybrid(MemoryHybridQuery::new(
                 &input.text,
@@ -312,8 +315,9 @@ pub(crate) async fn user<'a>(
             },
             maximum,
         )?
-    } else if let Some(resources) = resources {
-        let service = installation_service(resources)?;
+    } else if let Some(resources) = resources
+        && let Some(service) = caller_service(resources, admission)?
+    {
         let query = if matches!(mode, Mode::Hybrid) {
             PreparedQuery::Hybrid(MemoryHybridQuery::new(
                 &input.text,

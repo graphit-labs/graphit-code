@@ -319,3 +319,50 @@ async fn broker_dispatcher_discovers_once_and_embeds_documents_and_query_without
     assert_eq!(requests[3].body["input"], json!(["literal dois"]));
     assert_eq!(requests[4].body["input"], json!(["consulta literal"]));
 }
+
+/// A Broker that offers no embeddings means no vectors, reported as an unavailable service:
+/// nothing is sent and no other provider is tried.
+#[tokio::test]
+async fn broker_without_embeddings_is_unavailable_and_never_falls_back() {
+    let tcp = wire::fixture_with_origin(|origin| {
+        use aws_lc_rs::{rand::SystemRandom, signature::{Ed25519KeyPair, KeyPair}};
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let key = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let jwks = json!({"keys":[{"kty":"OKP","crv":"Ed25519","kid":"fixture-key",
+            "alg":"EdDSA","use":"sig","key_ops":["verify"],"x":URL_SAFE_NO_PAD.encode(key.public_key().as_ref())}]});
+        let oidc = json!({"issuer":origin,
+            "authorization_endpoint":format!("{origin}/authorize"),"token_endpoint":format!("{origin}/token"),
+            "jwks_uri":format!("{origin}/jwks"),"scopes_supported":["openid"],
+            "grant_types_supported":["authorization_code","refresh_token"],
+            "code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],
+            "id_token_signing_alg_values_supported":["EdDSA"],
+            "graphit":{"client_id":"fixture-client","audience":"fixture-api","redirect_path":"/callback",
+                "resources":[],"services":{"storage":false}}});
+        (vec![wire::reply(oidc), wire::reply(jwks)], vec![Vec::new(), Vec::new()])
+    })
+    .await;
+    let cancel = Cancellation::default();
+    let request = auth::request(&cancel, Instant::now() + Duration::from_secs(30));
+    let auth = auth::AuthFixture::broker(&request, &tcp.origin);
+    let selection = auth.service(ServicePurpose::Embedding);
+    let http = client(&tcp.origin);
+    let brokers = verifiers();
+    let error = metadata(&selection, &resources(&http, &brokers))
+        .await
+        .err()
+        .expect("a Broker without embeddings has no embedding space");
+    assert!(matches!(error, EmbeddingServiceError::Unavailable));
+    assert_eq!(error.kind(), ModelErrorKind::Selection);
+    let requests = tcp.server.await.unwrap();
+    assert_eq!(
+        requests.len(),
+        2,
+        "only discovery; no model request is sent"
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.head.starts_with("GET "))
+    );
+}

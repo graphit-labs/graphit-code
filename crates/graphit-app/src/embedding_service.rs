@@ -352,6 +352,21 @@ async fn broker_service(
         .ok_or(EmbeddingServiceError::Unavailable)
 }
 
+/// The embedding service `caller` searches with, from the one selection point
+/// (`RoleIssuer::service`). `None` when that provider has embeddings disabled, for example a
+/// Broker that does not serve them: the search then runs without a model and says so. A Broker
+/// session never gets this machine's local model instead.
+pub fn search_service(
+    issuer: &graphit_auth::RoleIssuer,
+    caller: &graphit_auth::Principal,
+) -> Result<Option<Service>, ServiceUseError> {
+    match issuer.service(caller, ServicePurpose::Embedding) {
+        Ok(service) => Ok(Some(service)),
+        Err(ServiceUseError::Disabled) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Resolve only the explicitly selected embedding service. This never resolves
 /// reranking or starts a model process. The returned metadata grants no access.
 pub async fn metadata(

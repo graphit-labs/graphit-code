@@ -1,3 +1,5 @@
+#[path = "tests/broker_models.rs"]
+mod broker_models;
 #[path = "tests/index_concurrency.rs"]
 mod index_concurrency;
 #[path = "tests/model_gate.rs"]
@@ -1495,6 +1497,104 @@ impl Fixture {
             })
             .unwrap();
         installed
+    }
+    /// Make a signed-in Broker provider at `endpoint` the active one, with Broker embedding
+    /// and rerank, as `graphit login` to a Broker leaves it.
+    fn activate_broker(&mut self, endpoint: &str) {
+        use graphit_auth::profile::{BrokerService, OidcTokens};
+        let cancellation = Cancellation::default();
+        let identity = InstallationIdentityStore::new(&self.installation)
+            .unwrap()
+            .ensure(Duration::from_secs(5), &cancellation)
+            .unwrap();
+        let scope = PublicationScope::installation(
+            &self.installation,
+            identity.unit_id().clone(),
+            [self.installation.root().to_owned()],
+        )
+        .unwrap();
+        let store = AuthStore::new(
+            scope.owner_root().to_owned(),
+            ProfileLimits {
+                bytes: 1048576,
+                nodes: 65536,
+                scalar_bytes: 65536,
+                collection_entries: 1024,
+                providers: 16,
+                profiles: 16,
+            },
+        )
+        .unwrap();
+        let expires_at = (std::time::SystemTime::now() + Duration::from_secs(3600))
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_micros() as i64;
+        let publication = store
+            .mutate(|doc| {
+                doc.add_provider(
+                    "company".into(),
+                    ProviderConfig {
+                        kind: ProviderKind::Broker(BrokerService {
+                            endpoint: endpoint.into(),
+                            mcp_resource: None,
+                            allow_anonymous: false,
+                        }),
+                        embedding: AiService::Broker,
+                        rerank: AiService::Broker,
+                        s3: S3Location {
+                            bucket: None,
+                            region: None,
+                            endpoint: None,
+                            prefix: None,
+                            source: S3Source::BrokerScope,
+                        },
+                    },
+                    1,
+                )?;
+                doc.replace_profile_data(
+                    ProfileData {
+                        name: "alice".into(),
+                        provider: "company".into(),
+                        username: "alice".into(),
+                        organization: None,
+                        teams: vec![],
+                        credentials: ProfileCredentials::Broker {
+                            issuer: endpoint.into(),
+                            subject: "subject-1".into(),
+                            tokens: OidcTokens {
+                                access_token: Secret::new(SecretString::from(
+                                    "fixture-broker-access",
+                                )),
+                                refresh_token: None,
+                                id_token: Secret::new(SecretString::from("fixture-broker-id")),
+                                expires_at,
+                            },
+                            s3_disabled: true,
+                        },
+                    },
+                    1,
+                )?;
+                doc.activate("alice")
+            })
+            .unwrap();
+        assert_eq!(
+            publication,
+            graphit_auth::store::AuthPublicationEffect::Applied
+        );
+        self.config = ConfigSnapshot::new(
+            self.installation.brand(),
+            [ConfigDocument::new(
+                self.installation.brand(),
+                ConfigSource::Global,
+                [(
+                    ConfigKey::new("broker.allow_loopback_http").unwrap(),
+                    json!(true),
+                )],
+            )
+            .unwrap()],
+        )
+        .unwrap();
+        self.policy = HubResourcePolicy::resolve(&self.config).unwrap();
     }
     fn configure_browser(&mut self, endpoint: &str, knowledge_conversations: bool) {
         use graphit_auth::profile::BrokerService;

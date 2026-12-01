@@ -123,6 +123,16 @@ impl IntoResponse for ReadFailure {
                         (StatusCode::REQUEST_TIMEOUT, "request_cancelled_or_expired")
                     }
                     E::Auth(_) | E::Service(_) => (StatusCode::FORBIDDEN, "model_access_denied"),
+                    // The selected provider (for example a Broker without embeddings) has none.
+                    E::Model(error)
+                        if error.kind()
+                            == graphit_daemon::model_service::ModelErrorKind::Selection =>
+                    {
+                        (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "embedding_service_unavailable",
+                        )
+                    }
                     E::Model(_) => (StatusCode::BAD_GATEWAY, "model_failure"),
                     E::Operation(error)
                         if matches!(
@@ -836,18 +846,15 @@ impl TaskServer {
                     resources = None;
                 }
                 let embedding_service = match resources.as_deref() {
-                    Some(resources) => Some(
-                        resources
-                            .auth
-                            .issuer()
-                            .service(&admission, graphit_auth::ServicePurpose::Embedding)
-                            .map_err(|error| {
-                                ReadFailure::knowledge(
-                                    crate::knowledge_semantic::KnowledgeSemanticError::from(error)
-                                        .into(),
-                                )
-                            })?,
-                    ),
+                    Some(resources) => crate::embedding_service::search_service(
+                        resources.auth.issuer(),
+                        &admission,
+                    )
+                    .map_err(|error| {
+                        ReadFailure::knowledge(
+                            crate::knowledge_semantic::KnowledgeSemanticError::from(error).into(),
+                        )
+                    })?,
                     None => None,
                 };
                 transport
@@ -979,13 +986,8 @@ impl TaskServer {
             Some(BrowserReadInput::Protocol(input)) => {
                 let semantic = input.semantic();
                 let service = if semantic {
-                    Some(
-                        self.0
-                            .auth
-                            .issuer()
-                            .service(&admission, graphit_auth::ServicePurpose::Embedding)
-                            .map_err(|_| failure("authentication_or_permission_denied"))?,
-                    )
+                    crate::embedding_service::search_service(self.0.auth.issuer(), &admission)
+                        .map_err(|_| failure("authentication_or_permission_denied"))?
                 } else {
                     None
                 };

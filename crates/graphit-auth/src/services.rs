@@ -269,15 +269,9 @@ impl RoleIssuer {
             if provider_name.is_some_and(|name| name != own) {
                 return Err(AuthError::Denied.into());
             }
-            // A local inference service stays local for Broker users too.
-            if purpose.inference()
-                && let Ok((provider, profile)) = document.active()
-                && matches!(inference(provider.config(), purpose), AiService::Local(_))
-            {
-                (provider, Some(profile))
-            } else {
-                (document.provider(own).ok_or(ProfileError::Missing)?, None)
-            }
+            // A Broker session uses only its own Broker: its embedding and rerank are the
+            // Broker's (or disabled), never this machine's local models.
+            (document.provider(own).ok_or(ProfileError::Missing)?, None)
         } else if let Some(name) = provider_name {
             let provider = document.provider(name).ok_or(ProfileError::Missing)?;
             let profile = match profile_name.flatten() {
@@ -320,9 +314,16 @@ impl RoleIssuer {
             expires_at: None,
             refresh_margin: margin,
         };
+        // The one place embedding and rerank pick where they run. Under a Broker (a Broker
+        // provider or a Broker session) only the Broker serves them; nothing falls back to
+        // local models or a direct API.
+        let brokered = broker_user || matches!(config.kind, ProviderKind::Broker(_));
         if purpose.inference() {
             match inference(config, purpose) {
                 AiService::Disabled => return Err(ServiceUseError::Disabled),
+                AiService::Local(_) | AiService::Direct { .. } if brokered => {
+                    return Err(ServiceUseError::WrongMode);
+                }
                 AiService::Local(execution) => {
                     service.binding = ServiceBinding::Local {
                         provider: name,
@@ -341,9 +342,6 @@ impl RoleIssuer {
                     request_dimensions,
                     batch_endpoint,
                 } => {
-                    if broker_user {
-                        return Err(AuthError::Denied.into());
-                    }
                     let keys = local_credentials(profile)?;
                     let key = match purpose {
                         ServicePurpose::Embedding => keys.embedding_api_key.as_ref(),

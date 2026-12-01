@@ -6,7 +6,7 @@ use crate::{
     knowledge_semantic::{KnowledgeSemanticError, KnowledgeSemanticSearchOptions},
     remote_native_mount::ErrorKind,
 };
-use graphit_auth::{Principal, Service, ServicePurpose};
+use graphit_auth::{Principal, Service};
 use graphit_daemon::model_service::EmbedInput;
 use graphit_data::{
     knowledge_embeddings::{
@@ -75,7 +75,14 @@ pub(crate) async fn query(
         caller_binding: &binding,
         ..options.page
     };
-    let Some(resources) = resources else {
+    let service = match resources {
+        Some(resources) => {
+            crate::embedding_service::search_service(resources.auth.issuer(), principal)
+                .map_err(semantic)?
+        }
+        None => None,
+    };
+    let (Some(resources), Some(service)) = (resources, service) else {
         if options.mode == KnowledgeVectorSearchMode::Semantic && options.page.cursor.is_some() {
             return Err(ErrorKind::Search(KnowledgeSearchError::InvalidCursor));
         }
@@ -118,11 +125,6 @@ pub(crate) async fn query(
         opened.check(hub)?;
         return result.map_err(semantic);
     };
-    let service = resources
-        .auth
-        .issuer()
-        .service(principal, ServicePurpose::Embedding)
-        .map_err(semantic)?;
     let metadata = crate::embedding_service::metadata(&service, &resources.execution()).await;
     capture
         .recheck_guarded(original, guard)

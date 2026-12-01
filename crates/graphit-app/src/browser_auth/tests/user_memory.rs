@@ -106,22 +106,25 @@ fn seed_token(f: &Fixture, subject: &str) -> String {
 }
 
 #[tokio::test]
-async fn native_web_user_search_keeps_published_vectors_without_project_io() {
+async fn native_web_user_semantic_search_never_uses_the_local_model_without_project_io() {
     use crate::foreground_source::foreground_memory_jobs_tests::{
         browser_search_fixture, stop_browser_model,
     };
 
-    let (mut model, mut foreground, model_tasks, _model_raw, _) = browser_search_fixture().await;
+    let (mut model, mut foreground, model_tasks, model_raw, _) = browser_search_fixture().await;
     let resources = model_tasks.memory_model().unwrap().unwrap();
-    let local = resources
-        .local
-        .as_ref()
-        .expect("actual local USER memory model resources");
+    assert!(
+        resources.local.is_some(),
+        "a local USER memory model is running beside the Broker session"
+    );
     let (_temp, server, raw) = tasks(Some(&WRITE));
     server
         .attach_memory_model(Some(Arc::clone(&resources)))
         .unwrap();
     let f = Fixture::with_tasks(policy(), Some((server, raw))).await;
+    // The borrowed model resources select services in their own installation: it knows the
+    // Web user's Broker provider too, as one daemon would.
+    crate::task_server::tests::browser_provider(&model_tasks, &model_raw, &f.issuer.origin, false);
     let (server, raw) = f.tasks.as_ref().unwrap();
     let revision = native::provider(server, raw, &f.issuer.origin);
     let verifier = incoming(&f, revision);
@@ -144,10 +147,23 @@ async fn native_web_user_search_keeps_published_vectors_without_project_io() {
             "filter":{"classification":"fact","tag":"literal"}
         })
     };
+    // The Web user signed in through the Broker, whose embeddings are disabled: semantic and
+    // hybrid search never fall back to the installation's local model, which stays attached.
+    let unavailable = |mode: &str, status: StatusCode, value: &Value| {
+        assert_eq!(status, StatusCode::OK, "{mode}: {value}");
+        assert_eq!(value["native"]["state"], "unavailable", "{mode}: {value}");
+        assert_eq!(value["native"]["reason"], "model_unavailable");
+        assert!(value["native"].get("hits").is_none());
+    };
     for mode in ["fts", "semantic", "hybrid"] {
         let response = read(&f, &cookie, "search", search_input(mode)).await;
-        assert_eq!(response.status(), StatusCode::OK, "{mode}");
+        let status = response.status();
         let value: Value = response.json().await.unwrap();
+        if mode != "fts" {
+            unavailable(mode, status, &value);
+            continue;
+        }
+        assert_eq!(status, StatusCode::OK, "{mode}");
         assert!(value.get("selection").is_none());
         assert_eq!(value["currentOwner"]["identity"]["subject"], "web-subject");
         assert_eq!(value["native"]["mode"], mode);
@@ -163,26 +179,7 @@ async fn native_web_user_search_keeps_published_vectors_without_project_io() {
                 .unwrap()
                 > 0
         );
-        if mode == "fts" {
-            assert!(value["native"]["hits"][0]["score"].is_number());
-        } else {
-            assert_eq!(
-                value["native"]["model"]["vector_id"],
-                json!(local.expected.vector_id())
-            );
-            assert_eq!(
-                value["native"]["model"]["dimensions"],
-                local.expected.dimensions().unwrap()
-            );
-        }
-        if mode == "semantic" {
-            assert!(value["native"]["hits"][0]["distance"].is_number());
-        }
-        if mode == "hybrid" {
-            assert!(value["native"]["hits"][0]["score"].is_number());
-            assert!(value["native"]["hits"][0]["lexical"]["score"].is_number());
-            assert!(value["native"]["hits"][0]["semantic"]["distance"].is_number());
-        }
+        assert!(value["native"]["hits"][0]["score"].is_number());
     }
     let mut pending = input("unindexed", false);
     pending.body = "Paris has another document.".into();
@@ -196,27 +193,19 @@ async fn native_web_user_search_keeps_published_vectors_without_project_io() {
     let pending_id = json!(pending_id);
     for mode in ["fts", "semantic", "hybrid"] {
         let response = read(&f, &cookie, "search", search_input(mode)).await;
-        assert_eq!(response.status(), StatusCode::OK);
+        let status = response.status();
         let value: Value = response.json().await.unwrap();
+        if mode != "fts" {
+            unavailable(mode, status, &value);
+            continue;
+        }
+        assert_eq!(status, StatusCode::OK);
         assert_eq!(value["native"]["state"], "published", "{mode}");
         let hits = value["native"]["hits"].as_array().unwrap();
-        assert_eq!(hits.len(), if mode == "semantic" { 1 } else { 2 });
-        let indexed = hits
-            .iter()
-            .find(|hit| hit["current"]["id"] == indexed_id)
-            .expect("the compatible published vector remains searchable");
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().any(|hit| hit["current"]["id"] == indexed_id));
         let pending = hits.iter().find(|hit| hit["current"]["id"] == pending_id);
-        if mode == "semantic" {
-            assert!(indexed["distance"].is_number());
-            assert!(pending.is_none());
-        } else if mode == "hybrid" {
-            let pending = pending.expect("the pending row is already available to FTS");
-            assert!(pending["lexical"]["score"].is_number());
-            assert!(pending["semantic"].is_null());
-            assert!(indexed["semantic"]["distance"].is_number());
-        } else {
-            assert!(pending.expect("immediate lexical result")["score"].is_number());
-        }
+        assert!(pending.expect("immediate lexical result")["score"].is_number());
     }
     server.attach_memory_model(None).unwrap();
     for mode in ["semantic", "hybrid"] {
