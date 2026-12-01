@@ -75,8 +75,25 @@ graphit login --provider remote-ai --profile remote-ai --username me \
 ```
 
 The endpoint is the full request URL. Revision and recipe are labels you choose; change them when
-the remote model changes so old and new vectors are not mixed. A Broker provider never falls back
-to local or direct models.
+the remote model changes so old and new vectors are not mixed.
+
+## Which provider runs the models
+
+- **Broker.** When a Broker is associated (the active provider is `--type broker`, or the caller
+  signed in through a Broker: web UI users and remote MCP clients), every embedding and rerank
+  call goes to the Broker's `/v1/embeddings` and `/v1/rerank`, for indexing and for search,
+  across code, Knowledge, Memory, Tasks, installed contexts and Live. Under a Broker provider
+  the local model server is not started and no model is downloaded.
+- **Local provider.** Graphit runs the models itself in `graphit-model-server`, and only once
+  they are installed (`graphit models install`) and the provider selects `local` mode. A local
+  provider may also use `direct` or `broker` mode per service.
+- **No fallback.** Under a Broker, Graphit never falls back to local or direct models. If the
+  Broker does not offer embeddings, there are no vectors: semantic search reports the model as
+  unavailable and `--mode fts` still works. If it does not offer rerank, there is no rerank.
+
+Vectors carry the identity of the space that made them (the Broker's `space_id`, or the local or
+direct model and revision). A query is embedded by the same provider; vectors from another space
+are not compared, and switching provider re-embeds on the next index pass.
 
 ## Completion: Knowledge Ask
 

@@ -55,9 +55,10 @@ graphit login --provider company --profile work --device   # code login without 
 
 You sign in once with the Broker (which may use Entra ID, Okta, Keycloak, Auth0, … behind it). The
 Broker decides which projects and Hub catalogs you can read or write, hands out short-lived S3
-credentials per project when it offers storage, and can serve embedding and rerank
-(`--embedding-mode broker --rerank-mode broker`). Identity providers, roles and storage are
-configured on the Broker.
+credentials per project when it offers storage, and serves embedding and rerank (a Broker
+provider defaults to `--embedding-mode broker --rerank-mode broker`; the other choice is
+`disabled`). Under a Broker no model runs on this machine and nothing falls back to local models.
+Identity providers, roles and storage are configured on the Broker.
 
 ## Web UI with Broker sign-in
 

@@ -56,7 +56,10 @@ Never delete lock files or data folders under `~/.graphit`; stop the daemon with
   service); Graphit reports an error rather than silently switching to lexical search.
 - Reranking stays off until `search.rerank=true`.
 - `auto` may pick CPU; an explicit `cuda` fails if the GPU is unavailable.
-- A Broker provider never falls back to local models.
+- Under a Broker (a Broker provider, or a session signed in through one) embedding and rerank
+  run only at the Broker; Graphit never falls back to local models. A Broker without embeddings
+  means no vectors (`embedding_service_unavailable`), without rerank no rerank
+  (`rerank_service_unavailable`).
 
 Docker indexers: Docker must run for your user, with `docker login` for private registries.
 `GRAPHIT_AST_SCIP_PULL_POLICY=missing` avoids pulling every run. Without Docker, built-in parsers

@@ -110,6 +110,9 @@ hash in memory, expire, and die with the run.
 Services (embedding, rerank, Hub, presence, inventory, record storage) are chosen from the cached
 auth.json for each principal (`services.rs`): the active provider and profile for the installation
 owner and roles, the user's own Broker provider and token for Web and Incoming users.
+`RoleIssuer::service` is the one place embedding and rerank pick where they run: under a Broker
+provider or a Broker session the binding is always the Broker (or the service is disabled), never
+local or direct models, and there is no fallback.
 
 ## Permissions
 
