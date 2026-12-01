@@ -192,6 +192,8 @@ export const sessionHead = z.object({
   completed_tasks: z.number(),
   total_tasks: z.number(),
   updated_at: z.number(),
+  progress_summary: z.string().optional(),
+  next_step: z.string().optional(),
 })
 export type SessionHead = z.infer<typeof sessionHead>
 export const sessionHeads = z.object({ items: z.array(sessionHead), actors: actors.optional() })

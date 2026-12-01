@@ -70,6 +70,8 @@ fn session_head(
         completed_tasks: 0,
         total_tasks: 0,
         updated_at,
+        progress_summary: None,
+        next_step: None,
     })
 }
 impl NativeTaskStore {

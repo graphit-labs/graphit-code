@@ -73,6 +73,13 @@ describe('Now in Broker mode: live presence', () => {
     expect(within(live).getByText('Courier ETA estimates')).toBeInTheDocument()
   })
 
+  it('shows each active session’s latest progress note on its card', async () => {
+    renderApp('/now')
+    const sessions = await screen.findByRole('region', { name: /Active sessions/ })
+    expect(await within(sessions).findByText(/Build the Code screen/)).toBeInTheDocument()
+    expect(within(sessions).queryByText('No progress reported yet.')).not.toBeInTheDocument()
+  })
+
   it('is not shown in local mode, where Now lists the local sessions', async () => {
     localStorage.setItem('graphit.mock.mode', 'local')
     renderApp('/now')

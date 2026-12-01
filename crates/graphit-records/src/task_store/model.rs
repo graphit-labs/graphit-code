@@ -290,6 +290,12 @@ pub struct SessionHead {
     /// Progress denominator: linked tasks other than Cancelled.
     pub total_tasks: usize,
     pub updated_at: u64,
+    /// The latest progress note of an in-progress session. Session reads fill it so a
+    /// Now card needs no further request; published Now observations carry no notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<String>,
 }
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

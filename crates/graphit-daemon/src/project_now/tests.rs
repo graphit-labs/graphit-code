@@ -871,6 +871,8 @@ fn session_head(value: u128) -> SessionHead {
         completed_tasks: 1,
         total_tasks: 3,
         updated_at: 7,
+        progress_summary: None,
+        next_step: None,
     }
 }
 

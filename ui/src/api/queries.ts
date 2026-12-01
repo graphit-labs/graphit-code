@@ -149,7 +149,16 @@ async function brokerNow(selection: s.Selection, signal: AbortSignal): Promise<s
     post('/api/tasks/session-heads', { selection }, s.sessionHeads, signal).then((page) =>
       page.items
         .filter((h) => h.status === 'in_progress')
-        .map((h) => ({ id: h.id, title: h.title, owner: h.owner ?? '', updated_at: ns(h.updated_at), completed_tasks: h.completed_tasks, total_tasks: h.total_tasks })),
+        .map((h) => ({
+          id: h.id,
+          title: h.title,
+          owner: h.owner ?? '',
+          updated_at: ns(h.updated_at),
+          completed_tasks: h.completed_tasks,
+          total_tasks: h.total_tasks,
+          progress_summary: h.progress_summary,
+          next_step: h.next_step,
+        })),
     ),
     post('/api/tasks/catalogue', { selection, input: { kind: 'task', status: 'in_progress', limit: 20 } }, s.cataloguePage, signal).then((page) =>
       page.items.flatMap((i) => (i.kind === 'task' ? [{ id: i.id, session_id: i.session_id, title: i.title, owner: i.owner ?? '', updated_at: ns(i.updated_at) }] : [])),
