@@ -709,7 +709,9 @@ pub(super) struct ProjectionOptions<'a> {
     pub mode: Option<crate::remote_file_install::client::PhysicalMode>,
 }
 
-fn preview_failure(error: graphit_hub::publication::PublicationError) -> io::Error {
+/// Keeps the failure's kind (an occupied target is a conflict, not an unknown failure) and the
+/// publication error itself, whose effect the HTTP outcome reports.
+fn publication_failure(error: graphit_hub::publication::PublicationError) -> io::Error {
     use graphit_hub::publication::PublicationFailure;
     let kind = match &error.failure {
         PublicationFailure::Local(cause) => cause.kind(),
@@ -806,7 +808,7 @@ pub(super) fn publish(
             && !matches!(
                 writer
                     .preview(projection(), mode)
-                    .map_err(|error| preview_failure(*error))?,
+                    .map_err(|error| publication_failure(*error))?,
                 graphit_hub::Projection::Physical(_)
             )
         {
@@ -822,7 +824,7 @@ pub(super) fn publish(
         let mut writer = writer()?;
         let preview = writer
             .preview(projection(), mode)
-            .map_err(|error| preview_failure(*error))?;
+            .map_err(|error| publication_failure(*error))?;
         let graphit_hub::Projection::Physical(selected) = preview else {
             return Err(io::ErrorKind::InvalidInput.into());
         };
@@ -882,7 +884,7 @@ pub(super) fn publish(
         check()?;
         return writer
             .publish_derived(projection(), mode, derived, display)
-            .map_err(io::Error::other);
+            .map_err(|error| publication_failure(*error));
     }
     if !matches!(
         source.artifact_type(),
@@ -892,12 +894,12 @@ pub(super) fn publish(
         check()?;
         return writer
             .publish(projection(), mode, display)
-            .map_err(io::Error::other);
+            .map_err(|error| publication_failure(*error));
     }
     let mut writer = writer()?;
     let preview = writer
         .preview(projection(), mode)
-        .map_err(|error| preview_failure(*error))?;
+        .map_err(|error| publication_failure(*error))?;
     let graphit_hub::Projection::Physical(selected) = preview else {
         return Err(io::ErrorKind::InvalidInput.into());
     };
@@ -996,7 +998,7 @@ pub(super) fn publish(
     check()?;
     writer
         .publish_derived(projection(), mode, derived, display)
-        .map_err(io::Error::other)
+        .map_err(|error| publication_failure(*error))
 }
 
 fn failure(code: &str) -> CallToolResult {
@@ -1104,4 +1106,25 @@ pub(super) async fn call(
         });
     }
     tokio::select! { result=receive=>match result {Ok(Ok(payload))=>crate::mcp_output::typed(payload),Ok(Err(error))=>operation_failure(error),Err(_)=>failure("file_job_failed")}, ()=context.ct.cancelled()=>failure("request_cancelled_or_expired"), ()=state.stop.cancelled()=>failure("stopped"), ()=tokio::time::sleep_until(deadline.into())=>failure("request_cancelled_or_expired") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use graphit_core::artifact_store::ArtifactEffect;
+    use graphit_hub::publication::{PublicationError, PublicationFailure};
+
+    #[test]
+    fn publication_failure_keeps_the_conflict_kind_and_the_publication_error() {
+        let error = publication_failure(PublicationError {
+            failure: PublicationFailure::Local(io::ErrorKind::AlreadyExists.into()),
+            effect: ArtifactEffect::NotApplied,
+        });
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        let publication = error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<PublicationError>())
+            .expect("the HTTP outcome reads the publication effect");
+        assert!(matches!(publication.effect, ArtifactEffect::NotApplied));
+    }
 }
