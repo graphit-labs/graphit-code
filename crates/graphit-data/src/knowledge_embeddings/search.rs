@@ -23,23 +23,19 @@ impl LexicalSourceCapture {
         let scope = project.scope;
         let corpus = index::local_corpus(scope)?;
         let selected = branch(project.version.lance_branch());
-        if !graphit_core::local_files::directory_exists(&corpus.path)
-            .map_err(index::KnowledgeIndexError::from)?
-        {
-            return Ok(None);
-        };
         let before = || -> std::result::Result<(), E> {
             Ok(original.check().map_err(index::KnowledgeIndexError::from)?)
         };
         before()?;
         let uri = corpus.uri.clone();
-        let pin = BranchSnapshot::capture_observed(&uri, selected.as_deref(), None)
-            .instrument(tracing::debug_span!("knowledge_pin"))
-            .await
-            .map_err(index::KnowledgeIndexError::from)?;
+        let Some(source) =
+            index::open_local_index(&corpus, selected.as_deref(), &|| Ok(original.check()?))
+                .instrument(tracing::debug_span!("knowledge_pin"))
+                .await?
+        else {
+            return Ok(None);
+        };
         before()?;
-        index::semantic::dimensions(pin.schema())?;
-        let source = pin;
         let graphit_core::artifact_store::StoreOwner::Project { project_id } = scope.owner() else {
             return Err(index::KnowledgeIndexError::Auth(AuthError::Denied).into());
         };

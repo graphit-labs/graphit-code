@@ -693,10 +693,6 @@ async fn capture_selection(
     let scope = project.scope;
     let corpus = index::local_corpus(scope)?;
     let branch = branch(project.version.lance_branch());
-    if !graphit_core::local_files::directory_exists(&corpus.path)? {
-        original.check()?;
-        return Ok(KnowledgeEmbeddingRead::NoCorpus);
-    };
     let before = || {
         original.check()?;
 
@@ -704,10 +700,12 @@ async fn capture_selection(
     };
     let uri = corpus.uri.clone();
     before()?;
-    let pin = BranchSnapshot::capture_observed(&uri, branch.as_deref(), None).await?;
+    let Some(source) =
+        index::open_local_index(&corpus, branch.as_deref(), &|| Ok(original.check()?)).await?
+    else {
+        return Ok(KnowledgeEmbeddingRead::NoCorpus);
+    };
     before()?;
-    index::semantic::dimensions(pin.schema())?;
-    let source = pin;
     let graphit_core::artifact_store::StoreOwner::Project { project_id } = scope.owner() else {
         return Err(index::KnowledgeIndexError::Auth(AuthError::Denied).into());
     };

@@ -359,29 +359,24 @@ pub async fn read_native_knowledge_reference_query(
     };
     let selected = project.version.lance_branch();
     let uri = corpus.uri.clone();
-    if !graphit_core::local_files::directory_exists(&corpus.path)
-        .map_err(KnowledgeIndexError::from)?
-    {
-        original.check().map_err(KnowledgeIndexError::from)?;
-        if query.outgoing_cursor.is_some() || query.incoming_cursor.is_some() {
-            return Err(KnowledgeReferenceQueryError::InvalidCursor);
-        }
-        return Ok(KnowledgeReferencesRead::NoCorpus);
-    };
     let before = || {
         original.check().map_err(KnowledgeIndexError::from)?;
 
         Ok(())
     };
     before()?;
-    let pin = crate::lance_branch_store::BranchSnapshot::capture_observed(
-        &uri,
+    let Some(pin) = index::open_local_index(
+        &corpus,
         (!selected.is_empty()).then_some(selected.as_str()),
-        None,
+        &before,
     )
-    .await
-    .map_err(KnowledgeIndexError::from)?;
-    index::semantic::dimensions(pin.schema())?;
+    .await?
+    else {
+        if query.outgoing_cursor.is_some() || query.incoming_cursor.is_some() {
+            return Err(KnowledgeReferenceQueryError::InvalidCursor);
+        }
+        return Ok(KnowledgeReferencesRead::NoCorpus);
+    };
     before()?;
     let generation = index::generation(&uri, &pin);
     let b = binding(

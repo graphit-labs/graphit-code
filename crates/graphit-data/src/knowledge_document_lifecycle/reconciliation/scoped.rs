@@ -114,30 +114,26 @@ pub async fn read_native_knowledge_source_origins(
     let project = index::check_read_project(original, read)?;
     let scope = project.scope;
     let corpus = index::local_corpus(scope)?;
-    if !graphit_core::local_files::directory_exists(&corpus.path)
-        .map_err(KnowledgeIndexError::from)?
-    {
-        return Ok(KnowledgeSourceOrigins::NoCorpus);
-    };
     let check = || -> Result<(), KnowledgeDocumentLifecycleError> {
         Ok(original.check().map_err(KnowledgeIndexError::from)?)
     };
     check()?;
     let uri = corpus.uri.clone();
     let branch = project.version.lance_branch();
-    let pin = stream::guarded(
-        BranchSnapshot::capture_observed(
-            &uri,
+    let Some(pin) = stream::guarded(
+        index::open_local_index(
+            &corpus,
             (!branch.is_empty()).then_some(branch.as_str()),
-            None,
+            &|| Ok(original.check()?),
         ),
         original,
         &check,
     )
-    .await?
-    .map_err(KnowledgeIndexError::from)?;
+    .await??
+    else {
+        return Ok(KnowledgeSourceOrigins::NoCorpus);
+    };
     check()?;
-    crate::knowledge_index::semantic::dimensions(pin.schema())?;
     let generation = index::generation(&uri, &pin);
     let mut scanner = pin.scan();
     scanner

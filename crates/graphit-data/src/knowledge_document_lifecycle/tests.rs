@@ -846,3 +846,85 @@ async fn republishing_a_legacy_origin_preserves_id_references_and_unrelated_rows
     ));
     Ok(())
 }
+
+/// A Create writes its fragments, and so the corpus directory, before it
+/// publishes Main. Every reader without a generation must answer no corpus for
+/// that state rather than fail to open a dataset without a manifest; this is
+/// what a version's watcher sees while another version's first publication runs.
+#[tokio::test]
+async fn readers_see_no_corpus_while_a_first_create_is_unpublished() -> Result<(), Box<dyn Error>> {
+    use crate::{knowledge_embeddings as e, knowledge_reference_query as r};
+    use crate::{knowledge_search as s, knowledge_sync_history as y};
+    use lance::dataset::{InsertBuilder, WriteMode, WriteParams};
+    let cancel = Cancellation::default();
+    let ctx = request(&cancel);
+    let f = Fixture::new(&ctx);
+    let read = f.principal();
+    let write = f.principal();
+    let corpus = index::local_corpus(&f.project)?;
+    InsertBuilder::new(corpus.uri.as_str())
+        .with_params(&WriteParams {
+            mode: WriteMode::Create,
+            ..Default::default()
+        })
+        .execute_uncommitted(vec![document_batch(&ctx, &write, managed_page())])
+        .await?;
+    assert!(corpus.path.join("data").is_dir());
+    assert!(!corpus.path.join("_versions").exists());
+
+    let snapshot = ctx.snapshot();
+    assert!(matches!(
+        read_native_knowledge_source_origins(snapshot, &read, read_limits()).await?,
+        KnowledgeSourceOrigins::NoCorpus
+    ));
+    assert!(matches!(
+        index::read_native_knowledge_index(snapshot, &read, read_limits()).await?,
+        index::KnowledgeIndexRead::NoCorpus
+    ));
+    assert!(matches!(
+        e::capture_knowledge_embedding_corpus(snapshot, &read, read_limits()).await?,
+        e::KnowledgeEmbeddingRead::NoCorpus
+    ));
+    assert!(
+        e::capture_native_knowledge_context(snapshot, &read)
+            .await?
+            .is_none()
+    );
+    assert!(matches!(
+        s::capture_native_knowledge_search(snapshot, &read, read_limits()).await?,
+        s::KnowledgeSearchRead::NoCorpus
+    ));
+    let history = y::KnowledgeSyncHistoryQuery {
+        limit: n(1),
+        cursor: None,
+    };
+    assert!(matches!(
+        y::read_native_knowledge_sync_history(snapshot, &read, history, read_limits()).await?,
+        y::KnowledgeSyncHistoryRead::NoCorpus
+    ));
+    let references = r::KnowledgeReferenceQuery {
+        outgoing: Some("a"),
+        incoming: None,
+        page_size: n(1),
+        outgoing_cursor: None,
+        incoming_cursor: None,
+    };
+    assert!(matches!(
+        r::read_native_knowledge_reference_query(snapshot, &read, references, read_limits())
+            .await?,
+        r::KnowledgeReferencesRead::NoCorpus
+    ));
+
+    // The first publication still creates Main over the unpublished fragments.
+    let rows = h::prepare(snapshot, &[managed_page()], &[], hlimits())?;
+    let first = index::publish_native_authored(snapshot, &write, &rows, write_limits())
+        .await?
+        .default;
+    let KnowledgeSourceOrigins::Published { generation, .. } =
+        read_native_knowledge_source_origins(snapshot, &read, read_limits()).await?
+    else {
+        panic!("published corpus is not observed")
+    };
+    assert_eq!(generation, first);
+    Ok(())
+}
