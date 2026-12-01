@@ -34,26 +34,37 @@ type Entry = {
 type Quiet = { instance: string; own: boolean; unreadable: boolean }
 
 /**
- * Live entries from every installation in the project, this installation's first. A session
- * reported by two installations (both hold the shared record) is listed once.
+ * Live entries from every installation in the project, this installation's first. Installations
+ * that share a Broker task store all report the same records, so a piece of work belongs to the
+ * online installation whose agents own it (or to this one when you own it), not to whichever
+ * installation listed it first. Work whose owner is not online is not live: it is left out when
+ * this installation reports it too (a shared record of someone who stopped), and otherwise stays
+ * with the installation that reports it (its own store).
  */
 function liveEntries(update: PresenceUpdate): { entries: Entry[]; quiet: Quiet[] } {
   const mine = update.viewer?.instance_id
   const instances = [...update.snapshot.instances].sort((a, b) => Number(b.instance_id === mine) - Number(a.instance_id === mine))
+  const online = new Set(instances.map((i) => i.instance_id))
+  const owners = new Map<string, string>()
+  for (const [instance, actor] of Object.entries(update.agents ?? {})) if (online.has(instance)) owners.set(actor, instance)
+  if (update.viewer && mine && online.has(mine)) owners.set(update.viewer.actor_id, mine)
+  const own = instances.find((i) => i.instance_id === mine)?.now.sections
+  const reportedHere = new Set([...(own?.sessions.items ?? []).map((s) => s.id), ...(own?.tasks.items ?? []).map((t) => t.id)])
+  const home = (id: string, owner: string, reporter: string) => owners.get(owner) ?? (reporter === mine || reportedHere.has(id) ? undefined : reporter)
+
   const seen = new Set<string>()
   const entries: Entry[] = []
-  const quiet: Quiet[] = []
   for (const instance of instances) {
-    const own = instance.instance_id === mine
     const { sessions, tasks } = instance.now.sections
-    const listed = entries.length
     for (const session of sessions.items) {
       if (seen.has(session.id)) continue
       seen.add(session.id)
+      const at = home(session.id, session.owner, instance.instance_id)
+      if (!at) continue
       entries.push({
         key: session.id,
-        instance: instance.instance_id,
-        own,
+        instance: at,
+        own: at === mine,
         owner: session.owner,
         session,
         tasks: tasks.items.filter((task) => task.session_id === session.id),
@@ -63,12 +74,18 @@ function liveEntries(update: PresenceUpdate): { entries: Entry[]; quiet: Quiet[]
     for (const task of tasks.items) {
       if (seen.has(task.id) || sessions.items.some((session) => session.id === task.session_id)) continue
       seen.add(task.id)
-      entries.push({ key: task.id, instance: instance.instance_id, own, owner: task.owner, tasks: [task], updated_at: task.updated_at })
-    }
-    if (entries.length === listed) {
-      quiet.push({ instance: instance.instance_id, own, unreadable: sessions.availability === 'failed' || tasks.availability === 'failed' })
+      const at = home(task.id, task.owner, instance.instance_id)
+      if (at) entries.push({ key: task.id, instance: at, own: at === mine, owner: task.owner, tasks: [task], updated_at: task.updated_at })
     }
   }
+  entries.sort((a, b) => Number(b.own) - Number(a.own))
+  const quiet = instances
+    .filter((instance) => !entries.some((entry) => entry.instance === instance.instance_id))
+    .map(({ instance_id, now: { sections } }) => ({
+      instance: instance_id,
+      own: instance_id === mine,
+      unreadable: sections.sessions.availability === 'failed' || sections.tasks.availability === 'failed',
+    }))
   return { entries, quiet }
 }
 

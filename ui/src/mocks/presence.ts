@@ -4,12 +4,16 @@ import { fail, projectOf, type Body } from './util'
 
 /*
  * Broker presence (browser_auth/now.rs): `POST /api/now/web/subscribe` streams one JSON line
- * per snapshot. This installation publishes its own agents' session; a second installation, a
- * teammate's, works on another. Tests drive the open streams through `presence`.
+ * per snapshot. The installations share the project's Broker task store, so each one that can
+ * read it reports every record in progress: this installation's agents' session, a teammate's
+ * (whose installation may stop while the record stays in progress), and a stale one of an
+ * installation that is gone. Tests drive the open streams through `presence`.
  */
 export const INSTANCE = { mine: '01JF2K7M9P3Q5R7S9T1V3W5X7Y', teammate: '01JF2K8N0Q4R6S8T0V2W4X6Y8Z', idle: '01JF2K9P1R5S7T9V1W3X5Y7Z9A' }
 export const TEAMMATE_AGENTS = '01JB4QR5T8Y1U4I7O0P3A6S9DF'
 export const TEAMMATE_SESSION = { id: '01JDA1B2C3D4E5F6G7H8J9K0MN', task: '01JDA1C3D4E5F6G7H8J9K0M1NP' }
+/** The agents of an installation that is no longer online; their session stayed in progress. */
+const GONE_AGENTS = '01JB4QS6V9Z2X5C8B1N4M7Q0WE'
 
 const section = <T,>(items: T[]) => ({ availability: 'available', items, total: items.length, has_more: false, error: null })
 const failed = { availability: 'failed', items: [], total: null, has_more: null, error: 'unavailable' }
@@ -34,29 +38,24 @@ const streams = new Set<ReadableStreamDefaultController<Uint8Array>>()
 
 function snapshot(body: Body) {
   const project = projectOf(body)
+  // The shared store: what every installation that can read it reports.
+  const sessions = [
+    { id: SESSION.ui, title: 'New web UI for graphit-code', owner: ACTOR.claude, updated_at: ns(4), completed_tasks: 3, total_tasks: 6 },
+    { id: TEAMMATE_SESSION.id, title: 'Courier ETA estimates', owner: TEAMMATE_AGENTS, updated_at: ns(1), completed_tasks: 1, total_tasks: 3 },
+    { id: '01JDA2D4E5F6G7H8J9K0M1N2PQ', title: 'Stale warehouse import', owner: GONE_AGENTS, updated_at: ns(9), completed_tasks: 0, total_tasks: 2 },
+  ]
+  const tasks = [{ id: TEAMMATE_SESSION.task, session_id: TEAMMATE_SESSION.id, title: 'Cap surge pricing per zone', owner: TEAMMATE_AGENTS, updated_at: ns(1) }]
   const instances = [
-    instance(
-      INSTANCE.mine,
-      [{ id: SESSION.ui, title: 'New web UI for graphit-code', owner: ACTOR.claude, updated_at: ns(4), completed_tasks: 3, total_tasks: 6 }],
-      [],
-    ),
-    ...(state.teammate
-      ? [
-          instance(
-            INSTANCE.teammate,
-            [{ id: TEAMMATE_SESSION.id, title: 'Courier ETA estimates', owner: TEAMMATE_AGENTS, updated_at: ns(1), completed_tasks: 1, total_tasks: 3 }],
-            [{ id: TEAMMATE_SESSION.task, session_id: TEAMMATE_SESSION.id, title: 'Cap surge pricing per zone', owner: TEAMMATE_AGENTS, updated_at: ns(1) }],
-          ),
-        ]
-      : []),
-    // A third installation is online with nothing in progress.
-    instance(INSTANCE.idle, [], [], state.idleUnreadable),
+    instance(INSTANCE.mine, sessions, tasks),
+    ...(state.teammate ? [instance(INSTANCE.teammate, sessions, tasks)] : []),
+    // A third installation is online with nothing of its own in progress.
+    instance(INSTANCE.idle, sessions, tasks, state.idleUnreadable),
   ].map((i) => ({ ...i, now: { ...i.now, project_id: project } }))
   return {
     selection: body.selection,
     snapshot: { type: 'snapshot', project_id: project, instances },
     viewer: { instance_id: INSTANCE.mine, actor_id: ACTOR.human },
-    agents: { [INSTANCE.mine]: ACTOR.claude, [INSTANCE.teammate]: TEAMMATE_AGENTS },
+    agents: { [INSTANCE.mine]: ACTOR.claude, ...(state.teammate ? { [INSTANCE.teammate]: TEAMMATE_AGENTS } : {}), [INSTANCE.idle]: '01JB4QT7W0A3S6D9F2G5H8J1KR' },
   }
 }
 
