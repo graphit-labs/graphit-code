@@ -48,6 +48,9 @@ pub struct Reply {
     pub state: State,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_url: Option<String>,
+    /// Problems the daemon keeps serving through, such as a rejected Broker inventory publish.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<String>,
 }
 
 impl Reply {
@@ -60,6 +63,7 @@ impl Reply {
                 State::Running
             },
             ui_url: None,
+            problems: Vec::new(),
         }
     }
 }
