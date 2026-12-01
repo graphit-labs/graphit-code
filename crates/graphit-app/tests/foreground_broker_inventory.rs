@@ -19,10 +19,9 @@ use graphit_core::{
     project_paths::{InstallationPaths, ProjectPaths},
 };
 use graphit_daemon::{
-    broker_inventory::OwnInventoryPublicationFailure,
     maintained_inventory::MaintainedProjectVersions, project_bootstrap::ProjectBootstrapInput,
 };
-use graphit_http::client::{NetworkEffect, NetworkError};
+use graphit_http::client::NetworkError;
 use graphit_hub::{
     NativeBinding,
     policy::{HubResourcePolicy, RequestContext, ResourceSetting},
@@ -280,15 +279,6 @@ fn broker_kind(endpoint: &str) -> ProviderKind {
         }),
     }
 }
-fn publication(failure: &ForegroundFailure) -> &OwnInventoryPublicationFailure {
-    failure
-        .error
-        .get_ref()
-        .unwrap()
-        .downcast_ref()
-        .expect("actual typed publication cause")
-}
-
 #[tokio::test]
 async fn exact_absence_no_active_and_local_without_broker_use_real_local_startup() {
     for mode in 0..3 {
@@ -435,7 +425,7 @@ fn rejecting_broker(
 }
 
 #[tokio::test]
-async fn rejected_native_publication_retains_cleanup_owner() {
+async fn rejected_native_publication_keeps_serving_reports_status_and_retains_cleanup_owner() {
     let f = Fixture::new();
     let cancel = Cancellation::default();
     let original = f.request(&cancel);
@@ -468,24 +458,41 @@ async fn rejected_native_publication_retains_cleanup_owner() {
     };
     // auth.json is trusted as written at login; the Broker, not the daemon, judges the token.
     f.profile(kind, credentials, "fixture-user", &original);
-    let mut failure = f.start("", &original).await.err().unwrap();
-    assert!(matches!(
-        publication(&failure),
-        OwnInventoryPublicationFailure::Remote {
-            code,
-            effect: NetworkEffect::MayHaveApplied,
-        } if code == "unauthenticated"
-    ));
-    assert!(!f.core(&original).is_empty());
-    failure.owner.take().unwrap().shutdown().await.unwrap();
-    f.cleaned();
-    let mut again = f.start("", &original).await.err().unwrap();
-    assert!(matches!(
-        publication(&again),
-        OwnInventoryPublicationFailure::Remote { code, .. } if code == "unauthenticated"
-    ));
-    again.owner.take().unwrap().shutdown().await.unwrap();
-    f.cleaned();
+    // A rejected publish does not stop the daemon: it serves, reports the problem in Status
+    // and still owns cleanup, on every start.
+    for _ in 0..2 {
+        let source = match f.start("", &original).await {
+            Ok(source) => source,
+            Err(failure) => panic!("startup must keep serving: {}", failure.error),
+        };
+        assert!(!f.core(&original).is_empty());
+        let address = graphit_app::source_entry::address(&f.paths, &original)
+            .await
+            .unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let status = graphit_app::daemon_control::request(
+            &f.paths,
+            address,
+            &client,
+            &original,
+            graphit_app::daemon_control::Operation::Status,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            status
+                .problems
+                .iter()
+                .any(|problem| problem.starts_with("Broker inventory publish failed")),
+            "{:?}",
+            status.problems
+        );
+        if let Err(failure) = source.shutdown().await {
+            panic!("shutdown failed: {}", failure.error);
+        }
+        f.cleaned();
+    }
     stop.store(true, Ordering::Release);
     let publications: Vec<_> = server
         .join()
