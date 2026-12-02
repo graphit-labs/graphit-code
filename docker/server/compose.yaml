@@ -57,7 +57,9 @@ services:
   # key, indexes every marked branch and publishes it to the Hub. No listener, UI or MCP.
   # It signs in to the Broker with its service credential (`graphit login
   # --service-credential-file /run/secrets/graphit-worker-credential`), whose identity holds
-  # `indexing:work`; each job then signs in with its own job token.
+  # `indexing:work`; each job then signs in with its own job token. Without Docker it indexes
+  # with the native AST only; compose.scip.yaml gives it the host's Docker socket for the SCIP
+  # images (docs/guides/indexing-workers.md#scip).
   graphit-worker:
     image: ${CODE_IMAGE:-ghcr.io/graphit-labs/graphit-code:latest}
     restart: unless-stopped

@@ -187,18 +187,6 @@ fn worker_with(root: &Path, endpoint: &str, graphit: PathBuf) -> Arc<Worker> {
         cache: limits.clone(),
         https: None,
         ca_file: None,
-        scip: super::sandbox::ScipSettings {
-            mode: super::sandbox::SandboxMode::Auto,
-            docker_host: Some("unix:///nonexistent/docker.sock".into()),
-            image_repository: "ghcr.io/graphit-labs/graphit-scip".into(),
-            version: "v1".into(),
-            pull: "never".into(),
-            memory_bytes: 1 << 30,
-            cpus: 1,
-            pids: 64,
-            tmpfs_bytes: 1 << 30,
-            timeout: Duration::from_secs(60),
-        },
     };
     Arc::new(Worker {
         cache: Cache::new(&work_dir, limits, git).unwrap(),
@@ -209,8 +197,6 @@ fn worker_with(root: &Path, endpoint: &str, graphit: PathBuf) -> Arc<Worker> {
         environment: vec![("PATH".into(), path)],
         home: root.into(),
         docker: None,
-        sandbox: std::sync::Mutex::new(None),
-        reregister: std::sync::atomic::AtomicBool::new(false),
     })
 }
 
@@ -267,7 +253,6 @@ fn job(kind: &str, origin: &Path, branch: Option<&str>, commit: Option<&str>) ->
             author: "graphit-indexer".into(),
             retain: 3,
             publish: true,
-            scip: false,
             alias: None,
         }),
         token: (kind != "probe" && kind != "scan").then(|| "gb_ij_token".into()),
@@ -536,28 +521,83 @@ async fn gc_purges_only_its_branch_and_reports_kept_snapshots() {
     assert!(std::fs::read_dir(&jobs).map_or(true, |mut d| d.next().is_none()));
 }
 
+/// A job daemon gets `docker` (and the worker's Docker and AST settings) exactly when the
+/// worker's Docker answers, so it indexes like the client: SCIP images first, else native.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn scip_jobs_fail_without_a_sandbox_and_never_run_unconfined() {
+async fn a_job_gets_docker_only_when_the_workers_docker_answers() {
+    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    let (origin, main, _) = origin(dir.path());
     let fake = Arc::new(Fake::default());
-    let endpoint = broker(fake.clone()).await;
-    let worker = worker_with(dir.path(), &endpoint, fake_graphit(dir.path()));
-    let mut index = job("index", &origin, Some("main"), Some(&main));
-    index.publication.as_mut().unwrap().scip = true;
+    let endpoint = broker(fake).await;
+    let mut worker = Arc::into_inner(worker(dir.path(), &endpoint)).unwrap();
+    let docker = dir.path().join("docker");
+    let seen = dir.path().join("docker-env");
+    std::fs::write(
+        &docker,
+        format!(
+            "#!/bin/sh\nenv > {seen}\n[ \"$DOCKER_HOST\" = unix:///run/gt-docker.sock ] || exit 1\n\
+             [ \"$*\" = 'version --format {{{{.Server.Version}}}}' ] && echo 27.1.1\n",
+            seen = seen.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    worker.environment.extend([
+        ("DOCKER_HOST".into(), "unix:///run/gt-docker.sock".into()),
+        ("GRAPHIT_AST_SCIP_PULL_POLICY".into(), "never".into()),
+        (
+            "GRAPHIT_AST__SCIP__IMAGE_REPOSITORY".into(),
+            "registry.example/graphit-scip".into(),
+        ),
+        ("GRAPHIT_INDEXING__RUN_JOBS".into(), "true".into()),
+        ("SECRET_TOKEN".into(), "x".into()),
+    ]);
+
+    // No `docker` on the worker's PATH: native only.
+    assert!(worker.docker().await.is_none());
+    worker.docker = Some(docker.clone());
     assert_eq!(
-        worker
-            .run_job(index, Cancellation::default())
-            .await
-            .as_deref(),
-        Some("scip_sandbox_unavailable")
+        worker.docker().await,
+        Some((docker.clone(), "27.1.1".into()))
     );
-    // Nothing was fetched or started for it.
-    assert!(!dir.path().join("calls").exists());
+    let env = std::fs::read_to_string(&seen).unwrap();
+    assert!(!env.contains("SECRET_TOKEN"), "{env}");
+
+    let job_dir = dir.path().join("job");
+    let bin = worker.job_path(&job_dir, Some(&docker)).unwrap();
+    assert_eq!(std::fs::read_link(bin.join("docker")).unwrap(), docker);
+    let env = worker.job_environment(&job_dir.join("state"), &bin, true);
+    let get = |name: &str| {
+        env.iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.to_str().unwrap().to_owned())
+    };
+    assert_eq!(
+        get("DOCKER_HOST").as_deref(),
+        Some("unix:///run/gt-docker.sock")
+    );
+    assert_eq!(
+        get("GRAPHIT_AST_SCIP_PULL_POLICY").as_deref(),
+        Some("never")
+    );
+    assert_eq!(
+        get("GRAPHIT_AST__SCIP__IMAGE_REPOSITORY").as_deref(),
+        Some("registry.example/graphit-scip")
+    );
+    assert_eq!(get("GRAPHIT_INDEXING__RUN_JOBS"), None);
+    assert_eq!(get("SECRET_TOKEN"), None);
+
+    // A Docker that does not answer (no daemon, no socket) leaves the job without `docker`.
+    worker.environment.retain(|(k, _)| k != "DOCKER_HOST");
+    assert!(worker.docker().await.is_none());
+    let other = dir.path().join("other");
+    let bin = worker.job_path(&other, None).unwrap();
+    assert!(!bin.join("docker").exists());
+    let env = worker.job_environment(&other.join("state"), &bin, false);
     assert!(
-        !dir.path()
-            .join("work_dir/cache/01J9ZQ6M3V8Y5G2K7T4R1N0REP.git")
-            .exists()
+        !env.iter()
+            .any(|(k, _)| k.to_str().unwrap().starts_with("DOCKER_"))
     );
 }
 

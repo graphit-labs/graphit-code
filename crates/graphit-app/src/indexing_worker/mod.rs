@@ -11,14 +11,13 @@
 //! the worker's own token ([`git`]). Each repository has a bare clone in the worker's cache
 //! ([`cache`]). An `index` job indexes a checkout of the job's commit, on its branch, with
 //! the daemon's own pipeline in an isolated installation and publishes with the job's token
-//! ([`index_run`]). Repositories with SCIP on are indexed only by workers with a sandbox
-//! ([`sandbox`]).
+//! ([`index_run`]), like the client on a developer's machine: the Graphit SCIP images
+//! through Docker when the worker has it, otherwise (or when an image fails) the native AST.
 mod broker;
 mod cache;
 pub mod git;
 mod index_run;
 mod jobs;
-pub mod sandbox;
 #[cfg(test)]
 mod tests;
 pub mod wire;
@@ -62,16 +61,6 @@ pub const CONFIG_KEYS: &[&str] = &[
     "indexing.https.username",
     "indexing.https.hosts",
     "indexing.https.ca_file",
-    "indexing.scip.sandbox",
-    "indexing.scip.docker_host",
-    "indexing.scip.image_repository",
-    "indexing.scip.version",
-    "indexing.scip.pull",
-    "indexing.scip.memory",
-    "indexing.scip.cpus",
-    "indexing.scip.pids",
-    "indexing.scip.tmpfs_size",
-    "indexing.scip.timeout",
 ];
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -165,7 +154,6 @@ pub struct WorkerSettings {
     pub cache: CacheLimits,
     pub https: Option<HttpsSettings>,
     pub ca_file: Option<PathBuf>,
-    pub scip: sandbox::ScipSettings,
 }
 
 /// `indexing.https.*`: one token, sent only to `hosts`.
@@ -235,33 +223,6 @@ impl WorkerSettings {
             }
             None => None,
         };
-        let scip = sandbox::ScipSettings {
-            mode: sandbox::SandboxMode::parse(text(config, "indexing.scip.sandbox")?.as_deref())?,
-            docker_host: text(config, "indexing.scip.docker_host")?,
-            image_repository: text(config, "indexing.scip.image_repository")?
-                .unwrap_or_else(|| "ghcr.io/graphit-labs/graphit-scip".into()),
-            version: text(config, "indexing.scip.version")?.unwrap_or_else(|| "v1".into()),
-            pull: match text(config, "indexing.scip.pull")?.as_deref() {
-                None => "missing".into(),
-                Some(pull @ ("missing" | "never" | "always")) => pull.into(),
-                Some(_) => {
-                    return Err(invalid(
-                        "indexing.scip.pull must be missing, never or always",
-                    ));
-                }
-            },
-            memory_bytes: bytes(config, "indexing.scip.memory", 4 << 30)?,
-            cpus: config
-                .get::<u32>(&key("indexing.scip.cpus")?)?
-                .unwrap_or(2)
-                .clamp(1, 256),
-            pids: config
-                .get::<u64>(&key("indexing.scip.pids")?)?
-                .unwrap_or(1024)
-                .clamp(16, 1 << 20),
-            tmpfs_bytes: bytes(config, "indexing.scip.tmpfs_size", 4 << 30)?,
-            timeout: duration(config, "indexing.scip.timeout", Duration::from_secs(1800))?,
-        };
         let settings = Self {
             broker_endpoint,
             credential,
@@ -302,7 +263,6 @@ impl WorkerSettings {
             },
             ca_file: text(config, "indexing.https.ca_file")?.map(path),
             https,
-            scip,
         };
         Ok(Some(settings))
     }
@@ -397,12 +357,8 @@ pub struct Worker {
     /// The worker's own environment, from which job daemons get `PATH`.
     pub(crate) environment: Vec<(OsString, OsString)>,
     pub(crate) home: PathBuf,
-    /// `docker`, when on `PATH`: SCIP runs only through it, in the sandbox.
+    /// `docker`, when on `PATH`: jobs run the SCIP images through it while it answers.
     pub(crate) docker: Option<PathBuf>,
-    /// The sandbox found at the last registration.
-    pub(crate) sandbox: std::sync::Mutex<Option<&'static str>>,
-    /// Set when the sandbox went away: the worker registers again without it.
-    pub(crate) reregister: std::sync::atomic::AtomicBool,
 }
 
 impl Worker {
@@ -467,31 +423,7 @@ impl Worker {
             environment,
             home,
             docker,
-            sandbox: std::sync::Mutex::new(None),
-            reregister: std::sync::atomic::AtomicBool::new(false),
         })
-    }
-    /// The SCIP sandbox available now, if any; remembered for the next registration.
-    pub(crate) async fn detect_sandbox(&self) -> Option<&'static str> {
-        let path = self.cache.git().path.clone();
-        let inherited = self
-            .environment
-            .iter()
-            .find(|(k, _)| k == "DOCKER_HOST")
-            .map(|(_, v)| v.clone());
-        let env = self
-            .settings
-            .scip
-            .docker_environment(&path, &self.home, inherited.as_ref());
-        let found = self.settings.scip.detect(self.docker.as_ref(), &env).await;
-        if let Ok(mut sandbox) = self.sandbox.lock() {
-            if *sandbox != found {
-                self.reregister
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-            *sandbox = found;
-        }
-        found
     }
     pub fn id(&self) -> &str {
         &self.id
@@ -533,9 +465,6 @@ impl Worker {
     }
 
     async fn register(&self, active: u32, last_error: Option<String>) -> Result<(), BrokerError> {
-        let scip_sandbox = self.detect_sandbox().await;
-        self.reregister
-            .store(false, std::sync::atomic::Ordering::Relaxed);
         let registration = WorkerRegistration {
             hostname: hostname(),
             code_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -550,7 +479,6 @@ impl Worker {
                 .iter()
                 .map(|host| host.to_ascii_lowercase())
                 .collect(),
-            scip_sandbox: scip_sandbox.map(str::to_owned),
         };
         self.broker.register(&self.id, &registration).await
     }
@@ -567,13 +495,6 @@ impl Worker {
                 break;
             }
             while running.try_join_next().is_some() {}
-            if registered
-                && self
-                    .reregister
-                    .swap(false, std::sync::atomic::Ordering::Relaxed)
-            {
-                registered = false;
-            }
             if !registered {
                 match self
                     .register(

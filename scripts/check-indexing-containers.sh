@@ -11,9 +11,10 @@
 #   branch/default, GitLab-signed pushes, retention, a reset that only moves `latest`, a deleted
 #   branch that is retired, secret rotation with its grace window, payload collection after the
 #   grace, worker health and host routing; an HTTPS repository with a same-host submodule (and
-#   one on another host, skipped) as a partial clone; optionally a SCIP repository that waits
-#   for a sandboxed worker and is then indexed in a rootless Docker daemon; and a deletion that
-#   retires every branch before the repository goes.
+#   one on another host, skipped) as a partial clone, all by a worker whose Docker does not
+#   answer (native AST only); optionally the worker restarted with Docker indexing a Go
+#   repository with SCIP, like a client; and a deletion that retires every branch before the
+#   repository goes.
 #
 # Usage:
 #   BROKER_BIN=/path/to/graphit-broker GRAPHIT_BIN=/path/to/graphit \
@@ -26,9 +27,8 @@
 #                      serves embeddings, as index jobs embed Knowledge and AST through it;
 #                      without it the Broker embeds through a fake OpenAI-compatible upstream
 #                      on loopback (deterministic vectors)
-#   SCIP_DOCKER_HOST   a rootless Docker daemon (DOCKER_HOST form) holding the image
-#   SCIP_IMAGES        `<SCIP_IMAGES>-go:<SCIP_VERSION>`, a Graphit SCIP Go image built from
-#   SCIP_VERSION       graphit-scip (with GRAPHIT_SCIP_WORKSPACE=copy); all three run the SCIP part
+#   SCIP_IMAGES        `<SCIP_IMAGES>-go:<SCIP_VERSION>`, a Graphit SCIP Go image in the local
+#   SCIP_VERSION       Docker (for example built from graphit-scip); both run the SCIP part
 #   KEEP=1             keep the containers, images, processes and WORK for inspection
 #
 # Only containers and images named gt-idx-* are created and removed. Ports (loopback only):
@@ -174,10 +174,11 @@ g() { git -c user.name=t -c user.email=t@example.invalid -c init.defaultBranch=m
 SRC=$WORK/src
 g init -q "$SRC"
 mkdir -p "$SRC/.graphit" "$SRC/docs" "$SRC/src"
-# The marker names a SCIP image and a hook: a job must ignore both.
+# The marker has a hook, which a job never installs, and a setting a job never takes (the job
+# installation's own modules).
 cat > "$SRC/.graphit/project.json" <<EOF
 {"id":"$PROJECT","name":"demo","ephemeral":false,
- "settings":{"ast.scip.parsers":".rs=gt-idx-must-not-run/scip:1","knowledge.docs_dir":"docs"},
+ "settings":{"knowledge.docs_dir":"docs","modules.memory":true},
  "githooks":{"pre-commit":["sh -c 'touch /tmp/gt-idx-hook-ran'"]}}
 EOF
 printf '# Demo\n\nThe demo service.\n' > "$SRC/README.md"
@@ -471,18 +472,20 @@ graphit config set --global indexing.https.token_file "$WORK/worker/git-token" >
 graphit config set --global indexing.https.hosts "[\"127.0.0.1:$HTTPS_PORT\"]" >/dev/null
 graphit config set --global indexing.https.ca_file "$TLS/ca.pem" >/dev/null
 graphit config set --global daemon.mode worker >/dev/null
-# The worker's `docker` records every call, so the walk can check the sandbox's options.
+# The worker's `docker` records every call. First it reaches no Docker daemon (as a worker
+# image without the Docker socket): jobs index with the native AST only.
 mkdir -p "$WORK/bin"
 REAL_DOCKER=$(command -v docker)
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> %s\nexec %s "$@"\n' "$WORK/docker-calls.log" "$REAL_DOCKER" \
-  > "$WORK/bin/docker"
-chmod 0755 "$WORK/bin/docker"
+docker_shim() {
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> %s\n%sexec %s "$@"\n' "$WORK/docker-calls.log" "$1" \
+    "$REAL_DOCKER" > "$WORK/bin/docker"
+  chmod 0755 "$WORK/bin/docker"
+}
+docker_shim "DOCKER_HOST=unix://$WORK/no-docker.sock "
 start_worker() {
   PATH="$WORK/bin:$PATH" "$GRAPHIT_BIN" --non-interactive daemon --worker >> "$WORK/worker.log" 2>&1 &
   WORKER_PID=$!
 }
-# First without a sandbox: Docker here is the default (rootful) daemon.
-graphit config set --global indexing.scip.sandbox auto >/dev/null
 start_worker
 for _ in $(seq 60); do
   admin GET /admin/api/v1/indexing/workers > "$WORK/out"
@@ -565,7 +568,12 @@ sys.exit(0 if d["id"]=="branch/default" and d["components"] else "bad alias root
 NAME=$(mc cat "gt/graphit-hub/graphit/v1/projects/$PROJECT/hub/metadata/project.json" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["project"]["name"])')
 expect "$NAME" demo "only the default branch names the project"
 [ ! -e /tmp/gt-idx-hook-ran ] || fail "a repository hook ran"
-docker ps -a --format '{{.Image}}' | grep -q gt-idx-must-not-run && fail "a repository's SCIP image ran"
+index_log "$WORK/repo.json" "$WORK/demo-log.txt"
+grep -q "no Docker: native AST only" "$WORK/demo-log.txt" || fail "no native-only line: $(cat "$WORK/demo-log.txt")"
+grep -q "AST SCIP" "$WORK/demo-log.txt" && fail "SCIP ran without Docker: $(cat "$WORK/demo-log.txt")"
+grep -q '^run ' "$WORK/docker-calls.log" && fail "a container ran without Docker"
+grep -q '^version ' "$WORK/docker-calls.log" || fail "the worker never asked Docker"
+echo "without Docker: $(grep -c '^version ' "$WORK/docker-calls.log") version probes, no container; job log says native AST only"
 
 # A GitLab signed push: base64 HMAC-SHA256 of `{id}.{timestamp}.{body}`.
 push_hook() {
@@ -654,7 +662,7 @@ sys.exit(0 if gc and all(j["result"]["purged"] for j in gc) else "no gc job: %s"
 
 say "an HTTPS repository with a submodule, as a partial clone"
 HTTPS_URL="https://127.0.0.1:$HTTPS_PORT/git/app.git"
-admin POST /admin/api/v1/repositories "{\"name\":\"app\",\"url\":\"$HTTPS_URL\",\"options\":{\"scip\":false,\"submodules\":true,\"partial_clone\":true}}" > "$WORK/out"
+admin POST /admin/api/v1/repositories "{\"name\":\"app\",\"url\":\"$HTTPS_URL\",\"options\":{\"submodules\":true,\"partial_clone\":true}}" > "$WORK/out"
 expect "$(field status < "$WORK/out")" 201 "register the HTTPS repository"
 APP_REPO=$(field body.repository.id < "$WORK/out")
 for _ in $(seq 120); do
@@ -690,69 +698,38 @@ ls -d "$CACHE/${APP_REPO}s"*.git >/dev/null || fail "no clone of the submodule"
 grep -q "$GIT_TOKEN" "$WORK/worker.log" "$WORK/broker.log" && fail "the HTTPS token reached a log"
 expect "$(catalog ast branch/main "$APP_PROJECT")" "latest=${APP_SHA:0:12} versions=${APP_SHA:0:12}" "the HTTPS repository's AST"
 
-if [ -n "${SCIP_DOCKER_HOST:-}" ] && [ -n "${SCIP_IMAGES:-}" ] && [ -n "${SCIP_VERSION:-}" ]; then
-  say "SCIP: a repository with SCIP on waits for a sandboxed worker"
-  DOCKER_HOST=$SCIP_DOCKER_HOST docker info --format '{{json .SecurityOptions}}' | grep -q name=rootless \
-    || fail "SCIP_DOCKER_HOST is not a rootless Docker daemon"
-  DOCKER_HOST=$SCIP_DOCKER_HOST docker image inspect "$SCIP_IMAGES-go:$SCIP_VERSION" >/dev/null \
-    || fail "no image $SCIP_IMAGES-go:$SCIP_VERSION in the rootless daemon"
-  admin GET /admin/api/v1/indexing/workers > "$WORK/out"
-  expect "$(field body.workers.0.scip_sandbox < "$WORK/out")" None "the rootful default daemon is no sandbox"
+if [ -n "${SCIP_IMAGES:-}" ] && [ -n "${SCIP_VERSION:-}" ]; then
+  say "SCIP: the worker restarts with Docker and indexes a Go repository like a client"
+  docker image inspect "$SCIP_IMAGES-go:$SCIP_VERSION" >/dev/null \
+    || fail "no image $SCIP_IMAGES-go:$SCIP_VERSION in the local Docker"
+  kill -TERM "$WORKER_PID"; wait "$WORKER_PID" 2>/dev/null || true
+  docker_shim ""
+  : > "$WORK/docker-calls.log"
+  # The operator's mirror and pull policy reach jobs through the worker's environment; the tag
+  # comes from the repository's own project settings, which the job honours like a client.
+  GRAPHIT_AST__SCIP__IMAGE_REPOSITORY=$SCIP_IMAGES GRAPHIT_AST_SCIP_PULL_POLICY=never start_worker
   GO=$WORK/scipdemo && g init -q "$GO" && mkdir -p "$GO/.graphit"
   SCIP_PROJECT=01KCHECK0000000000000000P3
-  printf '{"id":"%s","name":"scipdemo","ephemeral":false}\n' "$SCIP_PROJECT" > "$GO/.graphit/project.json"
+  printf '{"id":"%s","name":"scipdemo","ephemeral":false,"settings":{"ast.scip.version":"%s"}}\n' \
+    "$SCIP_PROJECT" "$SCIP_VERSION" > "$GO/.graphit/project.json"
   printf 'module example.com/scipdemo\n\ngo 1.22\n' > "$GO/go.mod"
   printf 'package scipdemo\n\n// GtScipMarker is indexed by scip-go.\nfunc GtScipMarker() int { return helper() + 1 }\n\nfunc helper() int { return 41 }\n' > "$GO/demo.go"
   g -C "$GO" add -A && g -C "$GO" commit -qm go
   GO_SHA=$(git -C "$GO" rev-parse HEAD)
   git clone -q --bare "$GO" "$WORK/srv/git/scipdemo.git"
-  admin POST /admin/api/v1/repositories "{\"name\":\"scipdemo\",\"url\":\"ssh://git@127.0.0.1:$SSH_PORT/srv/git/scipdemo.git\",\"options\":{\"scip\":true,\"submodules\":false,\"partial_clone\":false}}" > "$WORK/out"
-  expect "$(field status < "$WORK/out")" 201 "register the SCIP repository"
+  admin POST /admin/api/v1/repositories "{\"name\":\"scipdemo\",\"url\":\"ssh://git@127.0.0.1:$SSH_PORT/srv/git/scipdemo.git\"}" > "$WORK/out"
+  expect "$(field status < "$WORK/out")" 201 "register the Go repository"
   SCIP_REPO=$(field body.repository.id < "$WORK/out")
   for _ in $(seq 120); do
     admin GET "/admin/api/v1/repositories/$SCIP_REPO" > "$WORK/scip.json"
     [ "$(field body.repository.status < "$WORK/scip.json")" = awaiting_confirmation ] && break; sleep 1
   done
   admin PUT "/admin/api/v1/repositories/$SCIP_REPO/project" "{\"id\":\"$SCIP_PROJECT\",\"name\":\"scipdemo\"}" > /dev/null
-  # The scan runs; the index job waits, never leased by a worker without a sandbox.
-  for _ in $(seq 60); do
-    admin GET "/admin/api/v1/repositories/$SCIP_REPO" > "$WORK/scip.json"
-    python3 -I -c 'import json,sys
-j=json.load(open(sys.argv[1]))["body"]["jobs"]
-sys.exit(0 if any(x["kind"]=="index" and x["state"]=="queued" for x in j) and not any(x["kind"]=="scan" and x["state"]!="succeeded" for x in j) else 1)' "$WORK/scip.json" && break
-    sleep 2
-  done
-  sleep 25
-  admin GET "/admin/api/v1/repositories/$SCIP_REPO" > "$WORK/scip.json"
-  python3 -I -c 'import json,sys
-j=json.load(open(sys.argv[1]))["body"]["jobs"]
-idx=[x for x in j if x["kind"]=="index"]
-sys.exit(0 if idx and all(x["state"]=="queued" and x["attempts"]==0 for x in idx) else "the SCIP job was leased: %s" % idx)' "$WORK/scip.json"
-  [ ! -s "$WORK/docker-calls.log" ] || ! grep -q '^run ' "$WORK/docker-calls.log" || fail "a container ran without a sandbox"
-
-  say "SCIP: the worker restarts with the rootless daemon"
-  kill -TERM "$WORKER_PID"; wait "$WORKER_PID" 2>/dev/null || true
-  graphit config set --global indexing.scip.docker_host "$SCIP_DOCKER_HOST" >/dev/null
-  graphit config set --global indexing.scip.image_repository "$SCIP_IMAGES" >/dev/null
-  graphit config set --global indexing.scip.version "$SCIP_VERSION" >/dev/null
-  graphit config set --global indexing.scip.pull never >/dev/null
-  graphit config set --global indexing.scip.memory 2GiB >/dev/null
-  graphit config set --global indexing.scip.timeout 10m >/dev/null
-  : > "$WORK/worker.started"
-  start_worker
-  LIMITS=$(DOCKER_HOST=$SCIP_DOCKER_HOST docker info --format '{{.MemoryLimit}} {{.PidsLimit}} {{.CPUCfsQuota}}')
-  if [ "$LIMITS" = "true true true" ]; then
-  say "SCIP: the rootless daemon enforces limits; the worker indexes in the sandbox"
-  for _ in $(seq 60); do
-    admin GET /admin/api/v1/indexing/workers > "$WORK/out"
-    [ "$(field body.workers.0.scip_sandbox < "$WORK/out")" = rootless ] && break; sleep 1
-  done
-  expect "$(field body.workers.0.scip_sandbox < "$WORK/out")" rootless "the worker declares its rootless sandbox"
   for _ in $(seq 300); do
     admin GET "/admin/api/v1/repositories/$SCIP_REPO" > "$WORK/scip.json"
     python3 -I -c 'import json,sys
-j=json.load(open(sys.argv[1]))["body"]["jobs"]
-sys.exit(0 if not any(x["state"] in ("queued","leased") for x in j) else 1)' "$WORK/scip.json" && break
+d=json.load(open(sys.argv[1]))["body"]
+sys.exit(0 if d["branches"] and not any(x["state"] in ("queued","leased") for x in d["jobs"]) else 1)' "$WORK/scip.json" && break
     sleep 2
   done
   index_log "$WORK/scip.json" "$WORK/scip-log.txt"
@@ -762,59 +739,22 @@ d = json.load(open(sys.argv[1]))["body"]
 main = [b for b in d["branches"] if b["name"] == "main"][0]
 assert main["status"] == "indexed" and main["indexed_sha"] == sys.argv[2], main
 log = open(sys.argv[4]).read()
-assert "SCIP in the rootless sandbox" in log, log
+assert "SCIP images first, native AST as fallback" in log, log
 assert "AST SCIP go: Docker" in log and sys.argv[3] in log, log
-assert "AST SCIP go: compiler produced an index" in log and "in the sandbox" in log, log
+assert "AST SCIP go: compiler produced an index of" in log, log
 assert "unavailable" not in log and "produced no index" not in log, log
-print("SCIP job log:", *(l for l in log.splitlines() if "SCIP" in l), sep="\n")
+print("SCIP job log:", *(l for l in log.splitlines() if "SCIP" in l or "Docker" in l), sep="\n")
 PY
   run=$(grep '^run ' "$WORK/docker-calls.log" | head -1)
-  printf 'sandboxed docker run: %s\n' "$run"
-  for wanted in --network=none --cap-drop=ALL --security-opt=no-new-privileges --read-only \
-      "--user 65534:65534" --memory=2147483648 --pids-limit=1024 GRAPHIT_SCIP_WORKSPACE=copy \
-      "--pull=never" "$SCIP_IMAGES-go:$SCIP_VERSION"; do
+  printf 'docker run: %s\n' "$run"
+  # The daemon's own SCIP path: the read-only checkout under an overlay, the caller's user.
+  for wanted in "--pull=never" "target=/source,readonly" GRAPHIT_SCIP_OVERLAY=1 GRAPHIT_SCIP_UID=$(id -u) \
+      "$SCIP_IMAGES-go:$SCIP_VERSION"; do
     case "$run" in *"$wanted"*) ;; *) fail "the SCIP run lacks $wanted" ;; esac
   done
-  for unwanted in SYS_ADMIN apparmor=unconfined GRAPHIT_SCIP_OVERLAY target=/cache; do
-    case "$run" in *"$unwanted"*) fail "the SCIP run has $unwanted" ;; esac
-  done
-  expect "$(printf %s "$run" | grep -o 'type=bind' | wc -l)" 2 "two host mounts: the checkout and the output"
-  case "$run" in *'target=/source,readonly'*) ;; *) fail "the checkout is not read-only" ;; esac
-  expect "$(DOCKER_HOST=$SCIP_DOCKER_HOST docker ps -a --filter name=graphit-scip --format '{{.Names}}' | wc -l)" 0 "no SCIP container is left"
-  expect "$(catalog ast branch/main "$SCIP_PROJECT")" "latest=${GO_SHA:0:12} versions=${GO_SHA:0:12}" "the SCIP repository's AST"
-  else
-    # Without systemd a rootless daemon has no cgroups: it would drop --memory, --cpus and
-    # --pids-limit with a warning. That is no sandbox, so the job keeps waiting.
-    say "SCIP: the rootless daemon cannot enforce limits ($LIMITS): still no sandbox, the job waits"
-    for _ in $(seq 60); do
-      grep -q "^info " "$WORK/docker-calls.log" 2>/dev/null && [ "$WORK/docker-calls.log" -nt "$WORK/worker.started" ] && break
-      sleep 1
-    done
-    sleep 5
-    admin GET /admin/api/v1/indexing/workers > "$WORK/out"
-    expect "$(field body.workers.0.scip_sandbox < "$WORK/out")" None "a rootless daemon without cgroup limits is no sandbox"
-    sleep 20
-    admin GET "/admin/api/v1/repositories/$SCIP_REPO" > "$WORK/scip.json"
-    python3 -I -c 'import json,sys
-j=json.load(open(sys.argv[1]))["body"]["jobs"]
-idx=[x for x in j if x["kind"]=="index"]
-sys.exit(0 if idx and all(x["state"]=="queued" and x["attempts"]==0 for x in idx) else "the SCIP job was leased: %s" % idx)' "$WORK/scip.json"
-    grep -q '^run ' "$WORK/docker-calls.log" && fail "a SCIP container ran without a sandbox"
-    say "SCIP: the image itself indexes confined in the rootless daemon (no network, no capabilities, read-only, unprivileged)"
-    SBX=$WORK/sbx && mkdir -p "$SBX/out" && chmod 0777 "$SBX/out" && cp -r "$GO" "$SBX/src" && chmod -R a+rX "$SBX/src"
-    DOCKER_HOST=$SCIP_DOCKER_HOST docker run --rm --pull=never --network=none --cap-drop=ALL \
-      --security-opt=no-new-privileges --read-only --user 65534:65534 \
-      --mount "type=bind,source=$SBX/src,target=/source,readonly" \
-      --mount "type=bind,source=$SBX/out,target=/output" \
-      --tmpfs /workspace:rw,exec,nosuid,nodev,size=1073741824,mode=1777 \
-      --tmpfs /cache:rw,exec,nosuid,nodev,size=1073741824,mode=1777 \
-      --tmpfs /tmp:rw,exec,nosuid,nodev,size=268435456,mode=1777 \
-      -e GRAPHIT_SCIP_WORKSPACE=copy -e GRAPHIT_SCIP_TIMEOUT_MS=300000 \
-      "$SCIP_IMAGES-go:$SCIP_VERSION" > "$WORK/scip-run.log" 2>&1 || fail "the confined SCIP run failed: $(tail -5 "$WORK/scip-run.log")"
-    [ -s "$SBX/out/index.scip" ] && [ -r "$SBX/out/index.scip" ] || fail "no readable index from the confined run"
-    grep -aq GtScipMarker "$SBX/out/index.scip" || fail "the index lacks GtScipMarker"
-    printf 'confined scip-go index: %s bytes, mode %s\n' "$(stat -c %s "$SBX/out/index.scip")" "$(stat -c %a "$SBX/out/index.scip")"
-  fi
+  name=$(printf '%s\n' "$run" | sed -n 's/.*--name \([^ ]*\).*/\1/p')
+  expect "$(docker ps -a --filter "name=^/$name\$" --format '{{.Names}}' | wc -l)" 0 "the SCIP container $name is removed"
+  expect "$(catalog ast branch/main "$SCIP_PROJECT")" "latest=${GO_SHA:0:12} versions=${GO_SHA:0:12}" "the Go repository's AST"
   admin DELETE "/admin/api/v1/repositories/$SCIP_REPO" > /dev/null
 fi
 
@@ -840,4 +780,4 @@ admin DELETE "/admin/api/v1/repositories/$APP_REPO" > "$WORK/out"
 expect "$(field body.state < "$WORK/out")" deleted "a plain deletion leaves the snapshots"
 expect "$(catalog ast branch/main "$APP_PROJECT")" "latest=${APP_SHA:0:12} versions=${APP_SHA:0:12}" "the HTTPS repository's snapshots stay"
 
-say "PASS: phase 3 indexing walk (Broker $("$BROKER_BIN" --version 2>/dev/null || echo ?), Code $("$GRAPHIT_BIN" --version 2>/dev/null || echo ?))"
+say "PASS: indexing walk (Broker $("$BROKER_BIN" --version 2>/dev/null || echo ?), Code $("$GRAPHIT_BIN" --version 2>/dev/null || echo ?))"

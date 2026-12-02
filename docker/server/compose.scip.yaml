@@ -1,0 +1,21 @@
+# Optional: graphit-worker runs the SCIP images on the host's Docker, like the Graphit client on
+# a developer's machine (SCIP first, native AST as fallback). Without this file the worker has
+# no Docker and indexes with the native AST only.
+#
+#   docker compose -f compose.yaml -f compose.scip.yaml up -d graphit-worker
+#
+# The host's Docker mounts each job's checkout by its host path, so the worker's work directory
+# is bind-mounted at the same path on the host and in the container. Set in .env:
+#   WORKER_DIR  an absolute host directory owned by UID/GID 10001
+#   DOCKER_GID  the group of the Docker socket: stat -c %g /var/run/docker.sock
+# The socket gives the worker control of the host's Docker.
+# Guide: docs/guides/indexing-workers.md#scip
+services:
+  graphit-worker:
+    environment:
+      GRAPHIT_INDEXING__WORK_DIR: ${WORKER_DIR:?set WORKER_DIR in .env}
+    group_add:
+      - "${DOCKER_GID:?set DOCKER_GID in .env}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${WORKER_DIR}:${WORKER_DIR}

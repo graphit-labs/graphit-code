@@ -274,25 +274,6 @@ impl Worker {
         let job_dir = self.settings.work_dir.join("jobs").join(&job.job.id);
         let src = job_dir.join("src");
         let state = job_dir.join("state");
-        // SCIP runs only in a sandbox found right now: never unconfined, never skipped quietly.
-        let sandbox = if job.publication.as_ref().is_some_and(|p| p.scip) {
-            match self.detect_sandbox().await {
-                Some(sandbox) => {
-                    log.line(format!("SCIP in the {sandbox} sandbox"));
-                    Some(sandbox)
-                }
-                None => {
-                    return Err(StepError {
-                        code: "scip_sandbox_unavailable",
-                        message: "the repository indexes with SCIP and this worker has no \
-                                  sandbox (gVisor or a rootless Docker daemon)"
-                            .into(),
-                    });
-                }
-            }
-        } else {
-            None
-        };
         let partial = job.repository.partial_clone;
         {
             let repo = self.cache.lock(&job.repository.id).await?;
@@ -368,7 +349,7 @@ impl Worker {
                 }
             }
         }
-        // The job honours only the project settings on the safe list.
+        // The job honours the project's settings, except those a throwaway checkout ignores.
         if let Err(error) = super::index_run::sanitize_project(&src) {
             let _ = std::fs::remove_dir_all(&job_dir);
             return Err(StepError {
@@ -376,23 +357,26 @@ impl Worker {
                 message: error.to_string(),
             });
         }
-        // The sandbox's unprivileged user reads the checkout; the job directory stays private.
-        if sandbox.is_some()
-            && let Err(error) = super::sandbox::open_for_sandbox(&src)
-        {
-            let _ = std::fs::remove_dir_all(&job_dir);
-            return Err(StepError {
-                code: "job_setup_failed",
-                message: error.to_string(),
-            });
-        }
         let allow_loopback = super::broker::valid_endpoint(self.broker.endpoint())
             && self.broker.endpoint().starts_with("http://");
+        // Like the client: the SCIP images through Docker when it answers, else the native AST.
+        let docker = self.docker().await;
+        match &docker {
+            Some((_, version)) => log.line(format!(
+                "Docker {version}: SCIP images first, native AST as fallback"
+            )),
+            None => log.line("no Docker: native AST only"),
+        }
         let result = async {
-            self.prepare_installation(&state, job, &token, allow_loopback, sandbox)
+            self.prepare_installation(&state, job, &token, allow_loopback)
                 .await?;
             log.line(format!("indexing {branch} at {commit}"));
-            let daemon = self.start_daemon(&job_dir, &state, &src, sandbox.is_some())?;
+            let daemon = self.start_daemon(
+                &job_dir,
+                &state,
+                &src,
+                docker.as_ref().map(|(path, _)| path.as_path()),
+            )?;
             let outcome = async {
                 let deadline = Instant::now() + self.settings.job_timeout;
                 let publication = job
@@ -445,10 +429,8 @@ impl Worker {
                         publication.artifact_id, publication.version
                     ));
                 }
-                if sandbox.is_some() {
-                    for line in scip_lines(&job_dir.join("daemon.log")) {
-                        log.line(line);
-                    }
+                for line in scip_lines(&job_dir.join("daemon.log")) {
+                    log.line(line);
                 }
                 // The default branch's snapshot is also `branch/default`.
                 if let Some(alias) = &publication.alias {
@@ -637,9 +619,9 @@ impl Worker {
         let allow_loopback = super::broker::valid_endpoint(self.broker.endpoint())
             && self.broker.endpoint().starts_with("http://");
         let result = async {
-            self.prepare_installation(&state, job, token, allow_loopback, None)
+            self.prepare_installation(&state, job, token, allow_loopback)
                 .await?;
-            let daemon = self.start_daemon(job_dir, &state, &src, false)?;
+            let daemon = self.start_daemon(job_dir, &state, &src, None)?;
             let outcome = async {
                 let deadline = Instant::now() + self.settings.job_timeout;
                 self.wait_ready(&daemon, deadline, cancel).await?;
