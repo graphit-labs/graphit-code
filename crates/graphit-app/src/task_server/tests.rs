@@ -656,6 +656,9 @@ async fn cancelled_original_and_reopened_reads_keep_the_native_writer_contract()
     reopened.shutdown().await.unwrap();
 }
 
+/// The MCP resource Incoming users' tokens name on the installation's Broker provider.
+pub(crate) const BROKER_MCP_RESOURCE: &str = "https://mcp.example/user-memory";
+
 pub(crate) fn browser_provider(
     server: &TaskServer,
     raw: &str,
@@ -684,9 +687,7 @@ pub(crate) fn browser_provider(
                         // The installation's one Broker also serves web MCP clients.
                         kind: ProviderKind::Broker(BrokerService {
                             endpoint: endpoint.into(),
-                            mcp_resource: Some(
-                                crate::task_server::browser::user_memory_fixture::RESOURCE.into(),
-                            ),
+                            mcp_resource: Some(BROKER_MCP_RESOURCE.into()),
                             allow_anonymous: false,
                         }),
                         embedding: AiService::Disabled,

@@ -1307,7 +1307,7 @@ impl super::NativeTaskStore {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::super::{NativeTaskStore, rows, test_fixture::*, write};
     use super::*;

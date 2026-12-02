@@ -622,5 +622,6 @@ impl ProgressSink<'_> {
         self.check(original)
     }
 }
-#[cfg(test)]
+// The tests launch shell-script stand-ins for the native child.
+#[cfg(all(test, unix))]
 mod tests;

@@ -173,7 +173,7 @@ fn encode(
 }
 
 /// The JSON value of a delivered result: structured content, else its decoded TOON text.
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) fn value(result: &CallToolResult) -> Value {
     if let Some(value) = &result.structured_content {
         return value.clone();

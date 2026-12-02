@@ -1,5 +1,7 @@
 //! USER test writes use a real signed incoming MCP token and its principal.
+pub(crate) use super::memory_fixture::Seed;
 use super::*;
+pub(crate) use crate::task_server::tests::BROKER_MCP_RESOURCE as RESOURCE;
 use graphit_auth::{
     Principal,
     broker::{BrokerRequestContext, BrokerVerifier},
@@ -11,8 +13,6 @@ use graphit_records::{
     memory_store::{Memory, MemoryStoreWriteLimits},
     user_memory_store::NativeUserMemoryStore,
 };
-pub(crate) const RESOURCE: &str = "https://mcp.example/user-memory";
-pub(crate) use super::memory_fixture::Seed;
 
 /// The installation's one Broker provider, `broker`, with the MCP resource Incoming users'
 /// tokens name; the Web fixture has usually configured it already.

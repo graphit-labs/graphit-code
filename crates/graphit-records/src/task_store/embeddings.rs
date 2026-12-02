@@ -995,7 +995,7 @@ impl NativeTaskStore {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod stream_boundary_tests {
     use super::super::{NewSession, NewTask, test_fixture};
     use super::*;

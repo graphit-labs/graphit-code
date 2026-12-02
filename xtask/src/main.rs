@@ -738,6 +738,7 @@ fn execute(root: &Path, arguments: &[&str]) -> Result<(), String> {
     }
 }
 
+#[cfg(unix)]
 const CUDA_IMAGE: &str = "graphit-cuda:12.9.1";
 
 /// Runs `cargo xtask cargo …` inside docker/cuda. Home, the workspace and /tmp keep their host

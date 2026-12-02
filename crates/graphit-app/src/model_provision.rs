@@ -169,6 +169,7 @@ pub(crate) mod test_source {
     static SOURCES: Mutex<BTreeMap<(PathBuf, &'static str), Pin>> = Mutex::new(BTreeMap::new());
     /// Serve `model` for the installation whose models directory is `models` from a loopback
     /// `url`, with the given length and SHA-256.
+    #[cfg(target_os = "linux")]
     pub(crate) fn register(
         models: &Path,
         model: PinnedModel,

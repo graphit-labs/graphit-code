@@ -4,13 +4,10 @@ use std::{fs::File, io, path::Path};
 
 /// Exclusively create a directory (0700 on Unix) and return a handle to it.
 pub fn create_private_directory(path: &Path) -> io::Result<File> {
-    let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(path)?;
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(path)?;
+    #[cfg(not(unix))]
+    std::fs::DirBuilder::new().create(path)?;
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(windows)]

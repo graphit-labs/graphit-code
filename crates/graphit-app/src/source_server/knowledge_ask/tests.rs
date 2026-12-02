@@ -246,6 +246,18 @@ fn arguments(query: &str) -> serde_json::Map<String, Value> {
 fn params(query: &str) -> CallToolRequestParams {
     CallToolRequestParams::new(TOOL).with_arguments(arguments(query))
 }
+fn copy_tree(source: &std::path::Path, target: &std::path::Path) {
+    std::fs::create_dir(target).unwrap();
+    for entry in std::fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let target = target.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target)
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
 async fn stop(
     server: &SourceServer,
     served: tokio::task::JoinHandle<io::Result<()>>,
@@ -810,7 +822,7 @@ fn knowledge_imported_lexical_search_mcp_reads_registered_copy_with_native_admis
         let corpus = std::path::Path::new(&published.default.corpus_uri);
         let target = source.directory().as_path().join("index.lance");
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-        crate::task_server::browser::records_fixture::copy_tree(corpus, &target);
+        copy_tree(corpus, &target);
         {
             let mut writer = server
                 .0
@@ -915,6 +927,8 @@ fn knowledge_lexical_search_retains_previous_worker_panic_in_service_shutdown() 
     });
 }
 
+// The CPU model child fixture runs on Linux only.
+#[cfg(target_os = "linux")]
 #[test]
 fn knowledge_vector_search_native_mcp_uses_existing_cpu_query_and_selected_module_gate() {
     run(async {
@@ -953,6 +967,7 @@ fn knowledge_vector_search_native_mcp_uses_existing_cpu_query_and_selected_modul
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn imported_knowledge_cpu_native_mcp_preserves_corpus_cursor_and_cancels_query() {
     run(async {

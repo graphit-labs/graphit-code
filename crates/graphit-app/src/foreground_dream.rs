@@ -862,11 +862,10 @@ impl std::error::Error for DreamCause {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod shutdown_tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn original_job_failure_precedes_cleanup_failure() {
         let (_temp, source, mut dream) =

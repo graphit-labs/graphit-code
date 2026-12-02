@@ -357,18 +357,6 @@ pub(crate) async fn register_copy(
         },
     }
 }
-pub(crate) fn copy_tree(source: &std::path::Path, target: &std::path::Path) {
-    std::fs::create_dir(target).unwrap();
-    for entry in std::fs::read_dir(source).unwrap() {
-        let entry = entry.unwrap();
-        let target = target.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_tree(&entry.path(), &target)
-        } else {
-            std::fs::copy(entry.path(), target).unwrap();
-        }
-    }
-}
 pub(crate) fn page<'a>(
     slug: &'a str,
     title: &'a str,

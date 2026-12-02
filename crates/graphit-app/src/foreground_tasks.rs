@@ -488,7 +488,7 @@ impl ForegroundTasks {
     }
 
     /// Whether a Broker's web sign-in is served now.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn web_sign_in(&self) -> bool {
         self.current
             .read()

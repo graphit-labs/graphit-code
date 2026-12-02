@@ -600,16 +600,23 @@ async fn failures_and_cancellation_are_reported() {
 #[test]
 fn resolve_finds_the_first_installed_executable() {
     let dir = tempfile::tempdir().expect("dir");
+    // `which` finds `name.exe` on Windows.
+    let executable = |name: &str| {
+        dir.path()
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+    };
     let link = |name: &str| {
         #[cfg(unix)]
-        std::os::unix::fs::symlink(FIXTURE, dir.path().join(name)).expect("link");
+        std::os::unix::fs::symlink(FIXTURE, executable(name)).expect("link");
+        #[cfg(not(unix))]
+        std::fs::copy(FIXTURE, executable(name)).expect("copy");
     };
     link("agent");
     let path: Vec<(OsString, OsString)> = vec![("PATH".into(), dir.path().into())];
     let found = agent::resolve(NativeBinding::Cursor, &path, Path::new("/"));
     assert_eq!(
         found,
-        Some(dir.path().join("agent")),
+        Some(executable("agent")),
         "the `agent` alias of cursor-agent"
     );
     assert_eq!(
@@ -619,7 +626,7 @@ fn resolve_finds_the_first_installed_executable() {
     link("vibe-acp");
     assert_eq!(
         agent::resolve(NativeBinding::Vibe, &path, Path::new("/")),
-        Some(dir.path().join("vibe-acp"))
+        Some(executable("vibe-acp"))
     );
     assert_eq!(
         agent::resolve(NativeBinding::Zed, &path, Path::new("/")),

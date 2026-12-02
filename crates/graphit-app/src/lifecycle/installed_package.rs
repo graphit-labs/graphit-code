@@ -330,7 +330,7 @@ pub(super) fn capture(brand: &Brand, request: &RequestContext<'_>) -> io::Result
                 files.len() - 1,
                 File {
                     path,
-                    sha256: hex::encode(&Sha256::digest(entry.as_bytes())),
+                    sha256: hex::encode(Sha256::digest(entry.as_bytes())),
                 },
             );
             Some(entry)

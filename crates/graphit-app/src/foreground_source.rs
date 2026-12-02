@@ -31,7 +31,7 @@ use graphit_auth::{
     profile::{AiService, ProfileError, ProfileLimits, ProviderKind, ProviderRecord, S3Source},
     store::AuthStore,
 };
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 use graphit_core::artifact_store::PublicationScope;
 use graphit_core::{
     artifact_store::{CopyPolicy, SourceReadLimits},
