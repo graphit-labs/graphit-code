@@ -69,6 +69,7 @@ mod live_local;
 mod live_project_selections;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 pub mod local_file_install;
+pub mod local_model_downloads;
 pub mod managed_role_run;
 pub mod managed_roles;
 pub(crate) mod mcp_output;

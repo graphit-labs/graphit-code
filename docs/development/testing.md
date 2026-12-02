@@ -47,6 +47,15 @@ UI: `make ui-test` (Vitest, jsdom) and `make ui-lint`. Packaging scripts:
 `make native-test` (`scripts/test-native-packaging.mjs`) and
 `node scripts/test-package-platform-runtime.mjs`.
 
+## Model downloads in tests
+
+The daemon downloads the local provider's models by itself (`models.auto_download`), but not in
+development builds unless the key is set, so tests and `cargo run` never fetch real models. The
+download tests in `graphit-app` serve fake payloads from a loopback source registered for their
+installation (`model_provision::test_source`), through the real download, checksum, publication
+and selection. To try the real download with a development build, set
+`GRAPHIT_MODELS__AUTO_DOWNLOAD=true` (or the key) for the daemon.
+
 ## Real-model tests
 
 Tests that need real model weights or a model-server binary are `#[ignore]`d and read their inputs

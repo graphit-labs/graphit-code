@@ -32,6 +32,8 @@ struct State {
 pub(crate) struct IndexControl {
     state: Mutex<State>,
     pub changed: tokio::sync::Notify,
+    /// The automatic download of the local provider's models.
+    pub local_models: crate::local_model_downloads::Status,
 }
 pub(crate) struct BatchObservation {
     control: Arc<IndexControl>,
@@ -479,7 +481,14 @@ pub(crate) async fn query(
     original
         .check()
         .map_err(|_| error("request_cancelled_or_expired"))?;
-    let embeddings = embedding_status(resources, caller, original, policy).await;
+    let mut embeddings = embedding_status(resources, caller, original, policy).await;
+    // The local provider's models are still downloading: no vectors yet, text matching meanwhile.
+    if let Some(local) = control.local_models.report() {
+        if embeddings["state"] == "no_model" && control.local_models.downloading() {
+            embeddings["reason"] = json!("downloading_local_models");
+        }
+        embeddings["local_models"] = local;
+    }
     original
         .check()
         .map_err(|_| error("request_cancelled_or_expired"))?;

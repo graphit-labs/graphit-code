@@ -1852,8 +1852,8 @@ impl ForegroundSource {
         };
         let configured = (|| -> io::Result<()> {
             // With no Broker configured the local provider is the active one: a fresh
-            // installation gets it here, without a remote account or a model download. Local
-            // models then run once they are installed.
+            // installation gets it here, without a remote account. Its models then download in
+            // the background (`local_model_downloads`) and run once they are installed.
             {
                 use graphit_auth::profile_manager::NativeProfileManager;
                 let caller = owner.auth.issuer().installation_principal();
@@ -2757,6 +2757,16 @@ impl ForegroundSource {
         }
 
         let model_changes = Arc::clone(&self.model_changes);
+        // Whenever the local provider is active, its models download in the background.
+        let downloads_stop = CancellationToken::new();
+        let downloads = match self.local_model_downloader(&server) {
+            Ok(Some(downloader)) => Some(tokio::spawn(downloader.run(downloads_stop.clone()))),
+            Ok(None) => None,
+            Err(error) => {
+                eprintln!("Graphit local model downloads: {error}");
+                None
+            }
+        };
         // Signing in or out, or switching provider, changes the installation's embedding space:
         // reselect the models, which republishes them and rescans every project so each module
         // re-embeds what is not in the new space (see `embedding_selection`).
@@ -2946,6 +2956,11 @@ impl ForegroundSource {
                 }
             }
         };
+        // A stopped download removes its partial files before the daemon exits.
+        downloads_stop.cancel();
+        if let Some(downloads) = downloads {
+            let _ = downloads.await;
+        }
         {
             use std::io::Write;
             let _ = writeln!(
@@ -2972,6 +2987,25 @@ impl ForegroundSource {
                 Err(failure)
             }
         }
+    }
+
+    /// The daemon's one place for the local provider's model downloads; none without the
+    /// installation's control owner.
+    fn local_model_downloader(
+        &self,
+        server: &SourceServer,
+    ) -> io::Result<Option<crate::local_model_downloads::Downloader>> {
+        let Some(control) = self.project_control.as_ref() else {
+            return Ok(None);
+        };
+        Ok(Some(crate::local_model_downloads::Downloader {
+            installation: control.installation.clone(),
+            auth: Arc::clone(&self.auth),
+            status: server.index_control(),
+            model_changes: Arc::clone(&self.model_changes),
+            enabled: crate::local_model_downloads::enabled(&control.config)?,
+            backoff: crate::local_model_downloads::Backoff::PRODUCT,
+        }))
     }
 
     /// Problems the daemon serves through, as Status reports them.

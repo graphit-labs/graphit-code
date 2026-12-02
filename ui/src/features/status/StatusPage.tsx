@@ -2,12 +2,13 @@ import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Cpu, Database, Moon, Plug, RefreshCw, Server } from 'lucide-react'
 import { useDaemonStatus, useDreamStatus, useFeature, useIndexStatus, useRunIndex, useStatus } from '@/api/queries'
-import type { EmbeddingStatus, IndexStatus, ModelSlot, Project } from '@/api/schemas'
+import type { EmbeddingStatus, IndexStatus, ModelDownload, ModelSlot, Project } from '@/api/schemas'
 import { useProjectState } from '@/app/project'
 import { Page, PageHeader } from '@/components/page'
 import { Badge, StatusDot } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
+import { Progress } from '@/components/ui/progress'
 import { RelativeTime } from '@/components/ui/relative-time'
 import { SkeletonList } from '@/components/ui/skeleton'
 import { ErrorState } from '@/components/ui/states'
@@ -235,27 +236,84 @@ function ModelsCard() {
   const { t } = useTranslation()
   const status = useStatus()
   const models = status.data?.models
+  const download = models?.download && models.download.state !== 'ready' ? models.download : null
   return (
     <Panel id="status-models" icon={<Cpu />} title={t('health.models.title')}>
       {status.isPending ? (
         <SkeletonList rows={2} label={t('common.loading')} />
       ) : status.isError ? (
         <ErrorState compact message={errorMessage(status.error, t)} onRetry={() => void status.refetch()} retrying={status.isFetching} />
-      ) : !models?.configured || models.slots.length === 0 ? (
-        <div className="grid gap-2 text-sm">
-          <p>{t('health.models.none')}</p>
-          <Command value="graphit models install embeddinggemma2" />
-        </div>
       ) : (
-        <ul className="grid gap-3">
-          {models.slots.map((slot) => (
-            <li key={slot.slot}>
-              <ModelRow slot={slot} />
-            </li>
-          ))}
-        </ul>
+        <div className="grid gap-3">
+          {download && <Download download={download} />}
+          {!models?.configured || models.slots.length === 0 ? (
+            !download && <p className="text-sm">{t('health.models.none')}</p>
+          ) : (
+            <ul className="grid gap-3">
+              {models.slots.map((slot) => (
+                <li key={slot.slot}>
+                  <ModelRow slot={slot} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
     </Panel>
+  )
+}
+
+const DOWNLOAD_TONE: Record<ModelDownload['state'], Tone> = { downloading: 'accent', ready: 'success', failed: 'danger', disabled: 'warning' }
+
+/** The local provider's models downloading by themselves; search uses text matching meanwhile. */
+function Download({ download }: { download: ModelDownload }) {
+  const { t, i18n } = useTranslation()
+  const size = (bytes: number) => new Intl.NumberFormat(i18n.language, { style: 'unit', unit: 'megabyte', maximumFractionDigits: 0 }).format(bytes / 1e6)
+  return (
+    <div className="grid gap-2 rounded-lg border p-3 text-sm" aria-live="polite">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="min-w-0 flex-1 font-medium">{t('health.models.download.title')}</span>
+        <Badge tone={DOWNLOAD_TONE[download.state]}>{t(`health.models.download.state.${download.state}`)}</Badge>
+      </div>
+      {download.state === 'disabled' ? (
+        <>
+          <p className="text-fg-muted">{t('health.models.download.disabled')}</p>
+          {download.models
+            .filter((model) => model.state !== 'present')
+            .map((model) => (
+              <Command key={model.model} value={`graphit models install ${model.model}`} />
+            ))}
+        </>
+      ) : (
+        <>
+          <Progress
+            value={download.received_bytes}
+            max={download.total_bytes}
+            label={t('health.models.download.progress', { received: size(download.received_bytes), total: size(download.total_bytes) })}
+          />
+          <ul className="grid gap-1">
+            {download.models.map((model) => (
+              <li key={model.model} className="flex flex-wrap items-center gap-x-2">
+                <StatusDot tone={model.state === 'present' ? 'success' : model.state === 'failed' ? 'danger' : 'accent'} pulse={model.state === 'downloading'} />
+                <span className="min-w-0 flex-1">{t(`health.models.task.${model.task}`)}</span>
+                <span className="text-fg-muted tabular">
+                  {model.state === 'downloading'
+                    ? t('health.models.download.progress', { received: size(model.received_bytes), total: size(model.total_bytes) })
+                    : t(`health.models.download.model.${model.state}`)}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {download.error && (
+            <p className="break-words text-danger">
+              {t('health.models.download.error', { message: download.error.message })}
+              {download.retry_in_seconds !== undefined && ` ${t('health.models.download.retry', { count: download.retry_in_seconds })}`}
+            </p>
+          )}
+          <p className="text-fg-muted">{t('health.models.download.meanwhile')}</p>
+        </>
+      )}
+    </div>
   )
 }
 

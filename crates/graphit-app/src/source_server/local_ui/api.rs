@@ -76,7 +76,7 @@ pub(super) fn status(ui: &LocalUi, original: &RequestContext<'_>) -> Response {
             "state": daemon.state,
             "version": env!("GRAPHIT_COMPILED_BUILD_VERSION"),
         },
-        "models": { "configured": settings.is_some(), "slots": slots },
+        "models": { "configured": settings.is_some(), "slots": slots, "download": daemon.local_models },
     }))
     .into_response()
 }

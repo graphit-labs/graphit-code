@@ -78,7 +78,8 @@ graphit task find --kind session --status open
 graphit ui
 ```
 
-Optional semantic search: `graphit models install embeddinggemma2` (about 560 MB).
+Semantic search: without a Broker the daemon downloads the local models (EmbeddingGemma and the
+BGE reranker, about 1.7 GB) in the background on first start; `graphit models` shows progress.
 
 ## Documentation
 

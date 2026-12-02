@@ -704,7 +704,28 @@
     },
     "models": {
       "title": "Models",
-      "none": "No local model is installed. Search by names and text works without one; meaning search needs the embedding model.",
+      "none": "No local model is in use. Search by names and text works without one. While the local provider is active, Graphit downloads its models by itself.",
+      "download": {
+        "title": "Model download",
+        "state": {
+          "downloading": "Downloading",
+          "ready": "Ready",
+          "failed": "Retrying",
+          "disabled": "Off"
+        },
+        "progress": "{{received}} of {{total}}",
+        "model": {
+          "present": "Downloaded",
+          "pending": "Waiting",
+          "downloading": "Downloading",
+          "failed": "Failed"
+        },
+        "error": "The last attempt failed: {{message}}.",
+        "retry_one": "Retrying in {{count}} second.",
+        "retry_other": "Retrying in {{count}} seconds.",
+        "meanwhile": "Search answers with text matching until the models are ready, then indexes fill in with meaning search.",
+        "disabled": "Automatic download is off (models.auto_download). Install the models yourself:"
+      },
       "task": {
         "embedding": "Embeddings (meaning search)",
         "rerank": "Rerank (sharper top results)"

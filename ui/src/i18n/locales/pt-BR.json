@@ -704,7 +704,28 @@
     },
     "models": {
       "title": "Modelos",
-      "none": "Nenhum modelo local está instalado. A busca por nomes e texto funciona sem ele; a busca por significado precisa do modelo de embeddings.",
+      "none": "Nenhum modelo local em uso. A busca por nomes e texto funciona sem ele. Enquanto o provedor local está ativo, o Graphit baixa os modelos sozinho.",
+      "download": {
+        "title": "Download dos modelos",
+        "state": {
+          "downloading": "Baixando",
+          "ready": "Pronto",
+          "failed": "Tentando de novo",
+          "disabled": "Desligado"
+        },
+        "progress": "{{received}} de {{total}}",
+        "model": {
+          "present": "Baixado",
+          "pending": "Aguardando",
+          "downloading": "Baixando",
+          "failed": "Falhou"
+        },
+        "error": "A última tentativa falhou: {{message}}.",
+        "retry_one": "Nova tentativa em {{count}} segundo.",
+        "retry_other": "Nova tentativa em {{count}} segundos.",
+        "meanwhile": "A busca responde por texto até os modelos ficarem prontos; depois os índices ganham busca por significado.",
+        "disabled": "O download automático está desligado (models.auto_download). Instale os modelos você mesmo:"
+      },
       "task": {
         "embedding": "Embeddings (busca por significado)",
         "rerank": "Rerank (melhores primeiros resultados)"

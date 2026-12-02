@@ -168,3 +168,42 @@ fn rerank_file_install_is_parsed_and_integrity_failure_never_selects() {
             .is_none()
     );
 }
+
+#[test]
+fn models_status_names_what_the_daemon_downloads_when_it_starts() {
+    let root = tempfile::tempdir().unwrap();
+    let installation = root.path().join("installation");
+    for (automatic, pending) in [
+        (None, serde_json::json!([])),
+        (
+            Some("true"),
+            serde_json::json!(["embeddinggemma2", "bge-reranker-v2-m3"]),
+        ),
+    ] {
+        let mut command = command(root.path());
+        command
+            .env("HOME", root.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env(
+                brand().environment_variable("GLOBAL_DIR").unwrap(),
+                &installation,
+            )
+            .args(["--json", "models"]);
+        if let Some(value) = automatic {
+            command.env("GRAPHIT_MODELS__AUTO_DOWNLOAD", value);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let status: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(status["daemon"], "not_running");
+        assert_eq!(status["selected"], serde_json::json!([]));
+        // Development builds never download unless it is turned on.
+        assert_eq!(status["auto_download"], automatic.is_some());
+        assert_eq!(status["pending"], pending);
+    }
+}

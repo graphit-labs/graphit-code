@@ -10,15 +10,47 @@ source reads work without any model.
 
 | Job | Used for | Default |
 |---|---|---|
-| **Embedding** | semantic and hybrid search over code, docs, memory and tasks | local EmbeddingGemma, once installed |
+| **Embedding** | semantic and hybrid search over code, docs, memory and tasks | local EmbeddingGemma, downloaded by the daemon |
 | **Rerank** | optional second pass over code and docs search results | off |
 | **Completion** | Knowledge Ask, Live search, helper agents, Dream | the agent CLI you already use |
 
-## Local embedding
+## Local models download by themselves
+
+Whenever the local provider becomes active, the daemon downloads the models it runs on this
+machine, in the background:
+
+- a fresh `graphit init` without `--broker` (the daemon makes the local provider active when it
+  starts, also when `auth.json` has no provider);
+- removing the Broker (`graphit provider remove --yes`), which brings the local provider back;
+- configuring a local provider (`graphit provider add … --type local`) or changing its services
+  to `local` mode.
+
+Each service in `local` mode gets its model: EmbeddingGemma for embedding (about 558 MB) and the
+BGE reranker for rerank (about 1.16 GB), downloaded one after the other from their pinned sources
+and checked against their pinned SHA-256 before they are installed and selected. The files are the
+same for CPU and GPU (the provider's device decides where they run). Models already installed and
+selected are not downloaded again; neither is anything when `daemon.models` is explicitly
+`{"slots":[]}`. Commands return at once and say the download started:
 
 ```bash
-graphit models install embeddinggemma2                 # ~558 MB, verified download
-graphit models install embeddinggemma2 --file <path>   # offline: a file you downloaded elsewhere
+graphit models          # {"daemon":"running","download":{"state":"downloading","received_bytes":…},"selected":[…]}
+graphit daemon status   # the daemon status carries the same "local_models" member
+graphit index status    # embeddings: "no_model" with reason "downloading_local_models" meanwhile
+```
+
+The web UI shows it under **Status → Models**. Until the models are ready, search answers with
+text matching (`"semantic": {"state": "none", …}`); when they are, the model server starts and the
+indexes are embedded in the background, with search progressive throughout. A failed attempt
+(network down, disk full, checksum mismatch) is reported with its error and retried with backoff
+(30 seconds, doubling up to 30 minutes); a Broker is never used instead. When a Broker replaces
+the local provider mid-download, the download stops and its partial files are removed.
+
+On an offline machine, turn it off and install from files you downloaded elsewhere:
+
+```bash
+graphit config --global set models.auto_download false
+graphit models install embeddinggemma2 --file <path>
+graphit models install bge-reranker-v2-m3 --file <path>
 ```
 
 The daemon computes vectors in the background; search uses the vectors that already exist.
@@ -35,11 +67,11 @@ Knowledge, Memory and Task search default to `fts`. Turn vector work off with
 ## Reranking
 
 ```bash
-graphit models install bge-reranker-v2-m3
 graphit config --global set search.rerank true
 ```
 
-Installing the reranker does not enable it; `search.rerank` does (globally or per project). In the
+The local provider downloads the reranker with the embedding model; that does not enable it,
+`search.rerank` does (globally or per project). In the
 web UI, **Code → Advanced** offers *Use configuration / On / Off*. **Status** shows each configured
 model, whether its last call worked, and the device (CPU, CUDA or Metal) it ran on.
 
@@ -86,11 +118,11 @@ the remote model changes so old and new vectors are not mixed.
   and for search, across code, Knowledge, Memory, Tasks, installed contexts and Live, and so do
   the calls of web UI users and remote MCP clients signed in through it. The local provider is
   disabled: the local model server is not started and no model is downloaded, even before the
-  installation signs in.
+  installation signs in. The Docker image and the Compose server and workers run this way.
 - **Local provider.** With no Broker, the local provider is the active one. Graphit runs the
-  models itself in `graphit-model-server`, and only once they are installed
-  (`graphit models install`) and the provider selects `local` mode. A local provider may also use
-  `direct` mode per service.
+  models itself in `graphit-model-server`, for each service in `local` mode, and downloads them
+  when the provider becomes active (see above). A local provider may also use `direct` mode per
+  service; nothing is downloaded for those.
 - **No fallback.** Under a Broker, Graphit never falls back to local or direct models. If the
   Broker does not offer embeddings, there are no vectors: indexing finishes without them (code,
   Knowledge, Memory and Tasks; `graphit index status` shows `embeddings` `no_model` with reason
@@ -115,8 +147,8 @@ it, and the running daemon follows at once, without a restart:
    space (the same Broker `space_id`, or the same local model) are kept.
 2. **Re-embedding.** The background services re-embed, through the new provider, everything that
    is pending or was in another space: code, Knowledge, Memory and Tasks. Removing the Broker
-   makes the local provider active again, which re-embeds with the local models when they are
-   installed and selected; when they are not, there are no vectors. Signing out of a Broker that
+   makes the local provider active again: it re-embeds with the local models, downloading them
+   first when they are not installed (no vectors until then). Signing out of a Broker that
    stays configured leaves no active provider, and no vectors are made until the next sign-in.
 3. **Progressive search.** Semantic search keeps working while this runs. It ranks what already
    has a vector in the new space, lexical ranking covers the rest (a `semantic` query is then
@@ -158,7 +190,8 @@ graphit init --broker https://broker.example.com \
 `--broker` configures the Broker as the installation's one provider (named `broker`, or
 `--broker-provider <name>`) with the Broker's embedding and rerank, replacing the provider
 configured before and saying which, signs in and makes it active before the daemon starts. No
-local model is used. Without a Broker, the installation starts with the local provider active.
+local model is used or downloaded. Without a Broker, the installation starts with the local
+provider active and downloads its models.
 
 ## Completion: Knowledge Ask
 

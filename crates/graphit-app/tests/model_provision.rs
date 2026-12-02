@@ -954,9 +954,9 @@ fn actual_pinned_bundle_and_current_selection_matrix() {
     assert_eq!(
         graphit_app::models::run(
             graphit_app::models::Arguments {
-                command: graphit_app::models::ModelCommand::Select {
+                command: Some(graphit_app::models::ModelCommand::Select {
                     manifest_relative: public_relative,
-                },
+                }),
             },
             producer.paths(),
             producer.original().clone(),
@@ -967,10 +967,10 @@ fn actual_pinned_bundle_and_current_selection_matrix() {
     assert_eq!(
         graphit_app::models::run(
             graphit_app::models::Arguments {
-                command: graphit_app::models::ModelCommand::Install {
+                command: Some(graphit_app::models::ModelCommand::Install {
                     model: MODEL_ID.to_owned(),
                     file: None,
-                },
+                }),
             },
             producer.paths(),
             producer.original().clone(),

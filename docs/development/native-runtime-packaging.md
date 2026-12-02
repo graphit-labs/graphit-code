@@ -76,8 +76,9 @@ dependencies.
   `graphit-model-server`, `graphit`; a running daemon is stopped and restarted. A partial failure
   is reported (`PackageState::Partial`); there is no rollback. Development builds (`dev`) do not
   self-update.
-- Model weights are not in the archive; `graphit models install` downloads them (see
-  [AI models](../guides/ai-models.md)).
+- Model weights are not in the archive; the daemon downloads them while the local provider is
+  active (see [AI models](../guides/ai-models.md)). The container image runs under a Broker, so it
+  never downloads them.
 
 ## Container image
 

@@ -29,15 +29,17 @@ use std::{
 
 pub const DEFAULT_SLOT: &str = "embedding";
 pub const DEFAULT_RERANK_SLOT: &str = "rerank";
-/// Model subcommands parsed by the shared CLI before installation setup.
+/// Model subcommands parsed by the shared CLI before installation setup. Without one, `status`.
 #[derive(Args)]
 pub struct Arguments {
     #[command(subcommand)]
-    pub command: ModelCommand,
+    pub command: Option<ModelCommand>,
 }
 /// Typed installation or selection operation for the existing model producer.
 #[derive(Subcommand)]
 pub enum ModelCommand {
+    /// The selected local models and the daemon's automatic download of them.
+    Status,
     /// Install a pinned GGUF model, preserving its existing task selection.
     Install {
         #[arg(value_parser=[MODEL_ID, RERANK_MODEL_ID])]
@@ -67,14 +69,16 @@ pub fn run_with_output(
     original: Arc<SnapshotContext>,
     output: &mut impl Write,
 ) -> ExitCode {
-    let installing = matches!(&arguments.command, ModelCommand::Install { .. });
+    let installing = matches!(&arguments.command, Some(ModelCommand::Install { .. }));
     let result = (|| -> Result<bool, ProvisionError<io::Error>> {
         original.check()?;
         let producer =
             ModelProvisioner::capture(paths, original.clone(), ProvisionLimits::product()?)?;
         let mut gate = || original.check();
         match arguments.command {
-            ModelCommand::Install { model, file } => {
+            // The CLI answers status itself, from the daemon.
+            None | Some(ModelCommand::Status) => Err(ProvisionError::Configuration),
+            Some(ModelCommand::Install { model, file }) => {
                 let model = match model.as_str() {
                     MODEL_ID => PinnedModel::EmbeddingGemma2,
                     RERANK_MODEL_ID => PinnedModel::BgeRerankerV2M3,
@@ -115,7 +119,7 @@ pub fn run_with_output(
                     .block_on(producer.install(model, source, &mut gate))?
                     .selected)
             }
-            ModelCommand::Select { manifest_relative } => {
+            Some(ModelCommand::Select { manifest_relative }) => {
                 producer.select(&manifest_relative, None, &mut gate)
             }
         }
@@ -145,6 +149,23 @@ pub fn run_with_output(
     }
 }
 
+/// The local models `daemon.models` selects, one entry per slot.
+pub fn selected(paths: &InstallationPaths) -> io::Result<serde_json::Value> {
+    let settings: Option<ModelSettings> = graphit_core::config::ConfigStore::global(paths)?
+        .load()?
+        .get(&ConfigKey::new("daemon.models")?)?;
+    Ok(serde_json::Value::Array(
+        settings
+            .iter()
+            .flat_map(|settings| &settings.slots)
+            .map(|slot| {
+                json!({"slot":slot.name,"task":slot.selection.task,"model":slot.selection.id,
+                    "revision":slot.selection.revision,"present":slot.bundle.is_dir()})
+            })
+            .collect(),
+    ))
+}
+
 /// Explicit product defaults, generated once by App rather than rediscovered in Runtime.
 pub fn default_runtime() -> io::Result<RuntimeSettings> {
     let (threads, queue_capacity) = default_runtime_limits()?;
@@ -169,12 +190,20 @@ fn default_runtime_limits() -> io::Result<(NonZeroU32, NonZeroUsize)> {
     ))
 }
 pub fn pinned_manifest(dimensions: u64) -> io::Result<Vec<u8>> {
+    embedding_manifest(dimensions, MODEL_SHA256, MODEL_BYTES)
+}
+/// The EmbeddingGemma manifest for model bytes of this digest and length.
+pub(crate) fn embedding_manifest(
+    dimensions: u64,
+    digest: [u8; 32],
+    bytes: u64,
+) -> io::Result<Vec<u8>> {
     if ![128, 256, 512, 768].contains(&dimensions) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut manifest = json!({
         "schema":"graphit-model/v1","runtime":"gguf-embeddinggemma2","id":MODEL_ID,"revision":MODEL_REVISION,"task":"embedding",
-        "artifacts":[{"role":"model","path":MODEL_FILE,"digest":MODEL_SHA256,"minimum_bytes":MODEL_BYTES,"required":true,"format":"gguf"}],"model_role":"model",
+        "artifacts":[{"role":"model","path":MODEL_FILE,"digest":digest,"minimum_bytes":bytes,"required":true,"format":"gguf"}],"model_role":"model",
         "recipe":{"architecture":GemmaEmbeddingRecipe::ARCHITECTURE,"tokenizer":"embedded","dimensions":dimensions,"max_tokens":8192,"precision":"bf16","attention":"noncausal","pooling":"mean","normalization":"f32_l2","mrl":"truncate_then_f32_l2","query_prefix":GemmaEmbeddingRecipe::QUERY_PREFIX,"document_prefix":GemmaEmbeddingRecipe::DOCUMENT_PREFIX,"code_query_prefix":GemmaEmbeddingRecipe::CODE_QUERY_PREFIX,"code_document_prefix":GemmaEmbeddingRecipe::DOCUMENT_PREFIX}
     });
     manifest.sort_all_objects();
@@ -183,11 +212,15 @@ pub fn pinned_manifest(dimensions: u64) -> io::Result<Vec<u8>> {
 
 /// The default reranker returns the classifier's single raw logit, without sigmoid.
 pub fn pinned_rerank_manifest() -> io::Result<Vec<u8>> {
+    rerank_manifest(RERANK_MODEL_SHA256, RERANK_MODEL_BYTES)
+}
+/// The BGE reranker manifest for model bytes of this digest and length.
+pub(crate) fn rerank_manifest(digest: [u8; 32], bytes: u64) -> io::Result<Vec<u8>> {
     let mut manifest = json!({
         "schema":"graphit-model/v1", "runtime":"gguf-bge-reranker-v2-m3",
         "id":RERANK_MODEL_ID, "revision":RERANK_MODEL_REVISION, "task":"rerank",
-        "artifacts":[{"role":"model", "path":RERANK_MODEL_FILE, "digest":RERANK_MODEL_SHA256,
-            "minimum_bytes":RERANK_MODEL_BYTES, "required":true, "format":"gguf"}],
+        "artifacts":[{"role":"model", "path":RERANK_MODEL_FILE, "digest":digest,
+            "minimum_bytes":bytes, "required":true, "format":"gguf"}],
         "model_role":"model",
         "recipe":{"architecture":BgeRerankRecipe::ARCHITECTURE, "tokenizer":"embedded",
             "attention":"noncausal", "pooling":"rank", "pair_template":BgeRerankRecipe::PAIR_TEMPLATE,

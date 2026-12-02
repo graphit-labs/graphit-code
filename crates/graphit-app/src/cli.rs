@@ -839,6 +839,12 @@ fn dispatch(
                 )
                 .into());
             }
+            if matches!(
+                arguments.operation.command,
+                None | Some(graphit_app::models::ModelCommand::Status)
+            ) {
+                return models_status_dispatch(&installation, &variables, inline);
+            }
             let deadline = Instant::now()
                 .checked_add(std::time::Duration::from_secs(arguments.timeout.get()))
                 .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
@@ -1869,6 +1875,7 @@ fn environment_keys() -> io::Result<Vec<ConfigKey>> {
                 "task.browser",
                 "ast.scip.enabled",
                 "ast.scip.image_repository",
+                graphit_app::local_model_downloads::AUTO_DOWNLOAD,
                 "ast.scip.parsers",
                 "ast.scip.version",
                 graphit_app::git_hook_commands::CONFIG_KEY,
@@ -2035,6 +2042,7 @@ fn auth_dispatch(
         .iter()
         .map(|spec| ConfigKey::new(spec.key))
         .collect::<io::Result<Vec<_>>>()?;
+    let (variables_for_notice, inline_for_notice) = (variables.clone(), inline.clone());
     let config = ConfigSnapshot::new(
         installation.brand(),
         [
@@ -2047,14 +2055,30 @@ fn auth_dispatch(
     let policy = HubResourcePolicy::resolve(&config)?;
     let cancellation = cancellation()?;
     let original = policy.request_context(Instant::now(), &cancellation)?;
-    auth_execute(
+    // Configuring, removing or signing in to a provider can make the local provider active.
+    let activates = match &command {
+        auth_cli::Command::Provider(arguments) => {
+            !matches!(arguments.command, auth_cli::ProviderCommand::Show)
+        }
+        auth_cli::Command::Login(_) => true,
+        _ => false,
+    };
+    let status = auth_execute(
         command,
         installation,
         &policy,
         &original,
         non_interactive,
         &mut presentation::stdout(),
-    )
+    )?;
+    if activates && status == ExitCode::SUCCESS {
+        let config = daemon_global_config(installation, &variables_for_notice, inline_for_notice)?;
+        let pending = graphit_app::local_model_downloads::pending(installation, &config);
+        if let Some(notice) = graphit_app::local_model_downloads::notice(&pending) {
+            writeln!(io::stderr().lock(), "{notice}")?;
+        }
+    }
+    Ok(status)
 }
 
 /// Run one auth command against the daemon that owns the installation, or locally when none
@@ -2244,6 +2268,17 @@ fn init_dispatch(
             &original,
             Some(project.root()),
         ))?;
+        // Without a Broker the daemon has made the local provider active and downloads its
+        // models in the background; `init` does not wait for them.
+        let pending = graphit_app::local_model_downloads::pending(installation, &config);
+        if let Some(notice) = graphit_app::local_model_downloads::notice(&pending) {
+            writeln!(io::stderr().lock(), "{notice}")?;
+            outcome["local_models"] = serde_json::json!({
+                "download": "background",
+                "models": pending.iter().map(|model| model.id()).collect::<Vec<_>>(),
+                "watch": "graphit models",
+            });
+        }
         outcome["failed_step"] = "git_records".into();
         let mut result = Vec::new();
         let project_config = onboarding_project_config(&config, project)?;
@@ -3005,6 +3040,48 @@ pub(crate) async fn ensure_source_with_package(
         Ok(())
     })
     .await
+}
+
+/// `graphit models`: the selected local models and, from the daemon, their automatic download.
+fn models_status_dispatch(
+    installation: &InstallationPaths,
+    variables: &[(OsString, OsString)],
+    inline: Vec<(ConfigKey, serde_json::Value)>,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    use graphit_app::{daemon_launcher::Outcome, local_model_downloads};
+    let config = daemon_global_config(installation, variables, inline)?;
+    let policy = HubResourcePolicy::resolve(&config)?;
+    let cancellation = cancellation()?;
+    let original = policy.request_context(Instant::now(), &cancellation)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let outcome = runtime.block_on(daemon_service_request(
+        installation,
+        variables,
+        &original,
+        &ServiceCommand::Status,
+    ))?;
+    let mut answer = serde_json::json!({
+        "selected": graphit_app::models::selected(installation)?,
+        "auto_download": local_model_downloads::enabled(&config)?,
+    });
+    match outcome {
+        Outcome::Running(reply) => {
+            answer["daemon"] = "running".into();
+            answer["download"] = reply.local_models.map(|value| *value).unwrap_or_default();
+        }
+        _ => {
+            answer["daemon"] = "not_running".into();
+            // The daemon downloads these when it starts.
+            let pending = local_model_downloads::pending(installation, &config);
+            answer["pending"] = pending.iter().map(|model| model.id()).collect();
+        }
+    }
+    let mut output = presentation::stdout();
+    serde_json::to_writer(&mut output, &answer)?;
+    writeln!(output)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn daemon_service_dispatch(

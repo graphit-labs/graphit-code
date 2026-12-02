@@ -53,8 +53,12 @@ Never delete lock files or data folders under `~/.graphit`; stop the daemon with
 
 ## Semantic search and rerank
 
-- Semantic and hybrid search need `graphit models install embeddinggemma2` (or a remote/Broker
-  service); Graphit reports an error rather than silently switching to lexical search.
+- Semantic and hybrid search need an embedding model. With the local provider the daemon
+  downloads it by itself; `graphit models` shows the download, its last error and the next retry
+  (it retries with backoff after a network, disk-full or checksum failure). Until it is ready,
+  search answers with text matching and says so (`"semantic": {"state": "none", …}`). On an
+  offline machine, set `models.auto_download=false` and use
+  `graphit models install embeddinggemma2 --file <path>`.
 - Reranking stays off until `search.rerank=true`.
 - `auto` may pick CPU; an explicit `cuda` fails if the GPU is unavailable.
 - Under a Broker (a Broker provider, or a session signed in through one) embedding and rerank

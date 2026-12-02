@@ -305,6 +305,7 @@ impl SourceServer {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        reply.local_models = self.0.indices.local_models.report().map(Box::new);
         reply
     }
 
@@ -931,6 +932,7 @@ impl SourceServer {
                     broker: ui_url.or_else(|| local_url.clone()),
                     local: local_url,
                 },
+                Some(Arc::clone(&self.0.indices)),
             ))
             .merge(self.0.admin.router())
             .merge(self.0.install.router())
