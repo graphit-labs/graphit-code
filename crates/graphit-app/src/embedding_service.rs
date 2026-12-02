@@ -552,6 +552,26 @@ impl EmbeddingServiceError {
     }
 }
 
+/// Whether `error` says the provider serves no embeddings at all (a Broker without the
+/// service). Indexing then makes no vectors and reports `models_unavailable`, never a failure.
+pub fn unavailable(error: &io::Error) -> bool {
+    let mut source = error.get_ref().map(|e| e as &(dyn Error + 'static));
+    while let Some(cause) = source {
+        if matches!(
+            cause.downcast_ref::<EmbeddingServiceError>(),
+            Some(EmbeddingServiceError::Unavailable)
+        ) {
+            return true;
+        }
+        // A wrapped `io::Error` hides its payload from `source`; step into it.
+        source = match cause.downcast_ref::<io::Error>() {
+            Some(inner) => inner.get_ref().map(|e| e as &(dyn Error + 'static)),
+            None => cause.source(),
+        };
+    }
+    false
+}
+
 pub(crate) fn service_kind(error: &ServiceUseError) -> ModelErrorKind {
     use graphit_auth::{AuthError, profile::ProfileError};
     match error {

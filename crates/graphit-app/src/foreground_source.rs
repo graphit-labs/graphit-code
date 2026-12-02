@@ -1080,7 +1080,9 @@ impl ForegroundSource {
                                     && let Some(resources) = resources.as_ref()
                                 {
                                     match resources.index(project.as_ref(), &selected, &background_cancellation).await {
+                                        // No embeddings service (a Broker without it): no vectors.
                                         Ok(_) => memory_pending.store(false, std::sync::atomic::Ordering::Relaxed),
+                                        Err(error) if crate::embedding_service::unavailable(&error) => memory_pending.store(false, std::sync::atomic::Ordering::Relaxed),
                                         Err(error) if error.kind() == io::ErrorKind::Interrupted
                                             && background_cancellation.is_cancelled()
                                             && !cancellation.is_cancelled() => (),
@@ -1108,6 +1110,7 @@ impl ForegroundSource {
                                     if modules.enabled(Module::Embedding) && modules.enabled(Module::Task) {
                                         match resources.index_tasks(project.as_ref(), &selected, &background_cancellation).await {
                                             Ok(()) => task_pending.store(false, std::sync::atomic::Ordering::Relaxed),
+                                            Err(error) if crate::embedding_service::unavailable(&error) => task_pending.store(false, std::sync::atomic::Ordering::Relaxed),
                                             Err(error) if error.kind() == io::ErrorKind::Interrupted && background_cancellation.is_cancelled() && !cancellation.is_cancelled() => (),
                                             Err(error) => log_project_job_error("Task embeddings", &selected, error),
                                         }

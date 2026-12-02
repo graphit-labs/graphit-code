@@ -92,7 +92,9 @@ the remote model changes so old and new vectors are not mixed.
   (`graphit models install`) and the provider selects `local` mode. A local provider may also use
   `direct` mode per service.
 - **No fallback.** Under a Broker, Graphit never falls back to local or direct models. If the
-  Broker does not offer embeddings, there are no vectors. With no model at all (no Broker
+  Broker does not offer embeddings, there are no vectors: indexing finishes without them (code,
+  Knowledge, Memory and Tasks; `graphit index status` shows `embeddings` `no_model` with reason
+  `no_embeddings_service`, and an indexing worker's job reports `embeddings: none`). With no model at all (no Broker
   embeddings, no local model installed), semantic search answers with lexical ranking and
   reports `"semantic": {"state": "none", …}`, in every module. If the Broker does not offer
   rerank, there is no rerank.

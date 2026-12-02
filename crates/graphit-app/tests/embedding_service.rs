@@ -354,6 +354,12 @@ async fn broker_without_embeddings_is_unavailable_and_never_falls_back() {
         .expect("a Broker without embeddings has no embedding space");
     assert!(matches!(error, EmbeddingServiceError::Unavailable));
     assert_eq!(error.kind(), ModelErrorKind::Selection);
+    // Indexing recognizes it through any wrapping and makes no vectors instead of failing.
+    let wrapped = std::io::Error::other(error.into_io());
+    assert!(graphit_app::embedding_service::unavailable(&wrapped));
+    assert!(!graphit_app::embedding_service::unavailable(
+        &EmbeddingServiceError::MissingHttp.into_io()
+    ));
     let requests = tcp.server.await.unwrap();
     assert_eq!(
         requests.len(),
