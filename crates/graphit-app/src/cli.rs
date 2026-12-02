@@ -2042,10 +2042,14 @@ fn auth_dispatch(
             command_config(installation.brand(), inline)?,
         ],
     )?;
+    let policy = HubResourcePolicy::resolve(&config)?;
+    let cancellation = cancellation()?;
+    let original = policy.request_context(Instant::now(), &cancellation)?;
     auth_execute(
         command,
         installation,
-        &config,
+        &policy,
+        &original,
         non_interactive,
         &mut presentation::stdout(),
     )
@@ -2056,13 +2060,11 @@ fn auth_dispatch(
 fn auth_execute(
     command: auth_cli::Command,
     installation: &InstallationPaths,
-    config: &ConfigSnapshot,
+    policy: &HubResourcePolicy,
+    original: &graphit_hub::policy::RequestContext<'_>,
     non_interactive: bool,
     output: &mut dyn io::Write,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let policy = HubResourcePolicy::resolve(config)?;
-    let cancellation = cancellation()?;
-    let original = policy.request_context(Instant::now(), &cancellation)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -2083,7 +2085,7 @@ fn auth_execute(
         &client,
         policy.content().max_input_bytes,
         policy.content().max_output_bytes,
-        &original,
+        original,
         &mut *output,
         &mut io::stderr().lock(),
         &mut announce,
@@ -2094,8 +2096,8 @@ fn auth_execute(
     match auth_entry::run(
         command,
         installation,
-        &policy,
-        &original,
+        policy,
+        original,
         output,
         &mut io::stderr().lock(),
         &mut announce,
@@ -2188,7 +2190,8 @@ fn init_dispatch(
             let mut status = auth_execute(
                 crate::setup::broker_provider(name, endpoint, false),
                 installation,
-                &config,
+                &policy,
+                &original,
                 non_interactive,
                 &mut quiet,
             )?;
@@ -2197,7 +2200,8 @@ fn init_dispatch(
                 status = auth_execute(
                     crate::setup::broker_provider(name, endpoint, true),
                     installation,
-                    &config,
+                    &policy,
+                    &original,
                     non_interactive,
                     &mut quiet,
                 )?;
@@ -2210,7 +2214,8 @@ fn init_dispatch(
             let status = auth_execute(
                 crate::setup::broker_login(name, *device),
                 installation,
-                &config,
+                &policy,
+                &original,
                 non_interactive,
                 &mut quiet,
             )?;
