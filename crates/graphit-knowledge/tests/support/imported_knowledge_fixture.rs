@@ -385,11 +385,10 @@ impl Fixture {
                 Permission::Read(Module::Knowledge),
                 Permission::MutateModule(Module::Knowledge),
             ],
-            web: vec![WebPolicy {
-                provider: "service".into(),
+            web: WebPolicy {
                 user: Vec::new(),
                 imported_reads: true,
-            }],
+            },
             ..AuthPolicy::default()
         };
         RoleIssuer::new(

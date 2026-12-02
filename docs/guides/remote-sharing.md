@@ -86,10 +86,11 @@ graphit config --global set task.browser '{"public_origin":"https://graphit.exam
 graphit daemon restart
 ```
 
-Browser sessions live in daemon memory; sign in again after a restart. Web sign-in is set up when
-the daemon starts: after configuring or replacing the Broker on a running daemon, run
-`graphit daemon restart` (the installation's own sign-in and re-embedding follow at once). Fields are in the
-[key reference](../reference/configuration-keys.md#browser).
+Browser sessions live in daemon memory; sign in again after a restart. Web sign-in follows the
+configured Broker on the running daemon: after `graphit provider add` replaces the Broker (or
+`provider update` changes it), sessions and MCP tokens from the old Broker get `401` and the UI
+shows its sign-in page, and new sign-ins use the new Broker at once. Removing the Broker turns
+the UI to local mode. Fields are in the [key reference](../reference/configuration-keys.md#browser).
 
 ## HTTP MCP for remote agents
 

@@ -1,52 +1,8 @@
 use super::*;
-use graphit_auth::profile::{
-    AiService, AuthDocument, BrokerService, ProfileLimits, ProviderConfig, S3Location, S3Source,
-};
 use graphit_core::{brand::Brand, config::ConfigDocument, file_lock::Cancellation};
 use serde_json::{Value, json};
 
-/// The installation's one provider: a Broker, or (when `broker` is false) the local one.
-fn provider(broker: bool) -> AuthDocument {
-    let mut document = AuthDocument::new(ProfileLimits {
-        bytes: 65536,
-        nodes: 4096,
-        scalar_bytes: 4096,
-        collection_entries: 64,
-        providers: 16,
-        profiles: 16,
-    })
-    .unwrap();
-    document.activate_local(1).unwrap();
-    if broker {
-        document
-            .add_provider(
-                "company".into(),
-                ProviderConfig {
-                    kind: ProviderKind::Broker(BrokerService {
-                        endpoint: "https://broker.example".into(),
-                        mcp_resource: None,
-                        allow_anonymous: false,
-                    }),
-                    embedding: AiService::Disabled,
-                    rerank: AiService::Disabled,
-                    s3: S3Location {
-                        bucket: None,
-                        region: None,
-                        endpoint: None,
-                        prefix: None,
-                        source: S3Source::BrokerScope,
-                    },
-                },
-                1,
-            )
-            .unwrap();
-    }
-    document
-}
-fn capture_with(
-    layers: Vec<(ConfigSource, Value)>,
-    broker: bool,
-) -> io::Result<Option<ForegroundTaskConfig>> {
+fn capture(layers: Vec<(ConfigSource, Value)>) -> io::Result<ForegroundTaskConfig> {
     let brand = Brand::default();
     let documents = layers
         .into_iter()
@@ -64,50 +20,21 @@ fn capture_with(
     let original = hub
         .request_context(Instant::now(), &cancel)
         .map_err(io::Error::other)?;
-    let document = provider(broker);
-    ForegroundTaskConfig::capture(
-        &snapshot,
-        document.broker(),
-        &hub,
-        NativeBinding::Codex,
-        original.snapshot(),
-    )
-}
-fn capture(layers: Vec<(ConfigSource, Value)>) -> io::Result<Option<ForegroundTaskConfig>> {
-    capture_with(layers, true)
+    ForegroundTaskConfig::capture(&snapshot, &hub, NativeBinding::Codex, original.snapshot())
 }
 fn valid() -> Value {
     json!({"public_origin":"https://graphit.example"})
 }
 
 #[test]
-fn web_sign_in_is_the_brokers_and_task_browser_only_tunes_it() {
-    // Without a Broker there is no web sign-in, whatever task.browser says.
-    assert!(capture_with(vec![], false).unwrap().is_none());
-    assert!(
-        capture_with(vec![(ConfigSource::Global, valid())], false)
-            .unwrap()
-            .is_none()
-    );
-    // With the Broker, its name and project-access route are the web sign-in's, with or
-    // without task.browser; the defaults allow loopback HTTP.
-    let defaults = capture(vec![]).unwrap().unwrap();
-    assert_eq!(defaults.browser_providers(), ["company"]);
-    assert_eq!(
-        defaults.config.project_endpoint,
-        "https://broker.example/v1/project/access/authorize"
-    );
+fn task_browser_tunes_web_sign_in_whichever_broker_is_configured() {
+    // The defaults allow loopback HTTP; a configured public origin does not.
+    let defaults = capture(vec![]).unwrap();
     assert!(defaults.config.allow_loopback_http);
-    let configured = capture(vec![(ConfigSource::Global, valid())])
-        .unwrap()
-        .unwrap();
-    assert_eq!(configured.browser_providers(), ["company"]);
-    assert_eq!(
-        configured.config.project_endpoint,
-        "https://broker.example/v1/project/access/authorize"
-    );
+    assert!(defaults.config.public_origin.is_none());
+    let configured = capture(vec![(ConfigSource::Global, valid())]).unwrap();
     assert!(!configured.config.allow_loopback_http);
-    // The provider list and endpoint are no longer settings.
+    // The provider and its project-access route are the configured Broker's, not settings.
     for key in ["providers", "project_endpoint"] {
         let mut config = valid();
         config[key] = json!(["company"]);
@@ -125,7 +52,6 @@ fn global_opt_in_ignores_project_and_preserves_sdk_bounds() {
         (ConfigSource::Global, global),
         (ConfigSource::Project, project),
     ])
-    .unwrap()
     .unwrap();
     assert_eq!(
         captured.config.public_origin.as_deref(),
@@ -140,7 +66,6 @@ fn global_opt_in_ignores_project_and_preserves_sdk_bounds() {
     zero["refresh_margin_ms"] = json!(0);
     assert!(
         capture(vec![(ConfigSource::Command, zero)])
-            .unwrap()
             .unwrap()
             .browser
             .refresh_margin
@@ -198,7 +123,6 @@ fn environment_json_and_command_precedence_use_core_capture() {
         (ConfigSource::Global, json!({"refresh_margin_ms": 5})),
         (ConfigSource::Command, command),
     ])
-    .unwrap()
     .unwrap();
     assert_eq!(captured.browser.refresh_margin, Duration::ZERO);
 }
@@ -210,13 +134,7 @@ fn cancelled_original_does_not_capture_policy() {
     let cancellation = Cancellation::default();
     let original = hub.request_context(Instant::now(), &cancellation).unwrap();
     cancellation.cancel();
-    let document = provider(true);
-    let result = ForegroundTaskConfig::capture(
-        &config,
-        document.broker(),
-        &hub,
-        NativeBinding::Codex,
-        original.snapshot(),
-    );
+    let result =
+        ForegroundTaskConfig::capture(&config, &hub, NativeBinding::Codex, original.snapshot());
     assert!(result.is_err());
 }

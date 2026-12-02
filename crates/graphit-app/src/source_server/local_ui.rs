@@ -16,21 +16,15 @@ pub(super) struct LocalUi {
     source: SourceServer,
     address: std::net::SocketAddr,
     origin: String,
-    broker_configured: bool,
     live: crate::live_local::LiveLocal,
 }
 impl LocalUi {
-    pub(super) fn new(
-        source: SourceServer,
-        address: std::net::SocketAddr,
-        broker_configured: bool,
-    ) -> Self {
+    pub(super) fn new(source: SourceServer, address: std::net::SocketAddr) -> Self {
         Self {
             live: live::service(&source),
             source,
             address,
             origin: format!("http://{address}"),
-            broker_configured,
         }
     }
     /// The installation's configuration (no project layer).
@@ -47,6 +41,7 @@ impl LocalUi {
             ),
         }
     }
+    /// Read for every request, so the UI follows a provider change on the running daemon.
     fn mode(&self, original: &RequestContext<'_>) -> io::Result<Mode> {
         let installation = &self.source.0.policy.installation;
         let config = self.configuration(original)?;
@@ -67,9 +62,7 @@ impl LocalUi {
                     }),
                 },
             }),
-            Err(ProfileError::NoActive)
-                if self.broker_configured || snapshot.document().broker().is_some() =>
-            {
+            Err(ProfileError::NoActive) if snapshot.document().broker().is_some() => {
                 Ok(Mode::Broker)
             }
             Err(ProfileError::NoActive) => Ok(Mode::Local {

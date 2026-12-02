@@ -1,17 +1,17 @@
 //! Production Task/browser composition for the existing foreground service owner.
 use crate::{
     browser_auth::{BrowserAuth, BrowserPolicy},
+    source_server::mcp_oauth::{WebAccess, WebAccessSlot},
     task_server::{TaskPolicy, TaskServer},
 };
-use axum::Router;
+use axum::{Router, http::StatusCode, response::IntoResponse};
 use graphit_auth::{
     broker::{
         BrokerPolicy, BrokerVerifier, JsonLimits, VerifierLimits,
         oauth::OAuthLimits,
         project_access::{BrokerProjectAccess, ProjectAccessPolicy},
     },
-    profile::ProviderKind,
-    profile_manager::NativeProfileManager,
+    profile::{ProviderKind, ProviderRecord},
 };
 use graphit_core::{
     config::{ConfigKey, ConfigSnapshot, ConfigSource},
@@ -21,7 +21,7 @@ use graphit_daemon::auth_startup::DaemonAuth;
 use graphit_http::client::{ClientPolicy, Limits as NetworkLimits};
 use graphit_hub::{
     NativeBinding,
-    policy::{HubResourcePolicy, RequestContext, ResourceSetting},
+    policy::{HubResourcePolicy, ResourceSetting},
 };
 use graphit_records::task_store::{
     TaskReferencesInputLimits, TaskStoreReadLimits, TaskStoreWriteLimits,
@@ -31,32 +31,18 @@ use std::{
     io,
     net::SocketAddr,
     num::{NonZeroU32, NonZeroUsize},
-    sync::Arc,
+    sync::{Arc, PoisonError, RwLock},
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
-
-/// The public MCP resource web clients sign in for, and the Broker that issues its tokens.
-pub(crate) struct McpOAuthConfig {
-    pub resource: String,
-    pub issuer: String,
-    pub verifier: Arc<BrokerVerifier>,
-    /// The Broker provider name, for the incoming principal of each web MCP caller.
-    pub provider: String,
-}
+use tower::ServiceExt;
 
 /// `task.browser`: web sign-in settings. Web users sign in through the installation's one
-/// Broker provider, and its project-access route decides their projects; with no Broker
-/// configured there is no web sign-in.
+/// Broker provider, whichever is configured at the time, and its project-access route decides
+/// their projects; with no Broker configured there is no web sign-in.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BrowserConfig {
-    /// The configured Broker provider's name, filled in at capture.
-    #[serde(skip)]
-    providers: Vec<String>,
-    /// The Broker's `/v1/project/access/authorize`, filled in at capture.
-    #[serde(skip)]
-    project_endpoint: String,
     #[serde(default)]
     public_origin: Option<String>,
     #[serde(default)]
@@ -131,26 +117,15 @@ impl ForegroundTaskConfig {
     pub(crate) fn knowledge_conversations(&self) -> bool {
         self.config.knowledge_conversations
     }
-    /// Providers explicitly selected by the trusted browser configuration.
-    pub(crate) fn browser_providers(&self) -> &[String] {
-        &self.config.providers
-    }
-    /// The web sign-in of `broker`, the installation's Broker provider: `task.browser` when
-    /// it is set, otherwise the defaults. `None` without a Broker.
+    /// The web sign-in settings: `task.browser` when it is set, otherwise the defaults. They
+    /// apply to whichever Broker the installation has.
     pub(crate) fn capture(
         config: &ConfigSnapshot,
-        broker: Option<&graphit_auth::profile::ProviderRecord>,
         hub: &HubResourcePolicy,
         binding: NativeBinding,
         original: &SnapshotContext,
-    ) -> io::Result<Option<Self>> {
+    ) -> io::Result<Self> {
         original.check()?;
-        let Some(broker) = broker else {
-            return Ok(None);
-        };
-        let ProviderKind::Broker(service) = &broker.config().kind else {
-            return Ok(None);
-        };
         let global = ConfigSnapshot::new(
             config.brand(),
             [
@@ -162,7 +137,7 @@ impl ForegroundTaskConfig {
             .into_iter()
             .filter_map(|s| config.layer(s).cloned()),
         )?;
-        let mut config = match global
+        let config = match global
             .get::<BrowserConfig>(&ConfigKey::new("task.browser")?)
             .map_err(|_| invalid("invalid task.browser object"))?
         {
@@ -172,11 +147,6 @@ impl ForegroundTaskConfig {
             )
             .map_err(io::Error::other)?,
         };
-        config.providers = vec![broker.name().to_owned()];
-        config.project_endpoint = url::Url::parse(&service.endpoint)
-            .and_then(|endpoint| endpoint.join("/v1/project/access/authorize"))
-            .map_err(io::Error::other)?
-            .into();
         let duration = |ms: u64, zero_allowed: bool| {
             let value = Duration::from_millis(ms);
             if (!zero_allowed && value.is_zero())
@@ -236,130 +206,73 @@ impl ForegroundTaskConfig {
             unknown_key_cooldown: Duration::from_secs(1),
         };
         original.check()?;
-        Ok(Some(Self {
+        Ok(Self {
             config,
             browser,
             task,
             conversation_artifacts: hub.artifacts(),
             network,
             verifier,
-        }))
+        })
     }
 }
 
+/// The installation's Broker as web sign-in knows it. Configuring, updating or removing the
+/// Broker changes it; signing the installation in or out and token refreshes do not.
+#[derive(Clone, PartialEq, Eq)]
+struct BrokerKey {
+    name: String,
+    revision: u64,
+}
+
+/// The web sign-in of one Broker: its sessions and the routes that serve them.
+#[derive(Clone)]
+struct WebSignIn {
+    key: BrokerKey,
+    browser: BrowserAuth,
+    backend: Arc<BrokerProjectAccess>,
+    /// Empty until the Source server serves (`ForegroundTasks::router`).
+    router: Router,
+}
+
+/// Web sign-in for the installation's Broker. It follows the provider on the running daemon:
+/// when the Broker changes, the new Broker's sign-in replaces the old one, whose browser
+/// sessions and MCP tokens are refused from then on; without a Broker there is none and the
+/// UI is the local one.
 pub(crate) struct ForegroundTasks {
     ui_url: String,
+    /// The browser origin web sign-in redirects back to.
+    origin: String,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     address: SocketAddr,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     executable: std::path::PathBuf,
-    browser: BrowserAuth,
+    auth: Arc<DaemonAuth>,
     tasks: TaskServer,
-    backend: Arc<BrokerProjectAccess>,
-    mcp_oauth: Option<McpOAuthConfig>,
+    captured: ForegroundTaskConfig,
+    stop: CancellationToken,
+    web: WebAccessSlot,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    conversation_providers: Option<Vec<(String, Arc<BrokerVerifier>)>>,
+    sources: std::sync::OnceLock<crate::source_server::SourceServer>,
+    current: Arc<RwLock<Option<WebSignIn>>>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     conversation_limits: graphit_ai::knowledge_conversation::ConversationLimits,
 }
 impl ForegroundTasks {
+    /// Starts with the web sign-in of the Broker configured now; an invalid one fails the start.
     pub(crate) fn new(
         auth: Arc<DaemonAuth>,
         tasks: TaskServer,
         captured: ForegroundTaskConfig,
         address: SocketAddr,
         stop: CancellationToken,
-        original: &RequestContext<'_>,
+        web: WebAccessSlot,
+        original: &SnapshotContext,
     ) -> io::Result<Self> {
-        original.snapshot().check()?;
-        let (providers, backend, mcp_oauth) = {
-            let caller = auth.issuer().installation_principal();
-            let manager = NativeProfileManager::new(auth.issuer(), &caller, original)
-                .map_err(io::Error::other)?;
-            let snapshot = manager.snapshot().map_err(io::Error::other)?;
-            let records: Vec<_> = snapshot.providers().collect();
-            let mut providers = Vec::with_capacity(captured.config.providers.len());
-            let mut endpoint: Option<String> = None;
-            let mut mcp_oauth = None;
-            for name in &captured.config.providers {
-                let record = records
-                    .iter()
-                    .find(|r| r.name() == name)
-                    .ok_or_else(|| invalid("task.browser provider is absent"))?;
-                let ProviderKind::Broker(service) = &record.config().kind else {
-                    return Err(invalid("task.browser provider must be Broker"));
-                };
-                if captured.config.knowledge_conversations
-                    && service
-                        .mcp_resource
-                        .as_deref()
-                        .is_none_or(|resource| resource.trim().is_empty())
-                {
-                    return Err(invalid(
-                        "task.browser conversations require a configured Broker MCP resource",
-                    ));
-                }
-                if endpoint.as_ref().is_some_and(|e| e != &service.endpoint) {
-                    return Err(invalid(
-                        "task.browser providers must share a Broker endpoint",
-                    ));
-                }
-                endpoint = Some(service.endpoint.clone());
-                let verifier = BrokerVerifier::new(
-                    BrokerPolicy {
-                        endpoint: &service.endpoint,
-                        mcp_resource: service.mcp_resource.as_deref(),
-                        provider_revision: record.revision(),
-                        network: ClientPolicy {
-                            origin: &service.endpoint,
-                            allow_loopback_http: captured.config.allow_loopback_http,
-                            proxy: None,
-                            additional_roots: &[],
-                        },
-                    },
-                    captured.network,
-                    captured.verifier,
-                )
-                .map_err(io::Error::other)?;
-                let verifier = Arc::new(verifier);
-                if let Some(resource) = service
-                    .mcp_resource
-                    .as_deref()
-                    .filter(|resource| !resource.trim().is_empty())
-                    && mcp_oauth.is_none()
-                {
-                    mcp_oauth = Some(McpOAuthConfig {
-                        resource: resource.to_owned(),
-                        issuer: service.endpoint.clone(),
-                        verifier: Arc::clone(&verifier),
-                        provider: name.clone(),
-                    });
-                }
-                providers.push((name.clone(), verifier));
-            }
-            let endpoint =
-                endpoint.ok_or_else(|| invalid("task.browser requires a Broker endpoint"))?;
-            let backend = Arc::new(
-                BrokerProjectAccess::new(
-                    ProjectAccessPolicy {
-                        endpoint: &captured.config.project_endpoint,
-                        network: ClientPolicy {
-                            origin: &endpoint,
-                            allow_loopback_http: captured.config.allow_loopback_http,
-                            proxy: None,
-                            additional_roots: &[],
-                        },
-                    },
-                    captured.network,
-                )
-                .map_err(io::Error::other)?,
-            );
-            (providers, backend, mcp_oauth)
-        };
+        original.check()?;
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let conversation_limits = graphit_ai::knowledge_conversation::ConversationLimits {
             artifacts: captured.conversation_artifacts,
-
             record_bytes: NonZeroUsize::new(captured.task.content.max_input_bytes)
                 .ok_or_else(|| invalid("conversation input limit"))?,
             field_bytes: NonZeroUsize::new(captured.task.content.max_scalar_bytes)
@@ -369,99 +282,258 @@ impl ForegroundTasks {
             list_records: NonZeroUsize::new(captured.task.content.max_collection_entries)
                 .ok_or_else(|| invalid("conversation list limit"))?,
         };
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        let conversation_providers = captured
-            .config
-            .knowledge_conversations
-            .then(|| providers.clone());
-        let local_origin = format!("http://{address}");
-        let browser = BrowserAuth::new(
-            providers,
-            captured
-                .config
-                .public_origin
-                .as_deref()
-                .unwrap_or(&local_origin),
-            captured.browser,
-            stop.clone(),
-        )?;
         let origin = captured
             .config
             .public_origin
-            .as_deref()
-            .unwrap_or(&local_origin);
-        let ui_url = url::Url::parse(origin)
+            .clone()
+            .unwrap_or_else(|| format!("http://{address}"));
+        let ui_url = url::Url::parse(&origin)
             .map_err(io::Error::other)?
             .join(crate::foreground_ui::ENTRY)
             .map_err(io::Error::other)?
             .to_string();
-        original.snapshot().check()?;
-        Ok(Self {
+        let this = Self {
             ui_url,
+            origin,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             address,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             executable: std::env::current_exe()?,
-            browser,
+            auth,
             tasks,
-            backend,
-            mcp_oauth,
+            captured,
+            stop,
+            web,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            conversation_providers,
+            sources: std::sync::OnceLock::new(),
+            current: Arc::default(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             conversation_limits,
-        })
+        };
+        let (_, selected) = this.select();
+        selected?;
+        original.check()?;
+        Ok(this)
     }
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    pub(crate) fn conversation_access(
-        &self,
-    ) -> Option<crate::knowledge_conversation::ConversationAccess> {
-        self.conversation_providers.as_ref().map(|providers| {
-            crate::knowledge_conversation::ConversationAccess {
+
+    /// The web sign-in of `record`, the installation's Broker, and its web MCP access.
+    fn sign_in(&self, record: &ProviderRecord) -> io::Result<(WebSignIn, WebAccess)> {
+        let ProviderKind::Broker(service) = &record.config().kind else {
+            return Err(invalid("web sign-in requires a Broker provider"));
+        };
+        let config = &self.captured.config;
+        let resource = service
+            .mcp_resource
+            .as_deref()
+            .filter(|resource| !resource.trim().is_empty());
+        if config.knowledge_conversations && resource.is_none() {
+            return Err(invalid(
+                "task.browser conversations require a configured Broker MCP resource",
+            ));
+        }
+        let network = || ClientPolicy {
+            origin: &service.endpoint,
+            allow_loopback_http: config.allow_loopback_http,
+            proxy: None,
+            additional_roots: &[],
+        };
+        let verifier = Arc::new(
+            BrokerVerifier::new(
+                BrokerPolicy {
+                    endpoint: &service.endpoint,
+                    mcp_resource: service.mcp_resource.as_deref(),
+                    provider_revision: record.revision(),
+                    network: network(),
+                },
+                self.captured.network,
+                self.captured.verifier,
+            )
+            .map_err(io::Error::other)?,
+        );
+        let project_endpoint = url::Url::parse(&service.endpoint)
+            .and_then(|endpoint| endpoint.join("/v1/project/access/authorize"))
+            .map_err(io::Error::other)?;
+        let backend = Arc::new(
+            BrokerProjectAccess::new(
+                ProjectAccessPolicy {
+                    endpoint: project_endpoint.as_str(),
+                    network: network(),
+                },
+                self.captured.network,
+            )
+            .map_err(io::Error::other)?,
+        );
+        let name = record.name().to_owned();
+        let providers = vec![(name.clone(), Arc::clone(&verifier))];
+        let mcp_oauth = resource
+            .map(|resource| {
+                self.web.oauth(
+                    resource,
+                    &service.endpoint,
+                    Arc::clone(&verifier),
+                    &name,
+                    Arc::clone(&backend),
+                )
+            })
+            .transpose()?;
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        let conversations = config.knowledge_conversations.then(|| {
+            Arc::new(crate::knowledge_conversation::ConversationAccess {
                 providers: providers.clone(),
-                backend: Arc::clone(&self.backend),
+                backend: Arc::clone(&backend),
                 limits: self.conversation_limits,
-            }
-        })
+            })
+        });
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        let conversations = None;
+        let browser = BrowserAuth::new(
+            providers,
+            &self.origin,
+            self.captured.browser,
+            self.stop.child_token(),
+        )?;
+        let mut web = WebSignIn {
+            key: BrokerKey {
+                name,
+                revision: record.revision(),
+            },
+            browser,
+            backend,
+            router: Router::new(),
+        };
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if let Some(sources) = self.sources.get() {
+            web.router = self.web_router(&web, sources.clone());
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        {
+            web.router = self.web_router(&web);
+        }
+        Ok((
+            web,
+            WebAccess {
+                mcp_oauth,
+                conversations,
+            },
+        ))
     }
-    /// The first Broker provider that names a public MCP resource.
-    pub(crate) fn mcp_oauth(&self) -> Option<&McpOAuthConfig> {
-        self.mcp_oauth.as_ref()
+
+    /// Select the web sign-in of the Broker configured now, when it is not the current one,
+    /// and publish its web MCP access. A Broker whose sign-in cannot be built leaves no web
+    /// sign-in. Returns the replaced sign-in, which the caller shuts down.
+    fn select(&self) -> (Option<BrowserAuth>, io::Result<()>) {
+        if self.stop.is_cancelled() {
+            return (None, Ok(()));
+        }
+        let snapshot = match self.auth.issuer().store().load() {
+            Ok(snapshot) => snapshot,
+            Err(error) => return (None, Err(io::Error::other(error))),
+        };
+        let broker = snapshot.document().broker();
+        let key = broker.map(|record| BrokerKey {
+            name: record.name().to_owned(),
+            revision: record.revision(),
+        });
+        let mut current = self.current.write().unwrap_or_else(PoisonError::into_inner);
+        if current.as_ref().map(|web| &web.key) == key.as_ref() {
+            return (None, Ok(()));
+        }
+        let (next, access, result) = match broker.map(|record| self.sign_in(record)) {
+            Some(Ok((web, access))) => (Some(web), access, Ok(())),
+            Some(Err(error)) => (None, WebAccess::default(), Err(error)),
+            None => (None, WebAccess::default(), Ok(())),
+        };
+        let replaced = std::mem::replace(&mut *current, next).map(|web| web.browser);
+        let result = result.and(self.web.publish(access));
+        (replaced, result)
     }
-    /// The Broker project-access decision the web UI uses, shared with web MCP callers.
-    pub(crate) fn backend(&self) -> Arc<BrokerProjectAccess> {
-        Arc::clone(&self.backend)
+
+    /// Follow a provider change on the running daemon (see [`Self::select`]), then end the
+    /// replaced Broker's sessions and sign-ins.
+    pub(crate) async fn follow_provider(&self) -> io::Result<()> {
+        let (replaced, selected) = self.select();
+        let ended = match replaced {
+            Some(browser) => browser.shutdown().await,
+            None => Ok(()),
+        };
+        selected.and(ended)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn web_router(&self, web: &WebSignIn, sources: crate::source_server::SourceServer) -> Router {
+        web.browser
+            .task_router(
+                self.tasks.clone(),
+                Arc::clone(&web.backend),
+                Some(sources.clone()),
+            )
+            .merge(web.browser.daemon_router(sources.clone()))
+            .merge(web.browser.now_router(sources.clone()))
+            .merge(
+                web.browser
+                    .ast_router(sources.clone(), Arc::clone(&web.backend)),
+            )
+            .merge(web.browser.live_execution_router(
+                self.tasks.clone(),
+                Arc::clone(&web.backend),
+                self.address,
+                self.executable.clone(),
+                Some(sources),
+            ))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    fn web_router(&self, web: &WebSignIn) -> Router {
+        web.browser
+            .task_router(self.tasks.clone(), Arc::clone(&web.backend))
+    }
+
+    /// Whether a Broker's web sign-in is served now.
+    #[cfg(test)]
+    pub(crate) fn web_sign_in(&self) -> bool {
+        self.current
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
     }
     pub(crate) fn ui_url(&self) -> &str {
         &self.ui_url
     }
+    /// The UI pages, and the current Broker's web sign-in routes behind them.
     pub(crate) fn router(
         &self,
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         sources: crate::source_server::SourceServer,
     ) -> Router {
-        let router = self.browser.task_router(
-            self.tasks.clone(),
-            Arc::clone(&self.backend),
-            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            Some(sources.clone()),
-        );
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        let router = router
-            .merge(self.browser.daemon_router(sources.clone()))
-            .merge(self.browser.now_router(sources.clone()))
-            .merge(
-                self.browser
-                    .ast_router(sources.clone(), Arc::clone(&self.backend)),
-            )
-            .merge(self.browser.live_execution_router(
-                self.tasks.clone(),
-                Arc::clone(&self.backend),
-                self.address,
-                self.executable.clone(),
-                Some(sources),
-            ));
-        router.merge(crate::foreground_ui::router())
+        {
+            let _ = self.sources.set(sources.clone());
+            if let Some(web) = self
+                .current
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_mut()
+            {
+                web.router = self.web_router(web, sources);
+            }
+        }
+        let current = Arc::clone(&self.current);
+        let routes = tower::service_fn(move |request: axum::extract::Request| {
+            let router = current
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .map(|web| web.router.clone());
+            async move {
+                Ok::<_, std::convert::Infallible>(match router {
+                    Some(router) => match router.oneshot(request).await {
+                        Ok(response) => response,
+                        Err(never) => match never {},
+                    },
+                    None => StatusCode::NOT_FOUND.into_response(),
+                })
+            }
+        });
+        crate::foreground_ui::router().fallback_service(routes)
     }
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(crate) fn attach_project_configuration(
@@ -481,7 +553,15 @@ impl ForegroundTasks {
         self.tasks.attach_memory_model(resources)
     }
     pub(crate) async fn shutdown(&self) -> io::Result<()> {
-        self.browser.shutdown().await
+        let current = self
+            .current
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        match current {
+            Some(web) => web.browser.shutdown().await,
+            None => Ok(()),
+        }
     }
 }
 #[cfg(test)]

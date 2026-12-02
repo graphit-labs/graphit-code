@@ -4,13 +4,16 @@
 //! (no `x-graphit-auth-origin` header) must present a Broker access token issued for that
 //! resource. Without one they get `401` with a `WWW-Authenticate` challenge that points to
 //! the protected resource metadata, which names the Broker as the authorization server.
+//!
+//! The resource follows the installation's Broker: [`WebAccessSlot`] holds the current one and
+//! the daemon replaces it when the provider changes, so tokens of a replaced Broker get `401`
+//! from then on and the metadata names the new Broker.
 use axum::{
-    Json, Router,
+    Json,
     extract::{Request, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderValue, Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
-    routing::get,
 };
 use graphit_auth::broker::{
     BrokerRequestContext, BrokerVerifier, project_access::BrokerProjectAccess,
@@ -20,7 +23,7 @@ use graphit_hub::{native::ContentLimits, policy::RequestContext};
 use serde_json::{Value, json};
 use std::{
     io,
-    sync::Arc,
+    sync::{Arc, PoisonError, RwLock},
     time::{Duration, Instant},
 };
 
@@ -45,9 +48,78 @@ struct Inner {
     timeout: Duration,
 }
 
-/// The verified Broker user of one web MCP request, set by [`guard`].
+/// The verified Broker user of one web MCP request, set by [`guard`], with the Broker
+/// resource that verified it.
 #[derive(Clone)]
-pub(crate) struct BrokerCaller(pub graphit_auth::BrokerIdentity);
+pub(crate) struct BrokerCaller {
+    pub identity: graphit_auth::BrokerIdentity,
+    pub oauth: McpOAuth,
+}
+
+/// The web access of the installation's current Broker: the public MCP resource and the
+/// Knowledge conversation clients. Empty without a Broker.
+#[derive(Clone, Default)]
+pub(crate) struct WebAccess {
+    pub mcp_oauth: Option<McpOAuth>,
+    pub conversations: Option<Arc<crate::knowledge_conversation::ConversationAccess>>,
+}
+
+/// Where the daemon publishes the current [`WebAccess`]; each request reads it once.
+#[derive(Clone)]
+pub(crate) struct WebAccessSlot {
+    current: Arc<RwLock<WebAccess>>,
+    content: ContentLimits,
+    timeout: Duration,
+}
+impl WebAccessSlot {
+    pub(crate) fn new(content: ContentLimits, timeout: Duration) -> Self {
+        Self {
+            current: Arc::default(),
+            content,
+            timeout,
+        }
+    }
+    pub(crate) fn current(&self) -> WebAccess {
+        self.current
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+    /// The MCP resource `resource` of the Broker at `issuer`, with this server's limits.
+    pub(crate) fn oauth(
+        &self,
+        resource: &str,
+        issuer: &str,
+        verifier: Arc<BrokerVerifier>,
+        provider: &str,
+        backend: Arc<BrokerProjectAccess>,
+    ) -> io::Result<McpOAuth> {
+        McpOAuth::new(
+            resource,
+            issuer,
+            verifier,
+            provider,
+            backend,
+            self.content,
+            self.timeout,
+        )
+    }
+    /// Replace the current web access; callers of the previous one are refused from now on.
+    pub(crate) fn publish(&self, access: WebAccess) -> io::Result<()> {
+        if let Some(conversations) = &access.conversations {
+            let providers = &conversations.providers;
+            if providers.is_empty()
+                || providers.iter().enumerate().any(|(i, (name, _))| {
+                    name.is_empty() || providers[..i].iter().any(|(previous, _)| previous == name)
+                })
+            {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+        }
+        *self.current.write().unwrap_or_else(PoisonError::into_inner) = access;
+        Ok(())
+    }
+}
 
 impl McpOAuth {
     /// `resource` is the public MCP URL (`https://graphit.example.com/mcp`); `issuer` is the
@@ -104,7 +176,7 @@ impl McpOAuth {
         issuer: &graphit_auth::RoleIssuer,
         caller: &BrokerCaller,
     ) -> Result<graphit_auth::Principal, graphit_auth::AuthError> {
-        issuer.incoming_principal(caller.0.clone(), &self.0.verifier, &self.0.provider)
+        issuer.incoming_principal(caller.identity.clone(), &self.0.verifier, &self.0.provider)
     }
 
     pub(crate) fn backend(&self) -> &BrokerProjectAccess {
@@ -115,19 +187,11 @@ impl McpOAuth {
         &self.0.resource
     }
 
-    /// Protected resource metadata at the path-specific and the root well-known URL.
-    pub(crate) fn router(&self) -> Router {
-        let metadata = self.0.metadata.clone();
-        let document = get(move || {
-            let metadata = metadata.clone();
-            async move { Json(metadata) }
-        });
-        let router = Router::new().route(WELL_KNOWN, document.clone());
-        if self.0.metadata_path == WELL_KNOWN {
-            router
-        } else {
-            router.route(&self.0.metadata_path, document)
-        }
+    /// Protected resource metadata, served at the path-specific and the root well-known URL.
+    fn metadata(&self, request: &Request) -> Option<Response> {
+        let path = request.uri().path();
+        (request.method() == Method::GET && (path == WELL_KNOWN || path == self.0.metadata_path))
+            .then(|| Json(self.0.metadata.clone()).into_response())
     }
 
     fn reject(&self, invalid_token: bool) -> Response {
@@ -179,12 +243,20 @@ fn invalid(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, format!("invalid {what}"))
 }
 
-/// Admits native callers unchanged and web callers with a valid Broker token for the resource.
+/// Admits native callers unchanged and web callers with a valid Broker token for the current
+/// Broker's resource, and serves that resource's metadata. Without a Broker resource it
+/// passes every request on.
 pub(super) async fn guard(
-    State(oauth): State<McpOAuth>,
+    State(slot): State<WebAccessSlot>,
     mut request: Request,
     next: Next,
 ) -> Response {
+    let Some(oauth) = slot.current().mcp_oauth else {
+        return next.run(request).await;
+    };
+    if let Some(metadata) = oauth.metadata(&request) {
+        return metadata;
+    }
     let path = request.uri().path();
     if !(path == "/mcp" || path.starts_with("/mcp/"))
         || request.headers().contains_key("x-graphit-auth-origin")
@@ -203,7 +275,9 @@ pub(super) async fn guard(
     };
     match oauth.verified(&raw).await {
         Some(identity) => {
-            request.extensions_mut().insert(BrokerCaller(identity));
+            request
+                .extensions_mut()
+                .insert(BrokerCaller { identity, oauth });
             next.run(request).await
         }
         None => oauth.reject(true),
@@ -217,7 +291,11 @@ mod tests {
         rand::SystemRandom,
         signature::{Ed25519KeyPair, KeyPair},
     };
-    use axum::{body::Body, routing::post};
+    use axum::{
+        Router,
+        body::Body,
+        routing::{get, post},
+    };
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use std::time::{SystemTime, UNIX_EPOCH};
     use tower::ServiceExt;
@@ -284,14 +362,7 @@ mod tests {
             self.oauth_for(RESOURCE).unwrap()
         }
         fn oauth_for(&self, resource: &str) -> io::Result<McpOAuth> {
-            let content = ContentLimits {
-                max_input_bytes: 65536,
-                max_output_bytes: 65536,
-                max_depth: 32,
-                max_nodes: 1024,
-                max_scalar_bytes: 8192,
-                max_collection_entries: 64,
-            };
+            let content = content();
             let verifier = crate::admin_auth::verifier(
                 content,
                 &graphit_auth::profile::BrokerService {
@@ -315,12 +386,33 @@ mod tests {
         }
     }
 
-    fn app(oauth: &McpOAuth) -> Router {
+    fn content() -> ContentLimits {
+        ContentLimits {
+            max_input_bytes: 65536,
+            max_output_bytes: 65536,
+            max_depth: 32,
+            max_nodes: 1024,
+            max_scalar_bytes: 8192,
+            max_collection_entries: 64,
+        }
+    }
+    fn slot(oauth: Option<McpOAuth>) -> WebAccessSlot {
+        let slot = WebAccessSlot::new(content(), Duration::from_secs(5));
+        slot.publish(WebAccess {
+            mcp_oauth: oauth,
+            ..WebAccess::default()
+        })
+        .unwrap();
+        slot
+    }
+    fn app_with(slot: &WebAccessSlot) -> Router {
         Router::new()
             .route("/mcp", post(|| async { "served" }))
             .route("/api/other", get(|| async { "other" }))
-            .merge(oauth.router())
-            .layer(axum::middleware::from_fn_with_state(oauth.clone(), guard))
+            .layer(axum::middleware::from_fn_with_state(slot.clone(), guard))
+    }
+    fn app(oauth: &McpOAuth) -> Router {
+        app_with(&slot(Some(oauth.clone())))
     }
     async fn send(
         app: &Router,
@@ -403,6 +495,50 @@ mod tests {
         )
         .await;
         assert_eq!((status, body.as_str()), (StatusCode::OK, "other"));
+    }
+
+    #[tokio::test]
+    async fn a_replaced_broker_refuses_its_tokens_and_the_metadata_follows() {
+        let (first, second) = (Broker::start().await, Broker::start().await);
+        let slot = slot(Some(first.oauth()));
+        let app = app_with(&slot);
+        let metadata = || async {
+            let (status, _, body) = send(
+                &app,
+                axum::http::Request::get(WELL_KNOWN)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            (status, body)
+        };
+        let old = first.token(RESOURCE);
+        let (status, _, body) = send(&app, mcp(Some(&old), None)).await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "served"));
+
+        // The provider changes to another Broker: the old Broker's token is refused with a
+        // fresh challenge, the metadata names the new Broker, and its tokens are accepted.
+        slot.publish(WebAccess {
+            mcp_oauth: Some(second.oauth()),
+            ..WebAccess::default()
+        })
+        .unwrap();
+        let (status, challenge, _) = send(&app, mcp(Some(&old), None)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(challenge.unwrap().contains("error=\"invalid_token\""));
+        let (status, body) = metadata().await;
+        assert_eq!(status, StatusCode::OK);
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["authorization_servers"], json!([second.origin]));
+        let (status, _, body) = send(&app, mcp(Some(&second.token(RESOURCE)), None)).await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "served"));
+
+        // The provider becomes local: no Broker resource, no metadata, and /mcp is left to
+        // the native credentials.
+        slot.publish(WebAccess::default()).unwrap();
+        assert_eq!(metadata().await.0, StatusCode::NOT_FOUND);
+        let (status, challenge, _) = send(&app, mcp(Some(&old), None)).await;
+        assert_eq!((status, challenge), (StatusCode::OK, None));
     }
 
     #[test]

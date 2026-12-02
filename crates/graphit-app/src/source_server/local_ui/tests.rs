@@ -27,7 +27,7 @@ fn app(f: &super::super::test_fixture::Fixture) -> Router {
     Router::new()
         .fallback(|| async { StatusCode::UNAUTHORIZED })
         .layer(axum::middleware::from_fn_with_state(
-            LocalUi::new(f.server.clone(), "127.0.0.1:9876".parse().unwrap(), false),
+            LocalUi::new(f.server.clone(), "127.0.0.1:9876".parse().unwrap()),
             dispatch,
         ))
 }
@@ -560,29 +560,61 @@ async fn local_ui_rejects_foreign_origins_hosts_and_simple_posts() {
     );
     f.server.shutdown().await.unwrap();
 }
+/// Configure `name` as the installation's one provider, a Broker, as `provider add` does.
+fn configure_broker(f: &super::super::test_fixture::Fixture, name: &str) {
+    use graphit_auth::profile::{
+        AiService, BrokerService, ProviderConfig, ProviderKind, S3Location, S3Source,
+    };
+    f.auth
+        .issuer()
+        .store()
+        .mutate(|doc| {
+            doc.add_provider(
+                name.into(),
+                ProviderConfig {
+                    kind: ProviderKind::Broker(BrokerService {
+                        endpoint: "https://broker.example".into(),
+                        mcp_resource: None,
+                        allow_anonymous: false,
+                    }),
+                    embedding: AiService::Disabled,
+                    rerank: AiService::Disabled,
+                    s3: S3Location {
+                        bucket: None,
+                        region: None,
+                        endpoint: None,
+                        prefix: None,
+                        source: S3Source::BrokerScope,
+                    },
+                },
+                1,
+            )
+        })
+        .unwrap();
+}
 #[tokio::test]
-async fn explicit_broker_configuration_keeps_the_broker_boundary() {
+async fn a_configured_broker_keeps_the_broker_boundary_and_its_removal_restores_local() {
     let f = fixture();
-    // The daemon serves Broker sign-in: a Broker provider is configured.
-    let router = Router::new()
-        .fallback(|| async { StatusCode::UNAUTHORIZED })
-        .layer(axum::middleware::from_fn_with_state(
-            LocalUi::new(f.server.clone(), "127.0.0.1:9876".parse().unwrap(), true),
-            dispatch,
-        ));
-    let caps = value(
-        router
-            .clone()
-            .oneshot(request("/api/capabilities", None))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(caps["mode"], "broker");
-    assert_eq!(caps["features"]["hub"], true);
-    assert_eq!(caps["features"]["task_write"], false);
+    let router = app(&f);
+    let caps = |router: Router| async move {
+        value(
+            router
+                .oneshot(request("/api/capabilities", None))
+                .await
+                .unwrap(),
+        )
+        .await
+    };
+    assert_eq!(caps(router.clone()).await["mode"], "local");
+    // A Broker configured on the running daemon: the same server now serves Broker sign-in.
+    configure_broker(&f, "broker");
+    let broker = caps(router.clone()).await;
+    assert_eq!(broker["mode"], "broker");
+    assert_eq!(broker["features"]["hub"], true);
+    assert_eq!(broker["features"]["task_write"], false);
     assert_eq!(
         router
+            .clone()
             .oneshot(request(
                 "/api/tasks/contexts",
                 Some(json!({"selection":{}}))
@@ -592,6 +624,13 @@ async fn explicit_broker_configuration_keeps_the_broker_boundary() {
             .status(),
         StatusCode::UNAUTHORIZED
     );
+    // Removing the Broker brings the local provider, and the local UI, back.
+    f.auth
+        .issuer()
+        .store()
+        .mutate(|doc| doc.remove_provider("broker", 2))
+        .unwrap();
+    assert_eq!(caps(router).await["mode"], "local");
     f.server.shutdown().await.unwrap();
 }
 

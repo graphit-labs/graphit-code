@@ -65,6 +65,8 @@ mod dream_peer;
 mod hosting;
 #[path = "foreground_tasks/open_ui.rs"]
 mod open_ui;
+#[path = "foreground_tasks/provider_switch.rs"]
+mod provider_switch;
 #[path = "foreground_tasks/tray.rs"]
 mod tray;
 #[path = "foreground_tasks/user_memory.rs"]
@@ -154,11 +156,10 @@ impl Seed {
             // Web users and Incoming USER seeding share the installation's one Broker
             // provider and its policy.
             let _ = browser_writes;
-            authority.web = vec![WebPolicy {
-                provider: "broker".into(),
+            authority.web = WebPolicy {
                 user: full,
                 imported_reads: true,
-            }];
+            };
         }
         let policy = StartupPolicy {
             profiles: ProfileLimits {

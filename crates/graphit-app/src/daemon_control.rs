@@ -76,12 +76,19 @@ struct Command {
     expected_pid: Option<std::num::NonZeroU32>,
 }
 
+/// Where `graphit ui` opens: the web UI while a Broker is configured, else the local UI.
+#[derive(Default)]
+pub(crate) struct UiUrls {
+    pub broker: Option<String>,
+    pub local: Option<String>,
+}
+
 struct Shared {
     auth: Arc<DaemonAuth>,
     content: ContentLimits,
     timeout: Duration,
     stop: CancellationToken,
-    ui_url: Option<String>,
+    ui_url: UiUrls,
 }
 
 pub(crate) fn router(
@@ -89,7 +96,7 @@ pub(crate) fn router(
     content: ContentLimits,
     timeout: Duration,
     stop: CancellationToken,
-    ui_url: Option<String>,
+    ui_url: UiUrls,
 ) -> Router {
     Router::new()
         .route(ROUTE, post(command))
@@ -169,7 +176,19 @@ async fn command(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let ui_url = if input.operation == Operation::OpenUi {
-        match &server.ui_url {
+        // The provider can change while the daemon runs: pick by the one configured now.
+        let broker = server
+            .auth
+            .issuer()
+            .store()
+            .load()
+            .is_ok_and(|snapshot| snapshot.document().broker().is_some());
+        let url = if broker {
+            &server.ui_url.broker
+        } else {
+            &server.ui_url.local
+        };
+        match url {
             Some(url) => Some(url.clone()),
             None => {
                 return (

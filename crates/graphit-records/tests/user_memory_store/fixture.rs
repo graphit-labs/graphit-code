@@ -335,11 +335,10 @@ impl Fixture {
         let policy = AuthPolicy {
             runtime: permissions.to_vec(),
             native: permissions.to_vec(),
-            web: vec![WebPolicy {
-                provider: "service".into(),
+            web: WebPolicy {
                 user: permissions.to_vec(),
                 imported_reads: false,
-            }],
+            },
             ..AuthPolicy::default()
         };
         let issuer = RoleIssuer::new(

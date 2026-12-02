@@ -284,13 +284,10 @@ fn startup_with_remote(allow_remote: bool) -> StartupPolicy {
         authority: AuthPolicy {
             runtime: permissions.clone(),
             local: permissions.clone(),
-            web: ["broker", "incoming"]
-                .map(|provider| WebPolicy {
-                    provider: provider.into(),
-                    user: permissions.clone(),
-                    imported_reads: false,
-                })
-                .to_vec(),
+            web: WebPolicy {
+                user: permissions.clone(),
+                imported_reads: false,
+            },
             ..AuthPolicy::default()
         },
     }

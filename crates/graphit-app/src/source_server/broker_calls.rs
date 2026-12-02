@@ -36,9 +36,8 @@ impl SourceServer {
         if let Some(reason) = unavailable(tool) {
             return crate::mcp_output::error("unavailable_for_web_agents", reason);
         }
-        let Some(oauth) = self.0.mcp_oauth.as_ref() else {
-            return failure("broker_sign_in_unavailable");
-        };
+        // The Broker resource that verified this caller, even if the provider changed since.
+        let oauth = &caller.oauth;
         let principal = match oauth.principal(self.0.auth.issuer(), caller) {
             Ok(principal) => principal,
             Err(_) => return failure("broker_identity_denied"),

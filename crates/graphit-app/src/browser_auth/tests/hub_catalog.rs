@@ -12,22 +12,22 @@ use graphit_hub::{
     remote_native::RemoteNativeRecord,
 };
 
-fn hub_source(provider: Option<&str>) -> source_fixture::Fixture {
-    source_fixture::fixture_with_web_read_providers(
+fn hub_source(imported_reads: bool) -> source_fixture::Fixture {
+    source_fixture::fixture_with_web_reads(
         &[],
         &[Permission::ManageAuthProfiles],
         Brand::default(),
         NativeBinding::KiroV3,
         &["producer"],
-        &provider.into_iter().collect::<Vec<_>>(),
+        imported_reads,
     )
 }
 
 async fn setup(
-    provider: Option<&str>,
+    imported_reads: bool,
     browser_policy: BrowserPolicy,
 ) -> (source_fixture::Fixture, tempfile::TempDir, Fixture) {
-    let source = hub_source(provider);
+    let source = hub_source(imported_reads);
     let (task_temp, tasks, raw) =
         crate::task_server::tests::fixture_with_reference_permissions(&[], &[], None, false);
     let fixture = Fixture::configured(
@@ -119,7 +119,7 @@ async fn finish(f: &mut Fixture, source: &SourceServer) {
 }
 #[tokio::test]
 async fn cookie_hub_contexts_expose_only_authorized_project_names() {
-    let (source, _tasks, mut f) = setup(Some("broker"), policy()).await;
+    let (source, _tasks, mut f) = setup(true, policy()).await;
     let (paths, id, _) = &source.projects[0];
     let cancellation = Cancellation::default();
     graphit_core::project_identity::ProjectIdentityStore::at(paths)
@@ -165,7 +165,7 @@ async fn cookie_hub_contexts_expose_only_authorized_project_names() {
 }
 #[tokio::test]
 async fn installed_native_metadata_uses_web_admission_and_registry_pagination() {
-    let (source, _tasks, mut f) = setup(Some("broker"), policy()).await;
+    let (source, _tasks, mut f) = setup(true, policy()).await;
     let cookie = f.login().await;
     *f.issuer.user_status.lock().unwrap() = StatusCode::SERVICE_UNAVAILABLE;
     let keys = f.issuer.keys_calls.load(Ordering::SeqCst);
@@ -245,22 +245,20 @@ async fn installed_native_metadata_uses_web_admission_and_registry_pagination() 
 }
 #[tokio::test]
 async fn installed_native_metadata_denies_unconfigured_policy() {
-    for provider in [None, Some("another-provider")] {
-        let (source, _tasks, mut f) = setup(provider, policy()).await;
-        let cookie = f.login().await;
-        assert_eq!(
-            read(&f, &cookie, r#"{"scope":"global_installation","limit":10}"#)
-                .await
-                .status(),
-            StatusCode::FORBIDDEN
-        );
-        assert_eq!(f.issuer.project_calls.load(Ordering::SeqCst), 0);
-        finish(&mut f, &source.server).await;
-    }
+    let (source, _tasks, mut f) = setup(false, policy()).await;
+    let cookie = f.login().await;
+    assert_eq!(
+        read(&f, &cookie, r#"{"scope":"global_installation","limit":10}"#)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(f.issuer.project_calls.load(Ordering::SeqCst), 0);
+    finish(&mut f, &source.server).await;
 }
 #[tokio::test]
 async fn installed_native_metadata_rejects_invalid_input_and_storage_failure() {
-    let (source, _tasks, mut f) = setup(Some("broker"), policy()).await;
+    let (source, _tasks, mut f) = setup(true, policy()).await;
     let cookie = f.login().await;
     for body in [
         r#"{"limit":1}"#,
@@ -293,7 +291,7 @@ async fn installed_native_metadata_rejects_invalid_input_and_storage_failure() {
 async fn installed_native_metadata_shutdown_drains_pending_refresh() {
     let mut p = policy();
     p.refresh_margin = Duration::from_secs(600);
-    let (source, _tasks, mut f) = setup(Some("broker"), p).await;
+    let (source, _tasks, mut f) = setup(true, p).await;
     let cookie = f.login().await;
     f.issuer.hold_refresh.store(true, Ordering::Release);
     let client = f.client.clone();
@@ -326,7 +324,7 @@ async fn installed_native_browser_probe_signed_oauth_assets_and_inventory() {
     );
     let done = probe.with_extension("done");
     assert!(!probe.exists() && !done.exists(), "use fresh probe paths");
-    let source = hub_source(Some("broker"));
+    let source = hub_source(true);
     for (kind, version) in [
         (ArtifactType::Ast, "release-1"),
         (ArtifactType::Ast, "release-2"),
@@ -399,7 +397,7 @@ async fn installed_native_browser_probe_signed_oauth_assets_and_inventory() {
 async fn installed_native_metadata_denies_expired_signed_access_before_registry_io() {
     let mut p = policy();
     p.refresh_margin = Duration::from_secs(600);
-    let (source, _tasks, mut f) = setup(Some("broker"), p).await;
+    let (source, _tasks, mut f) = setup(true, p).await;
     publish(&source, ArtifactType::Knowledge, "release-1");
     let cookie = f.login().await;
     let refreshes = f.issuer.refresh.load(Ordering::SeqCst);
@@ -435,7 +433,7 @@ async fn installed_native_metadata_denies_expired_signed_access_before_registry_
 async fn installed_native_metadata_preserves_request_deadline_during_refresh() {
     let mut p = policy();
     p.refresh_margin = Duration::from_secs(600);
-    let (source, _tasks, mut f) = setup(Some("broker"), p).await;
+    let (source, _tasks, mut f) = setup(true, p).await;
     publish(&source, ArtifactType::Knowledge, "release-1");
     let cookie = f.login().await;
     f.issuer.hold_refresh.store(true, Ordering::Release);

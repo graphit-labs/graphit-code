@@ -125,7 +125,7 @@ async fn execute(
     deadline: Instant,
     progress: knowledge_ask::ProgressSink<'static>,
 ) -> CallToolResult {
-    let Some(access) = state.conversations.as_ref() else {
+    let Some(access) = state.web.current().conversations else {
         return failure("Knowledge conversations are not configured");
     };
     let Some((_, verifier)) = access
