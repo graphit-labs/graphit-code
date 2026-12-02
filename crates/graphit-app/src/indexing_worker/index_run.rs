@@ -719,11 +719,19 @@ fn indexed(status: &Value) -> Result<Option<&'static str>, StepError> {
     let busy = observation["running"].as_bool().unwrap_or(true)
         || observation["request_sequence"].as_u64()
             > observation["completed_request_sequence"].as_u64();
+    // An embeddings phase that failed only because no embeddings service is available leaves
+    // the snapshot lexical, as a normal daemon would; any other failure fails the job.
+    let unavailable = |name: &str, phase: &Value| {
+        name.ends_with(".embeddings")
+            && phase["last_error"]
+                .as_str()
+                .is_some_and(|error| error.ends_with("embedding service: Unavailable"))
+    };
     if let Some((name, error)) = observation["phases"]
         .as_object()
         .into_iter()
         .flatten()
-        .find(|(_, p)| p["state"] == "failed")
+        .find(|(name, p)| p["state"] == "failed" && !unavailable(name, p))
         .map(|(name, p)| (name.clone(), p["last_error"].clone()))
     {
         return Err(StepError {
@@ -734,7 +742,12 @@ fn indexed(status: &Value) -> Result<Option<&'static str>, StepError> {
     let settled = |state: &str| {
         matches!(
             state,
-            "completed" | "no_publication" | "models_unavailable" | "disabled" | "no_corpus"
+            "completed"
+                | "no_publication"
+                | "models_unavailable"
+                | "disabled"
+                | "no_corpus"
+                | "failed"
         )
     };
     let ready = !busy
@@ -852,6 +865,21 @@ mod tests {
         assert_eq!(indexed(&status(done("running"), false)).unwrap(), None);
         assert_eq!(indexed(&status(done("completed"), true)).unwrap(), None);
         assert_eq!(indexed(&json!({"other":1})).unwrap(), None);
+        // No embeddings service: the snapshot is lexical, not a failure.
+        let mut lexical = done("completed");
+        lexical["ast.embeddings"] =
+            json!({"state":"failed","last_error":"embedding service: Unavailable"});
+        assert_eq!(indexed(&status(lexical, false)).unwrap(), Some("vectors"));
+        let mut none = done("failed");
+        none["knowledge.embeddings"]["last_error"] = json!("embedding service: Unavailable");
+        assert_eq!(indexed(&status(none, false)).unwrap(), Some("none"));
+        let mut broken = done("completed");
+        broken["ast.embeddings"] =
+            json!({"state":"failed","last_error":"embedding service: Output"});
+        assert_eq!(
+            indexed(&status(broken, false)).unwrap_err().code,
+            "index_failed"
+        );
         let failed = json!({"knowledge.documents_lexical":{"state":"failed","last_error":"x"}});
         assert_eq!(
             indexed(&status(failed, false)).unwrap_err().code,
