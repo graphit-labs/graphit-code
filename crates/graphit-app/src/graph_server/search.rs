@@ -278,7 +278,7 @@ async fn copied_inner<'a>(
     }
     if !pin.nn_present() {
         // No vector at all yet: neither discovery nor a model call is needed to say so.
-        return pending_vectors(pin, &input, k, lexical, "index_absent", None).await;
+        return no_model(pin, &input, k, lexical, "index_absent").await;
     }
     let resources = context
         .models
@@ -418,8 +418,8 @@ async fn copied_inner<'a>(
 /// No entity has a vector in the query's space yet: semantic and hybrid queries are answered
 /// by lexical ranking alone, marked with the vector status and coverage. A raw `vector` query
 /// has no lexical equivalent.
-/// No model embeds the query: lexical ranking answers, like the other modules, and the
-/// answer says semantic coverage is `none`.
+/// No model embeds the query, or nothing has a vector yet: lexical ranking answers, like the
+/// other modules, and the answer says semantic coverage is `none`.
 async fn no_model(
     pin: &EntitySearch,
     input: &Input,

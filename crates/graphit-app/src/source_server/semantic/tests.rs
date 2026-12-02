@@ -1262,11 +1262,11 @@ async fn absent_empty_denied_and_cancelled_query_do_not_contact_closed_model() {
     )
     .await
     .unwrap();
-    // The FILE store exists without vectors: lexical ranking answers, marked index_absent.
-    assert_eq!(
-        direct(&f, 1).await.unwrap()["vector_status"],
-        "index_absent"
-    );
+    // The FILE store exists without vectors: lexical ranking answers, marked index_absent,
+    // with semantic coverage none.
+    let lexical = direct(&f, 1).await.unwrap();
+    assert_eq!(lexical["vector_status"], "index_absent");
+    assert_eq!(lexical["semantic"]["state"], "none");
     drop(publication);
     let global = ConfigStore::global(&f.source.paths).unwrap();
     for module in [Module::Ast, Module::Knowledge, Module::Memory] {
