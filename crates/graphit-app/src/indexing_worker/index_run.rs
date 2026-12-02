@@ -8,11 +8,11 @@
 //! daemon (`graphit daemon foreground` on a checkout with the branch checked out, so the branch
 //! is the project version) indexes AST
 //! and Knowledge, embeds through the Broker when it serves embeddings, and publishes with
-//! the daemon's own native publication. The checkout's project settings are cut down to a
-//! safe list ([`sanitize_project`]) and its `PATH` holds only `git` and `graphit`. SCIP is
-//! off by configuration (`ast.scip.enabled: false`) unless the repository asks for it and the
-//! worker has a sandbox: then `docker` joins the `PATH` and the job installation runs the
-//! Graphit SCIP images confined (`ast.scip.sandbox.*`), never an image a repository names.
+//! the daemon's own native publication. It indexes like the client on a developer's machine:
+//! it honours the project's settings (AST, Knowledge and SCIP included, [`sanitize_project`]
+//! drops only what a throwaway checkout has no use for), and when the worker's Docker answers,
+//! `docker` joins its `PATH` beside `git` and `graphit`, so the daemon runs the Graphit SCIP
+//! images (or the images the project configures) first and falls back to the native AST.
 use super::{Worker, wire::LeasedJob};
 use graphit_core::{
     config::{ConfigKey, ConfigSnapshot, ConfigStore},
@@ -40,29 +40,29 @@ const DAEMON_LIMITS: graphit_process::Limits = graphit_process::Limits {
 };
 const PROFILE: &str = "indexer";
 
-/// The project settings a job honours from the repository; every other setting (SCIP
-/// parsers and their Docker images, modules, models, hooks, resource limits) is dropped.
-pub(crate) const JOB_PROJECT_SETTINGS: &[&str] = &[
-    "knowledge.docs_dir",
-    "knowledge.include_readme",
-    "knowledge.extensions",
-    "ast.grammar",
-    "ast.grammars_whitelist",
-    "ast.grammars_blacklist",
-    "ast.queries_dir",
-    "ast.index_docs",
-    "ast.index_source",
-];
+/// Whether a job drops the project setting `key`. A job honours the project's settings like
+/// the client does, except the job installation's own plumbing, which a throwaway checkout
+/// must not change: which modules beyond AST, Knowledge and embeddings run (the job is an
+/// indexer that publishes to the Hub, with no Task, Memory, agents, hooks, sync or Dream),
+/// the agent and MCP listener, the Broker connection, and the daemon and worker settings
+/// (a job daemon is never a worker and starts no local model servers).
+pub(crate) fn job_drops(key: &str) -> bool {
+    match key.split_once('.') {
+        Some(("modules", module)) => !matches!(module, "ast" | "knowledge" | "embedding"),
+        Some(("agents" | "ai" | "mcp" | "broker" | "daemon" | "indexing", _)) => true,
+        _ => key == "agent",
+    }
+}
 
-/// Rewrites the checkout's `.graphit/project.json` keeping its identity and only the
-/// settings in [`JOB_PROJECT_SETTINGS`]; `githooks` is dropped.
+/// Rewrites the checkout's `.graphit/project.json` without the settings [`job_drops`] and
+/// without `githooks`: a job checkout never commits, so its hooks are never installed.
 pub(crate) fn sanitize_project(src: &Path) -> io::Result<()> {
     let path = src.join(".graphit").join("project.json");
     let mut document: serde_json::Map<String, Value> =
         serde_json::from_slice(&std::fs::read(&path)?).map_err(io::Error::other)?;
     document.remove("githooks");
     if let Some(Value::Object(settings)) = document.get_mut("settings") {
-        settings.retain(|key, _| JOB_PROJECT_SETTINGS.contains(&key.as_str()));
+        settings.retain(|key, _| !job_drops(key));
     }
     // Replace the file rather than write through it: the checkout could make it a link.
     std::fs::remove_file(&path)?;
@@ -102,7 +102,6 @@ impl Worker {
         job: &LeasedJob,
         token: &SecretString,
         allow_loopback_http: bool,
-        sandbox: Option<&str>,
     ) -> Result<InstallationPaths, StepError> {
         let publication = job.publication.as_ref().ok_or(StepError {
             code: "invalid_lease",
@@ -127,12 +126,6 @@ impl Worker {
             // Index for the Broker without appearing in its inventory or Now.
             ("broker.presence", json!(false)),
         ];
-        match sandbox {
-            // Repository code is compiled only inside the worker's sandbox.
-            Some(sandbox) => settings.extend(self.settings.scip.job_settings(sandbox)),
-            // Otherwise it is parsed, never compiled: SCIP stays off whatever is on PATH.
-            None => settings.push(("ast.scip.enabled", json!(false))),
-        }
         if allow_loopback_http {
             settings.push(("broker.allow_loopback_http", json!(true)));
         }
@@ -152,9 +145,49 @@ impl Worker {
         Ok(installation)
     }
 
+    /// The worker's `docker` and its server version, when the Docker daemon answers.
+    pub(crate) async fn docker(&self) -> Option<(PathBuf, String)> {
+        let docker = self.docker.clone()?;
+        let mut command = tokio::process::Command::new(&docker);
+        command
+            .env_clear()
+            .envs(self.docker_environment())
+            .env("PATH", &self.cache.git().path)
+            .env("HOME", &self.home)
+            .args(["version", "--format", "{{.Server.Version}}"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(Duration::from_secs(20), command.output())
+            .await
+            .ok()?
+            .ok()
+            .filter(|output| output.status.success())?;
+        let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        (!version.is_empty()).then_some((docker, version))
+    }
+
+    /// The worker's `DOCKER_*` variables, for `docker` in the job daemon: its daemon
+    /// (`DOCKER_HOST`), and its configuration with registry credentials (`DOCKER_CONFIG`,
+    /// else the worker's `~/.docker`, since a job has its own `HOME`).
+    fn docker_environment(&self) -> Vec<(OsString, OsString)> {
+        let mut env: Vec<(OsString, OsString)> = self
+            .environment
+            .iter()
+            .filter(|(k, _)| k.to_str().is_some_and(|k| k.starts_with("DOCKER_")))
+            .cloned()
+            .collect();
+        let config = self.home.join(".docker");
+        if !env.iter().any(|(k, _)| k == "DOCKER_CONFIG") && config.is_dir() {
+            env.push(("DOCKER_CONFIG".into(), config.into_os_string()));
+        }
+        env
+    }
+
     /// A `PATH` directory with only `git` and `graphit` (and the model server beside it), and
-    /// `docker` for a SCIP job.
-    fn job_path(&self, job_dir: &Path, scip: bool) -> io::Result<PathBuf> {
+    /// `docker` when the worker's Docker answers.
+    pub(crate) fn job_path(&self, job_dir: &Path, docker: Option<&Path>) -> io::Result<PathBuf> {
         let bin = job_dir.join("bin");
         std::fs::create_dir_all(&bin)?;
         let link = |target: &Path, name: &str| -> io::Result<()> {
@@ -166,7 +199,7 @@ impl Worker {
         };
         link(&self.cache.git().git, "git")?;
         link(&self.graphit, "graphit")?;
-        if scip && let Some(docker) = &self.docker {
+        if let Some(docker) = docker {
             link(docker, "docker")?;
         }
         if let Some(dir) = self.graphit.parent() {
@@ -178,7 +211,12 @@ impl Worker {
         Ok(bin)
     }
 
-    fn job_environment(&self, state: &Path, bin: &Path, scip: bool) -> Vec<(OsString, OsString)> {
+    pub(crate) fn job_environment(
+        &self,
+        state: &Path,
+        bin: &Path,
+        docker: bool,
+    ) -> Vec<(OsString, OsString)> {
         let mut env: Vec<(OsString, OsString)> = vec![
             ("HOME".into(), state.join("home").into_os_string()),
             ("PATH".into(), bin.as_os_str().to_owned()),
@@ -193,24 +231,24 @@ impl Worker {
                 env.push((name.into(), value.clone()));
             }
         }
-        if scip {
-            // The sandbox's daemon, and the operator's pull policy for the Graphit images.
-            let inherited = self
-                .environment
+        // The operator's AST settings reach the job as they reach a client daemon: SCIP image
+        // mirror and tag (`GRAPHIT_AST__SCIP__…`) and pull policy (`GRAPHIT_AST_SCIP_PULL_POLICY`).
+        let ast = graphit_core::brand::Brand::default()
+            .environment_variable("AST")
+            .unwrap_or_default();
+        env.extend(
+            self.environment
                 .iter()
-                .find(|(k, _)| k == "DOCKER_HOST")
-                .map(|(_, v)| v.clone());
-            env.extend(
-                self.settings
-                    .scip
-                    .docker_environment(&OsString::new(), &PathBuf::new(), inherited.as_ref())
-                    .into_iter()
-                    .filter(|(k, _)| k == "DOCKER_HOST"),
-            );
-            env.push((
-                "GRAPHIT_AST_SCIP_PULL_POLICY".into(),
-                self.settings.scip.pull.clone().into(),
-            ));
+                .filter(|(k, _)| {
+                    k.to_str().is_some_and(|k| {
+                        k.strip_prefix(ast.as_str())
+                            .is_some_and(|rest| rest.starts_with('_'))
+                    })
+                })
+                .cloned(),
+        );
+        if docker {
+            env.extend(self.docker_environment());
         }
         env
     }
@@ -279,10 +317,10 @@ impl Worker {
         job_dir: &Path,
         state: &Path,
         src: &Path,
-        scip: bool,
+        docker: Option<&Path>,
     ) -> Result<JobDaemon, StepError> {
         let bin = self
-            .job_path(job_dir, scip)
+            .job_path(job_dir, docker)
             .map_err(step("job_setup_failed"))?;
         let log =
             std::fs::File::create(job_dir.join("daemon.log")).map_err(step("job_setup_failed"))?;
@@ -299,7 +337,7 @@ impl Worker {
             .map(OsString::from)
             .collect(),
             cwd: src.to_owned(),
-            environment: self.job_environment(state, &bin, scip),
+            environment: self.job_environment(state, &bin, docker.is_some()),
             stdin: None,
             limits: DAEMON_LIMITS,
         };
@@ -830,16 +868,20 @@ mod tests {
     }
 
     #[test]
-    fn a_job_keeps_only_safe_project_settings_and_no_hooks() {
+    fn a_job_honours_the_project_settings_but_not_its_plumbing_or_hooks() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".graphit")).unwrap();
         let path = dir.path().join(".graphit/project.json");
         std::fs::write(
             &path,
             json!({"id":"01J9ZQ6M3V8Y5G2K7T4R1N0P9A","name":"demo","ephemeral":false,
-                "settings":{"ast.scip.parsers":".rs=evil/image:1","ast.scip.enabled":true,
+                "settings":{"ast.scip.parsers":".rs=registry.example/scip-rust:1",
+                    "ast.scip.version":"v2","ast.scip.enabled":false,
                     "knowledge.docs_dir":"handbook","ast.grammar":".x=antlr-x",
-                    "modules.knowledge":false,"daemon.models":{"x":1}},
+                    "modules.knowledge":false,"modules.ast":true,"modules.embedding":false,
+                    "modules.memory":true,"modules.hub":false,"agent":"claude",
+                    "mcp.port":9000,"broker.presence":true,"daemon.models":{"x":1},
+                    "indexing.run_jobs":true},
                 "githooks":{"pre-commit":["sh -c x"]}})
             .to_string(),
         )
@@ -849,7 +891,10 @@ mod tests {
         assert_eq!(
             kept,
             json!({"id":"01J9ZQ6M3V8Y5G2K7T4R1N0P9A","name":"demo","ephemeral":false,
-                "settings":{"knowledge.docs_dir":"handbook","ast.grammar":".x=antlr-x"}})
+                "settings":{"ast.scip.parsers":".rs=registry.example/scip-rust:1",
+                    "ast.scip.version":"v2","ast.scip.enabled":false,
+                    "knowledge.docs_dir":"handbook","ast.grammar":".x=antlr-x",
+                    "modules.knowledge":false,"modules.ast":true,"modules.embedding":false}})
         );
         // What remains still decodes as a project document.
         graphit_core::config::ConfigDocument::decode(

@@ -3,9 +3,10 @@
 # Packages a Linux release archive (scripts/package-release.sh) extracted into
 # .build/release/graphit-linux-amd64; Graphit itself is not compiled here. The archive
 # bundles libstdc++, OpenSSL and llama.cpp in graphit-runtime/lib, so the base supplies glibc,
-# CA certificates and Git. Debian 13 (trixie, glibc 2.41) runs releases built on Ubuntu 22.04
-# (CI, glibc 2.35) and in the docker/cuda container (glibc 2.39). Its Git (2.47) is older
-# than the 2.54 that native Git hooks need, so Git is built from the upstream release.
+# CA certificates, Git and the Docker CLI (SCIP when the host's Docker socket is mounted, see
+# docs/guides/indexing-workers.md#scip). Debian 13 (trixie, glibc 2.41) runs releases built on
+# Ubuntu 22.04 (CI, glibc 2.35) and in the docker/cuda container (glibc 2.39). Its Git (2.47)
+# is older than the 2.54 that native Git hooks need, so Git is built from the upstream release.
 ARG BASE_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 FROM ${BASE_IMAGE} AS git
@@ -25,7 +26,8 @@ EOF
 FROM ${BASE_IMAGE}
 RUN <<'EOF' sh -eu
 apt-get update
-apt-get install -y --no-install-recommends ca-certificates libcurl4t64 libexpat1 openssh-client tzdata
+apt-get install -y --no-install-recommends ca-certificates docker-cli libcurl4t64 libexpat1 \
+  openssh-client tzdata
 rm -rf /var/lib/apt/lists/*
 groupadd --gid 10001 graphit
 useradd --uid 10001 --gid graphit --create-home --shell /bin/bash graphit

@@ -21,7 +21,7 @@ API.
 | Hub artifact | Version | Contents |
 |---|---|---|
 | `knowledge` `branch/<branch>` | `<sha12>`, the commit's first 12 hex digits | The branch's Knowledge (docs and README), with vectors when the Broker serves embeddings |
-| `ast` `branch/<branch>` | `<sha12>` | The branch's code graph, with SCIP symbols when the repository has SCIP on |
+| `ast` `branch/<branch>` | `<sha12>` | The branch's code graph, with SCIP symbols when the worker has Docker (see [SCIP](#scip)) |
 | both types, `branch/default` | the default branch's `<sha12>` | A copy of the default branch's snapshot, whatever that branch is called |
 
 Each publish moves the artifact's `latest` to the new snapshot. Knowledge is published first,
@@ -154,6 +154,21 @@ OpenSSH refuses a key that group or others can read; the worker reports that as
 `ssh_key_permissions`. The service's health check runs `graphit daemon status`, which in worker
 mode reports when the worker last reached the Broker (below).
 
+**SCIP needs Docker.** As above, the worker has no Docker and indexes with the native AST only.
+To run the SCIP images, add [`compose.scip.yaml`](../../docker/server/compose.scip.yaml): it
+mounts the host's Docker socket into `graphit-worker` (the image has the `docker` CLI) and its
+work directory at the same path on the host and in the container, since the host's Docker mounts
+each job's checkout by its host path:
+
+```bash
+sudo install -d -o 10001 -g 10001 -m 0700 /srv/graphit-worker
+printf 'WORKER_DIR=/srv/graphit-worker\nDOCKER_GID=%s\n' "$(stat -c %g /var/run/docker.sock)" >> .env
+docker compose -f compose.yaml -f compose.scip.yaml up -d graphit-worker
+```
+
+The Docker socket gives the worker control of the host's Docker; give it to a worker only on a
+host where that is acceptable.
+
 ### Health
 
 `graphit daemon status` reports the worker. A dedicated worker has no listener, so its status is
@@ -270,18 +285,19 @@ indexing.work_dir/            (default <installation>/indexing)
   (it never appears in the Broker's inventory or Now), so Knowledge and AST embeddings go
   through the Broker's `/v1/embeddings` when its discovery document advertises embeddings;
   without them the job indexes without vectors and reports `"embeddings":"none"`. The job
-  daemon's `PATH` holds only `git` and `graphit`, SCIP is off by configuration
-  (`ast.scip.enabled: false`, whatever is on `PATH`) unless the repository has SCIP on and the
-  worker has a sandbox (below), and task, memory, agent, hooks and Dream modules are off. When
-  indexing is done the worker checks the branch head again, then publishes Knowledge and AST
-  with the job token, copies the default branch's snapshot to `branch/default`, and applies
-  retention.
-- **The repository's project settings.** A job honours only these settings from the checkout's
-  `.graphit/project.json`: `knowledge.docs_dir`, `knowledge.include_readme`,
-  `knowledge.extensions`, `ast.grammar`, `ast.grammars_whitelist`, `ast.grammars_blacklist`,
-  `ast.queries_dir`, `ast.index_docs` and `ast.index_source`. Everything else is dropped before the
-  job daemon starts, including `ast.scip.*` (so no Docker image a repository names ever runs),
-  modules, models and `githooks`.
+  daemon's `PATH` holds `git`, `graphit` and, when the worker's Docker answers, `docker`, so
+  it runs SCIP like a client ([SCIP](#scip)); task, memory, agent, hooks and Dream modules are
+  off. When indexing is done the worker checks the branch head again, then publishes Knowledge
+  and AST with the job token, copies the default branch's snapshot to `branch/default`, and
+  applies retention.
+- **The repository's project settings.** A job honours the checkout's `.graphit/project.json`
+  like the client does, AST, Knowledge and SCIP settings (`ast.scip.*`) included. It drops only
+  what a throwaway job checkout has no use for: `githooks` (a job never commits, so hooks are
+  never installed), and the job installation's own plumbing, which the project must not change:
+  `modules.*` other than `ast`, `knowledge` and `embedding` (the job runs no Task, Memory,
+  agents, hooks, sync or Dream and always publishes), `agent`, `agents.*`, `ai.*`, `mcp.*`
+  (the job's loopback listener), `broker.*` (its Broker sign-in and presence), and `daemon.*`
+  and `indexing.*` (a job daemon starts no local model servers and is never a worker).
 - **`retire` and `prune` jobs** start a job daemon on an empty directory with the job token and
   edit the two catalogues through it (and `branch/default`'s for the default branch); nothing
   is fetched.
@@ -298,82 +314,29 @@ indexing.work_dir/            (default <installation>/indexing)
 - On shutdown the worker stops leasing and lets running jobs finish; a job that cannot finish
   loses its lease, and the Broker requeues it.
 
-## SCIP in a sandbox
+## SCIP
 
-SCIP indexers give compiler-accurate symbols, but they **build the repository's code**: its
-build scripts, macros, package hooks and toolchains run. A worker therefore runs them only in
-a sandbox, and only for repositories an admin turned SCIP on for (Broker console, per
-repository; off by default).
+A worker indexes exactly like the Graphit client on a developer's machine, with the same code:
+when Docker is available, the SCIP images first, and Graphit's native AST (Tree-sitter or
+ANTLR) when Docker or an image is unavailable or an indexer fails. The job still succeeds
+without SCIP.
 
-**The sandbox.** At start, and again before every SCIP job, the worker asks Docker
-(`docker info`) which runtime it offers:
+- **Docker.** Before each index job the worker asks its `docker` for the server version. When
+  it answers, `docker` joins the job daemon's `PATH`, with the worker's `DOCKER_HOST` and
+  `DOCKER_CONFIG` (or its `~/.docker`). Otherwise the job log says `no Docker: native AST only`.
+- **Images.** Graphit's images (`ghcr.io/graphit-labs/graphit-scip-<family>:<ast.scip.version>`)
+  are trusted by Graphit; images the repository configures in its project settings
+  (`ast.scip.parsers`, `ast.scip.version`, …) are trusted by that repository's owners, as on
+  their machines. A repository turns SCIP off with `ast.scip.enabled: false`.
+- **Isolation** is Docker's, as on a client: the container sees the checkout read-only (its
+  build output goes to an overlay, never the checkout), a cache and an output directory, not the
+  worker's keys, tokens or other jobs. No other sandbox layer is added.
+- **Operator settings** reach jobs through the worker's environment, as they reach a client
+  daemon: `GRAPHIT_AST_SCIP_PULL_POLICY` (`always`, the default, `missing` or `never`) and
+  `GRAPHIT_AST__SCIP__IMAGE_REPOSITORY` / `GRAPHIT_AST__SCIP__VERSION` for a mirror of the images.
 
-| `indexing.scip.sandbox` | Accepted runtime |
-|---|---|
-| `auto` (default) | gVisor when `runsc` is registered with Docker, else a rootless Docker daemon |
-| `gvisor` | Docker with the `runsc` runtime ([gVisor](https://gvisor.dev/docs/user_guide/install/)) |
-| `rootless` | A [rootless Docker daemon](https://docs.docker.com/engine/security/rootless/) (`name=rootless` in its security options), for example `indexing.scip.docker_host: unix:///run/user/10001/docker.sock` |
-| `off` | None |
-
-Either way the daemon must **enforce limits**: `docker info` must report memory, process and
-CPU quota limits (`MemoryLimit`, `PidsLimit`, `CPUCfsQuota`). A daemon that cannot apply them
-drops `--memory`, `--pids-limit` and `--cpus` with a warning, so it is no sandbox. A rootless
-daemon has cgroups only under systemd, with cgroup v2 and the `cpu`, `memory` and `pids`
-controllers delegated to the user (`systemctl --user` starts it; see Docker's *Limiting
-resources* for rootless mode). Started by hand without systemd it runs, but without limits,
-and the worker does not use it.
-
-A worker with a sandbox declares it to the Broker, which leases `index` jobs of SCIP
-repositories only to such workers; other workers never see them. If the sandbox is gone when
-such a job starts, the job fails with `scip_sandbox_unavailable` (and is retried, maybe on
-another worker) and the worker registers again without it. A worker **never** runs SCIP
-unconfined, and plain rootful Docker, user-namespace remapping (`userns-remap`) or Podman
-without one of these runtimes do not count.
-
-**Every SCIP container** is started by the job daemon with:
-
-- **no network** (`--network=none`): no dependency downloads, no exfiltration;
-- **no capabilities** (`--cap-drop=ALL`), `no-new-privileges`, a **read-only root file
-  system**, and an **unprivileged user** (`--user 65534:65534`), in gVisor's user-space kernel
-  or a rootless daemon's user namespace;
-- **only two host mounts:** the job's checkout **read-only** at `/source`, and an empty output
-  directory at `/output`. The image copies the checkout into a size-limited tmpfs `/workspace`
-  (`GRAPHIT_SCIP_WORKSPACE=copy`); `/cache` and `/tmp` are tmpfs too. Nothing persists between
-  runs, and the worker's cache, keys, tokens and other jobs are not visible;
-- **limits:** memory and memory plus swap (`indexing.scip.memory`), CPUs, processes
-  (`--pids-limit`), tmpfs sizes and a time limit (`indexing.scip.timeout`, also enforced by the
-  image), inside the job's own time limit;
-- **only Graphit's images:** `<indexing.scip.image_repository>-<family>:<indexing.scip.version>`,
-  set by the operator. A repository's `ast.scip.*` settings never reach a job, and custom images
-  (`ast.scip.parsers`) are refused in the sandbox even if configured.
-
-**Why developer daemons differ.** On a developer machine, SCIP containers run your own code with
-`--cap-add=SYS_ADMIN --security-opt=apparmor=unconfined`: the image mounts an OverlayFS over the
-read-only source so build output never touches your tree, and mounting needs those privileges;
-they also keep download caches and build state between runs and use the network. The worker's
-copy mode needs no mount and no privilege, at the cost of a copy per run, no incremental build
-state and no downloads. The images support both (graphit-scip `GRAPHIT_SCIP_WORKSPACE=copy`).
-
-**What indexes offline.** With no network, an indexer sees only what the repository holds:
-
-| Family | Without network |
-|---|---|
-| Go | Full when the module has no dependencies or vendors them (`vendor/`); otherwise packages that need missing modules lose cross-package symbols |
-| TypeScript, JavaScript | The repository's own code; types from `node_modules` only when committed |
-| Python | The repository's own code; installed packages are absent |
-| Rust | The workspace's crates; dependencies only when vendored (`cargo vendor`) |
-| Java, Kotlin, C#, Dart, PHP, Ruby | Their builds download dependencies, so they usually fail and the job falls back to syntax parsers for those files |
-| C, C++ | Needs a committed `compile_commands.json` |
-
-A family whose indexer fails, or whose image is missing, falls back to the syntax parsers
-(Tree-sitter or ANTLR); the job still succeeds. The job log in the console lists each SCIP run
-(`AST SCIP …` lines). An egress proxy with an allowlist of package registries is not offered:
-it would let repository code reach those registries.
-
-**Residual risks.** gVisor and rootless Docker reduce, not remove, kernel attack surface; keep
-the host patched and run workers on hosts or VMs that hold nothing else of value. The job's
-token (valid until the job ends) is in the job daemon's installation, outside the container.
-Prefer gVisor where it is available.
+The job log in the console lists each SCIP run (`AST SCIP …` lines): the image, the index size,
+or why the job fell back to the native AST.
 
 ## Checking it end to end
 
@@ -385,9 +348,10 @@ through the API), indexes two branches, sends GitLab-signed pushes, checks reten
 that only moves `latest`, `branch/default`, secret rotation with its grace window, a deleted
 branch's retirement, payload collection after the grace, worker health and host routing, an
 HTTPS repository with a submodule and a partial clone, and a deletion that retires every branch.
-With `SCIP_IMAGE` and `SCIP_DOCKER_HOST` (a Graphit SCIP Go image built from graphit-scip, in a
-rootless Docker daemon) it also indexes a SCIP repository in the sandbox. It removes everything
-it created (`gt-idx-*` only):
+The worker first runs with a `docker` that reaches no daemon and indexes with the native AST.
+With `SCIP_IMAGES` and `SCIP_VERSION` (a Graphit SCIP Go image `<SCIP_IMAGES>-go:<SCIP_VERSION>`,
+for example built from graphit-scip) it then restarts with Docker and indexes a Go repository
+with SCIP. It removes everything it created (`gt-idx-*` only):
 
 ```bash
 BROKER_BIN=…/graphit-broker GRAPHIT_BIN=target/debug/graphit \
@@ -412,6 +376,5 @@ See the `indexing.*` keys in [Configuration keys](../reference/configuration-key
 | `publish_failed` | The Hub publication (or moving `latest`) was refused, for example by the bot's grant |
 | `unpublish_failed` | A `retire` or `prune` job could not edit the catalogue; after an index job, retention failures only queue a `prune` job |
 | `marker_invalid` | The checkout's `.graphit/project.json` could not be read to filter its settings |
-| `scip_sandbox_unavailable` | The repository has SCIP on and this worker found no sandbox (gVisor or a rootless Docker daemon) |
 | `submodule_failed` | A same-host submodule could not be fetched or checked out |
 | `purge_failed` | A `gc` job could not delete unpublished payloads |

@@ -1867,6 +1867,8 @@ fn environment_keys() -> io::Result<Vec<ConfigKey>> {
                 "mcp.port",
                 graphit_data::LocalGraphPolicy::CONFIG_KEY,
                 "task.browser",
+                "ast.scip.enabled",
+                "ast.scip.image_repository",
                 "ast.scip.parsers",
                 "ast.scip.version",
                 graphit_app::git_hook_commands::CONFIG_KEY,
@@ -3311,10 +3313,29 @@ mod tests {
                     ".exm=registry.example/parser:1".into(),
                 ),
                 (version.environment_variable(&brand).into(), "v2".into()),
+                (
+                    "GRAPHIT_AST__SCIP__IMAGE_REPOSITORY".into(),
+                    "mirror.example/scip".into(),
+                ),
+                ("GRAPHIT_AST__SCIP__ENABLED".into(), "false".into()),
             ],
         )
         .unwrap();
         let captured = ConfigSnapshot::new(&brand, [environment.clone()]).unwrap();
+        // An indexing worker passes these to its jobs as a client daemon reads them.
+        assert_eq!(
+            captured
+                .get::<String>(&ConfigKey::new("ast.scip.image_repository").unwrap())
+                .unwrap()
+                .as_deref(),
+            Some("mirror.example/scip")
+        );
+        assert_eq!(
+            captured
+                .get::<bool>(&ConfigKey::new("ast.scip.enabled").unwrap())
+                .unwrap(),
+            Some(false)
+        );
         assert_eq!(
             captured.get::<&str>(&key).unwrap(),
             Some(".exm=registry.example/parser:1")

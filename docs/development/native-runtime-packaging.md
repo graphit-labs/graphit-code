@@ -88,7 +88,8 @@ has glibc 2.41, newer than the Ubuntu 22.04 release build (2.35) and the `docker
 container (2.39); the archive brings its other libraries in `graphit-runtime/lib`. Native Git
 hooks need Git 2.54 or newer and Debian 13 ships 2.47, so a build stage compiles the upstream
 Git release (version and SHA-256 pinned in the `Dockerfile`, without Rust, Perl, Python or Tcl);
-the runtime adds `ca-certificates`, `libcurl4t64`, `libexpat1` and `tzdata`.
+the runtime adds `ca-certificates`, `libcurl4t64`, `libexpat1`, `tzdata` and `docker-cli` (an
+indexing worker runs the SCIP images through it when the host's Docker socket is mounted).
 
 - User `graphit` (UID/GID 10001), `HOME=/home/graphit`, `VOLUME /home/graphit/.graphit`,
   working directory `/workspace` (mount repositories under it), port 8081.
