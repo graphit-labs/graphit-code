@@ -69,10 +69,17 @@ impl ScipCompiler {
                 "invalid ast.scip.version image tag",
             ));
         }
-        Ok(format!(
-            "ghcr.io/graphit-labs/graphit-scip-{}:{version}",
-            self.label()
-        ))
+        let key = ConfigKey::new("ast.scip.image_repository")?;
+        let repository = config
+            .get::<String>(&key)?
+            .unwrap_or_else(|| DEFAULT_IMAGE_REPOSITORY.into());
+        if !valid_repository(&repository) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid ast.scip.image_repository",
+            ));
+        }
+        Ok(format!("{repository}-{}:{version}", self.label()))
     }
     fn cache_directory(
         &self,
@@ -91,6 +98,101 @@ impl ScipCompiler {
         }
     }
 }
+/// The Graphit SCIP images: `<repository>-<family>:<ast.scip.version>`.
+const DEFAULT_IMAGE_REPOSITORY: &str = "ghcr.io/graphit-labs/graphit-scip";
+/// The user SCIP containers run as in the sandbox: never root, in any runtime.
+const SANDBOX_USER: &str = "65534:65534";
+
+/// The indexing worker's sandbox for repository code, from `ast.scip.sandbox.*`. Only an
+/// indexing worker sets these, in the global configuration of its job installations; a
+/// project's settings never reach a job. In the sandbox a SCIP container has no network,
+/// no capabilities, a read-only root, no privilege escalation, CPU, memory and process
+/// limits, runs as an unprivileged user, and sees only the checkout (read-only) and its
+/// output directory; it writes to size-limited tmpfs only. Custom images are refused.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Sandbox {
+    /// `gvisor` (the `runsc` runtime) or `rootless` (a rootless Docker daemon).
+    pub(crate) runtime: String,
+    pub(crate) memory_bytes: u64,
+    pub(crate) cpus: u32,
+    pub(crate) pids: u64,
+    pub(crate) tmpfs_bytes: u64,
+    pub(crate) timeout: Duration,
+}
+impl Sandbox {
+    pub(crate) fn from_config(config: &ConfigSnapshot) -> io::Result<Option<Self>> {
+        let Some(runtime) = config.get::<String>(&ConfigKey::new("ast.scip.sandbox.runtime")?)?
+        else {
+            return Ok(None);
+        };
+        if runtime != "gvisor" && runtime != "rootless" {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ast.scip.sandbox.runtime must be gvisor or rootless",
+            ));
+        }
+        let number = |name: &str, default: u64| -> io::Result<u64> {
+            Ok(config
+                .get::<u64>(&ConfigKey::new(name)?)?
+                .unwrap_or(default)
+                .max(1))
+        };
+        Ok(Some(Self {
+            runtime,
+            memory_bytes: number("ast.scip.sandbox.memory_bytes", 4 << 30)?.max(64 << 20),
+            cpus: u32::try_from(number("ast.scip.sandbox.cpus", 2)?).unwrap_or(u32::MAX),
+            pids: number("ast.scip.sandbox.pids", 1024)?,
+            tmpfs_bytes: number("ast.scip.sandbox.tmpfs_bytes", 4 << 30)?.max(64 << 20),
+            timeout: Duration::from_secs(number("ast.scip.sandbox.timeout_seconds", 1800)?),
+        }))
+    }
+    /// The `docker run` options that confine the container, before the image.
+    pub(crate) fn args(&self, source: &Path, output: &Path) -> io::Result<Vec<OsString>> {
+        let mut args: Vec<OsString> = Vec::new();
+        if self.runtime == "gvisor" {
+            args.push("--runtime=runsc".into());
+        }
+        let tmpfs = |target: &str, bytes: u64| -> OsString {
+            format!("{target}:rw,exec,nosuid,nodev,size={bytes},mode=1777").into()
+        };
+        args.extend([
+            "--network=none".into(),
+            "--cap-drop=ALL".into(),
+            "--security-opt=no-new-privileges".into(),
+            "--read-only".into(),
+            "--user".into(),
+            SANDBOX_USER.into(),
+            format!("--memory={}", self.memory_bytes).into(),
+            format!("--memory-swap={}", self.memory_bytes).into(),
+            format!("--cpus={}", self.cpus).into(),
+            format!("--pids-limit={}", self.pids).into(),
+            "--mount".into(),
+            mount(source, "/source", true)?,
+            "--mount".into(),
+            mount(output, "/output", false)?,
+            "--tmpfs".into(),
+            tmpfs("/workspace", self.tmpfs_bytes),
+            "--tmpfs".into(),
+            tmpfs("/cache", self.tmpfs_bytes),
+            "--tmpfs".into(),
+            tmpfs("/tmp", 256 << 20),
+            "--env".into(),
+            "GRAPHIT_SCIP_WORKSPACE=copy".into(),
+        ]);
+        Ok(args)
+    }
+}
+fn valid_repository(repository: &str) -> bool {
+    !repository.is_empty()
+        && repository.len() <= 200
+        && repository.as_bytes()[0].is_ascii_alphanumeric()
+        && !repository.contains("://")
+        && !repository.contains("..")
+        && repository
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._/:-".contains(&b))
+}
+
 const NATIVE_EXTENSIONS: &[(ScipFamily, &[&str])] = &[
     (ScipFamily::Go, &[".go"]),
     (
@@ -354,6 +456,11 @@ impl ScipService {
             return Ok(None);
         }
         let compiler = compiler.into();
+        let sandbox = Sandbox::from_config(config)?;
+        if sandbox.is_some() && compiler.family().is_none() {
+            eprintln!("AST SCIP: custom images never run in the indexing sandbox");
+            return Ok(None);
+        }
         let image = compiler.image(config)?;
         guard()?;
         let operation = policy
@@ -410,38 +517,58 @@ impl ScipService {
                 .and_then(OsStr::to_str)
                 .ok_or(io::ErrorKind::InvalidData)?
         );
-        let mut args = vec![
+        let mut remaining = original
+            .required_deadline()?
+            .checked_duration_since(Instant::now())
+            .ok_or(io::ErrorKind::TimedOut)?;
+        let mut args: Vec<OsString> = vec![
             "run".into(),
             format!("--pull={}", self.pull).into(),
             "--name".into(),
             name.clone().into(),
-            "--mount".into(),
-            mount(project.root(), "/source", true)?,
-            "--tmpfs".into(),
-            "/overlay".into(),
-            "--cap-add=SYS_ADMIN".into(),
-            "--security-opt=apparmor=unconfined".into(),
-            "--mount".into(),
-            mount(&directory.join("cache"), "/cache", false)?,
-            "--mount".into(),
-            mount(&project_directory, "/cache/project", false)?,
-            "--mount".into(),
-            mount(output.path(), "/output", false)?,
-            "--env".into(),
-            "GRAPHIT_SCIP_OVERLAY=1".into(),
-            "--env".into(),
-            format!(
-                "GRAPHIT_SCIP_TIMEOUT_MS={}",
-                original
-                    .required_deadline()?
-                    .checked_duration_since(Instant::now())
-                    .ok_or(io::ErrorKind::TimedOut)?
-                    .as_millis()
-                    .max(1)
-            )
-            .into(),
         ];
-        args.extend(compiler_ownership(output.path())?);
+        match &sandbox {
+            // Repository code in the worker's sandbox: the checkout is copied into a tmpfs
+            // workspace, so no overlay mount (and no SYS_ADMIN) is needed.
+            Some(sandbox) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    // The container's unprivileged user writes the index here.
+                    std::fs::set_permissions(
+                        output.path(),
+                        std::fs::Permissions::from_mode(0o777),
+                    )?;
+                }
+                remaining = remaining.min(sandbox.timeout);
+                args.extend(sandbox.args(project.root(), output.path())?);
+            }
+            // The developer's own project: the image mounts an overlay over the read-only
+            // source and keeps download caches and build state between runs.
+            None => {
+                args.extend([
+                    "--mount".into(),
+                    mount(project.root(), "/source", true)?,
+                    "--tmpfs".into(),
+                    "/overlay".into(),
+                    "--cap-add=SYS_ADMIN".into(),
+                    "--security-opt=apparmor=unconfined".into(),
+                    "--mount".into(),
+                    mount(&directory.join("cache"), "/cache", false)?,
+                    "--mount".into(),
+                    mount(&project_directory, "/cache/project", false)?,
+                    "--mount".into(),
+                    mount(output.path(), "/output", false)?,
+                    "--env".into(),
+                    "GRAPHIT_SCIP_OVERLAY=1".into(),
+                ]);
+                args.extend(compiler_ownership(output.path())?);
+            }
+        }
+        args.extend([
+            "--env".into(),
+            format!("GRAPHIT_SCIP_TIMEOUT_MS={}", remaining.as_millis().max(1)).into(),
+        ]);
         if compiler.family() == Some(ScipFamily::Clang) {
             // scip-clang translates host paths in compile_commands.json from this root.
             let mut root = OsString::from("GRAPHIT_SCIP_HOST_ROOT=");
@@ -525,12 +652,22 @@ impl ScipService {
         }
         match open_index_output(container.output.path(), original) {
             Ok(file) => {
-                if file.metadata()?.len() == 0 {
+                let bytes = file.metadata()?.len();
+                if bytes == 0 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "SCIP compiler produced an empty index",
                     ));
                 }
+                eprintln!(
+                    "AST SCIP {}: compiler produced an index of {bytes} bytes{}",
+                    compiler.label(),
+                    if sandbox.is_some() {
+                        " in the sandbox"
+                    } else {
+                        ""
+                    }
+                );
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 operation.check()?;
@@ -1440,6 +1577,181 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn compiler_families_use_never_pull_with_runtime_overlay_and_isolated_outputs() {
         compiler_image_contract(Some("never"), "never").await;
+    }
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_indexing_sandbox_confines_compilers_and_refuses_custom_images() {
+        use graphit_core::config::{ConfigDocument, ConfigSource};
+        use serde_json::json;
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let docker = temp.path().join("docker");
+        std::fs::write(
+            &docker,
+            r#"#!/bin/sh
+case "$1" in
+run)
+  printf '%s\n' "$@" >> "$SCIP_TEST_DIR/argv"
+  for arg in "$@"; do
+    case "$arg" in
+      'type=bind,"source='*',target=/output')
+        output=${arg#type=bind,\"source=}; output=${output%\",target=/output}
+        printf 'nonempty compiler output' > "$output/index.scip" ;;
+    esac
+  done ;;
+ps) printf '%s\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+rm) : ;;
+*) exit 91 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let installation = InstallationPaths::resolve(
+            Brand::default(),
+            temp.path(),
+            None,
+            Some(&temp.path().join("installation")),
+        )
+        .unwrap();
+        let project = ProjectPaths::at(temp.path(), &installation).unwrap();
+        let brand = Brand::default();
+        let global = ConfigDocument::new(
+            &brand,
+            ConfigSource::Global,
+            [
+                ("ast.scip.sandbox.runtime", json!("gvisor")),
+                ("ast.scip.sandbox.memory_bytes", json!(1u64 << 30)),
+                ("ast.scip.sandbox.cpus", json!(1)),
+                ("ast.scip.sandbox.pids", json!(256)),
+                ("ast.scip.sandbox.tmpfs_bytes", json!(512u64 << 20)),
+                ("ast.scip.sandbox.timeout_seconds", json!(60)),
+                ("ast.scip.image_repository", json!("gt-mirror.example/scip")),
+                ("ast.scip.version", json!("check")),
+            ]
+            .map(|(key, value)| (ConfigKey::new(key).unwrap(), value)),
+        )
+        .unwrap();
+        let config = ConfigSnapshot::new(&brand, [global]).unwrap();
+        let policy = HubResourcePolicy::resolve(&config).unwrap();
+        let environment = vec![
+            ("PATH".into(), temp.path().as_os_str().to_owned()),
+            ("SCIP_TEST_DIR".into(), temp.path().as_os_str().to_owned()),
+            ("GRAPHIT_AST_SCIP_PULL_POLICY".into(), "never".into()),
+        ];
+        let service = ScipService::new(environment, installation.brand()).unwrap();
+        let cancellation = Cancellation::default();
+        let context = context(&project, "main");
+        let output = service
+            .index(
+                ScipFamily::Go,
+                &context,
+                &installation,
+                &config,
+                &policy,
+                &cancellation,
+                &|| Ok(()),
+            )
+            .await
+            .unwrap()
+            .expect("sandboxed output");
+        let argv = std::fs::read_to_string(temp.path().join("argv")).unwrap();
+        let args: Vec<_> = argv.lines().collect();
+        for required in [
+            "--pull=never",
+            "--runtime=runsc",
+            "--network=none",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--read-only",
+            "65534:65534",
+            "--memory=1073741824",
+            "--memory-swap=1073741824",
+            "--cpus=1",
+            "--pids-limit=256",
+            "/workspace:rw,exec,nosuid,nodev,size=536870912,mode=1777",
+            "/cache:rw,exec,nosuid,nodev,size=536870912,mode=1777",
+            "GRAPHIT_SCIP_WORKSPACE=copy",
+            "gt-mirror.example/scip-go:check",
+        ] {
+            assert!(args.contains(&required), "missing {required}: {argv}");
+        }
+        for forbidden in [
+            "SYS_ADMIN",
+            "apparmor=unconfined",
+            "GRAPHIT_SCIP_OVERLAY",
+            "GRAPHIT_SCIP_UID",
+            "target=/cache",
+            "/overlay",
+        ] {
+            assert!(!argv.contains(forbidden), "{forbidden}: {argv}");
+        }
+        // Only the checkout (read-only) and the output directory come from the host.
+        let mounts: Vec<_> = args
+            .windows(2)
+            .filter(|pair| pair[0] == "--mount")
+            .map(|pair| pair[1])
+            .collect();
+        assert_eq!(
+            mounts,
+            [
+                mount(project.root(), "/source", true)
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+                mount(output.directory.path(), "/output", false)
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+            ]
+        );
+        let timeout: u64 = args
+            .iter()
+            .find_map(|arg| arg.strip_prefix("GRAPHIT_SCIP_TIMEOUT_MS="))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(timeout > 0 && timeout <= 60_000);
+        assert_eq!(
+            std::fs::metadata(output.directory.path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o777
+        );
+        // A custom image never runs in the sandbox, whatever names it.
+        std::fs::remove_file(temp.path().join("argv")).unwrap();
+        assert!(
+            service
+                .index(
+                    ScipCompiler::CustomImage("evil/image:1".into()),
+                    &context,
+                    &installation,
+                    &config,
+                    &policy,
+                    &cancellation,
+                    &|| Ok(()),
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(!temp.path().join("argv").exists());
+        // A runtime other than the two sandboxes is a configuration error, not a fallback.
+        let wrong = ConfigDocument::new(
+            &brand,
+            ConfigSource::Global,
+            [(
+                ConfigKey::new("ast.scip.sandbox.runtime").unwrap(),
+                json!("runc"),
+            )],
+        )
+        .unwrap();
+        assert!(Sandbox::from_config(&ConfigSnapshot::new(&brand, [wrong]).unwrap()).is_err());
+        assert!(!valid_repository("https://evil/x"));
+        assert!(!valid_repository("-x"));
+        assert!(valid_repository("ghcr.io/graphit-labs/graphit-scip"));
     }
     #[cfg(unix)]
     async fn compiler_image_contract(pull_override: Option<&str>, expected_pull: &str) {

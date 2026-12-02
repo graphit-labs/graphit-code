@@ -1,13 +1,15 @@
-//! The worker's clone cache: one bare, full clone per repository, a lock per repository and
-//! least-recently-used eviction under a size and count limit.
+//! The worker's clone cache: one bare clone per repository (full, or without blobs for a
+//! partial clone), a lock per repository and least-recently-used eviction under a size and
+//! count limit. Submodules on the repository's own host get clones of their own.
 //!
 //! ```text
-//! work_dir/cache/<repo_id>.git   bare clone shared by the worker's jobs
-//! work_dir/cache/<repo_id>.lock  held for every fetch or checkout
-//! work_dir/jobs/<job_id>/        a job's checkout and state (removed after it)
+//! work_dir/cache/<repo_id>.git            bare clone shared by the worker's jobs
+//! work_dir/cache/<repo_id>.lock           held for every fetch or checkout
+//! work_dir/cache/<repo_id>s<url hash>.git  a submodule's clone
+//! work_dir/jobs/<job_id>/                 a job's checkout and state (removed after it)
 //! ```
 use super::{
-    git::{GitError, GitSettings},
+    git::{GitError, GitSettings, resolve_submodule_url, validate_url},
     wire::Marker,
 };
 use graphit_core::file_lock::Cancellation;
@@ -30,6 +32,11 @@ pub struct CacheLimits {
 
 /// Local git operations are short; network ones use `fetch_timeout`.
 const LOCAL: Duration = Duration::from_secs(120);
+/// Nested submodules are followed this deep, and at most this many per checkout.
+const SUBMODULE_DEPTH: u32 = 3;
+const SUBMODULE_LIMIT: usize = 64;
+/// The partial-clone filter: commits and trees, blobs on demand.
+const FILTER: &str = "blob:none";
 /// How often the fetch watchdog measures the clone.
 const WATCH_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -143,6 +150,269 @@ impl Cache {
     }
 }
 
+/// Marks `origin` a promisor of a blob-less partial clone, so git fetches missing blobs from
+/// it (with the worker's own credentials).
+async fn promisor(
+    git: &GitSettings,
+    cwd: &Path,
+    git_dir: Option<&Path>,
+    cancel: &Cancellation,
+) -> Result<(), GitError> {
+    for (key, value) in [
+        ("core.repositoryFormatVersion", "1"),
+        ("extensions.partialClone", "origin"),
+        ("remote.origin.promisor", "true"),
+        ("remote.origin.partialclonefilter", FILTER),
+    ] {
+        git.run(
+            cwd,
+            git_dir,
+            &[OsStr::new("config"), OsStr::new(key), OsStr::new(value)],
+            LOCAL,
+            cancel,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// One entry of `.gitmodules`: where it goes and where it comes from.
+#[derive(Debug, Default, Eq, PartialEq)]
+pub struct Submodule {
+    pub name: String,
+    pub path: String,
+    pub url: String,
+}
+/// Parses `git config -z --get-regexp '^submodule\..*\.(path|url)$'` output (`key\nvalue\0`).
+pub fn parse_submodules(output: &[u8]) -> Vec<Submodule> {
+    let mut entries: std::collections::BTreeMap<String, Submodule> =
+        std::collections::BTreeMap::new();
+    for record in output.split(|b| *b == 0) {
+        let text = String::from_utf8_lossy(record);
+        let Some((key, value)) = text.split_once('\n') else {
+            continue;
+        };
+        let Some(rest) = key.strip_prefix("submodule.") else {
+            continue;
+        };
+        let (name, field) = match (rest.strip_suffix(".path"), rest.strip_suffix(".url")) {
+            (Some(name), _) => (name, "path"),
+            (_, Some(name)) => (name, "url"),
+            _ => continue,
+        };
+        let entry = entries.entry(name.to_owned()).or_default();
+        entry.name = name.to_owned();
+        if field == "path" {
+            entry.path = value.to_owned();
+        } else {
+            entry.url = value.to_owned();
+        }
+    }
+    entries
+        .into_values()
+        .filter(|e| !e.path.is_empty() && !e.url.is_empty())
+        .collect()
+}
+/// A submodule path is relative, inside the checkout and free of `..`, `.git` and options.
+fn safe_submodule_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 1024
+        && !path.starts_with('/')
+        && !path.starts_with('-')
+        && !path.contains('\\')
+        && !path.chars().any(char::is_control)
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != ".." && part != ".git")
+}
+
+/// What a submodule checkout did, for the job log.
+#[derive(Debug, Default)]
+pub struct SubmoduleReport {
+    pub checked_out: Vec<String>,
+    pub skipped: Vec<String>,
+}
+
+impl Cache {
+    /// Checks out the submodules of the checkout at `root` (its commit `commit`, fetched from
+    /// `url`): each on the same transport and host as `url` (relative URLs resolve there), at
+    /// the commit the superproject pins, with the same credentials, recursively up to
+    /// [`SUBMODULE_DEPTH`] levels and [`SUBMODULE_LIMIT`] submodules. Others are skipped and
+    /// reported. `repo` names the clones (`<repo>s<url hash>`).
+    pub async fn checkout_submodules(
+        &self,
+        repo: &str,
+        url: &str,
+        root: &Path,
+        commit: &str,
+        partial: bool,
+        cancel: &Cancellation,
+    ) -> Result<SubmoduleReport, GitError> {
+        let home = validate_url(url, &[]).map_err(|code| GitError {
+            code,
+            message: "the repository URL is not valid".into(),
+        })?;
+        let mut report = SubmoduleReport::default();
+        let mut pending = vec![(root.to_owned(), commit.to_owned(), url.to_owned(), 1u32)];
+        while let Some((dir, commit, parent_url, depth)) = pending.pop() {
+            let blob = format!("{commit}:.gitmodules");
+            let Ok(listing) = self
+                .git
+                .run(
+                    &dir,
+                    None,
+                    &[
+                        OsStr::new("config"),
+                        OsStr::new("--blob"),
+                        OsStr::new(&blob),
+                        OsStr::new("--no-includes"),
+                        OsStr::new("-z"),
+                        OsStr::new("--get-regexp"),
+                        OsStr::new(r"^submodule\..*\.(path|url)$"),
+                    ],
+                    LOCAL,
+                    cancel,
+                )
+                .await
+            else {
+                continue;
+            };
+            for submodule in parse_submodules(&listing) {
+                let shown = dir
+                    .join(&submodule.path)
+                    .strip_prefix(root)
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|_| submodule.path.clone());
+                if report.checked_out.len() >= SUBMODULE_LIMIT || depth > SUBMODULE_DEPTH {
+                    report
+                        .skipped
+                        .push(format!("{shown}: over the submodule limit"));
+                    continue;
+                }
+                if !safe_submodule_path(&submodule.path) {
+                    report.skipped.push(format!("{shown}: unsafe path"));
+                    continue;
+                }
+                // The superproject must pin a commit at that path (a gitlink).
+                let listed = self
+                    .git
+                    .run(
+                        &dir,
+                        None,
+                        &[
+                            OsStr::new("ls-tree"),
+                            OsStr::new("-z"),
+                            OsStr::new(&commit),
+                            OsStr::new("--"),
+                            OsStr::new(&submodule.path),
+                        ],
+                        LOCAL,
+                        cancel,
+                    )
+                    .await?;
+                let listed = String::from_utf8_lossy(&listed);
+                let Some(pinned) = listed.split('\0').find_map(|entry| {
+                    let (meta, path) = entry.split_once('\t')?;
+                    let mut meta = meta.split(' ');
+                    (meta.next()? == "160000" && meta.next()? == "commit" && path == submodule.path)
+                        .then(|| meta.next().map(str::to_owned))
+                        .flatten()
+                }) else {
+                    report
+                        .skipped
+                        .push(format!("{shown}: not pinned by the commit"));
+                    continue;
+                };
+                let resolved = resolve_submodule_url(&parent_url, &submodule.url);
+                let same_home = resolved
+                    .as_deref()
+                    .and_then(|resolved| validate_url(resolved, &[]).ok())
+                    .is_some_and(|remote| remote == home);
+                let Some(resolved) = resolved.filter(|_| same_home) else {
+                    report
+                        .skipped
+                        .push(format!("{shown}: not on the repository's host"));
+                    continue;
+                };
+                let target = dir.join(&submodule.path);
+                if !inside_without_links(root, &target) {
+                    report.skipped.push(format!("{shown}: unsafe path"));
+                    continue;
+                }
+                let id = format!(
+                    "{repo}s{}",
+                    &hex::encode(<sha2::Sha256 as sha2::Digest>::digest(resolved.as_bytes()))[..24]
+                );
+                {
+                    let clone = self.lock(&id).await?;
+                    clone.prepare(&resolved, partial, cancel).await?;
+                    if !clone.has_commit(&pinned, cancel).await {
+                        clone.fetch(None, cancel).await?;
+                    }
+                    if !clone.has_commit(&pinned, cancel).await {
+                        clone.fetch_commit(&pinned, cancel).await?;
+                    }
+                    std::fs::create_dir_all(&target).map_err(git_error)?;
+                    clone
+                        .checkout(
+                            &target,
+                            None,
+                            &pinned,
+                            partial.then_some(resolved.as_str()),
+                            cancel,
+                        )
+                        .await?;
+                }
+                let files = checked_out_files(&target);
+                report
+                    .checked_out
+                    .push(format!("{shown} at {pinned} ({files} files)"));
+                pending.push((target, pinned, resolved, depth + 1));
+            }
+        }
+        Ok(report)
+    }
+}
+
+/// Regular files a submodule checkout adds to the job's checkout, `.git` aside.
+fn checked_out_files(root: &Path) -> usize {
+    let mut count = 0;
+    let mut stack = vec![root.to_owned()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() && entry.file_name() != ".git" => {
+                    stack.push(entry.path());
+                }
+                Ok(kind) if kind.is_file() => count += 1,
+                _ => {}
+            }
+        }
+    }
+    count
+}
+
+/// `target` is below `root` and no existing component between them is a link.
+fn inside_without_links(root: &Path, target: &Path) -> bool {
+    let Ok(relative) = target.strip_prefix(root) else {
+        return false;
+    };
+    let mut path = root.to_owned();
+    for component in relative.components() {
+        let std::path::Component::Normal(part) = component else {
+            return false;
+        };
+        path.push(part);
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() || metadata.is_file() => {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
 /// Bytes used by every file under `path`.
 pub fn disk_usage(path: &Path) -> io::Result<u64> {
     let mut total = 0;
@@ -237,9 +507,29 @@ impl Locked<'_> {
         args.iter().map(|arg| OsStr::new(*arg)).collect()
     }
 
-    /// Creates the bare clone if missing and points `origin` at `url`.
-    pub async fn prepare(&self, url: &str, cancel: &Cancellation) -> Result<(), GitError> {
+    /// Creates the bare clone if missing and points `origin` at `url`. A partial clone
+    /// fetches no blobs; git fetches the ones it reads (markers, checkouts) from `origin`. A
+    /// clone of the other kind is discarded first.
+    pub async fn prepare(
+        &self,
+        url: &str,
+        partial: bool,
+        cancel: &Cancellation,
+    ) -> Result<(), GitError> {
         let dir = self.dir();
+        if dir.join("HEAD").is_file() {
+            let current = self
+                .git(
+                    &Self::os(&["config", "--get", "extensions.partialClone"]),
+                    LOCAL,
+                    cancel,
+                )
+                .await
+                .is_ok_and(|out| !out.is_empty());
+            if current != partial {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
         if !dir.join("HEAD").is_file() {
             let _ = std::fs::remove_dir_all(&dir);
             self.cache
@@ -264,6 +554,9 @@ impl Locked<'_> {
             cancel,
         )
         .await?;
+        if partial {
+            promisor(&self.cache.git, &self.cache.root, Some(&dir), cancel).await?;
+        }
         Ok(())
     }
 
@@ -391,14 +684,17 @@ impl Locked<'_> {
         }
     }
 
-    /// A checkout of `commit` at `path` with `branch` checked out, so the daemon reads the
-    /// branch as the project version. It is a clone sharing the cache's objects (no copy),
-    /// independent of the cache's refs, so fetches never collide with a running job.
+    /// A checkout of `commit` at `path` with `branch` checked out (detached without one), so
+    /// the daemon reads the branch as the project version. It is a clone sharing the cache's
+    /// objects (no copy), independent of the cache's refs, so fetches never collide with a
+    /// running job. Of a partial clone, the checkout fetches its blobs from `partial`, the
+    /// repository's own URL.
     pub async fn checkout(
         &self,
         path: &Path,
-        branch: &str,
+        branch: Option<&str>,
         commit: &str,
+        partial: Option<&str>,
         cancel: &Cancellation,
     ) -> Result<(), GitError> {
         let git = &self.cache.git;
@@ -423,31 +719,96 @@ impl Locked<'_> {
             cancel,
         )
         .await?;
-        let branch_arg = format!("refs/heads/{branch}");
-        git.run(
-            path,
-            None,
-            &[OsStr::new("check-ref-format"), OsStr::new(&branch_arg)],
-            LOCAL,
-            cancel,
-        )
-        .await?;
-        git.run(
-            path,
-            None,
-            &[
-                OsStr::new("checkout"),
-                OsStr::new("-q"),
-                OsStr::new("-B"),
-                OsStr::new(branch),
-                OsStr::new(commit),
-                OsStr::new("--"),
-            ],
-            LOCAL,
-            cancel,
-        )
-        .await?;
+        if let Some(url) = partial {
+            git.run(
+                path,
+                None,
+                &[
+                    OsStr::new("config"),
+                    OsStr::new("remote.origin.url"),
+                    OsStr::new(url),
+                ],
+                LOCAL,
+                cancel,
+            )
+            .await?;
+            promisor(git, path, None, cancel).await?;
+        }
+        // Blobs a partial checkout fetches come over the network.
+        let timeout = if partial.is_some() {
+            self.cache.limits.fetch_timeout
+        } else {
+            LOCAL
+        };
+        match branch {
+            Some(branch) => {
+                let branch_arg = format!("refs/heads/{branch}");
+                git.run(
+                    path,
+                    None,
+                    &[OsStr::new("check-ref-format"), OsStr::new(&branch_arg)],
+                    LOCAL,
+                    cancel,
+                )
+                .await?;
+                git.run(
+                    path,
+                    None,
+                    &[
+                        OsStr::new("checkout"),
+                        OsStr::new("-q"),
+                        OsStr::new("-B"),
+                        OsStr::new(branch),
+                        OsStr::new(commit),
+                        OsStr::new("--"),
+                    ],
+                    timeout,
+                    cancel,
+                )
+                .await?;
+            }
+            None => {
+                git.run(
+                    path,
+                    None,
+                    &[
+                        OsStr::new("checkout"),
+                        OsStr::new("-q"),
+                        OsStr::new("--detach"),
+                        OsStr::new(commit),
+                        OsStr::new("--"),
+                    ],
+                    timeout,
+                    cancel,
+                )
+                .await?;
+            }
+        }
         Ok(())
+    }
+    /// Whether the clone holds `commit`.
+    async fn has_commit(&self, commit: &str, cancel: &Cancellation) -> bool {
+        let object = format!("{commit}^{{commit}}");
+        self.git(&Self::os(&["cat-file", "-e", &object]), LOCAL, cancel)
+            .await
+            .is_ok()
+    }
+    /// Fetches one commit by its ID (a submodule's pinned commit no branch holds).
+    async fn fetch_commit(&self, commit: &str, cancel: &Cancellation) -> Result<(), GitError> {
+        self.git(
+            &Self::os(&[
+                "fetch",
+                "-q",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "origin",
+                commit,
+            ]),
+            self.cache.limits.fetch_timeout,
+            cancel,
+        )
+        .await
+        .map(drop)
     }
     /// Deletes this repository's clone, after corruption.
     pub fn discard(&self) {
@@ -475,6 +836,41 @@ mod tests {
         assert!(parse_marker(br#"{"name":"demo"}"#).is_none());
         assert!(parse_marker(br#"{"id":"nope"}"#).is_none());
         assert!(parse_marker(b"not json").is_none());
+    }
+
+    #[test]
+    fn submodules_parse_and_unsafe_paths_are_refused() {
+        let parsed = parse_submodules(
+            b"submodule.lib.path\nvendor/lib\0submodule.lib.url\n../lib.git\0\
+              submodule.x.y.url\nhttps://h/x\0submodule.x.y.path\nx\0submodule.orphan.path\no\0",
+        );
+        assert_eq!(
+            parsed,
+            [
+                Submodule {
+                    name: "lib".into(),
+                    path: "vendor/lib".into(),
+                    url: "../lib.git".into()
+                },
+                Submodule {
+                    name: "x.y".into(),
+                    path: "x".into(),
+                    url: "https://h/x".into()
+                },
+            ]
+        );
+        for bad in ["", "/abs", "-x", "a/../b", "a/.git", "a//b", "./a", "a\\b"] {
+            assert!(!safe_submodule_path(bad), "{bad}");
+        }
+        assert!(safe_submodule_path("vendor/lib"));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("a")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/tmp", dir.path().join("l")).unwrap();
+        assert!(inside_without_links(dir.path(), &dir.path().join("a/b")));
+        #[cfg(unix)]
+        assert!(!inside_without_links(dir.path(), &dir.path().join("l/b")));
+        assert!(!inside_without_links(dir.path(), Path::new("/elsewhere")));
     }
 
     #[tokio::test]
@@ -530,6 +926,8 @@ mod tests {
             known_hosts_file: dir.path().join("known_hosts"),
             config_file: None,
             connect_timeout: Duration::from_secs(1),
+            https: None,
+            ca_file: None,
         };
         let limits = CacheLimits {
             max_bytes: u64::MAX,

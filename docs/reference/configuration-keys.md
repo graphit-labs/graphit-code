@@ -54,6 +54,7 @@ All booleans. `modules.ast`, `modules.knowledge`, `modules.memory`, `modules.tas
 | `ast.grammars_whitelist` | empty | Only these grammars (comma-separated) |
 | `ast.grammars_blacklist` | empty | Never these grammars; wins over the whitelist |
 | `ast.scip.enabled` | `true` | `false` turns SCIP off whether or not Docker is on `PATH` (indexing jobs set it) |
+| `ast.scip.image_repository` | `ghcr.io/graphit-labs/graphit-scip` | Where the Graphit SCIP images come from: `<repository>-<family>:<ast.scip.version>`, for a registry mirror |
 | `ast.scip.parsers` | empty | `extension=docker-image` pairs for custom compiler indexers |
 | `ast.scip.version` | `v1` | Tag of the maintained Graphit indexer images |
 | `ast.queries_dir` | `.graphit/ast/queries` | Project folder for language profile overrides |
@@ -106,17 +107,17 @@ commands, not by hand.
 
 ## Indexing
 
-A daemon runs Broker indexing jobs only when `indexing.run_jobs` is `true` and
-`indexing.worker_credential_file` is set; otherwise none of these keys is read. See
+A daemon runs Broker indexing jobs only when `indexing.run_jobs` is `true` and the
+installation's one provider is a Broker signed in with a service credential
+(`graphit login --service-credential-file`) whose identity holds `indexing:work`; otherwise none
+of these keys is read. See
 [Repository indexing workers](../guides/indexing-workers.md). Paths that are not absolute are
 relative to the installation directory.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `daemon.mode` | `daemon` | `worker`: run only indexing jobs, with no listener, UI or MCP (same as `graphit daemon --worker`) |
-| `indexing.run_jobs` | `true` | `false` on a shared server that must never run jobs |
-| `indexing.broker_provider` | — (required to run jobs) | The provider in `auth.json` whose Broker endpoint the worker uses |
-| `indexing.worker_credential_file` | — | File holding the worker's `gb_sc_` token (needs `indexing:work` on the Broker) |
+| `indexing.run_jobs` | `true` in worker mode, otherwise `false` | `true` lets a normal daemon signed in with a service credential run jobs beside its projects |
 | `indexing.work_dir` | `<installation>/indexing` | Clone cache and job directories |
 | `indexing.concurrency` | `1` | Jobs run at once (1–16) |
 | `indexing.job_timeout` | `1h` | Local limit per job; the Broker's deadline also applies |
@@ -129,6 +130,20 @@ relative to the installation directory.
 | `indexing.cache.max_repositories` | `200` | Clones kept |
 | `indexing.cache.fetch_timeout` | `10m` | Per fetch |
 | `indexing.cache.max_fetch_bytes` | `8GiB` | Most a single fetch may grow a clone |
+| `indexing.https.token_file` | — | A token for HTTPS remotes (one line, readable only by the worker); sent as HTTP Basic credentials, only to `indexing.https.hosts` |
+| `indexing.https.username` | `x-access-token` | The user name sent with the token (GitLab accepts any, such as `oauth2`; Bitbucket Cloud wants `x-token-auth`) |
+| `indexing.https.hosts` | `indexing.allowed_hosts` | `host` or `host:port` entries the token is sent to; required with a token when `allowed_hosts` is empty |
+| `indexing.https.ca_file` | — | Extra CA certificates for HTTPS remotes (`http.sslCAInfo`) |
+| `indexing.scip.sandbox` | `auto` | `auto` (gVisor when registered, else a rootless Docker daemon), `gvisor`, `rootless` or `off`; without a sandbox the worker takes no SCIP jobs |
+| `indexing.scip.docker_host` | the worker's `DOCKER_HOST` | The sandbox's Docker daemon, such as a rootless daemon's socket |
+| `indexing.scip.image_repository` | `ghcr.io/graphit-labs/graphit-scip` | Mirror of the Graphit SCIP images; never an image a repository names |
+| `indexing.scip.version` | `v1` | The images' tag |
+| `indexing.scip.pull` | `missing` | `missing`, `never` or `always` |
+| `indexing.scip.memory` | `4GiB` | Memory (and memory plus swap) per SCIP container |
+| `indexing.scip.cpus` | `2` | CPUs per SCIP container |
+| `indexing.scip.pids` | `1024` | Processes per SCIP container |
+| `indexing.scip.tmpfs_size` | `4GiB` | Size of each tmpfs (`/workspace` and `/cache`) |
+| `indexing.scip.timeout` | `30m` | Most one SCIP run may take |
 
 Durations take `s`, `m` or `h`; sizes take `KiB`, `MiB`, `GiB` or plain bytes.
 

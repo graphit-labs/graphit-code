@@ -48,6 +48,10 @@ pub enum Command {
     Unpublish(UnpublishArguments),
     /// Point a native artifact's latest at a version its catalog already holds (rollback).
     SetLatest(SetLatestArguments),
+    /// Delete the payloads of unpublished native versions; versions the catalog lists stay.
+    Purge(PurgeArguments),
+    /// Copy a native version to an alias artifact and point the alias's latest there.
+    Alias(AliasArguments),
     /// Install a published code index or documentation set as an installed context.
     InstallNative(crate::native_hub_install::InstallArguments),
 }
@@ -65,7 +69,11 @@ impl Command {
     }
     pub fn global(&self) -> bool {
         match self {
-            Self::InstallNative(_) | Self::Unpublish(_) | Self::SetLatest(_) => true,
+            Self::InstallNative(_)
+            | Self::Unpublish(_)
+            | Self::SetLatest(_)
+            | Self::Purge(_)
+            | Self::Alias(_) => true,
             Self::Sync(input) => input.global,
             Self::Forget(input) => {
                 input.scope != crate::remote_file_install::lifecycle::Scope::Project
@@ -144,6 +152,35 @@ impl Command {
                     return Err(io::ErrorKind::InvalidInput.into());
                 }
                 prepare_set_latest(input, policy, original)
+            }
+            Self::Purge(input) => {
+                if project.is_some() {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                let target = crate::hub_unpublish::Target::Purge {
+                    versions: input.version.clone(),
+                };
+                catalog_edit(
+                    "graphit_hub_purge",
+                    input.artifact.arguments(target)?,
+                    policy,
+                    original,
+                )
+            }
+            Self::Alias(input) => {
+                if project.is_some() {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                let target = crate::hub_unpublish::Target::Alias {
+                    version: input.version.clone(),
+                    alias: input.alias.clone(),
+                };
+                catalog_edit(
+                    "graphit_hub_alias",
+                    input.artifact.arguments(target)?,
+                    policy,
+                    original,
+                )
             }
             Self::InstallNative(input) => {
                 if project.is_some() {
@@ -259,6 +296,55 @@ fn prepare_set_latest(
         original,
     )
 }
+/// One native artifact of a provider's catalogue.
+#[derive(clap::Args)]
+pub struct ArtifactArguments {
+    #[arg(long)]
+    pub provider: String,
+    #[arg(long)]
+    pub producer: String,
+    #[arg(long, value_parser = crate::cli_catalog::hub_type())]
+    pub kind: ArtifactType,
+    #[arg(long)]
+    pub id: String,
+}
+impl ArtifactArguments {
+    fn arguments(
+        &self,
+        target: crate::hub_unpublish::Target,
+    ) -> io::Result<crate::hub_unpublish::Arguments> {
+        Ok(crate::hub_unpublish::Arguments {
+            provider: self.provider.clone(),
+            producer: self
+                .producer
+                .parse()
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?,
+            artifact_type: self.kind,
+            id: self.id.clone(),
+            target,
+        })
+    }
+}
+#[derive(clap::Args)]
+pub struct PurgeArguments {
+    #[command(flatten)]
+    pub artifact: ArtifactArguments,
+    /// A literal version whose payload is deleted unless the catalog lists it (repeatable).
+    #[arg(long, required = true)]
+    pub version: Vec<String>,
+}
+#[derive(clap::Args)]
+pub struct AliasArguments {
+    #[command(flatten)]
+    pub artifact: ArtifactArguments,
+    /// A literal version the artifact's catalog holds.
+    #[arg(long)]
+    pub version: String,
+    /// The alias artifact ID, such as `branch/default`.
+    #[arg(long)]
+    pub alias: String,
+}
+
 /// The admin tool call for a catalog edit, validated and within the input budget.
 fn catalog_edit(
     tool: &'static str,

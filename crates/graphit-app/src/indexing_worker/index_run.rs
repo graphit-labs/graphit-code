@@ -2,15 +2,17 @@
 //!
 //! The job gets its own installation (`jobs/<id>/state`), so nothing it builds reaches the
 //! worker's inventory, UI or Now. That installation is connected to the Broker exactly like
-//! a Broker-connected daemon: a provider with the Broker's endpoint whose embeddings and
-//! rerank go through the Broker, and a profile whose Broker key is the job token. The job
+//! a Broker-connected server: the Broker is its one provider, signed in with the job token
+//! through the service sign-in (`graphit login --service-credential-file`), so embeddings,
+//! rerank and storage go through the Broker as the bot. The job
 //! daemon (`graphit daemon foreground` on a checkout with the branch checked out, so the branch
 //! is the project version) indexes AST
 //! and Knowledge, embeds through the Broker when it serves embeddings, and publishes with
-//! the daemon's own native publication. SCIP is off by configuration
-//! (`ast.scip.enabled: false`), the checkout's project settings are cut down to a safe list
-//! ([`sanitize_project`]), and its `PATH` holds only `git` and `graphit`, so it never runs
-//! Docker or other repository tooling.
+//! the daemon's own native publication. The checkout's project settings are cut down to a
+//! safe list ([`sanitize_project`]) and its `PATH` holds only `git` and `graphit`. SCIP is
+//! off by configuration (`ast.scip.enabled: false`) unless the repository asks for it and the
+//! worker has a sandbox: then `docker` joins the `PATH` and the job installation runs the
+//! Graphit SCIP images confined (`ast.scip.sandbox.*`), never an image a repository names.
 use super::{Worker, wire::LeasedJob};
 use graphit_core::{
     config::{ConfigKey, ConfigSnapshot, ConfigStore},
@@ -92,13 +94,15 @@ pub(crate) struct JobDaemon {
 }
 
 impl Worker {
-    /// The job installation: configuration and the Broker profile holding the job token.
-    pub(crate) fn prepare_installation(
+    /// The job installation: configuration, the Broker as its one provider and a sign-in with
+    /// the job token (the same service sign-in a server uses with its `gb_sc_` credential).
+    pub(crate) async fn prepare_installation(
         &self,
         state: &Path,
         job: &LeasedJob,
         token: &SecretString,
         allow_loopback_http: bool,
+        sandbox: Option<&str>,
     ) -> Result<InstallationPaths, StepError> {
         let publication = job.publication.as_ref().ok_or(StepError {
             code: "invalid_lease",
@@ -122,9 +126,13 @@ impl Worker {
             ("modules.dream", json!(false)),
             // Index for the Broker without appearing in its inventory or Now.
             ("broker.presence", json!(false)),
-            // Repository code is parsed, never compiled: SCIP stays off whatever is on PATH.
-            ("ast.scip.enabled", json!(false)),
         ];
+        match sandbox {
+            // Repository code is compiled only inside the worker's sandbox.
+            Some(sandbox) => settings.extend(self.settings.scip.job_settings(sandbox)),
+            // Otherwise it is parsed, never compiled: SCIP stays off whatever is on PATH.
+            None => settings.push(("ast.scip.enabled", json!(false))),
+        }
         if allow_loopback_http {
             settings.push(("broker.allow_loopback_http", json!(true)));
         }
@@ -134,81 +142,19 @@ impl Worker {
                 .set(key, value, Duration::from_secs(10), &cancel)
                 .map_err(step("job_setup_failed"))?;
         }
-        let config = ConfigSnapshot::new(
-            &brand,
-            [
-                graphit_hub::policy::HubResourcePolicy::distribution_defaults(&brand)
-                    .map_err(step("job_setup_failed"))?,
-            ],
-        )
-        .map_err(step("job_setup_failed"))?;
-        let policy = graphit_hub::policy::HubResourcePolicy::resolve(&config)
-            .map_err(|e| step("job_setup_failed")(io::Error::other(e)))?;
-        let original = policy
-            .request_context(Instant::now(), &cancel)
-            .map_err(|e| step("job_setup_failed")(io::Error::other(e)))?;
-        use crate::auth_cli::{
-            Command, LoginArguments, ProviderArguments, ProviderCommand, ProviderFields,
-            ProviderType, ServiceMode,
-        };
-        let commands = [
-            Command::Provider(Box::new(ProviderArguments {
-                command: ProviderCommand::Add {
-                    name: PROVIDER.into(),
-                    kind: ProviderType::Local,
-                    fields: ProviderFields {
-                        broker_endpoint: Some(publication.provider_endpoint.clone()),
-                        embedding_mode: Some(ServiceMode::Broker),
-                        rerank_mode: Some(ServiceMode::Broker),
-                        ..ProviderFields::default()
-                    },
-                },
-            })),
-            Command::Login(Box::new(LoginArguments {
-                service_credential: None,
-                device: false,
-                profile: PROFILE.into(),
-                provider: PROVIDER.into(),
-                username: Some(publication.author.clone()),
-                organization: None,
-                teams: Vec::new(),
-                anonymous: false,
-                s3_disabled: false,
-                mcp_key: None,
-                broker_key: Some(token.clone()),
-                embedding_api_key: None,
-                rerank_api_key: None,
-                s3_access_key: None,
-                s3_secret_key: None,
-                s3_session_token: None,
-                s3_expires_at: None,
-                aws_profile: None,
-            })),
-        ];
-        for command in commands {
-            let mut sink = Vec::new();
-            let code = crate::auth_entry::run(
-                command,
-                &installation,
-                &policy,
-                &original,
-                &mut sink,
-                &mut io::sink(),
-                |_| Ok(()),
-            )
-            .map_err(step("job_setup_failed"))?;
-            if code != std::process::ExitCode::SUCCESS {
-                return Err(StepError {
-                    code: "job_setup_failed",
-                    message: String::from_utf8_lossy(&sink).into_owned(),
-                });
-            }
-        }
+        let endpoint = publication.provider_endpoint.clone();
+        let token = token.clone();
+        let signed_in = installation.clone();
+        // The sign-in calls the Broker and runs its own runtime: off the async workers.
+        tokio::task::spawn_blocking(move || job_sign_in(&signed_in, &endpoint, token))
+            .await
+            .map_err(|e| step("job_setup_failed")(io::Error::other(e)))??;
         Ok(installation)
     }
 
-    /// A `PATH` directory with only `git` and `graphit` (and the model server beside it).
-    fn job_path(&self, job_dir: &Path) -> io::Result<PathBuf> {
+    /// A `PATH` directory with only `git` and `graphit` (and the model server beside it), and
+    /// `docker` for a SCIP job.
+    fn job_path(&self, job_dir: &Path, scip: bool) -> io::Result<PathBuf> {
         let bin = job_dir.join("bin");
         std::fs::create_dir_all(&bin)?;
         let link = |target: &Path, name: &str| -> io::Result<()> {
@@ -220,6 +166,9 @@ impl Worker {
         };
         link(&self.cache.git().git, "git")?;
         link(&self.graphit, "graphit")?;
+        if scip && let Some(docker) = &self.docker {
+            link(docker, "docker")?;
+        }
         if let Some(dir) = self.graphit.parent() {
             let server = dir.join("graphit-model-server");
             if server.is_file() {
@@ -229,7 +178,7 @@ impl Worker {
         Ok(bin)
     }
 
-    fn job_environment(&self, state: &Path, bin: &Path) -> Vec<(OsString, OsString)> {
+    fn job_environment(&self, state: &Path, bin: &Path, scip: bool) -> Vec<(OsString, OsString)> {
         let mut env: Vec<(OsString, OsString)> = vec![
             ("HOME".into(), state.join("home").into_os_string()),
             ("PATH".into(), bin.as_os_str().to_owned()),
@@ -243,6 +192,25 @@ impl Worker {
             if let Some((_, value)) = self.environment.iter().find(|(k, _)| k == name) {
                 env.push((name.into(), value.clone()));
             }
+        }
+        if scip {
+            // The sandbox's daemon, and the operator's pull policy for the Graphit images.
+            let inherited = self
+                .environment
+                .iter()
+                .find(|(k, _)| k == "DOCKER_HOST")
+                .map(|(_, v)| v.clone());
+            env.extend(
+                self.settings
+                    .scip
+                    .docker_environment(&OsString::new(), &PathBuf::new(), inherited.as_ref())
+                    .into_iter()
+                    .filter(|(k, _)| k == "DOCKER_HOST"),
+            );
+            env.push((
+                "GRAPHIT_AST_SCIP_PULL_POLICY".into(),
+                self.settings.scip.pull.clone().into(),
+            ));
         }
         env
     }
@@ -267,7 +235,7 @@ impl Worker {
             program: self.graphit.clone(),
             args: argv,
             cwd: daemon.src.clone(),
-            environment: self.job_environment(&daemon.state, &bin),
+            environment: self.job_environment(&daemon.state, &bin, false),
             stdin: None,
             limits: graphit_process::Limits {
                 stdin_bytes: 0,
@@ -311,8 +279,11 @@ impl Worker {
         job_dir: &Path,
         state: &Path,
         src: &Path,
+        scip: bool,
     ) -> Result<JobDaemon, StepError> {
-        let bin = self.job_path(job_dir).map_err(step("job_setup_failed"))?;
+        let bin = self
+            .job_path(job_dir, scip)
+            .map_err(step("job_setup_failed"))?;
         let log =
             std::fs::File::create(job_dir.join("daemon.log")).map_err(step("job_setup_failed"))?;
         let request = graphit_process::Request {
@@ -328,7 +299,7 @@ impl Worker {
             .map(OsString::from)
             .collect(),
             cwd: src.to_owned(),
-            environment: self.job_environment(state, &bin),
+            environment: self.job_environment(state, &bin, scip),
             stdin: None,
             limits: DAEMON_LIMITS,
         };
@@ -445,12 +416,13 @@ impl Worker {
         })
     }
 
-    /// The `--provider/--producer/--kind/--id` arguments of a catalog edit of `kind`.
-    fn catalog_args<'a>(job: &'a LeasedJob, kind: &'a str) -> Result<Vec<&'a str>, StepError> {
-        let publication = job.publication.as_ref().ok_or(StepError {
-            code: "invalid_lease",
-            message: "the job needs a publication".into(),
-        })?;
+    /// The `--provider/--producer/--kind/--id` arguments of a catalog edit of `kind` on
+    /// artifact `id`.
+    fn catalog_args<'a>(
+        job: &'a LeasedJob,
+        kind: &'a str,
+        id: &'a str,
+    ) -> Result<Vec<&'a str>, StepError> {
         let project = job.project.as_ref().ok_or(StepError {
             code: "invalid_lease",
             message: "the job needs a project".into(),
@@ -463,7 +435,7 @@ impl Worker {
             "--kind",
             kind,
             "--id",
-            &publication.artifact_id,
+            id,
         ])
     }
 
@@ -481,8 +453,13 @@ impl Worker {
             .as_ref()
             .map(|p| p.version.as_str())
             .unwrap_or_default();
+        let id = job
+            .publication
+            .as_ref()
+            .map(|p| p.artifact_id.as_str())
+            .unwrap_or_default();
         let mut args = vec!["hub", "set-latest"];
-        args.extend(Self::catalog_args(job, kind)?);
+        args.extend(Self::catalog_args(job, kind, id)?);
         args.extend(["--version", version]);
         match self
             .graphit(daemon, &args, Duration::from_secs(300), cancel)
@@ -497,19 +474,20 @@ impl Worker {
         }
     }
 
-    /// Unpublishes every version of `kind` (`keep` is `None`) or all but the newest `keep`
-    /// and `latest`; returns the versions taken out. A missing catalog has nothing to take.
+    /// Unpublishes every version of `kind` of artifact `id` (`keep` is `None`) or all but
+    /// the newest `keep` and `latest`; returns the versions taken out. A missing catalog has
+    /// nothing to take.
     pub(crate) async fn unpublish(
         &self,
         daemon: &JobDaemon,
         job: &LeasedJob,
-        kind: &str,
+        (kind, id): (&str, &str),
         keep: Option<u32>,
         cancel: &Cancellation,
     ) -> Result<Vec<String>, StepError> {
         let keep = keep.map(|keep| keep.to_string());
         let mut args = vec!["hub", "unpublish"];
-        args.extend(Self::catalog_args(job, kind)?);
+        args.extend(Self::catalog_args(job, kind, id)?);
         match &keep {
             Some(keep) => args.extend(["--retain", keep.as_str()]),
             None => args.push("--all-versions"),
@@ -530,6 +508,64 @@ impl Worker {
                 message: error.message,
             }),
         }
+    }
+
+    /// Points `alias` (`branch/default`) of `kind` at the branch's snapshot `version`: the
+    /// snapshot's objects are copied there inside the Hub's storage, and `latest` moves.
+    pub(crate) async fn alias(
+        &self,
+        daemon: &JobDaemon,
+        job: &LeasedJob,
+        kind: &str,
+        alias: &str,
+        cancel: &Cancellation,
+    ) -> Result<Value, StepError> {
+        let publication = job.publication.as_ref().ok_or(StepError {
+            code: "invalid_lease",
+            message: "the job needs a publication".into(),
+        })?;
+        let mut args = vec!["hub", "alias"];
+        args.extend(Self::catalog_args(job, kind, &publication.artifact_id)?);
+        args.extend(["--version", &publication.version, "--alias", alias]);
+        self.graphit(daemon, &args, Duration::from_secs(900), cancel)
+            .await
+            .map_err(|e| StepError {
+                code: "publish_failed",
+                message: e.message,
+            })
+    }
+
+    /// Deletes the payloads of `versions` of `kind` of artifact `id`, except those its
+    /// catalogue lists; returns the purged and the kept versions.
+    pub(crate) async fn purge(
+        &self,
+        daemon: &JobDaemon,
+        job: &LeasedJob,
+        (kind, id): (&str, &str),
+        versions: &[&str],
+        cancel: &Cancellation,
+    ) -> Result<(Vec<String>, Vec<String>), StepError> {
+        let mut args = vec!["hub", "purge"];
+        args.extend(Self::catalog_args(job, kind, id)?);
+        for version in versions {
+            args.extend(["--version", version]);
+        }
+        let receipt = self
+            .graphit(daemon, &args, Duration::from_secs(900), cancel)
+            .await
+            .map_err(|e| StepError {
+                code: "purge_failed",
+                message: e.message,
+            })?;
+        let list = |key: &str| -> Vec<String> {
+            receipt["purge"][key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        };
+        Ok((list("purged_versions"), list("kept_versions")))
     }
 
     /// Publishes `kinds` (Knowledge before AST) as `artifact_id` at `version`; returns each
@@ -595,6 +631,90 @@ impl Worker {
     }
 }
 
+/// Makes the job installation's one provider the Broker at `endpoint` and signs it in with
+/// the job token, checked by the Broker's `GET /v1/identity` as the bot's service identity.
+fn job_sign_in(
+    installation: &InstallationPaths,
+    endpoint: &str,
+    token: SecretString,
+) -> Result<(), StepError> {
+    let brand = installation.brand().clone();
+    let cancel = Cancellation::default();
+    let config = ConfigSnapshot::new(
+        &brand,
+        [
+            graphit_hub::policy::HubResourcePolicy::distribution_defaults(&brand)
+                .map_err(step("job_setup_failed"))?,
+        ],
+    )
+    .map_err(step("job_setup_failed"))?;
+    let policy = graphit_hub::policy::HubResourcePolicy::resolve(&config)
+        .map_err(|e| step("job_setup_failed")(io::Error::other(e)))?;
+    let original = policy
+        .request_context(Instant::now(), &cancel)
+        .map_err(|e| step("job_setup_failed")(io::Error::other(e)))?;
+    use crate::auth_cli::{
+        Command, LoginArguments, ProviderArguments, ProviderCommand, ProviderFields, ProviderType,
+    };
+    let commands = [
+        Command::Provider(Box::new(ProviderArguments {
+            command: ProviderCommand::Add {
+                name: PROVIDER.into(),
+                kind: ProviderType::Broker,
+                fields: ProviderFields {
+                    broker_endpoint: Some(endpoint.to_owned()),
+                    ..ProviderFields::default()
+                },
+            },
+        })),
+        Command::Login(Box::new(LoginArguments {
+            service_credential: Some(token),
+            device: false,
+            profile: PROFILE.into(),
+            provider: PROVIDER.into(),
+            username: None,
+            organization: None,
+            teams: Vec::new(),
+            anonymous: false,
+            s3_disabled: false,
+            mcp_key: None,
+            broker_key: None,
+            embedding_api_key: None,
+            rerank_api_key: None,
+            s3_access_key: None,
+            s3_secret_key: None,
+            s3_session_token: None,
+            s3_expires_at: None,
+            aws_profile: None,
+        })),
+    ];
+    for command in commands {
+        let mut sink = Vec::new();
+        let mut diagnostic = Vec::new();
+        let code = crate::auth_entry::run(
+            command,
+            installation,
+            &policy,
+            &original,
+            &mut sink,
+            &mut diagnostic,
+            |_| Ok(()),
+        )
+        .map_err(step("job_setup_failed"))?;
+        if code != std::process::ExitCode::SUCCESS {
+            return Err(StepError {
+                code: "job_setup_failed",
+                message: format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&sink),
+                    String::from_utf8_lossy(&diagnostic)
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 impl JobDaemon {
     /// Terminates the job daemon's process tree and waits for it.
     pub(crate) async fn stop(self) {
@@ -618,11 +738,19 @@ fn indexed(status: &Value) -> Result<Option<&'static str>, StepError> {
     let busy = observation["running"].as_bool().unwrap_or(true)
         || observation["request_sequence"].as_u64()
             > observation["completed_request_sequence"].as_u64();
+    // An embeddings phase that failed only because no embeddings service is available leaves
+    // the snapshot lexical, as a normal daemon would; any other failure fails the job.
+    let unavailable = |name: &str, phase: &Value| {
+        name.ends_with(".embeddings")
+            && phase["last_error"]
+                .as_str()
+                .is_some_and(|error| error.ends_with("embedding service: Unavailable"))
+    };
     if let Some((name, error)) = observation["phases"]
         .as_object()
         .into_iter()
         .flatten()
-        .find(|(_, p)| p["state"] == "failed")
+        .find(|(name, p)| p["state"] == "failed" && !unavailable(name, p))
         .map(|(name, p)| (name.clone(), p["last_error"].clone()))
     {
         return Err(StepError {
@@ -633,7 +761,12 @@ fn indexed(status: &Value) -> Result<Option<&'static str>, StepError> {
     let settled = |state: &str| {
         matches!(
             state,
-            "completed" | "no_publication" | "models_unavailable" | "disabled" | "no_corpus"
+            "completed"
+                | "no_publication"
+                | "models_unavailable"
+                | "disabled"
+                | "no_corpus"
+                | "failed"
         )
     };
     let ready = !busy
@@ -751,6 +884,21 @@ mod tests {
         assert_eq!(indexed(&status(done("running"), false)).unwrap(), None);
         assert_eq!(indexed(&status(done("completed"), true)).unwrap(), None);
         assert_eq!(indexed(&json!({"other":1})).unwrap(), None);
+        // No embeddings service: the snapshot is lexical, not a failure.
+        let mut lexical = done("completed");
+        lexical["ast.embeddings"] =
+            json!({"state":"failed","last_error":"embedding service: Unavailable"});
+        assert_eq!(indexed(&status(lexical, false)).unwrap(), Some("vectors"));
+        let mut none = done("failed");
+        none["knowledge.embeddings"]["last_error"] = json!("embedding service: Unavailable");
+        assert_eq!(indexed(&status(none, false)).unwrap(), Some("none"));
+        let mut broken = done("completed");
+        broken["ast.embeddings"] =
+            json!({"state":"failed","last_error":"embedding service: Output"});
+        assert_eq!(
+            indexed(&status(broken, false)).unwrap_err().code,
+            "index_failed"
+        );
         let failed = json!({"knowledge.documents_lexical":{"state":"failed","last_error":"x"}});
         assert_eq!(
             indexed(&status(failed, false)).unwrap_err().code,
