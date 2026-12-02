@@ -212,6 +212,20 @@ indexing.work_dir/            (default <installation>/indexing)
 - On shutdown the worker stops leasing and lets running jobs finish; a job that cannot finish
   loses its lease, and the Broker requeues it.
 
+## Checking it end to end
+
+`scripts/check-indexing-containers.sh` runs the whole flow on one machine: an OpenSSH Git server
+and MinIO in containers built from the pinned `debian:trixie-slim` base, a Broker and a worker as
+local processes, and a fake GitLab API. It registers a repository (the Broker creates its webhook
+through the API), indexes two branches, sends GitLab-signed pushes, checks retention, a reset
+that only moves `latest`, secret rotation with its grace window, a deleted branch's retirement,
+worker health and host routing, then removes everything it created (`gt-idx-*` only):
+
+```bash
+BROKER_BIN=…/graphit-broker GRAPHIT_BIN=target/debug/graphit \
+  EMBEDDINGS_BUNDLE=…/gemma scripts/check-indexing-containers.sh
+```
+
 ## Settings
 
 See the `indexing.*` keys in [Configuration keys](../reference/configuration-keys.md#indexing).
