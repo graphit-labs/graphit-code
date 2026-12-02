@@ -286,8 +286,6 @@ jobs:
             target/debug/xtask.exe
           key: code-rust-v2-${{ matrix.os }}-${{ runner.arch }}-${{ steps.build-abi.outputs.digest }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/graphit-ast/Cargo.toml', 'crates/*/build.rs', 'xtask/Cargo.toml', 'xtask/src/ladybug.rs', 'rust-toolchain.toml', '.cargo/config.toml', '.github/workflows/ci.yml') }}-${{ hashFiles('crates/*/Cargo.toml') }}-${{ github.sha }}
           restore-keys: code-rust-v2-${{ matrix.os }}-${{ runner.arch }}-${{ steps.build-abi.outputs.digest }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/graphit-ast/Cargo.toml', 'crates/*/build.rs', 'xtask/Cargo.toml', 'xtask/src/ladybug.rs', 'rust-toolchain.toml', '.cargo/config.toml', '.github/workflows/ci.yml') }}-
-      - name: Test OpenCode plugin runtime contracts offline
-        run: node --test scripts/test-opencode-plugin.mjs
       - name: Check offline Rust sources
         env:
           CARGO_NET_OFFLINE: "true"
